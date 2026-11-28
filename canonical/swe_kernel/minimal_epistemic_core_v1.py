@@ -1539,7 +1539,22 @@ class PriorRepairEngine:
 
 # =============================================================================
 # OPTIONAL JOB 4b / 5b HOOK: STRICTLY OPT-IN LOCAL llama.cpp MICRO-MODEL CLIENT
+# + GBNF-CONSTRAINED, VERIFIER-GATED COMPACT SPECIALIST BUS (PHASE 5)
 # =============================================================================
+
+GBNF_JSON_PATCH = (
+    'root ::= "{" ws "\\"patch\\"" ws ":" ws string ws "}"\n'
+    'string ::= "\\"" ( [^"\\\\] | "\\\\" (["\\\\/bfnrt] | "u" [0-9a-fA-F]{4}) )* "\\""\n'
+    'ws ::= [ \\t\\n\\r]*\n'
+)
+
+GBNF_TYPED_ANSWER = (
+    'root ::= "{" ws "\\"answer\\"" ws ":" ws string ws "," ws "\\"abstain\\"" ws ":" ws ("true" | "false") ws "}"\n'
+    'string ::= "\\"" ( [^"\\\\] | "\\\\" (["\\\\/bfnrt] | "u" [0-9a-fA-F]{4}) )* "\\""\n'
+    'ws ::= [ \\t\\n\\r]*\n'
+)
+
+
 class LocalMicroModelBackend:
     """Strictly opt-in loopback client for a local quantized llama.cpp / OpenAI-compatible server.
 
@@ -1547,6 +1562,7 @@ class LocalMicroModelBackend:
     - Disabled by default (`BRAIN_LOCAL_LLM_ENDPOINT` unset -> `enabled == False`, 0 calls).
     - Loopback-only guard (`127.0.0.1` / `localhost` / `[::1]` only) so no cloud API call
       can ever be issued accidentally.
+    - Supports GBNF grammar constraints (`grammar`) and JSON-object constrained sampling.
     - Every proposed patch must still pass `FastCoWVerifier` before admission.
     """
 
@@ -1558,11 +1574,15 @@ class LocalMicroModelBackend:
         *,
         model: Optional[str] = None,
         timeout_s: float = 15.0,
+        use_gbnf: bool = True,
+        max_calls: int = 16,
     ) -> None:
         raw = (endpoint if endpoint is not None else os.environ.get("BRAIN_LOCAL_LLM_ENDPOINT", "")).strip()
         self.endpoint = raw
         self.model = (model if model is not None else os.environ.get("BRAIN_LOCAL_LLM_MODEL", "local-micro-coder")).strip()
         self.timeout_s = float(timeout_s)
+        self.use_gbnf = bool(use_gbnf)
+        self.max_calls = max(1, int(max_calls))
         self.calls = 0
         self.enabled = self._is_valid_loopback(raw)
 
@@ -1573,38 +1593,23 @@ class LocalMicroModelBackend:
         try:
             from urllib.parse import urlparse
             parsed = urlparse(url)
-            return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in cls._LOOPBACK_HOSTS
+            host = (parsed.hostname or "").lower()
+            return (
+                parsed.scheme in ("http", "https")
+                and host in cls._LOOPBACK_HOSTS
+                and not parsed.username
+                and not parsed.password
+            )
         except Exception:
             return False
 
-    def propose_python_patches(
-        self,
-        source: str,
-        issue_or_error: str,
-        *,
-        n_samples: int = 4,
-        max_tokens: int = 512,
-    ) -> list[str]:
-        """Request candidate full-function/file patches from a local llama.cpp endpoint.
-
-        Returns `[]` immediately (with 0 calls) whenever no local loopback endpoint is configured.
-        """
-        if not self.enabled:
-            return []
+    def _post_json(self, body: dict[str, Any]) -> Optional[dict[str, Any]]:
+        if not self.enabled or self.calls >= self.max_calls:
+            return None
+        import json as _json
         import urllib.request
 
-        prompt = (
-            "Fix the Python bug described below. Return ONLY valid Python source code inside "
-            "a single ```python ... ``` block with no extra commentary.\n\n"
-            f"Issue/Error:\n{issue_or_error[:1500]}\n\nSource:\n```python\n{source[:6000]}\n```\n"
-        )
-        payload = json.dumps({
-            "model": self.model,
-            "messages": [{"role": "user", "content": prompt}],
-            "n": max(1, min(8, int(n_samples))),
-            "temperature": 0.4,
-            "max_tokens": int(max_tokens),
-        }).encode("utf-8")
+        payload = _json.dumps(body).encode("utf-8")
         req = urllib.request.Request(
             self.endpoint,
             data=payload,
@@ -1614,15 +1619,60 @@ class LocalMicroModelBackend:
         try:
             self.calls += 1
             with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                return _json.loads(resp.read().decode("utf-8", errors="replace"))
         except Exception:
+            return None
+
+    def propose_python_patches(
+        self,
+        source: str,
+        issue_or_error: str,
+        *,
+        n_samples: int = 4,
+        max_tokens: int = 512,
+        grammar: Optional[str] = None,
+    ) -> list[str]:
+        """Request candidate full-function/file patches from a local llama.cpp endpoint.
+
+        Returns `[]` immediately (with 0 calls) whenever no local loopback endpoint is configured.
+        """
+        if not self.enabled or self.calls >= self.max_calls:
+            return []
+        import json as _json
+
+        prompt = (
+            "Fix the Python bug described below. Return ONLY valid Python source code inside "
+            "a single ```python ... ``` block or JSON {\"patch\": \"...\"} with no extra commentary.\n\n"
+            f"Issue/Error:\n{issue_or_error[:1500]}\n\nSource:\n```python\n{source[:6000]}\n```\n"
+        )
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "n": max(1, min(8, int(n_samples))),
+            "temperature": 0.4,
+            "max_tokens": int(max_tokens),
+        }
+        g_txt = grammar if grammar is not None else (GBNF_JSON_PATCH if self.use_gbnf else None)
+        if g_txt:
+            body["grammar"] = g_txt
+        data = self._post_json(body)
+        if not isinstance(data, dict):
             return []
         out: list[str] = []
         seen: set[str] = set()
         for ch in list(data.get("choices") or []):
-            content = str(((ch.get("message") or {}).get("content")) or ch.get("text") or "")
-            m = re.search(r"```(?:python)?\s*\n(.*?)```", content, re.DOTALL)
-            cand = (m.group(1) if m else content).strip() + "\n"
+            content = str(((ch.get("message") or {}).get("content")) or ch.get("text") or "").strip()
+            cand_raw = content
+            # Accept structured GBNF JSON `{"patch": "..."}` cleanly as well as fenced ```python blocks
+            if content.startswith("{") and content.endswith("}"):
+                try:
+                    obj = _json.loads(content)
+                    if isinstance(obj, dict) and isinstance(obj.get("patch"), str):
+                        cand_raw = obj["patch"]
+                except Exception:
+                    pass
+            m = re.search(r"```(?:python)?\s*\n(.*?)```", cand_raw, re.DOTALL)
+            cand = (m.group(1) if m else cand_raw).strip() + "\n"
             if cand and cand != source and cand not in seen:
                 try:
                     ast.parse(cand)
@@ -1631,4 +1681,195 @@ class LocalMicroModelBackend:
                 seen.add(cand)
                 out.append(cand)
         return out
+
+    def propose_typed_answer(
+        self,
+        question: str,
+        evidence_snippets: Sequence[str],
+        *,
+        max_tokens: int = 128,
+    ) -> Optional[dict[str, Any]]:
+        """GBNF-constrained structured answer/abstain extraction via local loopback reader."""
+        if not self.enabled or self.calls >= self.max_calls:
+            return None
+        import json as _json
+        ev_block = "\n".join(f"- {str(s)[:400]}" for s in list(evidence_snippets)[:8])
+        prompt = (
+            "Answer the question ONLY from the evidence below. If the evidence does not support "
+            "the answer (or attributes it to a different person), set abstain=true.\n"
+            f"Question: {question[:500]}\nEvidence:\n{ev_block}\n"
+        )
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "n": 1,
+            "temperature": 0.0,
+            "max_tokens": int(max_tokens),
+        }
+        if self.use_gbnf:
+            body["grammar"] = GBNF_TYPED_ANSWER
+        data = self._post_json(body)
+        if not isinstance(data, dict):
+            return None
+        for ch in list(data.get("choices") or []):
+            content = str(((ch.get("message") or {}).get("content")) or ch.get("text") or "").strip()
+            try:
+                obj = _json.loads(content)
+                if isinstance(obj, dict) and "answer" in obj and "abstain" in obj:
+                    return {"answer": str(obj["answer"]).strip(), "abstain": bool(obj["abstain"])}
+            except Exception:
+                continue
+        return None
+
+
+class CompactSpecialistBus:
+    """Verifier-gated, GBNF-constrained 3-lane local specialist bus (`SWE-Protégé` + Futamura Rung-2 -> Rung-0).
+
+    Architecture:
+      - Three optional loopback specialist lanes (`coder`, `reasoner`, `reader`), all DISABLED by default
+        unless explicitly backed by local loopback weights (`127.0.0.1` / `localhost` / `::1`).
+      - **SWE-Protégé Residual Gate**: called ONLY after Rung-0/Rung-1 symbolic organs cannot solve a task.
+      - **Rung-0 Verifier Gate**: every neural proposal MUST pass `FastCoWVerifier.run_isolated` (or an
+        injected exact verifier) before admission — unverified neural outputs are NEVER trusted.
+      - **Futamura Rung-2 -> Rung-0 Crystallization**: every verified Rung-2 patch `(buggy -> fixed)` is
+        immediately compiled into a deterministic Rung-0 AST subtree rule (`MinimalSubtreeTransferStore`)
+        so future isomorphic bugs are solved in <1 ms with 0 neural calls!
+    """
+
+    SCHEMA = "PROJECT_BRAIN_COMPACT_SPECIALIST_BUS_V1"
+
+    def __init__(
+        self,
+        *,
+        coder_endpoint: Optional[str] = None,
+        reasoner_endpoint: Optional[str] = None,
+        reader_endpoint: Optional[str] = None,
+        subtree_store: Any = None,
+        max_calls_per_lane: int = 12,
+    ) -> None:
+        fallback = os.environ.get("BRAIN_LOCAL_LLM_ENDPOINT", "").strip()
+        self.lanes: dict[str, LocalMicroModelBackend] = {
+            "coder": LocalMicroModelBackend(
+                endpoint=coder_endpoint if coder_endpoint is not None else (os.environ.get("BRAIN_LOCAL_CODER_ENDPOINT", "").strip() or fallback),
+                model=os.environ.get("BRAIN_LOCAL_CODER_MODEL", "local-compact-coder"),
+                max_calls=max_calls_per_lane,
+            ),
+            "reasoner": LocalMicroModelBackend(
+                endpoint=reasoner_endpoint if reasoner_endpoint is not None else (os.environ.get("BRAIN_LOCAL_REASONER_ENDPOINT", "").strip() or fallback),
+                model=os.environ.get("BRAIN_LOCAL_REASONER_MODEL", "local-compact-reasoner"),
+                max_calls=max_calls_per_lane,
+            ),
+            "reader": LocalMicroModelBackend(
+                endpoint=reader_endpoint if reader_endpoint is not None else (os.environ.get("BRAIN_LOCAL_READER_ENDPOINT", "").strip() or fallback),
+                model=os.environ.get("BRAIN_LOCAL_READER_MODEL", "local-compact-reader"),
+                max_calls=max_calls_per_lane,
+            ),
+        }
+        self._subtree_store = subtree_store
+        self.rung2_verified_hits = 0
+        self.rung2_rejected_candidates = 0
+        self.crystallized_rules = 0
+
+    def status(self) -> dict[str, Any]:
+        lane_state = {
+            name: {
+                "enabled": b.enabled,
+                "model": b.model,
+                "calls": b.calls,
+                "max_calls": b.max_calls,
+                "use_gbnf": b.use_gbnf,
+            }
+            for name, b in self.lanes.items()
+        }
+        any_enabled = any(b.enabled for b in self.lanes.values())
+        return {
+            "schema": self.SCHEMA,
+            "neural_weights_configured": any_enabled,
+            "lanes": lane_state,
+            "rung2_verified_hits": self.rung2_verified_hits,
+            "rung2_rejected_candidates": self.rung2_rejected_candidates,
+            "crystallized_rung0_rules": self.crystallized_rules,
+            "cloud_api_calls": 0,
+        }
+
+    def _get_store(self) -> Any:
+        if self._subtree_store is None:
+            from canonical.swe_kernel.minimal_subtree_transfer_v1 import MinimalSubtreeTransferStore
+            self._subtree_store = MinimalSubtreeTransferStore(allow_one_scope_hole=True)
+        return self._subtree_store
+
+    def solve_or_crystallize_python_patch(
+        self,
+        source: str,
+        test_code: str,
+        *,
+        issue_or_error: str = "",
+        timeout_s: float = 0.25,
+        n_samples: int = 4,
+    ) -> dict[str, Any]:
+        """Try Rung-0 crystallized rules FIRST (0 calls!); only on residual miss escalate to the
+        local loopback `coder` lane, Rung-0 verify every candidate, and crystallize any winner
+        back into Rung-0 so future isomorphic bugs require 0 neural calls."""
+        store = self._get_store()
+        # 1. Rung-0 crystallized fast-path (0 neural calls!)
+        for cand_obj in store.propose_source_rewrites(source, max_candidates=16):
+            cand_src = str(cand_obj.get("source") or "") if isinstance(cand_obj, dict) else str(cand_obj)
+            if cand_src and FastCoWVerifier.run_isolated(cand_src, test_code, timeout_s=timeout_s).passed:
+                return {
+                    "schema": self.SCHEMA,
+                    "fixed": True,
+                    "rung": "RUNG_0_CRYSTALLIZED",
+                    "source": cand_src,
+                    "neural_calls_used": 0,
+                    "crystallized_new_rules": 0,
+                }
+
+        # 2. SWE-Protégé verified residual escalation to loopback `coder` specialist
+        coder = self.lanes["coder"]
+        if not coder.enabled:
+            return {
+                "schema": self.SCHEMA,
+                "fixed": False,
+                "rung": "RUNG_2_UNCONFIGURED_FAIL_CLOSED",
+                "source": None,
+                "neural_calls_used": 0,
+                "crystallized_new_rules": 0,
+            }
+
+        calls_before = coder.calls
+        proposals = coder.propose_python_patches(
+            source,
+            issue_or_error or test_code,
+            n_samples=n_samples,
+        )
+        calls_used = coder.calls - calls_before
+        for cand_src in proposals:
+            if FastCoWVerifier.run_isolated(cand_src, test_code, timeout_s=timeout_s).passed:
+                self.rung2_verified_hits += 1
+                added = 0
+                try:
+                    added = int(store.learn_from_file_pair(source, cand_src) or 0)
+                    if hasattr(store, "compress_library_estitch"):
+                        store.compress_library_estitch()
+                    self.crystallized_rules += added
+                except Exception:
+                    added = 0
+                return {
+                    "schema": self.SCHEMA,
+                    "fixed": True,
+                    "rung": "RUNG_2_VERIFIED_AND_CRYSTALLIZED",
+                    "source": cand_src,
+                    "neural_calls_used": calls_used,
+                    "crystallized_new_rules": added,
+                }
+            self.rung2_rejected_candidates += 1
+
+        return {
+            "schema": self.SCHEMA,
+            "fixed": False,
+            "rung": "RUNG_2_ALL_PROPOSALS_REJECTED_BY_VERIFIER",
+            "source": None,
+            "neural_calls_used": calls_used,
+            "crystallized_new_rules": 0,
+        }
 

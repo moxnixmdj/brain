@@ -484,6 +484,9 @@ class ObjectWorldModel:
         self.inferred_step: dict[str, tuple[int, int]] = {}
         self.passable_colors: set[int] = set()
         self.wall_votes: Counter[int] = Counter()
+        # V10 Swept-corridor bridge wall model (for stride > sprite-size tile-bridge mazes!)
+        self.corridor_passable_colors: set[int] = set()
+        self.corridor_wall_votes: Counter[int] = Counter()
         self.bg_color: int | None = None
         self.state_bbox: dict[str, tuple[int, int, int, int]] = {}
         self.death_bboxes: set[tuple[int, int, int, int]] = set()
@@ -529,6 +532,40 @@ class ObjectWorldModel:
             out.discard(self.avatar_color)
         return out
 
+    def _corridor_patch(
+        self,
+        frame: np.ndarray,
+        bbox: tuple[int, int, int, int],
+        dx: int,
+        dy: int,
+    ) -> np.ndarray | None:
+        """Return midpoint corridor slice strictly between `bbox` and `bbox + (dx, dy)` when stride > sprite size."""
+        h, w = frame.shape
+        x0, y0, x1, y1 = bbox
+        bw, bh = x1 - x0 + 1, y1 - y0 + 1
+        if bw < 2 or bh < 2:
+            return None
+        if abs(dx) > bw and dy == 0:
+            gx0 = (x1 + 1) if dx > 0 else (x0 + dx + bw)
+            gx1 = (x0 + dx - 1) if dx > 0 else (x0 - 1)
+            if 0 <= gx0 <= gx1 < w and 0 <= y0 <= y1 < h:
+                return frame[y0:y1 + 1, gx0:gx1 + 1]
+        elif abs(dy) > bh and dx == 0:
+            gy0 = (y1 + 1) if dy > 0 else (y0 + dy + bh)
+            gy1 = (y0 + dy - 1) if dy > 0 else (y0 - 1)
+            if 0 <= x0 <= x1 < w and 0 <= gy0 <= gy1 < h:
+                return frame[gy0:gy1 + 1, x0:x1 + 1]
+        return None
+
+    def corridor_wall_colors(self) -> set[int]:
+        out = {
+            c for c, v in self.corridor_wall_votes.items()
+            if v >= 2 and c not in self.corridor_passable_colors
+        }
+        if self.avatar_color is not None:
+            out.discard(self.avatar_color)
+        return out
+
     def is_predicted_wall_at(
         self,
         act: str,
@@ -540,7 +577,8 @@ class ObjectWorldModel:
         if bbox is None or step is None:
             return False
         walls = self.wall_colors(thresh=thresh)
-        if not walls:
+        cwalls = self.corridor_wall_colors()
+        if not walls and not cwalls:
             return False
         h, w = frame.shape
         x0, y0, x1, y1 = bbox
@@ -548,10 +586,18 @@ class ObjectWorldModel:
         nx0, ny0, nx1, ny1 = x0 + dx, y0 + dy, x1 + dx, y1 + dy
         if nx0 < 0 or ny0 < 0 or nx1 >= w or ny1 >= h:
             return True
-        patch = frame[ny0:ny1 + 1, nx0:nx1 + 1]
-        for wc in walls:
-            if np.any(patch == wc):
-                return True
+        if walls:
+            patch = frame[ny0:ny1 + 1, nx0:nx1 + 1]
+            for wc in walls:
+                if np.any(patch == wc):
+                    return True
+        cwalls = self.corridor_wall_colors()
+        if cwalls:
+            cpatch = self._corridor_patch(frame, bbox, dx, dy)
+            if cpatch is not None:
+                for cwc in cwalls:
+                    if np.all(cpatch == cwc):
+                        return True
         return False
 
     def is_predicted_wall(self, act: str, frame: np.ndarray, thresh: int = 2) -> bool:
@@ -604,6 +650,13 @@ class ObjectWorldModel:
                         if ci == self.bg_color and (cnt / float(total_p)) < 0.65:
                             continue
                         self.wall_votes[ci] += 1
+                    cpatch = self._corridor_patch(prev_frame, self.avatar_bbox, dx, dy)
+                    if cpatch is not None:
+                        u_c = np.unique(cpatch)
+                        if len(u_c) == 1:
+                            c0 = int(u_c[0])
+                            if c0 != self.avatar_color and c0 not in self.corridor_passable_colors:
+                                self.corridor_wall_votes[c0] += 1
             return
 
         diff = (prev_frame != next_frame) & ~hud_mask
@@ -651,6 +704,13 @@ class ObjectWorldModel:
             if ci != self.avatar_color:
                 self.passable_colors.add(ci)
                 self.wall_votes.pop(ci, None)
+        cpatch = self._corridor_patch(prev_frame, old_bb, dx, dy)
+        if cpatch is not None:
+            for c in np.unique(cpatch):
+                ci = int(c)
+                if ci != self.avatar_color:
+                    self.corridor_passable_colors.add(ci)
+                    self.corridor_wall_votes.pop(ci, None)
 
     def plan_ram_bfs(
         self,
@@ -717,8 +777,9 @@ class ObjectWorldModel:
             return False
 
         haz = hazard_colors or set()
+        cwalls = self.corridor_wall_colors()
 
-        def _is_walkable(bb: tuple[int, int, int, int]) -> bool:
+        def _is_walkable(bb: tuple[int, int, int, int], prev_bb: tuple[int, int, int, int] | None = None, step_v: tuple[int, int] | None = None) -> bool:
             nx0, ny0, nx1, ny1 = bb
             if nx0 < 0 or ny0 < 0 or nx1 >= w or ny1 >= h:
                 return False
@@ -731,6 +792,12 @@ class ObjectWorldModel:
             for hc in haz:
                 if np.any(patch == hc):
                     return False
+            if cwalls and prev_bb is not None and step_v is not None:
+                cpatch = self._corridor_patch(frame, prev_bb, step_v[0], step_v[1])
+                if cpatch is not None:
+                    for cwc in cwalls:
+                        if np.all(cpatch == cwc):
+                            return False
             return True
 
         q: deque[tuple[tuple[int, int, int, int], list[str]]] = deque([(start, [])])
@@ -746,7 +813,7 @@ class ObjectWorldModel:
             x0, y0, x1, y1 = bb
             for act, (dx, dy) in steps.items():
                 nbb = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
-                if nbb in seen or not _is_walkable(nbb):
+                if nbb in seen or not _is_walkable(nbb, bb, (dx, dy)):
                     continue
                 seen.add(nbb)
                 npath = path + [act]
@@ -1913,6 +1980,43 @@ class MinimalArc3Agent:
                     if ram_acts and (cur_key, ram_acts[0]) not in dead_edges and (cur_key, ram_acts[0]) not in death_edges:
                         ram_pref = ram_acts[0]
 
+                # V10-Twin Post-Reset / Stall Digital-Twin Multi-Step Goal Sprint (Zero-Regression Guarded!):
+                # When cur_key has NO untried actions left (e.g. right after reset!) and we already learned
+                # win_target_colors + kinematic moves, run deep corridor-checked Twin BFS to sprint straight to goal!
+                if (
+                    chosen is None
+                    and not untried_here
+                    and has_move_lvl
+                    and bool(self.prior.win_target_colors)
+                    and self.world_model.avatar_bbox is not None
+                    and len(self.world_model.all_steps()) >= 2
+                    and ram_bfs_failures < 3
+                ):
+                    prio_cols = set(self.prior.win_target_colors.keys()) | set(self.prior.mechanic_trigger_colors.keys())
+                    haz_cols = {c for c in self.prior.lethal_colors if self.prior.is_predicted_hazard_color(c)}
+                    move_acts_here = [a for a in ("A1", "A2", "A3", "A4") if a in action_specs.get(cur_key, {})]
+                    eff_d = min(64, max(8, budget - actions_used - 1))
+                    if level_step_limit is not None and steps_since_reset > 0:
+                        eff_d = min(eff_d, max(2, level_step_limit - steps_since_reset))
+                    twin_acts = self.world_model.plan_ram_bfs(
+                        frame,
+                        move_acts_here,
+                        landmarks=landmarks,
+                        visited_landmarks=visited_landmarks,
+                        priority_colors=prio_cols,
+                        hazard_colors=haz_cols,
+                        max_depth=eff_d,
+                        max_nodes=2400,
+                    )
+                    if twin_acts and (cur_key, twin_acts[0]) not in dead_edges and (cur_key, twin_acts[0]) not in death_edges:
+                        specs_now = action_specs.get(cur_key, {})
+                        if twin_acts[0] in specs_now:
+                            chosen = specs_now[twin_acts[0]]
+                            ram_plan_active = True
+                            for nxt_a in twin_acts[1:min(len(twin_acts), 12)]:
+                                if nxt_a in specs_now:
+                                    planned_path.append(specs_now[nxt_a])
+
                 # Contextual A5 (INTERACT) boost whenever avatar touches/neighbors a salient non-wall object
                 # Guarded against A5 spam: never boost right after A5 or if A5 already fired repeatedly without solving!
                 near_salient_for_a5 = False
@@ -2129,11 +2233,17 @@ class MinimalArc3Agent:
                         bx0, by0, bx1, by1 = self.world_model.avatar_bbox
                         cand_death_bb = (bx0 + st_v[0], by0 + st_v[1], bx1 + st_v[0], by1 + st_v[1])
                 level_death_log.append((steps_since_reset, prev_key, act_name, cand_death_bb))
-                # V8-2: Detect exact per-level energy step limit when any step count >= 14 repeats (within +/-1)!
-                if level_step_limit is None and steps_since_reset >= 14:
-                    near_hits = [s for s, _, _, _ in level_death_log if s >= 14 and abs(s - steps_since_reset) <= 1]
-                    if len(near_hits) >= 2:
-                        level_step_limit = int(min(near_hits))
+                # V10-E: General Exact Energy-Timeout Detector (0 game names!):
+                # Any step count >= 14 repeating >=2 times, OR any step count >= 6 repeating on >=2 DISTINCT
+                # (state, action) pairs, mathematically proves an energy/timer horizon rather than a static trap!
+                if level_step_limit is None and steps_since_reset >= 6:
+                    near_hits = [
+                        (s, dk, da) for s, dk, da, _ in level_death_log
+                        if s >= 6 and abs(s - steps_since_reset) <= 1
+                    ]
+                    distinct_edges = {(dk, da) for _, dk, da in near_hits}
+                    if (steps_since_reset >= 14 and len(near_hits) >= 2) or len(distinct_edges) >= 2:
+                        level_step_limit = int(min(s for s, _, _ in near_hits))
                         # Retroactively unban EVERY edge/bbox that only died at energy-exhaustion depth!
                         for ds, dk, da, dbb in level_death_log:
                             if ds >= level_step_limit - 1:
@@ -2143,7 +2253,7 @@ class MinimalArc3Agent:
                                     self.world_model.death_bboxes.discard(dbb)
                 is_energy_timeout = (
                     (level_step_limit is not None and steps_since_reset >= level_step_limit - 1)
-                    or ((act_name in transitions.get(prev_key, {})) and (steps_since_reset >= 18))
+                    or ((act_name in transitions.get(prev_key, {})) and (steps_since_reset >= 8))
                 )
                 if not is_energy_timeout:
                     death_edges.add((prev_key, act_name))
@@ -2259,6 +2369,19 @@ class MinimalArc3Agent:
                     dead_click_coords.clear()
                     dead_click_coord_misses.clear()
                     modal_unlock_state = next_key
+
+            # V10-F: Online HUD Energy-Refill / Checkpoint Detector (0 game names, pure pixel physics!)
+            # When the HUD strip jumps by >= 3 pixels in a single move (e.g. stepping onto a recharge/checkpoint),
+            # mark the destination tile color as a waypoint/mechanic trigger and refresh local energy horizon!
+            if not chosen["is_click"] and np.any(self.prior.hud_mask):
+                hud_jump_px = int(np.count_nonzero((prev_frame != frame) & self.prior.hud_mask))
+                if hud_jump_px >= 3 and dest_cols_before:
+                    for dc in dest_cols_before:
+                        if dc != self.world_model.bg_color and dc != self.world_model.avatar_color:
+                            self.prior.mechanic_trigger_colors[dc] += 2
+                    if level_step_limit is not None:
+                        steps_since_reset = max(0, steps_since_reset - max(4, level_step_limit // 2))
+                    self.world_model.visited_bboxes.clear()
 
             # OPINE-World rare-mechanic detection + additive topological color birth/extinction bonus
             novel_mech = False

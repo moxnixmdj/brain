@@ -1687,6 +1687,42 @@ DARK_ENGINE_CATALOG: dict[str, dict[str, str]] = {
         "entrypoint": "propose",
         "domain": "hle_retrieval",
     },
+    # --- Phase 1 Excavated & Unified Mega-Organs (previously dormant) ---
+    "guarded_meaning_ir": {
+        "module": "canonical.swe_kernel.guarded_meaning_ir_v1",
+        "entrypoint": "lower_python",
+        "domain": "swe_synthesis",
+    },
+    "differential_witness_inversion": {
+        "module": "canonical.swe_kernel.differential_witness_inversion_v1",
+        "entrypoint": "synthesize_live_differential_witness_repairs_in_ram",
+        "domain": "swe_repair",
+    },
+    "meta_circular_organ_graph": {
+        "module": "canonical.swe_kernel.meta_circular_organ_graph_v1",
+        "entrypoint": "MetaCircularOrganGraph",
+        "domain": "continual_learning",
+    },
+    "epistemic_doc_compiler_agent": {
+        "module": "canonical.runtime.epistemic_doc_compiler_agent_v1",
+        "entrypoint": "compile_cli_help_to_contracts",
+        "domain": "cli_os_agent",
+    },
+    "epistemic_spec_synthesizer": {
+        "module": "canonical.runtime.epistemic_spec_synthesizer_v1",
+        "entrypoint": "synthesize_and_verify_spec",
+        "domain": "swe_synthesis",
+    },
+    "zero_llm_operator_planner": {
+        "module": "canonical.runtime.sovereign_zero_llm_planner_v1",
+        "entrypoint": "SovereignZeroLLMPlanner",
+        "domain": "world_model",
+    },
+    "hle_exact_cas_solver": {
+        "module": "canonical.runtime.hle_exact_cas_solver_v1",
+        "entrypoint": "propose",
+        "domain": "reasoning_hle",
+    },
 }
 
 
@@ -3651,7 +3687,11 @@ def _generate_output_residual_repairs(
         if isinstance(a, (int, float)) and isinstance(e, (int, float))
         and not isinstance(a, bool) and not isinstance(e, bool)
     ]
-    seq_pairs = [(ar, a, e) for ar, a, e in residuals if isinstance(a, list) and isinstance(e, list)]
+    seq_pairs = [
+        (ar, list(a), list(e))
+        for ar, a, e in residuals
+        if isinstance(a, (list, tuple)) and isinstance(e, (list, tuple))
+    ]
     bool_pairs = [(a, e) for _, a, e in residuals if isinstance(a, bool) and isinstance(e, bool)]
 
     # 1. String literal & transform backpropagation
@@ -3833,6 +3873,112 @@ def _generate_output_residual_repairs(
                         mod = _replace_idx(idx, nf)
                         if mod is not None and not _emit(mod, "residual_append_last_input", int(getattr(fn_node, "lineno", 0))):
                             return out
+        # Stride-subsequence sort backpropagation (`rv[::k] = sorted(rv[::k])` inferred from witness indices!)
+        for stride_k in (2, 3, 4, 5):
+            for rev_flag in (False, True):
+                try:
+                    ok_stride = all(
+                        len(a) == len(e)
+                        and len(a) >= stride_k
+                        and all(a[i] == e[i] for i in range(len(a)) if i % stride_k != 0)
+                        and sorted(a[::stride_k], reverse=rev_flag) == e[::stride_k]
+                        for _, a, e in seq_pairs
+                    )
+                except Exception:
+                    ok_stride = False
+                if ok_stride:
+                    for idx, fn_node in enumerate(all_nodes):
+                        if isinstance(fn_node, _ast.FunctionDef) and fn_node.body:
+                            if isinstance(fn_node.body[-1], _ast.Return) and isinstance(fn_node.body[-1].value, _ast.Name):
+                                rv_name = fn_node.body[-1].value.id
+                                nf = _copy.deepcopy(fn_node)
+                                slc = _ast.Slice(lower=None, upper=None, step=_ast.Constant(value=stride_k))
+                                sub_store = _ast.Subscript(value=_ast.Name(id=rv_name, ctx=_ast.Load()), slice=slc, ctx=_ast.Store())
+                                sub_load = _ast.Subscript(value=_ast.Name(id=rv_name, ctx=_ast.Load()), slice=_copy.deepcopy(slc), ctx=_ast.Load())
+                                kw = [_ast.keyword(arg="reverse", value=_ast.Constant(value=True))] if rev_flag else []
+                                sort_stmt = _ast.Assign(
+                                    targets=[sub_store],
+                                    value=_ast.Call(func=_ast.Name(id="sorted", ctx=_ast.Load()), args=[sub_load], keywords=kw),
+                                )
+                                nf.body.insert(-1, sort_stmt)
+                                mod = _replace_idx(idx, nf)
+                                if mod is not None and not _emit(mod, f"residual_stride_sort_{stride_k}", int(getattr(fn_node, "lineno", 0))):
+                                    return out
+
+    # 3b. Membership-set + boundary-element coupled count residual backpropagation
+    # General rule: when scalar count residuals over string inputs consistently over-count
+    # (`actual > expected`), test pruning any interior-occurring char class from a string membership
+    # literal, BOTH standalone and coupled with an end/start boundary guard (`if s and s[-1] in ...`).
+    str_count_res = [
+        (ar[0], int(a), int(e))
+        for ar, a, e in residuals
+        if ar and isinstance(ar[0], str) and len(ar[0]) >= 2
+        and isinstance(a, int) and isinstance(e, int) and not isinstance(a, bool) and not isinstance(e, bool)
+        and a > e
+    ]
+    if str_count_res:
+        # Find characters appearing strictly inside ALL over-counted strings (not solely at last index)
+        interior_sets = [{c.lower() for c in s[:-1]} for s, _, _ in str_count_res]
+        shared_interior = set.intersection(*interior_sets) if interior_sets else set()
+        for lit_idx, lit_node in enumerate(all_nodes):
+            if isinstance(lit_node, _ast.Constant) and isinstance(lit_node.value, str) and 2 <= len(lit_node.value) <= 32:
+                lit_s = lit_node.value
+                cand_chars = [ch for ch in sorted(shared_interior) if ch in lit_s.lower()]
+                for ch in cand_chars[:4]:
+                    ch_pair = "".join(sorted({ch.lower(), ch.upper()})) if ch.isalpha() else ch
+                    pruned = "".join(c for c in lit_s if c.lower() != ch)
+                    if not pruned or pruned == lit_s:
+                        continue
+                    # (a) Pure pruned string literal
+                    mod_p = _replace_idx(lit_idx, _ast.Constant(value=pruned))
+                    if mod_p is not None and not _emit(mod_p, "residual_membership_prune", int(getattr(lit_node, "lineno", 0))):
+                        return out
+                    # (b) Coupled edit: prune interior membership + conditional boundary increment
+                    if mod_p is not None:
+                        for b_idx_expr, b_lbl in (
+                            (_ast.Constant(value=-1), "end"),
+                            (_ast.Constant(value=0), "start"),
+                        ):
+                            mod_c = _copy.deepcopy(mod_p)
+                            for fn_n in _ast.walk(mod_c):
+                                if (
+                                    isinstance(fn_n, _ast.FunctionDef)
+                                    and fn_n.args.args
+                                    and fn_n.body
+                                    and isinstance(fn_n.body[-1], _ast.Return)
+                                    and isinstance(fn_n.body[-1].value, _ast.Name)
+                                ):
+                                    p0 = fn_n.args.args[0].arg
+                                    rv_n = fn_n.body[-1].value.id
+                                    guard = _ast.If(
+                                        test=_ast.BoolOp(
+                                            op=_ast.And(),
+                                            values=[
+                                                _ast.Name(id=p0, ctx=_ast.Load()),
+                                                _ast.Compare(
+                                                    left=_ast.Subscript(
+                                                        value=_ast.Name(id=p0, ctx=_ast.Load()),
+                                                        slice=_copy.deepcopy(b_idx_expr),
+                                                        ctx=_ast.Load(),
+                                                    ),
+                                                    ops=[_ast.In()],
+                                                    comparators=[_ast.Constant(value=ch_pair)],
+                                                ),
+                                            ],
+                                        ),
+                                        body=[
+                                            _ast.AugAssign(
+                                                target=_ast.Name(id=rv_n, ctx=_ast.Store()),
+                                                op=_ast.Add(),
+                                                value=_ast.Constant(value=1),
+                                            )
+                                        ],
+                                        orelse=[],
+                                    )
+                                    fn_n.body.insert(-1, guard)
+                                    break
+                            if not _emit(mod_c, f"residual_membership_boundary_{b_lbl}", int(getattr(lit_node, "lineno", 0))):
+                                return out
 
     # 4. Boolean polarity residual backpropagation
     if bool_pairs and all(a == (not e) for a, e in bool_pairs):
@@ -3854,6 +4000,7 @@ class UnifiedFastSpine:
         self.use_micro_backend = bool(use_micro_backend)
         self._verified_donor_pairs: list[tuple[str, str, str]] = []
         self._subtree_store: Any = None
+        self._specialist_bus: Any = None
         self._learned_repos: set[str] = set()
         self.dark_registry = DarkCapabilityRegistry()
         self._cst_store: Any = None
@@ -3868,6 +4015,12 @@ class UnifiedFastSpine:
             from canonical.swe_kernel.minimal_subtree_transfer_v1 import MinimalSubtreeTransferStore
             self._subtree_store = MinimalSubtreeTransferStore(allow_one_scope_hole=True)
         return self._subtree_store
+
+    def get_specialist_bus(self) -> Any:
+        if self._specialist_bus is None:
+            from canonical.swe_kernel.minimal_epistemic_core_v1 import CompactSpecialistBus
+            self._specialist_bus = CompactSpecialistBus(subtree_store=self._get_subtree_store())
+        return self._specialist_bus
 
     def learn_from_repo_history(
         self,
@@ -4555,33 +4708,37 @@ class UnifiedFastSpine:
                                     "model_calls": PRODUCER_MODEL_CALLS,
                                 }
 
-        # Stage 4: Optional LocalMicroModelBackend proposals
+        # Stage 4: Optional CompactSpecialistBus (SWE-Protégé verified residual gate + Futamura Rung-2 -> Rung-0)
         micro_tested = 0
         use_micro = self.use_micro_backend if use_micro_backend is None else bool(use_micro_backend)
         if use_micro:
             try:
-                backend = LocalMicroModelBackend()
-                for cand_src in backend.propose_python_patches(source, test_code, n_samples=4):
-                    if not cand_src or cand_src in seen_src:
-                        continue
-                    seen_src.add(cand_src)
+                bus = self.get_specialist_bus()
+                bus_res = bus.solve_or_crystallize_python_patch(
+                    source,
+                    test_code,
+                    timeout_s=timeout_s,
+                    n_samples=4,
+                )
+                if bus_res.get("fixed") and bus_res.get("source"):
+                    cand_src = str(bus_res["source"])
                     micro_tested += 1
-                    if FastCoWVerifier.run_isolated(cand_src, test_code, timeout_s=timeout_s).passed:
-                        self._record_verified_fix(source, cand_src)
-                        return {
-                            "schema": SCHEMA,
-                            "fixed": True,
-                            "method": "LOCAL_MICRO_BACKEND_COW_V1",
-                            "op_kind": "local_micro_backend",
-                            "source": cand_src,
-                            "candidates_tested": subtree_tested + induced_tested + prior_tested + splices_tested + micro_tested,
-                            "subtree_candidates_tested": subtree_tested,
-                            "induced_candidates_tested": induced_tested,
-                            "splices_tested": splices_tested,
-                            "test_strength": strength,
-                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                            "model_calls": PRODUCER_MODEL_CALLS,
-                        }
+                    self._record_verified_fix(source, cand_src)
+                    return {
+                        "schema": SCHEMA,
+                        "fixed": True,
+                        "method": f"COMPACT_SPECIALIST_BUS__{bus_res.get('rung', 'RUNG_2')}",
+                        "op_kind": "compact_specialist_bus",
+                        "source": cand_src,
+                        "crystallized_new_rules": int(bus_res.get("crystallized_new_rules", 0)),
+                        "candidates_tested": subtree_tested + induced_tested + prior_tested + splices_tested + micro_tested,
+                        "subtree_candidates_tested": subtree_tested,
+                        "induced_candidates_tested": induced_tested,
+                        "splices_tested": splices_tested,
+                        "test_strength": strength,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                        "model_calls": int(bus_res.get("neural_calls_used", 0)),
+                    }
             except Exception:
                 pass
 
@@ -4601,7 +4758,7 @@ class UnifiedFastSpine:
         }
 
     # ------------------------------------------------------------------
-    # Multi-File Repo Fast-Path (BM25 + ProducerLineage + CoW Repair)
+    # Multi-File Repo Fast-Path (BM25 + ProducerLineage + Neighbor-Test + Closed-Loop Multi-File)
     # ------------------------------------------------------------------
     def repair_repo_fast(
         self,
@@ -4614,8 +4771,11 @@ class UnifiedFastSpine:
         timeout_s: float = 0.12,
         donor_pairs: Sequence[tuple[str, str, str]] | None = None,
         apply_patch: bool = False,
+        verify_neighbor_tests: bool = True,
+        allow_multifile: bool = True,
     ) -> dict[str, Any]:
-        """End-to-end fast-path over ANY size Python repo (replaces the old <=3-file ceiling)."""
+        """End-to-end fast-path over ANY size Python repo with Neighbor-Test regression gating
+        and automatic multi-file closed-loop fallback (`solve_repository_closed_loop`)."""
         t0 = time.perf_counter()
         root = pathlib.Path(repo_root).resolve()
         # Pre-task active instant learning: mine `.git` commits into originating AST subtree rules once per repo
@@ -4668,6 +4828,12 @@ class UnifiedFastSpine:
 
         test_rel = test_paths[0]
         test_src = (root / test_rel).read_text(encoding="utf-8", errors="replace")
+        # Collect all sibling test files for neighbor-test regression checking
+        all_repo_tests = sorted(
+            p.relative_to(root).as_posix()
+            for p in root.rglob("*.py")
+            if ".git" not in p.parts and (p.name.startswith("test_") or p.name.endswith("_test.py"))
+        )
         # Strip relative/module import of the candidate file when running in-process CoW exec
         for rel_sp in src_paths[:max_files]:
             sp = root / rel_sp
@@ -4690,6 +4856,27 @@ class UnifiedFastSpine:
             )
             if r.get("fixed") and r.get("source"):
                 patched_src = str(r["source"])
+                neighbor_report: dict[str, Any] | None = None
+                if verify_neighbor_tests and len(all_repo_tests) >= 2:
+                    try:
+                        import sys as _sys
+                        nb = self.verify_patch_with_neighbor_tests(
+                            root,
+                            rel_sp,
+                            [_sys.executable, "-m", "pytest", "-q", test_rel],
+                            [patched_src],
+                            max_neighbors=6,
+                            timeout_s=10.0,
+                        )
+                        neighbor_report = {
+                            "selected": nb.get("selected_index") is not None,
+                            "neighbors_checked": len(nb.get("neighbor_tests") or []),
+                        }
+                        if nb.get("selected_index") is None:
+                            # Candidate broke a neighbor test -> reject & keep searching / escalate!
+                            continue
+                    except Exception:
+                        neighbor_report = None
                 if apply_patch:
                     sp.write_text(patched_src, encoding="utf-8")
                 return {
@@ -4699,6 +4886,8 @@ class UnifiedFastSpine:
                     "rule": str(r.get("op_kind") or "unified_fast_spine"),
                     "patched_file": rel_sp,
                     "patched_files": {rel_sp: patched_src},
+                    "multifile": False,
+                    "neighbor_test_gate": neighbor_report,
                     "failing_nodeid": test_rel,
                     "localized_files": src_paths[:max_files],
                     "producer_blame": loc["producer_blame"],
@@ -4709,6 +4898,241 @@ class UnifiedFastSpine:
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     "model_calls": PRODUCER_MODEL_CALLS,
                 }
+
+        # Phase 4 Multi-File Monotonic Worktree Repair + Closed-Loop Escalation:
+        # Copies repo into an isolated worktree (NEVER mutates source unless apply_patch=True),
+        # uses Ochiai differential trace hot lines + universal AST/CEGIS mutations, and advances
+        # monotonically across multiple files with strict zero-regression across ALL repo tests!
+        if allow_multifile:
+            try:
+                import os as _os
+                import shutil as _shutil
+                import subprocess as _sp
+                import sys as _sys
+                import tempfile as _tf
+                from canonical.swe_kernel.multistep_repo_closed_loop_solver_v1 import (
+                    localize_faults_by_differential_trace,
+                    solve_repository_closed_loop,
+                )
+                from canonical.swe_kernel.minimal_epistemic_core_v1 import PriorRepairEngine
+
+                eval_tests = all_repo_tests or test_paths
+                wt_env = {**_os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(root)}
+
+                _FAST_TEST_HARNESS = (
+                    "import importlib.util, pathlib, sys, unittest\n"
+                    "wt = pathlib.Path(sys.argv[1]).resolve()\n"
+                    "sys.path.insert(0, str(wt))\n"
+                    "p_n = f_n = 0\n"
+                    "for rel in sys.argv[2:]:\n"
+                    "    spec = importlib.util.spec_from_file_location('tmod_' + str(p_n + f_n), str(wt / rel))\n"
+                    "    mod = importlib.util.module_from_spec(spec)\n"
+                    "    try:\n"
+                    "        spec.loader.exec_module(mod)\n"
+                    "    except Exception:\n"
+                    "        f_n += 1; continue\n"
+                    "    for name, obj in list(vars(mod).items()):\n"
+                    "        if name.startswith('test_') and callable(obj):\n"
+                    "            try:\n"
+                    "                obj(); p_n += 1\n"
+                    "            except Exception:\n"
+                    "                f_n += 1\n"
+                    "        elif isinstance(obj, type) and issubclass(obj, unittest.TestCase) and obj is not unittest.TestCase:\n"
+                    "            for mn in dir(obj):\n"
+                    "                if mn.startswith('test_'):\n"
+                    "                    try:\n"
+                    "                        res = unittest.TestResult()\n"
+                    "                        obj(mn).run(res)\n"
+                    "                        if res.wasSuccessful(): p_n += 1\n"
+                    "                        else: f_n += 1\n"
+                    "                    except Exception:\n"
+                    "                        f_n += 1\n"
+                    "print(f'{p_n} {f_n}')\n"
+                )
+
+                def _run_worktree_tests(wt: pathlib.Path, *, full_pytest: bool = False) -> tuple[int, int]:
+                    """Return (passed_count, failed_count): ~20ms fast direct runner, pytest for final proof."""
+                    env_run = {**wt_env, "PYTHONPATH": str(wt)}
+                    if not full_pytest:
+                        try:
+                            proc = _sp.run(
+                                [_sys.executable, "-B", "-c", _FAST_TEST_HARNESS, str(wt), *eval_tests],
+                                cwd=str(wt),
+                                env=env_run,
+                                capture_output=True,
+                                text=True,
+                                timeout=3.0,
+                            )
+                            parts = (proc.stdout or "").strip().splitlines()
+                            if proc.returncode == 0 and parts:
+                                a_s, b_s = parts[-1].split()[:2]
+                                pn, fn = int(a_s), int(b_s)
+                                if pn + fn > 0:
+                                    return pn, fn
+                        except Exception:
+                            pass
+                    proc = _sp.run(
+                        [_sys.executable, "-B", "-m", "pytest", "-q", "--tb=no", *eval_tests],
+                        cwd=str(wt),
+                        env=env_run,
+                        capture_output=True,
+                        text=True,
+                        timeout=6.0,
+                    )
+                    out_txt = (proc.stdout or "") + "\n" + (proc.stderr or "")
+                    m_p = re.search(r"(\d+)\s+passed", out_txt)
+                    m_f = re.search(r"(\d+)\s+(?:failed|error)", out_txt)
+                    passed_n = int(m_p.group(1)) if m_p else 0
+                    failed_n = int(m_f.group(1)) if m_f else (0 if proc.returncode == 0 else 999)
+                    return passed_n, failed_n
+
+                with _tf.TemporaryDirectory(prefix="brain_mf_wt_") as wt_dir:
+                    wt = pathlib.Path(wt_dir) / "repo"
+                    _shutil.copytree(
+                        root,
+                        wt,
+                        ignore=_shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "node_modules"),
+                    )
+                    cur_pass, cur_fail = _run_worktree_tests(wt)
+                    changed_files: dict[str, str] = {}
+                    steps_log: list[dict[str, Any]] = []
+                    engine_mf = PriorRepairEngine()
+                    t_mf0 = time.perf_counter()
+                    mf_budget_s = min(20.0, max(8.0, float(timeout_s) * 80.0))
+
+                    for step_i in range(max(2, min(4, len(src_paths) + 1))):
+                        if cur_fail == 0 or (time.perf_counter() - t_mf0) > mf_budget_s:
+                            break
+                        # Rank suspect files & hot lines by live Ochiai differential trace!
+                        hot_by_file: dict[str, set[int]] = {}
+                        ranked_files = list(src_paths[: max(4, max_files + 2)])
+                        try:
+                            tr = localize_faults_by_differential_trace(wt, test_files=eval_tests, timeout_s=4.0)
+                            och_files: list[str] = []
+                            for sus in (tr.get("suspects") or []):
+                                sf = str(sus.get("file") or "")
+                                if sf and (wt / sf).is_file():
+                                    if sf not in och_files:
+                                        och_files.append(sf)
+                                    hot_by_file.setdefault(sf, set()).update(int(x) for x in (sus.get("hot_lines") or []))
+                            if och_files:
+                                ranked_files = och_files + [f for f in ranked_files if f not in och_files]
+                        except Exception:
+                            pass
+
+                        improved_step = False
+                        for rel_f in ranked_files[:4]:
+                            if (time.perf_counter() - t_mf0) > mf_budget_s:
+                                break
+                            fp = wt / rel_f
+                            orig_f_src = fp.read_text(encoding="utf-8", errors="replace")
+                            focus = hot_by_file.get(rel_f) or None
+                            cands: list[dict[str, Any]] = []
+                            cands.extend(engine_mf.generate_candidates(orig_f_src, executed_lines=focus or set(), exc_line=0, exc_type="", max_candidates=28))
+                            cands.extend(_generate_universal_structural_repairs(orig_f_src, focus_lines=focus, max_candidates=36))
+                            seen_f: set[str] = {orig_f_src}
+                            best_cand: tuple[tuple[int, int], str, str] | None = None
+                            after_best = 0
+                            for c_obj in cands[:36]:
+                                if (time.perf_counter() - t_mf0) > mf_budget_s:
+                                    break
+                                c_src = str(c_obj.get("source") or "")
+                                if not c_src or c_src in seen_f:
+                                    continue
+                                seen_f.add(c_src)
+                                fp.write_text(c_src, encoding="utf-8")
+                                try:
+                                    p_n, f_n = _run_worktree_tests(wt)
+                                except Exception:
+                                    p_n, f_n = 0, 999
+                                # Strictly monotonic zero-regression acceptance!
+                                if f_n < cur_fail and p_n >= cur_pass:
+                                    score_t = (-f_n, p_n)
+                                    if best_cand is None or score_t > best_cand[0]:
+                                        best_cand = (score_t, c_src, str(c_obj.get("op_kind") or "ast_repair"))
+                                        after_best = 0
+                                    if f_n == 0:
+                                        break
+                                if best_cand is not None:
+                                    after_best += 1
+                                    if after_best >= 2:
+                                        break
+                            if best_cand is not None:
+                                (_, new_p), win_src, win_op = best_cand
+                                new_f = -best_cand[0][0]
+                                fp.write_text(win_src, encoding="utf-8")
+                                changed_files[rel_f] = win_src
+                                steps_log.append({"step": step_i + 1, "file": rel_f, "op": win_op, "passed": new_p, "failed": new_f})
+                                cur_pass, cur_fail = new_p, new_f
+                                improved_step = True
+                                break
+                            else:
+                                fp.write_text(orig_f_src, encoding="utf-8")
+                        if not improved_step:
+                            break
+
+                    if cur_fail == 0 and changed_files:
+                        # Final authoritative verification via full pytest across ALL repo tests!
+                        final_p, final_f = _run_worktree_tests(wt, full_pytest=True)
+                        if final_f == 0:
+                            if apply_patch:
+                                for rf, rsrc in changed_files.items():
+                                    (root / rf).write_text(rsrc, encoding="utf-8")
+                            first_file = next(iter(changed_files.keys()))
+                            return {
+                                "schema": SCHEMA,
+                                "repaired": True,
+                                "method": "UNIFIED_FAST_SPINE__MULTIFILE_MONOTONIC_WORKTREE_V1",
+                                "rule": "+".join(s["op"] for s in steps_log),
+                                "patched_file": first_file,
+                                "patched_files": changed_files,
+                                "multifile": len(changed_files) >= 2,
+                                "neighbor_test_gate": {"all_tests_green": True, "tests_passed": final_p, "tests_run": len(eval_tests)},
+                                "failing_nodeid": test_rel,
+                                "localized_files": src_paths[:max_files],
+                                "producer_blame": loc["producer_blame"],
+                                "multifile_report": {"steps": steps_log, "files_changed": sorted(changed_files.keys())},
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                                "model_calls": PRODUCER_MODEL_CALLS,
+                            }
+
+                # Secondary fallback: full closed-loop solver (signature choreography, RLock, etc.)
+                mf_timeout = min(20.0, max(8.0, float(timeout_s) * 60.0))
+                mf_res = solve_repository_closed_loop(
+                    root,
+                    goal=issue_text,
+                    test_files=eval_tests,
+                    apply_to_source=apply_patch,
+                    max_steps=5,
+                    beam_width=5,
+                    timeout_s=mf_timeout,
+                )
+                if mf_res.get("ok") and mf_res.get("verified"):
+                    changed = dict(mf_res.get("patched_files") or mf_res.get("changed_files") or {})
+                    if not changed and mf_res.get("final_files"):
+                        changed = dict(mf_res["final_files"])
+                    first_file = next(iter(changed.keys()), src_paths[0])
+                    return {
+                        "schema": SCHEMA,
+                        "repaired": True,
+                        "method": "UNIFIED_FAST_SPINE__MULTIFILE_CLOSED_LOOP_V1",
+                        "rule": str(mf_res.get("status") or "multifile_closed_loop"),
+                        "patched_file": first_file,
+                        "patched_files": changed,
+                        "multifile": len(changed) >= 2,
+                        "sabotage_verified": bool(mf_res.get("sabotage_control_passed", mf_res.get("verified", False))),
+                        "failing_nodeid": test_rel,
+                        "localized_files": src_paths[:max_files],
+                        "producer_blame": loc["producer_blame"],
+                        "multifile_report": {
+                            "steps": mf_res.get("steps_taken", mf_res.get("steps")),
+                            "files_changed": sorted(changed.keys()),
+                        },
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                        "model_calls": PRODUCER_MODEL_CALLS,
+                    }
+            except Exception:
+                pass
 
         return {
             "schema": SCHEMA,
@@ -5935,7 +6359,14 @@ class UnifiedFastSpine:
         if search_fn is not None:
             kwargs["search_fn"] = search_fn
         res = hle3.solve(**kwargs)
-        return {"schema": SCHEMA, "result": res, "model_calls": PRODUCER_MODEL_CALLS}
+        return {
+            "schema": SCHEMA,
+            "answer": None if res.get("abstained") else res.get("final_answer"),
+            "abstained": bool(res.get("abstained")),
+            "selected_lane": res.get("selected_lane"),
+            "result": res,
+            "model_calls": PRODUCER_MODEL_CALLS,
+        }
 
     # ------------------------------------------------------------------
     # Strike IV: Universal Instant-Learning Engine
@@ -6677,6 +7108,185 @@ class UnifiedFastSpine:
         "professional_finance_charts",
     )
 
+    # ------------------------------------------------------------------
+    # Phase 1: Unified Active Front Doors for Excavated Mega-Organs
+    # ------------------------------------------------------------------
+    def lower_and_anti_unify_meaning_ir(
+        self,
+        src_a: str,
+        src_b: str | None = None,
+        *,
+        filename_a: str = "a.py",
+        filename_b: str = "b.py",
+    ) -> dict[str, Any]:
+        """Lower code into Region-SSA Meaning IR + SemiPersistentEGraph + Stitch-style anti-unification."""
+        t0 = time.perf_counter()
+        from canonical.swe_kernel import guarded_meaning_ir_v1 as gmir
+
+        mod_a = gmir.lower_python(str(src_a), filename=filename_a)
+        g = gmir.SemiPersistentEGraph()
+        mod_b = None
+        anti_unified = None
+        funcs_a = getattr(mod_a, "functions", {}) or {}
+        if src_b is not None:
+            mod_b = gmir.lower_python(str(src_b), filename=filename_b)
+            funcs_b = getattr(mod_b, "functions", {}) or {}
+            if funcs_a and funcs_b:
+                qname_a = next(iter(funcs_a.keys()))
+                qname_b = next(iter(funcs_b.keys()))
+                term_a = gmir.function_term(mod_a, qname_a) if hasattr(gmir, "function_term") else funcs_a[qname_a].get("value")
+                term_b = gmir.function_term(mod_b, qname_b) if hasattr(gmir, "function_term") else funcs_b[qname_b].get("value")
+                try:
+                    anti_unified = gmir.anti_unify(term_a, term_b, g)
+                except Exception as exc:
+                    anti_unified = {"error": f"{type(exc).__name__}: {exc}"}
+        return {
+            "schema": SCHEMA,
+            "functions_a": sorted(funcs_a.keys()) if isinstance(funcs_a, dict) else [],
+            "functions_b": sorted((getattr(mod_b, "functions", {}) or {}).keys()) if mod_b is not None else [],
+            "anti_unified": anti_unified,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "model_calls": PRODUCER_MODEL_CALLS,
+        }
+
+    def compile_doc_and_cli_contracts(
+        self,
+        raw_text: str,
+        *,
+        binary: str = "tool",
+        subcommand: str = "",
+        kind: str = "cli",
+    ) -> dict[str, Any]:
+        """Compile --help / API docs / refusal outputs into executable contracts on the fly."""
+        t0 = time.perf_counter()
+        from canonical.runtime import epistemic_doc_compiler_agent_v1 as edca
+
+        k = str(kind or "cli").strip().lower()
+        if k == "http":
+            contracts = edca.compile_doc_to_http_contracts(str(raw_text))
+            payload: Any = [
+                {
+                    "method": getattr(c, "method", ""),
+                    "path": getattr(c, "path", ""),
+                    "params": list(getattr(c, "params", ()) or ()),
+                }
+                for c in contracts
+            ]
+        elif k == "refusal":
+            payload = edca.parse_refusal_surface(str(raw_text))
+        else:
+            c = edca.compile_cli_help_to_contracts(str(binary), str(raw_text), subcommand=str(subcommand))
+            opts = getattr(c, "options", ()) or ()
+            payload = {
+                "binary": getattr(c, "binary", binary),
+                "subcommand": getattr(c, "subcommand", subcommand),
+                "option_count": len(opts),
+                "options": [
+                    {
+                        "flags": list(getattr(o, "flags", ()) or ()),
+                        "takes_value": bool(getattr(o, "takes_value", False)),
+                    }
+                    for o in list(opts)[:40]
+                ],
+            }
+        return {
+            "schema": SCHEMA,
+            "kind": k,
+            "contract": payload,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "model_calls": PRODUCER_MODEL_CALLS,
+        }
+
+    def synthesize_live_differential_repairs(
+        self,
+        cow_root: str | pathlib.Path,
+        failing_tests: Sequence[str],
+        passing_tests: Sequence[str] = (),
+        *,
+        timeout_sec: float = 1.8,
+    ) -> dict[str, Any]:
+        """Run differential witness inversion in RAM over a CoW workspace."""
+        t0 = time.perf_counter()
+        from canonical.swe_kernel import differential_witness_inversion_v1 as dwi
+
+        repairs, explored = dwi.synthesize_live_differential_witness_repairs_in_ram(
+            pathlib.Path(cow_root),
+            list(failing_tests),
+            list(passing_tests),
+            timeout_sec=float(timeout_sec),
+        )
+        return {
+            "schema": SCHEMA,
+            "repairs_found": len(repairs),
+            "explored_candidates": int(explored),
+            "repairs": [
+                {"files": sorted(r[0].keys()), "method": str(r[1]), "summary": str(r[2])[:160]}
+                for r in repairs[:10]
+            ],
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "model_calls": PRODUCER_MODEL_CALLS,
+        }
+
+    def crystallize_and_verify_memory(
+        self,
+        operation: str,
+        payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Execute verification-first memory crystallization and drift detection."""
+        t0 = time.perf_counter()
+        from canonical.swe_kernel import canonical_memory_crystallizer_v1 as cmc
+
+        if not hasattr(self, "_verified_memory_bus"):
+            self._verified_memory_bus = cmc.VerificationFirstMemoryBus()
+        res = cmc.execute_memory_operation(self._verified_memory_bus, str(operation), payload or {})
+        return {
+            "schema": SCHEMA,
+            "operation": str(operation),
+            "result": res,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "model_calls": PRODUCER_MODEL_CALLS,
+        }
+
+    def synthesize_greenfield_spec(
+        self,
+        workspace: str | pathlib.Path,
+        instruction: str,
+        *,
+        memory: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Synthesize and execute-verify a greenfield specification via epistemic_spec_synthesizer_v1."""
+        t0 = time.perf_counter()
+        from canonical.runtime import epistemic_spec_synthesizer_v1 as ess
+
+        res = ess.synthesize_and_verify_spec(pathlib.Path(workspace), str(instruction), memory=memory)
+        return {
+            "schema": SCHEMA,
+            "result": res,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "model_calls": PRODUCER_MODEL_CALLS,
+        }
+
+    def organ_graph_discriminate(
+        self,
+        hypotheses: Sequence[Any] = (),
+        examples: Sequence[tuple[tuple[Any, ...], Any]] = (),
+    ) -> dict[str, Any]:
+        """Compute minimal discriminating input via meta_circular_organ_graph_v1."""
+        t0 = time.perf_counter()
+        from canonical.swe_kernel import meta_circular_organ_graph_v1 as mcog
+
+        graph = mcog.MetaCircularOrganGraph()
+        disc = None
+        if hypotheses:
+            disc = mcog.synthesize_discriminating_input(list(hypotheses), list(examples))
+        return {
+            "schema": SCHEMA,
+            "organ_graph_ready": graph is not None,
+            "discriminating_input": disc,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "model_calls": PRODUCER_MODEL_CALLS,
+        }
+
     def dispatch_typed_capability(
         self,
         family: str,
@@ -6697,7 +7307,18 @@ class UnifiedFastSpine:
 
         if fam == "code_repair":
             lang = str(payload.get("language") or "python").lower()
-            if lang in ("js", "javascript", "ts", "typescript"):
+            if "src_a" in payload:
+                res = self.lower_and_anti_unify_meaning_ir(
+                    str(payload["src_a"]),
+                    payload.get("src_b"),
+                )
+            elif "instruction" in payload and "workspace" in payload:
+                res = self.synthesize_greenfield_spec(
+                    payload["workspace"],
+                    str(payload["instruction"]),
+                    memory=payload.get("memory"),
+                )
+            elif lang in ("js", "javascript", "ts", "typescript"):
                 res = self.repair_js_repo_fast(
                     payload["repo_root"],
                     payload["test_file"],
@@ -6719,7 +7340,12 @@ class UnifiedFastSpine:
                     top_functions=int(payload.get("top_functions", 10)),
                 )
         elif fam == "memory_continual":
-            if "episodes" in payload and "query" in payload:
+            if "memory_operation" in payload:
+                res = self.crystallize_and_verify_memory(
+                    str(payload["memory_operation"]),
+                    payload.get("memory_payload"),
+                )
+            elif "episodes" in payload and "query" in payload:
                 res = self.compile_and_query_prose_memory(
                     payload["episodes"],
                     str(payload["query"]),
@@ -6731,15 +7357,24 @@ class UnifiedFastSpine:
                 res = self.answer_hybrid_memory(idx, str(payload.get("query") or ""), top_k=int(payload.get("top_k", 10)))
         elif fam == "world_interaction":
             from canonical.runtime import epistemic_world_model_planner_v1 as ewmp
+            from canonical.runtime import sovereign_zero_llm_planner_v1 as szp
             from canonical.swe_kernel import minimal_arc3_agent_v1 as arc3
 
             res = {
                 "arc3_agent_ready": hasattr(arc3, "MinimalArc3Agent"),
                 "epistemic_world_model_ready": hasattr(ewmp, "Affordance"),
+                "zero_llm_planner_ready": hasattr(szp, "SovereignZeroLLMPlanner"),
                 "mode": str(payload.get("mode") or "arc3_and_world_model"),
             }
         elif fam == "cli_os_agent":
-            if "command_prefix" in payload and "probes" in payload:
+            if "help_text" in payload:
+                res = self.compile_doc_and_cli_contracts(
+                    str(payload["help_text"]),
+                    binary=str(payload.get("binary") or "tool"),
+                    subcommand=str(payload.get("subcommand") or ""),
+                    kind=str(payload.get("kind") or "cli"),
+                )
+            elif "command_prefix" in payload and "probes" in payload:
                 res = self.probe_cli_refusal_surface(
                     payload["command_prefix"],
                     payload["probes"],

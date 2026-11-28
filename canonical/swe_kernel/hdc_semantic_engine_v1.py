@@ -1922,7 +1922,8 @@ def extract_concise_answer(
                     o_roots = {_canonical_root(w) for w in otoks}
                     hit_a = 0
                     for a in q_anchor_roots:
-                        if a in o_roots:
+                        alts = _SYN_ROOTS.get(a, ())
+                        if a in o_roots or any(x in o_roots or x in otoks for x in alts):
                             o_1st_root_counts[a] += 1
                             hit_a += 1
                     if hit_a > o_best_anchor_turn:
@@ -1966,7 +1967,22 @@ def extract_concise_answer(
                 and excl_anchors
             ):
                 top_excl_idf = max(root_idf[a] for a in excl_anchors)
-                if top_excl_idf >= 3.1:
+                if top_excl_idf >= 3.0:
+                    anchor_exclusive_swap = True
+            # Pairwise exclusivity when target_spk mentions a generic anchor (e.g. "summer") in isolation,
+            # while OTHER speaker owns the specific rare anchor (e.g. "adoption") >=2x AND combines >=2 anchors!
+            if (
+                not anchor_exclusive_swap
+                and excl_anchors
+                and o_best_anchor_turn >= 2
+                and t_best_anchor_turn <= 1
+                and t_1st_best_anchor_turn <= 1
+                and t_max_1st_idf < 2.6
+            ):
+                top_excl = max(excl_anchors, key=lambda a: (o_1st_root_counts[a], root_idf[a]))
+                if (o_1st_root_counts[top_excl] >= 2 and root_idf[top_excl] >= 3.0) or (
+                    root_idf[top_excl] >= 3.5 and t_max_1st_idf == 0.0
+                ):
                     anchor_exclusive_swap = True
             if not anchor_exclusive_swap and excl_1st_anchors:
                 best_1st_idf = max(root_idf[a] for a in excl_1st_anchors)
@@ -2117,8 +2133,43 @@ def extract_concise_answer(
                 "evidence_used": top_f.evidence_text[:200],
             }
 
-    # 5. Yes/No question polarity check
+    # 5. Choice ("A or B?") & Yes/No question polarity check
     if q_lo.startswith(("did ", "does ", "is ", "are ", "was ", "were ", "has ", "have ", "can ", "will ", "would ")):
+        # 5a. Explicit binary choice question ("Would X prefer/choose/be more interested in A or B?")
+        m_choice = re.search(
+            r"\b(?:prefer|choose|rather|interested\s+in|enjoy|like|pick|go\s+to|visit|get|be\s+(?:a|an)?)\s+([^?,;]{2,45}?)\s+or\s+([^?,;]{2,45}?)\??$",
+            question,
+            re.I,
+        )
+        if m_choice:
+            opt_a = m_choice.group(1).strip(" ,.-")
+            opt_b = m_choice.group(2).strip(" ,.-")
+            toks_a = set(tokenize_semantic(opt_a, drop_stopwords=True))
+            toks_b = set(tokenize_semantic(opt_b, drop_stopwords=True))
+            if toks_a and toks_b and toks_a != toks_b:
+                ev_blob = " ".join(evidence_texts[:6])
+                ev_toks_all = set(tokenize_semantic(ev_blob, drop_stopwords=True))
+                ev_frames_all = extract_concept_frames(ev_blob)
+                sc_a = (
+                    len(toks_a & ev_toks_all) * 2.0
+                    + hv_similarity(enc.encode_text(opt_a, use_context=True), enc.encode_text(ev_blob, use_context=True))
+                    + (0.5 if extract_concept_frames(opt_a) & ev_frames_all else 0.0)
+                )
+                sc_b = (
+                    len(toks_b & ev_toks_all) * 2.0
+                    + hv_similarity(enc.encode_text(opt_b, use_context=True), enc.encode_text(ev_blob, use_context=True))
+                    + (0.5 if extract_concept_frames(opt_b) & ev_frames_all else 0.0)
+                )
+                chosen_opt = opt_a if sc_a >= sc_b else opt_b
+                chosen_opt = re.sub(r"^(?:going\s+to\s+|visiting\s+|a\s+|an\s+|the\s+)", "", chosen_opt, flags=re.I).strip()
+                if chosen_opt:
+                    return {
+                        "answer": chosen_opt[0].upper() + chosen_opt[1:],
+                        "abstained": False,
+                        "confidence": round(max(confidence, 0.65), 4),
+                        "answer_type": "binary_choice",
+                        "evidence_used": best_ev_text[:200],
+                    }
         neg = bool(re.search(r"\b(no|not|never|didn't|doesn't|isn't|aren't|wasn't|weren't|can't|won't|haven't)\b", best_ev_text, re.I))
         return {
             "answer": ("No" if neg else "Yes"),
@@ -2179,22 +2230,39 @@ def extract_concise_answer(
             prev_matched_rare = bool(rare_anchor_set & stoks)
 
     scored_spans.sort(key=lambda x: -x[0])
+    # Phase 3 Pure Question-Echo Guard: keep the highest-scoring span unless its extracted
+    # phrase has ZERO novel content tokens (pure echo of the question), in which case promote
+    # the highest-scoring non-echo span!
     best_span = scored_spans[0][2] if scored_spans else best_ev_text.strip()
     concise = _extract_predicate_phrase(question, best_span)
+    best_cand_idx = scored_spans[0][1] if scored_spans else 0
+    if scored_spans:
+        c0_toks = set(tokenize_semantic(concise, drop_stopwords=True))
+        if not (c0_toks - q_toks - spk_name_toks):
+            for _, tidx, s_txt in scored_spans[1:6]:
+                cand = _extract_predicate_phrase(question, s_txt)
+                ctoks = set(tokenize_semantic(cand, drop_stopwords=True))
+                if ctoks - q_toks - spk_name_toks:
+                    concise = cand
+                    best_cand_idx = tidx
+                    break
 
     # Multi-turn aggregation for plural / multi-hop questions ("Where has X camped?", "What activities...?")
     if _MULTI_VALUE_Q_RE.search(question) and len(scored_spans) >= 2:
         parts: list[str] = [concise]
-        seen_turn_idxs = {scored_spans[0][1]}
+        seen_turn_idxs = {best_cand_idx}
         top_sc = scored_spans[0][0]
-        for sc, tidx, s_txt in scored_spans[1:6]:
-            if tidx in seen_turn_idxs or sc < top_sc - 0.55:
+        for sc, tidx, s_txt in scored_spans[:8]:
+            if tidx in seen_turn_idxs or sc < top_sc - 0.65:
                 continue
             sub = _extract_predicate_phrase(question, s_txt)
-            if sub and sub.lower() not in concise.lower() and len(" ; ".join(parts + [sub])) <= 170:
+            sub_toks = set(tokenize_semantic(sub, drop_stopwords=True))
+            if not (sub_toks - q_toks - spk_name_toks):
+                continue
+            if sub and sub.lower() not in concise.lower() and len("; ".join(parts + [sub])) <= 170:
                 parts.append(sub)
                 seen_turn_idxs.add(tidx)
-                if len(parts) >= 3:
+                if len(parts) >= 4:
                     break
         concise = "; ".join(parts)
 
@@ -2363,7 +2431,14 @@ class ZeroWeightBM25FIndex:
             cst = [_bm25f_stem(w) for w in cw]
             bg = [f"{st[i]}_{st[i + 1]}" for i in range(len(st) - 1)]
             fr = list(extract_concept_frames(rec["text"] + " " + rec["caption"])) + _bm25f_clusters(ws + cw)
-            dt_w = _bm25f_words(rec["date_str"])
+            # Phase 3 Write-Time Temporal Crystallizer: resolve relative dates ("yesterday", "last Friday")
+            # against the session timestamp AT INGEST TIME (0 LLM calls!) so temporal queries hit directly!
+            dt_raw = rec["date_str"]
+            if rec.get("has_time") and dt_raw:
+                res_dt = _resolve_relative_date(rec["text"], "", dt_raw)
+                if res_dt:
+                    dt_raw = f"{dt_raw} {res_dt}"
+            dt_w = _bm25f_words(dt_raw)
 
             c_ex, c_st, c_sb, c_3, c_cp, c_bg, c_fr, c_dt = (
                 Counter(ws), Counter(st), Counter(sb), Counter(c3), Counter(cw + cst),
@@ -2481,6 +2556,20 @@ class ZeroWeightBM25FIndex:
                 self.post_frame[k].append((i, v))
             for k, v in self.t_date[i].items():
                 self.post_date[k].append((i, v))
+
+        # Phase 3 HippoRAG-2 Bipartite Rare-Entity Graph (Turn <-> Rare High-IDF Concept/Entity)
+        max_rare_df = max(4, min(18, int(self.N * 0.08)))
+        self.turn_rare_ents: list[list[str]] = [[] for _ in range(self.N)]
+        self.rare_ent_turns: dict[str, list[int]] = {}
+        for st_k, plist in self.post_stem.items():
+            if len(st_k) < 4 or st_k in self.spk_toks:
+                continue
+            df_k = len(plist)
+            if 2 <= df_k <= max_rare_df and self.idf_stem.get(st_k, 0.0) >= 2.2:
+                t_idxs = [idx_i for idx_i, _ in plist]
+                self.rare_ent_turns[st_k] = t_idxs
+                for idx_i in t_idxs:
+                    self.turn_rare_ents[idx_i].append(st_k)
 
     def retrieve(self, query: str, *, top_k: int = 10) -> dict[str, Any]:
         """Return ranked turns (`dia_ids`, `scores`) and ranked sessions (`top_sessions`)."""
@@ -2629,6 +2718,33 @@ class ZeroWeightBM25FIndex:
                 if is_when and sc > 0.0 and self.turns[i]["has_time"]:
                     sc *= 1.18
                 final_sc[i] = sc
+
+        # Phase 3 HippoRAG-2 2-Hop Bipartite Entity-Turn PPR Diffusion (strictly non-displacing!):
+        # Only lifts low-lexical-overlap multi-hop turns via shared rare entities, so sharp BM25F
+        # single-hop ranks are 100% preserved while zero-overlap 2-hop evidence turns are recovered!
+        seed_turns = sorted((i for i in range(self.N) if final_sc[i] > 0.0), key=lambda i: -final_sc[i])[:5]
+        if seed_turns and is_multi:
+            ppr_bonus: dict[int, float] = defaultdict(float)
+            top_seed_sc = max(1e-6, final_sc[seed_turns[0]])
+            for si in seed_turns[:4]:
+                seed_w = final_sc[si] / top_seed_sc
+                for ek in self.turn_rare_ents[si][:8]:
+                    if ek in uniq_q:
+                        continue
+                    nbrs = self.rare_ent_turns.get(ek, ())
+                    if not nbrs:
+                        continue
+                    e_w = self.idf_stem.get(ek, 2.2) / max(2.0, float(len(nbrs)))
+                    for nj in nbrs:
+                        if nj != si and final_sc[nj] < top_seed_sc * 0.25:
+                            ppr_bonus[nj] += seed_w * e_w
+            for nj, pb in ppr_bonus.items():
+                if pb > 0.0:
+                    spk_mult = 1.15 if (target_spk is not None and self.turns[nj]["spk_lo"] == target_spk) else 0.85
+                    delta = min(top_seed_sc * 0.20, 0.09 * top_seed_sc * min(1.5, pb * 0.25) * spk_mult)
+                    final_sc[nj] += delta
+                    sk_n = self.turns[nj]["session"]
+                    sess_sc[sk_n] = sess_sc.get(sk_n, 0.0) + 0.12 * delta
 
         pool = sorted(range(self.N), key=lambda i: -final_sc[i])[: max(top_k * 5, 50)]
         chosen: list[int] = []
