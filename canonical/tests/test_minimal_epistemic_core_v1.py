@@ -503,9 +503,9 @@ def test_master_plan_strikes_a_through_e_end_to_end():
 
     um = UnifiedModel(load_model())
 
-    # --- Strike A: DarkCapabilityRegistry (29/29 stdlib dark engines verified + live invoke) ---
+    # --- Strike A: DarkCapabilityRegistry (59/59 stdlib dark engines verified + live invoke) ---
     probe = um.unified_fast_probe_dark_engines()
-    assert probe["stdlib_engines_verified"] == probe["stdlib_engines_total"] == 29
+    assert probe["stdlib_engines_verified"] == probe["stdlib_engines_total"] >= 59
     assert probe["k3_model_calls"] == 0
     ans_shape = um.unified_fast_invoke_dark_engine("answer_shape", "When did Alice move to Austin?")
     assert ans_shape["engine"] == "answer_shape" and ans_shape["model_calls"] == 0
@@ -618,6 +618,151 @@ def test_master_plan_strikes_a_through_e_end_to_end():
     st_h = {"db": {"dec": [3, -2, 5]}, "fault": True}
     r_h = um.unified_fast_execute_workflow_graph("wf_test_v1", st_h, execs, bindings={"tbl": "dec"}, env_features=["rw_mode"])
     assert r_h["succeeded"] is True and st_h["sum"] == 10
+
+
+def test_four_strike_leapfrog_unification_and_instant_learning(tmp_path: pathlib.Path):
+    """Verify Strikes 1–4 end-to-end: 61-engine dark registry, universal AST transforms,
+    ARC-3 V6 shape-prototype memory, Popper relation composition + Ladderpath NCD + AgentRunbook
+    + global conjunctive speaker-swap verification, and Strike 4 solve_or_instant_learn compile-away."""
+    import numpy as np
+    from canonical.runtime.brain_unified_model_v1 import UnifiedModel, load_model
+    from canonical.swe_kernel.hdc_semantic_engine_v1 import (
+        PathHDKnowledgeGraph,
+        RandomIndexingEncoder,
+        ladderpath_ncd,
+    )
+    from canonical.swe_kernel.minimal_arc3_agent_v1 import MinimalArc3Agent
+    from canonical.swe_kernel.unified_fast_spine_v1 import DARK_ENGINE_CATALOG, UnifiedFastSpine
+
+    um = UnifiedModel(load_model())
+    spine = um.unified_fast_spine()
+
+    # --- Strike 1a & 1b: 61-engine dark registry + universal AST repair + domain front doors ---
+    assert len(DARK_ENGINE_CATALOG) >= 60
+    probe = um.unified_fast_probe_dark_engines()
+    assert probe["stdlib_engines_verified"] == probe["stdlib_engines_total"] >= 59 and probe["k3_model_calls"] == 0
+
+    # Universal tail_flush_append transform repairs loop-tail missing flush bug (0 LLM calls)
+    buggy_flush = (
+        "def wrap_chunks(text, cols):\n"
+        "    lines = []\n"
+        "    while len(text) > cols:\n"
+        "        lines.append(text[:cols])\n"
+        "        text = text[cols:]\n"
+        "    return lines\n"
+    )
+    rep = spine.repair_function_fast(
+        buggy_flush,
+        "assert wrap_chunks('abcdefg', 3) == ['abc', 'def', 'g']\nassert wrap_chunks('hi', 4) == ['hi']\n",
+        max_candidates=160,
+        timeout_s=0.22,
+        verify_test_strength=False,
+    )
+    assert rep["fixed"] is True and rep["model_calls"] == 0
+
+    # Domain front doors via UnifiedModel (0 LLM calls)
+    fin = um.unified_fast_finance_xbrl("What was Apple's revenue in FY2025?")
+    assert fin["k3_model_calls"] == 0 and isinstance(fin["xbrl_metric_aliases"], list) and len(fin["xbrl_metric_aliases"]) >= 1
+    art = tmp_path / "report.txt"
+    art.write_text("Executive Summary\nTotal revenue: $100M\n", encoding="utf-8")
+    gdp = um.unified_fast_gdpval_criteria(["File contains Executive Summary"], tmp_path)
+    assert gdp["k3_model_calls"] == 0 and gdp["criteria_total"] == 1
+    osw = um.unified_fast_osworld_overlay({"app": "calc"}, instruction="save spreadsheet")
+    assert osw["k3_model_calls"] == 0 and "decision" in osw
+    ab = um.unified_fast_automationbench_policy("List active workflows and save report")
+    assert ab["k3_model_calls"] == 0 and "action" in ab
+
+    # --- Strike 2: ARC-AGI-3 V6 Shape-Prototype Affordance Memory ---
+    agent = MinimalArc3Agent()
+    agent.prior.record_affordance("C:10:10:4", "C:4:S", "C:4", 12, shape_cls="SH:3x3:9", proto_cls="P:4:3x3:9")
+    assert (agent.prior.shape_eff_rate("SH:3x3:9", "P:4:3x3:9") or 0.0) > 0.70
+    assert (agent.prior.shape_eff_rate("SH:2x2:4", None)) is None
+
+    # --- Strike 3: Popper Relation Composition + Ladderpath NCD + AgentRunbook + Global Premise Verification ---
+    enc = RandomIndexingEncoder()
+    kg = PathHDKnowledgeGraph(enc)
+    kg.add_fact("alice", "works_at", "acme", turn_idx=1, speaker="alice", source_id="D1")
+    kg.add_fact("acme", "located_in", "tokyo", turn_idx=2, speaker="alice", source_id="D2")
+    kg.add_fact("bob", "works_at", "globex", turn_idx=3, speaker="bob", source_id="D3")
+    kg.add_fact("globex", "located_in", "paris", turn_idx=4, speaker="bob", source_id="D4")
+    kg.add_fact("bob", "lives_in_city", "paris", turn_idx=4, speaker="bob", source_id="D4")
+    induced = kg.induce_composition_rules_from_graph()
+    assert ("works_at", "located_in", "lives_in_city") in induced
+    derived = kg.deduce_composed_facts(max_hops=2)
+    assert any(f.subject == "alice" and f.relation == "lives_in_city" and f.obj.lower() == "tokyo" for f in derived)
+
+    assert ladderpath_ncd("reset postgres connection pool timeout", "postgres connection pool timeout fix") < ladderpath_ncd(
+        "reset postgres connection pool timeout", "bake sourdough bread in oven"
+    )
+
+    # File-backed AgentRunbook round-trip with Ladderpath NCD matching
+    mem = um.unified_fast_continual_memory()
+    mem.record_runbook_rule(
+        "swe_db",
+        "postgres connection pool timeout retry",
+        ["close_idle_conns", "bump_pool_size", "run_pytest"],
+        failure_guards=["never_drop_table"],
+    )
+    rb_file = tmp_path / "agent_runbook.json"
+    saved = mem.save_runbook(rb_file)
+    assert saved["saved"] is True and saved["rules_count"] == 1
+    mem2 = um.unified_fast_continual_memory()
+    loaded = mem2.load_runbook(rb_file)
+    assert loaded["loaded"] is True and loaded["rules_count"] == 1
+    hits = mem2.match_runbook_rules("postgres pool timeout error", domain="swe_db")
+    assert hits and hits[0]["procedure"][0] == "close_idle_conns"
+
+    # Global conjunctive speaker-swap & disjoint kinship contradiction
+    conv_v6 = {
+        "session_1_date_time": "2:00 pm on 10 June, 2023",
+        "session_1": [
+            {"dia_id": "D1:1", "speaker": "Caroline", "text": "This necklace is super special to me - a gift from my grandma in my home country, Sweden."},
+            {"dia_id": "D1:2", "speaker": "Melanie", "text": "That sounds awesome! My family went camping in the mountains last weekend."},
+            {"dia_id": "D1:3", "speaker": "Caroline", "text": "Family support is huge for everyone."},
+        ],
+    }
+    qa_kin = um.unified_fast_answer_hybrid_memory(conv_v6, "What was grandpa's gift to Caroline?")
+    assert qa_kin["abstained"] is True and qa_kin["answer_type"] == "abstain_premise_contradiction"
+    qa_country = um.unified_fast_answer_hybrid_memory(conv_v6, "What country is Caroline's grandma from?")
+    assert qa_country["abstained"] is False and "sweden" in qa_country["answer"].lower()
+    qa_swap = um.unified_fast_answer_hybrid_memory(conv_v6, "What did Caroline and her family do while camping?")
+    assert qa_swap["abstained"] is True
+
+    # --- Strike 4: Dual-Polarity Popper Failure Exclusion + Universal Compile-Away Loop ---
+    executors_s4 = {
+        "bad_prefix": lambda st, p: st.update({"ok": False}) or False,
+        "fetch": lambda st, p: st.update({"val": f"item_{p['item']}"}) or True,
+        "commit": lambda st, p: st.update({"done": True, "out": st["val"].upper()}) or True,
+    }
+    plans_s4 = [
+        {"steps": [{"kind": "DataOp", "op": "bad_prefix", "params": {}}]},
+        {"steps": [{"kind": "DataOp", "op": "bad_prefix", "params": {}}, {"kind": "CheckOp", "op": "commit", "params": {}}]},
+        {"steps": [{"kind": "DataOp", "op": "fetch", "params": {"item": "A"}}, {"kind": "CheckOp", "op": "commit", "params": {}}]},
+    ]
+    st1: dict = {}
+    r1 = um.unified_fast_solve_or_instant_learn(
+        "pipeline_ut",
+        domain="s4_ut",
+        state=st1,
+        executors=executors_s4,
+        bindings={"item": "A"},
+        candidate_plans=plans_s4,
+        verify_fn=lambda s: s.get("done") is True and s.get("out") == "ITEM_A",
+    )
+    assert r1["solved"] is True and r1["plans_pruned"] == 1 and r1["tier"] == "INSTANT_LEARNED_AND_COMPILED_TO_RUNG0"
+    # Second call with new binding & NO candidate_plans runs directly on Rung-0 compiled workflow!
+    st2: dict = {}
+    r2 = um.unified_fast_solve_or_instant_learn(
+        "pipeline_ut",
+        domain="s4_ut",
+        state=st2,
+        executors=executors_s4,
+        bindings={"item": "B"},
+        candidate_plans=[],
+        verify_fn=lambda s: s.get("done") is True and s.get("out") == "ITEM_B",
+    )
+    assert r2["solved"] is True and r2["tier"] == "RUNG0_COMPILED_WORKFLOW" and st2["out"] == "ITEM_B"
+
 
 
 

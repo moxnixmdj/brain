@@ -72,10 +72,15 @@ def extract_regions(frame: np.ndarray) -> list[dict[str, Any]]:
             cy = sum(c[1] for c in cells) / area
             px, py = min(cells, key=lambda c: ((c[0] - cx) ** 2 + (c[1] - cy) ** 2, c[1], c[0]))
             bucket = "T" if area <= 4 else ("S" if area <= 36 else ("M" if area <= 200 else "L"))
+            bw = max_x - min_x + 1
+            bh = max_y - min_y + 1
             is_edge_strip = (min_y == 0 and max_y <= 3) or (max_y == h - 1 and min_y >= h - 4)
             regions.append({
                 "x": px, "y": py, "color": int(col), "area": area, "bucket": bucket,
                 "cx": cx, "cy": cy, "bbox": (min_x, min_y, max_x, max_y),
+                "bw": bw, "bh": bh,
+                "shape_cls": f"SH:{bw}x{bh}:{area}",
+                "proto_cls": f"P:{int(col)}:{bw}x{bh}:{area}",
                 "edge_strip": is_edge_strip,
                 "action": f"C:{px}:{py}:{int(col)}",
                 "cls": f"C:{int(col)}:{bucket}",
@@ -136,6 +141,11 @@ class GamePrior:
         # Energy / step-limit horizon tracker (distinguishes timeout GAME_OVER from fatal hazards!)
         self.timeout_step_counts: list[int] = []
         self.known_step_limit: int | None = None
+        # V6 Object-Shape Prototype Affordance Memory (OPINE-World shape transfer for pure-click puzzles)
+        self.shape_tries: Counter[str] = Counter()
+        self.shape_hits: Counter[str] = Counter()
+        self.proto_tries: Counter[str] = Counter()
+        self.proto_hits: Counter[str] = Counter()
 
     def observe_diff(self, prev_frame: np.ndarray, next_frame: np.ndarray) -> tuple[int, int, bool]:
         """Update online border-only HUD mask and return (raw_px, world_px, mask_grew).
@@ -197,15 +207,41 @@ class GamePrior:
         vals = frame[~self.hud_mask] if np.any(self.hud_mask) else frame.ravel()
         return np.bincount(np.clip(vals.astype(np.int32), 0, 15), minlength=16)
 
-    def record_affordance(self, action: str, cls: str, color_cls: str | None, world_px: int) -> None:
+    def record_affordance(
+        self,
+        action: str,
+        cls: str,
+        color_cls: str | None,
+        world_px: int,
+        *,
+        shape_cls: str | None = None,
+        proto_cls: str | None = None,
+    ) -> None:
         self.cls_tries[cls] += 1
         if color_cls:
             self.color_tries[color_cls] += 1
+        if shape_cls:
+            self.shape_tries[shape_cls] += 1
+        if proto_cls:
+            self.proto_tries[proto_cls] += 1
         if world_px > 0:
             self.cls_world_hits[cls] += 1
             self.cls_total_diff[cls] += world_px
             if color_cls:
                 self.color_world_hits[color_cls] += 1
+            if shape_cls:
+                self.shape_hits[shape_cls] += 1
+            if proto_cls:
+                self.proto_hits[proto_cls] += 1
+
+    def shape_eff_rate(self, shape_cls: str | None, proto_cls: str | None) -> float | None:
+        if proto_cls and self.proto_tries.get(proto_cls, 0) > 0:
+            t = self.proto_tries[proto_cls]
+            return (self.proto_hits.get(proto_cls, 0) + 0.2) / (t + 0.4)
+        if shape_cls and self.shape_tries.get(shape_cls, 0) > 0:
+            t = self.shape_tries[shape_cls]
+            return (self.shape_hits.get(shape_cls, 0) + 0.2) / (t + 0.4)
+        return None
 
     def record_win_trace(self, trace_specs: Sequence[dict[str, Any]]) -> None:
         """Persist the action/color classes that appeared on a solved level's path."""
@@ -472,6 +508,7 @@ class MinimalArc3Agent:
                     out.append({
                         "action": r["action"], "aid": 6, "x": r["x"], "y": r["y"],
                         "cls": r["cls"], "color_cls": r["color_cls"],
+                        "shape_cls": r["shape_cls"], "proto_cls": r["proto_cls"],
                         "is_click": True, "area": r["area"], "cx": r["cx"], "cy": r["cy"],
                         "edge_strip": r["edge_strip"], "is_bg": is_bg, "has_move": has_move,
                     })
@@ -516,6 +553,7 @@ class MinimalArc3Agent:
         just_fired_mechanic: bool = False,
         frame: np.ndarray | None = None,
         player_pos: tuple[float, float] | None = None,
+        dead_click_coord_misses: Counter[tuple[int, int, int]] | None = None,
     ) -> list[dict[str, Any]]:
         """Rank untried actions by color-stratified discovery, winning-class transfer, wall prediction & spatial guidance."""
         p = self.prior
@@ -564,6 +602,20 @@ class MinimalArc3Agent:
                         sc -= 0.7
                     if a.get("is_bg"):
                         sc -= 1.0
+                # V6 Pure-Click Shape-Prototype Transfer + Soft 1-Miss Deferral (never alters has_move games!)
+                if not a.get("has_move"):
+                    scls = a.get("shape_cls")
+                    pcls = a.get("proto_cls")
+                    sh_rate = p.shape_eff_rate(scls, pcls)
+                    if sh_rate is not None and sh_rate >= 0.70 and p.shape_hits.get(scls or "", 0) >= 1 and not a["edge_strip"] and not a.get("is_bg"):
+                        sc += 0.55
+                    if dead_click_coord_misses is not None:
+                        try:
+                            ck = (a["x"], a["y"], int(ccls.split(":")[1]))
+                            if dead_click_coord_misses.get(ck, 0) >= 1:
+                                sc -= 0.85
+                        except Exception:
+                            pass
                 vc = visited_click_coords.get((a["x"], a["y"]), 0)
                 sc += 0.4 / (1.0 + vc)
                 # Penalize immediately re-clicking a proven self-inverse toggle control on consecutive steps
@@ -658,11 +710,15 @@ class MinimalArc3Agent:
         recent_trace: list[dict[str, Any]] = []
 
         init_regs = extract_regions(frame)
-        landmarks: list[tuple[float, float]] = []
+        landmarks: list[tuple[float, float, int, int]] = []
         if init_regs:
             bg_c = max(Counter(r["color"] for r in init_regs for _ in range(min(r["area"], 500))).items(), key=lambda x: x[1])[0]
+            col_reg_cnt = Counter(
+                r["color"] for r in init_regs
+                if not r["edge_strip"] and r["color"] != bg_c and 4 <= r["area"] <= 200
+            )
             landmarks = [
-                (r["cx"], r["cy"]) for r in init_regs
+                (r["cx"], r["cy"], int(r["color"]), int(col_reg_cnt[r["color"]])) for r in init_regs
                 if not r["edge_strip"] and r["color"] != bg_c and 4 <= r["area"] <= 200
             ]
         visited_landmarks: set[int] = set()
@@ -823,17 +879,22 @@ class MinimalArc3Agent:
                 tvec = None
                 if player_pos is not None and landmarks:
                     px, py = player_pos
+                    wall_cols = self.world_model.wall_colors()
+                    av_col = self.world_model.avatar_color
                     best_lm = None
                     best_d = 1e9
-                    for li, (lx, ly) in enumerate(landmarks):
+                    for li, (lx, ly, lcol, lcnt) in enumerate(landmarks):
                         if li in visited_landmarks:
+                            continue
+                        if lcol in wall_cols or (av_col is not None and lcol == av_col):
                             continue
                         d = (lx - px) ** 2 + (ly - py) ** 2
                         if d < 16.0:
                             visited_landmarks.add(li)
-                        elif d < best_d:
-                            best_d = d
-                            best_lm = (lx - px, ly - py)
+                        else:
+                            if d < best_d:
+                                best_d = d
+                                best_lm = (lx - px, ly - py)
                     tvec = best_lm
 
                 ranked = self._rank_untried(
@@ -845,6 +906,7 @@ class MinimalArc3Agent:
                     just_fired_mechanic=just_fired_mechanic,
                     frame=frame,
                     player_pos=player_pos,
+                    dead_click_coord_misses=dead_click_coord_misses,
                 )
                 if ranked:
                     chosen = ranked[0]
@@ -929,7 +991,10 @@ class MinimalArc3Agent:
                 visited_click_coords[(chosen["x"], chosen["y"])] += 1
 
             if lvl > start_level or st_name == "WIN":
-                self.prior.record_affordance(act_name, chosen["cls"], chosen["color_cls"], 100)
+                self.prior.record_affordance(
+                    act_name, chosen["cls"], chosen["color_cls"], 100,
+                    shape_cls=chosen.get("shape_cls"), proto_cls=chosen.get("proto_cls"),
+                )
                 recent_trace.append(chosen)
                 self.prior.record_win_trace(recent_trace)
                 break
@@ -962,7 +1027,10 @@ class MinimalArc3Agent:
                 continue
 
             if world_px == 0 or next_key == prev_key:
-                self.prior.record_affordance(act_name, chosen["cls"], chosen["color_cls"], 0)
+                self.prior.record_affordance(
+                    act_name, chosen["cls"], chosen["color_cls"], 0,
+                    shape_cls=chosen.get("shape_cls"), proto_cls=chosen.get("proto_cls"),
+                )
                 if pred_tgt_color is not None:
                     self.prior.record_move_target_color(pred_tgt_color, moved=False)
                 if chosen["is_click"]:
@@ -989,6 +1057,7 @@ class MinimalArc3Agent:
                 # Single-counterexample revocation: if clicking this coord EVER worked, unban it!
                 ckey = (chosen["x"], chosen["y"], int(chosen["color_cls"].split(":")[1]))
                 dead_click_coords.discard(ckey)
+                dead_click_coord_misses.pop(ckey, None)
 
             # Detect UNDO action online
             if len(state_stack) >= 2 and next_key == state_stack[-2]:
@@ -999,7 +1068,10 @@ class MinimalArc3Agent:
                     if chosen["aid"] not in (1, 2, 3, 4, 6) and self.prior.undo_votes[act_name] >= 2:
                         self.prior.undo_actions.add(act_name)
 
-            self.prior.record_affordance(act_name, chosen["cls"], chosen["color_cls"], world_px)
+            self.prior.record_affordance(
+                act_name, chosen["cls"], chosen["color_cls"], world_px,
+                shape_cls=chosen.get("shape_cls"), proto_cls=chosen.get("proto_cls"),
+            )
             if not chosen["is_click"] and act_name in ("A1", "A2", "A3", "A4"):
                 self.world_model.observe_move(
                     act_name, prev_key, next_key, prev_frame, frame, self.prior.hud_mask, True
@@ -1029,19 +1101,23 @@ class MinimalArc3Agent:
                     player_pos = new_center
                 last_diff_center = new_center
 
-            # OPINE-World rare-mechanic detection for discrete navigation/interaction games
+            # OPINE-World rare-mechanic detection + additive topological color birth/extinction bonus
             novel_mech = False
             if not chosen["is_click"]:
                 hist_diff = next_hist - prev_hist
                 hist_l1 = int(np.abs(hist_diff).sum())
-                if hist_l1 >= 6 or distant_effect:
+                topo_event = bool(
+                    np.any((prev_hist == 0) & (next_hist >= 3))
+                    or np.any((prev_hist >= 3) & (next_hist == 0))
+                )
+                if hist_l1 >= 6 or distant_effect or topo_event:
                     sig = (chosen["cls"], tuple(int(np.sign(x)) for x in hist_diff), min(4, hist_l1 // 8))
                     if sig not in seen_mech_sigs:
                         seen_mech_sigs.add(sig)
                         novel_mech = True
                         state_mech_score[next_key] = max(
                             state_mech_score.get(next_key, 0.0),
-                            state_mech_score.get(prev_key, 0.0) + 1.5,
+                            state_mech_score.get(prev_key, 0.0) + (2.0 if topo_event else 1.5),
                         )
                         if "A5" in action_specs.get(next_key, {}):
                             tried.setdefault(next_key, set()).discard("A5")

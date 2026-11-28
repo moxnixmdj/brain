@@ -809,6 +809,13 @@ class GitASTPrior:
         "var_binop_slice": 2.1,
         "var_swap": 2.4,
         "operand_swap": 2.6,
+        "base_case_lift": 2.8,
+        "seq_empty_guard": 2.6,
+        "monotonic_clamp": 2.5,
+        "sibling_slice_align": 2.6,
+        "tail_flush_append": 2.5,
+        "listcomp_concat": 2.5,
+        "square_lift": 2.3,
         "range_bound": 2.7,
         "slice_bound": 2.5,
         "wrap_expr": 2.2,
@@ -984,6 +991,8 @@ class PriorRepairEngine:
                 on_exc_line=(exc_line > 0 and abs(lineno - exc_line) <= 1),
                 ast_delta=delta,
             )
+            if exc_type in ("IndexError", "RecursionError") and op_kind in ("var_binop_slice", "base_case_lift", "seq_empty_guard"):
+                sc += 0.45
             scored.append({"source": cand_src, "op_kind": op_kind, "score": sc, "delta": delta, "lineno": lineno})
 
         # Collect mutable nodes with parent+field references in one single walk
@@ -1039,11 +1048,63 @@ class PriorRepairEngine:
                             saved = val.pop(idx)
                             emit(work, "stmt_delete", ln, delta=3)
                             val.insert(idx, saved)
+                    # General tail-flush idiom: if a function appends to list `L` inside a loop
+                    # and ends with `return L`, offer missing `L.append(v)` right before `return L`
+                    # or at the end of a branch block inside a loop building a stack/accumulator.
+                    if fname in ("body", "orelse") and isinstance(parent, (ast.FunctionDef, ast.If)) and len(val) >= 1:
+                        last_stmt = val[-1]
+                        if isinstance(parent, ast.FunctionDef) and len(val) >= 2 and isinstance(last_stmt, ast.Return) and isinstance(last_stmt.value, ast.Name):
+                            ret_var = last_stmt.value.id
+                            has_append = any(
+                                isinstance(n, ast.Call)
+                                and isinstance(n.func, ast.Attribute)
+                                and n.func.attr == "append"
+                                and isinstance(n.func.value, ast.Name)
+                                and n.func.value.id == ret_var
+                                for n in ast.walk(parent)
+                            )
+                            if has_append:
+                                ln_ret = getattr(last_stmt, "lineno", 0)
+                                for v in in_scope_vars[:6]:
+                                    if v == ret_var:
+                                        continue
+                                    ins = ast.Expr(value=ast.Call(
+                                        func=ast.Attribute(value=ast.Name(id=ret_var, ctx=ast.Load()), attr="append", ctx=ast.Load()),
+                                        args=[ast.Name(id=v, ctx=ast.Load())],
+                                        keywords=[],
+                                    ))
+                                    val.insert(len(val) - 1, ins)
+                                    emit(work, "tail_flush_append", ln_ret, delta=2)
+                                    val.pop(len(val) - 2)
+                        elif isinstance(parent, ast.If) and fname == "orelse":
+                            # Stack/queue push missing at end of else-branch (e.g. `opstack.append(token)`)
+                            pop_stacks = {
+                                n.func.value.id
+                                for n in ast.walk(parent)
+                                if isinstance(n, ast.Call)
+                                and isinstance(n.func, ast.Attribute)
+                                and n.func.attr == "pop"
+                                and isinstance(n.func.value, ast.Name)
+                            }
+                            if pop_stacks:
+                                ln_end = getattr(last_stmt, "lineno", 0)
+                                for stk in sorted(pop_stacks)[:2]:
+                                    for v in in_scope_vars[:5]:
+                                        if v == stk:
+                                            continue
+                                        ins = ast.Expr(value=ast.Call(
+                                            func=ast.Attribute(value=ast.Name(id=stk, ctx=ast.Load()), attr="append", ctx=ast.Load()),
+                                            args=[ast.Name(id=v, ctx=ast.Load())],
+                                            keywords=[],
+                                        ))
+                                        val.append(ins)
+                                        emit(work, "tail_flush_append", ln_end, delta=2)
+                                        val.pop()
 
         def mutate_node(parent: ast.AST, fname: str, idx: int | None, node: ast.AST) -> None:
             ln = getattr(node, "lineno", 0)
 
-            # 1. Compare operator swaps + operand swap
+            # 1. Compare operator swaps + operand swap + base-case threshold lift
             if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
                 old_op = node.ops[0]
                 for alt in self._CMP_ALTS.get(type(old_op), ()):
@@ -1055,15 +1116,38 @@ class PriorRepairEngine:
                     node.left, node.comparators[0] = node.comparators[0], node.left
                     emit(work, "operand_swap", ln, delta=1)
                     node.left, node.comparators[0] = node.comparators[0], node.left
+                # Base-case threshold lift: `len(x) == 0` -> `len(x) <= 1`
+                if (
+                    isinstance(old_op, (ast.Eq, ast.LtE))
+                    and isinstance(node.comparators[0], ast.Constant)
+                    and node.comparators[0].value == 0
+                    and isinstance(node.left, ast.Call)
+                    and isinstance(node.left.func, ast.Name)
+                    and node.left.func.id == "len"
+                ):
+                    old_c = node.comparators[0]
+                    node.ops[0] = ast.LtE()
+                    node.comparators[0] = ast.Constant(1)
+                    emit(work, "base_case_lift", ln, delta=2)
+                    node.ops[0] = old_op
+                    node.comparators[0] = old_c
 
-            # 2. BinOp swaps + unwrap excess BinOp + operand swap
+            # 2. BinOp swaps + unwrap excess BinOp + operand swap (incl. non-numeric Add for str/list concat)
             elif isinstance(node, ast.BinOp):
                 old_op = node.op
                 for alt in self._BIN_ALTS.get(type(old_op), ()):
                     node.op = alt()
                     emit(work, "binop_swap", ln, delta=1)
                 node.op = old_op
-                if isinstance(old_op, (ast.Sub, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)):
+                both_num_const = (
+                    isinstance(node.left, ast.Constant)
+                    and isinstance(node.right, ast.Constant)
+                    and isinstance(node.left.value, (int, float))
+                    and isinstance(node.right.value, (int, float))
+                )
+                if isinstance(old_op, (ast.Sub, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow)) or (
+                    isinstance(old_op, ast.Add) and not both_num_const
+                ):
                     node.left, node.right = node.right, node.left
                     emit(work, "operand_swap", ln, delta=1)
                     node.left, node.right = node.right, node.left
@@ -1073,6 +1157,12 @@ class PriorRepairEngine:
                 # Wrap binary expr in abs() (e.g. `elem - elem2` -> `abs(elem - elem2)`)
                 if isinstance(old_op, ast.Sub):
                     try_replace(parent, fname, idx, ast.Call(func=ast.Name(id="abs", ctx=ast.Load()), args=[node], keywords=[]), "wrap_expr", ln, delta=2)
+                    # Quadratic convergence / distance residual lift: `a - b` -> `a - b ** 2`
+                    if isinstance(node.right, ast.Name):
+                        old_r = node.right
+                        node.right = ast.BinOp(left=copy.deepcopy(old_r), op=ast.Pow(), right=ast.Constant(2))
+                        emit(work, "square_lift", ln, delta=2)
+                        node.right = old_r
 
             # 3. AugAssign (`+=` <-> `-=` <-> `*=` etc.)
             elif isinstance(node, ast.AugAssign):
@@ -1133,8 +1223,32 @@ class PriorRepairEngine:
                         node.test = ast.Name(id=v, ctx=ast.Load())
                         emit(work, "truth_lift", ln, delta=1)
                     node.test = old_t
+                # Empty-sequence disjunction guard (`if cond:` -> `if cond or not param:`)
+                if isinstance(node, ast.If) and isinstance(old_t, ast.Compare):
+                    for pv in syms["params"][:4]:
+                        if pv not in ast.unparse(old_t):
+                            node.test = ast.BoolOp(
+                                op=ast.Or(),
+                                values=[old_t, ast.UnaryOp(op=ast.Not(), operand=ast.Name(id=pv, ctx=ast.Load()))],
+                            )
+                            emit(work, "seq_empty_guard", ln, delta=2)
+                    node.test = old_t
 
-            # 6b. Return constant lifting (`return True/False` -> `return v == 0` / `not v`; `return []` -> `return [v]`)
+            # 6a. Monotonic accumulator clamping (`x = expr` -> `x = max(x, expr)` / `max(0, expr)` / `min(x, expr)`)
+            elif (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.BinOp)
+            ):
+                tgt_id = node.targets[0].id
+                old_v = node.value
+                for fn_c, arg0 in (("max", ast.Name(id=tgt_id, ctx=ast.Load())), ("max", ast.Constant(0)), ("min", ast.Name(id=tgt_id, ctx=ast.Load()))):
+                    node.value = ast.Call(func=ast.Name(id=fn_c, ctx=ast.Load()), args=[arg0, old_v], keywords=[])
+                    emit(work, "monotonic_clamp", ln, delta=2)
+                node.value = old_v
+
+            # 6b. Return constant lifting (`return True/False`, `return []` -> `[[]]`/`[v]`, `return [..ListComp..]` -> `v + [...]`)
             elif isinstance(node, ast.Return) and node.value is not None:
                 old_r = node.value
                 if isinstance(old_r, ast.Constant) and isinstance(old_r.value, bool):
@@ -1145,9 +1259,16 @@ class PriorRepairEngine:
                         emit(work, "truth_lift", ln, delta=2)
                     node.value = old_r
                 elif isinstance(old_r, ast.List) and len(old_r.elts) == 0:
+                    node.value = ast.List(elts=[ast.List(elts=[], ctx=ast.Load())], ctx=ast.Load())
+                    emit(work, "base_case_lift", ln, delta=1)
                     for v in in_scope_vars[:4]:
                         node.value = ast.List(elts=[ast.Name(id=v, ctx=ast.Load())], ctx=ast.Load())
                         emit(work, "truth_lift", ln, delta=1)
+                    node.value = old_r
+                elif isinstance(old_r, ast.ListComp):
+                    for v in in_scope_vars[:6]:
+                        node.value = ast.BinOp(left=ast.Name(id=v, ctx=ast.Load()), op=ast.Add(), right=old_r)
+                        emit(work, "listcomp_concat", ln, delta=2)
                     node.value = old_r
 
             # 7. Constants (int ±1, 0<->1, -1; bool flip; '' <-> ' ')
@@ -1219,6 +1340,10 @@ class PriorRepairEngine:
                     # Unwrap single-arg call (`abs(x)` -> `x`, `int(x)` -> `x`)
                     if len(node.args) == 1 and not node.keywords:
                         try_replace(parent, fname, idx, node.args[0], "unwrap_expr", ln, delta=2)
+                        # `len(x)` off-by-one (`len(x) - 1`, `len(x) + 1`)
+                        if fn_name == "len":
+                            for d_op in (ast.Sub, ast.Add):
+                                try_replace(parent, fname, idx, ast.BinOp(left=node, op=d_op(), right=ast.Constant(1)), "expr_off_by_one", ln, delta=2)
                 # General call argument permutation (`f(a, b)` -> `f(b, a)` for 2-3 positional args)
                 if 2 <= len(node.args) <= 3 and not node.keywords:
                     orig_args = list(node.args)
@@ -1227,6 +1352,15 @@ class PriorRepairEngine:
                             node.args[i_a], node.args[j_a] = orig_args[j_a], orig_args[i_a]
                             emit(work, "arg_perm", ln, delta=1)
                             node.args[i_a], node.args[j_a] = orig_args[i_a], orig_args[j_a]
+                    # Sibling-argument slice alignment (`f(a[1:], b)` -> `f(a[1:], b[1:])`)
+                    slices_present = [a.slice for a in orig_args if isinstance(a, ast.Subscript) and isinstance(a.slice, ast.Slice)]
+                    if slices_present:
+                        ref_slice = slices_present[0]
+                        for i_a, arg in enumerate(orig_args):
+                            if isinstance(arg, ast.Name):
+                                node.args[i_a] = ast.Subscript(value=arg, slice=copy.deepcopy(ref_slice), ctx=ast.Load())
+                                emit(work, "sibling_slice_align", ln, delta=2)
+                                node.args[i_a] = arg
 
             # 9. Subscript / Slice off-by-one + reverse slice
             elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):

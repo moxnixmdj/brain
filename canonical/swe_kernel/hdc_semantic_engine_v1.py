@@ -587,6 +587,101 @@ class PathHDKnowledgeGraph:
                 break
         return matched
 
+    # --- Popper-Style Relation-Composition Table (`Reason Popper-ly` Paradigm) ---
+    def learn_composition_rule(self, r1: str, r2: str, composed_rel: str) -> tuple[str, str, str]:
+        """Register an exact relational composition rule: r1(X, Y) & r2(Y, Z) => composed_rel(X, Z)."""
+        if not hasattr(self, "_comp_rules"):
+            self._comp_rules: dict[tuple[str, str], set[str]] = defaultdict(set)
+        key = (r1.strip().lower(), r2.strip().lower())
+        out_r = composed_rel.strip().lower()
+        self._comp_rules[key].add(out_r)
+        return (key[0], key[1], out_r)
+
+    def induce_composition_rules_from_graph(self) -> list[tuple[str, str, str]]:
+        """Induce exact 2-hop relation-composition rules `r1 o r2 => r3` witnessed in the KG."""
+        if not hasattr(self, "_comp_rules"):
+            self._comp_rules = defaultdict(set)
+        active = [f for f in self.facts if f.superseded_by is None]
+        direct: dict[tuple[str, str], set[str]] = defaultdict(set)
+        by_subj: dict[str, list[TemporalFact]] = defaultdict(list)
+        for f in active:
+            direct[(f.subject, f.obj.lower())].add(f.relation)
+            by_subj[f.subject].append(f)
+        induced: list[tuple[str, str, str]] = []
+        for f1 in active:
+            mid = f1.obj.lower()
+            for f2 in by_subj.get(mid, ()):
+                z = f2.obj.lower()
+                if z == f1.subject:
+                    continue
+                for r3 in direct.get((f1.subject, z), ()):
+                    key = (f1.relation, f2.relation)
+                    if r3 not in self._comp_rules[key]:
+                        self._comp_rules[key].add(r3)
+                        induced.append((f1.relation, f2.relation, r3))
+        return induced
+
+    def deduce_composed_facts(self, *, max_hops: int = 2) -> list[TemporalFact]:
+        """Forward-chain Popper composition rules up to `max_hops`, asserting derived facts."""
+        if not hasattr(self, "_comp_rules") or not self._comp_rules:
+            return []
+        existing = {(f.subject, f.relation, f.obj.lower()) for f in self.facts if f.superseded_by is None}
+        derived: list[TemporalFact] = []
+        for _ in range(max(1, int(max_hops) - 1)):
+            active = [f for f in self.facts if f.superseded_by is None]
+            by_subj: dict[str, list[TemporalFact]] = defaultdict(list)
+            for f in active:
+                by_subj[f.subject].append(f)
+            added_this_round = 0
+            for f1 in active:
+                mid = f1.obj.lower()
+                for f2 in by_subj.get(mid, ()):
+                    for r3 in self._comp_rules.get((f1.relation, f2.relation), ()):
+                        sig = (f1.subject, r3, f2.obj.lower())
+                        if sig in existing:
+                            continue
+                        existing.add(sig)
+                        nf = self.add_fact(
+                            f1.subject,
+                            r3,
+                            f2.obj,
+                            turn_idx=max(f1.turn_idx, f2.turn_idx),
+                            timestamp_text=f2.timestamp_text or f1.timestamp_text,
+                            speaker=f1.speaker or f2.speaker,
+                            source_id=f2.source_id or f1.source_id,
+                            evidence_text=f"{f1.evidence_text} | {f2.evidence_text}",
+                        )
+                        derived.append(nf)
+                        added_this_round += 1
+            if added_this_round == 0:
+                break
+        return derived
+
+
+def ladderpath_ncd(text_a: str, text_b: str) -> float:
+    """Zero-parameter Ladderpath-inspired Normalized Compression Distance in [0.0, 1.0].
+
+    Fuses LZ77/zlib compression distance with hierarchical repeated-bigram/trigram
+    block overlap so short & medium texts retain sharp structural discrimination.
+    """
+    import zlib as _zlib
+
+    toks_a = tokenize_semantic(text_a, drop_stopwords=True)
+    toks_b = tokenize_semantic(text_b, drop_stopwords=True)
+    if not toks_a or not toks_b:
+        return 1.0
+    ba = " ".join(toks_a).encode("utf-8", "ignore")[:512]
+    bb = " ".join(toks_b).encode("utf-8", "ignore")[:512]
+    ca = len(_zlib.compress(ba, 1))
+    cb = len(_zlib.compress(bb, 1))
+    cab = len(_zlib.compress(ba + b" " + bb, 1))
+    ncd_z = max(0.0, min(1.0, (cab - min(ca, cb)) / max(1.0, float(max(ca, cb)))))
+    # Hierarchical ladderpath shared-block ratio (unigrams + bigrams)
+    sa = set(toks_a) | {f"{toks_a[i]}_{toks_a[i + 1]}" for i in range(len(toks_a) - 1)}
+    sb = set(toks_b) | {f"{toks_b[i]}_{toks_b[i + 1]}" for i in range(len(toks_b) - 1)}
+    lp_dist = 1.0 - (len(sa & sb) / max(1, min(len(sa), len(sb))))
+    return round(0.55 * ncd_z + 0.45 * lp_dist, 4)
+
 
 # ---------------------------------------------------------------------------
 # 4. MaxSAT Tsetlin Bitwise Clause Perception Engine (ICML 2026 Paradigm)
@@ -794,14 +889,33 @@ _WORD_NUMS = {
     "couple": 2, "few": 3,
 }
 _PLEASANTRY_RE = re.compile(
-    r"^(?:thanks|thank you|congrats|congratulations|wow|hey\b|hi\b|hello\b|that(?:'s| is)\s+(?:so\s+)?(?:awesome|great|amazing|cool|wonderful|nice|sweet|tough|hard)|good\s+(?:on|for)\s+you|i'?m\s+so\s+(?:happy|proud|glad))",
+    r"^(?:thanks|thank you|congrats|congratulations|wow|hey\b|hi\b|hello\b|aww\b|haha\b|"
+    r"that(?:'s| is)\s+(?:so\s+)?(?:awesome|great|amazing|cool|wonderful|nice|sweet|tough|hard|lovely|exciting|inspiring)|"
+    r"good\s+(?:on|for)\s+you|i'?m\s+so\s+(?:happy|proud|glad)|"
+    r"(?:great|awesome|cool|glad|happy|nice)\s+that\s+you)",
+    re.I,
+)
+_REACTION_ONLY_RE = re.compile(
+    r"(?:\bsounds?\s+(?:so\s+)?(?:great|awesome|amazing|cool|wonderful|fun|nice|lovely|exciting|interesting|sweet|good|like\s+fun)\b|"
+    r"\bproud\s+of\s+you\b|\bgood\s+for\s+you\b|\bhappy\s+for\s+you\b|\bglad\s+you\b|\bgreat\s+that\s+you\b|"
+    r"\bthat(?:'s| is)\s+(?:so\s+)?(?:awesome|great|amazing|cool|wonderful|sweet|nice)\b)",
+    re.I,
+)
+_CAUSAL_CLAUSE_RE = re.compile(
+    r"\b(?:because|'?cause|since|in\s+order\s+to|so\s+that)\s+([^.!?;]{4,110})",
+    re.I,
+)
+_MULTI_VALUE_Q_RE = re.compile(
+    r"\b(?:what\s+(?:activities|hobbies|books|places|things|foods|movies|songs|sports|countries|cities|animals|items|gifts)|"
+    r"where\s+(?:has|have|did)\s+[a-z]+\s+(?:been|visited|camped|traveled|gone|lived)|"
+    r"what\s+do\s+[a-z']+\s+(?:kids|children|friends|parents|family)\s+like)\b",
     re.I,
 )
 _DURATION_RE = re.compile(
     r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve|a\s+couple\s+of|a\s+few|several|half\s+a)\s+(?:years?|months?|weeks?|days?|hours?|decades?)\b",
     re.I,
 )
-_FIRST_PERSON_RE = re.compile(r"\b(?:i|i'm|i've|i'd|i'll|my|me|mine|myself)\b", re.I)
+_FIRST_PERSON_RE = re.compile(r"\b(?:i|i'm|i've|i'd|i'll|my|me|mine|myself|we|we're|we've|our)\b", re.I)
 
 
 def _format_dmy(dt_obj: Any) -> str:
@@ -904,8 +1018,32 @@ def _resolve_relative_date(text: str, base_iso: str = "", base_ts: str = "") -> 
     return None
 
 
+_KINSHIP_OPPOSITES: dict[str, tuple[str, ...]] = {
+    "grandpa": ("grandma", "grandmother"),
+    "grandfather": ("grandma", "grandmother"),
+    "grandma": ("grandpa", "grandfather"),
+    "grandmother": ("grandpa", "grandfather"),
+    "dad": ("mom", "mother"),
+    "father": ("mom", "mother"),
+    "mom": ("dad", "father"),
+    "mother": ("dad", "father"),
+    "brother": ("sister",),
+    "sister": ("brother",),
+    "son": ("daughter",),
+    "daughter": ("son",),
+    "husband": ("wife",),
+    "wife": ("husband",),
+    "uncle": ("aunt",),
+    "aunt": ("uncle",),
+    "boyfriend": ("girlfriend",),
+    "girlfriend": ("boyfriend",),
+    "nephew": ("niece",),
+    "niece": ("nephew",),
+}
+
+
 def _extract_predicate_phrase(question: str, sentence: str) -> str:
-    """Tighten a dialogue sentence to its concise predicate object when a direct verb/prep anchor matches."""
+    """Tighten a dialogue sentence to its concise answer phrase using causal/prepositional/verb anchors."""
     sent = sentence.strip()
     # Strip leading conversational interjections ("Yeah, ", "Oh, ", "Well, ", "Hey Mel, ")
     sent = re.sub(
@@ -914,27 +1052,99 @@ def _extract_predicate_phrase(question: str, sentence: str) -> str:
         sent,
         flags=re.I,
     ).strip()
-    q_lo = question.lower()
-    # Match "What did X <verb> [for/about/to]?" -> extract clause right after <verb> stem
+    q_lo = question.lower().strip()
+    q_toks = set(tokenize_semantic(question, drop_stopwords=True))
+
+    # 1. "Why ..." question -> extract causal clause directly ("because ...", "'cause ...", "to ...")
+    if q_lo.startswith("why "):
+        mc = _CAUSAL_CLAUSE_RE.search(sent)
+        if mc:
+            cand = mc.group(0).strip(" ,.-")
+            if 4 <= len(cand) <= 130:
+                return cand
+
+    # 2. Country / city / place "from?" -> check "in my home country, X" or "from X"
+    if re.search(r"\b(?:country|city|state|where)\b.*\bfrom\??$", q_lo):
+        m_home = re.search(r"\b(?:home\s+country|country|from|in)\s*,?\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)\b", sent)
+        if m_home and m_home.group(1).lower() not in {"the", "my", "our", "this", "that"}:
+            return m_home.group(1).strip(" ,.-")
+
+    # 3. Prepositional phrase anchor at end of question ("raise awareness for?", "excited about?", "move from?")
+    m_prep = re.search(r"\b([a-z]{4,})\s+(for|about|to|from|in|at|with|of|on|into|after)\??$", q_lo)
+    if m_prep:
+        anchor_w = m_prep.group(1)
+        prep = m_prep.group(2)
+        stem = anchor_w[: max(4, len(anchor_w) - 2)]
+        m_ph = re.search(
+            rf"\b{re.escape(stem)}[a-z]*\s+{re.escape(prep)}\s+([^.!?;]+)",
+            sent,
+            re.I,
+        )
+        if m_ph:
+            cand = m_ph.group(1).strip(" ,.-")
+            cand = re.split(
+                r"\s+(?:is\s+super|is\s+really|was\s+super|was\s+really|and\s+i'?m|[-—])\b",
+                cand,
+                maxsplit=1,
+                flags=re.I,
+            )[0].strip(" ,.-")
+            if 2 <= len(cand) <= 95:
+                return cand
+
+    # 4. Direct WH + verb anchor ("What did X research / buy / paint / cook / read / support / join / symbolize?")
     m_q = re.search(
-        r"\b(?:what|where|who)\s+(?:did|does|is|was|has|have|will|would)\s+(?:[a-z']+\s+){1,3}([a-z]{4,})(?:\s+(?:for|about|to|from|in|at|with|after|on))?\??$",
-        q_lo.strip(),
+        r"\b(?:what|where|who)\s+(?:did|does|is|was|has|have|will|would)\s+(?:[a-z']+\s+){1,5}([a-z]{4,})(?:\s+(?:for|about|to|from|in|at|with|after|on|into))?\??$",
+        q_lo,
     )
     if m_q:
         verb = m_q.group(1)
         stem = verb[: max(4, len(verb) - 2)]
         m_hit = re.search(
-            rf"\b{re.escape(stem)}[a-z]*\s+(?:that\s+|for\s+|about\s+|to\s+|from\s+|in\s+|at\s+)?([^.!?;]{{3,95}})",
+            rf"\b{re.escape(stem)}[a-z]*\s+(?:some\s+|a\s+|an\s+|the\s+|my\s+|our\s+|that\s+|for\s+|about\s+|to\s+|from\s+|in\s+|at\s+|into\s+)?([^.!?;]{{2,95}})",
             sent,
             re.I,
         )
         if m_hit:
             cand = m_hit.group(1).strip(" ,.-")
-            # Trim trailing filler clauses ("- I'm really proud...", "and it was great")
-            cand = re.split(r"\s+[-—]\s+|\s+and\s+i'?m\s+|\s+because\s+", cand, maxsplit=1, flags=re.I)[0].strip(" ,.-")
+            cand = re.split(
+                r"\s+[-—]\s+|\s+and\s+i'?m\s+|\s+is\s+super\s+|\s+is\s+really\s+",
+                cand,
+                maxsplit=1,
+                flags=re.I,
+            )[0].strip(" ,.-")
             if 2 <= len(cand) <= 95:
                 return cand
-    return sent[:180]
+
+    # 5. If sentence has an em-dash / hyphen clause split, keep the clause with HIGHER question overlap (never drop the answer clause!)
+    dash_parts = [p.strip(" ,.-") for p in re.split(r"\s+[-—]\s+", sent) if len(p.strip(" ,.-")) >= 5]
+    if len(dash_parts) >= 2:
+        best_dp = max(
+            dash_parts,
+            key=lambda p: (
+                len(q_toks & set(tokenize_semantic(p, drop_stopwords=True))),
+                len(set(tokenize_semantic(p, drop_stopwords=True)) - q_toks),
+            ),
+        )
+        if len(set(tokenize_semantic(best_dp, drop_stopwords=True)) & q_toks) > 0:
+            return best_dp[:150]
+    return sent[:160]
+
+
+def _is_non_owning_sentence(sent: str, target_first: str) -> bool:
+    """True when a sentence is a question or a 2nd-person cheer/reaction without 1st-person ownership."""
+    s = sent.strip()
+    if not s or s.endswith("?"):
+        return True
+    s_lo = s.lower()
+    has_1st = bool(_FIRST_PERSON_RE.search(s))
+    has_2nd = bool(re.search(r"\byou(?:r|'re|'ve|'d)?\b", s_lo))
+    if _REACTION_ONLY_RE.search(s) and (has_2nd or not has_1st):
+        return True
+    if _PLEASANTRY_RE.match(s) and not has_1st:
+        return True
+    if has_2nd and not has_1st and not re.search(rf"\b{re.escape(target_first)}\b", s_lo):
+        return True
+    return False
 
 
 def extract_concise_answer(
@@ -946,6 +1156,10 @@ def extract_concise_answer(
     dates: Sequence[str] = (),
     speakers: Sequence[str] = (),
     all_speakers: Sequence[str] = (),
+    speaker_owned_tokens: Mapping[str, set[str] | frozenset[str]] | None = None,
+    speaker_decl_tokens: Mapping[str, set[str] | frozenset[str]] | None = None,
+    speaker_turn_tokens: Mapping[str, Sequence[tuple[bool, frozenset[str]]]] | None = None,
+    corpus_tokens: set[str] | frozenset[str] | None = None,
     encoder: RandomIndexingEncoder | None = None,
     abstain_threshold: float = 0.22,
 ) -> dict[str, Any]:
@@ -978,14 +1192,26 @@ def extract_concise_answer(
         if t not in spk_name_toks and t not in {"do", "did", "does", "go", "get", "make", "take", "say", "tell", "talk", "mention", "plan", "plans"}
     } or (q_toks - spk_name_toks)
 
-    # 1. Speaker-Attribution Verification & Calibrated Support Scoring
+    # 1. Declarative 1st-Person Ownership Verification & Calibrated Support Scoring
     best_ev_score = 0.0
     best_ev_idx = 0
     target_pred_best = 0
     other_first_person_best = 0
     other_first_person_cov = 0.0
     target_pred_cov = 0.0
+    target_rare_idf_best = 0.0
+    other_rare_idf_best = 0.0
     max_pred_cov = 0.0
+
+    # Rare high-IDF anchor weights from encoder corpus stats (e.g. necklace, adoption, bowl, tattoo)
+    n_docs_enc = max(1, int(getattr(enc, "_num_docs", 0)))
+    df_enc = getattr(enc, "_df", {}) or {}
+    pred_idf = {
+        t: math.log(1.0 + n_docs_enc / (1.0 + float(df_enc.get(t, 0)))) if n_docs_enc > 1 else 1.0
+        for t in pred_toks
+    }
+    rare_anchors = sorted(pred_toks, key=lambda t: (-pred_idf.get(t, 1.0), -len(t)))[:3]
+    rare_anchor_set = {t for t in rare_anchors if len(t) >= 4}
 
     q_ents = {m.group(1).lower() for m in _CAPITAL_ENTITY_RE.finditer(question)} - _STOPWORDS - {
         "what", "when", "where", "who", "how", "which", "does", "did", "has", "have", "was", "were", "can", "could", "would", "will",
@@ -1000,34 +1226,47 @@ def extract_concise_answer(
         if pred_cov > max_pred_cov:
             max_pred_cov = pred_cov
 
-        # Track whether predicate evidence belongs to target_spk vs first-person utterance of OTHER speaker
+        # Track DECLARATIVE 1st-person ownership for target_spk vs OTHER speaker (ignoring questions & 2nd-person cheers!)
         if target_spk is not None and len(known_spks) >= 2 and sp:
             target_first = target_spk.split()[0]
-            if sp == target_spk:
-                if pred_hits > target_pred_best:
-                    target_pred_best = pred_hits
-                if pred_cov > target_pred_cov:
-                    target_pred_cov = pred_cov
-            else:
-                # Check at SENTENCE level so a trailing "How about you?" doesn't mask a 1st-person claim!
-                for sent in re.split(r"(?<=[.!?])\s+|\n+", ev.strip()):
-                    s_lo = sent.lower()
-                    s_toks = set(tokenize_semantic(sent, drop_stopwords=True))
-                    sh = len(pred_toks & s_toks)
-                    if sh <= 0:
+            for sent in re.split(r"(?<=[.!?])\s+|\n+", ev.strip()):
+                s_clean = sent.strip()
+                if not s_clean:
+                    continue
+                s_lo = s_clean.lower()
+                s_toks = set(tokenize_semantic(s_clean, drop_stopwords=True))
+                sh = len(pred_toks & s_toks)
+                if sh <= 0:
+                    continue
+                scov = sh / max(1, len(pred_toks))
+                rare_idf = sum(pred_idf.get(t, 1.0) for t in (rare_anchor_set & s_toks))
+                if sp == target_spk:
+                    # Only count as ownership for target_spk if it is NOT a question or 2nd-person reaction to the other speaker!
+                    if _is_non_owning_sentence(s_clean, target_first):
                         continue
-                    scov = sh / max(1, len(pred_toks))
+                    if sh > target_pred_best:
+                        target_pred_best = sh
+                    if scov > target_pred_cov:
+                        target_pred_cov = scov
+                    if rare_idf > target_rare_idf_best:
+                        target_rare_idf_best = rare_idf
+                else:
                     s_mentions_target = bool(re.search(rf"\b{re.escape(target_first)}\b", s_lo))
                     s_is_2nd = bool(re.search(r"\byou(?:r|'re|'ve|'d)?\b", s_lo))
-                    s_is_1st = bool(_FIRST_PERSON_RE.search(sent))
-                    if s_is_1st and not s_mentions_target and not s_is_2nd and not sent.strip().endswith("?"):
+                    s_is_1st = bool(_FIRST_PERSON_RE.search(s_clean))
+                    if s_is_1st and not s_mentions_target and not s_is_2nd and not s_clean.endswith("?"):
                         if sh > other_first_person_best:
                             other_first_person_best = sh
                         if scov > other_first_person_cov:
                             other_first_person_cov = scov
-                    elif s_mentions_target and sh > target_pred_best:
-                        target_pred_best = max(target_pred_best, sh)
-                        target_pred_cov = max(target_pred_cov, scov * 0.85)
+                        if rare_idf > other_rare_idf_best:
+                            other_rare_idf_best = rare_idf
+                    elif (s_mentions_target or s_is_2nd) and not s_clean.endswith("?") and sh > target_pred_best:
+                        # Other speaker talking declaratively ABOUT target_spk ("Congrats on your race!")
+                        if not _REACTION_ONLY_RE.search(s_clean):
+                            target_pred_best = max(target_pred_best, sh)
+                            target_pred_cov = max(target_pred_cov, scov * 0.85)
+                            target_rare_idf_best = max(target_rare_idf_best, rare_idf * 0.85)
 
         lex_ov = len(q_toks & ev_toks) / max(1, len(q_toks))
         hdc_s = max(0.0, hv_similarity(q_hv, enc.encode_text(ev, use_context=True)))
@@ -1045,16 +1284,96 @@ def extract_concise_answer(
     best_ev_ts = timestamps[best_ev_idx] if best_ev_idx < len(timestamps) else ""
     best_ev_date = dates[best_ev_idx] if best_ev_idx < len(dates) else ""
 
-    # Speaker-Swap Contradiction Detector (first-principles premise verification for adversarial QA!)
-    if (
-        target_spk is not None
+    # Dual-Polarity Premise Verification (Global Conversation Ownership + Disjoint Kinship Contradiction!)
+    # 1a. Disjoint kinship/role contradiction ("grandpa" asked when corpus has 0 "grandpa" and evidence has "grandma")
+    if corpus_tokens is not None:
+        ev_all_toks = set()
+        for ev in evidence_texts[:6]:
+            ev_all_toks.update(tokenize_semantic(ev, drop_stopwords=True))
+        for q_raw_w in re.findall(r"[a-z]+", q_lo):
+            opps = _KINSHIP_OPPOSITES.get(q_raw_w)
+            if opps and q_raw_w not in corpus_tokens and any(o in ev_all_toks for o in opps):
+                return {
+                    "answer": f"Not mentioned in the conversation (contradicts '{q_raw_w}').",
+                    "abstained": True,
+                    "confidence": 0.05,
+                    "answer_type": "abstain_premise_contradiction",
+                    "evidence_used": best_ev_text[:200],
+                }
+
+    # 1b. Exact Global Conjunctive 1st-Person Premise Verification across ALL conversation turns!
+    # Immune to top-8 speaker_boost blindness AND immune to single-word coincidental FP overlap!
+    is_hypothetical_q = q_lo.startswith(("would ", "could ", "might ")) or " likely " in f" {q_lo} "
+    global_conj_swap = False
+    target_global_best_hits = 0
+    if target_spk is not None and speaker_turn_tokens and len(known_spks) >= 2 and not is_hypothetical_q:
+        t_best_idf = 0.0
+        o_best_idf = 0.0
+        o_best_hits = 0
+        for _is1, ttoks in speaker_turn_tokens.get(target_spk, ()):
+            ov = pred_toks & ttoks
+            if ov:
+                nh = len(ov)
+                s_idf = sum(pred_idf.get(w, 1.0) for w in ov)
+                if nh > target_global_best_hits:
+                    target_global_best_hits = nh
+                if s_idf > t_best_idf:
+                    t_best_idf = s_idf
+        for sk in known_spks:
+            if sk == target_spk:
+                continue
+            for is1, otoks in speaker_turn_tokens.get(sk, ()):
+                if not is1:
+                    continue
+                ov = pred_toks & otoks
+                if ov:
+                    nh = len(ov)
+                    s_idf = sum(pred_idf.get(w, 1.0) for w in ov)
+                    if nh > o_best_hits:
+                        o_best_hits = nh
+                    if s_idf > o_best_idf:
+                        o_best_idf = s_idf
+        # Conjunctive speaker-swap proof: OTHER speaker has a SINGLE 1st-person turn matching >= 2 predicate
+        # tokens (strong high-IDF co-occurrence), while target_spk has NO declarative turn reaching even 50% of it!
+        if (
+            len(pred_toks) >= 2
+            and o_best_hits >= 2
+            and o_best_idf >= 6.0
+            and target_global_best_hits <= o_best_hits - 1
+            and t_best_idf < o_best_idf * 0.48
+        ):
+            global_conj_swap = True
+        # Also catch 1-anchor high-IDF exclusive ownership when target_spk has ZERO declarative overlap globally
+        elif (
+            o_best_hits >= 1
+            and o_best_idf >= 4.2
+            and target_global_best_hits == 0
+            and target_pred_best == 0
+        ):
+            global_conj_swap = True
+
+    speaker_swap_standard = (
+        not is_hypothetical_q
+        and target_spk is not None
         and len(known_spks) >= 2
         and len(pred_toks) >= 2
         and other_first_person_best >= 2
-        and other_first_person_cov >= 0.40
+        and other_first_person_cov >= 0.35
         and target_pred_cov < other_first_person_cov * 0.55
         and target_pred_best <= other_first_person_best - 1
-    ):
+        and target_global_best_hits < other_first_person_best
+    )
+    speaker_swap_rare_anchor = (
+        not is_hypothetical_q
+        and target_spk is not None
+        and len(known_spks) >= 2
+        and other_first_person_best >= 1
+        and other_rare_idf_best >= 2.8
+        and target_rare_idf_best == 0.0
+        and target_pred_best == 0
+        and target_global_best_hits == 0
+    )
+    if speaker_swap_standard or speaker_swap_rare_anchor or global_conj_swap:
         return {
             "answer": "Not mentioned in the conversation (attributed to a different speaker).",
             "abstained": True,
@@ -1125,10 +1444,12 @@ def extract_concise_answer(
                 "evidence_used": best_ev_text[:200],
             }
 
-    # 4. Direct PathHD structured triple hit (only when subject matches target_spk if named!)
+    # 4. Direct PathHD structured triple hit (only when subject matches target_spk AND rare anchor!)
     if facts and facts[0][0] >= 4.8:
         top_f = facts[0][1]
-        if target_spk is None or top_f.subject == target_spk or target_spk.startswith(top_f.subject):
+        f_ev_toks = set(tokenize_semantic(f"{top_f.relation} {top_f.obj} {top_f.evidence_text}", drop_stopwords=True))
+        fact_matches_rare = (not rare_anchor_set) or bool(rare_anchor_set & f_ev_toks)
+        if fact_matches_rare and (target_spk is None or top_f.subject == target_spk or target_spk.startswith(top_f.subject)):
             return {
                 "answer": top_f.obj,
                 "abstained": False,
@@ -1148,31 +1469,58 @@ def extract_concise_answer(
             "evidence_used": best_ev_text[:200],
         }
 
-    # 6. Extractive sentence/clause span preferring target_spk, penalizing pleasantries & echo questions
-    best_span = best_ev_text.strip()
-    best_span_sc = -9.0
-    for idx, ev in enumerate(evidence_texts[:5]):
+    # 6. Extractive sentence/clause span preferring declarative target_spk turns,
+    # suppressing echo-only/2nd-person reactions, and aggregating plural multi-hop turns!
+    scored_spans: list[tuple[float, int, str]] = []
+    target_first_w = target_spk.split()[0] if target_spk else ""
+    for idx, ev in enumerate(evidence_texts[:6]):
         sp = speakers[idx].strip().lower() if idx < len(speakers) and speakers[idx] else ""
-        spk_w = 0.45 if (target_spk is not None and sp == target_spk) else 0.0
-        for sent in re.split(r"(?<=[.!?])\s+|\n+", ev.strip()):
-            sent = sent.strip()
-            if len(sent) < 4:
-                continue
+        spk_w = 0.50 if (target_spk is not None and sp == target_spk) else 0.0
+        sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", ev.strip()) if len(s.strip()) >= 4]
+        prev_matched_rare = False
+        for sent in sents:
             stoks = set(tokenize_semantic(sent, drop_stopwords=True))
             pred_ov = len(pred_toks & stoks) / max(1, len(pred_toks))
-            novel = len(stoks - q_toks)
+            novel_toks = stoks - q_toks - spk_name_toks
+            novel = len(novel_toks)
             hsc = max(0.0, hv_similarity(q_hv, enc.encode_text(sent, use_context=True)))
             pen = 0.0
             if sent.endswith("?"):
-                pen += 0.65
+                pen += 0.90
             if _PLEASANTRY_RE.match(sent):
+                pen += 0.65
+            if _REACTION_ONLY_RE.search(sent) and not _FIRST_PERSON_RE.search(sent):
+                pen += 0.75
+            if target_spk is not None and sp == target_spk and _is_non_owning_sentence(sent, target_first_w):
                 pen += 0.55
-            sc = pred_ov * 1.65 + hsc * 0.95 + spk_w + (0.28 if novel >= 1 else -0.35) - pen - (idx * 0.08)
-            if sc > best_span_sc:
-                best_span_sc = sc
-                best_span = sent
+            causal_bonus = 0.45 if (q_lo.startswith("why ") and _CAUSAL_CLAUSE_RE.search(sent)) else 0.0
+            # Same-turn topic inheritance: Sentence i+1 after a rare-anchor sentence carries the detailed answer!
+            inherit_bonus = 0.28 if (prev_matched_rare and novel >= 2 and not sent.endswith("?")) else 0.0
+            novel_bonus = 0.35 if novel >= 2 else (0.15 if novel == 1 else -0.60)
+            sc = pred_ov * 1.65 + hsc * 0.95 + spk_w + novel_bonus + causal_bonus + inherit_bonus - pen - (idx * 0.07)
+            scored_spans.append((sc, idx, sent))
+            prev_matched_rare = bool(rare_anchor_set & stoks)
 
+    scored_spans.sort(key=lambda x: -x[0])
+    best_span = scored_spans[0][2] if scored_spans else best_ev_text.strip()
     concise = _extract_predicate_phrase(question, best_span)
+
+    # Multi-turn aggregation for plural / multi-hop questions ("Where has X camped?", "What activities...?")
+    if _MULTI_VALUE_Q_RE.search(question) and len(scored_spans) >= 2:
+        parts: list[str] = [concise]
+        seen_turn_idxs = {scored_spans[0][1]}
+        top_sc = scored_spans[0][0]
+        for sc, tidx, s_txt in scored_spans[1:6]:
+            if tidx in seen_turn_idxs or sc < top_sc - 0.55:
+                continue
+            sub = _extract_predicate_phrase(question, s_txt)
+            if sub and sub.lower() not in concise.lower() and len(" ; ".join(parts + [sub])) <= 170:
+                parts.append(sub)
+                seen_turn_idxs.add(tidx)
+                if len(parts) >= 3:
+                    break
+        concise = "; ".join(parts)
+
     return {
         "answer": concise[:180],
         "abstained": False,
@@ -1194,6 +1542,7 @@ __all__ = [
     "bundle_hvs",
     "extract_concise_answer",
     "hv_similarity",
+    "ladderpath_ncd",
     "permute_hv",
     "seed_hv",
     "tokenize_semantic",

@@ -5075,6 +5075,99 @@ class Wave53To54UnifiedCapabilityBusMixin(Wave51To52UnifiedModelMixin):
         out["k3_model_calls"] = 0
         return out
 
+    def unified_fast_record_failure_exclusion(
+        self,
+        domain: str,
+        failed_signature: Sequence[str],
+    ) -> dict[str, Any]:
+        """Record a Dual-Polarity Popper failure-exclusion constraint (prunes all future specializations)."""
+        out = self.unified_fast_spine().record_failure_exclusion(domain, failed_signature)
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_solve_or_instant_learn(
+        self,
+        task_key: str,
+        *,
+        domain: str,
+        state: dict[str, Any],
+        executors: Mapping[str, Any],
+        bindings: Mapping[str, str] | None = None,
+        env_features: Sequence[str] = (),
+        candidate_plans: Sequence[Mapping[str, Any]] = (),
+        verify_fn: Any = None,
+        tiny_formalizer_fn: Any = None,
+    ) -> dict[str, Any]:
+        """Universal Active Instant-Learning Compile-Away Loop: Rung-0 -> Popper-pruned search -> compile-away."""
+        out = self.unified_fast_spine().solve_or_instant_learn(
+            task_key,
+            domain=domain,
+            state=state,
+            executors=executors,
+            bindings=bindings,
+            env_features=env_features,
+            candidate_plans=candidate_plans,
+            verify_fn=verify_fn,
+            tiny_formalizer_fn=tiny_formalizer_fn,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_finance_xbrl(
+        self,
+        question: str,
+        *,
+        history: Sequence[Any] | None = None,
+        tool_definitions: Sequence[Any] = (),
+    ) -> dict[str, Any]:
+        """Zero-LLM SEC XBRL metric alias resolution & deterministic FinanceAgent v2 planner."""
+        out = self.unified_fast_spine().plan_finance_action(
+            question, history=history, tool_definitions=tool_definitions
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_gdpval_criteria(
+        self,
+        criteria_texts: Sequence[str],
+        artifact_dir: str | pathlib.Path,
+    ) -> dict[str, Any]:
+        """Zero-LLM ProWork / GDPval objective artifact criterion compiler & verifier."""
+        out = self.unified_fast_spine().verify_artifact_criteria(criteria_texts, artifact_dir)
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_osworld_overlay(
+        self,
+        observation: Mapping[str, Any],
+        *,
+        instruction: str = "",
+    ) -> dict[str, Any]:
+        """Zero-LLM OSWorld v2.1 deterministic app policy overlay decision."""
+        out = self.unified_fast_spine().decide_osworld_action_v2(observation, instruction=instruction)
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_automationbench_policy(
+        self,
+        prompt: str,
+        *,
+        history: Sequence[Mapping[str, Any]] = (),
+        max_parallel_calls: int = 6,
+    ) -> dict[str, Any]:
+        """Zero-LLM AutomationBench v3 deterministic policy state machine."""
+        out = self.unified_fast_spine().decide_automation_action_v3(
+            prompt, history=history, max_parallel_calls=max_parallel_calls
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_interventional_goal(self, env: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Zero-LLM causal DO-intervention goal derivation."""
+        out = self.unified_fast_spine().derive_interventional_goal(env, *args, **kwargs)
+        out["k3_model_calls"] = 0
+        return out
+
     def minimal_core_status(self) -> dict[str, Any]:
         """Report availability of the lazy-wired Minimal Epistemic Core + UnifiedFastSpine modules (0 LLM calls)."""
         from canonical.swe_kernel.minimal_epistemic_core_v1 import LocalMicroModelBackend
