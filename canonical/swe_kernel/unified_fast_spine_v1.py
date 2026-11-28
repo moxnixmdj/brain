@@ -3586,6 +3586,8 @@ def _eval_candidate_fast(
                     raise
                 except Exception as ex:
                     residuals.append((None, ex, None))
+        if has_sigalrm:
+            _sig.setitimer(_sig.ITIMER_REAL, 0.0)
         return (n_pass == len(asserts) and len(asserts) > 0), n_pass, len(asserts), residuals
     except _InProcEvalTimeout:
         return False, 0, max(1, len(asserts)), []
@@ -3593,9 +3595,16 @@ def _eval_candidate_fast(
         return False, 0, max(1, len(asserts)), []
     finally:
         if has_sigalrm:
-            _sig.setitimer(_sig.ITIMER_REAL, 0.0)
+            try:
+                _sig.setitimer(_sig.ITIMER_REAL, 0.0)
+            except _InProcEvalTimeout:
+                _sig.setitimer(_sig.ITIMER_REAL, 0.0)
             if old_handler is not None:
-                _sig.signal(_sig.SIGALRM, old_handler)
+                try:
+                    _sig.signal(_sig.SIGALRM, old_handler)
+                except _InProcEvalTimeout:
+                    _sig.setitimer(_sig.ITIMER_REAL, 0.0)
+                    _sig.signal(_sig.SIGALRM, old_handler)
 
 
 def _residual_distance(residuals: Sequence[tuple[Any, Any, Any]]) -> float:

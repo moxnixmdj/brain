@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "ceffe44545120ebbe844a125c855a0ef2ac43748cb640b6f39138ac594a4bca7"
+  "value": "6abf21480855e06b643709e6cc87125726db21d67f4cc0e7d41f9f9d940d4392"
  },
  "engines": [
   {
@@ -98483,7 +98483,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/unified_fast_spine_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "209f175481d6ff5e55ea8da508c58af0b364e130cd9fe8c70e594d00244dd35c",
+   "sha256": "07813100f7b182fbd5355e21d9b25ad1b93ed61c9c5508c871f39a9b1bd00299",
    "summary": "Unified Fast Spine v1 — Elon's Law Unification of Brain's Verified Zero-Model Fast Organs.",
    "triggers": [
     "unified",
@@ -170931,7 +170931,7 @@
   "included_source_count": 2565,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "c17b0334ec770cea3294fcf5375417508d2abe9687aa91a612f1a1b25e13b7e7"
+  "source_tree_digest": "ff4e3a979ad2dc83321a8ba8c60a17967ef0a54c3fccb26237c4ae5783b3ec46"
  },
  "research_index": [
   {
@@ -443857,7 +443857,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/unified_fast_spine_v1.py",
-   "sha256": "209f175481d6ff5e55ea8da508c58af0b364e130cd9fe8c70e594d00244dd35c",
+   "sha256": "07813100f7b182fbd5355e21d9b25ad1b93ed61c9c5508c871f39a9b1bd00299",
    "summary": "Unified Fast Spine v1 — Elon's Law Unification of Brain's Verified Zero-Model Fast Organs.",
    "symbol_count": 18,
    "symbols": [
