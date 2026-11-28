@@ -764,6 +764,183 @@ def test_four_strike_leapfrog_unification_and_instant_learning(tmp_path: pathlib
     assert r2["solved"] is True and r2["tier"] == "RUNG0_COMPILED_WORKFLOW" and st2["out"] == "ITEM_B"
 
 
+def test_strike1_118_dark_engines_and_front_doors():
+    """Strike I: verify all 118 DARK_ENGINE_CATALOG entries (112 stdlib verified in bare Python)
+    and UnifiedModel front doors across awakened pillars ($0.00, 0 LLM calls)."""
+    from canonical.swe_kernel.unified_fast_spine_v1 import DARK_ENGINE_CATALOG, DarkCapabilityRegistry
+    from canonical.runtime.brain_unified_model_v1 import UnifiedModel, load_model
+
+    assert len(DARK_ENGINE_CATALOG) >= 118
+    probe = DarkCapabilityRegistry().probe_all()
+    assert probe["engines_total"] >= 118
+    assert probe["stdlib_engines_verified"] == probe["stdlib_engines_total"]
+    assert probe["stdlib_engines_total"] >= 112
+    assert probe["model_calls"] == 0
+
+    um = UnifiedModel(load_model())
+    disc = um.unified_fast_discourse_coreference(
+        [
+            {"dia_id": "T1", "speaker": "Alice", "text": "Alice visited Rome."},
+            {"dia_id": "T2", "speaker": "Bob", "text": "She loved the espresso."},
+        ],
+        ordered_pair=["Alpha", "Beta"],
+        reference="latter",
+        paraphrase_text="Alice gave Bob the report.",
+    )
+    assert disc["k3_model_calls"] == 0
+    assert disc["discourse_resolution"].get("status") == "RESOLVED"
+
+    fin = um.unified_fast_finance_modeling("percent_change", {"new_value": 125, "old_value": 100})
+    assert fin["k3_model_calls"] == 0
+    assert float(fin["result"]) == 25.0
+
+
+def test_strike2_arc3_v7_object_world_model_and_ram_bfs():
+    """Strike II: verify MinimalArc3Agent V7 GamePrior, ObjectWorldModel & RAM BFS planner ($0.00)."""
+    import numpy as np
+    from canonical.swe_kernel.minimal_arc3_agent_v1 import GamePrior, MinimalArc3Agent, ObjectWorldModel
+
+    # Synthetic 64x64 grid with a 3x3 avatar (color 5) moving by 3px right toward a stationary goal (color 9)
+    f0 = np.zeros((64, 64), dtype=np.int32)
+    f0[10:13, 10:13] = 5
+    f0[10:13, 19:22] = 9
+
+    f1 = np.zeros((64, 64), dtype=np.int32)
+    f1[10:13, 13:16] = 5
+    f1[10:13, 19:22] = 9
+
+    f2 = np.zeros((64, 64), dtype=np.int32)
+    f2[13:16, 13:16] = 5
+    f2[10:13, 19:22] = 9
+
+    hud_mask = np.zeros((64, 64), dtype=bool)
+    wm = ObjectWorldModel()
+    wm.observe_move("A4", "k0", "k1", f0, f1, hud_mask, True)
+    wm.observe_move("A2", "k1", "k2", f1, f2, hud_mask, True)
+    wm.observe_move("A1", "k2", "k1", f2, f1, hud_mask, True)
+    assert wm.get_step("A4") == (3, 0) and wm.get_step("A2") == (0, 3)
+    plan = wm.plan_ram_bfs(f1, ["A1", "A2", "A4"], landmarks=[(20.0, 11.0, 9, 9)], priority_colors={9})
+    assert plan and plan[0] == "A4"
+
+    gp = GamePrior()
+    n_changed, _, _ = gp.observe_diff(f0, f1)
+    assert n_changed == 18
+    agent = MinimalArc3Agent()
+    assert hasattr(agent, "world_model") and hasattr(agent, "prior")
+
+
+def test_strike3_routed_cl_and_coref_paraphrase_rulemem():
+    """Strike III: verify RoutedContinualMemory (zero cross-domain interference),
+    HDC RuleMemIndex, static semantic frames, and tightened cross-turn coreference."""
+    from canonical.swe_kernel.hdc_semantic_engine_v1 import (
+        RuleMemIndex,
+        STATIC_SEMANTIC_FRAMES,
+        resolve_cross_turn_coreference,
+    )
+    from canonical.runtime.brain_unified_model_v1 import UnifiedModel, load_model
+
+    assert len(STATIC_SEMANTIC_FRAMES) >= 10
+    rm = RuleMemIndex()
+    rm.ingest_turn("D1:1", "Alice", "Alice relocated to Tokyo in May.")
+    rm.ingest_turn("D1:2", "Bob", "Bob plays chess every Sunday.")
+    hits = rm.query_frames("Where did Alice move?", top_k=2)
+    assert any(h[1] == "D1:1" for h in hits)
+
+    resolved = resolve_cross_turn_coreference(
+        [
+            {"dia_id": "D1:1", "session": "s1", "speaker": "Bob", "text": "My kids visited the science museum yesterday."},
+            {"dia_id": "D1:2", "session": "s1", "speaker": "Bob", "text": "They were stoked about the dinosaur fossils!"},
+        ]
+    )
+    assert any("kid" in tok for tok in resolved.get("D1:2", ()))
+
+    um = UnifiedModel(load_model())
+    rcm = um.unified_fast_create_routed_continual_memory()
+    # Two distinct domains sharing the exact same fact key ("target_host") — zero cross-domain interference!
+    rcm.observe("infra_db", {"subject": "db_prod", "predicate": "target_host", "obj": "10.0.1.5"})
+    rcm.observe("infra_cache", {"subject": "db_prod", "predicate": "target_host", "obj": "10.0.9.9"})
+    q_db = rcm.query("infra_db", {"subject": "db_prod", "predicate": "target_host"})
+    q_cache = rcm.query("infra_cache", {"subject": "db_prod", "predicate": "target_host"})
+    assert q_db["values"] == ["10.0.1.5"]
+    assert q_cache["values"] == ["10.0.9.9"]
+    assert rcm.summary()["domains_isolated"] == 2
+    assert rcm.summary()["model_calls"] == 0
+
+
+def test_strike4_universal_structural_repair_and_instant_learning():
+    """Strike IV: verify Universal Structural Repair Basis (QuixBugs kth/lis patterns + HumanEvalFix abs/swap)
+    and solve_unseen_by_instant_learning (PROBE -> INDUCE -> SPLIT -> INVERT -> COMPILE-AWAY -> Rung-0)."""
+    from canonical.runtime.brain_unified_model_v1 import UnifiedModel, load_model
+
+    um = UnifiedModel(load_model())
+    # 1. Universal Structural Repair: CallArgVarDelta (`kth`-class) & MonotonicAccumGuard (`lis`-class)
+    kth_buggy = (
+        "def kth(arr, k):\n"
+        "    pivot = arr[0]\n"
+        "    below = [x for x in arr if x < pivot]\n"
+        "    above = [x for x in arr if x > pivot]\n"
+        "    num_less = len(below)\n"
+        "    num_lessoreq = len(arr) - len(above)\n"
+        "    if k < num_less:\n"
+        "        return kth(below, k)\n"
+        "    elif k >= num_lessoreq:\n"
+        "        return kth(above, k)\n"
+        "    else:\n"
+        "        return pivot\n"
+    )
+    kth_test = (
+        "assert kth([1, 2, 3, 4, 5, 6, 7], 4) == 5\n"
+        "assert kth([3, 6, 7, 1, 6, 3, 8, 9], 5) == 7\n"
+    )
+    r_code = um.unified_fast_solve_unseen_by_instant_learning(
+        mode="code_repair",
+        task_key="ut_kth",
+        payload={"source": kth_buggy, "test_code": kth_test, "timeout_s": 0.25},
+    )
+    assert r_code["solved"] is True
+    assert r_code["k3_model_calls"] == 0
+
+    # 2. Unseen Black-Box Mechanism Discovery -> Rung-0 Compile-Away (0 oracle calls on Task #2!)
+    oracle = lambda pt: 3.0 * pt["x"] * pt["z"] + 2.0
+    r1 = um.unified_fast_solve_unseen_by_instant_learning(
+        mode="blackbox_mechanism",
+        task_key="ut_unseen_law",
+        payload={
+            "bounds": {"x": (1.0, 4.0), "z": (1.0, 4.0)},
+            "target": "y",
+            "holdout_points": [{"x": 5.0, "z": 2.0}],
+            "query_point": {"x": 6.0, "z": 3.0},
+        },
+        oracle=oracle,
+    )
+    assert r1["solved"] is True and abs(r1["prediction"] - 56.0) < 1e-6 and r1["k3_model_calls"] == 0
+
+    r2 = um.unified_fast_solve_unseen_by_instant_learning(
+        mode="blackbox_mechanism",
+        task_key="ut_unseen_law",
+        payload={"query_point": {"x": 4.0, "z": 5.0}},
+        oracle=None,
+    )
+    assert r2["solved"] is True and r2["tier"] == "RUNG0_COMPILED_MECHANISM"
+    assert r2["probes_used"] == 0 and abs(r2["prediction"] - 62.0) < 1e-6
+
+    # 3. Prose Guide & Demonstration modes
+    rg = um.unified_fast_solve_unseen_by_instant_learning(
+        mode="prose_guide",
+        task_key="ut_guide",
+        payload={"markdown": "# CLI\n```bash\n$ tool --flag 1\nok\n```\n", "program": "tool"},
+    )
+    assert rg["solved"] is True and rg["k3_model_calls"] == 0
+
+    rd = um.unified_fast_solve_unseen_by_instant_learning(
+        mode="demonstration",
+        task_key="ut_demo",
+        payload={"instruction": "Archive budget_2026.xlsx to finance/", "value": "budget_2026.xlsx"},
+    )
+    assert rd["solved"] is True and rd["extracted"] == "budget_2026.xlsx"
+
+
+
 
 
 

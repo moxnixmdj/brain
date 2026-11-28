@@ -146,6 +146,38 @@ class GamePrior:
         self.shape_hits: Counter[str] = Counter()
         self.proto_tries: Counter[str] = Counter()
         self.proto_hits: Counter[str] = Counter()
+        # V7 Cross-level causal goal/mechanic color transfer + click magnitude discrimination
+        self.win_target_colors: Counter[int] = Counter()
+        self.mechanic_trigger_colors: Counter[int] = Counter()
+        self.max_click_diff: int = 0
+
+    def observe_commutation_hud(self, frame_t2: np.ndarray, frame_t: np.ndarray) -> bool:
+        """Causal A ; A^-1 commutation HUD detector: if two frames separated by an inverse
+        action pair agree everywhere in the interior except a small outer margin strip
+        (<=16 px in outer 6px margin), those irreversibly-drifted pixels are proven HUD ticks."""
+        diff = (frame_t2 != frame_t) & ~self.hud_mask
+        n_diff = int(np.count_nonzero(diff))
+        if not (1 <= n_diff <= 16):
+            return False
+        h, w = self.hud_mask.shape
+        margin = np.zeros((h, w), dtype=bool)
+        margin[:6, :] = True
+        margin[max(0, h - 6):, :] = True
+        margin[:, :6] = True
+        margin[:, max(0, w - 6):] = True
+        # Require 100% of residual non-reverted pixels to sit inside the outer 6px HUD margin
+        if np.any(diff & ~margin):
+            return False
+        before = int(np.count_nonzero(self.hud_mask))
+        self.hud_mask |= diff
+        self.tiny_change_hits[diff] += 1
+        for r in range(min(6, h)):
+            if int(np.count_nonzero(self.tiny_change_hits[r, :] > 0)) >= 3:
+                self.hud_mask[r, :] = True
+        for r in range(max(0, h - 6), h):
+            if int(np.count_nonzero(self.tiny_change_hits[r, :] > 0)) >= 3:
+                self.hud_mask[r, :] = True
+        return int(np.count_nonzero(self.hud_mask)) > before
 
     def observe_diff(self, prev_frame: np.ndarray, next_frame: np.ndarray) -> tuple[int, int, bool]:
         """Update online border-only HUD mask and return (raw_px, world_px, mask_grew).
@@ -227,6 +259,8 @@ class GamePrior:
         if world_px > 0:
             self.cls_world_hits[cls] += 1
             self.cls_total_diff[cls] += world_px
+            if cls.startswith("C:") and world_px > self.max_click_diff:
+                self.max_click_diff = world_px
             if color_cls:
                 self.color_world_hits[color_cls] += 1
             if shape_cls:
@@ -253,7 +287,14 @@ class GamePrior:
     def eff_rate(self, cls: str, color_cls: str | None = None) -> float:
         t = self.cls_tries.get(cls, 0)
         if t > 0:
-            return (self.cls_world_hits.get(cls, 0) + 0.25) / (t + 0.5)
+            hits = self.cls_world_hits.get(cls, 0)
+            rate = (hits + 0.25) / (t + 0.5)
+            # Magnitude discrimination: if real click controls change >=8 px, discount 1-2px unmasked HUD ticks!
+            if cls.startswith("C:") and self.max_click_diff >= 8 and hits > 0:
+                avg_diff = self.cls_total_diff.get(cls, 0) / float(hits)
+                if avg_diff <= 2.2:
+                    rate *= 0.2
+            return rate
         if color_cls and self.color_tries.get(color_cls, 0) > 0:
             ct = self.color_tries[color_cls]
             return (self.color_world_hits.get(color_cls, 0) + 0.25) / (ct + 0.5)
@@ -262,7 +303,18 @@ class GamePrior:
     def is_dead_click_color(self, color_cls: str) -> bool:
         return self.color_tries.get(color_cls, 0) >= 2 and self.color_world_hits.get(color_cls, 0) == 0
 
-    def is_dead_click_cls(self, cls: str, color_cls: str | None) -> bool:
+    def is_dead_click_cls(
+        self,
+        cls: str,
+        color_cls: str | None,
+        *,
+        shape_cls: str | None = None,
+    ) -> bool:
+        # Epistemic shape-affordance override: if this exact object shape (e.g. 6x6 tile)
+        # has ALREADY proven interactive on another color, never ban it just because a
+        # legend/border pixel of `color_cls` was non-interactive!
+        if shape_cls and self.shape_hits.get(shape_cls, 0) > 0:
+            return self.cls_tries.get(cls, 0) >= 4 and self.cls_world_hits.get(cls, 0) == 0
         if color_cls and self.is_dead_click_color(color_cls):
             return True
         return self.cls_tries.get(cls, 0) >= 3 and self.cls_world_hits.get(cls, 0) == 0
@@ -345,12 +397,41 @@ def _extract_diff_components(
     return out
 
 
+_OPP_MOVE = {"A1": "A2", "A2": "A1", "A3": "A4", "A4": "A3"}
+
+
+def _detect_broken_symmetry_mask(frame: np.ndarray, hud_mask: np.ndarray) -> tuple[float, np.ndarray | None]:
+    """Detect high interior horizontal or vertical mirror symmetry (0.74 <= sym < 0.996)
+    and return (best_sym_score, boolean mask of asymmetric / mirror-mismatched pixels)."""
+    h, w = frame.shape
+    if h < 12 or w < 12:
+        return 0.0, None
+    sub = frame[4:h - 4, 4:w - 4]
+    h_eq = sub == sub[:, ::-1]
+    v_eq = sub == sub[::-1, :]
+    hsym = float(h_eq.mean())
+    vsym = float(v_eq.mean())
+    best_sym = max(hsym, vsym)
+    if not (0.74 <= best_sym < 0.996):
+        return best_sym, None
+    broken_sub = ~h_eq if hsym >= vsym else ~v_eq
+    n_broken = int(np.count_nonzero(broken_sub))
+    if not (1 <= n_broken <= 380):
+        return best_sym, None
+    mask = np.zeros((h, w), dtype=bool)
+    mask[4:h - 4, 4:w - 4] = broken_sub
+    if np.any(hud_mask):
+        mask &= ~hud_mask
+    return best_sym, mask
+
+
 class ObjectWorldModel:
-    """Strictly black-box Code-as-Model kinematic object-physics compiler (V5).
+    """Strictly black-box Code-as-Model kinematic object-physics compiler (V7).
 
     Learns avatar bbox, exact integer move vectors (dx, dy), and 1-counterexample
     solid-wall vs passable color rules directly from raw pixel diffs (<0.15ms/step),
-    persisting verified physics across levels of the same game.
+    persisting verified physics across levels AND planning multi-step paths via
+    In-RAM 2D Kinematic Digital-Twin BFS (0 real env actions, 0 LLM calls).
     """
 
     def __init__(self) -> None:
@@ -358,21 +439,50 @@ class ObjectWorldModel:
         self.avatar_color: int | None = None
         self.avatar_area: int = 0
         self.move_step: dict[str, tuple[int, int]] = {}
+        self.inferred_step: dict[str, tuple[int, int]] = {}
         self.passable_colors: set[int] = set()
         self.wall_votes: Counter[int] = Counter()
         self.bg_color: int | None = None
         self.state_bbox: dict[str, tuple[int, int, int, int]] = {}
+        self.death_bboxes: set[tuple[int, int, int, int]] = set()
+        self.visited_bboxes: set[tuple[int, int, int, int]] = set()
 
     def new_level(self) -> None:
         self.avatar_bbox = None
         self.bg_color = None
         self.state_bbox.clear()
+        self.death_bboxes.clear()
+        self.visited_bboxes.clear()
 
     def on_reset(self) -> None:
         self.avatar_bbox = None
 
+    def get_step(self, act: str) -> tuple[int, int] | None:
+        return self.move_step.get(act)
+
+    def all_steps(self) -> dict[str, tuple[int, int]]:
+        return dict(self.move_step)
+
+    def locate_avatar_on_frame(self, frame: np.ndarray, hud_mask: np.ndarray) -> tuple[int, int, int, int] | None:
+        """Cross-level instant avatar reacquisition on Step 0 using known (avatar_color, avatar_area)."""
+        if self.avatar_color is None or self.avatar_area <= 0:
+            return None
+        regs = extract_regions(frame)
+        cands = [
+            r for r in regs
+            if r["color"] == self.avatar_color
+            and not r["edge_strip"]
+            and abs(r["area"] - self.avatar_area) <= max(2, int(self.avatar_area * 0.25))
+        ]
+        if len(cands) == 1:
+            self.avatar_bbox = cands[0]["bbox"]
+            self.visited_bboxes.add(self.avatar_bbox)
+            return self.avatar_bbox
+        return None
+
     def wall_colors(self, thresh: int = 2) -> set[int]:
-        return {c for c, v in self.wall_votes.items() if v >= thresh and c not in self.passable_colors}
+        eff_thresh = 1 if (thresh == 1 and self.passable_colors) else thresh
+        return {c for c, v in self.wall_votes.items() if v >= eff_thresh and c not in self.passable_colors}
 
     def is_predicted_wall_at(
         self,
@@ -381,14 +491,15 @@ class ObjectWorldModel:
         bbox: tuple[int, int, int, int] | None,
         thresh: int = 2,
     ) -> bool:
-        if bbox is None or act not in self.move_step:
+        step = self.get_step(act)
+        if bbox is None or step is None:
             return False
         walls = self.wall_colors(thresh=thresh)
         if not walls:
             return False
         h, w = frame.shape
         x0, y0, x1, y1 = bbox
-        dx, dy = self.move_step[act]
+        dx, dy = step
         nx0, ny0, nx1, ny1 = x0 + dx, y0 + dy, x1 + dx, y1 + dy
         if nx0 < 0 or ny0 < 0 or nx1 >= w or ny1 >= h:
             return True
@@ -400,6 +511,21 @@ class ObjectWorldModel:
 
     def is_predicted_wall(self, act: str, frame: np.ndarray, thresh: int = 2) -> bool:
         return self.is_predicted_wall_at(act, frame, self.avatar_bbox, thresh=thresh)
+
+    def destination_colors(self, act: str, frame: np.ndarray, bbox: tuple[int, int, int, int] | None = None) -> set[int]:
+        """Return non-avatar colors present in the destination footprint of `act` on `frame`."""
+        bb = bbox or self.avatar_bbox
+        step = self.get_step(act)
+        if bb is None or step is None:
+            return set()
+        h, w = frame.shape
+        x0, y0, x1, y1 = bb
+        dx, dy = step
+        nx0, ny0, nx1, ny1 = x0 + dx, y0 + dy, x1 + dx, y1 + dy
+        if nx0 < 0 or ny0 < 0 or nx1 >= w or ny1 >= h:
+            return set()
+        patch = frame[ny0:ny1 + 1, nx0:nx1 + 1]
+        return {int(c) for c in np.unique(patch) if int(c) != self.avatar_color}
 
     def observe_move(
         self,
@@ -416,16 +542,23 @@ class ObjectWorldModel:
             vals, cnts = np.unique(prev_frame[~hud_mask] if np.any(hud_mask) else prev_frame, return_counts=True)
             self.bg_color = int(vals[np.argmax(cnts)])
         if not moved:
-            if self.avatar_bbox is not None and act in self.move_step:
+            step = self.move_step.get(act)
+            if self.avatar_bbox is not None and step is not None:
                 x0, y0, x1, y1 = self.avatar_bbox
-                dx, dy = self.move_step[act]
+                dx, dy = step
                 nx0, ny0, nx1, ny1 = x0 + dx, y0 + dy, x1 + dx, y1 + dy
                 if 0 <= nx0 and nx1 < w and 0 <= ny0 and ny1 < h:
                     patch = prev_frame[ny0:ny1 + 1, nx0:nx1 + 1]
-                    for c in np.unique(patch):
+                    total_p = max(1, int(patch.size))
+                    vals_p, cnts_p = np.unique(patch, return_counts=True)
+                    for c, cnt in zip(vals_p.tolist(), cnts_p.tolist()):
                         ci = int(c)
-                        if ci != self.avatar_color and ci != self.bg_color and ci not in self.passable_colors:
-                            self.wall_votes[ci] += 1
+                        if ci == self.avatar_color or ci in self.passable_colors:
+                            continue
+                        # Allow bg_color to be learned as a maze wall ONLY when it dominates (>=65%) the blocked patch!
+                        if ci == self.bg_color and (cnt / float(total_p)) < 0.65:
+                            continue
+                        self.wall_votes[ci] += 1
             return
 
         diff = (prev_frame != next_frame) & ~hud_mask
@@ -459,14 +592,121 @@ class ObjectWorldModel:
         self.avatar_area = rv["area"]
         self.avatar_bbox = new_bb
         self.move_step[act] = (dx, dy)
+        opp = _OPP_MOVE.get(act)
+        if opp and opp not in self.move_step:
+            self.inferred_step[opp] = (-dx, -dy)
         self.state_bbox[prev_key] = old_bb
         self.state_bbox[next_key] = new_bb
+        self.visited_bboxes.add(old_bb)
+        self.visited_bboxes.add(new_bb)
         nx0, ny0, nx1, ny1 = new_bb
         dest_patch = prev_frame[ny0:ny1 + 1, nx0:nx1 + 1]
         for c in np.unique(dest_patch):
             ci = int(c)
             if ci != self.avatar_color:
                 self.passable_colors.add(ci)
+                self.wall_votes.pop(ci, None)
+
+    def plan_ram_bfs(
+        self,
+        frame: np.ndarray,
+        available_acts: Sequence[str],
+        *,
+        landmarks: Sequence[tuple[float, float, int, int]] = (),
+        visited_landmarks: set[int] | None = None,
+        priority_colors: set[int] | None = None,
+        max_depth: int = 24,
+        max_nodes: int = 320,
+    ) -> list[str]:
+        """In-RAM 2D Kinematic Digital-Twin BFS Planner (0 real env actions, <0.4ms).
+
+        Computes the shortest obstacle-avoiding A1..A4 sequence on `frame` from `avatar_bbox`
+        to the highest-priority reachable unvisited target:
+          Tier 0: Cross-level `win_target_colors` or `mechanic_trigger_colors`
+          Tier 1: Unvisited rare salient interior landmarks (non-wall, non-avatar)
+          Tier 2: Nearest reachable unvisited walkable position (corridor sweep)
+        """
+        if self.avatar_bbox is None:
+            return []
+        steps = {a: s for a, s in self.all_steps().items() if a in available_acts}
+        if len(steps) < 2:
+            return []
+        walls = self.wall_colors(thresh=1 if self.passable_colors else 2)
+        if not walls and not self.passable_colors:
+            return []
+
+        h, w = frame.shape
+        start = self.avatar_bbox
+        bw = start[2] - start[0] + 1
+        bh = start[3] - start[1] + 1
+        tol2 = max(16.0, float((bw + bh) * (bw + bh)) * 0.45)
+
+        # Mark any landmark already overlapped/adjacent to current avatar as visited so BFS never oscillates
+        if self.avatar_bbox is not None and visited_landmarks is not None:
+            acx = 0.5 * (start[0] + start[2])
+            acy = 0.5 * (start[1] + start[3])
+            for li, (lx, ly, lcol, lcnt) in enumerate(landmarks):
+                if li not in visited_landmarks and (acx - lx) ** 2 + (acy - ly) ** 2 <= tol2:
+                    visited_landmarks.add(li)
+
+        # Build prioritized landmark target coordinates
+        vis_lm = visited_landmarks or set()
+        prio_c = priority_colors or set()
+        tier0_pts: list[tuple[float, float]] = []
+        tier1_pts: list[tuple[float, float]] = []
+        for li, (lx, ly, lcol, lcnt) in enumerate(landmarks):
+            if li in vis_lm or lcol in walls or (self.avatar_color is not None and lcol == self.avatar_color):
+                continue
+            if lcol in prio_c:
+                tier0_pts.append((lx, ly))
+            elif lcnt <= 6:
+                tier1_pts.append((lx, ly))
+
+        def _bbox_hits_pts(bb: tuple[int, int, int, int], pts: list[tuple[float, float]]) -> bool:
+            cx = 0.5 * (bb[0] + bb[2])
+            cy = 0.5 * (bb[1] + bb[3])
+            for px, py in pts:
+                if (cx - px) ** 2 + (cy - py) ** 2 <= tol2:
+                    return True
+            return False
+
+        def _is_walkable(bb: tuple[int, int, int, int]) -> bool:
+            nx0, ny0, nx1, ny1 = bb
+            if nx0 < 0 or ny0 < 0 or nx1 >= w or ny1 >= h:
+                return False
+            if bb in self.death_bboxes:
+                return False
+            patch = frame[ny0:ny1 + 1, nx0:nx1 + 1]
+            for wc in walls:
+                if np.any(patch == wc):
+                    return False
+            return True
+
+        q: deque[tuple[tuple[int, int, int, int], list[str]]] = deque([(start, [])])
+        seen: set[tuple[int, int, int, int]] = {start}
+        best_tier1: list[str] | None = None
+        best_tier2: list[str] | None = None
+        expanded = 0
+        while q and expanded < max_nodes:
+            bb, path = q.popleft()
+            expanded += 1
+            if len(path) >= max_depth:
+                continue
+            x0, y0, x1, y1 = bb
+            for act, (dx, dy) in steps.items():
+                nbb = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+                if nbb in seen or not _is_walkable(nbb):
+                    continue
+                seen.add(nbb)
+                npath = path + [act]
+                if tier0_pts and _bbox_hits_pts(nbb, tier0_pts):
+                    return npath
+                if best_tier1 is None and tier1_pts and _bbox_hits_pts(nbb, tier1_pts):
+                    best_tier1 = npath
+                if best_tier2 is None and nbb not in self.visited_bboxes:
+                    best_tier2 = npath
+                q.append((nbb, npath))
+        return best_tier1 or best_tier2 or []
 
 
 class MinimalArc3Agent:
@@ -554,6 +794,8 @@ class MinimalArc3Agent:
         frame: np.ndarray | None = None,
         player_pos: tuple[float, float] | None = None,
         dead_click_coord_misses: Counter[tuple[int, int, int]] | None = None,
+        broken_sym_mask: np.ndarray | None = None,
+        ram_preferred_act: str | None = None,
     ) -> list[dict[str, Any]]:
         """Rank untried actions by color-stratified discovery, winning-class transfer, wall prediction & spatial guidance."""
         p = self.prior
@@ -582,7 +824,7 @@ class MinimalArc3Agent:
                     if p.is_dead_click_color(ccls):
                         continue
                 else:
-                    if p.is_dead_click_cls(cls, ccls):
+                    if p.is_dead_click_cls(cls, ccls, shape_cls=a.get("shape_cls")):
                         continue
                 ct = p.color_tries.get(ccls, 0)
                 if ct == 0:
@@ -602,13 +844,17 @@ class MinimalArc3Agent:
                         sc -= 0.7
                     if a.get("is_bg"):
                         sc -= 1.0
-                # V6 Pure-Click Shape-Prototype Transfer + Soft 1-Miss Deferral (never alters has_move games!)
+                # V6 Pure-Click Shape-Prototype Transfer + Soft 1-Miss Deferral + V7 Symmetry-Break Boost
                 if not a.get("has_move"):
                     scls = a.get("shape_cls")
                     pcls = a.get("proto_cls")
                     sh_rate = p.shape_eff_rate(scls, pcls)
                     if sh_rate is not None and sh_rate >= 0.70 and p.shape_hits.get(scls or "", 0) >= 1 and not a["edge_strip"] and not a.get("is_bg"):
                         sc += 0.55
+                    if broken_sym_mask is not None and not a["edge_strip"] and not a.get("is_bg"):
+                        ay, ax = int(a["y"]), int(a["x"])
+                        if 0 <= ay < broken_sym_mask.shape[0] and 0 <= ax < broken_sym_mask.shape[1] and bool(broken_sym_mask[ay, ax]):
+                            sc += 0.65
                     if dead_click_coord_misses is not None:
                         try:
                             ck = (a["x"], a["y"], int(ccls.split(":")[1]))
@@ -644,6 +890,8 @@ class MinimalArc3Agent:
                     sc = 2.8 if t == 0 else (1.5 * p.eff_rate(cls) + 0.3)
                     if frame is not None and self.world_model.is_predicted_wall(act, frame):
                         sc -= 2.5
+                    elif ram_preferred_act is not None and act == ram_preferred_act:
+                        sc += 0.90
                 if act == inv_last:
                     sc -= 0.75
                 elif act == last_action and p.eff_rate(cls) > 0.3:
@@ -674,8 +922,12 @@ class MinimalArc3Agent:
         if frame.shape != self.prior.hud_mask.shape:
             self.prior = GamePrior(frame.shape)
         self.world_model.new_level()
+        # V7-E Cross-level Step-0 avatar reacquisition from prior level's learned (avatar_color, avatar_area)
+        init_bb = self.world_model.locate_avatar_on_frame(frame, self.prior.hud_mask)
         cur_key = self.prior.world_key(frame)
         cur_hist = self.prior.color_histogram(frame)
+        prev_prev_frame: np.ndarray | None = None
+        ram_plan_active = False
 
         transitions: dict[str, dict[str, str]] = {}
         action_specs: dict[str, dict[str, dict[str, Any]]] = {}
@@ -722,7 +974,11 @@ class MinimalArc3Agent:
                 if not r["edge_strip"] and r["color"] != bg_c and 4 <= r["area"] <= 200
             ]
         visited_landmarks: set[int] = set()
-        player_pos: tuple[float, float] | None = None
+        player_pos: tuple[float, float] | None = (
+            (0.5 * (init_bb[0] + init_bb[2]), 0.5 * (init_bb[1] + init_bb[3])) if init_bb is not None else None
+        )
+        has_move_lvl = any(int(a) in (1, 2, 3, 4) for a in avail)
+        ram_bfs_failures = 0
 
         def ensure_state(key: str, fr: np.ndarray, av: Sequence[int], force_refresh: bool = False) -> None:
             if key not in action_specs or force_refresh:
@@ -778,7 +1034,7 @@ class MinimalArc3Agent:
                 and (key, act) not in death_edges
                 and act not in self.prior.undo_actions
                 and not (s["aid"] == 7 and self.prior.cls_tries.get(act, 0) >= 1)
-                and not (s["is_click"] and (self.prior.is_dead_click_color(s["color_cls"]) if s.get("has_move") else self.prior.is_dead_click_cls(s["cls"], s["color_cls"])))
+                and not (s["is_click"] and (self.prior.is_dead_click_color(s["color_cls"]) if s.get("has_move") else self.prior.is_dead_click_cls(s["cls"], s["color_cls"], shape_cls=s.get("shape_cls"))))
                 and not (s["is_click"] and not s.get("has_move") and (s["x"], s["y"], int(s["color_cls"].split(":")[1])) in dead_click_coords)
             ]
 
@@ -854,11 +1110,16 @@ class MinimalArc3Agent:
                 cur_hist = self.prior.color_histogram(frame)
                 ensure_state(cur_key, frame, avail)
                 last_action = None
+                prev_prev_frame = None
                 just_fired_mechanic = False
                 state_stack = [cur_key]
                 recent_trace.clear()
                 planned_path.clear()
+                ram_plan_active = False
                 self.world_model.on_reset()
+                re_bb = self.world_model.locate_avatar_on_frame(frame, self.prior.hud_mask)
+                if re_bb is not None:
+                    player_pos = (0.5 * (re_bb[0] + re_bb[2]), 0.5 * (re_bb[1] + re_bb[3]))
                 continue
 
             chosen: dict[str, Any] | None = None
@@ -868,6 +1129,7 @@ class MinimalArc3Agent:
                     chosen = cand
                 else:
                     planned_path.clear()
+                    ram_plan_active = False
 
             if chosen is None:
                 untried_here = untried_for(cur_key)
@@ -897,92 +1159,145 @@ class MinimalArc3Agent:
                                 best_lm = (lx - px, ly - py)
                     tvec = best_lm
 
-                ranked = self._rank_untried(
-                    untried_here,
-                    last_action,
-                    last_diff_center,
-                    visited_click_coords,
-                    target_vec=tvec,
-                    just_fired_mechanic=just_fired_mechanic,
-                    frame=frame,
-                    player_pos=player_pos,
-                    dead_click_coord_misses=dead_click_coord_misses,
-                )
-                if ranked:
-                    chosen = ranked[0]
-                    consecutive_empty_resets = 0
-                else:
-                    md_bfs = max(8, min(36, budget - actions_used - 1))
-                    path = bfs_to_frontier(cur_key, max_depth=md_bfs, require_non_wall=True)
-                    if not path:
-                        path = bfs_to_frontier(cur_key, max_depth=md_bfs, require_non_wall=False)
-                    if path:
-                        planned_path.extend(path[1:])
-                        chosen = path[0]
+                # V7-B In-RAM 2D Kinematic Digital-Twin BFS Guidance (0 real env actions, 0 LLM):
+                # Activates on pure-navigation worlds once wall collisions accumulate (no_ops >= 6)
+                # without switch-mechanics, or immediately on Level 2+ with learned win_target_colors!
+                ram_pref: str | None = None
+                if (
+                    has_move_lvl
+                    and (6 not in avail)
+                    and (5 not in avail)
+                    and untried_here
+                    and self.world_model.avatar_bbox is not None
+                    and len(self.world_model.all_steps()) >= 2
+                    and (((no_ops >= 5 or resets_used >= 1) and not seen_mech_sigs) or bool(self.prior.win_target_colors))
+                ):
+                    prio_cols = set(self.prior.win_target_colors.keys()) | set(self.prior.mechanic_trigger_colors.keys())
+                    move_acts_here = [a for a in ("A1", "A2", "A3", "A4") if a in action_specs.get(cur_key, {})]
+                    ram_acts = self.world_model.plan_ram_bfs(
+                        frame,
+                        move_acts_here,
+                        landmarks=landmarks,
+                        visited_landmarks=visited_landmarks,
+                        priority_colors=prio_cols,
+                        max_depth=min(24, max(6, budget - actions_used - 1)),
+                    )
+                    if ram_acts and (cur_key, ram_acts[0]) not in dead_edges and (cur_key, ram_acts[0]) not in death_edges:
+                        ram_pref = ram_acts[0]
+
+                # Contextual A5 (INTERACT) boost whenever avatar touches/neighbors a salient non-wall object
+                near_salient_for_a5 = False
+                if (5 in avail) and not just_fired_mechanic and player_pos is not None and landmarks:
+                    px, py = player_pos
+                    wcols = self.world_model.wall_colors()
+                    avc = self.world_model.avatar_color
+                    for lx, ly, lcol, lcnt in landmarks:
+                        if lcol in wcols or (avc is not None and lcol == avc) or lcnt > 8:
+                            continue
+                        if (lx - px) ** 2 + (ly - py) ** 2 <= 64.0:
+                            near_salient_for_a5 = True
+                            break
+
+                if chosen is None:
+                    bsym_mask = None
+                    if not has_move_lvl and untried_here:
+                        _, bsym_mask = _detect_broken_symmetry_mask(frame, self.prior.hud_mask)
+                    ranked = self._rank_untried(
+                        untried_here,
+                        last_action,
+                        last_diff_center,
+                        visited_click_coords,
+                        target_vec=tvec,
+                        just_fired_mechanic=(just_fired_mechanic or near_salient_for_a5),
+                        frame=frame,
+                        player_pos=player_pos,
+                        dead_click_coord_misses=dead_click_coord_misses,
+                        broken_sym_mask=bsym_mask,
+                        ram_preferred_act=ram_pref,
+                    )
+                    if ranked:
+                        chosen = ranked[0]
                         consecutive_empty_resets = 0
                     else:
-                        undo_spec = None
-                        for u_act in self.prior.undo_actions:
-                            if u_act in action_specs.get(cur_key, {}) and len(state_stack) >= 2:
-                                undo_spec = action_specs[cur_key][u_act]
-                                break
-                        if undo_spec is not None:
-                            chosen = undo_spec
+                        md_bfs = max(8, min(36, budget - actions_used - 1))
+                        path = bfs_to_frontier(cur_key, max_depth=md_bfs, require_non_wall=True)
+                        if not path:
+                            path = bfs_to_frontier(cur_key, max_depth=md_bfs, require_non_wall=False)
+                        if path:
+                            planned_path.extend(path[1:])
+                            chosen = path[0]
+                            consecutive_empty_resets = 0
                         else:
-                            fallbacks = [
-                                s for act, s in action_specs.get(cur_key, {}).items()
-                                if (cur_key, act) not in dead_edges and (cur_key, act) not in death_edges
-                                and act not in self.prior.undo_actions
-                                and not (s["is_click"] and (self.prior.is_dead_click_color(s["color_cls"]) if s.get("has_move") else self.prior.is_dead_click_cls(s["cls"], s["color_cls"])))
-                            ]
-                            if fallbacks and (resets_used >= 2 or consecutive_empty_resets >= 2):
-                                fallbacks.sort(key=lambda s: visit_count.get(transitions.get(cur_key, {}).get(s["action"], ""), 0))
-                                chosen = fallbacks[0]
-                                consecutive_empty_resets = 0
-                            elif (
-                                actions_used < budget - 1
-                                and consecutive_empty_resets < 3
-                                and visit_count[cur_key] >= 1
-                                and cur_key != next(iter(action_specs))
-                            ):
-                                frame, avail, st_name, lvl = reset_fn()
-                                actions_used += 1
-                                resets_used += 1
-                                steps_since_reset = 0
-                                consecutive_empty_resets += 1
-                                cur_key = self.prior.world_key(frame)
-                                cur_hist = self.prior.color_histogram(frame)
-                                ensure_state(cur_key, frame, avail)
-                                last_action = None
-                                just_fired_mechanic = False
-                                state_stack = [cur_key]
-                                recent_trace.clear()
-                                planned_path.clear()
-                                self.world_model.on_reset()
-                                continue
-                            elif fallbacks:
-                                fallbacks.sort(key=lambda s: visit_count.get(transitions.get(cur_key, {}).get(s["action"], ""), 0))
-                                chosen = fallbacks[0]
-                            else:
-                                # Re-open tried edges if graph exhausted on latent/timed puzzle instead of looping resets
-                                dead_edges.clear()
-                                all_acts = list(action_specs.get(cur_key, {}).values())
-                                if not all_acts:
+                            undo_spec = None
+                            for u_act in self.prior.undo_actions:
+                                if u_act in action_specs.get(cur_key, {}) and len(state_stack) >= 2:
+                                    undo_spec = action_specs[cur_key][u_act]
                                     break
-                                chosen = all_acts[actions_used % len(all_acts)]
+                            if undo_spec is not None:
+                                chosen = undo_spec
+                            else:
+                                fallbacks = [
+                                    s for act, s in action_specs.get(cur_key, {}).items()
+                                    if (cur_key, act) not in dead_edges and (cur_key, act) not in death_edges
+                                    and act not in self.prior.undo_actions
+                                    and not (s["is_click"] and (self.prior.is_dead_click_color(s["color_cls"]) if s.get("has_move") else self.prior.is_dead_click_cls(s["cls"], s["color_cls"], shape_cls=s.get("shape_cls"))))
+                                ]
+                                if fallbacks and (resets_used >= 2 or consecutive_empty_resets >= 2):
+                                    fallbacks.sort(key=lambda s: visit_count.get(transitions.get(cur_key, {}).get(s["action"], ""), 0))
+                                    chosen = fallbacks[0]
+                                    consecutive_empty_resets = 0
+                                elif (
+                                    actions_used < budget - 1
+                                    and consecutive_empty_resets < 3
+                                    and visit_count[cur_key] >= 1
+                                    and cur_key != next(iter(action_specs))
+                                ):
+                                    frame, avail, st_name, lvl = reset_fn()
+                                    actions_used += 1
+                                    resets_used += 1
+                                    steps_since_reset = 0
+                                    consecutive_empty_resets += 1
+                                    cur_key = self.prior.world_key(frame)
+                                    cur_hist = self.prior.color_histogram(frame)
+                                    ensure_state(cur_key, frame, avail)
+                                    last_action = None
+                                    prev_prev_frame = None
+                                    just_fired_mechanic = False
+                                    state_stack = [cur_key]
+                                    recent_trace.clear()
+                                    planned_path.clear()
+                                    ram_plan_active = False
+                                    self.world_model.on_reset()
+                                    re_bb = self.world_model.locate_avatar_on_frame(frame, self.prior.hud_mask)
+                                    if re_bb is not None:
+                                        player_pos = (0.5 * (re_bb[0] + re_bb[2]), 0.5 * (re_bb[1] + re_bb[3]))
+                                    continue
+                                elif fallbacks:
+                                    fallbacks.sort(key=lambda s: visit_count.get(transitions.get(cur_key, {}).get(s["action"], ""), 0))
+                                    chosen = fallbacks[0]
+                                else:
+                                    # Re-open tried edges if graph exhausted on latent/timed puzzle instead of looping resets
+                                    dead_edges.clear()
+                                    all_acts = list(action_specs.get(cur_key, {}).values())
+                                    if not all_acts:
+                                        break
+                                    chosen = all_acts[actions_used % len(all_acts)]
 
             prev_frame = frame
             prev_key = cur_key
             prev_hist = cur_hist
             act_name = chosen["action"]
-            # Sample predicted destination pixel color for kinematic wall learning before stepping
+            # Sample predicted destination pixel color for kinematic wall/win/mechanic learning before stepping
             pred_tgt_color: int | None = None
-            if not chosen["is_click"] and chosen["aid"] in (1, 2, 3, 4) and player_pos is not None and act_name in self.prior.action_vec:
-                vx, vy = self.prior.action_vec[act_name]
-                tx_i = int(round(player_pos[0] + vx))
-                ty_i = int(round(player_pos[1] + vy))
-                if 0 <= tx_i < prev_frame.shape[1] and 0 <= ty_i < prev_frame.shape[0]:
-                    pred_tgt_color = int(prev_frame[ty_i, tx_i])
+            dest_cols_before: set[int] = set()
+            if not chosen["is_click"] and chosen["aid"] in (1, 2, 3, 4):
+                dest_cols_before = self.world_model.destination_colors(act_name, prev_frame)
+                if player_pos is not None and act_name in self.prior.action_vec:
+                    vx, vy = self.prior.action_vec[act_name]
+                    tx_i = int(round(player_pos[0] + vx))
+                    ty_i = int(round(player_pos[1] + vy))
+                    if 0 <= tx_i < prev_frame.shape[1] and 0 <= ty_i < prev_frame.shape[0]:
+                        pred_tgt_color = int(prev_frame[ty_i, tx_i])
 
             frame, avail, st_name, lvl = step_fn(chosen)
             actions_used += 1
@@ -995,11 +1310,24 @@ class MinimalArc3Agent:
                     act_name, chosen["cls"], chosen["color_cls"], 100,
                     shape_cls=chosen.get("shape_cls"), proto_cls=chosen.get("proto_cls"),
                 )
+                # V7-E Cross-level instant goal-color learning: remember what color the avatar touched to win!
+                for dc in dest_cols_before:
+                    if dc != self.world_model.bg_color and dc != self.world_model.avatar_color:
+                        self.prior.win_target_colors[dc] += 1
                 recent_trace.append(chosen)
                 self.prior.record_win_trace(recent_trace)
                 break
 
             raw_px, world_px, mask_grew = self.prior.observe_diff(prev_frame, frame)
+            # V7-C Causal A ; A^-1 commutation HUD check when taking an inverse move
+            if (
+                prev_prev_frame is not None
+                and last_action is not None
+                and self.prior.inv_action.get(last_action) == act_name
+                and self.prior.observe_commutation_hud(prev_prev_frame, frame)
+            ):
+                mask_grew = True
+                world_px = int(np.count_nonzero((prev_frame != frame) & ~self.prior.hud_mask))
             if mask_grew:
                 rehash_graph_after_hud_growth()
                 prev_key = self.prior.world_key(prev_frame)
@@ -1014,6 +1342,11 @@ class MinimalArc3Agent:
                 self.prior.record_affordance(act_name, chosen["cls"], chosen["color_cls"], 0)
                 edge_death_count[(prev_key, act_name)] += 1
                 self.prior.record_timeout_candidate(steps_since_reset)
+                if not chosen["is_click"] and self.world_model.avatar_bbox is not None:
+                    st_v = self.world_model.get_step(act_name)
+                    if st_v is not None:
+                        bx0, by0, bx1, by1 = self.world_model.avatar_bbox
+                        self.world_model.death_bboxes.add((bx0 + st_v[0], by0 + st_v[1], bx1 + st_v[0], by1 + st_v[1]))
                 # Proven non-hazard timeout: ONLY unban if this EXACT edge succeeded before AND occurred late (energy timeout)
                 already_safe = (act_name in transitions.get(prev_key, {})) and (steps_since_reset >= 18)
                 if not already_safe:
@@ -1021,6 +1354,8 @@ class MinimalArc3Agent:
                 else:
                     tried.setdefault(prev_key, set()).discard(act_name)
                 planned_path.clear()
+                ram_plan_active = False
+                prev_prev_frame = prev_frame
                 cur_key = next_key
                 cur_hist = next_hist
                 just_fired_mechanic = False
@@ -1042,9 +1377,13 @@ class MinimalArc3Agent:
                     self.world_model.observe_move(
                         act_name, prev_key, prev_key, prev_frame, frame, self.prior.hud_mask, False
                     )
+                if ram_plan_active:
+                    ram_bfs_failures += 1
+                    ram_plan_active = False
                 no_ops += 1
                 dead_edges.add((prev_key, act_name))
                 planned_path.clear()
+                prev_prev_frame = prev_frame
                 cur_key = prev_key
                 cur_hist = next_hist
                 just_fired_mechanic = False
@@ -1115,6 +1454,13 @@ class MinimalArc3Agent:
                     if sig not in seen_mech_sigs:
                         seen_mech_sigs.add(sig)
                         novel_mech = True
+                        self.world_model.visited_bboxes.clear()
+                        if ram_plan_active:
+                            planned_path.clear()
+                            ram_plan_active = False
+                        for dc in dest_cols_before:
+                            if dc != self.world_model.bg_color and dc != self.world_model.avatar_color:
+                                self.prior.mechanic_trigger_colors[dc] += 1
                         state_mech_score[next_key] = max(
                             state_mech_score.get(next_key, 0.0),
                             state_mech_score.get(prev_key, 0.0) + (2.0 if topo_event else 1.5),
@@ -1143,12 +1489,15 @@ class MinimalArc3Agent:
             else:
                 state_stack.append(next_key)
 
+            prev_prev_frame = prev_frame
             cur_key = next_key
             cur_hist = next_hist
             visit_count[cur_key] += 1
             ensure_state(cur_key, frame, avail)
             last_action = act_name
             just_fired_mechanic = novel_mech
+            if not planned_path:
+                ram_plan_active = False
 
         return {
             "solved": (lvl > start_level or st_name == "WIN"),

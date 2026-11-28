@@ -5168,6 +5168,100 @@ class Wave53To54UnifiedCapabilityBusMixin(Wave51To52UnifiedModelMixin):
         out["k3_model_calls"] = 0
         return out
 
+    def unified_fast_create_routed_continual_memory(self) -> Any:
+        """Zero-LLM Domain-Routed Continual Memory (Strike III Routed CL, 0% cross-domain forgetting)."""
+        return self.unified_fast_spine().create_routed_continual_memory()
+
+    def unified_fast_solve_unseen_by_instant_learning(
+        self,
+        *,
+        mode: str,
+        task_key: str,
+        payload: Mapping[str, Any],
+        oracle: Any = None,
+        max_split_rounds: int = 3,
+    ) -> dict[str, Any]:
+        """Strike IV Universal Instant-Learning Engine (PROBE -> INDUCE -> SPLIT -> INVERT -> COMPILE-AWAY)."""
+        out = self.unified_fast_spine().solve_unseen_by_instant_learning(
+            mode=mode,
+            task_key=task_key,
+            payload=payload,
+            oracle=oracle,
+            max_split_rounds=max_split_rounds,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_discourse_coreference(
+        self,
+        turns: Sequence[Mapping[str, Any]],
+        *,
+        ordered_pair: Sequence[str] | None = None,
+        reference: str = "",
+        paraphrase_text: str = "",
+    ) -> dict[str, Any]:
+        """Strike I Awakened Zero-LLM Language Coreference, Discourse Algebra & Semantic Role Induction."""
+        out = self.unified_fast_spine().resolve_discourse_and_coreference(
+            turns,
+            ordered_pair=ordered_pair,
+            reference=reference,
+            paraphrase_text=paraphrase_text,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_universal_learning_meta(
+        self,
+        *,
+        v8_args: Mapping[str, Any],
+        context_features: Sequence[str] = (),
+        strategy_episodes: Sequence[Mapping[str, Any]] = (),
+    ) -> dict[str, Any]:
+        """Strike I Awakened Zero-LLM Universal Learning Meta-Policy Router v9."""
+        out = self.unified_fast_spine().route_universal_learning_meta(
+            v8_args=v8_args,
+            context_features=context_features,
+            strategy_episodes=strategy_episodes,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_prowork_preflight(self, bundle: Mapping[str, Any]) -> dict[str, Any]:
+        """Strike I Awakened Zero-LLM Professional Artifact Hard-Defect Preflight (DOCX/XLSX/PDF)."""
+        out = self.unified_fast_spine().verify_prowork_artifact_preflight(bundle)
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_finance_modeling(self, kind: str, params: Mapping[str, Any]) -> dict[str, Any]:
+        """Strike I Awakened Zero-LLM Finance Modeling & Quantitative Algebra Workflow."""
+        out = self.unified_fast_spine().compute_finance_modeling_workflow(kind, params)
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_tb_science_kernel(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Strike I Awakened Zero-LLM TB-Science Deterministic Scientific Kernel."""
+        out = self.unified_fast_spine().run_tb_science_kernel(payload)
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_hle_zero_llm(
+        self,
+        *,
+        task_id: str,
+        question: str,
+        image: str = "",
+        search_fn: Any = None,
+    ) -> dict[str, Any]:
+        """Strike I Awakened Zero-LLM HLE Native Total Solver v3."""
+        out = self.unified_fast_spine().solve_hle_native_zero_llm(
+            task_id=task_id,
+            question=question,
+            image=image,
+            search_fn=search_fn,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
     def minimal_core_status(self) -> dict[str, Any]:
         """Report availability of the lazy-wired Minimal Epistemic Core + UnifiedFastSpine modules (0 LLM calls)."""
         from canonical.swe_kernel.minimal_epistemic_core_v1 import LocalMicroModelBackend

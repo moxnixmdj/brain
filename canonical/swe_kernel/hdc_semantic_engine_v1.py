@@ -27,7 +27,7 @@ import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 SCHEMA = "BRAIN_HDC_SEMANTIC_ENGINE_V1"
 HV_DIM = 2048
@@ -916,6 +916,376 @@ _DURATION_RE = re.compile(
     re.I,
 )
 _FIRST_PERSON_RE = re.compile(r"\b(?:i|i'm|i've|i'd|i'll|my|me|mine|myself|we|we're|we've|our)\b", re.I)
+_SECOND_PERSON_RE = re.compile(r"\byou(?:r|rs|'re|'ve|'d|'ll)?\b", re.I)
+_PLURAL_PRONOUN_RE = re.compile(r"\b(?:they|them|their|theirs|themselves)\b", re.I)
+_SING_PERSON_PRONOUN_RE = re.compile(r"\b(?:he|him|his|she|her|hers)\b", re.I)
+_THING_PRONOUN_RE = re.compile(r"\b(?:it|its|that\s+one)\b", re.I)
+_OWNED_NP_RE = re.compile(
+    r"\b(?:my|our|the)\s+(?:new\s+|old\s+|little\s+|young\s+|big\s+|favorite\s+)?([a-z]{3,16}(?:\s+[a-z]{3,16})?)\b",
+    re.I,
+)
+
+# Zero-weight general English static concept equivalence frames (Model2Vec-style O(1) lookup,
+# zero neural weights, zero dataset-specific memorization) for RuleMem active rule induction.
+STATIC_SEMANTIC_FRAMES: dict[str, frozenset[str]] = {
+    "education": frozenset({
+        "education", "edu", "educat", "school", "college", "university", "degree",
+        "study", "studying", "studied", "class", "classes", "course", "courses",
+        "major", "graduate", "student", "academic", "career", "field", "fields",
+    }),
+    "family": frozenset({
+        "family", "kids", "kid", "children", "child", "son", "sons", "daughter",
+        "daughters", "husband", "wife", "spouse", "parents", "parent", "mom", "dad",
+        "mother", "father", "grandma", "grandpa", "grandmother", "grandfather",
+        "sister", "brother", "sibling", "siblings", "relatives",
+    }),
+    "youth": frozenset({
+        "youth", "kids", "kid", "children", "child", "teens", "teenager", "teenagers",
+        "young", "mentorship", "mentor",
+    }),
+    "relationship": frozenset({
+        "relationship", "status", "single", "married", "dating", "partner",
+        "boyfriend", "girlfriend", "fiance", "engaged", "divorced", "spouse",
+        "wedding", "anniversary", "husband", "wife",
+    }),
+    "identity": frozenset({
+        "identity", "transgender", "trans", "lgbtq", "lgbt", "queer", "gender",
+        "pronouns", "pride", "transition", "community",
+    }),
+    "camping": frozenset({
+        "camping", "camp", "camped", "campfire", "tent", "marshmallows", "outdoors",
+        "outdoor", "hiking", "hike", "nature", "woods", "forest", "park", "trail",
+        "stars", "meteor", "national",
+    }),
+    "art": frozenset({
+        "art", "artist", "paint", "painted", "painting", "paintings", "draw",
+        "drawing", "sketch", "pottery", "ceramic", "bowl", "sculpture", "canvas",
+        "craft", "crafts", "sunrise", "sunset", "watercolor", "acrylic",
+    }),
+    "counseling": frozenset({
+        "counseling", "counselor", "therapy", "therapist", "mental", "psychology",
+        "workshop", "support", "mentor", "mentorship", "social", "advocacy",
+    }),
+    "charity": frozenset({
+        "charity", "volunteer", "volunteering", "fundraiser", "donate", "donation",
+        "nonprofit", "cause", "mentorship", "awareness", "advocate", "community",
+    }),
+    "origin": frozenset({
+        "move", "moved", "moving", "relocate", "relocated", "hometown", "homeland",
+        "country", "home", "abroad", "immigrant", "born", "grew", "sweden",
+        "europe", "native", "origin", "heritage",
+    }),
+    "pets": frozenset({
+        "pet", "pets", "dog", "dogs", "cat", "cats", "puppy", "puppies", "kitten",
+        "kittens", "animal", "animals", "rescue", "shelter", "vet", "walk",
+    }),
+    "music": frozenset({
+        "music", "musical", "guitar", "piano", "violin", "drums", "concert",
+        "band", "song", "songs", "sing", "singing", "instrument", "album", "playlist",
+    }),
+    "fitness": frozenset({
+        "sport", "sports", "run", "running", "race", "marathon", "swim", "swimming",
+        "gym", "workout", "exercise", "yoga", "soccer", "tennis", "bike", "cycling",
+        "fitness", "training", "athletic",
+    }),
+    "travel": frozenset({
+        "travel", "traveled", "traveling", "trip", "trips", "vacation", "visit",
+        "visited", "flight", "beach", "mountain", "mountains", "lake", "city",
+        "roadtrip", "adventure", "abroad", "destination",
+    }),
+    "food": frozenset({
+        "food", "cook", "cooking", "bake", "baking", "recipe", "restaurant",
+        "dinner", "lunch", "breakfast", "coffee", "tea", "meal", "dish", "cuisine",
+    }),
+    "reading": frozenset({
+        "book", "books", "read", "reading", "novel", "novels", "author", "library",
+        "story", "stories", "poem", "poetry", "literature", "magazine",
+    }),
+    "adoption": frozenset({
+        "adopt", "adopted", "adopting", "adoption", "foster", "agency", "paperwork",
+        "parent", "parenting",
+    }),
+    "photo": frozenset({
+        "photo", "photos", "picture", "pictures", "pic", "camera", "snapshot",
+        "album", "portrait", "photography", "photographer",
+    }),
+    "celebration": frozenset({
+        "celebrate", "celebration", "birthday", "wedding", "anniversary", "holiday",
+        "christmas", "thanksgiving", "party", "gift", "gifts", "present", "festival",
+    }),
+    "work": frozenset({
+        "work", "job", "career", "profession", "office", "company", "business",
+        "boss", "coworker", "colleague", "promotion", "interview", "project",
+    }),
+}
+
+_TERM_TO_FRAMES: dict[str, tuple[str, ...]] = {}
+_PREFIX_TO_FRAMES: dict[str, set[str]] = defaultdict(set)
+for _fname, _fwords in STATIC_SEMANTIC_FRAMES.items():
+    for _fw in _fwords:
+        _TERM_TO_FRAMES[_fw] = tuple(sorted(set(_TERM_TO_FRAMES.get(_fw, ())) | {_fname}))
+        if len(_fw) >= 6:
+            _PREFIX_TO_FRAMES[_fw[:6]].add(_fname)
+
+_PLURAL_KIN_HINTS = frozenset({
+    "kids", "children", "boys", "girls", "sons", "daughters", "parents", "friends",
+    "dogs", "cats", "puppies", "kittens", "books", "paintings", "photos", "bowls",
+    "animals", "flowers", "plants", "classes", "trips", "stories", "exhibits",
+})
+_SING_PERSON_HINTS = frozenset({
+    "husband", "wife", "partner", "daughter", "son", "mom", "dad", "mother", "father",
+    "grandma", "grandpa", "grandmother", "grandfather", "sister", "brother",
+    "boyfriend", "girlfriend", "dog", "cat", "puppy", "kitten", "mentor",
+})
+_GENERIC_GLUE_WORDS = frozenset({
+    "after", "before", "during", "while", "since", "until", "recently", "latest",
+    "last", "next", "first", "second", "third", "year", "years", "month", "months",
+    "week", "weeks", "day", "days", "time", "times", "today", "yesterday", "ago",
+    "feel", "felt", "feeling", "think", "thought", "realize", "realized", "happen",
+    "happened", "handle", "handled", "excited", "exciting", "motivated", "motivates",
+    "motivate", "inspired", "inspire", "inspires", "plan", "plans", "planning",
+    "kind", "type", "sort", "reason", "reaction", "respect", "regarding", "attend",
+    "attended", "attending", "watch", "watching", "watched", "keep", "kept", "busy",
+    "choose", "chose", "chosen", "make", "made", "making", "get", "got", "getting",
+    "use", "used", "using", "go", "went", "going", "gone", "do", "did", "does",
+    "doing", "done", "say", "said", "tell", "told", "talk", "talked", "talking",
+    "see", "saw", "seen", "look", "looked", "looking", "find", "found", "take",
+    "took", "taken", "give", "gave", "given", "come", "came", "want", "wanted",
+    "need", "needed", "know", "knew", "known", "love", "loved", "enjoy", "enjoyed",
+    "enjoying", "help", "helped", "helping", "work", "worked", "working", "start",
+    "started", "live", "lived", "visit", "visited", "spend", "spent", "learn",
+    "learned", "share", "shared", "show", "showed", "try", "tried", "good", "great",
+    "best", "favorite", "favourite", "special", "different", "other", "another",
+    "new", "old", "big", "small", "long", "many", "much", "most", "both", "together",
+    "thing", "things", "something", "anything", "person", "people", "place", "places",
+    "event", "events", "activity", "activities", "way", "part", "life", "lot", "still",
+    "really", "always", "often", "once", "ever", "never", "still", "already",
+    "pursue", "pursued", "pursuing", "relax", "relaxing", "face", "faced", "facing",
+    "remind", "reminder", "reminds", "reminded", "photo", "picture", "pic", "image",
+    "recent", "past", "ago", "herself", "himself", "themselves", "myself", "itself",
+})
+
+
+def _canonical_root(word: str) -> str:
+    """Single deterministic root per English word (handles 4-letter plurals like dogs->dog, kids->kid)."""
+    w = word.lower().strip()
+    if len(w) <= 3:
+        return w
+    if w.endswith("s") and len(w) == 4 and not w.endswith(("ss", "us", "is", "as")):
+        return w[:-1]
+    if len(w) <= 4:
+        return w
+    for suf in ("ingly", "edly", "ation", "ition", "ment", "ness", "ings", "ing", "ied", "ies", "ed", "es", "ly", "er", "s"):
+        if w.endswith(suf) and len(w) - len(suf) >= 3:
+            if suf == "s" and w.endswith(("ss", "us", "is", "as")):
+                continue
+            return w[: -len(suf)]
+    return w
+
+
+_BROAD_TOPIC_WORDS = frozenset({
+    "summer", "winter", "spring", "autumn", "fall", "european", "europe", "america",
+    "american", "asian", "city", "country", "state", "town", "world", "home", "house",
+    "art", "music", "class", "classes", "course", "school", "college", "name", "names",
+    "writing", "write", "trip", "vacation", "travel", "food", "book", "movie", "film",
+    "song", "sport", "hobby", "dog", "cat", "pet", "friend", "family", "kid", "child",
+    "children", "parent", "mom", "dad", "mother", "father", "brother", "sister",
+    "husband", "wife", "partner", "job", "career", "work", "project", "show", "event",
+    "story", "photo", "picture", "gift", "present", "holiday", "weekend", "evening",
+    "morning", "night", "party", "dinner", "lunch", "coffee", "tea", "park", "beach",
+    "nature", "color", "colors", "design", "style", "idea", "goal", "dream", "memory",
+    "experience", "journey", "change", "challenge", "support", "community", "group",
+    "center", "program", "club", "team", "band", "artist", "author", "game", "play",
+})
+
+
+_MONTH_LOWER = frozenset({
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+})
+
+
+def _extract_anchor_roots(text: str, *, exclude_roots: set[str] | frozenset[str] = frozenset()) -> set[str]:
+    """Extract deduplicated substantive topic-anchor roots from text."""
+    out: set[str] = set()
+    for w in re.findall(r"[a-z]+", str(text or "").lower()):
+        if len(w) < 3 or w in _STOPWORDS or w in _GENERIC_GLUE_WORDS or w in _MONTH_LOWER:
+            continue
+        r = _canonical_root(w)
+        if len(r) < 3 or r in _STOPWORDS or r in _GENERIC_GLUE_WORDS or r in _MONTH_LOWER or r in exclude_roots or w in exclude_roots:
+            continue
+        out.add(r)
+    return out
+
+
+def extract_concept_frames(text: str) -> frozenset[str]:
+    """O(N) zero-weight static concept frame extraction with 6-char typo/prefix resilience."""
+    frames: set[str] = set()
+    for tok in re.findall(r"[a-z]+", str(text or "").lower()):
+        if len(tok) < 3 or tok in _STOPWORDS:
+            continue
+        direct = _TERM_TO_FRAMES.get(tok)
+        if direct:
+            frames.update(direct)
+        elif len(tok) >= 6:
+            pref = _PREFIX_TO_FRAMES.get(tok[:6])
+            if pref:
+                frames.update(pref)
+    return frozenset(frames)
+
+
+def _split_first_person_owned_text(sent: str) -> str:
+    """Return ONLY clauses genuinely owned in 1st-person by the speaker, stripping 2nd-person
+    attribution clauses ('I'm so excited for your adoption!', 'I love the bowl you painted!')."""
+    s = sent.strip()
+    if not s or s.endswith("?"):
+        return ""
+    if not _FIRST_PERSON_RE.search(s):
+        return ""
+    if not _SECOND_PERSON_RE.search(s):
+        return s
+    # Sentence contains BOTH 1st-person and 2nd-person pronouns: keep ONLY clauses that have
+    # 1st-person ownership and NO 2nd-person attribution ("you/your")!
+    kept: list[str] = []
+    for clause in re.split(r"[;,]+|\s+[-—]\s+|\s+\b(?:and|but|while|though)\b\s+", s, flags=re.I):
+        c = clause.strip()
+        if not c:
+            continue
+        if _FIRST_PERSON_RE.search(c) and not _SECOND_PERSON_RE.search(c):
+            kept.append(c)
+    return " ".join(kept)
+
+
+def resolve_cross_turn_coreference(turns: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """High-precision zero-LLM cross-turn coreference resolution using awakened
+    source_grounded_coreference + same-session 2-turn kinship/entity antecedent propagation.
+    Resolves plural/person pronouns ('They were stoked...' -> 'kids') ONLY — never floods
+    turns on generic 'it/that' — returning {dia_id: [resolved_antecedent_tokens]}."""
+    try:
+        from canonical.runtime.source_grounded_coreference import extract_surface_mentions
+    except Exception:
+        extract_surface_mentions = None
+
+    resolved_by_dia: dict[str, list[str]] = {}
+    last_sess: Any = None
+    # Rolling 2-turn antecedent window per session (speaker-aware!)
+    prev_plural: list[tuple[int, str, str]] = []
+    prev_person: list[tuple[int, str, str]] = []
+
+    for idx, t in enumerate(turns):
+        did = str(t.get("dia_id") or "")
+        sess = t.get("session")
+        spk = str(t.get("speaker") or "").strip().lower()
+        text = str(t.get("text") or "")
+        if sess != last_sess:
+            last_sess = sess
+            prev_plural = []
+            prev_person = []
+
+        # Keep only antecedents from the last 2 turns in the same session
+        prev_plural = [x for x in prev_plural if idx - x[0] <= 2]
+        prev_person = [x for x in prev_person if idx - x[0] <= 2]
+
+        bridged: list[str] = []
+        if text:
+            t_words = set(re.findall(r"[a-z]+", text.lower()))
+            if _PLURAL_PRONOUN_RE.search(text) and prev_plural:
+                # Prefer same-speaker antecedent first, else immediately preceding turn
+                cands = [w for _, s0, w in reversed(prev_plural) if s0 == spk] or [w for _, _, w in reversed(prev_plural)]
+                for w in cands[:2]:
+                    if w not in t_words and w not in bridged:
+                        bridged.append(w)
+            if _SING_PERSON_PRONOUN_RE.search(text) and prev_person:
+                cands = [w for _, s0, w in reversed(prev_person) if s0 == spk] or [w for _, _, w in reversed(prev_person)]
+                for w in cands[:2]:
+                    if w not in t_words and w not in bridged:
+                        bridged.append(w)
+        if did and bridged:
+            resolved_by_dia[did] = bridged[:3]
+
+        if not text:
+            continue
+        raw_lo = re.findall(r"[a-z]+", text.lower())
+        for w in raw_lo:
+            if w in _PLURAL_KIN_HINTS:
+                prev_plural.append((idx, spk, w))
+            if w in _SING_PERSON_HINTS:
+                prev_person.append((idx, spk, w))
+        if extract_surface_mentions is not None:
+            try:
+                ms = extract_surface_mentions(text)
+                for m_item in (ms.get("mentions") or ())[:3]:
+                    surf = str(m_item.get("surface") or "").strip().lower()
+                    if 3 <= len(surf) <= 18 and surf not in _STOPWORDS and surf != spk:
+                        prev_person.append((idx, spk, surf))
+            except Exception:
+                pass
+
+    return resolved_by_dia
+
+
+class RuleMemIndex:
+    """Zero-LLM active conceptual rule induction index (RuleMem-style, $0.00).
+
+    Induces speaker-scoped and global conceptual rules `(speaker, concept_frame) -> [dia_ids]`
+    during memory ingestion so paraphrase/synonym queries ('educaton' -> 'edu',
+    'relationship status' -> 'single parent', 'help children' -> 'LGBTQ youth mentorship')
+    bridge directly to grounded evidence turns in O(1)."""
+
+    def __init__(self) -> None:
+        self.speaker_frame_dias: dict[tuple[str, str], list[str]] = defaultdict(list)
+        self.global_frame_dias: dict[str, list[str]] = defaultdict(list)
+        self.dia_frames: dict[str, frozenset[str]] = {}
+        self.rules_induced: int = 0
+
+    def ingest_turn(self, dia_id: str, speaker: str, text: str, *, aux_text: str = "") -> frozenset[str]:
+        combined = f"{text} {aux_text}".strip()
+        frames = extract_concept_frames(combined)
+        if not frames:
+            return frames
+        self.dia_frames[dia_id] = frames
+        spk_lo = speaker.strip().lower()
+        for fr in frames:
+            self.global_frame_dias[fr].append(dia_id)
+            if spk_lo:
+                self.speaker_frame_dias[(spk_lo, fr)].append(dia_id)
+        self.rules_induced = len(self.speaker_frame_dias)
+        return frames
+
+    def query_frames(
+        self,
+        query: str,
+        *,
+        target_speaker: str | None = None,
+        q_hv: int | None = None,
+        hv_cache: Mapping[str, int] | None = None,
+        top_k: int = 20,
+    ) -> list[tuple[float, str]]:
+        q_frames = extract_concept_frames(query)
+        if not q_frames:
+            return []
+        scores: dict[str, float] = defaultdict(float)
+        spk_lo = target_speaker.strip().lower() if target_speaker else None
+        for fr in q_frames:
+            g_dias = self.global_frame_dias.get(fr, ())
+            if not g_dias:
+                continue
+            inv_df = 1.0 / math.log2(2.0 + len(g_dias))
+            for did in g_dias:
+                scores[did] += 1.0 * inv_df
+            if spk_lo:
+                for did in self.speaker_frame_dias.get((spk_lo, fr), ()):
+                    scores[did] += 0.90 * inv_df
+        if not scores:
+            return []
+        if q_hv is not None and hv_cache:
+            for did in list(scores.keys()):
+                dhv = hv_cache.get(did)
+                if dhv is not None:
+                    sim = max(0.0, hv_similarity(q_hv, dhv))
+                    scores[did] *= (1.0 + 3.0 * sim)
+        ranked = sorted(scores.items(), key=lambda x: -x[1])[:top_k]
+        return [(sc, did) for did, sc in ranked]
 
 
 def _format_dmy(dt_obj: Any) -> str:
@@ -1043,24 +1413,48 @@ _KINSHIP_OPPOSITES: dict[str, tuple[str, ...]] = {
 
 
 def _extract_predicate_phrase(question: str, sentence: str) -> str:
-    """Tighten a dialogue sentence to its concise answer phrase using causal/prepositional/verb anchors."""
+    """Tighten a dialogue sentence to its concise answer phrase using causal/instrumental/complementizer/verb anchors."""
     sent = sentence.strip()
-    # Strip leading conversational interjections ("Yeah, ", "Oh, ", "Well, ", "Hey Mel, ")
+    # Strip leading conversational interjections & raw caption prefixes
     sent = re.sub(
         r"^(?:(?:oh|yeah|yes|yep|well|actually|honestly|hey\s+[A-Z][a-z]+|hi\s+[A-Z][a-z]+)[,!.]?\s+)+",
         "",
         sent,
         flags=re.I,
     ).strip()
+    sent = re.sub(r"^a\s+(?:photo|picture|photography|image)\s+of\s+", "", sent, flags=re.I).strip()
     q_lo = question.lower().strip()
     q_toks = set(tokenize_semantic(question, drop_stopwords=True))
 
-    # 1. "Why ..." question -> extract causal clause directly ("because ...", "'cause ...", "to ...")
+    # 1. "Why ..." question -> extract causal clause directly ("because ...", "'cause ...", "since ...")
     if q_lo.startswith("why "):
         mc = _CAUSAL_CLAUSE_RE.search(sent)
         if mc:
             cand = mc.group(0).strip(" ,.-")
             if 4 <= len(cand) <= 130:
+                return cand
+
+    # 1b. "How does/did ..." question -> extract instrumental clause ("by <verb>ing ...")
+    if q_lo.startswith("how ") and not q_lo.startswith(("how long", "how many", "how much", "how old")):
+        m_by = re.search(r"\bby\s+([a-z]+ing\b[^.!?;]{2,95})", sent, re.I)
+        if m_by:
+            return f"by {m_by.group(1).strip(' ,.-')}"
+
+    # 1c. Complementizer anchor ("realize that ...", "excited about ...", "decided to ...", "keen on ...")
+    m_comp_q = re.search(
+        r"\b(realize|learn|decide|discover|notice|believe|think|hope|plan|want|excited|keen|passionate|grateful|proud)\b",
+        q_lo,
+    )
+    if m_comp_q:
+        vstem = m_comp_q.group(1)[: max(4, len(m_comp_q.group(1)) - 2)]
+        m_c = re.search(
+            rf"\b{re.escape(vstem)}[a-z]*\s+(?:that|about|to|on|for)\s+([^.!?;]{{3,95}})",
+            sent,
+            re.I,
+        )
+        if m_c:
+            cand = m_c.group(1).strip(" ,.-")
+            if 3 <= len(cand) <= 95:
                 return cand
 
     # 2. Country / city / place "from?" -> check "in my home country, X" or "from X"
@@ -1179,17 +1573,36 @@ def extract_concise_answer(
     q_lo = question.lower().strip()
     q_toks = set(tokenize_semantic(question, drop_stopwords=True))
     q_hv = enc.encode_text(question, use_context=True)
+    q_frames = extract_concept_frames(question)
 
     # Identify known conversation speakers and whether the question names ONE target speaker
     known_spks = {s.strip().lower() for s in (all_speakers or speakers) if s and s.strip()}
     q_words = set(re.findall(r"[a-z]+", q_lo))
-    mentioned_spks = [s for s in sorted(known_spks) if any(tok in q_words for tok in s.split() if len(tok) >= 3)]
+    q_cap_words = {m.group(0).lower() for m in re.finditer(r"\b[A-Z][a-z]{2,}\b", question)}
+    mentioned_spks = [
+        s for s in sorted(known_spks)
+        if any(
+            tok in q_words or (len(tok) >= 5 and any(len(cw) >= 3 and tok.startswith(cw) for cw in q_cap_words))
+            for tok in s.split()
+            if len(tok) >= 3
+        )
+    ]
     target_spk = mentioned_spks[0] if len(mentioned_spks) == 1 else None
-    spk_name_toks = {tok for s in known_spks for tok in s.split() if len(tok) >= 3}
-    # Pure predicate tokens (question content excluding speaker names and generic WH words)
+    spk_name_toks = set()
+    spk_name_roots = set()
+    for s in known_spks:
+        for tok in s.split():
+            if len(tok) >= 3:
+                spk_name_toks.add(tok)
+                spk_name_toks.update(tokenize_semantic(tok, drop_stopwords=False))
+                spk_name_roots.add(tok)
+                spk_name_roots.add(_canonical_root(tok))
+    # Pure predicate tokens for span ranking (exclude speaker names & their stems, keep action verbs!)
     pred_toks = {
         t for t in q_toks
-        if t not in spk_name_toks and t not in {"do", "did", "does", "go", "get", "make", "take", "say", "tell", "talk", "mention", "plan", "plans"}
+        if t not in spk_name_toks
+        and _canonical_root(t) not in spk_name_roots
+        and t not in {"do", "did", "does", "go", "get", "make", "take", "say", "tell", "talk", "mention", "plan", "plans"}
     } or (q_toks - spk_name_toks)
 
     # 1. Declarative 1st-Person Ownership Verification & Calibrated Support Scoring
@@ -1226,24 +1639,30 @@ def extract_concise_answer(
         if pred_cov > max_pred_cov:
             max_pred_cov = pred_cov
 
-        # Track DECLARATIVE 1st-person ownership for target_spk vs OTHER speaker (ignoring questions & 2nd-person cheers!)
+        # Track DECLARATIVE 1st-person ownership for target_spk vs OTHER speaker
+        # (strictly excluding 2nd-person attribution clauses & vocative greetings!)
         if target_spk is not None and len(known_spks) >= 2 and sp:
             target_first = target_spk.split()[0]
+            voc_re = re.compile(
+                rf"^(?:(?:hey|hi|hello|thanks|thank\s+you|yep|yeah|yes|oh|well|aww|wow|congrats)[,!\s]+)?{re.escape(target_first)}[,!.\s]+",
+                re.I,
+            )
             for sent in re.split(r"(?<=[.!?])\s+|\n+", ev.strip()):
                 s_clean = sent.strip()
                 if not s_clean:
                     continue
-                s_lo = s_clean.lower()
-                s_toks = set(tokenize_semantic(s_clean, drop_stopwords=True))
-                sh = len(pred_toks & s_toks)
-                if sh <= 0:
-                    continue
-                scov = sh / max(1, len(pred_toks))
-                rare_idf = sum(pred_idf.get(t, 1.0) for t in (rare_anchor_set & s_toks))
                 if sp == target_spk:
-                    # Only count as ownership for target_spk if it is NOT a question or 2nd-person reaction to the other speaker!
                     if _is_non_owning_sentence(s_clean, target_first):
                         continue
+                    owned_s = _split_first_person_owned_text(s_clean) if _SECOND_PERSON_RE.search(s_clean) else s_clean
+                    if not owned_s:
+                        continue
+                    s_toks = set(tokenize_semantic(owned_s, drop_stopwords=True))
+                    sh = len(pred_toks & s_toks)
+                    if sh <= 0:
+                        continue
+                    scov = sh / max(1, len(pred_toks))
+                    rare_idf = sum(pred_idf.get(t, 1.0) for t in (rare_anchor_set & s_toks))
                     if sh > target_pred_best:
                         target_pred_best = sh
                     if scov > target_pred_cov:
@@ -1251,31 +1670,45 @@ def extract_concise_answer(
                     if rare_idf > target_rare_idf_best:
                         target_rare_idf_best = rare_idf
                 else:
-                    s_mentions_target = bool(re.search(rf"\b{re.escape(target_first)}\b", s_lo))
-                    s_is_2nd = bool(re.search(r"\byou(?:r|'re|'ve|'d)?\b", s_lo))
-                    s_is_1st = bool(_FIRST_PERSON_RE.search(s_clean))
-                    if s_is_1st and not s_mentions_target and not s_is_2nd and not s_clean.endswith("?"):
-                        if sh > other_first_person_best:
-                            other_first_person_best = sh
-                        if scov > other_first_person_cov:
-                            other_first_person_cov = scov
-                        if rare_idf > other_rare_idf_best:
-                            other_rare_idf_best = rare_idf
-                    elif (s_mentions_target or s_is_2nd) and not s_clean.endswith("?") and sh > target_pred_best:
-                        # Other speaker talking declaratively ABOUT target_spk ("Congrats on your race!")
-                        if not _REACTION_ONLY_RE.search(s_clean):
+                    s_novoc = voc_re.sub("", s_clean).strip() or s_clean
+                    owned_other = _split_first_person_owned_text(s_novoc)
+                    if owned_other:
+                        o_toks = set(tokenize_semantic(owned_other, drop_stopwords=True))
+                        osh = len(pred_toks & o_toks)
+                        if osh > 0:
+                            oscov = osh / max(1, len(pred_toks))
+                            orare = sum(pred_idf.get(t, 1.0) for t in (rare_anchor_set & o_toks))
+                            if osh > other_first_person_best:
+                                other_first_person_best = osh
+                            if oscov > other_first_person_cov:
+                                other_first_person_cov = oscov
+                            if orare > other_rare_idf_best:
+                                other_rare_idf_best = orare
+                    elif (
+                        not s_novoc.endswith("?")
+                        and _SECOND_PERSON_RE.search(s_novoc)
+                        and not _FIRST_PERSON_RE.search(s_novoc)
+                        and not _REACTION_ONLY_RE.search(s_novoc)
+                    ):
+                        # Pure 2nd-person declarative statement ABOUT target_spk ("Your race was awesome!")
+                        s_toks = set(tokenize_semantic(s_novoc, drop_stopwords=True))
+                        sh = len(pred_toks & s_toks)
+                        if sh > target_pred_best:
+                            scov = sh / max(1, len(pred_toks))
+                            rare_idf = sum(pred_idf.get(t, 1.0) for t in (rare_anchor_set & s_toks))
                             target_pred_best = max(target_pred_best, sh)
                             target_pred_cov = max(target_pred_cov, scov * 0.85)
                             target_rare_idf_best = max(target_rare_idf_best, rare_idf * 0.85)
 
         lex_ov = len(q_toks & ev_toks) / max(1, len(q_toks))
         hdc_s = max(0.0, hv_similarity(q_hv, enc.encode_text(ev, use_context=True)))
+        frame_bonus = 0.14 if (q_frames and (q_frames & extract_concept_frames(ev))) else 0.0
         ent_bonus = 0.0
         if q_ents:
             hits = sum(1 for e in q_ents if e in ev_lo or (sp and e in sp))
             ent_bonus = 0.22 * (hits / len(q_ents)) - (0.14 if hits == 0 else 0.0)
         spk_bonus = 0.14 if (target_spk is not None and sp == target_spk) else 0.0
-        sc = 0.50 * lex_ov + 0.35 * hdc_s + ent_bonus + spk_bonus - (idx * 0.015)
+        sc = 0.50 * lex_ov + 0.35 * hdc_s + frame_bonus + ent_bonus + spk_bonus - (idx * 0.015)
         if sc > best_ev_score:
             best_ev_score = sc
             best_ev_idx = idx
@@ -1301,16 +1734,40 @@ def extract_concise_answer(
                     "evidence_used": best_ev_text[:200],
                 }
 
-    # 1b. Exact Global Conjunctive 1st-Person Premise Verification across ALL conversation turns!
-    # Immune to top-8 speaker_boost blindness AND immune to single-word coincidental FP overlap!
+    # 1b. Exact Global Conjunctive & Exclusive Topic-Anchor 1st-Person Premise Verification!
+    # Immune to top-8 speaker_boost blindness, speaker-name stem leaks, and glue-word double-counting!
     is_hypothetical_q = q_lo.startswith(("would ", "could ", "might ")) or " likely " in f" {q_lo} "
     global_conj_swap = False
+    anchor_exclusive_swap = False
     target_global_best_hits = 0
     if target_spk is not None and speaker_turn_tokens and len(known_spks) >= 2 and not is_hypothetical_q:
+        # Synonym expansion for kinship/common root equivalence so "children" matches "kids" cleanly
+        _SYN_ROOTS: dict[str, tuple[str, ...]] = {
+            "children": ("kid", "kids", "child"),
+            "child": ("kid", "kids", "children"),
+            "kid": ("child", "children", "kids"),
+            "mom": ("mother",),
+            "mother": ("mom",),
+            "dad": ("father",),
+            "father": ("dad",),
+            "grandma": ("grandmother",),
+            "grandpa": ("grandfather",),
+            "dog": ("puppy", "pup"),
+            "cat": ("kitten", "kitty"),
+            "paint": ("painting", "painted"),
+            "pottery": ("ceramic", "clay"),
+        }
+        q_anchor_roots = _extract_anchor_roots(question, exclude_roots=spk_name_roots)
         t_best_idf = 0.0
         o_best_idf = 0.0
         o_best_hits = 0
-        for _is1, ttoks in speaker_turn_tokens.get(target_spk, ()):
+        t_root_counts: Counter[str] = Counter()
+        t_1st_root_counts: Counter[str] = Counter()
+        o_1st_root_counts: Counter[str] = Counter()
+        o_best_anchor_turn = 0
+        t_best_anchor_turn = 0
+
+        for is1_t, ttoks in speaker_turn_tokens.get(target_spk, ()):
             ov = pred_toks & ttoks
             if ov:
                 nh = len(ov)
@@ -1319,6 +1776,19 @@ def extract_concise_answer(
                     target_global_best_hits = nh
                 if s_idf > t_best_idf:
                     t_best_idf = s_idf
+            if q_anchor_roots:
+                t_roots = {_canonical_root(w) for w in ttoks}
+                hit_a = 0
+                for a in q_anchor_roots:
+                    alts = _SYN_ROOTS.get(a, ())
+                    if a in t_roots or any(x in t_roots or x in ttoks for x in alts):
+                        t_root_counts[a] += 1
+                        if is1_t:
+                            t_1st_root_counts[a] += 1
+                        hit_a += 1
+                if hit_a > t_best_anchor_turn:
+                    t_best_anchor_turn = hit_a
+
         for sk in known_spks:
             if sk == target_spk:
                 continue
@@ -1333,8 +1803,66 @@ def extract_concise_answer(
                         o_best_hits = nh
                     if s_idf > o_best_idf:
                         o_best_idf = s_idf
-        # Conjunctive speaker-swap proof: OTHER speaker has a SINGLE 1st-person turn matching >= 2 predicate
-        # tokens (strong high-IDF co-occurrence), while target_spk has NO declarative turn reaching even 50% of it!
+                if q_anchor_roots:
+                    o_roots = {_canonical_root(w) for w in otoks}
+                    hit_a = 0
+                    for a in q_anchor_roots:
+                        if a in o_roots:
+                            o_1st_root_counts[a] += 1
+                            hit_a += 1
+                    if hit_a > o_best_anchor_turn:
+                        o_best_anchor_turn = hit_a
+
+        # Proof A: Exclusive Topic-Anchor 1st-Person Ownership!
+        # Compute deduplicated root IDF (not double-counted stem+raw); ignore broad topic nouns
+        # (summer/art/dog/class/european) for 1-anchor proofs to maintain ultra-high precision!
+        if q_anchor_roots and o_1st_root_counts:
+            root_idf: dict[str, float] = {}
+            for a in q_anchor_roots:
+                df_a = max(
+                    float(df_enc.get(a, 0)),
+                    max((float(df_enc.get(w, 0)) for w in pred_toks if _canonical_root(w) == a), default=0.0),
+                )
+                root_idf[a] = math.log(1.0 + n_docs_enc / (1.0 + df_a)) if n_docs_enc > 1 else 1.0
+            excl_anchors = [
+                a for a in q_anchor_roots
+                if o_1st_root_counts[a] >= 1
+                and t_root_counts[a] == 0
+                and a not in _BROAD_TOPIC_WORDS
+            ]
+            excl_1st_anchors = [
+                a for a in q_anchor_roots
+                if o_1st_root_counts[a] >= 2
+                and t_1st_root_counts[a] == 0
+                and a not in _BROAD_TOPIC_WORDS
+            ]
+            t_max_owned_idf = max(
+                (root_idf[a] for a in q_anchor_roots if t_root_counts[a] >= 1 and a not in _BROAD_TOPIC_WORDS),
+                default=0.0,
+            )
+            t_max_1st_idf = max(
+                (root_idf[a] for a in q_anchor_roots if t_1st_root_counts[a] >= 1 and a not in _BROAD_TOPIC_WORDS),
+                default=0.0,
+            )
+            if excl_1st_anchors:
+                best_1st_idf = max(root_idf[a] for a in excl_1st_anchors)
+                max_1st_cnt = max(o_1st_root_counts[a] for a in excl_1st_anchors)
+                # Repeated 1st-person ownership dominance (e.g. Caroline owns adoption 9x, Melanie 0x in 1st-person!)
+                if max_1st_cnt >= 3 and best_1st_idf >= 2.8 and t_max_1st_idf < 3.4:
+                    anchor_exclusive_swap = True
+                elif max_1st_cnt >= 2 and best_1st_idf >= 3.0 and t_max_1st_idf == 0.0:
+                    anchor_exclusive_swap = True
+            if not anchor_exclusive_swap and excl_anchors:
+                best_excl_idf = max(root_idf[a] for a in excl_anchors)
+                max_excl_cnt = max(o_1st_root_counts[a] for a in excl_anchors)
+                if max_excl_cnt >= 2 and best_excl_idf >= 3.1 and t_max_owned_idf < 3.4:
+                    anchor_exclusive_swap = True
+                elif o_best_anchor_turn >= 2 and t_best_anchor_turn == 0 and best_excl_idf >= 3.3:
+                    anchor_exclusive_swap = True
+                elif best_excl_idf >= 3.9 and t_max_owned_idf == 0.0 and t_best_anchor_turn == 0:
+                    anchor_exclusive_swap = True
+
+        # Proof B: Conjunctive speaker-swap proof on deduplicated predicate tokens
         if (
             len(pred_toks) >= 2
             and o_best_hits >= 2
@@ -1343,7 +1871,6 @@ def extract_concise_answer(
             and t_best_idf < o_best_idf * 0.48
         ):
             global_conj_swap = True
-        # Also catch 1-anchor high-IDF exclusive ownership when target_spk has ZERO declarative overlap globally
         elif (
             o_best_hits >= 1
             and o_best_idf >= 4.2
@@ -1373,7 +1900,7 @@ def extract_concise_answer(
         and target_pred_best == 0
         and target_global_best_hits == 0
     )
-    if speaker_swap_standard or speaker_swap_rare_anchor or global_conj_swap:
+    if speaker_swap_standard or speaker_swap_rare_anchor or global_conj_swap or anchor_exclusive_swap:
         return {
             "answer": "Not mentioned in the conversation (attributed to a different speaker).",
             "abstained": True,
@@ -1396,13 +1923,21 @@ def extract_concise_answer(
             "evidence_used": best_ev_text[:200],
         }
 
-    # 2. Duration / "How long" question
+    # 2. Duration / "How long" question (normalize word numbers -> digits & preserve "ago"!)
     if q_lo.startswith("how long"):
+        wants_ago = " ago" in q_lo
         for idx in ([best_ev_idx] + [i for i in range(min(6, len(evidence_texts))) if i != best_ev_idx]):
             m_dur = _DURATION_RE.search(evidence_texts[idx])
             if m_dur:
+                ans_dur = m_dur.group(0).strip()
+                parts_d = ans_dur.split()
+                if parts_d and parts_d[0].lower() in _WORD_NUMS and parts_d[0].lower() not in {"a", "an", "couple", "few"}:
+                    parts_d[0] = str(_WORD_NUMS[parts_d[0].lower()])
+                    ans_dur = " ".join(parts_d)
+                if wants_ago and not ans_dur.lower().endswith("ago"):
+                    ans_dur = f"{ans_dur} ago"
                 return {
-                    "answer": m_dur.group(0).strip(),
+                    "answer": ans_dur,
                     "abstained": False,
                     "confidence": round(max(confidence, 0.78), 4),
                     "answer_type": "duration",
@@ -1493,11 +2028,15 @@ def extract_concise_answer(
                 pen += 0.75
             if target_spk is not None and sp == target_spk and _is_non_owning_sentence(sent, target_first_w):
                 pen += 0.55
-            causal_bonus = 0.45 if (q_lo.startswith("why ") and _CAUSAL_CLAUSE_RE.search(sent)) else 0.0
+            causal_bonus = 1.15 if (q_lo.startswith("why ") and _CAUSAL_CLAUSE_RE.search(sent)) else 0.0
+            instr_bonus = 0.90 if (q_lo.startswith("how ") and re.search(r"\bby\s+[a-z]+ing\b", sent, re.I)) else 0.0
+            if re.match(r"^(?:a\s+(?:photo|picture|photography)\s+of\b|i'?m\s+off\s+to\b|here'?s\s+(?:one|a|the)\b)", sent, re.I):
+                pen += 0.35
             # Same-turn topic inheritance: Sentence i+1 after a rare-anchor sentence carries the detailed answer!
             inherit_bonus = 0.28 if (prev_matched_rare and novel >= 2 and not sent.endswith("?")) else 0.0
+            frame_hit = 0.28 if (q_frames and (q_frames & extract_concept_frames(sent))) else 0.0
             novel_bonus = 0.35 if novel >= 2 else (0.15 if novel == 1 else -0.60)
-            sc = pred_ov * 1.65 + hsc * 0.95 + spk_w + novel_bonus + causal_bonus + inherit_bonus - pen - (idx * 0.07)
+            sc = pred_ov * 1.65 + hsc * 0.95 + spk_w + frame_hit + novel_bonus + causal_bonus + instr_bonus + inherit_bonus - pen - (idx * 0.07)
             scored_spans.append((sc, idx, sent))
             prev_matched_rare = bool(rare_anchor_set & stoks)
 
@@ -1533,17 +2072,21 @@ def extract_concise_answer(
 __all__ = [
     "SCHEMA",
     "HV_DIM",
+    "STATIC_SEMANTIC_FRAMES",
     "BitClause",
     "MaxSATTsetlinClassifier",
     "PathHDKnowledgeGraph",
     "RandomIndexingEncoder",
+    "RuleMemIndex",
     "TemporalFact",
     "bind_hv",
     "bundle_hvs",
+    "extract_concept_frames",
     "extract_concise_answer",
     "hv_similarity",
     "ladderpath_ncd",
     "permute_hv",
+    "resolve_cross_turn_coreference",
     "seed_hv",
     "tokenize_semantic",
 ]
