@@ -480,7 +480,16 @@ def probe(*, budget_s: float = 60.0, seccomp: bool = True) -> dict[str, Any]:
     canary = _canary_root()
     work = pathlib.Path(tempfile.mkdtemp(prefix="brain-isolation-work-"))
     try:
-        receipt = run([sys.executable, "-c", _PROBE_PAYLOAD,
+        # Resolve a python interpreter reachable inside the isolated mount namespace
+        # (virtualenvs under /tmp are intentionally absent from the sandbox rootfs).
+        py_exec = sys.executable
+        py_real = os.path.realpath(py_exec)
+        if not (py_exec.startswith("/usr/") or py_exec.startswith("/bin/")):
+            if py_real.startswith("/usr/") or py_real.startswith("/bin/"):
+                py_exec = py_real
+            else:
+                py_exec = shutil.which("python3", path="/usr/bin:/bin") or py_exec
+        receipt = run([py_exec, "-c", _PROBE_PAYLOAD,
                        str(canary / "inside-outside.txt"),
                        str(canary / "written-from-inside.txt"),
                        "canary"],

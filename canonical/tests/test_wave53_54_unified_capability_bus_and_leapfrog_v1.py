@@ -1046,6 +1046,100 @@ class TestWave53To54UnifiedCapabilityBusAndLeapfrog(unittest.TestCase):
             self.assertIn("OK", out_b)
             self.assertEqual((big_d / "big.py").read_text(encoding="utf-8"), big_src)
 
+    def test_42_move1_move2_unified_front_doors_defuse_js_prose_and_typed_dispatch(self) -> None:
+        """Move 1 + Move 2: Def-use Laws, JS Causal CEGIS, Prose CL, Neighbor-Test PatchFusion, CLI Probe, Rung-0 Seam & 6-Family Dispatch."""
+        import sys as _sys
+
+        model = load_unified_model()
+        spine = model.unified_fast_spine()
+
+        # 1. Static Def-Use & Zero-Div Range-Start Law (zero templates!)
+        buggy_div = (
+            "def has_factor(n):\n"
+            "    for d in range(0, n):\n"
+            "        if n % d == 0:\n"
+            "            return True\n"
+            "    return False\n"
+        )
+        test_div = "assert has_factor(9) is True\nassert has_factor(7) is False\n"
+        r_div = spine.repair_function_fast(buggy_div, test_div, verify_test_strength=False)
+        self.assertTrue(r_div["fixed"])
+        self.assertEqual(r_div["model_calls"], 0)
+
+        # 2. Continual Prose Memory: revision + quantifier + counterfactual negation
+        prose_res = model.unified_fast_prose_continual_memory(
+            [
+                {"domain": "ops", "prose": "The primary vault is Alpha.", "t_valid": 1},
+                {"domain": "ops", "prose": "Actually, the primary vault is Beta.", "t_valid": 2},
+                {"domain": "ops", "prose": "All backup keys expire after 30 days.", "t_valid": 3},
+            ],
+            "What is the primary vault?",
+            domain="ops",
+        )
+        self.assertIn("beta", str(prose_res["query_result"].get("answer", "")).lower())
+
+        # 3. Neighbor-Test Regression Slicing + PatchFusion ECF Selector
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            (p / "calc.py").write_text("def clamp(x, hi):\n    return x <= hi\n", encoding="utf-8")
+            (p / "test_primary.py").write_text(
+                "from calc import clamp\ndef test_p():\n    assert clamp(1, 2) is True\n    assert clamp(2, 2) is False\n",
+                encoding="utf-8",
+            )
+            (p / "test_calc_neighbor.py").write_text(
+                "from calc import clamp\ndef test_nb():\n    assert clamp(5, 2) is False\n    assert clamp(0, 1) is True\n",
+                encoding="utf-8",
+            )
+            nv = model.unified_verify_patch_with_neighbor_tests(
+                p,
+                "calc.py",
+                [_sys.executable, "-m", "pytest", "-q", "test_primary.py"],
+                [
+                    "def clamp(x, hi):\n    return x == 1\n",  # overfit: fails neighbor
+                    "def clamp(x, hi):\n    return x < hi\n",   # passes primary + neighbor
+                ],
+            )
+            self.assertTrue(nv["verified"])
+            self.assertEqual(nv["selected_index"], 1)
+            self.assertEqual(nv["candidates_rejected_by_neighbors"], 1)
+
+        # 4. Refusal-Surface CLI Action-Vocabulary Probe
+        cli_p = model.unified_probe_cli_refusal_surface(
+            ["git"], [["--help"], ["--no-such-flag-xyz"], ["status", "--bad-opt-zzz"]],
+        )
+        self.assertEqual(cli_p["probes_run"], 3)
+        self.assertGreaterEqual(cli_p["refusal_classes_discovered"], 1)
+        self.assertIn("--help", cli_p["accepted_flags"])
+
+        # 5. Rung-2 -> Rung-0 Futamura + EvoLib IG/Future-IG Compiler Seam
+        comp = model.unified_compile_experience_to_rung0(
+            "swe",
+            {"kind": "code_repair", "before_source": "def f(a, b):\n    return a >= b\n"},
+            {"kind": "code_repair", "after_source": "def f(a, b):\n    return a > b\n"},
+            ig_score=1.2,
+            future_ig_score=0.8,
+        )
+        self.assertTrue(comp["compiled_to_rung0"])
+        self.assertAlmostEqual(comp["ig_weight"], 2.0, places=3)
+
+        # 6. 6-Family Typed Unified Dispatcher + 141 Dark Engines
+        for fam, pl in (
+            ("code_repair", {"source": "def lt(a, b):\n    return a <= b\n", "test_code": "assert lt(1, 2) is True\nassert lt(2, 2) is False\n"}),
+            ("memory_continual", {"episodes": [{"domain": "d", "prose": "Region is us-east-1."}], "query": "What is the region?", "domain": "d"}),
+            ("world_interaction", {"mode": "arc3_and_world_model"}),
+            ("cli_os_agent", {"command_prefix": ["git"], "probes": [["--version"]]}),
+            ("science_math_hle", {"question": "What is 17 * 19?"}),
+            ("professional_finance_charts", {"task": "status"}),
+        ):
+            d = model.unified_dispatch_typed(fam, pl)
+            self.assertTrue(d["dispatched"], f"{fam} failed: {d}")
+            self.assertEqual(d["k3_model_calls"], 0)
+
+        st = spine.status()
+        self.assertTrue(st["all_organs_loaded"])
+        self.assertGreaterEqual(st["dark_registry_total"], 141)
+        self.assertEqual(st["dark_registry_stdlib_verified"], st["dark_registry_stdlib_total"])
+
 
 if __name__ == "__main__":
     unittest.main()

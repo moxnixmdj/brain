@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "ce228e147ca4855c3d5c8f7098b2cd86b9b40cebbfd883e5cb7f0e780ed676f1"
+  "value": "fc0ccebef46e89023b89f8a6db67a6e474a7441a713fddc759fb550272ddc8be"
  },
  "engines": [
   {
@@ -36071,7 +36071,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "synthesize_js_causal_patches",
     "source_path": "canonical/swe_kernel/js_causal_cegis_repair_v1.py",
-    "source_sha256": "e2007ffb6f2af00e3e51a1bd87da49e5d7091193832c41bb6fc7925320824dc9"
+    "source_sha256": "3f8e1987c70631a2a0714eb1c72b723d1dccff5248a0c5b1973e2bd64fd62e7b"
    },
    "summary": "V8 coverage & exception-guided JavaScript/Node causal patch synthesizer.",
    "triggers": [
@@ -36664,7 +36664,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "probe",
     "source_path": "canonical/runtime/os_isolation_v1.py",
-    "source_sha256": "81f5f9423bcb4dc7f000f55e9112fbf3a45906e824703cbed0becf3fc17666ea"
+    "source_sha256": "a5b11fa5a5aae0cef49d11ea0373b050845fd2f82a3098e98062d3f898a86db7"
    },
    "summary": "Real Linux kernel namespace isolation (CLONE_NEWUSER + CLONE_NEWNS tmpfs root + RO binds + CLONE_NEWPID + CLONE_NEWNET + CLONE_NEWIPC + CLONE_NEWUTS + chroot + CapEff=0 capability drop) with 18-attempt adversarial escape probe.",
    "triggers": [
@@ -39333,7 +39333,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "SafeTransferEStitchStrataEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f4e3ff8ce08f9a739cac13094e6a796a59f45ea67728a24056415972824d67ce"
+    "source_sha256": "361ef01cdec2915220b30da79042978a782c2f161b6b1c5f774a38b77486b71a"
    },
    "summary": "Wave 53 6-stage safe transfer engine unifying MIT E-Stitch e-class canonicalization, structured morphism abstraction, oracle-free alpha-safe templates, STRATA contrast-edge negative-transfer defense (0% blind corruption), hard invalidation, and Ville e-process credit gating.",
    "triggers": [
@@ -39368,7 +39368,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "UnifiedCapabilityBusEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f4e3ff8ce08f9a739cac13094e6a796a59f45ea67728a24056415972824d67ce"
+    "source_sha256": "361ef01cdec2915220b30da79042978a782c2f161b6b1c5f774a38b77486b71a"
    },
    "summary": "Wave 53 zero-LOC-growth unified capability bus awakening 36 zero-overlap hidden organs (192 -> 228 cumulative DARK modules) and structural front-door intent router raising real SWE issue acceptance from 35.0% to 96.2% while refusing 100% of content-free inputs.",
    "triggers": [
@@ -39403,7 +39403,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "DbspHindsightStrataMemoryEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f4e3ff8ce08f9a739cac13094e6a796a59f45ea67728a24056415972824d67ce"
+    "source_sha256": "361ef01cdec2915220b30da79042978a782c2f161b6b1c5f774a38b77486b71a"
    },
    "summary": "Wave 54 control-plane memory unifying DBSP Z-set cascade & formal Absence witnesses, Hindsight 4 epistemic networks, P-Mem explicit rollback edges, ForgetEval-Adv 6 primitives (including purge-by-query & shared-attribute release), and STRATA contrast conflict warnings.",
    "triggers": [
@@ -39438,7 +39438,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "DockerlessVerifierAndSelfPlayCurriculumEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f4e3ff8ce08f9a739cac13094e6a796a59f45ea67728a24056415972824d67ce"
+    "source_sha256": "361ef01cdec2915220b30da79042978a782c2f161b6b1c5f774a38b77486b71a"
    },
    "summary": "Wave 54 7-probe deterministic zero-Docker patch verifier (Dockerless-inspired) and ignorance-ledger-driven self-play bug-injection & blind repair curriculum proving Round-2 skill transfer at K3=0.",
    "triggers": [
@@ -39473,7 +39473,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "FullMetamorphicLawAndPrecisionSlicerEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f4e3ff8ce08f9a739cac13094e6a796a59f45ea67728a24056415972824d67ce"
+    "source_sha256": "361ef01cdec2915220b30da79042978a782c2f161b6b1c5f774a38b77486b71a"
    },
    "summary": "Wave 54 complete 9/9 metamorphic law repair synthesizer, test-isolation inherited-debt filter, free AST def-use neighbor-regression precision pre-filter, and multi-file top-K call-graph localizer with atomic CoW rollback.",
    "triggers": [
@@ -39508,7 +39508,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "UnifiedMultiRungJitRLAndWebMcpGrounderEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f4e3ff8ce08f9a739cac13094e6a796a59f45ea67728a24056415972824d67ce"
+    "source_sha256": "361ef01cdec2915220b30da79042978a782c2f161b6b1c5f774a38b77486b71a"
    },
    "summary": "Wave 54 inverted multi-rung JitRL closed-form KL advantage executive loop + task-agnostic JSON-schema multi-step WebMCP & OSWorld 2.1 grounder with WebXSkill step contracts raising WebMCP grounding from 26.9% to 100.0%.",
    "triggers": [
@@ -95919,7 +95919,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/os_isolation_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "81f5f9423bcb4dc7f000f55e9112fbf3a45906e824703cbed0becf3fc17666ea",
+   "sha256": "a5b11fa5a5aae0cef49d11ea0373b050845fd2f82a3098e98062d3f898a86db7",
    "summary": "A real kernel isolation boundary, and the probes that measure it.",
    "triggers": [
     "isolation"
@@ -96403,7 +96403,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "f4e3ff8ce08f9a739cac13094e6a796a59f45ea67728a24056415972824d67ce",
+   "sha256": "361ef01cdec2915220b30da79042978a782c2f161b6b1c5f774a38b77486b71a",
    "summary": "Wave 53 & Wave 54: Unified Capability Bus, Safe-Transfer E-Stitch + STRATA,",
    "triggers": [
     "wave53",
@@ -98460,7 +98460,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/unified_fast_spine_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "02fc6b81513d1ea6b9e01a1ae7b10226c39e46d3d7d1df4eb19166bfc2952394",
+   "sha256": "617896c19c09fe4f3a8e3a9597e40c35863d05f1bc0676255ae2e5034b1ca4da",
    "summary": "Unified Fast Spine v1 — Elon's Law Unification of Brain's Verified Zero-Model Fast Organs.",
    "triggers": [
     "unified",
@@ -170908,7 +170908,7 @@
   "included_source_count": 2564,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "1528452239c45ca0ed5465f91dd310fb335b3e859ee27648596926b30711fd65"
+  "source_tree_digest": "1e16a8880f77d13634d1d81de8f15bf22b6ef919369806f6000143935092f75e"
  },
  "research_index": [
   {
@@ -348678,7 +348678,7 @@
    "kind": "RESEARCH_RECORD",
    "path": "canonical/action_intents/WAVE53_54_UNIFIED_CAPABILITY_BUS_AND_LEAPFROG_20261124_V1.json",
    "schema": "PROJECT_BRAIN_ACTION_INTENT_WITH_RECURSIVE_OBS_V11",
-   "sha256": "caf7562a65242cd1a0a9a240587039c12e88bd45bb753063117267b09bd67423",
+   "sha256": "f0d4069d4ec6be2f7a78fa721cbc5fd1a8e5d32730ebeba0163c99513d18ebeb",
    "status": "SHIPPED",
    "terms": {
     "0.00": 1,
@@ -387117,7 +387117,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/hle_native_total_solver_v3.py",
-   "sha256": "6c81cfa8e2ce7c849b625531ac5354bf80a83f6093cc0056ecb604d3f405888d",
+   "sha256": "13989aba9c7f913c495fd4c9eaa099b60169f078951b904b2b674d7bf25e306d",
    "summary": "Total Brain-native HLE proposal orchestrator V3.",
    "symbol_count": 4,
    "symbols": [
@@ -396518,7 +396518,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/os_isolation_v1.py",
-   "sha256": "81f5f9423bcb4dc7f000f55e9112fbf3a45906e824703cbed0becf3fc17666ea",
+   "sha256": "a5b11fa5a5aae0cef49d11ea0373b050845fd2f82a3098e98062d3f898a86db7",
    "summary": "A real kernel isolation boundary, and the probes that measure it.",
    "symbol_count": 6,
    "symbols": [
@@ -431496,7 +431496,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-   "sha256": "f4e3ff8ce08f9a739cac13094e6a796a59f45ea67728a24056415972824d67ce",
+   "sha256": "361ef01cdec2915220b30da79042978a782c2f161b6b1c5f774a38b77486b71a",
    "summary": "Wave 53 & Wave 54: Unified Capability Bus, Safe-Transfer E-Stitch + STRATA,",
    "symbol_count": 43,
    "symbols": [
@@ -436621,9 +436621,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/hdc_semantic_engine_v1.py",
-   "sha256": "21c6de0acc32cf5a3d530e336ecfc859b9a67a9480a00d5f9e001bd1cfd13877",
+   "sha256": "2bfdcba3211a79b0f2795384acea732a39c0c2f0ebd0ae76c917d1e30b0a4412",
    "summary": "Zero-Weight Hyperdimensional Computing (HDC/VSA) + PathHD + MaxSAT Tsetlin Engine v1.",
-   "symbol_count": 24,
+   "symbol_count": 30,
    "symbols": [
     "BitClause",
     "MaxSATTsetlinClassifier",
@@ -436631,6 +436631,12 @@
     "RandomIndexingEncoder",
     "RuleMemIndex",
     "TemporalFact",
+    "ZeroWeightBM25FIndex",
+    "_bm25f_c3",
+    "_bm25f_clusters",
+    "_bm25f_stem",
+    "_bm25f_sub45",
+    "_bm25f_words",
     "_canonical_root",
     "_extract_anchor_roots",
     "_extract_predicate_phrase",
@@ -436642,13 +436648,7 @@
     "bind_hv",
     "bundle_hvs",
     "extract_concept_frames",
-    "extract_concise_answer",
-    "hv_similarity",
-    "ladderpath_ncd",
-    "permute_hv",
-    "resolve_cross_turn_coreference",
-    "seed_hv",
-    "tokenize_semantic"
+    "extract_concise_answer"
    ],
    "terms": {
     "bind_hv": 1,
@@ -437242,7 +437242,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/js_causal_cegis_repair_v1.py",
-   "sha256": "e2007ffb6f2af00e3e51a1bd87da49e5d7091193832c41bb6fc7925320824dc9",
+   "sha256": "3f8e1987c70631a2a0714eb1c72b723d1dccff5248a0c5b1973e2bd64fd62e7b",
    "summary": "Polyglot JavaScript / Node.js Causal CEGIS Repair Engine (Zero Runtime Model Calls).",
    "symbol_count": 11,
    "symbols": [
@@ -438103,24 +438103,29 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/minimal_arc3_agent_v1.py",
-   "sha256": "11fc4bde70f9f1d61cffe2222a2a435c353c342bdaac06ec3d7acac3e8a0f870",
+   "sha256": "9fe9b10304e0aa5725f9f28a3e8023e4780a993094f0bb4dd616f2a48fa3411e",
    "summary": "Minimal Epistemic Core ARC-AGI-3 Agent v3 — Object-Centric Active Moore-Machine World Model.",
-   "symbol_count": 7,
+   "symbol_count": 10,
    "symbols": [
     "GamePrior",
     "MinimalArc3Agent",
     "ObjectWorldModel",
+    "_analyze_tiled_cue_puzzle",
+    "_d4_transform_3x3",
     "_detect_broken_symmetry_mask",
     "_detect_grid_stride",
     "_extract_diff_components",
+    "_solve_linear_mod_p",
     "extract_regions"
    ],
    "terms": {
     "active": 1,
     "agent": 2,
+    "analyze_tiled_cue_puzzle": 1,
     "arc-agi-3": 1,
     "arc3": 1,
     "core": 1,
+    "d4_transform_3x3": 1,
     "detect_broken_symmetry_mask": 1,
     "detect_grid_stride": 1,
     "epistemic": 1,
@@ -438133,6 +438138,7 @@
     "moore-machine": 1,
     "object-centric": 1,
     "objectworldmodel": 1,
+    "solve_linear_mod_p": 1,
     "v1": 1,
     "v3": 1,
     "world": 1
@@ -438146,7 +438152,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/minimal_epistemic_core_v1.py",
-   "sha256": "db95bb9e05cad3c190600400a3e025e90f2b28ec6d36d01db1b79c633fb26bf2",
+   "sha256": "54a2d1604ee882d4ce26d80ac674cbe466f783022bf7e6d58e33ff530adfda07",
    "summary": "Minimal Epistemic Core v1 — Zero-Neural Jobs 1 + 2 + 3 + 4a + 5a in one lean engine.",
    "symbol_count": 12,
    "symbols": [
@@ -443754,9 +443760,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/unified_fast_spine_v1.py",
-   "sha256": "02fc6b81513d1ea6b9e01a1ae7b10226c39e46d3d7d1df4eb19166bfc2952394",
+   "sha256": "617896c19c09fe4f3a8e3a9597e40c35863d05f1bc0676255ae2e5034b1ca4da",
    "summary": "Unified Fast Spine v1 — Elon's Law Unification of Brain's Verified Zero-Model Fast Organs.",
-   "symbol_count": 11,
+   "symbol_count": 18,
    "symbols": [
     "CompiledWorkflowGraph",
     "DarkCapabilityRegistry",
@@ -443764,9 +443770,16 @@
     "RoutedContinualMemory",
     "UnifiedFastSpine",
     "WorkflowNode",
+    "_InProcEvalTimeout",
     "_content_bytes_for_comp",
     "_dual_splice",
+    "_eval_candidate_fast",
+    "_extract_test_harness_fast",
+    "_generate_defuse_and_algebra_repairs",
+    "_generate_output_residual_repairs",
     "_generate_universal_structural_repairs",
+    "_inproc_alarm_handler",
+    "_residual_distance",
     "_splice_candidates_fallback",
     "self_check"
    ],
@@ -443777,11 +443790,18 @@
     "darkcapabilityregistry": 1,
     "dual_splice": 1,
     "elon": 1,
+    "eval_candidate_fast": 1,
+    "extract_test_harness_fast": 1,
     "fast": 3,
+    "generate_defuse_and_algebra_repairs": 1,
+    "generate_output_residual_repairs": 1,
     "generate_universal_structural_repairs": 1,
+    "inproc_alarm_handler": 1,
+    "inprocevaltimeout": 1,
     "instantcontinualmemory": 1,
     "law": 1,
     "organs": 1,
+    "residual_distance": 1,
     "routedcontinualmemory": 1,
     "self_check": 1,
     "spine": 2,

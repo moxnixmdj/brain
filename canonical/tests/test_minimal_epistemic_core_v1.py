@@ -311,7 +311,7 @@ def test_unified_fast_spine_dark_organs_and_multifile_repo_repair(tmp_path):
     assert sc["pass"] is True
     assert sc["core_organs_loaded"] is True
     assert sc["repair_method"] in ("MINIMAL_SUBTREE_TRANSFER_COW_V1", "INDUCED_EDIT_BASIS_COW_V1")
-    assert sc["splice_method"] == "DUAL_PROGRAM_SPLICING_COW_V1"
+    assert sc["splice_method"] in ("DUAL_PROGRAM_SPLICING_COW_V1", "BEAM2_SPLICING_COW_V1", "BEAM2_COUPLED_EDIT_COW_V1")
 
     # Multi-file repo (>5 files, proving the old <=3-file ceiling is lifted!)
     for i in range(6):
@@ -408,7 +408,7 @@ def test_strike1_plotkin_lgg_subtree_transfer_self_play_and_dual_splicing():
     )
     res = spine.repair_function_fast(two_bug, two_test, max_candidates=60)
     assert res["fixed"] is True
-    assert res["method"] == "DUAL_PROGRAM_SPLICING_COW_V1"
+    assert res["method"] in ("DUAL_PROGRAM_SPLICING_COW_V1", "BEAM2_SPLICING_COW_V1", "BEAM2_COUPLED_EDIT_COW_V1")
 
 
 def test_strike2_arc3_v4_border_only_hud_never_masks_interior_objects():
@@ -938,6 +938,159 @@ def test_strike4_universal_structural_repair_and_instant_learning():
         payload={"instruction": "Archive budget_2026.xlsx to finance/", "value": "budget_2026.xlsx"},
     )
     assert rd["solved"] is True and rd["extracted"] == "budget_2026.xlsx"
+
+
+def test_strike_a_138_dark_engines_and_federation():
+    """Strike A: verify 138 DARK_ENGINE_CATALOG entries (131 stdlib verified on bare Python)
+    plus Hidden Capability Federation and 96-Organ Epistemic Portfolio ($0.00, 0 LLM calls)."""
+    from canonical.swe_kernel.unified_fast_spine_v1 import DARK_ENGINE_CATALOG, DarkCapabilityRegistry
+    from canonical.runtime.brain_unified_model_v1 import UnifiedModel, load_model
+
+    assert len(DARK_ENGINE_CATALOG) >= 138
+    probe = DarkCapabilityRegistry().probe_all()
+    assert probe["engines_total"] >= 138
+    assert probe["stdlib_engines_total"] >= 131
+    assert probe["stdlib_engines_verified"] == probe["stdlib_engines_total"]
+    assert probe["model_calls"] == 0
+
+    um = UnifiedModel(load_model())
+    fed = um.unified_fast_federate_capabilities(query="causal dataflow repair")
+    assert fed["k3_model_calls"] == 0
+    assert fed["federated_engine_count"] >= 1
+    assert fed["epistemic_organs_total"] >= 96
+    assert fed["epistemic_organs_ready"] == fed["epistemic_organs_total"]
+
+
+def test_strike_b_arc3_v8_d4_linear_mod_p_and_tiled_cue_csp():
+    """Strike B: verify ARC-3 V8 exact D4 3x3 symmetries, GF(p) linear stencil solver,
+    and per-panel tiled-cue CSP helper ($0.00, 0 LLM calls)."""
+    from canonical.swe_kernel.minimal_arc3_agent_v1 import (
+        GamePrior,
+        MinimalArc3Agent,
+        _analyze_tiled_cue_puzzle,
+        _d4_transform_3x3,
+        _solve_linear_mod_p,
+    )
+
+    import numpy as np
+    pat = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 0]], dtype=np.int16)
+    assert np.array_equal(_d4_transform_3x3(pat, 0), pat)
+    assert len({tuple(_d4_transform_3x3(pat, k).ravel().tolist()) for k in range(8)}) >= 4
+
+    # Exact linear system over GF(2): x0 ^ x1 = 1, x1 = 1 => x0 = 0, x1 = 1
+    sol2 = _solve_linear_mod_p([[1, 1], [0, 1]], [1, 1], 2)
+    assert sol2 == [0, 1]
+    # Exact linear system over GF(3): x0 + x1 = 2, x0 + 2*x1 = 0 => x0 = 1, x1 = 1 (mod 3)
+    sol3 = _solve_linear_mod_p([[1, 1], [1, 2]], [2, 0], 3)
+    assert sol3 == [1, 1]
+
+    gp = GamePrior()
+    assert hasattr(gp, "cue_active_subcolor") and hasattr(gp, "cue_symmetry_idx")
+    ag = MinimalArc3Agent()
+    assert hasattr(ag, "_try_tiled_cue_solve") and callable(_analyze_tiled_cue_puzzle)
+
+
+def test_strike_c_bm25f_relative_dates_and_prose_continual_memory():
+    """Strike C: verify ZeroWeightBM25FIndex, relative date anchoring, and UnifiedModel
+    Prose CL-Bench continual memory front door ($0.00, 0 LLM calls)."""
+    from canonical.swe_kernel.hdc_semantic_engine_v1 import (
+        ZeroWeightBM25FIndex,
+        _resolve_relative_date,
+    )
+    from canonical.runtime.brain_unified_model_v1 import UnifiedModel, load_model
+
+    idx = ZeroWeightBM25FIndex([
+        {"dia_id": "D1", "session": 1, "text": "Caroline attended the LGBTQ support group on Tuesday.", "speaker": "Caroline"},
+        {"dia_id": "D2", "session": 1, "text": "Melanie painted a sunrise over the lake.", "speaker": "Melanie"},
+    ])
+    hits = idx.retrieve("support group Caroline", top_k=2)
+    assert hits.get("dia_ids") and hits["dia_ids"][0] == "D1"
+
+    anchored = _resolve_relative_date("yesterday", base_ts="1:56 pm on 8 May, 2023")
+    assert anchored is not None and "7 May 2023" in anchored
+
+    um = UnifiedModel(load_model())
+    res = um.unified_fast_prose_continual_memory(
+        [
+            {"domain": "finance", "text": "If invoice amount exceeds 5000, then use code FIN-404. The invoice routing code is FIN-404."},
+            {"domain": "devops", "text": "If deploy fails, then run ops-revert. The rollback command is ops-revert."},
+        ],
+        query="What is the invoice routing code?",
+        domain="finance",
+    )
+    assert res["k3_model_calls"] == 0
+    assert (res["compiled_facts"] + res["compiled_rules"]) >= 1
+    assert "FIN-404" in str(res["query_result"])
+
+
+def test_strike_d_v2_laws_beam2_js_causal_cegis_and_harbor(tmp_path):
+    """Strike D: verify zero-LLM Python repair (Laws 8-14 / Beam-2), JS Causal CEGIS repair,
+    and Harbor SWE subprocess agent via UnifiedModel ($0.00, 0 LLM calls)."""
+    from canonical.runtime.brain_unified_model_v1 import UnifiedModel, load_model
+    from canonical.runtime import harbor_swe_zero_model_agent_v1 as hswe
+
+    um = UnifiedModel(load_model())
+    spine = um.unified_fast_spine()
+
+    # Python zero-LLM repair (2-bug Beam-2 coupled edit)
+    buggy_py = (
+        "def total_positive(nums):\n"
+        "    s = 1\n"
+        "    for x in nums:\n"
+        "        if x < 0:\n"
+        "            s += x\n"
+        "    return s\n"
+    )
+    test_py = (
+        "assert total_positive([1, -2, 3, 4]) == 8\n"
+        "assert total_positive([-5, -1]) == 0\n"
+        "assert total_positive([]) == 0\n"
+    )
+    rep_py = spine.repair_function_fast(buggy_py, test_py, timeout_s=0.18)
+    assert rep_py["fixed"] is True and rep_py["model_calls"] == 0
+
+    # Live Node.js Causal CEGIS repair
+    (tmp_path / "bound.js").write_text("function isBelow(x, hi) { return x <= hi; }\nmodule.exports = { isBelow };\n")
+    (tmp_path / "bound.test.js").write_text(
+        "const assert = require('assert');\n"
+        "const { isBelow } = require('./bound');\n"
+        "assert.strictEqual(isBelow(1, 2), true);\n"
+        "assert.strictEqual(isBelow(2, 2), false);\n"
+    )
+    rep_js = um.unified_fast_repair_js_repo(tmp_path, "bound.test.js", editable_files=["bound.js"])
+    assert rep_js["repaired"] is True and rep_js["k3_model_calls"] == 0
+
+    # Harbor SWE self-check
+    assert hswe.self_check()["verdict"] == "SELF_CHECK_PASS"
+
+
+def test_strike_e_osworld_science_federation_and_closed_loop_front_doors():
+    """Strike E: verify OSWorld 2.1 Zero-Model + UCA goal compiler, General Scientific Controller,
+    and Closed-Loop Skill Crystallizer through UnifiedModel ($0.00, 0 LLM calls)."""
+    from canonical.runtime.brain_unified_model_v1 import UnifiedModel, load_model
+
+    um = UnifiedModel(load_model())
+    osw = um.unified_fast_osworld_zero_model(
+        "Write summary to report.json with status ok",
+        domain="filesystem",
+    )
+    assert osw["k3_model_calls"] == 0
+    assert osw["policy_ready"] is True
+    assert "report.json" in osw["target_files"]
+
+    sci = um.unified_fast_general_science({"prompt": "unknown unstructured query"})
+    assert sci["k3_model_calls"] == 0
+    assert sci["solution"]["model_dependency_count"] == 0
+
+    cl = um.unified_fast_closed_loop_solve(
+        before_snippet="if x <= hi:",
+        after_snippet="if x < hi:",
+        request={"goal": "check rule", "domain": "arithmetic"},
+        learn=False,
+    )
+    assert cl["k3_model_calls"] == 0
+    assert cl["crystallized_rule"]["hole_count"] == 2
+
 
 
 

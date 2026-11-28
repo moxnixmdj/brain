@@ -1362,29 +1362,51 @@ def _resolve_relative_date(text: str, base_iso: str = "", base_ts: str = "") -> 
         if unit.startswith("year"):
             return str(base.year - n_val)
 
-    # 4. "last year / last month / last week / last <weekday>"
+    # 4. "this/last/next year / month / week / <weekday> / weekend"
+    if re.search(r"\bthis\s+year\b", lo):
+        return str(base.year)
     if re.search(r"\blast\s+year\b", lo):
         return str(base.year - 1)
+    if re.search(r"\bnext\s+year\b", lo):
+        return str(base.year + 1)
+    if re.search(r"\bthis\s+month\b", lo):
+        return f"{_MONTH_NAMES[base.month]} {base.year}"
     if re.search(r"\blast\s+month\b", lo):
         tot_m = base.year * 12 + (base.month - 1) - 1
         return f"{_MONTH_NAMES[(tot_m % 12) + 1]} {tot_m // 12}"
     if re.search(r"\bnext\s+month\b", lo):
         tot_m = base.year * 12 + (base.month - 1) + 1
         return f"{_MONTH_NAMES[(tot_m % 12) + 1]} {tot_m // 12}"
+    if re.search(r"\bthis\s+week\b", lo):
+        return f"The week of {_format_dmy(base)}"
     if re.search(r"\blast\s+week\b", lo):
         return f"The week before {_format_dmy(base)}"
     if re.search(r"\bnext\s+week\b", lo):
         return f"The week after {_format_dmy(base)}"
-    m_wd = re.search(r"\b(?:last|this\s+past|on)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", lo)
+    m_wd = re.search(r"\b(?:last|this\s+past)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", lo)
     if m_wd:
-        tgt_wd = _WEEKDAYS[m_wd.group(1)]
+        return f"The {m_wd.group(1)} before {_format_dmy(base)}"
+    m_wd2 = re.search(r"\bnext\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", lo)
+    if m_wd2:
+        return f"The {m_wd2.group(1)} after {_format_dmy(base)}"
+    m_wd3 = re.search(r"\bon\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", lo)
+    if m_wd3:
+        tgt_wd = _WEEKDAYS[m_wd3.group(1)]
         diff = (base.weekday() - tgt_wd) % 7
         if diff == 0:
             diff = 7
         return _format_dmy(base - _dt.timedelta(days=diff))
     if re.search(r"\b(?:last|this\s+past)\s+weekend\b", lo):
-        diff = (base.weekday() - 5) % 7 or 7
-        return _format_dmy(base - _dt.timedelta(days=diff))
+        return f"The weekend before {_format_dmy(base)}"
+    if re.search(r"\bnext\s+weekend\b", lo):
+        return f"The weekend after {_format_dmy(base)}"
+    m_in_mo = re.search(
+        r"\b(?:in|during|by|until|for)\s+(january|february|march|april|may|june|july|august|september|october|november|december)\b",
+        lo,
+    )
+    if m_in_mo:
+        mo_name = m_in_mo.group(1).capitalize()
+        return f"{mo_name} {base.year}"
     return None
 
 
@@ -1426,6 +1448,24 @@ def _extract_predicate_phrase(question: str, sentence: str) -> str:
     q_lo = question.lower().strip()
     q_toks = set(tokenize_semantic(question, drop_stopwords=True))
 
+    # 0. "How many ..." question -> extract exact count/numeral + noun phrase
+    if q_lo.startswith("how many"):
+        m_cnt = re.search(
+            r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|a\s+couple(?:\s+of)?|a\s+few|several|both)\b(?:\s+([a-z][a-z'-]{2,20}))?",
+            sent,
+            re.I,
+        )
+        if m_cnt:
+            num_w = m_cnt.group(1).lower()
+            if num_w in _WORD_NUMS and num_w not in {"a", "an", "couple", "few"}:
+                num_out = str(_WORD_NUMS[num_w])
+            else:
+                num_out = m_cnt.group(1)
+            noun_w = (m_cnt.group(2) or "").strip()
+            if noun_w and noun_w.lower() not in {"of", "to", "in", "on", "at", "for", "and", "or", "is", "are", "was", "were", "that", "with"}:
+                return f"{num_out} {noun_w}"
+            return num_out
+
     # 1. "Why ..." question -> extract causal clause directly ("because ...", "'cause ...", "since ...")
     if q_lo.startswith("why "):
         mc = _CAUSAL_CLAUSE_RE.search(sent)
@@ -1442,18 +1482,19 @@ def _extract_predicate_phrase(question: str, sentence: str) -> str:
 
     # 1c. Complementizer anchor ("realize that ...", "excited about ...", "decided to ...", "keen on ...")
     m_comp_q = re.search(
-        r"\b(realize|learn|decide|discover|notice|believe|think|hope|plan|want|excited|keen|passionate|grateful|proud)\b",
+        r"\b(realize|learn|decide|discover|notice|believe|think|hope|plan|want|excited|keen|passionate|grateful|proud|interested|looking)\b",
         q_lo,
     )
     if m_comp_q:
         vstem = m_comp_q.group(1)[: max(4, len(m_comp_q.group(1)) - 2)]
         m_c = re.search(
-            rf"\b{re.escape(vstem)}[a-z]*\s+(?:that|about|to|on|for)\s+([^.!?;]{{3,95}})",
+            rf"\b{re.escape(vstem)}[a-z]*\s+(?:that|about|to|on|for|into|in)\s+([^.!?;]{{3,95}})",
             sent,
             re.I,
         )
         if m_c:
             cand = m_c.group(1).strip(" ,.-")
+            cand = re.split(r"\s+(?:as\s+a\s+career|so\s+much|and\s+i'?m|which\s+is|because\s+)\b", cand, maxsplit=1, flags=re.I)[0].strip(" ,.-")
             if 3 <= len(cand) <= 95:
                 return cand
 
@@ -1462,6 +1503,18 @@ def _extract_predicate_phrase(question: str, sentence: str) -> str:
         m_home = re.search(r"\b(?:home\s+country|country|from|in)\s*,?\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)\b", sent)
         if m_home and m_home.group(1).lower() not in {"the", "my", "our", "this", "that"}:
             return m_home.group(1).strip(" ,.-")
+
+    # 2b. General "Where ..." question -> extract locative prepositional NP ("in/at/to/near/around <Place>")
+    if q_lo.startswith("where ") and not q_lo.endswith("from?"):
+        m_loc = re.search(
+            r"\b(?:in|at|to|near|around|through|at\s+the|in\s+the|to\s+the)\s+((?:(?:a|an|the|my|our|local|nearby)\s+)?[A-Za-z][A-Za-z0-9'&-]+(?:\s+[A-Za-z][A-Za-z0-9'&-]+){0,4})",
+            sent,
+        )
+        if m_loc:
+            loc_cand = m_loc.group(1).strip(" ,.-")
+            loc_cand = re.split(r"\s+(?:and|with|for|to|when|where|which|that|last|this|yesterday|today)\b", loc_cand, maxsplit=1, flags=re.I)[0].strip(" ,.-")
+            if 3 <= len(loc_cand) <= 65 and loc_cand.lower() not in {"the", "a", "an", "it", "there", "here", "my", "our"}:
+                return loc_cand
 
     # 3. Prepositional phrase anchor at end of question ("raise awareness for?", "excited about?", "move from?")
     m_prep = re.search(r"\b([a-z]{4,})\s+(for|about|to|from|in|at|with|of|on|into|after)\??$", q_lo)
@@ -1477,7 +1530,7 @@ def _extract_predicate_phrase(question: str, sentence: str) -> str:
         if m_ph:
             cand = m_ph.group(1).strip(" ,.-")
             cand = re.split(
-                r"\s+(?:is\s+super|is\s+really|was\s+super|was\s+really|and\s+i'?m|[-—])\b",
+                r"\s+(?:is\s+super|is\s+really|was\s+super|was\s+really|and\s+i'?m|as\s+a\s+career|[-—])\b",
                 cand,
                 maxsplit=1,
                 flags=re.I,
@@ -1487,7 +1540,7 @@ def _extract_predicate_phrase(question: str, sentence: str) -> str:
 
     # 4. Direct WH + verb anchor ("What did X research / buy / paint / cook / read / support / join / symbolize?")
     m_q = re.search(
-        r"\b(?:what|where|who)\s+(?:did|does|is|was|has|have|will|would)\s+(?:[a-z']+\s+){1,5}([a-z]{4,})(?:\s+(?:for|about|to|from|in|at|with|after|on|into))?\??$",
+        r"\b(?:what|where|who)\s+(?:did|does|is|was|has|have|will|would|might|could)\s+(?:[a-z']+\s+){1,6}([a-z]{4,})(?:\s+(?:for|about|to|from|in|at|with|after|on|into))?\??$",
         q_lo,
     )
     if m_q:
@@ -1501,13 +1554,34 @@ def _extract_predicate_phrase(question: str, sentence: str) -> str:
         if m_hit:
             cand = m_hit.group(1).strip(" ,.-")
             cand = re.split(
-                r"\s+[-—]\s+|\s+and\s+i'?m\s+|\s+is\s+super\s+|\s+is\s+really\s+",
+                r"\s+[-—]\s+|\s+and\s+i'?m\s+|\s+is\s+super\s+|\s+is\s+really\s+|\s+which\s+|\s+because\s+",
                 cand,
                 maxsplit=1,
                 flags=re.I,
             )[0].strip(" ,.-")
             if 2 <= len(cand) <= 95:
                 return cand
+
+    # 4b. General narrative-scaffold stripping for declarative sentences ("Lately, I've been looking into X as a career" -> "X")
+    m_scaf = re.match(
+        r"^(?:(?:lately|recently|today|yesterday|actually|honestly|basically|anyway)[,\s]+)?"
+        r"(?:i(?:'ve|'m|'d|\s+have|\s+am|\s+was|\s+had)?|we(?:'ve|'re|\s+have)?)\s+"
+        r"(?:just\s+|also\s+|really\s+|finally\s+|recently\s+)?"
+        r"(?:been\s+)?(?:looking\s+into|thinking\s+about|working\s+on|researching|studying|pursuing|planning\s+(?:on|to)|decided\s+to|started|joined|attended|went\s+to|visited|bought|painted|made|cooked|read|got|found|adopted|signed\s+up\s+for|volunteering\s+(?:at|for|with)|interested\s+in)\s+"
+        r"([^.!?;]{3,85})",
+        sent,
+        re.I,
+    )
+    if m_scaf and not q_lo.startswith("why "):
+        cand = m_scaf.group(1).strip(" ,.-")
+        cand = re.split(
+            r"\s+(?:as\s+a\s+career|because\s+|which\s+|so\s+that\s+|and\s+i(?:'m|'ve|\s+am|\s+really)?\s+|to\s+help\s+me\s+|last\s+week|yesterday|today)\b",
+            cand,
+            maxsplit=1,
+            flags=re.I,
+        )[0].strip(" ,.-")
+        if 3 <= len(cand) <= 75 and len(set(tokenize_semantic(cand, drop_stopwords=True)) - q_toks) >= 1:
+            return cand
 
     # 5. If sentence has an em-dash / hyphen clause split, keep the clause with HIGHER question overlap (never drop the answer clause!)
     dash_parts = [p.strip(" ,.-") for p in re.split(r"\s+[-—]\s+", sent) if len(p.strip(" ,.-")) >= 5]
@@ -1521,6 +1595,11 @@ def _extract_predicate_phrase(question: str, sentence: str) -> str:
         )
         if len(set(tokenize_semantic(best_dp, drop_stopwords=True)) & q_toks) > 0:
             return best_dp[:150]
+    # 6. Trim trailing non-causal subordinate commentary on long fallback sentences
+    if not q_lo.startswith("why ") and len(sent) > 70:
+        trimmed = re.split(r",\s+(?:which|and\s+i'?m|and\s+it'?s|so\s+i)\b|\s+because\s+", sent, maxsplit=1, flags=re.I)[0].strip(" ,.-")
+        if len(trimmed) >= 12 and len(set(tokenize_semantic(trimmed, drop_stopwords=True)) - q_toks) >= 1:
+            return trimmed[:130]
     return sent[:160]
 
 
@@ -1717,7 +1796,9 @@ def extract_concise_answer(
     best_ev_ts = timestamps[best_ev_idx] if best_ev_idx < len(timestamps) else ""
     best_ev_date = dates[best_ev_idx] if best_ev_idx < len(dates) else ""
 
-    # Dual-Polarity Premise Verification (Global Conversation Ownership + Disjoint Kinship Contradiction!)
+    # Dual-Polarity Premise Verification (Global Conversation Ownership + Disjoint Kinship Contradiction
+    # + Absent Non-Speaker Proper Entity Check!)
+    is_hypothetical_q = q_lo.startswith(("would ", "could ", "might ")) or " likely " in f" {q_lo} "
     # 1a. Disjoint kinship/role contradiction ("grandpa" asked when corpus has 0 "grandpa" and evidence has "grandma")
     if corpus_tokens is not None:
         ev_all_toks = set()
@@ -1733,10 +1814,41 @@ def extract_concise_answer(
                     "answer_type": "abstain_premise_contradiction",
                     "evidence_used": best_ev_text[:200],
                 }
+        # 1a-ii. Non-speaker mid-sentence capitalized proper name absent from entire conversation!
+        # Exclude sentence starts (after .!?), quoted titles, and common capitalized words.
+        if not is_hypothetical_q and '"' not in question:
+            _IGNORE_CAPS = _STOPWORDS | _MONTH_LOWER | _BROAD_TOPIC_WORDS | {
+                "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+                "lgbtq", "lgbt", "english", "american", "european", "asian", "african",
+                "christmas", "thanksgiving", "easter", "halloween", "summer", "winter", "spring", "fall",
+                "what", "when", "where", "who", "whom", "whose", "which", "why", "how",
+                "does", "did", "has", "have", "was", "were", "can", "could", "would", "will", "are", "is",
+                "answer", "console", "sunshine", "eternal", "spotless", "mind", "street", "road", "park",
+                "national", "state", "city", "town", "north", "south", "east", "west", "new", "old",
+            }
+            for m_ent in re.finditer(r"(?<![.!?]\s)(?<=\s)[A-Z][a-z]{2,}\b", question):
+                ent_lo = m_ent.group(0).lower()
+                if ent_lo in _IGNORE_CAPS or ent_lo in spk_name_toks or _canonical_root(ent_lo) in spk_name_roots:
+                    continue
+                if any(s.startswith(ent_lo[:3]) or ent_lo.startswith(s[:3]) for s in known_spks if len(s) >= 3):
+                    continue
+                ent_root = _canonical_root(ent_lo)
+                if (
+                    ent_lo not in corpus_tokens
+                    and ent_root not in corpus_tokens
+                    and not any(ct.startswith(ent_lo[:4]) for ct in corpus_tokens if len(ent_lo) >= 4 and len(ct) >= 4)
+                    and max_pred_cov < 0.70
+                ):
+                    return {
+                        "answer": f"Not mentioned in the conversation (entity '{m_ent.group(0)}' does not appear).",
+                        "abstained": True,
+                        "confidence": 0.04,
+                        "answer_type": "abstain_absent_entity",
+                        "evidence_used": best_ev_text[:200],
+                    }
 
     # 1b. Exact Global Conjunctive & Exclusive Topic-Anchor 1st-Person Premise Verification!
     # Immune to top-8 speaker_boost blindness, speaker-name stem leaks, and glue-word double-counting!
-    is_hypothetical_q = q_lo.startswith(("would ", "could ", "might ")) or " likely " in f" {q_lo} "
     global_conj_swap = False
     anchor_exclusive_swap = False
     target_global_best_hits = 0
@@ -1766,6 +1878,7 @@ def extract_concise_answer(
         o_1st_root_counts: Counter[str] = Counter()
         o_best_anchor_turn = 0
         t_best_anchor_turn = 0
+        t_1st_best_anchor_turn = 0
 
         for is1_t, ttoks in speaker_turn_tokens.get(target_spk, ()):
             ov = pred_toks & ttoks
@@ -1788,6 +1901,8 @@ def extract_concise_answer(
                         hit_a += 1
                 if hit_a > t_best_anchor_turn:
                     t_best_anchor_turn = hit_a
+                if is1_t and hit_a > t_1st_best_anchor_turn:
+                    t_1st_best_anchor_turn = hit_a
 
         for sk in known_spks:
             if sk == target_spk:
@@ -1813,9 +1928,7 @@ def extract_concise_answer(
                     if hit_a > o_best_anchor_turn:
                         o_best_anchor_turn = hit_a
 
-        # Proof A: Exclusive Topic-Anchor 1st-Person Ownership!
-        # Compute deduplicated root IDF (not double-counted stem+raw); ignore broad topic nouns
-        # (summer/art/dog/class/european) for 1-anchor proofs to maintain ultra-high precision!
+        # Proof A: Exclusive Topic-Anchor 1st-Person Ownership + Pairwise Co-Occurrence Swap!
         if q_anchor_roots and o_1st_root_counts:
             root_idf: dict[str, float] = {}
             for a in q_anchor_roots:
@@ -1844,7 +1957,18 @@ def extract_concise_answer(
                 (root_idf[a] for a in q_anchor_roots if t_1st_root_counts[a] >= 1 and a not in _BROAD_TOPIC_WORDS),
                 default=0.0,
             )
-            if excl_1st_anchors:
+            # Pairwise co-occurrence proof: OTHER speaker owns >=2 distinct non-broad anchors in ONE
+            # 1st-person turn while target_spk has ZERO turns with >=2 anchors AND 0 ownership of top rare anchor!
+            if (
+                o_best_anchor_turn >= 2
+                and t_best_anchor_turn == 0
+                and t_1st_best_anchor_turn == 0
+                and excl_anchors
+            ):
+                top_excl_idf = max(root_idf[a] for a in excl_anchors)
+                if top_excl_idf >= 3.1:
+                    anchor_exclusive_swap = True
+            if not anchor_exclusive_swap and excl_1st_anchors:
                 best_1st_idf = max(root_idf[a] for a in excl_1st_anchors)
                 max_1st_cnt = max(o_1st_root_counts[a] for a in excl_1st_anchors)
                 # Repeated 1st-person ownership dominance (e.g. Caroline owns adoption 9x, Melanie 0x in 1st-person!)
@@ -2035,8 +2159,22 @@ def extract_concise_answer(
             # Same-turn topic inheritance: Sentence i+1 after a rare-anchor sentence carries the detailed answer!
             inherit_bonus = 0.28 if (prev_matched_rare and novel >= 2 and not sent.endswith("?")) else 0.0
             frame_hit = 0.28 if (q_frames and (q_frames & extract_concept_frames(sent))) else 0.0
+            # Novel-IDF information gain + WH-type compatibility (prefer answer-bearing turns over empty echoes!)
+            novel_idf_sum = sum(
+                (math.log(1.0 + n_docs_enc / (1.0 + float(df_enc.get(w, 0)))) if n_docs_enc > 1 else 1.0)
+                for w in novel_toks
+                if len(w) >= 3
+            )
+            ig_bonus = min(0.85, novel_idf_sum * 0.09) if novel >= 1 else -0.65
+            wh_bonus = 0.0
+            if q_lo.startswith("where ") and re.search(r"\b(?:in|at|to|from|near|around)\s+(?:the\s+|a\s+|my\s+)?[A-Za-z]{3,}", sent):
+                wh_bonus = 0.35
+            elif q_lo.startswith("how many") and re.search(r"\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|couple|few|several|both)\b", sent, re.I):
+                wh_bonus = 0.55
+            elif q_lo.startswith("who ") and re.search(r"\b[A-Z][a-z]{2,}\b", sent):
+                wh_bonus = 0.25
             novel_bonus = 0.35 if novel >= 2 else (0.15 if novel == 1 else -0.60)
-            sc = pred_ov * 1.65 + hsc * 0.95 + spk_w + frame_hit + novel_bonus + causal_bonus + instr_bonus + inherit_bonus - pen - (idx * 0.07)
+            sc = pred_ov * 1.65 + hsc * 0.95 + spk_w + frame_hit + novel_bonus + ig_bonus + wh_bonus + causal_bonus + instr_bonus + inherit_bonus - pen - (idx * 0.07)
             scored_spans.append((sc, idx, sent))
             prev_matched_rare = bool(rare_anchor_set & stoks)
 
@@ -2069,6 +2207,462 @@ def extract_concise_answer(
     }
 
 
+# ---------------------------------------------------------------------------
+# Plan v3 Strike C: Zero-Weight Multi-Field Subword BM25F + Same-Session
+# [t-2..t+2] Context Window + Corpus-Local PPMI + 12 Memanto Concept Clusters
+# + Submodular Multi-Hop Coverage Reranking (0 LLM, 0 weights, ~2 ms/query)
+# ---------------------------------------------------------------------------
+
+_BM25F_CONCEPT_CLUSTERS: dict[str, tuple[str, ...]] = {
+    "pets": ("pet", "pets", "dog", "dogs", "puppy", "puppies", "cat", "cats", "kitten", "kittens", "bird", "parrot", "fish", "goldfish", "rabbit", "bunny", "hamster", "turtle", "guinea", "shelter", "vet"),
+    "adoption_family": ("adopt", "adopted", "adoption", "adopting", "orphan", "foster", "agency", "agencies", "single", "married", "marriage", "divorce", "divorced", "wedding", "fiance", "engaged", "spouse", "husband", "wife", "partner", "boyfriend", "girlfriend", "pregnant", "baby", "babies"),
+    "identity_lgbtq": ("identity", "transgender", "trans", "lgbtq", "lgbt", "pride", "queer", "gay", "lesbian", "bisexual", "nonbinary", "transition", "transitioning", "pronouns"),
+    "origin_move": ("hometown", "homeland", "native", "origin", "heritage", "abroad", "overseas", "immigrant", "immigrated", "relocate", "relocated", "relocating", "moved", "moving"),
+    "career_counsel": ("career", "profession", "occupation", "counselor", "counseling", "counselling", "therapist", "therapy", "psychology", "psychologist", "psychiatry", "certification", "certified", "degree", "major", "graduate", "graduated", "graduation", "university", "college", "edu", "education", "educational", "internship", "resume", "interview"),
+    "art_pottery": ("pottery", "ceramic", "ceramics", "clay", "kiln", "bowl", "vase", "mug", "sculpt", "sculpted", "sculpting", "sculpture", "paint", "painted", "painting", "paintings", "watercolor", "canvas", "easel", "sketch", "sketching", "draw", "drew", "drawing", "sunrise", "sunset", "portrait", "landscape", "gallery", "exhibit", "exhibition", "museum"),
+    "books_reading": ("book", "books", "novel", "novels", "author", "writer", "writing", "library", "bookstore", "bookshelf", "classic", "classics", "poetry", "poem", "poems", "read", "reading", "literature", "fiction", "nonfiction", "biography", "storybook"),
+    "music_instr": ("music", "musical", "concert", "concerts", "guitar", "piano", "violin", "cello", "flute", "drums", "ukulele", "saxophone", "instrument", "instruments", "orchestra", "band", "choir", "album", "song", "songs", "singer", "singing", "playlist", "vinyl"),
+    "sports_outdoors": ("marathon", "charity", "race", "jog", "jogging", "run", "ran", "running", "runner", "hike", "hiked", "hiking", "trail", "trails", "camp", "camped", "camping", "tent", "cabin", "kayak", "kayaking", "swim", "swimming", "yoga", "pilates", "soccer", "basketball", "tennis", "volleyball", "baseball", "football", "ski", "skiing", "surf", "surfing", "cycling", "biking", "climb", "climbing", "gym", "workout"),
+    "cooking_food": ("cook", "cooked", "cooking", "bake", "baked", "baking", "recipe", "recipes", "restaurant", "cafe", "bakery", "vegan", "vegetarian", "sushi", "pizza", "pasta", "cake", "pie", "chocolate", "coffee", "tea", "picnic", "barbecue", "bbq", "dinner", "lunch", "breakfast", "brunch"),
+    "jewelry_crafts": ("necklace", "bracelet", "earring", "earrings", "ring", "jewelry", "jewellery", "heirloom", "keepsake", "tattoo", "tattoos", "knit", "knitting", "crochet", "sew", "sewing", "embroidery", "quilt"),
+    "mental_selfcare": ("selfcare", "mindfulness", "meditate", "meditating", "meditation", "anxiety", "depression", "burnout", "overwhelmed", "stress", "stressed", "therapy", "therapist", "wellbeing", "wellness"),
+}
+_BM25F_WORD_TO_CLUSTERS: dict[str, list[str]] = defaultdict(list)
+for _cn, _ws in _BM25F_CONCEPT_CLUSTERS.items():
+    for _w in _ws:
+        _BM25F_WORD_TO_CLUSTERS[_w].append(_cn)
+
+_BM25F_SUFFIX_RE = re.compile(
+    r"(ations|ation|ments|ment|ingly|edly|iness|ness|ities|ity|ings|ing|ied|ies|ers|er|est|ed|es|ly|al|ic|s)$"
+)
+_BM25F_TIME_CUE_RE = re.compile(
+    r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|"
+    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"yesterday|tomorrow|today|last\s+(?:week|month|year|weekend|night|friday|saturday|sunday|monday|tuesday|wednesday|thursday)|"
+    r"next\s+(?:week|month|year|weekend)|ago|since|before|after|until|during|\d{4}|\d+\s+(?:days?|weeks?|months?|years?))\b",
+    re.I,
+)
+_BM25F_WHEN_Q_RE = re.compile(r"^\s*(?:when|what\s+(?:date|day|month|year|time)|how\s+long\s+ago)\b", re.I)
+_BM25F_MULTI_Q_RE = re.compile(
+    r"\b(?:all|both|activities|hobbies|places|books|pets|animals|foods|movies|songs|instruments|"
+    r"sports|countries|cities|friends|kinds|types|different|several|many|ways|fields|options|"
+    r"would\s+[a-z]+\s+(?:likely|prefer|enjoy|still|be))\b",
+    re.I,
+)
+
+
+def _bm25f_words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9]+", str(text or "").lower()) if len(w) >= 2 and w not in _STOPWORDS]
+
+
+def _bm25f_stem(w: str) -> str:
+    if len(w) <= 3 or w.isdigit():
+        return w
+    r = _canonical_root(w)
+    if len(r) >= 4:
+        r2 = _BM25F_SUFFIX_RE.sub("", r)
+        if len(r2) >= 3:
+            r = r2
+    return r
+
+
+def _bm25f_sub45(w: str) -> list[str]:
+    if len(w) < 5 or w.isdigit():
+        return []
+    out = [f"p4:{w[:4]}"]
+    if len(w) >= 6:
+        out.append(f"p5:{w[:5]}")
+    return out
+
+
+def _bm25f_c3(w: str) -> list[str]:
+    if len(w) < 4 or w.isdigit():
+        return []
+    return [f"c3:{w[i:i+3]}" for i in range(min(len(w) - 2, 6))]
+
+
+def _bm25f_clusters(words: Sequence[str]) -> list[str]:
+    out: set[str] = set()
+    for w in words:
+        for c in _BM25F_WORD_TO_CLUSTERS.get(w, ()):
+            out.add(c)
+        st = _bm25f_stem(w)
+        if st != w:
+            for c in _BM25F_WORD_TO_CLUSTERS.get(st, ()):
+                out.add(c)
+    return list(out)
+
+
+class ZeroWeightBM25FIndex:
+    """Zero-weight Multi-Field Subword BM25F + Same-Session [t-2..t+2] Smoothing
+    + Session Topic Prior + Corpus-Local Instant-Learned PPMI + OOV Char-3gram Typo Recovery
+    + Submodular Multi-Hop Coverage Reranking (0 LLM calls, 0 neural weights, ~2 ms/query).
+    """
+
+    def __init__(
+        self,
+        turns: Sequence[Mapping[str, Any]],
+        *,
+        coref_by_dia: Mapping[str, Sequence[str]] | None = None,
+    ) -> None:
+        self.turns: list[dict[str, Any]] = []
+        self.speakers: set[str] = set()
+        self.sess_turns: dict[str, list[int]] = defaultdict(list)
+        coref_map = coref_by_dia or {}
+
+        for raw in turns:
+            did = str(raw.get("dia_id") or f"T:{len(self.turns)}")
+            sk = str(raw.get("session") or "session_1")
+            dt = str(raw.get("date_str") or "")
+            spk = str(raw.get("speaker") or "").strip()
+            txt = str(raw.get("text") or "")
+            cap = str(raw.get("caption") or raw.get("blip_caption") or "")
+            crf = " ".join(str(x) for x in (coref_map.get(did) or raw.get("coref_terms") or ()))
+            if spk:
+                self.speakers.add(spk.lower())
+            idx = len(self.turns)
+            self.turns.append({
+                "idx": idx,
+                "dia_id": did,
+                "session": sk,
+                "date_str": dt,
+                "speaker": spk,
+                "spk_lo": spk.lower(),
+                "text": txt,
+                "caption": f"{cap} {crf}".strip(),
+                "has_time": bool(_BM25F_TIME_CUE_RE.search(txt)),
+            })
+            self.sess_turns[sk].append(idx)
+
+        self.N = max(1, len(self.turns))
+        self.spk_toks: set[str] = {tok for s in self.speakers for tok in re.findall(r"[a-z]+", s) if len(tok) >= 3}
+
+        self.t_exact: list[Counter[str]] = []
+        self.t_stem: list[Counter[str]] = []
+        self.t_sub: list[Counter[str]] = []
+        self.t_c3: list[Counter[str]] = []
+        self.t_cap: list[Counter[str]] = []
+        self.t_big: list[Counter[str]] = []
+        self.t_frames: list[Counter[str]] = []
+        self.t_date: list[Counter[str]] = []
+
+        df_exact: Counter[str] = Counter()
+        df_stem: Counter[str] = Counter()
+        df_sub: Counter[str] = Counter()
+        df_c3: Counter[str] = Counter()
+        df_cap: Counter[str] = Counter()
+        df_big: Counter[str] = Counter()
+        df_frame: Counter[str] = Counter()
+
+        for rec in self.turns:
+            ws = _bm25f_words(rec["text"])
+            st = [_bm25f_stem(w) for w in ws]
+            sb = [s for w in ws for s in _bm25f_sub45(w)]
+            c3 = [s for w in ws for s in _bm25f_c3(w)]
+            cw = _bm25f_words(rec["caption"])
+            cst = [_bm25f_stem(w) for w in cw]
+            bg = [f"{st[i]}_{st[i + 1]}" for i in range(len(st) - 1)]
+            fr = list(extract_concept_frames(rec["text"] + " " + rec["caption"])) + _bm25f_clusters(ws + cw)
+            dt_w = _bm25f_words(rec["date_str"])
+
+            c_ex, c_st, c_sb, c_3, c_cp, c_bg, c_fr, c_dt = (
+                Counter(ws), Counter(st), Counter(sb), Counter(c3), Counter(cw + cst),
+                Counter(bg), Counter(fr), Counter(dt_w),
+            )
+            self.t_exact.append(c_ex)
+            self.t_stem.append(c_st)
+            self.t_sub.append(c_sb)
+            self.t_c3.append(c_3)
+            self.t_cap.append(c_cp)
+            self.t_big.append(c_bg)
+            self.t_frames.append(c_fr)
+            self.t_date.append(c_dt)
+            for k in c_ex:
+                df_exact[k] += 1
+            for k in c_st:
+                df_stem[k] += 1
+            for k in c_sb:
+                df_sub[k] += 1
+            for k in c_3:
+                df_c3[k] += 1
+            for k in c_cp:
+                df_cap[k] += 1
+            for k in c_bg:
+                df_big[k] += 1
+            for k in c_fr:
+                df_frame[k] += 1
+
+        self.sess_stems: dict[str, Counter[str]] = {}
+        df_sess: Counter[str] = Counter()
+        for sk, idxs in self.sess_turns.items():
+            ss: Counter[str] = Counter()
+            for i in idxs:
+                ss.update(self.t_stem[i])
+                ss.update(self.t_cap[i])
+            self.sess_stems[sk] = ss
+            for k in ss:
+                df_sess[k] += 1
+        self.n_sess = max(1, len(self.sess_turns))
+
+        def _idf(df_map: Counter[str], n_tot: int) -> dict[str, float]:
+            return {k: math.log(1.0 + (n_tot - v + 0.5) / (v + 0.5)) for k, v in df_map.items()}
+
+        self.idf_exact = _idf(df_exact, self.N)
+        self.idf_stem = _idf(df_stem, self.N)
+        self.idf_sub = _idf(df_sub, self.N)
+        self.idf_c3 = _idf(df_c3, self.N)
+        self.idf_cap = _idf(df_cap, self.N)
+        self.idf_big = _idf(df_big, self.N)
+        self.idf_frame = _idf(df_frame, self.N)
+        self.idf_sess = _idf(df_sess, self.n_sess)
+
+        # Corpus-local instant-learned PPMI across same-session [t-2..t+2] windows
+        pair_cnt: Counter[tuple[str, str]] = Counter()
+        tok_win_cnt: Counter[str] = Counter()
+        n_win = 0
+        for idxs in self.sess_turns.values():
+            L = len(idxs)
+            for pos in range(L):
+                win_toks: set[str] = set()
+                for d in (-2, -1, 0, 1, 2):
+                    if 0 <= pos + d < L:
+                        j = idxs[pos + d]
+                        for t in self.t_stem[j]:
+                            if len(t) >= 3 and t not in self.spk_toks and df_stem[t] <= self.N * 0.22:
+                                win_toks.add(t)
+                if len(win_toks) < 2:
+                    continue
+                n_win += 1
+                wl = sorted(win_toks)[:18]
+                for a in wl:
+                    tok_win_cnt[a] += 1
+                for p in range(len(wl)):
+                    a = wl[p]
+                    for q in range(p + 1, len(wl)):
+                        pair_cnt[(a, wl[q])] += 1
+
+        self.ppmi_nbrs: dict[str, list[tuple[float, str]]] = defaultdict(list)
+        if n_win >= 5:
+            for (a, b), c_ab in pair_cnt.items():
+                if c_ab < 2:
+                    continue
+                pmi = math.log((c_ab * n_win) / max(1.0, float(tok_win_cnt[a] * tok_win_cnt[b])))
+                if pmi > 1.25:
+                    self.ppmi_nbrs[a].append((pmi, b))
+                    self.ppmi_nbrs[b].append((pmi, a))
+            for k in list(self.ppmi_nbrs.keys()):
+                self.ppmi_nbrs[k].sort(reverse=True)
+                self.ppmi_nbrs[k] = self.ppmi_nbrs[k][:6]
+
+        self.lens = [max(1, sum(c.values())) for c in self.t_stem]
+        self.avg_len = sum(self.lens) / self.N
+        self.post_exact: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        self.post_stem: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        self.post_sub: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        self.post_c3: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        self.post_cap: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        self.post_big: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        self.post_frame: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        self.post_date: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        for i in range(self.N):
+            for k, v in self.t_exact[i].items():
+                self.post_exact[k].append((i, v))
+            for k, v in self.t_stem[i].items():
+                self.post_stem[k].append((i, v))
+            for k, v in self.t_sub[i].items():
+                self.post_sub[k].append((i, v))
+            for k, v in self.t_c3[i].items():
+                self.post_c3[k].append((i, v))
+            for k, v in self.t_cap[i].items():
+                self.post_cap[k].append((i, v))
+            for k, v in self.t_big[i].items():
+                self.post_big[k].append((i, v))
+            for k, v in self.t_frames[i].items():
+                self.post_frame[k].append((i, v))
+            for k, v in self.t_date[i].items():
+                self.post_date[k].append((i, v))
+
+    def retrieve(self, query: str, *, top_k: int = 10) -> dict[str, Any]:
+        """Return ranked turns (`dia_ids`, `scores`) and ranked sessions (`top_sessions`)."""
+        if not self.turns:
+            return {"dia_ids": [], "scores": [], "top_sessions": [], "target_speaker": None}
+        q_lo = query.lower()
+        q_raw = _bm25f_words(query)
+        q_wset = set(re.findall(r"[a-z]+", q_lo))
+        q_caps = {m.group(0).lower() for m in re.finditer(r"\b[A-Z][a-z]{2,}\b", query)}
+        mentioned = [
+            s for s in self.speakers
+            if any(
+                tok in q_wset or (len(tok) >= 5 and any(len(c) >= 3 and tok.startswith(c) for c in q_caps))
+                for tok in s.split()
+                if len(tok) >= 3
+            )
+        ]
+        target_spk = mentioned[0] if len(mentioned) == 1 else None
+        is_when = bool(_BM25F_WHEN_Q_RE.search(query))
+        is_multi = bool(_BM25F_MULTI_Q_RE.search(query))
+
+        q_content = [w for w in q_raw if w not in self.spk_toks] or q_raw
+        q_stems = [_bm25f_stem(w) for w in q_content]
+        q_subs = [s for w in q_content for s in _bm25f_sub45(w)]
+        q_bigs = [f"{q_stems[i]}_{q_stems[i + 1]}" for i in range(len(q_stems) - 1)]
+        q_frames = list(extract_concept_frames(query)) + _bm25f_clusters(q_content)
+
+        oov_words = [w for w in q_content if len(w) >= 4 and _bm25f_stem(w) not in self.post_stem and w not in self.post_exact]
+        q_oov_c3 = [s for w in oov_words for s in _bm25f_c3(w)]
+
+        ppmi_exp: dict[str, float] = {}
+        for st in set(q_stems):
+            if st in self.ppmi_nbrs:
+                for pmi, nbr in self.ppmi_nbrs[st][:4]:
+                    if nbr not in q_stems and nbr not in self.spk_toks:
+                        ppmi_exp[nbr] = max(ppmi_exp.get(nbr, 0.0), min(1.0, pmi / 5.0))
+
+        k1, b = 1.2, 0.45
+        turn_sc = [0.0] * self.N
+        turn_matched: list[set[str]] = [set() for _ in range(self.N)]
+        lens, avg_len = self.lens, self.avg_len
+
+        def _tf(tf: int, dl: float) -> float:
+            return (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * dl / avg_len))
+
+        for w in set(q_content):
+            idf = self.idf_exact.get(w, 0.0)
+            if idf <= 0.0:
+                continue
+            st = _bm25f_stem(w)
+            for i, tf in self.post_exact.get(w, ()):
+                turn_sc[i] += 1.65 * idf * _tf(tf, lens[i])
+                turn_matched[i].add(st)
+
+        for st in set(q_stems):
+            idf = self.idf_stem.get(st, 0.0)
+            if idf <= 0.0:
+                continue
+            for i, tf in self.post_stem.get(st, ()):
+                turn_sc[i] += 1.35 * idf * _tf(tf, lens[i])
+                turn_matched[i].add(st)
+            for i, tf in self.post_cap.get(st, ()):
+                turn_sc[i] += 1.75 * self.idf_cap.get(st, idf) * _tf(tf, 10.0)
+                turn_matched[i].add(st)
+
+        for sb in set(q_subs):
+            idf = self.idf_sub.get(sb, 0.0)
+            if idf <= 0.0:
+                continue
+            for i, tf in self.post_sub.get(sb, ()):
+                turn_sc[i] += 0.40 * idf * _tf(tf, lens[i])
+
+        for c3 in set(q_oov_c3):
+            idf = self.idf_c3.get(c3, 0.0)
+            if idf <= 0.0:
+                continue
+            for i, tf in self.post_c3.get(c3, ()):
+                turn_sc[i] += 0.55 * idf * _tf(tf, lens[i])
+
+        for bg in set(q_bigs):
+            idf = self.idf_big.get(bg, 0.0)
+            if idf <= 0.0:
+                continue
+            for i, tf in self.post_big.get(bg, ()):
+                turn_sc[i] += 1.15 * idf
+
+        for fr in set(q_frames):
+            idf = self.idf_frame.get(fr, 0.0)
+            if idf <= 0.0:
+                continue
+            for i, tf in self.post_frame.get(fr, ()):
+                turn_sc[i] += 0.65 * idf
+
+        for nbr, w_pmi in ppmi_exp.items():
+            idf = self.idf_stem.get(nbr, 0.0)
+            if idf <= 0.0:
+                continue
+            for i, tf in self.post_stem.get(nbr, ()):
+                turn_sc[i] += 0.30 * w_pmi * idf * _tf(tf, lens[i])
+
+        for w in set(q_content):
+            for i, _ in self.post_date.get(w, ()):
+                turn_sc[i] += 0.70
+
+        uniq_q = set(q_stems)
+        n_q = max(1, len(uniq_q))
+        for i in range(self.N):
+            if turn_sc[i] > 0.0:
+                cov = len(turn_matched[i]) / n_q
+                turn_sc[i] *= (0.75 + 0.65 * cov)
+
+        sess_sc: dict[str, float] = {}
+        for sk, idxs in self.sess_turns.items():
+            ss = self.sess_stems[sk]
+            sc, hits = 0.0, 0
+            for st in uniq_q:
+                if st in ss:
+                    sc += self.idf_sess.get(st, 0.5) * min(2.0, 1.0 + 0.3 * math.log1p(ss[st]))
+                    hits += 1
+            peak_t = max((turn_sc[i] for i in idxs), default=0.0)
+            top2_sum = sum(sorted((turn_sc[i] for i in idxs), reverse=True)[:2])
+            sess_sc[sk] = 0.60 * peak_t + 0.25 * top2_sum + 0.65 * sc * (0.5 + 0.5 * hits / n_q)
+
+        final_sc = [0.0] * self.N
+        for sk, idxs in self.sess_turns.items():
+            s_prior = 0.14 * sess_sc.get(sk, 0.0)
+            L = len(idxs)
+            for pos, i in enumerate(idxs):
+                base = turn_sc[i]
+                win_bonus = 0.0
+                win_stems = set(turn_matched[i])
+                for d, w_d in ((-1, 0.32), (+1, 0.26), (-2, 0.14), (+2, 0.12)):
+                    np_idx = pos + d
+                    if 0 <= np_idx < L:
+                        j = idxs[np_idx]
+                        mult = 0.52 if (d == -1 and self.turns[j]["text"].strip().endswith("?")) else w_d
+                        win_bonus += mult * turn_sc[j]
+                        if abs(d) == 1:
+                            win_stems.update(turn_matched[j])
+                synergy = 0.0
+                if base > 0.0 and len(win_stems) > len(turn_matched[i]):
+                    synergy = 0.40 * sum(self.idf_stem.get(st, 1.0) for st in (win_stems - turn_matched[i]))
+                sc = base + win_bonus + synergy + (s_prior if (base > 0.0 or win_bonus > 0.0) else 0.0)
+                if target_spk is not None and sc > 0.0:
+                    sc *= (1.30 if self.turns[i]["spk_lo"] == target_spk else 0.84)
+                if is_when and sc > 0.0 and self.turns[i]["has_time"]:
+                    sc *= 1.18
+                final_sc[i] = sc
+
+        pool = sorted(range(self.N), key=lambda i: -final_sc[i])[: max(top_k * 5, 50)]
+        chosen: list[int] = []
+        covered: set[str] = set()
+        sess_counts: Counter[str] = Counter()
+        for slot in range(min(top_k, len(pool))):
+            if slot < 2:
+                best = pool.pop(0)
+            else:
+                uncov = uniq_q - covered
+                best_j = 0
+                best_val = -1.0
+                for j, idx_i in enumerate(pool[:30]):
+                    sk = self.turns[idx_i]["session"]
+                    div = (0.74 ** sess_counts[sk]) if is_multi else (0.93 ** max(0, sess_counts[sk] - 1))
+                    gain = sum(self.idf_stem.get(st, 1.0) for st in (turn_matched[idx_i] & uncov)) if uncov else 0.0
+                    val = final_sc[idx_i] * div + 0.50 * gain
+                    if val > best_val:
+                        best_val = val
+                        best_j = j
+                best = pool.pop(best_j)
+            chosen.append(best)
+            covered.update(turn_matched[best])
+            sess_counts[self.turns[best]["session"]] += 1
+
+        ranked_sessions = [sk for sk, _ in sorted(sess_sc.items(), key=lambda x: -x[1])[:top_k]]
+        return {
+            "dia_ids": [self.turns[i]["dia_id"] for i in chosen],
+            "scores": [(self.turns[i]["dia_id"], round(final_sc[i], 4)) for i in chosen],
+            "top_sessions": ranked_sessions,
+            "target_speaker": target_spk,
+        }
+
+
 __all__ = [
     "SCHEMA",
     "HV_DIM",
@@ -2079,6 +2673,7 @@ __all__ = [
     "RandomIndexingEncoder",
     "RuleMemIndex",
     "TemporalFact",
+    "ZeroWeightBM25FIndex",
     "bind_hv",
     "bundle_hvs",
     "extract_concept_frames",

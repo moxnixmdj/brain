@@ -505,27 +505,47 @@ def synthesize_js_causal_patches(
 
         # --- FAMILY JS-1: NULL / UNDEFINED DEREF (`TypeError: Cannot read properties of null/undefined`) ---
         if err_kind == "NULL_PROP_DEREF" and err_prop:
-            # Optional chaining `obj.prop` -> `obj?.prop`
+            # Optional chaining `obj.prop` -> `obj?.prop` AND inline nullish-coalesced defaults `(obj?.prop ?? rv)`
+            # Works cleanly on BOTH single-line (`function f(a) { return a.length; }`) and multi-line functions!
             m_dot = re.search(rf"\b([A-Za-z_$][A-Za-z0-9_$.]*)\.{re.escape(err_prop)}\b", txt)
             if m_dot:
                 recv = m_dot.group(1)
                 rep = txt[: m_dot.start()] + f"{recv}?.{err_prop}" + txt[m_dot.end() :]
                 psrc = "".join(lines[: ln - 1]) + rep + "".join(lines[ln:])
                 _emit(f"JS_OPTIONAL_CHAIN_{recv}_{err_prop}", ln, psrc)
-                # Early-return null guard before line
-                for rv in ("null", "undefined", "false", "''", "0"):
-                    g = f"{indent}if ({recv} == null) return {rv}\n"
-                    psrc_g = "".join(lines[: ln - 1]) + g + "".join(lines[ln - 1 :])
-                    _emit(f"JS_NULL_GUARD_RET_{rv}_L{ln}", ln, psrc_g)
+                for rv in ("0", "''", "false", "null", "[]"):
+                    rep_nc = txt[: m_dot.start()] + f"({recv}?.{err_prop} ?? {rv})" + txt[m_dot.end() :]
+                    _emit(
+                        f"JS_NULLISH_COALESCE_{recv}_{err_prop}_{rv}_L{ln}",
+                        ln,
+                        "".join(lines[: ln - 1]) + rep_nc + "".join(lines[ln:]),
+                    )
+                # Early-return null guard: inside `{ ... }` for single-line functions, or before line for multi-line
+                m_single_fn = re.search(r"(\{\s*)(return\b)", txt)
+                if m_single_fn:
+                    for rv in ("0", "null", "undefined", "false", "''"):
+                        rep_sf = txt[: m_single_fn.end(1)] + f"if ({recv} == null) return {rv}; " + txt[m_single_fn.end(1):]
+                        _emit(f"JS_INLINE_NULL_GUARD_RET_{rv}_L{ln}", ln, "".join(lines[: ln - 1]) + rep_sf + "".join(lines[ln:]))
+                else:
+                    for rv in ("0", "null", "undefined", "false", "''"):
+                        g = f"{indent}if ({recv} == null) return {rv}\n"
+                        psrc_g = "".join(lines[: ln - 1]) + g + "".join(lines[ln - 1 :])
+                        _emit(f"JS_NULL_GUARD_RET_{rv}_L{ln}", ln, psrc_g)
 
-        # --- FAMILY JS-2: JS RELATIONAL / EQUALITY / LOGICAL / BOOLEAN / STRING DUALS ---
+        # --- FAMILY JS-2: JS RELATIONAL / EQUALITY / ARITHMETIC / LOGICAL / BOOLEAN / STRING DUALS ---
         op_swaps = (
             (" === ", " !== "),
             (" !== ", " === "),
+            (" == ", " != "),
+            (" != ", " == "),
             (" <= ", " < "),
             (" < ", " <= "),
             (" >= ", " > "),
             (" > ", " >= "),
+            (" - ", " + "),
+            (" + ", " - "),
+            (" * ", " / "),
+            (" / ", " * "),
             (" && ", " || "),
             (" || ", " && "),
             (".replace(", ".replaceAll("),

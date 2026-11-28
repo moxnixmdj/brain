@@ -649,6 +649,16 @@ class FastCoWVerifier:
                 node.value = ast.Constant(value=None)
                 mutants.append(ast.unparse(tree))
                 node.value = old
+            elif isinstance(node, ast.Yield) and node.value is not None:
+                old = node.value
+                node.value = ast.Constant(value=None)
+                mutants.append(ast.unparse(tree))
+                node.value = old
+            elif isinstance(node, ast.YieldFrom) and node.value is not None:
+                old = node.value
+                node.value = ast.List(elts=[], ctx=ast.Load())
+                mutants.append(ast.unparse(tree))
+                node.value = old
             elif isinstance(node, ast.Compare) and len(node.ops) == 1:
                 old_op = node.ops[0]
                 flip = {ast.Lt: ast.GtE, ast.LtE: ast.Gt, ast.Gt: ast.LtE, ast.GtE: ast.Lt, ast.Eq: ast.NotEq, ast.NotEq: ast.Eq}.get(type(old_op))

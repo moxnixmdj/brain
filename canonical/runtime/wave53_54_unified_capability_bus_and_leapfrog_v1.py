@@ -5262,6 +5262,192 @@ class Wave53To54UnifiedCapabilityBusMixin(Wave51To52UnifiedModelMixin):
         out["k3_model_calls"] = 0
         return out
 
+    def unified_fast_repair_js_repo(
+        self,
+        repo_root: str | Path,
+        test_file: str,
+        *,
+        editable_files: Sequence[str] | None = None,
+        timeout_s: int = 30,
+    ) -> dict[str, Any]:
+        """Strike D Awakened Zero-LLM JavaScript/Node.js Causal CEGIS Repo Repair."""
+        out = self.unified_fast_spine().repair_js_repo_fast(
+            repo_root,
+            test_file,
+            editable_files=editable_files,
+            timeout_s=timeout_s,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_harbor_swe_goal(
+        self,
+        goal: str,
+        repo_root: str | Path,
+        *,
+        test_target: str | None = None,
+        max_steps: int = 8,
+    ) -> dict[str, Any]:
+        """Strike D Awakened Zero-LLM Harbor / Terminal-Bench SWE Subprocess Agent."""
+        out = self.unified_fast_spine().run_harbor_swe_goal(
+            goal,
+            repo_root,
+            test_target=test_target,
+            max_steps=max_steps,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_osworld_zero_model(
+        self,
+        goal_text: str,
+        *,
+        domain: str = "desktop",
+        a11y_tree: Any = None,
+        existing_files: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """Strike E Awakened Zero-LLM OSWorld 2.1 Policy + UCA Natural-Language Goal Compiler."""
+        out = self.unified_fast_spine().plan_osworld_zero_model(
+            goal_text,
+            domain=domain,
+            a11y_tree=a11y_tree,
+            existing_files=existing_files,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_general_science(self, problem: Mapping[str, Any]) -> dict[str, Any]:
+        """Strike E Awakened Zero-LLM General Scientific Capability Controller."""
+        out = self.unified_fast_spine().solve_general_science(problem)
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_federate_capabilities(
+        self,
+        *,
+        query: str | None = None,
+        domain: str | None = None,
+        mode: str | None = None,
+        inputs: Mapping[str, Any] | None = None,
+        goal: str = "",
+    ) -> dict[str, Any]:
+        """Strike E Awakened Zero-LLM Hidden Capability Federation + 96-Organ Epistemic Portfolio."""
+        out = self.unified_fast_spine().federate_hidden_capabilities(
+            query=query,
+            domain=domain,
+            mode=mode,
+            inputs=inputs,
+            goal=goal,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_prose_continual_memory(
+        self,
+        episodes: Sequence[Mapping[str, Any]],
+        query: str,
+        *,
+        domain: str | None = None,
+        top_k: int = 5,
+    ) -> dict[str, Any]:
+        """Strike C Awakened Zero-LLM Prose CL-Bench Continual Memory."""
+        out = self.unified_fast_spine().compile_and_query_prose_memory(
+            episodes,
+            query,
+            domain=domain,
+            top_k=top_k,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_closed_loop_solve(
+        self,
+        *,
+        before_snippet: str | None = None,
+        after_snippet: str | None = None,
+        request: Mapping[str, Any] | str | None = None,
+        language: str = "python",
+        learn: bool = False,
+    ) -> dict[str, Any]:
+        """Strike E Awakened Zero-LLM Verified Skill Crystallizer + Closed-Loop Controller."""
+        out = self.unified_fast_spine().crystallize_and_solve_closed_loop(
+            before_snippet=before_snippet,
+            after_snippet=after_snippet,
+            request=request,
+            language=language,
+            learn=learn,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_dispatch_typed(self, family: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """6-Family Typed Unified Dispatcher across Code, Memory, World, CLI/OS, Science/HLE & Pro/Finance."""
+        out = self.unified_fast_spine().dispatch_typed_capability(family, payload)
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_compile_experience_to_rung0(
+        self,
+        domain: str,
+        task_spec: Mapping[str, Any],
+        verified_solution: Mapping[str, Any],
+        *,
+        ig_score: float = 1.0,
+        future_ig_score: float = 1.0,
+        t_valid: int = 1,
+    ) -> dict[str, Any]:
+        """Rung-2 -> Rung-0 Futamura + EvoLib IG/Future-IG Experience Compiler Seam."""
+        out = self.unified_fast_spine().compile_experience_to_rung0(
+            domain,
+            task_spec,
+            verified_solution,
+            ig_score=ig_score,
+            future_ig_score=future_ig_score,
+            t_valid=t_valid,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_verify_patch_with_neighbor_tests(
+        self,
+        repo_root: str | Path,
+        target_file: str | Path,
+        primary_test_cmd: Sequence[str],
+        candidate_sources: Sequence[str],
+        *,
+        max_neighbor_tests: int = 5,
+        timeout_s: int = 15,
+    ) -> dict[str, Any]:
+        """PatchFusion Evidence-Constrained Fusion + Neighbor-Test Regression Slicing."""
+        out = self.unified_fast_spine().verify_patch_with_neighbor_tests(
+            repo_root,
+            target_file,
+            primary_test_cmd,
+            candidate_sources,
+            max_neighbor_tests=max_neighbor_tests,
+            timeout_s=timeout_s,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_probe_cli_refusal_surface(
+        self,
+        command_prefix: Sequence[str],
+        probes: Sequence[Sequence[str]],
+        *,
+        cwd: str | Path | None = None,
+        timeout_s: int = 5,
+    ) -> dict[str, Any]:
+        """Zero-LLM Refusal-Surface CLI Action-Vocabulary Probe."""
+        out = self.unified_fast_spine().probe_cli_refusal_surface(
+            command_prefix,
+            probes,
+            cwd=cwd,
+            timeout_s=timeout_s,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
     def minimal_core_status(self) -> dict[str, Any]:
         """Report availability of the lazy-wired Minimal Epistemic Core + UnifiedFastSpine modules (0 LLM calls)."""
         from canonical.swe_kernel.minimal_epistemic_core_v1 import LocalMicroModelBackend

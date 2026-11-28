@@ -68,7 +68,21 @@ def solve(
     if mcq_proposer is None:
         from canonical.runtime.hle_mcq_retrieval_vote_v1 import propose as mcq_proposer
     if symbolic_lark_proposer is None:
-        from canonical.runtime.hle_symbolic_lark_solver_v2 import propose as symbolic_lark_proposer
+        try:
+            from canonical.runtime.hle_symbolic_lark_solver_v2 import propose as symbolic_lark_proposer
+        except ImportError as exc:
+            _missing_msg = f"{type(exc).__name__}: {exc}"
+
+            def symbolic_lark_proposer(*, task_id: str, question: str, **_kw: Any) -> dict[str, Any]:
+                return {
+                    "status": "ABSTAIN__OPTIONAL_DEPENDENCY_MISSING",
+                    "task_id": task_id,
+                    "detail": _missing_msg,
+                    "answer": "",
+                    "external_model_calls": 0,
+                    "external_reasoning_model_calls": 0,
+                    "model_dependency_count": 0,
+                }
     if symbolic_surface_proposer is None:
         from canonical.runtime.hle_symbolic_surface_solver_v1 import propose as symbolic_surface_proposer
     if research_proposer is None:
