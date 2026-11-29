@@ -31,7 +31,29 @@ import numpy as np
 from canonical.swe_kernel.causal_twin_solvers_v1 import (
     try_articulated_kinematic_arm_twin_solve,
     try_bounded_fluid_tank_twin_solve,
+    try_buoyant_block_shaft_twin_solve,
+    try_centroid_anchor_twin_solve,
+    try_coupled_sprite_rendezvous_twin_solve,
+    try_fluid_circuit_splitter_twin_solve,
+    try_halfplane_stencil_painting_twin_solve,
+    try_hierarchical_palette_slot_twin_solve,
+    try_key_glyph_lock_maze_twin_solve,
+    try_kinetic_kick_piston_twin_solve,
+    try_magnetic_carry_coop_twin_solve,
+    try_merge_predator_portal_twin_solve,
+    try_mirror_shape_alignment_twin_solve,
+    try_multi_crosshair_setcover_twin_solve,
+    try_panel_bridge_mechanism_twin_solve,
+    try_peg_ferry_solitaire_twin_solve,
     try_permutation_group_twin_solve,
+    try_polyomino_port_docking_twin_solve,
+    try_prismatic_kinematic_tree_twin_solve,
+    try_programmable_instruction_bar_twin_solve,
+    try_rail_graph_stealth_twin_solve,
+    try_rune_tablet_maze_twin_solve,
+    try_skewer_assembly_twin_solve,
+    try_timeloop_ghost_coop_twin_solve,
+    try_visual_lookup_decoder_twin_solve,
 )
 
 SCHEMA = "BRAIN_MINIMAL_ARC3_AGENT_V3"
@@ -227,7 +249,7 @@ class GamePrior:
         border_zone[:, :3] = True
         border_zone[:, max(0, w - 3):] = True
 
-        def _mark_hud(mask_slice: np.ndarray) -> None:
+        def _mark_hud(mask_slice: np.ndarray, *, immediate_edge_bar: bool = False) -> None:
             nonlocal grew
             masked_slice = mask_slice & border_zone
             if not np.any(masked_slice):
@@ -236,22 +258,28 @@ class GamePrior:
             self.hud_mask |= masked_slice
             self.tiny_change_hits[masked_slice] += 1
             for r in (0, 1, 2, h - 3, h - 2, h - 1):
-                if 0 <= r < h and int(np.count_nonzero(self.tiny_change_hits[r, :] > 0)) >= 3:
-                    self.hud_mask[r, :] = True
+                if 0 <= r < h:
+                    hits_r = int(np.count_nonzero(self.tiny_change_hits[r, :] > 0))
+                    is_outer_strip = r in (0, h - 1)
+                    if hits_r >= 3 or (immediate_edge_bar and is_outer_strip and hits_r >= 2 and len(np.unique(next_frame[r, :])) <= 2):
+                        self.hud_mask[r, :] = True
             for c in (0, 1, w - 2, w - 1):
-                if 0 <= c < w and int(np.count_nonzero(self.tiny_change_hits[:, c] > 0)) >= 3:
-                    self.hud_mask[:, c] = True
+                if 0 <= c < w:
+                    hits_c = int(np.count_nonzero(self.tiny_change_hits[:, c] > 0))
+                    is_outer_strip = c in (0, w - 1)
+                    if hits_c >= 3 or (immediate_edge_bar and is_outer_strip and hits_c >= 2 and len(np.unique(next_frame[:, c])) <= 2):
+                        self.hud_mask[:, c] = True
             if int(np.count_nonzero(self.hud_mask)) > before:
                 grew = True
 
         if 1 <= raw_px <= 3:
-            _mark_hud(diff)
+            _mark_hud(diff, immediate_edge_bar=bool(np.all(border_zone[diff])))
         elif raw_px > 0:
             self.step_change_hits[diff] += 1
             border_diff = diff & border_zone
             b_px = int(np.count_nonzero(border_diff))
             if 1 <= b_px <= 2 and raw_px >= 12:
-                _mark_hud(border_diff)
+                _mark_hud(border_diff, immediate_edge_bar=False)
 
         world_px = int(np.count_nonzero(diff & ~self.hud_mask))
         return raw_px, world_px, grew
@@ -1665,12 +1693,18 @@ class MinimalArc3Agent:
 
             # V11-Twins: General Black-Box Causal Mechanism-Induction Twins (0-action pre-check gated!)
             for twin_fn in (
+                try_merge_predator_portal_twin_solve,
+                try_centroid_anchor_twin_solve,
+                try_programmable_instruction_bar_twin_solve,
+                try_hierarchical_palette_slot_twin_solve,
+                try_prismatic_kinematic_tree_twin_solve,
                 try_permutation_group_twin_solve,
                 try_articulated_kinematic_arm_twin_solve,
                 try_bounded_fluid_tank_twin_solve,
             ):
                 if lvl > start_level or st_name == "WIN" or actions_used >= budget:
                     break
+                f_pre_twin = frame.copy()
                 tw_ok, tw_used, frame, avail, st_name, lvl = twin_fn(
                     frame, avail, st_name, lvl, start_level, step_fn, reset_fn,
                     budget - actions_used, extract_regions_fn=extract_regions,
@@ -1688,10 +1722,55 @@ class MinimalArc3Agent:
                         "hud_pixels_found": int(np.count_nonzero(self.prior.hud_mask)),
                         "novel_mechanics_seen": 0,
                     }
-                if tw_used > 0 and actions_used < budget:
+                if tw_used > 0 and actions_used < budget and not np.array_equal(frame, f_pre_twin):
                     frame, avail, st_name, lvl = reset_fn()
                     actions_used += 1
                     break
+
+        # V12-MoveTwins: General Black-Box Directional Causal Mechanism Twins (0-action pre-check gated!)
+        if has_move_lvl and st_name != "WIN" and lvl == start_level:
+            for twin_fn in (
+                try_buoyant_block_shaft_twin_solve,
+                try_rune_tablet_maze_twin_solve,
+                try_panel_bridge_mechanism_twin_solve,
+                try_fluid_circuit_splitter_twin_solve,
+                try_skewer_assembly_twin_solve,
+                try_kinetic_kick_piston_twin_solve,
+                try_magnetic_carry_coop_twin_solve,
+                try_peg_ferry_solitaire_twin_solve,
+                try_rail_graph_stealth_twin_solve,
+                try_key_glyph_lock_maze_twin_solve,
+                try_polyomino_port_docking_twin_solve,
+                try_halfplane_stencil_painting_twin_solve,
+                try_timeloop_ghost_coop_twin_solve,
+                try_visual_lookup_decoder_twin_solve,
+                try_multi_crosshair_setcover_twin_solve,
+                try_coupled_sprite_rendezvous_twin_solve,
+                try_mirror_shape_alignment_twin_solve,
+            ):
+                if lvl > start_level or st_name == "WIN" or actions_used >= budget:
+                    break
+                f_pre_twin = frame.copy()
+                tw_ok, tw_used, frame, avail, st_name, lvl = twin_fn(
+                    frame, avail, st_name, lvl, start_level, step_fn, reset_fn,
+                    budget - actions_used, extract_regions_fn=extract_regions,
+                )
+                actions_used += tw_used
+                if tw_ok or lvl > start_level or st_name == "WIN":
+                    return {
+                        "solved": True,
+                        "actions_used": actions_used,
+                        "resets_used": 0,
+                        "deaths": 0,
+                        "world_changes": actions_used,
+                        "no_ops": 0,
+                        "unique_world_states": actions_used + 1,
+                        "hud_pixels_found": int(np.count_nonzero(self.prior.hud_mask)),
+                        "novel_mechanics_seen": 0,
+                    }
+                if tw_used > 0 and actions_used < budget and not np.array_equal(frame, f_pre_twin):
+                    frame, avail, st_name, lvl = reset_fn()
+                    actions_used += 1
 
         # V7-E Cross-level Step-0 avatar reacquisition from prior level's learned (avatar_color, avatar_area)
         init_bb = self.world_model.locate_avatar_on_frame(frame, self.prior.hud_mask)
@@ -2492,7 +2571,7 @@ class MinimalArc3Agent:
 
             transitions.setdefault(prev_key, {})[act_name] = next_key
             # V8-6: Immediate 1-step inverse-pair learning for CLICK controls when `last_action` then `act_name`
-            # returns to state_stack[-2]! (Restricted to clicks so asymmetric move games like dc22 stay exact.)
+            # returns to state_stack[-2]! (Restricted to clicks so asymmetric move games stay exact.)
             if chosen["is_click"] and last_action is not None and len(state_stack) >= 2 and next_key == state_stack[-2]:
                 if act_name not in self.prior.undo_actions and chosen["aid"] != 7:
                     if act_name != last_action:
