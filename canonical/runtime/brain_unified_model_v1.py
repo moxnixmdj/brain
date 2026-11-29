@@ -2696,6 +2696,12 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
             return self.solve_swe_repo_native(inputs.pop("repo_root", cwd), **inputs)
         if requested == "RECALL":
             return self.recall(goal)
+        if requested in ("UNIVERSAL", "FLYWHEEL"):
+            return self._epistemic_envelope(
+                requested,
+                goal,
+                self.unified_inverted_flywheel().solve_universal(goal, inputs=inputs),
+            )
         if requested == "EPISTEMIC":
             # Two kernels answer mode="EPISTEMIC": the Universal Epistemic Kernel this branch
             # added, and the workspace-COW solver that main added in #7074.  Which one runs is

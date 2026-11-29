@@ -18,17 +18,23 @@ from __future__ import annotations
 
 import json
 import pathlib
+import random
+import time
 from typing import Sequence
 
 import numpy as np
 
 from canonical.runtime.brain_unified_model_v1 import load_unified_model
 from canonical.runtime.inverted_flywheel_core_v1 import (
+    CDCLNogoodMemory,
     CodeRepairTask,
     CompileCore,
     FastRankRSubspaceAdapter,
+    FuzzyPatternTsetlinEngine,
     InvertedFlywheelOrchestrator,
+    LicensedDomainGuard,
     MemoryCore,
+    ProjectedInfinigramSubstrate,
     VerifyCore,
     WorldCore,
 )
@@ -682,7 +688,7 @@ def test_verify_core_zygote_real_oss_boltons_fixture(tmp_path: pathlib.Path) -> 
 
 
 def test_unified_model_front_door_inverted_flywheel_wiring() -> None:
-    """Verify `load_unified_model().unified_inverted_flywheel()` returns the live 5-organ flywheel."""
+    """Verify `load_unified_model().unified_inverted_flywheel()` returns the live universal core."""
     um = load_unified_model()
     fw = um.unified_inverted_flywheel(fresh=True)
     assert isinstance(fw, InvertedFlywheelOrchestrator)
@@ -694,3 +700,309 @@ def test_unified_model_front_door_inverted_flywheel_wiring() -> None:
     rcpt = ad.compile_episode("NoneType strip error in parser", "if text is None: return ''")
     assert rcpt.after_alignment > rcpt.before_alignment
     assert rcpt.compile_ms < 50.0
+    # Verify `open_model().solve(..., mode="UNIVERSAL")` routes directly through the unified core!
+    r_math = um.solve("17 * 19", mode="UNIVERSAL")
+    assert isinstance(r_math, dict)
+    inner = r_math.get("epistemic_result") or r_math
+    assert inner.get("kind") == "FORMAL_MATH"
+    assert inner["result"]["verified"] is True
+
+
+# ===========================================================================
+# KILL TEST 5: Zero-Float 1-Bit FuzzyPatternTsetlinEngine (Noisy Multi-Class)
+# ===========================================================================
+
+
+def test_kill_test_5_zero_float_fuzzy_pattern_tsetlin_noisy_routing() -> None:
+    """FPTM (0 floats, native int bitmask SIMD) learns noisy multi-class routing in <50ms."""
+    fptm = FuzzyPatternTsetlinEngine(n_bits=256, n_states=16)
+    rng = random.Random(2026)
+    vocab_by_class = {
+        "zero_div": ["ZeroDivisionError", "division", "denom", "divisor", "quotient", "modulo", "denominator"],
+        "null_guard": ["NoneType", "AttributeError", "strip", "split", "lower", "nullable", "missing_field"],
+        "bounds_err": ["IndexError", "out_of_range", "slice", "offset", "capacity", "overflow", "boundary"],
+    }
+    noise_pool = ["alpha", "beta", "gamma", "delta", "omega", "tmp", "val", "ctx", "req", "res"]
+
+    t0 = time.perf_counter()
+    for _epoch in range(4):
+        for lbl, words in vocab_by_class.items():
+            for _ in range(12):
+                sample = rng.sample(words, k=4) + rng.sample(noise_pool, k=2)
+                fptm.update(" ".join(sample), lbl)
+    train_ms = (time.perf_counter() - t0) * 1000.0
+
+    # Test on unseen noisy combinations (20% distractor tokens)
+    correct = 0
+    total = 30
+    for _ in range(10):
+        for lbl, words in vocab_by_class.items():
+            sample = rng.sample(words, k=3) + rng.sample(noise_pool, k=3)
+            pred, _scores = fptm.predict(" ".join(sample))
+            if pred == lbl:
+                correct += 1
+    assert correct >= 27, f"Expected >=27/30 (90%) under noise, got {correct}/{total}"
+    assert train_ms < 250.0, f"FPTM too slow: {train_ms:.1f}ms"
+
+
+# ===========================================================================
+# KILL TEST 6: Zero-Param Projected Structural Infini-gram Cross-Variable Transfer
+# ===========================================================================
+
+
+def test_kill_test_6_projected_infinigram_cross_variable_transfer() -> None:
+    """Projected Structural Infini-gram (`0` params) generalizes across unseen identifier names."""
+    ig = ProjectedInfinigramSubstrate()
+    before_seen = (
+        "def safe_ratio(num, den):\n"
+        "    return num / den\n"
+    )
+    after_seen = (
+        "def safe_ratio(num, den):\n"
+        "    if den == 0:\n"
+        "        return 0\n"
+        "    return num / den\n"
+    )
+    ig.ingest_pair(before_seen, after_seen, source_label="seen_ratio_commit")
+
+    # Completely unseen function name and variable names!
+    unseen_buggy = (
+        "def compute_rate(events, window):\n"
+        "    return events / window\n"
+    )
+    cands = ig.query_projected_continuations(unseen_buggy, min_match_tokens=4, top_k=3)
+    assert cands, "Expected projected structural continuation from Infini-gram"
+    patched = cands[0]["patched_source"]
+    assert "compute_rate" in patched and "events" in patched and "window" in patched
+    assert "if window == 0:" in patched
+    assert "$V" not in patched
+    # Verify executable correctness via VerifyCore!
+    vc = VerifyCore()
+    rcpt = vc.verify_python_patch(
+        unseen_buggy,
+        patched,
+        "assert compute_rate(10, 0) == 0\nassert compute_rate(10, 2) == 5.0\n",
+    )
+    assert rcpt.passed is True
+
+
+# ===========================================================================
+# KILL TEST 7: LicensedDomainGuard (Zero Silent Corruption) & CDCL Nogood Pruning
+# ===========================================================================
+
+
+def test_kill_test_7_licensed_domain_guard_and_cdcl_nogoods() -> None:
+    """LicensedDomainGuard flags aliased targets & CDCLNogoodMemory prunes alpha-equivalent failures."""
+    train_src = "def f(x):\n    return x.strip()\n"
+    guard = LicensedDomainGuard.from_source(train_src, ["Return", "Call"])
+    assert guard.classify("def g(s):\n    return s.strip()\n", {"Return", "Call"}) == "LICENSED"
+    # Different arity or extra unguarded control-flow branches -> MUST flag ALIASED_NEEDS_PROBE!
+    assert (
+        guard.classify(
+            "def h(a, b, flag):\n    if flag:\n        if a:\n            if b:\n                return a.strip()\n    return ''\n",
+            {"Return", "Call"},
+        )
+        == "ALIASED_NEEDS_PROBE"
+    )
+    assert guard.classify("def k(x):\n    pass\n", {"Pass"}) == "OUT_OF_BASIN"
+
+    # CDCL Nogood Memory prunes structurally alpha-equivalent dead-end patch on renamed vars!
+    nogoods = CDCLNogoodMemory()
+    orig1 = "def f(a, b):\n    return a - b\n"
+    bad1 = "def f(a, b):\n    return a + b\n"
+    orig2 = "def g(x, y):\n    return x - y\n"
+    bad2 = "def g(x, y):\n    return x + y\n"
+    nogoods.record_failure(orig1, bad1, "AssertionError", context_key="ctx1")
+    assert nogoods.is_nogood(orig2, bad2, context_key="ctx1") is True
+    assert nogoods.pruned_count == 1
+
+
+# ===========================================================================
+# KILL TEST 8: MemoryCore Raw Prose + RECON Cascading Invalidation + Universal Rules
+# ===========================================================================
+
+
+def test_kill_test_8_memory_core_raw_prose_recon_cascading_invalidation() -> None:
+    """MemoryCore handles raw prose, universal quantifiers, and multi-hop RECON cascading invalidation."""
+    mem = MemoryCore()
+    # 1. Multi-hop provenance chain: A (location) -> B (timezone) -> C (meeting_window)
+    r_a = mem.ingest(
+        entity="alice",
+        attribute="location",
+        value="Berlin",
+        raw_span="Day 1: Alice lives in Berlin",
+        event_time=1.0,
+    )
+    r_b = mem.ingest(
+        entity="alice",
+        attribute="timezone",
+        value="CET",
+        raw_span="Derived from Alice living in Berlin -> CET",
+        event_time=2.0,
+        depends_on=(r_a["obs_id"],),
+    )
+    r_c = mem.ingest(
+        entity="alice",
+        attribute="meeting_window",
+        value="09:00-17:00 CET",
+        raw_span="Derived from Alice timezone CET -> 09:00-17:00 CET",
+        event_time=3.0,
+        depends_on=(r_b["obs_id"],),
+    )
+    assert mem.query(entity="alice", attribute="meeting_window")["value"] == "09:00-17:00 CET"
+
+    # 2. Upstream fact A changes on Day 20 via raw prose -> MUST cascade-invalidate B AND C!
+    prose_res = mem.ingest_prose("Alice moved to Tokyo.", event_time=20.0)
+    assert prose_res["sentences_processed"] == 1
+    assert mem.query(entity="alice", attribute="location")["value"] == "Tokyo"
+    q_tz = mem.query(entity="alice", attribute="timezone")
+    q_mw = mem.query(entity="alice", attribute="meeting_window")
+    assert q_tz["found"] is False and q_tz["invalidated_by"] is not None
+    assert q_mw["found"] is False and q_mw["invalidated_by"] is not None
+    assert mem.cascading_invalidations_applied >= 2
+
+    # 3. First-order universal negative quantifier from raw prose!
+    mem.ingest_prose("Bob is on the Berlin team. Bob uses Slack.", event_time=5.0)
+    assert mem.query(entity="Bob", attribute="tool")["value"] == "Slack"
+    mem.ingest_prose("Nobody on the Berlin team uses Slack.", event_time=12.0)
+    q_bob_tool = mem.query(entity="Bob", attribute="tool")
+    assert q_bob_tool["found"] is False and q_bob_tool.get("retracted") is True
+
+    # 4. Hybrid BinaryHV + zlib-MDL retrieval returns ONLY active non-invalidated beliefs
+    hits = mem.search_observations("Where did Alice relocate Tokyo", top_k=3, active_only=True)
+    assert hits and hits[0]["entity"].lower() == "alice" and hits[0]["value"] == "Tokyo"
+    assert not any(h["attribute"] == "meeting_window" for h in hits)
+
+
+# ===========================================================================
+# KILL TEST 9: WorldCore Multi-Scale Sprite Segmentation + F_active + Click + CLI/Canvas
+# ===========================================================================
+
+
+def test_kill_test_9_world_core_multiscale_sprites_f_active_click_and_dark_bridges() -> None:
+    """WorldCore segments multi-pixel sprites (16x16+), runs F_active epistemic probes, click aid=6, CLI & canvas."""
+    wc = WorldCore()
+    # 16x16 board with perimeter border HUD (color 9), background (color 2), and two multi-pixel sprites (colors 7 and 11)
+    board = np.full((16, 16), 2, dtype=np.int32)
+    board[0, :] = 9
+    board[-1, :] = 9
+    board[3:6, 4:7] = 7    # 3x3 sprite at centroid (4, 5)
+    board[10:12, 11:13] = 11  # 2x2 sprite at centroid (10..11, 11..12)
+
+    objs = wc.segment_grid_objects(board, ignore_border_hud=True)
+    colors_found = {o["color"] for o in objs}
+    assert 7 in colors_found and 11 in colors_found
+    assert 9 not in colors_found  # perimeter HUD filtered cleanly
+
+    clicks = wc.propose_click_targets(board, max_targets=4)
+    assert len(clicks) >= 2
+    assert all(c["action_id"] == 6 for c in clicks)
+
+    # F_active epistemic information-gain action selection
+    probe = wc.select_epistemic_probe_action(board, [1, 2, 3, 4])
+    assert probe["action"] in (1, 2, 3, 4)
+    assert probe["epistemic_disagreement"] > 0.0
+
+    # Awakened dark CLI doc compiler + pure-canvas perception bridges
+    cli = wc.compile_cli_docs(
+        "rg",
+        "Usage: rg [OPTIONS] PATTERN\n  -i, --ignore-case    Case insensitive search\n  -n, --line-number    Show line numbers\n",
+    )
+    assert cli["binary"] == "rg"
+    assert len(cli["options"]) >= 2
+
+    canvas = [[10 for _ in range(12)] for _ in range(12)]
+    for r in range(2, 6):
+        for c in range(2, 8):
+            canvas[r][c] = 200
+    widgets = wc.perceive_canvas(canvas)
+    assert len(widgets) >= 1
+
+
+# ===========================================================================
+# KILL TEST 10: Real OSS Repo End-to-End via InvertedFlywheelOrchestrator & Harbor
+# ===========================================================================
+
+
+def test_kill_test_10_real_oss_repo_compile_back_and_harbor_wiring(tmp_path: pathlib.Path) -> None:
+    """End-to-end live test: Orchestrator repairs real OSS `boltons/bits_capacity` via R0 + warm CoW-Zygote & Harbor."""
+    from canonical.eval.harbor.swebench_pro_v2_agent import run_engine_on_tree
+
+    src_dir = pathlib.Path("canonical/tests/fixtures/historical_repair_projects_v1/bits_capacity")
+    before_src = (src_dir / "before.py").read_text(encoding="utf-8")
+    after_src = (src_dir / "after.py").read_text(encoding="utf-8")
+
+    # Build a realistic temporary repo copy with failing test + neighbor test
+    repo = tmp_path / "boltons_repo"
+    repo.mkdir()
+    (repo / "mathutils.py").write_text(before_src, encoding="utf-8")
+    (repo / "test_bits.py").write_text(
+        "import pytest\n"
+        "from mathutils import Bits\n"
+        "def test_bits_capacity_boundary():\n"
+        "    with pytest.raises(ValueError):\n"
+        "        Bits(val=4, len_=2)\n"
+        "def test_bits_neighbor_ok():\n"
+        "    b = Bits(val=3, len_=2)\n"
+        "    assert b.val == 3 and b.len == 2\n",
+        encoding="utf-8",
+    )
+
+    # First verify continual instant-learning compile -> R0 warm CoW-Zygote repo solve!
+    orch = InvertedFlywheelOrchestrator()
+    orch.compile.ingest_verified_fix(before_src, after_src, source_label="oss_prior_bits")
+    r_repo = orch.solve_repo_task(
+        repo,
+        "Bits(val=4, len_=2) must raise ValueError when value exceeds bit length capacity",
+        target_tests=["test_bits.py::test_bits_capacity_boundary"],
+        neighbor_tests=["test_bits.py::test_bits_neighbor_ok"],
+        candidate_files=["mathutils.py"],
+        apply_patch=False,
+    )
+    assert r_repo["solved"] is True, f"Repo solve failed: {r_repo}"
+    assert r_repo["model_calls"] == 0
+    assert "mathutils.py" in r_repo["patched_files"]
+    assert r_repo["verification"]["neighbors_passed"] == 1
+
+    # Also verify `open_model().solve(..., mode="UNIVERSAL")` solves prose memory & formal math cleanly
+    um = load_unified_model()
+    r_u = um.solve(
+        "Where is Zara located?",
+        mode="UNIVERSAL",
+        inputs={
+            "prose": "Zara lives in Cairo.",
+            "event_time": 1.0,
+            "query_entity": "Zara",
+            "query_attribute": "location",
+        },
+    )
+    u_inner = r_u.get("epistemic_result") or r_u
+    assert u_inner["query_result"]["found"] is True
+    assert u_inner["query_result"]["value"] == "Cairo"
+
+    # Verify Harbor `run_engine_on_tree` preserves zero-model contract with injected universal solver
+    def _universal_harbor_solver(instruction: str, tree: pathlib.Path, inputs: dict) -> dict:
+        res = orch.solve_repo_task(
+            tree,
+            instruction,
+            target_tests=["test_bits.py::test_bits_capacity_boundary"],
+            neighbor_tests=["test_bits.py::test_bits_neighbor_ok"],
+            candidate_files=["mathutils.py"],
+            apply_patch=False,
+        )
+        return {
+            "status": "UNIVERSAL_VERIFIED",
+            "pass": bool(res["solved"]),
+            "patched_files": dict(res.get("patched_files") or {}),
+        }
+
+    h_rep = run_engine_on_tree(
+        repo,
+        "Fix Bits capacity boundary check",
+        solver=_universal_harbor_solver,
+        ablate_store=True,
+    )
+    assert h_rep["model_calls"] == 0 and h_rep["cost_usd"] == 0.0
+    assert h_rep["tree_changed"] is True
+    assert "mathutils.py" in h_rep["changed"]["modified"]
+

@@ -497,10 +497,12 @@ def run_engine_on_tree(
                             allow_multifile=True,
                         )
                         if r_spine.get("repaired") and r_spine.get("patched_files"):
+                            _pf_sp = dict(r_spine.get("patched_files") or {})
                             result = {
                                 "status": str(r_spine.get("method") or "UNIFIED_FAST_SPINE_REPAIRED"),
                                 "pass": True,
-                                "patch": dict(r_spine.get("patched_files") or {}),
+                                "patch": _pf_sp,
+                                "patched_files": _pf_sp,
                                 "neighbor_test_gate": r_spine.get("neighbor_test_gate"),
                                 "stats": r_spine.get("stats"),
                                 "explanation": (
@@ -525,11 +527,40 @@ def run_engine_on_tree(
                                         "status": f"UNIFIED_FAST_SPINE_POLYGLOT__{r_poly.get('engine', 'POLY')}",
                                         "pass": True,
                                         "patch": _pf,
+                                        "patched_files": _pf,
                                         "explanation": (
                                             f"UnifiedFastSpine polyglot ({r_poly.get('language')}) verified fix "
                                             f"via {r_poly.get('engine')}"
                                         ),
                                     }
+                    except Exception:
+                        pass
+                # If still no edits on disk or in payload, run the Unified 4-Organ InvertedFlywheelCore
+                # (Closed E-Stitch + Projected Infini-gram + Warm CoW-Zygote + Dark Causal-Angelic/JS Engines
+                #  + instant continual compile-back).
+                _probe_edits2 = extract_engine_edits(result if isinstance(result, Mapping) else {})
+                _probe_diff2 = diff_trees(before, snapshot_tree(tree))
+                if not _probe_edits2 and _probe_diff2 == {"modified": [], "added": [], "removed": []}:
+                    try:
+                        _fw = _model.unified_inverted_flywheel()
+                        r_fw = _fw.solve_repo_task(
+                            tree,
+                            instruction[:40000],
+                            apply_patch=False,
+                            timeout_s=min(float(timeout_s), 30.0),
+                        )
+                        if r_fw.get("solved") and r_fw.get("patched_files"):
+                            fast_spine_fallback_used = True
+                            result = {
+                                "status": f"INVERTED_FLYWHEEL__{r_fw.get('engine', 'R0')}",
+                                "pass": True,
+                                "patch": dict(r_fw.get("patched_files") or {}),
+                                "patched_files": dict(r_fw.get("patched_files") or {}),
+                                "verification": r_fw.get("verification"),
+                                "explanation": (
+                                    f"InvertedFlywheelCore verified fix via {r_fw.get('engine', 'R0')}"
+                                ),
+                            }
                     except Exception:
                         pass
     except NetworkRefusedByHarness as exc:

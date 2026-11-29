@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "28a07310b6446b5514eec226c6192ab2a102969b48ffa7393c016f95566b1421"
+  "value": "e80f19c114547fab72452f73dbfd6ec59beffe319ae2337144f5cf4a7b2130e6"
  },
  "engines": [
   {
@@ -94703,7 +94703,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "eac0ecdf8490507f1e03cd5f4be5b343f8908265dc5bbd58a225cde9f740b0bd",
+   "sha256": "5875b44e4c2a4f2a72f2eb283d9e88e3c068c97db218be27323a0447f48cb01d",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "triggers": [
     "brain",
@@ -170931,7 +170931,7 @@
   "included_source_count": 2565,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "6194d999524100e3ef39dc8cda833f1e828b2e3ca232e308bad596812dd3ca0d"
+  "source_tree_digest": "29ba224f91e8d9f4a78232de986554053d16bb8712a84a33768e1edf4f36342b"
  },
  "research_index": [
   {
@@ -360561,7 +360561,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
-   "sha256": "eac0ecdf8490507f1e03cd5f4be5b343f8908265dc5bbd58a225cde9f740b0bd",
+   "sha256": "5875b44e4c2a4f2a72f2eb283d9e88e3c068c97db218be27323a0447f48cb01d",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "symbol_count": 31,
    "symbols": [
@@ -389110,19 +389110,23 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/inverted_flywheel_core_v1.py",
-   "sha256": "c008c85d774300bea41b4ca8ed27cc0059b0ab55756cc69a138cce1d5a4c8bbf",
+   "sha256": "dbdd0c131b17fdbf9f21ab1cd0a8f9b43b70e5faf90d8bb5c29b01dd5b0aa02f",
    "summary": "Inverted Flywheel Core (V1) — 5-Organ Unified Architecture for Continual Verified Intelligence.",
-   "symbol_count": 22,
+   "symbol_count": 26,
    "symbols": [
     "AdapterCompileReceipt",
     "AutoDocRuleEntry",
+    "CDCLNogoodMemory",
     "CodeRepairTask",
     "CompileCore",
     "FastRankRSubspaceAdapter",
+    "FuzzyPatternTsetlinEngine",
     "InducedPhysicsBelief",
     "InstantAdapterBackend",
     "InvertedFlywheelOrchestrator",
+    "LicensedDomainGuard",
     "MemoryCore",
+    "ProjectedInfinigramSubstrate",
     "ProposeCore",
     "TemporalObservation",
     "VerificationReceipt",
@@ -389133,9 +389137,7 @@
     "_expert_ice_slide",
     "_expert_noop",
     "_expert_sokoban_push",
-    "_extract_ir_ops",
-    "_find_avatar_cell",
-    "_synthesize_lilo_autodoc"
+    "_extract_ir_ops"
    ],
    "terms": {
     "5-organ": 1,
@@ -389143,6 +389145,7 @@
     "architecture": 1,
     "autodocruleentry": 1,
     "avatar_footprint": 1,
+    "cdclnogoodmemory": 1,
     "coderepairtask": 1,
     "compilecore": 1,
     "continual": 1,
@@ -389155,13 +389158,14 @@
     "fastrankrsubspaceadapter": 1,
     "find_avatar_cell": 1,
     "flywheel": 2,
+    "fuzzypatterntsetlinengine": 1,
     "inducedphysicsbelief": 1,
     "instantadapterbackend": 1,
     "intelligence": 1,
     "inverted": 2,
-    "invertedflywheelorchestrator": 1,
+    "licenseddomainguard": 1,
     "memorycore": 1,
-    "proposecore": 1,
+    "projectedinfinigramsubstrate": 1,
     "synthesize_lilo_autodoc": 1,
     "temporalobservation": 1,
     "unified": 1,
