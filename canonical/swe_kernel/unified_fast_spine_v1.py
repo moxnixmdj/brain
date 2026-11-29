@@ -1723,6 +1723,124 @@ DARK_ENGINE_CATALOG: dict[str, dict[str, str]] = {
         "entrypoint": "propose",
         "domain": "reasoning_hle",
     },
+    # --- Stage 1 Dormant Mega-Organ Unification + New Causal/E-Stitch/Play-B Engines (+23 -> 171) ---
+    "e_stitch_semantic_generalizer": {
+        "module": "canonical.swe_kernel.e_stitch_semantic_generalizer_v1",
+        "entrypoint": "run_e_stitch_compression",
+        "domain": "swe_generalization",
+    },
+    "play_b_call_frame_bridge": {
+        "module": "canonical.runtime.play_b_call_frame_bridge_v1",
+        "entrypoint": "audit_domain_callability",
+        "domain": "capability_dispatch",
+    },
+    "universal_epistemic_kernel": {
+        "module": "canonical.runtime.universal_epistemic_kernel_v1",
+        "entrypoint": "new_universal_memory",
+        "domain": "epistemic_core",
+    },
+    "wave53_54_capability_bus": {
+        "module": "canonical.runtime.wave53_54_unified_capability_bus_and_leapfrog_v1",
+        "entrypoint": "UnifiedCapabilityBusEngine",
+        "domain": "capability_dispatch",
+    },
+    "composer_route": {
+        "module": "canonical.runtime.composer_route_v1",
+        "entrypoint": "words",
+        "domain": "routing",
+    },
+    "frontier_seven_moves": {
+        "module": "canonical.runtime.frontier_seven_moves_runtime_v1",
+        "entrypoint": "TrigramImpactIndex",
+        "domain": "frontier_runtime",
+    },
+    "semantic_generalization_engine": {
+        "module": "canonical.swe_kernel.semantic_generalization_engine_v1",
+        "entrypoint": "self_check",
+        "domain": "swe_generalization",
+    },
+    "recursive_self_architect": {
+        "module": "canonical.swe_kernel.recursive_self_architect_v1",
+        "entrypoint": "referee_executable_organ",
+        "domain": "self_improvement",
+    },
+    "causal_swe_repair": {
+        "module": "canonical.swe_kernel.causal_swe_repair_v1",
+        "entrypoint": "SWERepairMemory",
+        "domain": "swe_python",
+    },
+    "causal_trace_to_skill_compiler": {
+        "module": "canonical.swe_kernel.causal_trace_to_skill_compiler_v1",
+        "entrypoint": "default_workflow_bundle_path",
+        "domain": "continual_learning",
+    },
+    "wave49_50_structural_ast_repair": {
+        "module": "canonical.runtime.wave49_50_structural_ast_repair_and_titan_adjudication_v1",
+        "entrypoint": "wave49_50_awakened_inventory",
+        "domain": "swe_python",
+    },
+    "wave51_52_sliced_structural_swe": {
+        "module": "canonical.runtime.wave51_52_sliced_structural_swe_and_stranded_treasury_v1",
+        "entrypoint": "AriseDefUseSlicerKernel",
+        "domain": "swe_python",
+    },
+    "value_algebra": {
+        "module": "canonical.runtime.value_algebra_v1",
+        "entrypoint": "Node",
+        "domain": "reasoning",
+    },
+    "cow_angelic_zygote": {
+        "module": "canonical.swe_kernel.cow_angelic_zygote_v1",
+        "entrypoint": "PytestCoWZygoteServer",
+        "domain": "swe_python",
+    },
+    "unified_unfamiliar_leapfrog": {
+        "module": "canonical.swe_kernel.unified_unfamiliar_leapfrog_v1",
+        "entrypoint": "ApartnessTreeInstantLearner",
+        "domain": "epistemic_core",
+    },
+    "wave43_44_dark_matter_webmcp": {
+        "module": "canonical.runtime.wave43_44_dark_matter_meme_webmcp_leapfrog_v1",
+        "entrypoint": "GitHistorySeededRepairKernel",
+        "domain": "computer_use",
+    },
+    "live_integrated_brain": {
+        "module": "canonical.runtime.live_integrated_brain_v1",
+        "entrypoint": "LiveBrainError",
+        "domain": "unified_runtime",
+    },
+    "asymmetric_frontier_leapfrog": {
+        "module": "canonical.runtime.asymmetric_frontier_leapfrog_v1",
+        "entrypoint": "abductive_refusal_contract_autobinder",
+        "domain": "frontier_runtime",
+    },
+    "hdc_semantic_engine": {
+        "module": "canonical.swe_kernel.hdc_semantic_engine_v1",
+        "entrypoint": "extract_constituent_qa",
+        "domain": "memory_qa",
+    },
+    "autonomous_verified_self_improvement": {
+        "module": "canonical.runtime.autonomous_verified_self_improvement_v1",
+        "entrypoint": "load_state",
+        "domain": "self_improvement",
+    },
+    "cross_modal_tomography_petri": {
+        "module": "canonical.swe_kernel.cross_modal_tomography_petri_v1",
+        "entrypoint": "capture_multilayer_state",
+        "domain": "world_model",
+    },
+    "causal_twin_solvers": {
+        "module": "canonical.swe_kernel.causal_twin_solvers_v1",
+        "entrypoint": "try_permutation_group_twin_solve",
+        "domain": "arc_world_model",
+        "optional_dep": "numpy",
+    },
+    "minimal_arc3_agent": {
+        "module": "canonical.swe_kernel.minimal_arc3_agent_v1",
+        "entrypoint": "MinimalArc3Agent",
+        "domain": "arc_world_model",
+        "optional_dep": "numpy",
+    },
 }
 
 
@@ -5556,21 +5674,25 @@ class UnifiedFastSpine:
     ) -> dict[str, Any]:
         """End-to-end zero-LLM symbolic + HDC QA with temporal supersession & calibrated abstention."""
         t0 = time.perf_counter()
-        from canonical.swe_kernel.hdc_semantic_engine_v1 import extract_concise_answer
+        from canonical.swe_kernel.hdc_semantic_engine_v1 import (
+            extract_concise_answer,
+            extract_constituent_qa,
+        )
 
-        ret = UnifiedFastSpine.query_hybrid_memory(index, question, top_k=top_k)
+        ret = UnifiedFastSpine.query_hybrid_memory(index, question, top_k=max(top_k, 12))
         turns = list(ret.get("top_turns") or [])
+        base_turns = turns[:top_k]
         ev_texts = [
             (" ".join(x for x in (str(t.get("text") or "").strip(), str(t.get("caption") or "").strip()) if x))
-            for t in turns
+            for t in base_turns
         ]
-        timestamps = [str(t.get("date_str") or t.get("session") or "") for t in turns]
-        dates = [str(t.get("date") or "") for t in turns]
-        speakers = [str(t.get("speaker") or "") for t in turns]
+        timestamps = [str(t.get("date_str") or t.get("session") or "") for t in base_turns]
+        dates = [str(t.get("date") or "") for t in base_turns]
+        speakers = [str(t.get("speaker") or "") for t in base_turns]
         all_speakers = list(index.get("speakers") or ())
         path_kg = index.get("path_kg")
         facts = path_kg.query_facts(question, top_k=5) if path_kg is not None else []
-        qa = extract_concise_answer(
+        base_qa = extract_concise_answer(
             question,
             ev_texts,
             facts=facts,
@@ -5583,6 +5705,13 @@ class UnifiedFastSpine:
             speaker_turn_tokens=index.get("speaker_turn_tokens"),
             corpus_tokens=index.get("corpus_tokens"),
             encoder=index.get("hdc_encoder"),
+            abstain_threshold=abstain_threshold,
+        )
+        qa = extract_constituent_qa(
+            question,
+            turns,
+            index=index,
+            base_qa=base_qa,
             abstain_threshold=abstain_threshold,
         )
         # Optional dark `answer_shape_v1` shape classification metadata
@@ -5601,7 +5730,7 @@ class UnifiedFastSpine:
             "confidence": float(qa["confidence"]),
             "answer_type": qa["answer_type"],
             "answer_shape": answer_shape_tag,
-            "dia_ids": ret["dia_ids"],
+            "dia_ids": ret["dia_ids"][:top_k],
             "matched_facts": ret.get("matched_facts") or [],
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             "model_calls": PRODUCER_MODEL_CALLS,
@@ -7432,6 +7561,111 @@ class UnifiedFastSpine:
         }
 
     # ------------------------------------------------------------------
+    # Stage 1 Front Doors: Variable-Arity E-Stitch / Rosetta Stone / Reverse
+    # Differential Witness + Play B Live Call-Frame Bridge
+    # ------------------------------------------------------------------
+    @staticmethod
+    def mine_rosetta_stone_and_e_stitch(
+        repo_path: str | pathlib.Path,
+        base_commit: str = "HEAD",
+        *,
+        max_commits: int = 80,
+        max_witnesses: int = 120,
+        include_sibling_invariants: bool = True,
+    ) -> dict[str, Any]:
+        """Mine strictly `<= base_commit` Target-Repo Rosetta Stone + E-Stitch MDL library + sibling invariants."""
+        from canonical.swe_kernel.e_stitch_semantic_generalizer_v1 import mine_target_repo_rosetta_stone
+
+        res = mine_target_repo_rosetta_stone(
+            repo_path,
+            base_commit=base_commit,
+            max_commits=max_commits,
+            max_witnesses=max_witnesses,
+            include_sibling_invariants=include_sibling_invariants,
+        )
+        return {k: v for k, v in res.items() if not k.startswith("_")}
+
+    @staticmethod
+    def measure_e_stitch_temporal_k_hat(
+        repo_path: str | pathlib.Path,
+        *,
+        train_commits: int = 80,
+        held_out_commits: int = 40,
+        head_ref: str = "HEAD",
+    ) -> dict[str, Any]:
+        """Measure strict non-circular empirical E-Stitch `k_hat` and held-out future match rate."""
+        from canonical.swe_kernel.e_stitch_semantic_generalizer_v1 import measure_empirical_k_hat_temporal_split
+
+        return measure_empirical_k_hat_temporal_split(
+            repo_path,
+            train_commits=train_commits,
+            held_out_commits=held_out_commits,
+            head_ref=head_ref,
+        )
+
+    @staticmethod
+    def anti_unify_and_synthesize_patch(
+        witness_pairs: Sequence[tuple[str, str]],
+        buggy_source: str,
+        test_code: str,
+        *,
+        target_function: str | None = None,
+        timeout_s: float = 3.0,
+    ) -> dict[str, Any]:
+        """Lift variable-arity Semantic-IR witnesses, anti-unify via Plotkin LGG, and verify Reverse Differential Witness."""
+        from canonical.swe_kernel.e_stitch_semantic_generalizer_v1 import (
+            anti_unify_semantic_witnesses,
+            extract_semantic_edit_witnesses,
+            synthesize_and_verify_patch,
+        )
+
+        all_w = []
+        for idx, (b_src, a_src) in enumerate(witness_pairs):
+            all_w.extend(extract_semantic_edit_witnesses(b_src, a_src, source_commit=f"w{idx}"))
+        rules = []
+        seen_rids: set[str] = set()
+        for i in range(len(all_w)):
+            for j in range(i + 1, len(all_w)):
+                r = anti_unify_semantic_witnesses(all_w[i], all_w[j], min_concrete_anchors=2)
+                if r is not None and r.rule_id not in seen_rids:
+                    seen_rids.add(r.rule_id)
+                    rules.append(r)
+        out = synthesize_and_verify_patch(
+            buggy_source, test_code, rules, target_function=target_function, timeout_s=timeout_s
+        )
+        out["witnesses_lifted"] = len(all_w)
+        out["rules_induced"] = len(rules)
+        return out
+
+    @staticmethod
+    def audit_play_b_domain_callability() -> dict[str, Any]:
+        """Audit the 849 promotion-ledger domain candidates unlocked by Play B universal dispatch."""
+        from canonical.runtime.play_b_call_frame_bridge_v1 import audit_domain_callability
+
+        res = audit_domain_callability()
+        return {k: v for k, v in res.items() if not k.startswith("_")}
+
+    @staticmethod
+    def capture_play_b_call_frames(callable_fn: Any, *, max_frames: int = 256) -> dict[str, Any]:
+        """Record real JSON-replayable call frames during live execution via `sys.setprofile`."""
+        from canonical.runtime.play_b_call_frame_bridge_v1 import capture_live_call_frames
+
+        return capture_live_call_frames(callable_fn, max_frames=max_frames)
+
+    @staticmethod
+    def invoke_play_b_domain_module(
+        rel_path: str,
+        function_name: str,
+        kwargs: Mapping[str, Any] | None = None,
+        *,
+        timeout_s: float = 8.0,
+    ) -> dict[str, Any]:
+        """Execute any indexed repository module function safely inside an isolated read-only child process."""
+        from canonical.runtime.play_b_call_frame_bridge_v1 import invoke_domain_module
+
+        return invoke_domain_module(rel_path, function_name, kwargs, timeout_s=timeout_s)
+
+    # ------------------------------------------------------------------
     # Status / Diagnostics (verifies live importability of every wired organ)
     # ------------------------------------------------------------------
     @staticmethod
@@ -7456,6 +7690,9 @@ class UnifiedFastSpine:
             "four_levers_of_learning": "canonical.tools.the_four_levers_of_learning_from_experience_v1",
             "global_extrapolation_chase": "canonical.swe_kernel.global_extrapolation_chase_spine_v1",
             "minimal_arc3_agent": "canonical.swe_kernel.minimal_arc3_agent_v1",
+            "causal_twin_solvers": "canonical.swe_kernel.causal_twin_solvers_v1",
+            "e_stitch_semantic_generalizer": "canonical.swe_kernel.e_stitch_semantic_generalizer_v1",
+            "play_b_call_frame_bridge": "canonical.runtime.play_b_call_frame_bridge_v1",
         }
         loaded: dict[str, bool] = {}
         for k, mod_name in {**core_organs, **awakened_dark_organs}.items():

@@ -28,6 +28,12 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
+from canonical.swe_kernel.causal_twin_solvers_v1 import (
+    try_articulated_kinematic_arm_twin_solve,
+    try_bounded_fluid_tank_twin_solve,
+    try_permutation_group_twin_solve,
+)
+
 SCHEMA = "BRAIN_MINIMAL_ARC3_AGENT_V3"
 
 
@@ -1656,6 +1662,36 @@ class MinimalArc3Agent:
                 # Clean reset after partial tiled-cue probe so explorer starts from pristine state
                 frame, avail, st_name, lvl = reset_fn()
                 actions_used += 1
+
+            # V11-Twins: General Black-Box Causal Mechanism-Induction Twins (0-action pre-check gated!)
+            for twin_fn in (
+                try_permutation_group_twin_solve,
+                try_articulated_kinematic_arm_twin_solve,
+                try_bounded_fluid_tank_twin_solve,
+            ):
+                if lvl > start_level or st_name == "WIN" or actions_used >= budget:
+                    break
+                tw_ok, tw_used, frame, avail, st_name, lvl = twin_fn(
+                    frame, avail, st_name, lvl, start_level, step_fn, reset_fn,
+                    budget - actions_used, extract_regions_fn=extract_regions,
+                )
+                actions_used += tw_used
+                if tw_ok or lvl > start_level or st_name == "WIN":
+                    return {
+                        "solved": True,
+                        "actions_used": actions_used,
+                        "resets_used": 0,
+                        "deaths": 0,
+                        "world_changes": actions_used,
+                        "no_ops": 0,
+                        "unique_world_states": actions_used + 1,
+                        "hud_pixels_found": int(np.count_nonzero(self.prior.hud_mask)),
+                        "novel_mechanics_seen": 0,
+                    }
+                if tw_used > 0 and actions_used < budget:
+                    frame, avail, st_name, lvl = reset_fn()
+                    actions_used += 1
+                    break
 
         # V7-E Cross-level Step-0 avatar reacquisition from prior level's learned (avatar_color, avatar_area)
         init_bb = self.world_model.locate_avatar_on_frame(frame, self.prior.hud_mask)

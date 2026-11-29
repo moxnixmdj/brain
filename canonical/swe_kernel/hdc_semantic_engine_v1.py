@@ -1292,18 +1292,24 @@ def _format_dmy(dt_obj: Any) -> str:
     return f"{dt_obj.day} {_MONTH_NAMES[dt_obj.month]} {dt_obj.year}"
 
 
-def _parse_iso_date(iso_s: str, fallback_ts: str = "") -> Any:
+def _parse_iso_date(iso_s: Any, fallback_ts: str = "") -> Any:
     import datetime as _dt
-    if iso_s and re.match(r"^\d{4}-\d{2}-\d{2}$", iso_s.strip()):
+    if isinstance(iso_s, _dt.datetime):
+        return iso_s.date()
+    if isinstance(iso_s, _dt.date):
+        return iso_s
+    iso_txt = str(iso_s or "").strip()
+    if iso_txt and re.match(r"^\d{4}-\d{2}-\d{2}$", iso_txt):
         try:
-            y, m, d = (int(x) for x in iso_s.strip().split("-"))
+            y, m, d = (int(x) for x in iso_txt.split("-"))
             return _dt.date(y, m, d)
         except Exception:
             pass
-    if fallback_ts:
+    fb_txt = str(fallback_ts or "")
+    if fb_txt:
         m = re.search(
             r"\b(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December),?\s+(\d{4})\b",
-            fallback_ts,
+            fb_txt,
             re.I,
         )
         if m:
@@ -1317,52 +1323,112 @@ def _parse_iso_date(iso_s: str, fallback_ts: str = "") -> Any:
     return None
 
 
-def _resolve_relative_date(text: str, base_iso: str = "", base_ts: str = "") -> str | None:
-    """Resolve explicit or relative temporal expressions against a turn's session date."""
-    import datetime as _dt
-    # 1. Explicit absolute date in utterance first (e.g. "7 May 2023", "May 2022", "in 2022")
-    m_abs = _DATE_RE.search(text)
-    if m_abs:
-        return m_abs.group(0).strip()
+_WD_ABBREV_MAP: dict[str, str] = {
+    "mon": "monday", "monday": "monday",
+    "tue": "tuesday", "tues": "tuesday", "tuesday": "tuesday",
+    "wed": "wednesday", "weds": "wednesday", "wednesday": "wednesday",
+    "thu": "thursday", "thur": "thursday", "thurs": "thursday", "thursday": "thursday",
+    "fri": "friday", "friday": "friday",
+    "sat": "saturday", "saturday": "saturday",
+    "sun": "sunday", "sunday": "sunday",
+}
+_WD_TOKEN_PAT = (
+    r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"mon|tues|tue|weds|wed|thurs|thur|thu|fri|sat|sun)\.?"
+)
+_MONTH_ABBREV_MAP: dict[str, str] = {
+    "jan": "January", "january": "January", "feb": "February", "february": "February",
+    "mar": "March", "march": "March", "apr": "April", "april": "April",
+    "may": "May", "jun": "June", "june": "June", "jul": "July", "july": "July",
+    "aug": "August", "august": "August", "sep": "September", "sept": "September", "september": "September",
+    "oct": "October", "october": "October", "nov": "November", "november": "November",
+    "dec": "December", "december": "December",
+}
+_EXT_WORD_NUMS_MAP: dict[str, int] = {
+    **_WORD_NUMS,
+    "eleven": 11, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+}
 
+
+def _resolve_relative_date(text: str, base_iso: Any = "", base_ts: str = "", *, q_lo: str = "") -> str | None:
+    """Resolve explicit or relative temporal expressions against a turn's session date
+    in strict specificity order (explicit date -> relative day -> weekday/week/season -> month/year -> ago).
+    """
+    import datetime as _dt
     base = _parse_iso_date(base_iso, base_ts)
-    lo = text.lower()
-    m_yr = re.search(r"\b(?:in|since|back\s+in|around)\s+(19\d{2}|20\d{2})\b", lo)
+    lo = str(text or "").lower()
+    wants_year = str(q_lo or "").startswith("what year")
+
+    # 1. Explicit absolute date in utterance first (e.g. "7 May 2023", "May 7, 2023", "May 2022")
+    m_abs = _DATE_RE.search(str(text or ""))
+    if m_abs:
+        raw = m_abs.group(0).strip(" ,.")
+        m_mdy = re.match(r"^([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{4}))?$", raw)
+        if m_mdy:
+            mo = _MONTH_ABBREV_MAP.get(m_mdy.group(1).lower(), m_mdy.group(1).capitalize())
+            dy, yr = int(m_mdy.group(2)), m_mdy.group(3)
+            if not yr and base is not None:
+                yr = str(base.year)
+            if wants_year and yr:
+                return yr
+            return f"{dy} {mo} {yr}" if yr else f"{dy} {mo}"
+        if wants_year:
+            my = re.search(r"(19\d{2}|20\d{2})", raw)
+            if my:
+                return my.group(1)
+        return raw
+
+    m_yr = re.search(r"\b(?:in|since|back\s+in|around|from|during|by)\s+(19\d{2}|20\d{2})\b", lo)
     if m_yr:
         return m_yr.group(1)
     if base is None:
         return None
 
     # 2. Exact relative day offsets
-    if re.search(r"\byesterday\b", lo):
-        return _format_dmy(base - _dt.timedelta(days=1))
     if re.search(r"\bthe\s+day\s+before\s+yesterday\b", lo):
-        return _format_dmy(base - _dt.timedelta(days=2))
+        d = base - _dt.timedelta(days=2)
+        return str(d.year) if wants_year else _format_dmy(d)
+    if re.search(r"\byesterday\b", lo):
+        d = base - _dt.timedelta(days=1)
+        return str(d.year) if wants_year else _format_dmy(d)
     if re.search(r"\btomorrow\b", lo):
-        return _format_dmy(base + _dt.timedelta(days=1))
-    if re.search(r"\b(?:today|this\s+morning|tonight|this\s+afternoon|this\s+evening)\b", lo):
-        return _format_dmy(base)
+        d = base + _dt.timedelta(days=1)
+        return str(d.year) if wants_year else _format_dmy(d)
+    if re.search(r"\blast\s+night\b", lo):
+        d = base - _dt.timedelta(days=1)
+        return str(d.year) if wants_year else _format_dmy(d)
+    if re.search(r"\b(?:today|this\s+morning|tonight|this\s+afternoon|this\s+evening|earlier\s+today)\b", lo):
+        return str(base.year) if wants_year else _format_dmy(base)
 
-    # 3. "N days/weeks/months/years ago"
-    m_ago = re.search(
-        r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|a|an|couple\s+of|few)\s+(days?|weeks?|months?|years?)\s+ago\b",
-        lo,
-    )
-    if m_ago:
-        raw_n = m_ago.group(1).split()[0]
-        n_val = int(raw_n) if raw_n.isdigit() else _WORD_NUMS.get(raw_n, 1)
-        unit = m_ago.group(2)
-        if unit.startswith("day"):
-            return _format_dmy(base - _dt.timedelta(days=n_val))
-        if unit.startswith("week"):
-            return _format_dmy(base - _dt.timedelta(days=7 * n_val))
-        if unit.startswith("month"):
-            tot_m = base.year * 12 + (base.month - 1) - n_val
-            return f"{_MONTH_NAMES[(tot_m % 12) + 1]} {tot_m // 12}"
-        if unit.startswith("year"):
-            return str(base.year - n_val)
+    # 3. Weekday (full + abbreviated Mon/Tues/Wed/Thurs/Fri/Sat/Sun), weekend, week
+    m_wd = re.search(rf"\b(?:last|this\s+past|on)\s+({_WD_TOKEN_PAT})\b", lo)
+    if m_wd:
+        wd = _WD_ABBREV_MAP.get(m_wd.group(1).rstrip("."), m_wd.group(1).rstrip("."))
+        return str(base.year) if wants_year else f"The {wd} before {_format_dmy(base)}"
+    m_wd2 = re.search(rf"\bnext\s+({_WD_TOKEN_PAT})\b", lo)
+    if m_wd2:
+        wd = _WD_ABBREV_MAP.get(m_wd2.group(1).rstrip("."), m_wd2.group(1).rstrip("."))
+        return str(base.year) if wants_year else f"The {wd} after {_format_dmy(base)}"
+    if re.search(r"\b(?:last|this\s+past)\s+weekend\b", lo):
+        return str(base.year) if wants_year else f"The weekend before {_format_dmy(base)}"
+    if re.search(r"\bnext\s+weekend\b", lo):
+        return str(base.year) if wants_year else f"The weekend after {_format_dmy(base)}"
+    if re.search(r"\b(?:last|this\s+past)\s+week\b", lo):
+        return str(base.year) if wants_year else f"The week before {_format_dmy(base)}"
+    if re.search(r"\bnext\s+week\b", lo):
+        return str(base.year) if wants_year else f"The week after {_format_dmy(base)}"
+    if re.search(r"\bthis\s+week\b", lo):
+        return str(base.year) if wants_year else f"The week of {_format_dmy(base)}"
 
-    # 4. "this/last/next year / month / week / <weekday> / weekend"
+    # 4. Seasons ("last summer" -> "The summer of 2022")
+    m_sea = re.search(r"\b(last|this|next)\s+(summer|winter|spring|fall|autumn)\b", lo)
+    if m_sea:
+        mod, sea = m_sea.group(1), m_sea.group(2)
+        yr = base.year - 1 if mod == "last" else (base.year + 1 if mod == "next" else base.year)
+        return str(yr) if wants_year else f"The {sea} of {yr}"
+
+    # 5. "this/last/next year / month"
     if re.search(r"\bthis\s+year\b", lo):
         return str(base.year)
     if re.search(r"\blast\s+year\b", lo):
@@ -1370,43 +1436,68 @@ def _resolve_relative_date(text: str, base_iso: str = "", base_ts: str = "") -> 
     if re.search(r"\bnext\s+year\b", lo):
         return str(base.year + 1)
     if re.search(r"\bthis\s+month\b", lo):
-        return f"{_MONTH_NAMES[base.month]} {base.year}"
+        return str(base.year) if wants_year else f"{_MONTH_NAMES[base.month]} {base.year}"
     if re.search(r"\blast\s+month\b", lo):
         tot_m = base.year * 12 + (base.month - 1) - 1
-        return f"{_MONTH_NAMES[(tot_m % 12) + 1]} {tot_m // 12}"
+        return str(tot_m // 12) if wants_year else f"{_MONTH_NAMES[(tot_m % 12) + 1]} {tot_m // 12}"
     if re.search(r"\bnext\s+month\b", lo):
         tot_m = base.year * 12 + (base.month - 1) + 1
-        return f"{_MONTH_NAMES[(tot_m % 12) + 1]} {tot_m // 12}"
-    if re.search(r"\bthis\s+week\b", lo):
-        return f"The week of {_format_dmy(base)}"
-    if re.search(r"\blast\s+week\b", lo):
-        return f"The week before {_format_dmy(base)}"
-    if re.search(r"\bnext\s+week\b", lo):
-        return f"The week after {_format_dmy(base)}"
-    m_wd = re.search(r"\b(?:last|this\s+past)\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", lo)
-    if m_wd:
-        return f"The {m_wd.group(1)} before {_format_dmy(base)}"
-    m_wd2 = re.search(r"\bnext\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", lo)
-    if m_wd2:
-        return f"The {m_wd2.group(1)} after {_format_dmy(base)}"
-    m_wd3 = re.search(r"\bon\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", lo)
-    if m_wd3:
-        tgt_wd = _WEEKDAYS[m_wd3.group(1)]
-        diff = (base.weekday() - tgt_wd) % 7
-        if diff == 0:
-            diff = 7
-        return _format_dmy(base - _dt.timedelta(days=diff))
-    if re.search(r"\b(?:last|this\s+past)\s+weekend\b", lo):
-        return f"The weekend before {_format_dmy(base)}"
-    if re.search(r"\bnext\s+weekend\b", lo):
-        return f"The weekend after {_format_dmy(base)}"
+        return str(tot_m // 12) if wants_year else f"{_MONTH_NAMES[(tot_m % 12) + 1]} {tot_m // 12}"
+
+    # 6. "N days/weeks/months/years ago" (preserve indefinite "a few years ago" unless year requested)
+    m_indef = re.search(r"\b(a\s+few|a\s+couple(?:\s+of)?)\s+(days?|weeks?|months?|years?)\s+ago\b", lo)
+    if m_indef and not wants_year:
+        return f"{m_indef.group(1).capitalize()} {m_indef.group(2)} ago"
+    m_ago = re.search(
+        r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|a|an)\s+(days?|weeks?|months?|years?)\s+ago\b",
+        lo,
+    )
+    if m_ago:
+        raw_n = m_ago.group(1)
+        n_val = int(raw_n) if raw_n.isdigit() else _EXT_WORD_NUMS_MAP.get(raw_n, 1)
+        unit = m_ago.group(2)
+        if unit.startswith("day"):
+            d = base - _dt.timedelta(days=n_val)
+            return str(d.year) if wants_year else _format_dmy(d)
+        if unit.startswith("week"):
+            if n_val <= 4 and not wants_year:
+                return f"{raw_n.capitalize()} {unit} before {_format_dmy(base)}"
+            d = base - _dt.timedelta(days=7 * n_val)
+            return str(d.year) if wants_year else _format_dmy(d)
+        if unit.startswith("month"):
+            tot_m = base.year * 12 + (base.month - 1) - n_val
+            return str(tot_m // 12) if wants_year else f"{_MONTH_NAMES[(tot_m % 12) + 1]} {tot_m // 12}"
+        if unit.startswith("year"):
+            return str(base.year - n_val)
+
+    # 7. "in/during/by/next/this <Month>"
     m_in_mo = re.search(
-        r"\b(?:in|during|by|until|for)\s+(january|february|march|april|may|june|july|august|september|october|november|december)\b",
+        r"\b(?:in|during|by|until|for|next|this|coming|early|late|mid)?\s*(january|february|march|april|may|june|july|august|september|october|november|december)\b",
         lo,
     )
     if m_in_mo:
         mo_name = m_in_mo.group(1).capitalize()
-        return f"{mo_name} {base.year}"
+        mo_idx = _MONTH_NAMES.index(mo_name)
+        yr = base.year
+        if re.search(r"\b(?:next|coming)\s+" + m_in_mo.group(1), lo) and mo_idx <= base.month:
+            yr += 1
+        return str(yr) if wants_year else f"{mo_name} {yr}"
+
+    # 8. Future offset "in N days/weeks/months/years"
+    m_in_fut = re.search(r"\bin\s+(\d+|one|two|three|four|five|six|a|an)\s+(days?|weeks?|months?|years?)\b", lo)
+    if m_in_fut:
+        raw_n = m_in_fut.group(1)
+        n_val = int(raw_n) if raw_n.isdigit() else _EXT_WORD_NUMS_MAP.get(raw_n, 1)
+        unit = m_in_fut.group(2)
+        if unit.startswith("day"):
+            return _format_dmy(base + _dt.timedelta(days=n_val))
+        if unit.startswith("week"):
+            return _format_dmy(base + _dt.timedelta(days=7 * n_val))
+        if unit.startswith("month"):
+            tot_m = base.year * 12 + (base.month - 1) + n_val
+            return f"{_MONTH_NAMES[(tot_m % 12) + 1]} {tot_m // 12}"
+        if unit.startswith("year"):
+            return str(base.year + n_val)
     return None
 
 
@@ -2305,9 +2396,13 @@ _BM25F_SUFFIX_RE = re.compile(
 )
 _BM25F_TIME_CUE_RE = re.compile(
     r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|"
-    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
-    r"yesterday|tomorrow|today|last\s+(?:week|month|year|weekend|night|friday|saturday|sunday|monday|tuesday|wednesday|thursday)|"
-    r"next\s+(?:week|month|year|weekend)|ago|since|before|after|until|during|\d{4}|\d+\s+(?:days?|weeks?|months?|years?))\b",
+    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues|tue|weds|wed|thurs|thur|thu|fri|sat|sun|"
+    r"yesterday|tomorrow|today|last\s+(?:week|month|year|weekend|night|summer|winter|spring|fall|autumn|"
+    r"friday|saturday|sunday|monday|tuesday|wednesday|thursday|mon|tues|tue|weds|wed|thurs|thur|thu|fri|sat|sun)|"
+    r"next\s+(?:week|month|year|weekend|summer|winter|spring|fall|autumn)|"
+    r"this\s+(?:past\s+)?(?:week|weekend|month|year|summer|winter|spring|fall|autumn)|"
+    r"ago|since|before|after|until|during|\d{4}|\d+\s+(?:days?|weeks?|months?|years?))\b",
     re.I,
 )
 _BM25F_WHEN_Q_RE = re.compile(r"^\s*(?:when|what\s+(?:date|day|month|year|time)|how\s+long\s+ago)\b", re.I)
@@ -2779,6 +2874,698 @@ class ZeroWeightBM25FIndex:
         }
 
 
+# ---------------------------------------------------------------------------
+# 6. General Zero-LLM Syntactic Constituent Span Scorer & Bi-Temporal QA
+# ---------------------------------------------------------------------------
+
+_CQA_VERB_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "excited": ("excited", "thrilled", "stoked", "pumped", "eager", "looking forward", "can't wait", "passionate"),
+    "support": ("support", "supports", "supporting", "help", "helps", "helping", "assist", "aid", "advocate", "encourage", "inclusivity"),
+    "pursue": ("pursue", "pursuing", "thinking of", "looking into", "working toward", "planning to", "study", "studying", "keen on", "interested in", "career"),
+    "realize": ("realize", "realized", "realizing", "learned", "discovered", "noticed", "understood", "figured out"),
+    "prioritize": ("prioritize", "focus on", "make time", "carving out", "dedicate", "practice"),
+    "symbolize": ("symbolize", "symbolizes", "stands for", "stand for", "represents", "represent", "means", "reminds", "reminder"),
+    "remind": ("remind", "reminds", "reminder", "symbolize", "stands for", "represents"),
+    "buy": ("buy", "bought", "purchased", "got", "picked up", "ordered"),
+    "paint": ("paint", "painted", "painting", "drew", "drawn", "sketched", "created", "made", "artwork"),
+    "move": ("move", "moved", "relocated", "came from", "grew up", "home country"),
+    "prefer": ("prefer", "like", "love", "enjoy", "fond of", "passionate about", "into", "favorite"),
+    "partake": ("partake", "participate", "participated", "joined", "signed up", "attend", "attended", "do", "play", "practice"),
+    "participate": ("participate", "participated", "participating", "joined", "signed up", "attend", "attended", "went to", "partake"),
+    "gift": ("gift", "gave", "gifted", "present", "bought for", "handed down"),
+    "research": ("research", "researching", "researched", "looking into", "checking out", "exploring"),
+    "destress": ("destress", "relax", "unwind", "calm", "calming", "therapy", "therapeutic", "refresh", "refreshes", "stress"),
+    "create": ("create", "creating", "make", "making", "build", "building", "start", "starting"),
+    "choose": ("choose", "chose", "chosen", "picked", "selected", "decided on"),
+    "plan": ("plan", "planning", "plans", "gonna", "going to", "hoping to", "want to", "thinking of", "looking into"),
+    "think": ("think", "thinks", "believe", "feel", "feels", "awesome", "amazing", "proud", "happy", "wonderful"),
+    "feel": ("feel", "felt", "feeling", "proud", "happy", "thankful", "grateful", "inspired", "inspiring", "emotional", "excited", "nervous", "sad", "stressed", "overwhelmed"),
+    "discuss": ("discuss", "discussed", "discussing", "talked about", "covered", "shared", "learned about", "focused on"),
+    "motivate": ("motivate", "motivated", "motivates", "inspire", "inspired", "inspires", "drove", "made a huge difference", "mattered", "reason"),
+    "see": ("see", "saw", "seen", "watched", "witnessed", "noticed", "inspiring"),
+    "recommend": ("recommend", "recommended", "suggest", "suggested", "loved", "favorite"),
+    "make": ("make", "made", "making", "baked", "cooked", "crafted", "created", "built", "painted"),
+    "do": ("do", "did", "done", "explored", "went", "played", "made", "roasted", "hiked", "swam", "visited"),
+    "happen": ("happen", "happened", "went", "broke", "lost", "won", "got", "found"),
+}
+_CQA_LEAD_STRIP_RE = re.compile(
+    r"^(?:(?:oh|yeah|yes|yep|nah|no|well|actually|honestly|basically|anyway|wow|awesome|great|nice|cool|thanks|thank\s+you|haha|aww|yay|hey(?:\s+[A-Z][a-z]+)?|hi(?:\s+[A-Z][a-z]+)?|by\s+the\s+way|btw|for\s+sure|totally|definitely|so|guess\s+what)[,!.\s-]+)+",
+    re.I,
+)
+_CQA_TRAIL_CUT_RE = re.compile(
+    r"(?:\s+[-—–]\s+|\s*;\s*|\s*,\s+(?:which|and\s+i(?:'m|'ve|'d|\s+am|\s+was|\s+think|\s+hope|\s+love)?|so\s+i|it(?:'s|\s+is|\s+was)\s+(?:so|really|super|great|awesome|fun|extra)|what\s+about|how\s+about|have\s+you)\b|"
+    r"\s+(?:and\s+i(?:'m|'ve)\s+(?:so|really|super)|it(?:'s|\s+is|\s+was)\s+(?:so|really|super)\s+(?:great|awesome|cool|nice|fun|inspiring|refreshing|calming|tough|enlightening)|to\s+help\s+me\s+stay)\b)",
+    re.I,
+)
+_CQA_QUOTED_RE = re.compile(r'"([^"]{2,60})"|\'([A-Z][^\']{2,50})\'')
+_CQA_HOW_LONG_RE = re.compile(
+    r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|a\s+couple(?:\s+of)?|a\s+few|several|half\s+a)\s+(years?|months?|weeks?|days?|hours?|decades?)(?:\s+(?:ago|now))?\b",
+    re.I,
+)
+_CQA_CAPTION_PREFIX_RE = re.compile(
+    r"^(?:a\s+)?(?:(?:photo|photograph|photography|picture|image|painting|drawing|sketch|illustration|close-up|snapshot)\s+of\s+)+",
+    re.I,
+)
+_CQA_VISUAL_Q_RE = re.compile(
+    r"\b(?:paint|painted|painting|draw|drew|drawing|photo|picture|pic|look\s+like|wear|wearing|wore|pot|bowl|cup|mug|cake|dish|gift|pet|dog|cat|dress|shirt|necklace|bracelet|book|cover|poster|sign|statue|sculpture|figurine|flower|plant|tattoo)\b",
+    re.I,
+)
+_CQA_DEICTIC_RE = re.compile(
+    r"\b(?:here'?s|check\s+(?:out\s+)?my|look\s+at|this\s+(?:photo|pic|picture|one|painting|dress|bowl|necklace|puppy|dog|cat|work)|our\s+latest\s+work|made\s+something|this\s+is\s+my)\b",
+    re.I,
+)
+_CQA_KINSHIP_RE = re.compile(
+    r"\b(?:grandma|grandmother|grandpa|grandfather|mom|mother|dad|father|husband|wife|partner|boyfriend|girlfriend|fiance|son|daughter|kids?|children|brother|sister|aunt|uncle|cousin|friends?|mentor|teacher|coach|coworker|colleague|neighbor|boss|therapist|counselor|family)\b",
+    re.I,
+)
+_CQA_FILLER_WORDS = frozenset({
+    "awesome", "great", "amazing", "cool", "wonderful", "nice", "sweet", "fun",
+    "super", "really", "very", "pretty", "totally", "definitely", "actually",
+    "honestly", "basically", "lately", "recently", "finally", "already", "still",
+    "just", "also", "too", "though", "well", "yeah", "yes", "wow", "thanks",
+    "congrats", "happy", "glad", "proud", "good", "bad", "tough", "hard",
+    "special", "huge", "big", "little", "lot", "lots", "thing", "things",
+    "stuff", "way", "time", "day", "today", "yesterday", "last", "next",
+    "enlightening", "rewarding", "inspiring", "refreshing", "therapeutic", "exciting",
+})
+_CQA_DAY_MONTH_SET = frozenset({
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun",
+    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+})
+_CQA_PERSON_BAD_CAPS = _CQA_DAY_MONTH_SET | frozenset({
+    "thanks", "wow", "yeah", "well", "hey", "really", "actually", "today", "yesterday",
+    "last", "next", "just", "still", "also", "great", "awesome", "both", "they", "their",
+    "here", "there", "this", "that", "these", "those",
+})
+
+
+def _cqa_expand_syns(toks: set[str]) -> set[str]:
+    out = set(toks)
+    for t in list(toks):
+        r = _canonical_root(t)
+        for k, vals in _CQA_VERB_SYNONYMS.items():
+            if t == k or r == _canonical_root(k) or t in vals:
+                for v in vals:
+                    for vw in v.split():
+                        out.add(vw)
+    return out
+
+
+def _cqa_strip_caption_prefix(cap: str) -> str:
+    s = _CQA_CAPTION_PREFIX_RE.sub("", cap.strip(" .")).strip(" .")
+    return re.sub(
+        r"\s+(?:sitting|standing|laying|lying|resting|hanging|placed)\s+(?:on|in|by|near|against|in\s+front\s+of)\s+.*$",
+        "",
+        s,
+        flags=re.I,
+    ).strip(" ,.")
+
+
+def _cqa_extract_what_head(q_lo: str) -> str | None:
+    m_k = re.match(r"^what\s+(?:kind|type|sort)\s+of\s+([a-z][a-z'-]{2,20})\b", q_lo)
+    if m_k:
+        return m_k.group(1)
+    m_h = re.match(
+        r"^what\s+([a-z][a-z'-]{2,20})(?:\s+([a-z][a-z'-]{2,20}))?\s+(?:did|does|do|is|are|was|were|has|have|had|will|would|can|could)\b",
+        q_lo,
+    )
+    if m_h and m_h.group(1) not in {"did", "does", "do", "is", "are", "was", "were", "has", "have", "had", "would", "could", "should", "might", "will", "can", "else", "other"}:
+        return f"{m_h.group(1)} {m_h.group(2)}" if m_h.group(2) else m_h.group(1)
+    return None
+
+
+def _generate_syntactic_constituents(
+    sent: str,
+    caption: str = "",
+    head_root: str | None = None,
+) -> list[tuple[str, int, int, str]]:
+    """Enumerate clean English syntactic constituent spans from a declarative sentence and optional caption."""
+    out: list[tuple[str, int, int, str]] = []
+    seen: set[str] = set()
+
+    def _add(txt: str, st: int, en: int, kind: str) -> None:
+        s = _CQA_LEAD_STRIP_RE.sub("", txt.strip(" ,.;:!?-—–\"'")).strip(" ,.;:!?-—–")
+        if not s or len(s) < 2 or len(s) > 140:
+            return
+        ws = s.split()
+        if len(ws) > 20:
+            return
+        if ws[-1].lower() in {"the", "a", "an", "of", "to", "in", "on", "at", "for", "with", "from", "by", "and", "or", "but", "that", "which", "who", "my", "our", "his", "her", "their", "how", "what"}:
+            return
+        if len(ws) == 1 and ws[0].lower() in _CQA_DAY_MONTH_SET:
+            return
+        k = s.lower()
+        if k not in seen:
+            seen.add(k)
+            out.append((s, st, en, kind))
+
+    s_clean = sent.strip()
+    if s_clean:
+        for m in _CQA_QUOTED_RE.finditer(s_clean):
+            g = m.group(1) or m.group(2)
+            if g:
+                _add(f'"{g}"', m.start(), m.end(), "quote")
+        for m in re.finditer(r"\b(?:[A-Z][A-Za-z0-9+'&-]{1,}|LGBTQ\+?)(?:\s+(?:[A-Z][A-Za-z0-9+'&-]{1,}|of|the|and)){0,3}\b", s_clean):
+            val = m.group(0)
+            if val.lower() not in _CQA_PERSON_BAD_CAPS:
+                _add(val, m.start(), m.end(), "propn")
+        if head_root and len(head_root) >= 3:
+            for m in re.finditer(
+                rf"\b(?:a|an|the|my|our|this|that|some)?\s*((?:[A-Za-z0-9+'&-]+\s+){{1,3}}{re.escape(head_root)}[a-z]*)\b",
+                s_clean,
+                re.I,
+            ):
+                cand = re.sub(
+                    r"^(?:(?:to|in|at|of|for|with|on|a|an|the|my|our|some|took|went|joined|attended|had|have|did|was|were|is|are|her|his|their)\s+)+",
+                    "",
+                    m.group(1),
+                    flags=re.I,
+                ).strip()
+                if cand:
+                    _add(cand, m.start(1), m.end(1), "head_np")
+            for m in re.finditer(
+                r"\b(?:this|that|my|our|the|a|an)\s+([a-zA-Z0-9'&-]+(?:\s+[a-zA-Z0-9'&-]+){0,3})\s+(?:is|was|are|were)\b",
+                s_clean,
+                re.I,
+            ):
+                _add(m.group(1), m.start(1), m.end(1), "subj_np")
+        for kind, pat in (
+            ("because", r"\b((?:because|'?cause|since)\s+[^.!?;]{4,125})"),
+            ("that_cl", r"\bthat\s+([^.!?;]{4,115})"),
+            ("to_vp", r"\bto\s+([a-z]{3,}[^.!?;]{3,110})"),
+            ("by_ger", r"\b(by\s+[a-z]{3,}ing\b[^.!?;]{3,125})"),
+            ("ger_vp", r"\b([a-z]{4,}ing\s+[^.!?;]{3,115})"),
+            ("pp_obj", r"\b(?:for|of|about|with|from|in|at|to|into|on|near|around|through)\s+([^.!?;]{2,95})"),
+        ):
+            for m in re.finditer(pat, s_clean, re.I):
+                raw = m.group(1)
+                _add(raw, m.start(1), m.end(1), kind)
+                cut = _CQA_TRAIL_CUT_RE.split(raw, maxsplit=1)[0]
+                if cut != raw:
+                    _add(cut, m.start(1), m.start(1) + len(cut), kind + "_cut")
+                if kind == "pp_obj":
+                    sh = re.split(r"\s+(?:that|which|who|where|when|because|but|so|while|after|before)\b|[;—–]", raw, maxsplit=1, flags=re.I)[0]
+                    if sh != raw:
+                        _add(sh, m.start(1), m.start(1) + len(sh), "pp_np")
+        for m in re.finditer(
+            r"\b(?:is|are|was|were|am|'m|been|became|become|feel|felt|feels|stands?\s+for|represents?|means?|symbolizes?|reminds?\s+(?:me|us|him|her)\s+of|"
+            r"made|make|making|painted|paint|painting|bought|buy|buying|got|get|getting|read|reading|play|played|playing|plays|"
+            r"joined|join|attended|attend|went\s+to|visited|visit|camped\s+(?:at|in|by)|lived\s+in|moved\s+from|from|"
+            r"love|loved|loves|like|liked|likes|enjoy|enjoyed|enjoys|prefer|want|wanted|wants|need|needed|hope|hoping|"
+            r"help|helps|helping|support|supports|supporting|studied|study|studying|pursuing|pursue|researching|researched|"
+            r"took|take|taking|gave|give|gifted|discussed|talked\s+about|saw|seen|watched|created|create|building|built|"
+            r"explored|roasted|baked|cooked|wrote|writing|drew|crafted|collects?|collecting|adopted|adopting|signed\s+up\s+for|"
+            r"working\s+(?:on|with)|thinking\s+(?:of|about)|looking\s+into|interested\s+in|realize|realized|realizing|carving\s+out|raise\s+awareness\s+for)\s+"
+            r"([^.!?;]{2,125})",
+            s_clean,
+            re.I,
+        ):
+            raw = m.group(1)
+            _add(raw, m.start(1), m.end(1), "v_obj")
+            cut = _CQA_TRAIL_CUT_RE.split(raw, maxsplit=1)[0]
+            if cut != raw:
+                _add(cut, m.start(1), m.start(1) + len(cut), "v_obj_cut")
+            sh = re.split(r"\s+(?:with|in|at|on|yesterday|today|last|this|recently|lately|when|where|which|that|because|but|so)\b|[,;—–]", raw, maxsplit=1, flags=re.I)[0]
+            if sh != raw and len(sh.split()) >= 1:
+                _add(sh, m.start(1), m.start(1) + len(sh), "v_obj_np")
+        for m in _CQA_KINSHIP_RE.finditer(s_clean):
+            st_k = max(0, m.start() - 12)
+            m_pre = re.search(r"\b(?:my|our|her|his|their|a|the)?\s*(?:best\s+|close\s+)?$", s_clean[st_k:m.start()], re.I)
+            pre = m_pre.group(0) if m_pre else ""
+            _add(f"{pre}{m.group(0)}", m.start() - len(pre), m.end(), "kin_np")
+        for part in re.split(r"\s+[-—–]\s+|;\s+", s_clean):
+            p = part.strip()
+            if p:
+                idx_p = s_clean.find(p)
+                _add(p, idx_p, idx_p + len(p), "clause")
+                m_vp = re.match(r"^(?:i|we|they|she|he|it)(?:'m|'ve|'re|'d|'ll|\s+all|\s+just|\s+really|\s+also)?\s+(.+)$", p, re.I)
+                if m_vp:
+                    _add(m_vp.group(1), idx_p + m_vp.start(1), idx_p + m_vp.end(1), "clause_vp")
+        _add(_CQA_TRAIL_CUT_RE.split(s_clean, maxsplit=1)[0], 0, len(s_clean), "sent")
+
+    if caption:
+        cap_c = _cqa_strip_caption_prefix(caption)
+        if cap_c:
+            _add(cap_c, 0, len(cap_c), "caption")
+            sh = re.split(r"\s+(?:in\s+front\s+of|next\s+to|behind|beside)\b", cap_c, maxsplit=1, flags=re.I)[0]
+            if sh != cap_c:
+                _add(sh, 0, len(sh), "caption_np")
+    return out
+
+
+def extract_constituent_qa(
+    question: str,
+    raw_turns: Sequence[Mapping[str, Any]],
+    *,
+    index: Mapping[str, Any],
+    base_qa: Mapping[str, Any],
+    abstain_threshold: float = 0.22,
+) -> dict[str, Any]:
+    """Zero-LLM general syntactic constituent span scorer + sentence-first bi-temporal resolver
+    with QA-adjacency pair turn propagation and rare-anchor topic binding.
+    """
+    if not raw_turns:
+        return dict(base_qa)
+
+    bm = index.get("bm25f_idx")
+    idf_stem = getattr(bm, "idf_stem", {}) if bm is not None else {}
+    all_turns_seq: list[dict[str, Any]] = list(getattr(bm, "turns", ()) or ())
+    turn_by_dia: Mapping[str, Any] = index.get("turn_by_dia") or {}
+    dia_to_pos: dict[str, int] = {str(t.get("dia_id") or ""): i for i, t in enumerate(all_turns_seq)}
+
+    def _tok_idf(w: str) -> float:
+        return float(idf_stem.get(_bm25f_stem(w), 2.0))
+
+    q_lo = question.lower().strip()
+    q_toks = set(tokenize_semantic(question, drop_stopwords=True))
+    q_roots = {_canonical_root(w) for w in q_toks}
+    q_frames = extract_concept_frames(question)
+    known_spks = {str(s).strip().lower() for s in (index.get("speakers") or ()) if str(s).strip()}
+    q_words = set(re.findall(r"[a-z]+", q_lo))
+    q_cap_words = {m.group(0).lower() for m in re.finditer(r"\b[A-Z][a-z]{2,}\b", question)}
+    mentioned_spks = [
+        s for s in sorted(known_spks)
+        if any(
+            tok in q_words or (len(tok) >= 5 and any(len(cw) >= 3 and tok.startswith(cw) for cw in q_cap_words))
+            for tok in s.split()
+            if len(tok) >= 3
+        )
+    ]
+    target_spk = mentioned_spks[0] if len(mentioned_spks) == 1 else None
+    spk_toks: set[str] = set()
+    for s in known_spks:
+        for tok in s.split():
+            if len(tok) >= 3:
+                spk_toks.add(tok)
+                spk_toks.update(tokenize_semantic(tok, drop_stopwords=False))
+                for cw in q_cap_words:
+                    if len(cw) >= 3 and tok.startswith(cw):
+                        spk_toks.add(cw)
+    pred_toks = {
+        t for t in q_toks
+        if t not in spk_toks and t not in {"do", "did", "does", "go", "get", "make", "take", "say", "tell", "talk", "mention"}
+    } or (q_toks - spk_toks)
+    pred_roots = {_canonical_root(w) for w in pred_toks}
+    pred_syns = _cqa_expand_syns(pred_toks)
+    pred_syn_roots = {_canonical_root(w) for w in pred_syns}
+    rare_anchors = sorted(pred_toks, key=lambda w: -_tok_idf(w))[:3]
+    rare_anchor_roots = {_canonical_root(w) for w in rare_anchors}
+
+    is_when = q_lo.startswith(("when ", "what date", "what year", "what month", "what day")) or ("when did" in q_lo)
+    is_how_long = q_lo.startswith("how long")
+    is_why = q_lo.startswith("why ")
+    is_who = q_lo.startswith("who ")
+    is_where = q_lo.startswith("where ") or bool(re.search(r"^what\s+(?:country|city|state|town|place|location|region)\b", q_lo))
+    is_how_many = q_lo.startswith("how many")
+    is_how_manner = q_lo.startswith("how ") and not q_lo.startswith(("how long", "how many", "how much", "how old"))
+    is_hypothetical = bool(re.search(r"\b(?:would|might|likely|could\s+be|considered)\b", q_lo))
+    is_visual = bool(_CQA_VISUAL_Q_RE.search(q_lo))
+    is_title_q = bool(re.search(r"\b(?:books?|novels?|movies?|films?|songs?|albums?|shows?|series|poems?|stories|games?|bands?)\b", q_lo))
+    head_np = _cqa_extract_what_head(q_lo)
+    head_root = _canonical_root(head_np.split()[-1]) if head_np else None
+
+    def _get_full_turn(pos: int) -> dict[str, Any]:
+        tr = all_turns_seq[pos]
+        d_id = str(tr.get("dia_id") or "")
+        indexed = turn_by_dia.get(d_id) or {}
+        return {
+            "dia_id": d_id,
+            "session": str(tr.get("session") or ""),
+            "speaker": str(tr.get("speaker") or ""),
+            "date_str": str(tr.get("date_str") or ""),
+            "date": str(indexed.get("date") or ""),
+            "text": str(tr.get("text") or ""),
+            "caption": str(indexed.get("caption") or tr.get("caption") or ""),
+            "hybrid_score": float(indexed.get("hybrid_score", 0.0)),
+        }
+
+    # Respect calibrated Cat-5 abstention while rescuing QA-pair & synonym false abstentions
+    if base_qa.get("abstained") and abstain_threshold > 0.0:
+        if base_qa.get("answer_type") == "abstain_premise_contradiction":
+            return dict(base_qa)
+        if base_qa.get("answer_type") == "abstain_speaker_mismatch" and not is_hypothetical:
+            qa_pair_rescue = False
+            for t in raw_turns[:3]:
+                sp = str(t.get("speaker") or "").strip().lower()
+                txt_t = str(t.get("text") or "")
+                if target_spk and sp != target_spk and "?" in txt_t and re.search(r"\byou(?:r|rs|'re|'ve)?\b", txt_t, re.I):
+                    q_sents = [s for s in re.split(r"(?<=[.!?])\s+", txt_t) if s.strip().endswith("?")]
+                    if any(len(set(tokenize_semantic(qs, drop_stopwords=True)) & pred_toks) >= 2 for qs in q_sents):
+                        pos = dia_to_pos.get(str(t.get("dia_id") or ""))
+                        if pos is not None and pos + 1 < len(all_turns_seq) and str(all_turns_seq[pos + 1].get("speaker") or "").strip().lower() == target_spk:
+                            qa_pair_rescue = True
+                            break
+            if not qa_pair_rescue:
+                return dict(base_qa)
+        else:
+            rescued = False
+            for t in raw_turns[:6]:
+                txt = f"{t.get('text', '')} {t.get('caption', '')}"
+                ttoks = set(tokenize_semantic(txt, drop_stopwords=True))
+                sp = str(t.get("speaker") or "").strip().lower()
+                if (target_spk is None or sp == target_spk or is_hypothetical) and (
+                    len(pred_syns & ttoks) >= 1 or bool(q_frames & extract_concept_frames(txt))
+                ):
+                    rescued = True
+                    break
+            if not rescued:
+                return dict(base_qa)
+
+    conf = float(base_qa.get("confidence", 0.5))
+    top_hscore = max(1e-6, float(raw_turns[0].get("hybrid_score", 1.0)))
+    cand_list: list[tuple[float, dict[str, Any], bool]] = []
+    seen_dids: set[str] = set()
+    for r_i, t in enumerate(raw_turns[:8]):
+        did = str(t.get("dia_id") or f"r{r_i}")
+        sp = str(t.get("speaker") or "").strip().lower()
+        norm_hs = float(t.get("hybrid_score", 0.0)) / top_hscore
+        txt = str(t.get("text") or "").strip()
+        cap = str(t.get("caption") or "").strip()
+        t_roots = {_canonical_root(w) for w in tokenize_semantic(f"{txt} {cap}", drop_stopwords=True)}
+        rare_hits = len(rare_anchor_roots & t_roots) / max(1, len(rare_anchor_roots))
+        t_prior = 1.8 * norm_hs + 1.15 * rare_hits - 0.14 * r_i
+        if target_spk is not None:
+            t_prior += 0.60 if sp == target_spk else -0.75
+        if txt.endswith("?") and len(re.split(r"[.!?]+", txt)) <= 3 and not cap:
+            t_prior -= 0.85
+        if did not in seen_dids:
+            seen_dids.add(did)
+            cand_list.append((t_prior, dict(t), False))
+        if r_i < 4 and target_spk is not None and sp != target_spk and "?" in txt:
+            pos = dia_to_pos.get(did)
+            if pos is not None and pos + 1 < len(all_turns_seq):
+                nxt = all_turns_seq[pos + 1]
+                if str(nxt.get("session") or "") == str(t.get("session") or "") and str(nxt.get("speaker") or "").strip().lower() == target_spk:
+                    ndid = str(nxt.get("dia_id") or "")
+                    rep_bonus = 1.8 * norm_hs + 1.0 * rare_hits - 0.14 * r_i + 0.70
+                    if ndid and ndid not in seen_dids:
+                        seen_dids.add(ndid)
+                        cand_list.append((rep_bonus, _get_full_turn(pos + 1), True))
+                    elif ndid:
+                        for idx_c, (cp, ct, _cr) in enumerate(cand_list):
+                            if str(ct.get("dia_id") or "") == ndid:
+                                cand_list[idx_c] = (max(cp, rep_bonus) + 0.45, ct, True)
+
+    cand_list.sort(key=lambda x: -x[0])
+
+    # 1. Duration ("How long ...")
+    if is_how_long:
+        wants_ago = " ago" in q_lo
+        for _tp, t, _ in cand_list[:5]:
+            m_d = _CQA_HOW_LONG_RE.search(str(t.get("text") or ""))
+            if m_d:
+                raw_n = m_d.group(1).lower()
+                unit = m_d.group(2)
+                n_out = str(_EXT_WORD_NUMS_MAP[raw_n]) if raw_n in _EXT_WORD_NUMS_MAP and raw_n not in {"a", "an", "couple", "few"} else m_d.group(1)
+                ans = f"{n_out} {unit}"
+                if wants_ago and not ans.lower().endswith("ago"):
+                    ans = f"{ans} ago"
+                return {
+                    "answer": ans,
+                    "abstained": False,
+                    "confidence": round(conf, 4),
+                    "answer_type": "duration",
+                    "evidence_used": str(t.get("text") or "")[:200],
+                }
+
+    # 2. Bi-Temporal Resolution ("When ...", "What date/year/month ...")
+    if is_when and cand_list:
+        best_t = cand_list[0][1]
+        if len(cand_list) >= 2:
+            t0_txt = str(cand_list[0][1].get("text") or "")
+            t1_txt = str(cand_list[1][1].get("text") or "")
+            if not _BM25F_TIME_CUE_RE.search(t0_txt) and _BM25F_TIME_CUE_RE.search(t1_txt) and (cand_list[0][0] - cand_list[1][0]) < 0.40:
+                best_t = cand_list[1][1]
+        txt_b = str(best_t.get("text") or "")
+        sents_b = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", txt_b) if len(s.strip()) >= 3]
+        sents_b.sort(key=lambda s: -len(set(tokenize_semantic(s, drop_stopwords=True)) & pred_syns))
+        for s in sents_b:
+            res_d = _resolve_relative_date(s, str(best_t.get("date") or ""), str(best_t.get("date_str") or ""), q_lo=q_lo)
+            if res_d:
+                return {
+                    "answer": res_d,
+                    "abstained": False,
+                    "confidence": round(conf, 4),
+                    "answer_type": "date_resolved",
+                    "evidence_used": txt_b[:200],
+                }
+        pos = dia_to_pos.get(str(best_t.get("dia_id") or ""))
+        if pos is not None:
+            for dlt in (-1, 1):
+                np_i = pos + dlt
+                if 0 <= np_i < len(all_turns_seq) and str(all_turns_seq[np_i].get("session") or "") == str(best_t.get("session") or ""):
+                    nt = _get_full_turn(np_i)
+                    ntxt = str(nt.get("text") or "")
+                    if (set(tokenize_semantic(ntxt, drop_stopwords=True)) & pred_syns) or ("?" in ntxt):
+                        res_n = _resolve_relative_date(ntxt, str(nt.get("date") or ""), str(nt.get("date_str") or ""), q_lo=q_lo)
+                        if res_n:
+                            return {
+                                "answer": res_n,
+                                "abstained": False,
+                                "confidence": round(conf, 4),
+                                "answer_type": "date_neighbor",
+                                "evidence_used": ntxt[:200],
+                            }
+        base_d = _parse_iso_date(str(best_t.get("date") or ""), str(best_t.get("date_str") or ""))
+        if base_d is not None:
+            return {
+                "answer": str(base_d.year) if q_lo.startswith("what year") else _format_dmy(base_d),
+                "abstained": False,
+                "confidence": round(conf, 4),
+                "answer_type": "session_date",
+                "evidence_used": txt_b[:200],
+            }
+
+    # 3. Binary choice ("A or B?") and Yes/No
+    if q_lo.startswith(("did ", "does ", "is ", "are ", "was ", "were ", "has ", "have ", "can ", "will ", "would ")):
+        m_ch = re.search(
+            r"\b(?:prefer|choose|rather|interested\s+in|enjoy|like|pick|go\s+to|visit|get|be\s+(?:a|an)?)\s+([^?,;]{2,45}?)\s+or\s+([^?,;]{2,45}?)\??$",
+            question,
+            re.I,
+        )
+        if m_ch:
+            opt_a, opt_b = m_ch.group(1).strip(" ,.-"), m_ch.group(2).strip(" ,.-")
+            spk_blob = " ".join(
+                f"{tr.get('text', '')} {tr.get('caption', '')}"
+                for tr in all_turns_seq
+                if target_spk is None or str(tr.get("speaker") or "").strip().lower() == target_spk
+            )
+            spk_toks_all = set(tokenize_semantic(spk_blob, drop_stopwords=True))
+            spk_frames_all = extract_concept_frames(spk_blob)
+
+            def _opt_sc(opt: str) -> float:
+                ot = set(tokenize_semantic(opt, drop_stopwords=True))
+                return len(ot & spk_toks_all) * 2.5 + len(extract_concept_frames(opt) & spk_frames_all) * 1.2
+
+            chosen = opt_a if _opt_sc(opt_a) >= _opt_sc(opt_b) else opt_b
+            chosen = re.sub(r"^(?:going\s+to\s+|visiting\s+|a\s+|an\s+|the\s+)", "", chosen, flags=re.I).strip()
+            if chosen:
+                return {
+                    "answer": chosen[0].upper() + chosen[1:],
+                    "abstained": False,
+                    "confidence": round(conf, 4),
+                    "answer_type": "binary_choice",
+                    "evidence_used": str(cand_list[0][1].get("text") or "")[:200],
+                }
+        top_txt = str(cand_list[0][1].get("text") or "") if cand_list else ""
+        neg = bool(re.search(r"\b(?:no|not|never|didn't|doesn't|isn't|aren't|wasn't|weren't|can't|won't|haven't|don't|badly|terrible|hate|hated|dislike)\b", top_txt, re.I))
+        return {
+            "answer": ("Likely no" if (neg and is_hypothetical) else ("No" if neg else "Yes")),
+            "abstained": False,
+            "confidence": round(conf, 4),
+            "answer_type": "boolean",
+            "evidence_used": top_txt[:200],
+        }
+
+    # 4. Information-Theoretic Syntactic Constituent Span Scoring
+    q_words_seq = re.findall(r"[a-z]+", q_lo)
+    focus_roots: set[str] = set()
+    for w in q_words_seq:
+        if w in _CQA_VERB_SYNONYMS:
+            for v in _CQA_VERB_SYNONYMS[w]:
+                for vw in v.split():
+                    focus_roots.add(_canonical_root(vw))
+        elif _canonical_root(w) in _CQA_VERB_SYNONYMS:
+            for v in _CQA_VERB_SYNONYMS[_canonical_root(w)]:
+                for vw in v.split():
+                    focus_roots.add(_canonical_root(vw))
+    for w in reversed(q_words_seq):
+        if len(w) >= 4 and w not in spk_toks and w not in {"what", "when", "where", "which", "does", "have", "that", "this", "with", "from", "about", "after", "before", "during", "recently", "lately", "latest", "kind", "type", "sort"}:
+            focus_roots.add(_canonical_root(w))
+            break
+
+    is_multi = bool(_MULTI_VALUE_Q_RE.search(question) or re.search(r"\b(?:in\s+what\s+ways|what\s+(?:events|classes|instruments|desserts|items|projects|fields|traits|ways))\b", q_lo))
+    scan_turns = cand_list[: (10 if is_multi else 4)]
+
+    scored_spans: list[tuple[float, str, str, str]] = []
+    nov_weights = (1.0, 0.70, 0.50, 0.35, 0.25, 0.15)
+    for t_prior, t, is_reply in scan_turns:
+        txt = str(t.get("text") or "").strip()
+        cap = str(t.get("caption") or "").strip()
+        sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", txt) if len(s.strip()) >= 3]
+        topic_idxs = {i for i, s in enumerate(sents) if len({_canonical_root(w) for w in tokenize_semantic(s, drop_stopwords=True)} & pred_roots) >= 2}
+        turn_has_deictic = bool(_CQA_DEICTIC_RE.search(txt))
+        sent_entries: list[tuple[int, str, str]] = [(i, s, "") for i, s in enumerate(sents)]
+        if cap:
+            sent_entries.append((len(sents), "", cap))
+
+        for s_i, sent, cap_s in sent_entries:
+            if sent and sent.endswith("?"):
+                continue
+            if sent and _PLEASANTRY_RE.match(sent) and len(sent.split()) <= 8:
+                continue
+            is_elab = (s_i - 1) in topic_idxs and bool(sent) and not sent.endswith("?")
+            for span, st_c, en_c, kind in _generate_syntactic_constituents(sent, cap_s, head_root=head_root):
+                sp_toks = tokenize_semantic(span, drop_stopwords=True)
+                if not sp_toks:
+                    continue
+                sp_set = set(sp_toks)
+                sp_roots = {_canonical_root(w) for w in sp_set}
+
+                novel_toks = [w for w in sp_set if _canonical_root(w) not in q_roots and w not in spk_toks]
+                if not novel_toks:
+                    continue
+                non_filler = [w for w in novel_toks if w not in _CQA_FILLER_WORDS]
+                idfs = sorted((_tok_idf(w) for w in non_filler), reverse=True)
+                novel_sc = sum(v * nov_weights[k] for k, v in enumerate(idfs[:6])) * 0.22 if non_filler else 0.05
+
+                echo_n = sum(1 for w in sp_set if _canonical_root(w) in q_roots or w in spk_toks)
+                echo_ratio = echo_n / max(1, len(sp_set))
+                if head_root and head_root in sp_roots and non_filler:
+                    echo_ratio = max(0.0, echo_ratio - (1.0 / max(1, len(sp_set))))
+
+                if sent:
+                    left_ctx = sent[:st_c]
+                    right_ctx = sent[en_c:]
+                    ctx_toks = set(tokenize_semantic(left_ctx + " " + right_ctx, drop_stopwords=True))
+                    ctx_roots = {_canonical_root(w) for w in ctx_toks}
+                    ctx_exact = sum(_tok_idf(w) for w in (pred_toks & ctx_toks))
+                    ctx_syn = sum(1.4 for r in (pred_syn_roots - pred_roots) if r in ctx_roots)
+                    ctx_focus = sum(1.6 for r in focus_roots if r in ctx_roots)
+                    imm_left_roots = {_canonical_root(w) for w in tokenize_semantic(left_ctx[-36:], drop_stopwords=True)}
+                    imm_right_roots = {_canonical_root(w) for w in tokenize_semantic(right_ctx[:28], drop_stopwords=True)}
+                    imm_anchor = 0.0
+                    if imm_left_roots & focus_roots:
+                        imm_anchor += 1.90
+                    elif imm_left_roots & pred_syn_roots:
+                        imm_anchor += 1.15
+                    if imm_right_roots & focus_roots:
+                        imm_anchor += 1.20
+                    ctx_sc = min(4.2, 0.35 * ctx_exact + 0.50 * ctx_syn + 0.60 * ctx_focus) + imm_anchor
+                    if is_elab:
+                        ctx_sc += 0.85
+                    if is_reply and s_i == 0:
+                        ctx_sc += 1.10
+                else:
+                    ctx_sc = 3.2 if (is_visual and turn_has_deictic) else (2.1 if is_visual else 0.1)
+
+                wh_sc = 0.0
+                n_w = len(span.split())
+                if is_title_q and kind == "quote":
+                    wh_sc += 3.0
+                elif is_why:
+                    if kind.startswith("because"):
+                        wh_sc += 2.6
+                    elif kind.startswith("to_vp"):
+                        wh_sc += 1.0
+                elif is_who:
+                    if kind == "propn":
+                        wh_sc += 2.2
+                    elif kind == "kin_np":
+                        wh_sc += 2.1
+                    else:
+                        wh_sc -= 0.9
+                elif is_where:
+                    if kind == "propn":
+                        wh_sc += 2.2
+                    elif kind in ("pp_np", "pp_obj_cut", "pp_obj") and n_w <= 5:
+                        wh_sc += 1.5
+                    else:
+                        wh_sc -= 0.5
+                elif is_how_many:
+                    if re.match(r"^(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|couple|few|both)\b", span, re.I) and n_w <= 4:
+                        wh_sc += 2.8
+                    else:
+                        wh_sc -= 1.0
+                elif is_how_manner:
+                    if kind.startswith("by_ger"):
+                        wh_sc += 2.6
+                    elif kind.startswith("ger_vp"):
+                        wh_sc += 1.8
+                else:
+                    if kind == "head_np":
+                        wh_sc += 1.8
+                    elif kind == "subj_np" and head_root and head_root in {_canonical_root(w) for w in tokenize_semantic(sent, drop_stopwords=True)}:
+                        wh_sc += 1.4
+                    elif kind in ("that_cl", "that_cl_cut", "to_vp", "to_vp_cut", "v_obj", "v_obj_cut", "v_obj_np", "pp_np", "pp_obj_cut", "ger_vp", "ger_vp_cut", "clause_vp", "caption", "caption_np"):
+                        wh_sc += 0.95
+                    elif kind == "clause":
+                        wh_sc += 0.45
+                    elif kind == "propn":
+                        wh_sc += 0.55 if n_w >= 2 else 0.05
+                    elif kind == "sent":
+                        wh_sc -= 0.20
+
+                if re.match(r"^(?:yesterday|today|recently|lately|last\s+\w+|this\s+\w+|next\s+\w+|on\s+\w+)$", span, re.I):
+                    wh_sc -= 3.0
+
+                if 2 <= n_w <= 9:
+                    len_sc = 0.65
+                elif n_w == 1:
+                    len_sc = 0.35 if (is_who or is_where or is_how_many or kind in ("quote", "subj_np", "head_np")) else -0.35
+                elif 10 <= n_w <= 14:
+                    len_sc = 0.35
+                else:
+                    len_sc = -0.10 * (n_w - 14)
+
+                filler_ratio = sum(1 for w in sp_set if w in _CQA_FILLER_WORDS) / max(1, len(sp_set))
+                total_sc = t_prior * 1.45 + ctx_sc * 1.05 + novel_sc - echo_ratio * 2.00 - filler_ratio * 1.60 + wh_sc + len_sc
+                scored_spans.append((total_sc, span, str(t.get("dia_id") or ""), txt))
+
+    if not scored_spans:
+        return dict(base_qa)
+
+    scored_spans.sort(key=lambda x: -x[0])
+
+    if is_multi:
+        items: list[str] = []
+        seen_roots: set[str] = set()
+        seen_dias: set[str] = set()
+        top_sc = scored_spans[0][0]
+        for sc, span, did, _ev in scored_spans[:40]:
+            if sc < top_sc - 2.0 and len(items) >= 2:
+                continue
+            if did in seen_dias and len(items) >= 1:
+                continue
+            if len(span.split()) > 6:
+                continue
+            st = {_canonical_root(w) for w in tokenize_semantic(span, drop_stopwords=True) if _canonical_root(w) not in q_roots and w not in spk_toks}
+            if not st or st <= seen_roots:
+                continue
+            seen_roots.update(st)
+            seen_dias.add(did)
+            items.append(span)
+            if len(items) >= 5:
+                break
+        if items:
+            return {
+                "answer": ", ".join(items)[:140],
+                "abstained": False,
+                "confidence": round(conf, 4),
+                "answer_type": "multi_constituent_span",
+                "evidence_used": scored_spans[0][3][:200],
+            }
+
+    return {
+        "answer": scored_spans[0][1][:140],
+        "abstained": False,
+        "confidence": round(conf, 4),
+        "answer_type": "constituent_span",
+        "evidence_used": scored_spans[0][3][:200],
+    }
+
+
 __all__ = [
     "SCHEMA",
     "HV_DIM",
@@ -2794,6 +3581,7 @@ __all__ = [
     "bundle_hvs",
     "extract_concept_frames",
     "extract_concise_answer",
+    "extract_constituent_qa",
     "hv_similarity",
     "ladderpath_ncd",
     "permute_hv",

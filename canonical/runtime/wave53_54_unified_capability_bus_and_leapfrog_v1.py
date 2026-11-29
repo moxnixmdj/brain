@@ -5162,6 +5162,73 @@ class Wave53To54UnifiedCapabilityBusMixin(Wave51To52UnifiedModelMixin):
         out["k3_model_calls"] = 0
         return out
 
+    def unified_fast_e_stitch_rosetta_stone(
+        self,
+        repo_path: str | pathlib.Path,
+        base_commit: str = "HEAD",
+        *,
+        max_commits: int = 80,
+        max_witnesses: int = 120,
+        include_sibling_invariants: bool = True,
+    ) -> dict[str, Any]:
+        """Stage 1 Zero-LLM Target-Repo Rosetta Stone (<= base_commit) + E-Stitch MDL compression + Sibling LGG."""
+        out = self.unified_fast_spine().mine_rosetta_stone_and_e_stitch(
+            repo_path,
+            base_commit=base_commit,
+            max_commits=max_commits,
+            max_witnesses=max_witnesses,
+            include_sibling_invariants=include_sibling_invariants,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_e_stitch_synthesize_patch(
+        self,
+        witness_pairs: Sequence[tuple[str, str]],
+        buggy_source: str,
+        test_code: str,
+        *,
+        target_function: str | None = None,
+        timeout_s: float = 3.0,
+    ) -> dict[str, Any]:
+        """Stage 1 Zero-LLM Variable-Arity Plotkin LGG transfer + Reverse Differential Witness verification."""
+        out = self.unified_fast_spine().anti_unify_and_synthesize_patch(
+            witness_pairs,
+            buggy_source,
+            test_code,
+            target_function=target_function,
+            timeout_s=timeout_s,
+        )
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_play_b_callability(self) -> dict[str, Any]:
+        """Stage 1 Play B live audit of 849 promotion-ledger domain modules unlocked via universal dispatch."""
+        out = self.unified_fast_spine().audit_play_b_domain_callability()
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_play_b_capture(self, callable_fn: Any, *, max_frames: int = 256) -> dict[str, Any]:
+        """Stage 1 Play B `sys.setprofile` live call-frame capture producing JSON-replayable call frames."""
+        out = self.unified_fast_spine().capture_play_b_call_frames(callable_fn, max_frames=max_frames)
+        out["k3_model_calls"] = 0
+        return out
+
+    def unified_fast_play_b_invoke(
+        self,
+        rel_path: str,
+        function_name: str,
+        kwargs: Mapping[str, Any] | None = None,
+        *,
+        timeout_s: float = 8.0,
+    ) -> dict[str, Any]:
+        """Stage 1 Play B safe isolated read-only universal domain-module invocation."""
+        out = self.unified_fast_spine().invoke_play_b_domain_module(
+            rel_path, function_name, kwargs, timeout_s=timeout_s
+        )
+        out["k3_model_calls"] = 0
+        return out
+
     def unified_fast_interventional_goal(self, env: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """Zero-LLM causal DO-intervention goal derivation."""
         out = self.unified_fast_spine().derive_interventional_goal(env, *args, **kwargs)
