@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "5fd9413416115749b1d8705e42f592ad5025915e33a4d1da34572be845823fe8"
+  "value": "773f9263a052fcb77b20ae57fcc126b450581da6949addff2343aee6d27721a4"
  },
  "engines": [
   {
@@ -98483,7 +98483,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/unified_fast_spine_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "06dffd906456ecac984eb34ea19882b1bd68dfa1538a3437b2f5ef634d50fc94",
+   "sha256": "df262c3716b3f303eece2282850ee848bd9f01286bed2752ea51f6e1b998ca36",
    "summary": "Unified Fast Spine v1 — Elon's Law Unification of Brain's Verified Zero-Model Fast Organs.",
    "triggers": [
     "unified",
@@ -170931,7 +170931,7 @@
   "included_source_count": 2565,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "f134e4df4368cfd8b1642696e64e8cc5019e31249e40f2c57ae8c7e69e8c120f"
+  "source_tree_digest": "6bc1b3c0cd85f0944f8ad1b2805e978c86b727bc3a5a08d8e94b54a13dbe572c"
  },
  "research_index": [
   {
@@ -435671,9 +435671,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/e_stitch_semantic_generalizer_v1.py",
-   "sha256": "e7eac85e2986457248f6d639b039839b70ef6a9d65e28203040166ce2766771a",
+   "sha256": "6db87853b329faf814f12504e1cff8684389cd3386d3ebf27a0f5e41a718fbbb",
    "summary": "Variable-Arity Semantic-IR Plotkin LGG, E-Stitch Library Compression,",
-   "symbol_count": 31,
+   "symbol_count": 39,
    "symbols": [
     "IRNode",
     "SemanticEditRule",
@@ -435682,41 +435682,43 @@
     "_align_ir_sequences",
     "_classify_edit_kind",
     "_collect_functions",
+    "_compute_copy_alias_map",
     "_diff_stmt_blocks",
+    "_egraph_canonicalize_stmt_seq",
     "_git_cmd",
     "_infer_hole_type",
+    "_ir_free_names",
     "_is_ancestor",
+    "_is_pure_copy_assign",
+    "_iter_stmt_block_paths",
     "_node_similarity",
     "_op_name",
+    "_resolve_stmt_block_path",
+    "_rewrite_ir_names",
     "_run_python_witness",
     "anti_unify_semantic_witnesses",
     "apply_semantic_edit_rule_to_source",
-    "ast_to_ir",
-    "extract_semantic_edit_witnesses",
-    "induce_sibling_method_invariants",
-    "instantiate_ir_template",
-    "ir_to_ast",
-    "measure_empirical_k_hat_temporal_split",
-    "mine_target_repo_rosetta_stone",
-    "plotkin_lgg_ir"
+    "ast_to_ir"
    ],
    "terms": {
     "align_ir_sequences": 1,
-    "anti_unify_semantic_witnesses": 1,
-    "apply_semantic_edit_rule_to_source": 1,
     "ast_to_ir": 1,
     "classify_edit_kind": 1,
     "collect_functions": 1,
     "compression": 1,
+    "compute_copy_alias_map": 1,
     "diff_stmt_blocks": 1,
     "e-stitch": 1,
+    "egraph_canonicalize_ir": 1,
+    "egraph_canonicalize_stmt_seq": 1,
     "extract_semantic_edit_witnesses": 1,
     "generalizer": 1,
-    "git_cmd": 1,
     "infer_hole_type": 1,
-    "instantiate_ir_template": 1,
+    "ir_free_names": 1,
     "ir_to_ast": 1,
     "irnode": 1,
+    "is_pure_copy_assign": 1,
+    "iter_stmt_block_paths": 1,
     "lgg": 1,
     "library": 1,
     "node_similarity": 1,
@@ -435725,15 +435727,13 @@
     "plotkin_lgg_ir": 1,
     "plotkin_lgg_sequence": 1,
     "plotkinstate": 1,
-    "rule_matches_witness": 1,
-    "run_e_stitch_compression": 1,
+    "resolve_stmt_block_path": 1,
+    "rewrite_ir_names": 1,
     "semantic": 1,
     "semantic-ir": 1,
     "semanticeditrule": 1,
     "semanticeditwitness": 1,
     "stitch": 1,
-    "unify_ir_pattern": 1,
-    "unify_ir_sequence": 1,
     "v1": 1,
     "variable-arity": 1
    }
@@ -444025,7 +444025,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/unified_fast_spine_v1.py",
-   "sha256": "06dffd906456ecac984eb34ea19882b1bd68dfa1538a3437b2f5ef634d50fc94",
+   "sha256": "df262c3716b3f303eece2282850ee848bd9f01286bed2752ea51f6e1b998ca36",
    "summary": "Unified Fast Spine v1 — Elon's Law Unification of Brain's Verified Zero-Model Fast Organs.",
    "symbol_count": 18,
    "symbols": [

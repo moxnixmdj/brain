@@ -543,6 +543,162 @@ def _classify_edit_kind(before_ir: Sequence[IRNode], after_ir: Sequence[IRNode])
     return "BLOCK_REWRITE"
 
 
+def _ir_free_names(node: IRNode) -> set[str]:
+    """Collect concrete identifier names referenced in an IRNode subtree."""
+    names: set[str] = set()
+    if node.op in ("Var", "Name", "StoreName", "Param") and node.value:
+        names.add(str(node.value))
+    for c in node.children:
+        names.update(_ir_free_names(c))
+    return names
+
+
+def egraph_canonicalize_ir(node: IRNode) -> IRNode:
+    """E-Graph Modulo-Theory Equational Canonicalizer (MIT PLDI-2026 E-Stitch style).
+
+    Collapses semantically equivalent syntactic variants into one canonical representative:
+      - Double negation: `not (not x)` -> `x`, `--x` -> `x`
+      - Negated comparison: `not (a == b)` -> `a != b`, `not (a is None)` -> `a is not None`
+      - Identity None check: `x == None` -> `x is None`, `x != None` -> `x is not None`
+      - Canonical comparison orientation: `a > b` -> `b < a`, `a >= b` -> `b <= a`
+    """
+    ch = tuple(egraph_canonicalize_ir(c) for c in node.children)
+    op, val = node.op, node.value
+    # Unary double negation / negated comparison
+    if op == "UnaryOp" and val == "Not" and len(ch) == 1:
+        inner = ch[0]
+        if inner.op == "UnaryOp" and inner.value == "Not" and len(inner.children) == 1:
+            return inner.children[0]
+        if inner.op == "Compare" and inner.value in ("Eq", "NotEq", "Is", "IsNot", "In", "NotIn"):
+            flip = {
+                "Eq": "NotEq", "NotEq": "Eq",
+                "Is": "IsNot", "IsNot": "Is",
+                "In": "NotIn", "NotIn": "In",
+            }
+            return IRNode("Compare", flip[inner.value], inner.children, inner.hole_type)
+    if op == "UnaryOp" and val == "USub" and len(ch) == 1:
+        inner = ch[0]
+        if inner.op == "UnaryOp" and inner.value == "USub" and len(inner.children) == 1:
+            return inner.children[0]
+    # None identity normalization + canonical comparison orientation
+    if op == "Compare" and len(ch) == 2:
+        lhs, rhs = ch
+        if val == "Eq" and rhs.op in ("Lit", "Const") and rhs.value == "None":
+            return IRNode("Compare", "Is", (lhs, rhs), node.hole_type)
+        if val == "NotEq" and rhs.op in ("Lit", "Const") and rhs.value == "None":
+            return IRNode("Compare", "IsNot", (lhs, rhs), node.hole_type)
+        if val == "Gt":
+            return IRNode("Compare", "Lt", (rhs, lhs), node.hole_type)
+        if val == "GtE":
+            return IRNode("Compare", "LtE", (rhs, lhs), node.hole_type)
+    return IRNode(op, val, ch, node.hole_type)
+
+
+def _compute_copy_alias_map(ir_stmts: Sequence[IRNode]) -> dict[str, str]:
+    """Compute pure local copy-chain e-classes (`y = c; z = y` -> `{y: c, z: c}`)."""
+    aliases: dict[str, str] = {}
+    for st in ir_stmts:
+        if st.op == "Assign" and len(st.children) == 2:
+            tgt, rhs = st.children
+            tname = ""
+            if tgt.op == "Targets" and len(tgt.children) == 1 and tgt.children[0].op in ("Var", "StoreName", "Name"):
+                tname = str(tgt.children[0].value)
+            elif tgt.op in ("Var", "StoreName", "Name") and tgt.value:
+                tname = str(tgt.value)
+            if tname:
+                if rhs.op in ("Var", "Name") and rhs.value:
+                    src_name = str(rhs.value)
+                    aliases[tname] = aliases.get(src_name, src_name)
+                else:
+                    # Non-copy reassignment kills previous alias for tname
+                    aliases.pop(tname, None)
+    return aliases
+
+
+def _rewrite_ir_names(node: IRNode, name_map: Mapping[str, str]) -> IRNode:
+    """Substitute read Var/Name references through a copy-alias e-class map (preserving Targets)."""
+    if not name_map:
+        return node
+    if node.op == "Targets":
+        return node
+    if node.op in ("Var", "Name") and node.value in name_map:
+        return IRNode(node.op, name_map[node.value], (), node.hole_type)
+    if not node.children:
+        return node
+    return IRNode(
+        node.op,
+        node.value,
+        tuple(_rewrite_ir_names(c, name_map) for c in node.children),
+        node.hole_type,
+    )
+
+
+def _egraph_canonicalize_stmt_seq(seq: Sequence[IRNode]) -> tuple[IRNode, ...]:
+    """Canonicalize a statement sequence modulo equational identities and prefix copy-alias e-classes."""
+    if not seq:
+        return ()
+    out = [egraph_canonicalize_ir(s) for s in seq]
+    if len(out) >= 2:
+        aliases = _compute_copy_alias_map(out[:-1])
+        if aliases:
+            out[-1] = egraph_canonicalize_ir(_rewrite_ir_names(out[-1], aliases))
+    return tuple(out)
+
+
+def _is_pure_copy_assign(st: IRNode) -> bool:
+    """Return True if IR statement is a pure variable-to-variable copy (`x = b`)."""
+    if st.op != "Assign" or len(st.children) != 2:
+        return False
+    tgt, rhs = st.children
+    if rhs.op not in ("Var", "Name") or not rhs.value:
+        return False
+    if tgt.op == "Targets" and len(tgt.children) == 1 and tgt.children[0].op in ("Var", "StoreName", "Name"):
+        return True
+    return tgt.op in ("Var", "StoreName", "Name") and bool(tgt.value)
+
+
+def _iter_stmt_block_paths(stmts: list[ast.stmt], path: tuple[Any, ...] = ()) -> list[tuple[tuple[Any, ...], list[ast.stmt]]]:
+    """Enumerate all mutable statement lists inside a function (top-level + nested if/for/while/with/try)."""
+    blocks: list[tuple[tuple[Any, ...], list[ast.stmt]]] = [(path, stmts)]
+    for idx, s in enumerate(stmts):
+        if isinstance(s, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+            blocks.extend(_iter_stmt_block_paths(s.body, path + (idx, "body")))
+            if s.orelse:
+                blocks.extend(_iter_stmt_block_paths(s.orelse, path + (idx, "orelse")))
+        elif isinstance(s, (ast.With, ast.AsyncWith)):
+            blocks.extend(_iter_stmt_block_paths(s.body, path + (idx, "body")))
+        elif isinstance(s, ast.Try):
+            blocks.extend(_iter_stmt_block_paths(s.body, path + (idx, "body")))
+            for h_i, h in enumerate(s.handlers):
+                blocks.extend(_iter_stmt_block_paths(h.body, path + (idx, "handlers", h_i, "body")))
+            if s.orelse:
+                blocks.extend(_iter_stmt_block_paths(s.orelse, path + (idx, "orelse")))
+            if s.finalbody:
+                blocks.extend(_iter_stmt_block_paths(s.finalbody, path + (idx, "finalbody")))
+    return blocks
+
+
+def _resolve_stmt_block_path(root_body: list[ast.stmt], path: tuple[Any, ...]) -> list[ast.stmt] | None:
+    """Resolve a block path produced by `_iter_stmt_block_paths` onto a deep-copied function body."""
+    cur: Any = root_body
+    idx = 0
+    while idx < len(path):
+        step = path[idx]
+        if isinstance(step, int):
+            if not isinstance(cur, list) or step >= len(cur):
+                return None
+            cur = cur[step]
+            idx += 1
+        elif step == "handlers":
+            h_i = path[idx + 1]
+            cur = getattr(cur, "handlers")[h_i]
+            idx += 2
+        else:
+            cur = getattr(cur, step)
+            idx += 1
+    return cur if isinstance(cur, list) else None
+
+
 def _diff_stmt_blocks(
     before_stmts: Sequence[ast.stmt],
     after_stmts: Sequence[ast.stmt],
@@ -607,6 +763,37 @@ def _diff_stmt_blocks(
                     continue
         b_slice = tuple(b_ir[i1:i2])
         a_slice = tuple(a_ir[j1:j2])
+        # Anchored Insertion Witness Extraction: when inserting a guard/statement before unchanged code,
+        # anchor to the first dependent statement referencing an inserted variable (preserving intermediate
+        # statements so Plotkin LGG automatically lifts variable-arity gaps into shared `$S*` holes!).
+        if tag == "insert" and not b_slice and a_slice and i2 < len(b_ir):
+            ins_vars: set[str] = set()
+            for n in a_slice:
+                ins_vars.update(_ir_free_names(n))
+            anchor_end = i2
+            max_look = min(len(b_ir), i2 + 6)
+            found_anchor = False
+            fallback_copy_end: int | None = None
+            for k in range(i2, max_look):
+                alias_k = _compute_copy_alias_map(b_ir[i2 : k + 1])
+                ref_k = _ir_free_names(b_ir[k])
+                resolved_k = ref_k | {alias_k[v] for v in ref_k if v in alias_k}
+                if resolved_k & ins_vars:
+                    if _is_pure_copy_assign(b_ir[k]):
+                        # Pure alias (`x = b`): record fallback, keep looking for the actual sink!
+                        if fallback_copy_end is None:
+                            fallback_copy_end = k + 1
+                        continue
+                    anchor_end = k + 1
+                    found_anchor = True
+                    break
+            if not found_anchor:
+                anchor_end = fallback_copy_end if fallback_copy_end is not None else (i2 + 1)
+            b_anchored = tuple(b_ir[i2:anchor_end])
+            a_anchored = a_slice + b_anchored
+            kind = _classify_edit_kind(b_slice, a_slice)
+            out_hunks.append((kind, b_anchored, a_anchored, context_op))
+            continue
         kind = _classify_edit_kind(b_slice, a_slice)
         out_hunks.append((kind, b_slice, a_slice, context_op))
 
@@ -896,10 +1083,31 @@ def anti_unify_semantic_witnesses(
     *,
     min_concrete_anchors: int = 2,
 ) -> SemanticEditRule | None:
-    """Variable-arity Plotkin LGG over two SemanticEditWitnesses (ZERO arity-equality refusal!)."""
+    """Variable-arity Plotkin LGG over two SemanticEditWitnesses (exact + E-Graph modulo copy/equational theory)."""
     state = _PlotkinState()
     before_pat = plotkin_lgg_sequence(w1.before_ir, w2.before_ir, state)
     after_tpl = plotkin_lgg_sequence(w1.after_ir, w2.after_ir, state)
+
+    raw_b_holes = set().union(*(n.hole_names() for n in before_pat)) if before_pat else set()
+    raw_a_holes = set().union(*(n.hole_names() for n in after_tpl)) if after_tpl else set()
+    raw_unbound = len(raw_a_holes - raw_b_holes)
+    raw_concrete = sum(n.concrete_nodes() for n in (*before_pat, *after_tpl))
+    # E-Graph Modulo-Theory LGG (MIT PLDI-2026 E-Stitch): try canonical e-class representatives
+    # and adopt them when they reduce unbound template holes OR strictly increase concrete anchors!
+    cb1 = _egraph_canonicalize_stmt_seq(w1.before_ir)
+    cb2 = _egraph_canonicalize_stmt_seq(w2.before_ir)
+    ca1 = _egraph_canonicalize_stmt_seq(w1.after_ir)
+    ca2 = _egraph_canonicalize_stmt_seq(w2.after_ir)
+    if (cb1, cb2, ca1, ca2) != (w1.before_ir, w2.before_ir, w1.after_ir, w2.after_ir):
+        st_eq = _PlotkinState()
+        bp_eq = plotkin_lgg_sequence(cb1, cb2, st_eq)
+        at_eq = plotkin_lgg_sequence(ca1, ca2, st_eq)
+        eq_b_holes = set().union(*(n.hole_names() for n in bp_eq)) if bp_eq else set()
+        eq_a_holes = set().union(*(n.hole_names() for n in at_eq)) if at_eq else set()
+        eq_unbound = len(eq_a_holes - eq_b_holes)
+        eq_concrete = sum(n.concrete_nodes() for n in (*bp_eq, *at_eq))
+        if eq_unbound < raw_unbound or (eq_unbound == raw_unbound and eq_concrete > raw_concrete):
+            before_pat, after_tpl = bp_eq, at_eq
 
     all_nodes = (*before_pat, *after_tpl)
     if not all_nodes:
@@ -1049,13 +1257,21 @@ def instantiate_ir_template(template: IRNode, bindings: Mapping[str, IRNode]) ->
 
 
 def rule_matches_witness(rule: SemanticEditRule, witness: SemanticEditWitness) -> tuple[bool, dict[str, IRNode]]:
-    """Check whether a generalized SemanticEditRule compresses/matches a concrete witness."""
+    """Check whether a generalized SemanticEditRule compresses/matches a concrete witness (exact or modulo e-graph)."""
     bindings: dict[str, IRNode] = {}
-    if not unify_ir_sequence(rule.before_pattern, witness.before_ir, bindings):
-        return False, {}
-    if not unify_ir_sequence(rule.after_template, witness.after_ir, bindings):
-        return False, {}
-    return True, bindings
+    if unify_ir_sequence(rule.before_pattern, witness.before_ir, bindings) and unify_ir_sequence(
+        rule.after_template, witness.after_ir, bindings
+    ):
+        return True, bindings
+    # E-Graph Modulo-Theory fallback: canonicalize both pattern and witness modulo equational theory
+    cb_pat = tuple(egraph_canonicalize_ir(n) for n in rule.before_pattern)
+    ca_tpl = tuple(egraph_canonicalize_ir(n) for n in rule.after_template)
+    cb_wit = tuple(egraph_canonicalize_ir(n) for n in witness.before_ir)
+    ca_wit = tuple(egraph_canonicalize_ir(n) for n in witness.after_ir)
+    bindings_eq: dict[str, IRNode] = {}
+    if unify_ir_sequence(cb_pat, cb_wit, bindings_eq) and unify_ir_sequence(ca_tpl, ca_wit, bindings_eq):
+        return True, bindings_eq
+    return False, {}
 
 
 def apply_semantic_edit_rule_to_source(
@@ -1065,7 +1281,7 @@ def apply_semantic_edit_rule_to_source(
     target_function: str | None = None,
     extra_bindings: Mapping[str, IRNode] | None = None,
 ) -> list[dict[str, Any]]:
-    """Apply a generalized SemanticEditRule to candidate sites in `target_source` (returns concrete patched sources)."""
+    """Apply a generalized SemanticEditRule to candidate sites in `target_source` (exact + E-Graph modulo copy/equational theory)."""
     try:
         tree = ast.parse(target_source)
     except SyntaxError:
@@ -1079,74 +1295,166 @@ def apply_semantic_edit_rule_to_source(
     if not has_non_star_before:
         return []
 
+    canon_before_pat = tuple(egraph_canonicalize_ir(n) for n in rule.before_pattern)
+
+    is_cond_rule = (
+        len(rule.before_pattern) == 1
+        and len(rule.after_template) == 1
+        and rule.before_pattern[0].op == "Cond"
+        and rule.after_template[0].op == "Cond"
+    )
+
     for fname, fn_node in funcs.items():
         if target_function and fname != target_function and not fname.endswith(f".{target_function}"):
             continue
-        body_ir = [ast_to_ir(s) for s in fn_node.body]
-        # Try sliding contiguous windows (or full body when variadic)
-        n_b = len(body_ir)
-        windows: list[tuple[int, int]] = []
-        if any(p.op == "HoleStar" for p in rule.before_pattern):
-            windows.append((0, n_b))
-            for i in range(n_b):
-                for j in range(i + 1, min(n_b, i + 5) + 1):
-                    windows.append((i, j))
-        else:
-            k = len(rule.before_pattern)
-            for i in range(max(0, n_b - k + 1)):
-                windows.append((i, i + k))
 
-        for wi, wj in windows:
-            bmap: dict[str, IRNode] = dict(extra_bindings or {})
-            if not unify_ir_sequence(rule.before_pattern, body_ir[wi:wj], bmap):
+        # Fast path for pure condition-rewrite rules (`COND_REWRITE`) on any `if` test inside the function
+        if is_cond_rule:
+            b_pat = rule.before_pattern[0]
+            cb_pat = canon_before_pat[0]
+            a_tpl = rule.after_template[0]
+            for blk_path, blk_stmts in _iter_stmt_block_paths(fn_node.body):
+                for s_idx, stmt in enumerate(blk_stmts):
+                    if not isinstance(stmt, ast.If):
+                        continue
+                    cond_ir = IRNode("Cond", "", (ast_to_ir(stmt.test),))
+                    bmap: dict[str, IRNode] = dict(extra_bindings or {})
+                    matched = unify_ir_pattern(b_pat, cond_ir, bmap)
+                    if not matched:
+                        bmap_eq: dict[str, IRNode] = dict(extra_bindings or {})
+                        if unify_ir_pattern(cb_pat, egraph_canonicalize_ir(cond_ir), bmap_eq):
+                            bmap = bmap_eq
+                            matched = True
+                    if not matched:
+                        continue
+                    inst = instantiate_ir_template(a_tpl, bmap)
+                    if inst.hole_names() or not inst.children:
+                        continue
+                    new_test = ir_to_ast(inst.children[0])
+                    if not isinstance(new_test, ast.expr):
+                        continue
+                    tree_copy = copy.deepcopy(tree)
+                    f_copy = _collect_functions(tree_copy).get(fname)
+                    if f_copy is None:
+                        continue
+                    blk_copy = _resolve_stmt_block_path(f_copy.body, blk_path)
+                    if blk_copy is None or s_idx >= len(blk_copy) or not isinstance(blk_copy[s_idx], ast.If):
+                        continue
+                    blk_copy[s_idx].test = new_test
+                    ast.fix_missing_locations(tree_copy)
+                    try:
+                        patched = ast.unparse(tree_copy)
+                    except Exception:
+                        continue
+                    if patched != target_source and patched not in seen_srcs:
+                        seen_srcs.add(patched)
+                        candidates.append(
+                            {
+                                "rule_id": rule.rule_id,
+                                "function": fname,
+                                "window": [s_idx, s_idx + 1],
+                                "patched_source": patched,
+                                "bindings": {k: v.canonical_str()[:64] for k, v in bmap.items() if not k.endswith("*")},
+                            }
+                        )
+                    if len(candidates) >= 8:
+                        return candidates
+            continue
+
+        # General statement-block matching across top-level AND nested blocks (`If`, `For`, `While`, `With`, `Try`)
+        for blk_path, blk_stmts in _iter_stmt_block_paths(fn_node.body):
+            body_ir = [ast_to_ir(s) for s in blk_stmts]
+            n_b = len(body_ir)
+            if n_b == 0:
                 continue
-            # Instantiate `after_template`
-            new_ir_stmts: list[IRNode] = []
-            for tnode in rule.after_template:
-                inst = instantiate_ir_template(tnode, bmap)
-                if inst.op == "SeqSlice":
-                    new_ir_stmts.extend(inst.children)
-                else:
-                    new_ir_stmts.append(inst)
-            # Reject if any unbound holes remain in instantiated after-sequence
-            if any(n.hole_names() for n in new_ir_stmts):
-                continue
-            # Lower instantiated IR back to Python AST statements
-            ast_stmts: list[ast.stmt] = []
-            ok_lower = True
-            for n in new_ir_stmts:
-                a_n = ir_to_ast(n)
-                if not isinstance(a_n, ast.stmt):
-                    ok_lower = False
-                    break
-                ast_stmts.append(a_n)
-            if not ok_lower:
-                continue
-            tree_copy = copy.deepcopy(tree)
-            f_copy = _collect_functions(tree_copy).get(fname)
-            if f_copy is None:
-                continue
-            f_copy.body[wi:wj] = ast_stmts
-            if not f_copy.body:
-                f_copy.body = [ast.Pass()]
-            ast.fix_missing_locations(tree_copy)
-            try:
-                patched = ast.unparse(tree_copy)
-            except Exception:
-                continue
-            if patched != target_source and patched not in seen_srcs:
-                seen_srcs.add(patched)
-                candidates.append(
-                    {
-                        "rule_id": rule.rule_id,
-                        "function": fname,
-                        "window": [wi, wj],
-                        "patched_source": patched,
-                        "bindings": {k: v.canonical_str()[:64] for k, v in bmap.items() if not k.endswith("*")},
-                    }
-                )
-            if len(candidates) >= 8:
-                return candidates
+            windows: list[tuple[int, int]] = []
+            if any(p.op == "HoleStar" for p in rule.before_pattern):
+                windows.append((0, n_b))
+                for i in range(n_b):
+                    for j in range(i + 1, min(n_b, i + 6) + 1):
+                        windows.append((i, j))
+            else:
+                k = len(rule.before_pattern)
+                for i in range(max(0, n_b - k + 1)):
+                    windows.append((i, i + k))
+
+            for wi, wj in windows:
+                raw_slice = body_ir[wi:wj]
+                bmap = dict(extra_bindings or {})
+                matched = unify_ir_sequence(rule.before_pattern, raw_slice, bmap)
+                if not matched:
+                    # E-Graph Modulo-Theory & Copy-Alias E-Class Matching:
+                    # Resolve pure local alias chains (`y = c; z = y` -> `c`) AND equational identities
+                    # while preserving the raw un-rewritten statements for any `$S*` SeqSlice!
+                    alias_map = _compute_copy_alias_map(body_ir[:wj])
+                    canon_slice = [
+                        egraph_canonicalize_ir(_rewrite_ir_names(st, alias_map)) for st in raw_slice
+                    ]
+                    bmap_eq = dict(extra_bindings or {})
+                    if unify_ir_sequence(canon_before_pat, canon_slice, bmap_eq):
+                        if any(k.endswith("*") for k in bmap_eq):
+                            raw_idx = 0
+                            for pat_n in canon_before_pat:
+                                if pat_n.op == "HoleStar" and pat_n.value in bmap_eq:
+                                    sl_len = len(bmap_eq[pat_n.value].children)
+                                    bmap_eq[pat_n.value] = IRNode(
+                                        "SeqSlice", "", tuple(raw_slice[raw_idx : raw_idx + sl_len])
+                                    )
+                                    raw_idx += sl_len
+                                else:
+                                    raw_idx += 1
+                        bmap = bmap_eq
+                        matched = True
+                if not matched:
+                    continue
+                # Instantiate `after_template`
+                new_ir_stmts: list[IRNode] = []
+                for tnode in rule.after_template:
+                    inst = instantiate_ir_template(tnode, bmap)
+                    if inst.op == "SeqSlice":
+                        new_ir_stmts.extend(inst.children)
+                    else:
+                        new_ir_stmts.append(inst)
+                if any(n.hole_names() for n in new_ir_stmts):
+                    continue
+                ast_stmts: list[ast.stmt] = []
+                ok_lower = True
+                for n in new_ir_stmts:
+                    a_n = ir_to_ast(n)
+                    if not isinstance(a_n, ast.stmt):
+                        ok_lower = False
+                        break
+                    ast_stmts.append(a_n)
+                if not ok_lower:
+                    continue
+                tree_copy = copy.deepcopy(tree)
+                f_copy = _collect_functions(tree_copy).get(fname)
+                if f_copy is None:
+                    continue
+                blk_copy = _resolve_stmt_block_path(f_copy.body, blk_path)
+                if blk_copy is None:
+                    continue
+                blk_copy[wi:wj] = ast_stmts
+                if not blk_copy:
+                    blk_copy[:] = [ast.Pass()]
+                ast.fix_missing_locations(tree_copy)
+                try:
+                    patched = ast.unparse(tree_copy)
+                except Exception:
+                    continue
+                if patched != target_source and patched not in seen_srcs:
+                    seen_srcs.add(patched)
+                    candidates.append(
+                        {
+                            "rule_id": rule.rule_id,
+                            "function": fname,
+                            "window": [wi, wj],
+                            "patched_source": patched,
+                            "bindings": {k: v.canonical_str()[:64] for k, v in bmap.items() if not k.endswith("*")},
+                        }
+                    )
+                if len(candidates) >= 8:
+                    return candidates
     return candidates
 
 

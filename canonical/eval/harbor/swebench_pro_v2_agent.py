@@ -489,16 +489,20 @@ def run_engine_on_tree(
                         r_spine = _spine.repair_repo_fast(
                             tree,
                             instruction[:40000],
-                            max_files=3,
-                            max_candidates=160,
-                            timeout_s=0.12,
+                            max_files=5,
+                            max_candidates=200,
+                            timeout_s=0.35,
                             apply_patch=False,
+                            verify_neighbor_tests=True,
+                            allow_multifile=True,
                         )
                         if r_spine.get("repaired") and r_spine.get("patched_files"):
                             result = {
                                 "status": str(r_spine.get("method") or "UNIFIED_FAST_SPINE_REPAIRED"),
                                 "pass": True,
                                 "patch": dict(r_spine.get("patched_files") or {}),
+                                "neighbor_test_gate": r_spine.get("neighbor_test_gate"),
+                                "stats": r_spine.get("stats"),
                                 "explanation": (
                                     f"UnifiedFastSpine verified fix ({r_spine.get('rule')}) on "
                                     f"{r_spine.get('patched_file')}"

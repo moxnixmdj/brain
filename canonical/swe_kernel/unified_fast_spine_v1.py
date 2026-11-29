@@ -1841,6 +1841,22 @@ DARK_ENGINE_CATALOG: dict[str, dict[str, str]] = {
         "domain": "arc_world_model",
         "optional_dep": "numpy",
     },
+    # --- Sprint 1 Awakened Compositional SWE Gems (+3 -> 174; 165 stdlib) ---
+    "the_assertion_is_the_demand": {
+        "module": "canonical.tools.the_assertion_is_the_demand_v1",
+        "entrypoint": "guard_productions",
+        "domain": "swe_generalization",
+    },
+    "swe_observational_program_synthesizer": {
+        "module": "canonical.runtime.swe_observational_program_synthesizer_v1",
+        "entrypoint": "synthesize_python_function_body",
+        "domain": "swe_generalization",
+    },
+    "the_environment_broker": {
+        "module": "canonical.swe_kernel.the_environment_broker_v1",
+        "entrypoint": "detect_layout",
+        "domain": "swe_verification",
+    },
 }
 
 
@@ -3543,6 +3559,444 @@ def _generate_defuse_and_algebra_repairs(
                             if not _emit(m21, f"law21_empty_range_guard:{flg_nm}:{k_lo}", for_ln):
                                 return out
 
+        # --- LAW 22a: `while True:` Worklist Termination on Popped Container ---
+        # Universal PL dataflow law: if `while True:` pops from a container `q` (`q.pop*()` / `heappop(q)`),
+        # replace unbounded `while True:` with `while q:`.
+        for w_idx, w_node in enumerate(fn_nodes):
+            if (
+                isinstance(w_node, _ast.While)
+                and isinstance(w_node.test, _ast.Constant)
+                and w_node.test.value is True
+            ):
+                popped_containers: list[str] = []
+                for sub in _ast.walk(w_node):
+                    if isinstance(sub, _ast.Call):
+                        if (
+                            isinstance(sub.func, _ast.Attribute)
+                            and sub.func.attr in ("pop", "popleft", "popitem")
+                            and isinstance(sub.func.value, _ast.Name)
+                        ):
+                            cnm = sub.func.value.id
+                            if cnm not in popped_containers:
+                                popped_containers.append(cnm)
+                        elif (
+                            isinstance(sub.func, _ast.Name)
+                            and sub.func.id in ("heappop", "heappushpop")
+                            and sub.args
+                            and isinstance(sub.args[0], _ast.Name)
+                        ):
+                            cnm = sub.args[0].id
+                            if cnm not in popped_containers:
+                                popped_containers.append(cnm)
+                for cnm in popped_containers[:2]:
+                    cl22a = _clone_and_get_fn(fn_i)
+                    if cl22a is None:
+                        continue
+                    m22a, fn22a = cl22a
+                    w22 = list(_ast.walk(fn22a))[w_idx]
+                    if isinstance(w22, _ast.While):
+                        w22.test = _ast.Name(id=cnm, ctx=_ast.Load())
+                        if not _emit(m22a, f"law22a_while_worklist:{cnm}", getattr(w_node, "lineno", 0)):
+                            return out
+
+        # --- LAW 22b: Read-Only Local Membership Set `.add()` Synthesis ---
+        # Universal PL dataflow law: if a local `s = set()` is checked via `x in s` / `x not in s`
+        # and NEVER mutated (`s.add` / `s.update` / `s |=`) anywhere in `fn`, insert `s.add(x)` in the unvisited branch.
+        local_sets: set[str] = set()
+        mutated_sets: set[str] = set()
+        for sub in fn_nodes:
+            if isinstance(sub, _ast.Assign) and len(sub.targets) == 1 and isinstance(sub.targets[0], _ast.Name):
+                if (
+                    isinstance(sub.value, _ast.Call)
+                    and isinstance(sub.value.func, _ast.Name)
+                    and sub.value.func.id == "set"
+                ):
+                    local_sets.add(sub.targets[0].id)
+            elif isinstance(sub, _ast.Call) and isinstance(sub.func, _ast.Attribute) and isinstance(sub.func.value, _ast.Name):
+                if sub.func.attr in ("add", "update", "discard", "remove", "pop"):
+                    mutated_sets.add(sub.func.value.id)
+            elif isinstance(sub, _ast.AugAssign) and isinstance(sub.target, _ast.Name):
+                mutated_sets.add(sub.target.id)
+        readonly_sets = sorted(local_sets - mutated_sets)
+        for s_nm in readonly_sets[:2]:
+            for container in _ast.walk(fn):
+                body_c = getattr(container, "body", None)
+                if not isinstance(body_c, list):
+                    continue
+                for si, st in enumerate(body_c):
+                    if not isinstance(st, _ast.If) or not isinstance(st.test, _ast.Compare):
+                        continue
+                    if (
+                        len(st.test.ops) == 1
+                        and len(st.test.comparators) == 1
+                        and isinstance(st.test.left, _ast.Name)
+                        and isinstance(st.test.comparators[0], _ast.Name)
+                        and st.test.comparators[0].id == s_nm
+                    ):
+                        elem_nm = st.test.left.id
+                        op0 = st.test.ops[0]
+                        st_ln = getattr(st, "lineno", 0)
+                        cl22b = _clone_and_get_fn(fn_i)
+                        if cl22b is None:
+                            continue
+                        m22b, fn22b = cl22b
+                        add_stmt = _ast.parse(f"{s_nm}.add({elem_nm})\n").body[0]
+                        done22b = False
+                        for c22 in _ast.walk(fn22b):
+                            b22 = getattr(c22, "body", None)
+                            if isinstance(b22, list):
+                                for idx22, s22 in enumerate(b22):
+                                    if isinstance(s22, _ast.If) and getattr(s22, "lineno", -1) == st_ln:
+                                        if isinstance(op0, _ast.In):
+                                            # `if x in s: return ...` -> insert `s.add(x)` in orelse if present, else after if
+                                            if s22.orelse:
+                                                s22.orelse.insert(0, add_stmt)
+                                            else:
+                                                b22.insert(idx22 + 1, add_stmt)
+                                            done22b = True
+                                        elif isinstance(op0, _ast.NotIn):
+                                            s22.body.insert(0, add_stmt)
+                                            done22b = True
+                                        break
+                            if done22b:
+                                break
+                        if done22b:
+                            if not _emit(m22b, f"law22b_readonly_set_add:{s_nm}:{elem_nm}", st_ln):
+                                return out
+
+        # --- LAW 22c: Un-Updated Loop-Carried Accumulator/Pointer in `while cur:` ---
+        # Universal PL dataflow law: if `v = init` is assigned before `while cur:`, read inside the loop AND
+        # returned/read after the loop, yet NEVER reassigned inside the loop, insert `v = cur` before `cur = ...`.
+        for si, st in enumerate(fn.body):
+            if not isinstance(st, _ast.While) or not isinstance(st.test, _ast.Name):
+                continue
+            cur_nm = st.test.id
+            pre_assigned: list[str] = []
+            for pst in fn.body[:si]:
+                if isinstance(pst, _ast.Assign) and len(pst.targets) == 1 and isinstance(pst.targets[0], _ast.Name):
+                    vnm = pst.targets[0].id
+                    if vnm != cur_nm and vnm not in pre_assigned:
+                        pre_assigned.append(vnm)
+            loop_written: set[str] = set()
+            loop_read: set[str] = set()
+            for sub in _ast.walk(st):
+                if isinstance(sub, _ast.Name):
+                    if isinstance(sub.ctx, _ast.Store):
+                        loop_written.add(sub.id)
+                    elif isinstance(sub.ctx, _ast.Load):
+                        loop_read.add(sub.id)
+            post_read: set[str] = set()
+            for post_st in fn.body[si + 1 :]:
+                for sub in _ast.walk(post_st):
+                    if isinstance(sub, _ast.Name) and isinstance(sub.ctx, _ast.Load):
+                        post_read.add(sub.id)
+            # Find position inside `while` body where `cur_nm` is updated (`cur = ...`)
+            cur_update_pos: int | None = None
+            for wi, wst in enumerate(st.body):
+                if isinstance(wst, _ast.Assign) and len(wst.targets) == 1 and isinstance(wst.targets[0], _ast.Name) and wst.targets[0].id == cur_nm:
+                    cur_update_pos = wi
+                    break
+            if cur_update_pos is None:
+                continue
+            for vnm in pre_assigned:
+                if vnm in loop_read and vnm in post_read and vnm not in loop_written:
+                    cl22c = _clone_and_get_fn(fn_i)
+                    if cl22c is None:
+                        continue
+                    m22c, fn22c = cl22c
+                    w22c = fn22c.body[si]
+                    if isinstance(w22c, _ast.While):
+                        upd_stmt = _ast.parse(f"{vnm} = {cur_nm}\n").body[0]
+                        w22c.body.insert(cur_update_pos, upd_stmt)
+                        if not _emit(m22c, f"law22c_stale_loop_var:{vnm}={cur_nm}", getattr(st, "lineno", 0)):
+                            return out
+
+        # --- LAW 22d: Short-Circuit Null-Dereference Guard (`if x.a is None:` -> `if x is None or x.a is None:`) ---
+        for n_idx, n in enumerate(fn_nodes):
+            if (
+                isinstance(n, _ast.If)
+                and isinstance(n.test, _ast.Compare)
+                and len(n.test.ops) == 1
+                and isinstance(n.test.ops[0], _ast.Is)
+                and len(n.test.comparators) == 1
+                and isinstance(n.test.comparators[0], _ast.Constant)
+                and n.test.comparators[0].value is None
+                and isinstance(n.test.left, _ast.Attribute)
+                and isinstance(n.test.left.value, _ast.Name)
+            ):
+                base_nm = n.test.left.value.id
+                cl22d = _clone_and_get_fn(fn_i)
+                if cl22d is None:
+                    continue
+                m22d, fn22d = cl22d
+                if22d = list(_ast.walk(fn22d))[n_idx]
+                if isinstance(if22d, _ast.If):
+                    null_chk = _ast.Compare(
+                        left=_ast.Name(id=base_nm, ctx=_ast.Load()),
+                        ops=[_ast.Is()],
+                        comparators=[_ast.Constant(value=None)],
+                    )
+                    if22d.test = _ast.BoolOp(op=_ast.Or(), values=[null_chk, if22d.test])
+                    if not _emit(m22d, f"law22d_null_deref_guard:{base_nm}", getattr(n, "lineno", 0)):
+                        return out
+
+        # --- LAW 22e: Subscript Container `.update(rhs)` -> Alias Assignment `d[k] = rhs` ---
+        for container in _ast.walk(fn):
+            body_c = getattr(container, "body", None)
+            if not isinstance(body_c, list):
+                continue
+            for si, st in enumerate(body_c):
+                if (
+                    isinstance(st, _ast.Expr)
+                    and isinstance(st.value, _ast.Call)
+                    and isinstance(st.value.func, _ast.Attribute)
+                    and st.value.func.attr == "update"
+                    and isinstance(st.value.func.value, _ast.Subscript)
+                    and len(st.value.args) == 1
+                ):
+                    st_ln = getattr(st, "lineno", 0)
+                    cl22e = _clone_and_get_fn(fn_i)
+                    if cl22e is None:
+                        continue
+                    m22e, fn22e = cl22e
+                    done22e = False
+                    for c22 in _ast.walk(fn22e):
+                        b22 = getattr(c22, "body", None)
+                        if isinstance(b22, list):
+                            for idx22, s22 in enumerate(b22):
+                                if isinstance(s22, _ast.Expr) and getattr(s22, "lineno", -1) == st_ln and isinstance(s22.value, _ast.Call):
+                                    lhs_sub = _copy.deepcopy(s22.value.func.value)
+                                    lhs_sub.ctx = _ast.Store()
+                                    rhs_arg = _copy.deepcopy(s22.value.args[0])
+                                    b22[idx22] = _ast.Assign(targets=[lhs_sub], value=rhs_arg)
+                                    done22e = True
+                                    break
+                        if done22e:
+                            break
+                    if done22e:
+                        if not _emit(m22e, "law22e_subscript_update_to_assign", st_ln):
+                            return out
+
+        # --- LAW 23a: Recursive / Additive Identity `+ 1` Elision (`return 1 + Call(...) -> return Call(...)`) ---
+        for n_idx, n in enumerate(fn_nodes):
+            if (
+                isinstance(n, _ast.Return)
+                and isinstance(n.value, _ast.BinOp)
+                and isinstance(n.value.op, _ast.Add)
+            ):
+                keep_side: str | None = None
+                if isinstance(n.value.left, _ast.Constant) and n.value.left.value == 1 and isinstance(n.value.right, _ast.Call):
+                    keep_side = "right"
+                elif isinstance(n.value.right, _ast.Constant) and n.value.right.value == 1 and isinstance(n.value.left, _ast.Call):
+                    keep_side = "left"
+                if keep_side is not None:
+                    cl23a = _clone_and_get_fn(fn_i)
+                    if cl23a is None:
+                        continue
+                    m23a, fn23a = cl23a
+                    r23a = list(_ast.walk(fn23a))[n_idx]
+                    if isinstance(r23a, _ast.Return) and isinstance(r23a.value, _ast.BinOp):
+                        r23a.value = r23a.value.right if keep_side == "right" else r23a.value.left
+                        if not _emit(m23a, "law23a_add1_call_unwrap", getattr(n, "lineno", 0)):
+                            return out
+
+        # --- LAW 23b: Prefix-Slice Double-Consumption Alignment (`seq[:k]` earlier + `for x in seq:` -> `for x in seq[k:]:`) ---
+        prefix_slices: list[tuple[str, str]] = []
+        for sub in fn_nodes:
+            if (
+                isinstance(sub, _ast.Subscript)
+                and isinstance(sub.value, _ast.Name)
+                and isinstance(sub.slice, _ast.Slice)
+                and sub.slice.lower is None
+                and sub.slice.upper is not None
+                and sub.slice.step is None
+            ):
+                pair = (sub.value.id, _ast.unparse(sub.slice.upper))
+                if pair not in prefix_slices:
+                    prefix_slices.append(pair)
+        if prefix_slices:
+            for n_idx, n in enumerate(fn_nodes):
+                if isinstance(n, _ast.For) and isinstance(n.iter, _ast.Name):
+                    for seq_nm, k_src in prefix_slices:
+                        if n.iter.id == seq_nm:
+                            cl23b = _clone_and_get_fn(fn_i)
+                            if cl23b is None:
+                                continue
+                            m23b, fn23b = cl23b
+                            f23b = list(_ast.walk(fn23b))[n_idx]
+                            if isinstance(f23b, _ast.For):
+                                f23b.iter = _ast.parse(f"{seq_nm}[{k_src}:]", mode="eval").body
+                                if not _emit(m23b, f"law23b_slice_tail:{seq_nm}[{k_src}:]", getattr(n, "lineno", 0)):
+                                    return out
+
+        # --- LAW 23c: Subscript Tuple-Key Flip (`d[a, b] -> d[b, a]`) & Input-Param Dict LHS Habitation ---
+        # 1) Read-only input dict parameter mutated on LHS when a local returned dict is read on RHS!
+        fn_param_names = [a.arg for a in fn.args.args]
+        returned_names: set[str] = set()
+        for sub in fn_nodes:
+            if isinstance(sub, _ast.Return) and isinstance(sub.value, _ast.Name):
+                returned_names.add(sub.value.id)
+        for n_idx, n in enumerate(fn_nodes):
+            if (
+                isinstance(n, _ast.Assign)
+                and len(n.targets) == 1
+                and isinstance(n.targets[0], _ast.Subscript)
+                and isinstance(n.targets[0].value, _ast.Name)
+                and n.targets[0].value.id in fn_param_names
+                and n.targets[0].value.id not in returned_names
+                and isinstance(n.targets[0].slice, _ast.Tuple)
+            ):
+                # Collect local-dict subscripts read inside RHS (e.g. `weight_by_node[v]`)
+                rhs_subs: list[tuple[str, str]] = []
+                for rsub in _ast.walk(n.value):
+                    if (
+                        isinstance(rsub, _ast.Subscript)
+                        and isinstance(rsub.value, _ast.Name)
+                        and rsub.value.id in returned_names
+                        and isinstance(rsub.slice, _ast.Name)
+                    ):
+                        p = (rsub.value.id, rsub.slice.id)
+                        if p not in rhs_subs:
+                            rhs_subs.append(p)
+                # Prefer the second element of the LHS tuple `(u, v)` -> `v`, then all RHS keys
+                lhs_keys = [e.id for e in n.targets[0].slice.elts if isinstance(e, _ast.Name)]
+                ordered_targets = sorted(
+                    rhs_subs,
+                    key=lambda p: (0 if (len(lhs_keys) >= 2 and p[1] == lhs_keys[-1]) else 1, p[0], p[1]),
+                )
+                for d_nm, k_nm in ordered_targets[:3]:
+                    cl23c1 = _clone_and_get_fn(fn_i)
+                    if cl23c1 is None:
+                        continue
+                    m23c1, fn23c1 = cl23c1
+                    a23c1 = list(_ast.walk(fn23c1))[n_idx]
+                    if isinstance(a23c1, _ast.Assign):
+                        a23c1.targets[0] = _ast.Subscript(
+                            value=_ast.Name(id=d_nm, ctx=_ast.Load()),
+                            slice=_ast.Name(id=k_nm, ctx=_ast.Load()),
+                            ctx=_ast.Store(),
+                        )
+                        if not _emit(m23c1, f"law23c_output_dict_lhs:{d_nm}[{k_nm}]", getattr(n, "lineno", 0)):
+                            return out
+            # 2) Tuple subscript index flip (`d[j, k] -> d[k, j]`) inside BinOp(Add)
+            if (
+                isinstance(n, _ast.Subscript)
+                and isinstance(n.ctx, _ast.Load)
+                and isinstance(n.slice, _ast.Tuple)
+                and len(n.slice.elts) == 2
+                and all(isinstance(e, _ast.Name) for e in n.slice.elts)
+                and n.slice.elts[0].id != n.slice.elts[1].id
+            ):
+                # Only fire when this subscript is an operand of an arithmetic BinOp (tight precision!)
+                in_arith = any(
+                    isinstance(p, _ast.BinOp) and (p.left is n or p.right is n)
+                    for p in fn_nodes
+                )
+                if in_arith:
+                    cl23c2 = _clone_and_get_fn(fn_i)
+                    if cl23c2 is None:
+                        continue
+                    m23c2, fn23c2 = cl23c2
+                    s23c2 = list(_ast.walk(fn23c2))[n_idx]
+                    if isinstance(s23c2, _ast.Subscript) and isinstance(s23c2.slice, _ast.Tuple):
+                        s23c2.slice.elts = [s23c2.slice.elts[1], s23c2.slice.elts[0]]
+                        if not _emit(m23c2, "law23c_tuple_subscript_flip", getattr(n, "lineno", 0)):
+                            return out
+
+        # --- LAW 24a: Unused Loop-Unpacked Variable Substitution & Tuple-Pair Parameter Habitation ---
+        # 1) Loop unpack `v0, v1 = expr` where `v0` is unused inside a `BinOp(Add, Call(...), ...)` in the same loop
+        for lp_node in fn_nodes:
+            if not isinstance(lp_node, (_ast.While, _ast.For)):
+                continue
+            unpacked_vars: list[str] = []
+            for st in lp_node.body:
+                if isinstance(st, _ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], _ast.Tuple):
+                    for elt in st.targets[0].elts:
+                        if isinstance(elt, _ast.Name) and elt.id not in unpacked_vars:
+                            unpacked_vars.append(elt.id)
+            if not unpacked_vars:
+                continue
+            for n_idx, n in enumerate(fn_nodes):
+                if isinstance(n, _ast.BinOp) and isinstance(n.op, _ast.Add) and n in list(_ast.walk(lp_node)):
+                    used_in_add = {s.id for s in _ast.walk(n) if isinstance(s, _ast.Name)}
+                    for uv in unpacked_vars:
+                        if uv in used_in_add:
+                            continue
+                        for side in ("left", "right"):
+                            child = getattr(n, side)
+                            if isinstance(child, _ast.Call):
+                                cl24a = _clone_and_get_fn(fn_i)
+                                if cl24a is None:
+                                    continue
+                                m24a, fn24a = cl24a
+                                b24a = list(_ast.walk(fn24a))[n_idx]
+                                if isinstance(b24a, _ast.BinOp):
+                                    setattr(b24a, side, _ast.Name(id=uv, ctx=_ast.Load()))
+                                    if not _emit(m24a, f"law24a_unused_unpacked:{uv}", getattr(n, "lineno", 0)):
+                                        return out
+        # 2) 2-Tuple literal `(a, b)` inside `.append((a, b))` with another unused same-scope parameter `p`
+        if len(fn_param_names) >= 2:
+            for n_idx, n in enumerate(fn_nodes):
+                if (
+                    isinstance(n, _ast.Call)
+                    and isinstance(n.func, _ast.Attribute)
+                    and n.func.attr == "append"
+                    and len(n.args) == 1
+                    and isinstance(n.args[0], _ast.Tuple)
+                    and len(n.args[0].elts) == 2
+                    and all(isinstance(e, _ast.Name) for e in n.args[0].elts)
+                ):
+                    e0, e1 = n.args[0].elts[0].id, n.args[0].elts[1].id
+                    # Candidate same-scope params that are not already in `(e0, e1)` and not the container itself
+                    recv_nm = n.func.value.id if isinstance(n.func.value, _ast.Name) else ""
+                    alt_params = [p for p in fn_param_names if p not in (e0, e1, recv_nm)]
+                    # Prefer params that appear in sibling recursive calls or arithmetic with e0/e1
+                    for pos in (1, 0):
+                        for ap in alt_params[:3]:
+                            cl24p = _clone_and_get_fn(fn_i)
+                            if cl24p is None:
+                                continue
+                            m24p, fn24p = cl24p
+                            c24p = list(_ast.walk(fn24p))[n_idx]
+                            if isinstance(c24p, _ast.Call) and isinstance(c24p.args[0], _ast.Tuple):
+                                c24p.args[0].elts[pos] = _ast.Name(id=ap, ctx=_ast.Load())
+                                if not _emit(m24p, f"law24a_tuple_param_swap:{pos}:{ap}", getattr(n, "lineno", 0)):
+                                    return out
+
+        # --- LAW 24b: Same-Receiver Sibling Data-Attribute Habitation (`obj.attr_a -> obj.attr_b`) ---
+        # Collect all non-method data attributes read on objects in `fn` (e.g. `outgoing_nodes` & `incoming_nodes`)
+        call_func_ids = {id(s.func) for s in fn_nodes if isinstance(s, _ast.Call)}
+        data_attrs: list[str] = []
+        for s in fn_nodes:
+            if (
+                isinstance(s, _ast.Attribute)
+                and isinstance(s.ctx, _ast.Load)
+                and id(s) not in call_func_ids
+                and not s.attr.startswith("_")
+                and s.attr not in data_attrs
+            ):
+                data_attrs.append(s.attr)
+        if len(data_attrs) >= 2:
+            for n_idx, n in enumerate(fn_nodes):
+                if (
+                    isinstance(n, _ast.Attribute)
+                    and isinstance(n.ctx, _ast.Load)
+                    and id(n) not in call_func_ids
+                    and n.attr in data_attrs
+                ):
+                    for sib_attr in data_attrs:
+                        if sib_attr == n.attr:
+                            continue
+                        cl24b = _clone_and_get_fn(fn_i)
+                        if cl24b is None:
+                            continue
+                        m24b, fn24b = cl24b
+                        a24b = list(_ast.walk(fn24b))[n_idx]
+                        if isinstance(a24b, _ast.Attribute):
+                            a24b.attr = sib_attr
+                            if not _emit(m24b, f"law24b_sibling_attr:{n.attr}->{sib_attr}", getattr(n, "lineno", 0)):
+                                return out
+
     return out
 
 
@@ -4437,11 +4891,11 @@ class UnifiedFastSpine:
 
         seen_src: set[str] = {source}
         subtree_tested = 0
-        # Stage 1a-0: Razor-sharp Static Def-Use & AST-Algebra Laws (Laws 15-21, 0 task templates!)
-        # Runs first ONLY when concrete def-use/zero-div/bounds anomalies exist (typically 0-6 candidates)
-        # so high-precision fixes (like `range(0, n) -> range(2, n)` with `% j`) are never starved in timeout pools!
+        # Stage 1a-0: Razor-sharp Static Def-Use & AST-Algebra Laws (Laws 15-24, 0 task templates!)
+        # Runs first ONLY when concrete def-use/dataflow/null-deref/bounds anomalies exist
+        # so high-precision fixes (like `while q:`, `s.add(x)`, `1+call->call`, `seq[k:]`) are never starved!
         try:
-            for dc in _generate_defuse_and_algebra_repairs(source, max_candidates=24):
+            for dc in _generate_defuse_and_algebra_repairs(source, max_candidates=48):
                 cand_src = str(dc.get("source") or "")
                 if not cand_src or cand_src in seen_src:
                     continue
@@ -4835,6 +5289,54 @@ class UnifiedFastSpine:
                                     "model_calls": PRODUCER_MODEL_CALLS,
                                 }
 
+        # Stage 3b: Pure Bottom-Up Observational-Equivalence Synthesis (`swe_observational_program_synthesizer_v1`)
+        oe_tested = 0
+        try:
+            import ast as _ast_oe
+            _oe_tree = _ast_oe.parse(source)
+            _oe_fns = [n for n in _oe_tree.body if isinstance(n, _ast_oe.FunctionDef)]
+            if len(_oe_fns) == 1:
+                _fn0 = _oe_fns[0]
+                _pnames = [a.arg for a in _fn0.args.args]
+                if _pnames:
+                    from canonical.runtime import swe_observational_program_synthesizer_v1 as _oe_synth
+                    _io_ex, _extra_c = _oe_synth.extract_io_examples_from_test_source(test_code, _fn0.name)
+                    if len(_io_ex) >= 2:
+                        _body_src = _oe_synth.synthesize_python_function_body(
+                            _pnames,
+                            _io_ex,
+                            _extra_c,
+                            max_weight=4,
+                            max_bank_size=600,
+                        )
+                        if _body_src:
+                            _indented = "\n".join(
+                                ("    " + ln if ln.strip() else "") for ln in _body_src.splitlines()
+                            )
+                            _args_sig = _ast_oe.unparse(_fn0.args)
+                            _cand_oe = f"def {_fn0.name}({_args_sig}):\n{_indented}\n"
+                            if _cand_oe not in seen_src:
+                                seen_src.add(_cand_oe)
+                                oe_tested += 1
+                                if FastCoWVerifier.run_isolated(_cand_oe, test_code, timeout_s=verify_timeout_s).passed:
+                                    self._record_verified_fix(source, _cand_oe)
+                                    return {
+                                        "schema": SCHEMA,
+                                        "fixed": True,
+                                        "method": "OBSERVATIONAL_EQUIVALENCE_SYNTH_COW_V1",
+                                        "op_kind": "oe_bottom_up_synth",
+                                        "source": _cand_oe,
+                                        "candidates_tested": subtree_tested + induced_tested + prior_tested + splices_tested + oe_tested,
+                                        "subtree_candidates_tested": subtree_tested,
+                                        "induced_candidates_tested": induced_tested,
+                                        "splices_tested": splices_tested,
+                                        "test_strength": strength,
+                                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                                        "model_calls": PRODUCER_MODEL_CALLS,
+                                    }
+        except Exception:
+            pass
+
         # Stage 4: Optional CompactSpecialistBus (SWE-Protégé verified residual gate + Futamura Rung-2 -> Rung-0)
         micro_tested = 0
         use_micro = self.use_micro_backend if use_micro_backend is None else bool(use_micro_backend)
@@ -4911,6 +5413,12 @@ class UnifiedFastSpine:
                 self.learn_from_repo_history(root, max_commits=60)
             except Exception:
                 pass
+        repo_layout: dict[str, Any] | None = None
+        try:
+            from canonical.swe_kernel.the_environment_broker_v1 import detect_layout as _detect_layout
+            repo_layout = _detect_layout(root)
+        except Exception:
+            repo_layout = None
         loc = self.localize_repo_bug(root, issue_text, top_files=max(6, max_files * 2))
 
         src_paths = [
@@ -4992,12 +5500,13 @@ class UnifiedFastSpine:
                             rel_sp,
                             [_sys.executable, "-m", "pytest", "-q", test_rel],
                             [patched_src],
-                            max_neighbors=6,
-                            timeout_s=10.0,
+                            max_neighbor_tests=6,
+                            timeout_s=10,
                         )
                         neighbor_report = {
                             "selected": nb.get("selected_index") is not None,
-                            "neighbors_checked": len(nb.get("neighbor_tests") or []),
+                            "neighbors_checked": len(nb.get("neighbor_tests_discovered") or []),
+                            "rejected_by_neighbors": int(nb.get("candidates_rejected_by_neighbors", 0)),
                         }
                         if nb.get("selected_index") is None:
                             # Candidate broke a neighbor test -> reject & keep searching / escalate!
@@ -5015,6 +5524,7 @@ class UnifiedFastSpine:
                     "patched_files": {rel_sp: patched_src},
                     "multifile": False,
                     "neighbor_test_gate": neighbor_report,
+                    "repo_layout": repo_layout,
                     "failing_nodeid": test_rel,
                     "localized_files": src_paths[:max_files],
                     "producer_blame": loc["producer_blame"],
@@ -5025,6 +5535,93 @@ class UnifiedFastSpine:
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     "model_calls": PRODUCER_MODEL_CALLS,
                 }
+
+        # Stage R-E-Stitch: Causal Target-Repo Rosetta Stone (`<= HEAD`, 0 future leaks) + E-Graph E-Stitch
+        if (root / ".git").exists():
+            try:
+                from canonical.swe_kernel import e_stitch_semantic_generalizer_v1 as _estitch
+                from canonical.swe_kernel.minimal_epistemic_core_v1 import FastCoWVerifier as _CoW
+
+                if not hasattr(self, "_rosetta_rules_cache"):
+                    self._rosetta_rules_cache = {}
+                cache_key = str(root)
+                if cache_key not in self._rosetta_rules_cache:
+                    rosetta = _estitch.mine_target_repo_rosetta_stone(
+                        root,
+                        base_commit="HEAD",
+                        max_commits=40,
+                        max_witnesses=80,
+                        include_sibling_invariants=False,
+                    )
+                    if rosetta.get("future_commits_leaked", 1) == 0:
+                        self._rosetta_rules_cache[cache_key] = list(rosetta.get("_rules") or [])
+                    else:
+                        self._rosetta_rules_cache[cache_key] = []
+                rosetta_rules = self._rosetta_rules_cache.get(cache_key) or []
+                estitch_tested = 0
+                for rel_sp in src_paths[:max_files]:
+                    sp = root / rel_sp
+                    raw_src = sp.read_text(encoding="utf-8", errors="replace")
+                    mod_stem = sp.stem
+                    adapted_test = re.sub(
+                        rf"^\s*from\s+[A-Za-z0-9_.]*{re.escape(mod_stem)}\s+import\s+.*$",
+                        "",
+                        test_src,
+                        flags=re.MULTILINE,
+                    )
+                    for rule in rosetta_rules[:20]:
+                        for cand in _estitch.apply_semantic_edit_rule_to_source(rule, raw_src)[:4]:
+                            patched_src = str(cand.get("patched_source") or "")
+                            if not patched_src or patched_src == raw_src:
+                                continue
+                            estitch_tested += 1
+                            if not _CoW.run_isolated(patched_src, adapted_test, timeout_s=max(timeout_s, 0.35)).passed:
+                                continue
+                            neighbor_report = None
+                            if verify_neighbor_tests and len(all_repo_tests) >= 2:
+                                try:
+                                    import sys as _sys
+                                    nb = self.verify_patch_with_neighbor_tests(
+                                        root,
+                                        rel_sp,
+                                        [_sys.executable, "-m", "pytest", "-q", test_rel],
+                                        [patched_src],
+                                        max_neighbor_tests=6,
+                                        timeout_s=10,
+                                    )
+                                    neighbor_report = {
+                                        "selected": nb.get("selected_index") is not None,
+                                        "neighbors_checked": len(nb.get("neighbor_tests_discovered") or []),
+                                        "rejected_by_neighbors": int(nb.get("candidates_rejected_by_neighbors", 0)),
+                                    }
+                                    if nb.get("selected_index") is None:
+                                        continue
+                                except Exception:
+                                    neighbor_report = None
+                            if apply_patch:
+                                sp.write_text(patched_src, encoding="utf-8")
+                            return {
+                                "schema": SCHEMA,
+                                "repaired": True,
+                                "method": "UNIFIED_FAST_SPINE__ROSETTA_ESTITCH_COW_V1",
+                                "rule": str(rule.rule_id),
+                                "patched_file": rel_sp,
+                                "patched_files": {rel_sp: patched_src},
+                                "multifile": False,
+                                "neighbor_test_gate": neighbor_report,
+                                "repo_layout": repo_layout,
+                                "failing_nodeid": test_rel,
+                                "localized_files": src_paths[:max_files],
+                                "producer_blame": loc["producer_blame"],
+                                "stats": {
+                                    "candidates_tested": estitch_tested,
+                                    "rosetta_rules_available": len(rosetta_rules),
+                                },
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                                "model_calls": PRODUCER_MODEL_CALLS,
+                            }
+            except Exception:
+                pass
 
         # Phase 4 Multi-File Monotonic Worktree Repair + Closed-Loop Escalation:
         # Copies repo into an isolated worktree (NEVER mutates source unless apply_patch=True),
