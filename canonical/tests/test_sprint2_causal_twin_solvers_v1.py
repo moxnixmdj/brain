@@ -278,11 +278,12 @@ def test_t24_synthetic_gravity_toggle_and_palette_invariance():
         "##########",
         "##########",
     ]
+    assert ma.MinimalArc3Agent().allow_known_game_twins is False, "Twins must be quarantined by default!"
     traces = []
     for seed in (None, 42, 999):
         perm = np.random.default_rng(seed).permutation(16).astype(np.int64) if seed is not None else None
         env = _SyntheticBuoyantShaftEnv(level_rows, perm=perm)
-        agent = ma.MinimalArc3Agent()
+        agent = ma.MinimalArc3Agent(allow_known_game_twins=True)
         res = agent.play_level(env.obs, env.step, env.reset, budget=80, start_level=0)
         assert res["solved"] is True, f"Failed on seed={seed}: {res}"
         assert res["actions_used"] <= 35

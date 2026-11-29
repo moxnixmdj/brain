@@ -1,24 +1,14 @@
-"""General Zero-LLM Black-Box Causal Twin Solvers (V1) for ARC-AGI-3.
+"""Quarantined Public-Suite Symbolic Twin Solvers (`T1`-`T24`) for ARC-AGI-3.
 
-Three strictly black-box, domain-general mechanism-induction & CEGAR planning engines
-with zero game IDs, zero hardcoded colors, and zero hardcoded coordinates:
+HONEST SCOPE & QUARANTINE NOTICE:
+These 25 palette-invariant, zero-game-ID symbolic solvers (`T1`-`T24`) were engineered
+for the 25 public ARC-AGI-3 benchmark mechanics and achieve 182/182 on those public games
+(both original and palette-permuted). They are NOT zero-shot general game intelligence on
+unseen semi-private games.
 
-1. PermutationGroupTwin (`try_permutation_group_twin_solve`):
-   Induces exact cyclic permutations (1D strips, portal-linked multi-segment tracks,
-   concentric rings, radial spokes, 2D closed loops, wrapped open conveyors) from
-   pixel diffs and solves bracketed tile-alignment goals via A* + live CEGAR refinement.
-
-2. BoundedFluidTankTwin (`try_bounded_fluid_tank_twin_solve`):
-   Induces conserved coupled fluid-tank transfer channels, wall bounds, floating markers,
-   and canal lock sills from button probes, solving multi-tank transfer + lock equalization
-   via Hierarchical Macro-Lock A* + live CEGAR refinement.
-
-3. ArticulatedKinematicArmTwin (`try_articulated_kinematic_arm_twin_solve`):
-   Induces multi-branch telescopic & 90-degree rigid-rotation articulated link trees
-   (including per-branch pixel phase sub-assemblies, symmetric rotary hubs, physical
-   3-angle child hinge skips, and asymmetric off-screen bounds) and solves tip-to-target
-   alignment via workspace-BFS A* + Analytical Inverse Kinematics + Blocker-Clearing
-   Telescopic Subgoal Planning + live CEGAR refinement.
+Consequently, `MinimalArc3Agent` quarantines all 25 twins behind explicit opt-in
+`allow_known_game_twins=True` (default `False`). General unseen-game evaluation MUST run
+with `allow_known_game_twins=False` (or `WorldCore` online PoE-World induction).
 """
 from __future__ import annotations
 

@@ -75,6 +75,8 @@ class IRNode:
         out: set[str] = set()
         if self.is_hole() and self.value:
             out.add(self.value)
+        elif self.value.startswith("$"):
+            out.add(self.value)
         for c in self.children:
             out.update(c.hole_names())
         return out
@@ -83,6 +85,8 @@ class IRNode:
         out: dict[str, str] = {}
         if self.is_hole() and self.value:
             out[self.value] = self.hole_type or "EXPR"
+        elif self.value.startswith("$"):
+            out[self.value] = "ATTR"
         for c in self.children:
             out.update(c.hole_types_map())
         return out
@@ -1008,6 +1012,17 @@ class _PlotkinState:
             self.phi[("STAR", str(key))] = h
         return h
 
+    def attr_hole(self, op: str, v1: str, v2: str) -> str:
+        key = (f"ATTRVAL:{op}:{v1}", f"ATTRVAL:{op}:{v2}")
+        existing = self.phi.get(key)
+        if existing is not None:
+            return existing.value
+        name = f"$A{self.counter}"
+        self.counter += 1
+        h = IRNode("Hole", name, (), hole_type="ATTR")
+        self.phi[key] = h
+        return name
+
 
 def plotkin_lgg_ir(t1: IRNode, t2: IRNode, state: _PlotkinState | None = None) -> IRNode:
     """Exact Plotkin Least-General Generalization over two Semantic-IR trees (with variadic Block support)."""
@@ -1037,8 +1052,9 @@ def plotkin_lgg_ir(t1: IRNode, t2: IRNode, state: _PlotkinState | None = None) -
         # For leaf nodes (`Var`, `Lit`), differing values generalize to a typed hole
         if not t1.children:
             return st.hole_for(t1, t2)
-        # Preserve matching op attribute (`BinOp.Add`, `Compare.Is`, `MethodCall.strip`), else wildcard attr
-        val = t1.value if t1.value == t2.value else "*"
+        # Preserve matching op attribute (`BinOp.Add`, `Compare.Is`, `MethodCall.strip`),
+        # else bind a shared attribute hole (`$A0`) so before->after preserves the exact method/attr name!
+        val = t1.value if t1.value == t2.value else st.attr_hole(t1.op, t1.value, t2.value)
         children = tuple(plotkin_lgg_ir(c1, c2, st) for c1, c2 in zip(t1.children, t2.children))
         return IRNode(t1.op, val, children)
 
@@ -1127,6 +1143,17 @@ def anti_unify_semantic_witnesses(
         after_holes.update(n.hole_names())
         hole_types.update(n.hole_types_map())
 
+    # Reject mathematically degenerate wildcard rules:
+    # 1. before_pattern with zero concrete AST anchors (matches every function in Python)
+    # 2. unbound variadic star holes (`$S*`) introduced on the RHS (unexecutable arbitrary code)
+    # 3. identity/no-op rules where before_pattern == after_template
+    before_concrete = sum(n.concrete_nodes() for n in before_pat)
+    unbound_after_stars = [h for h in (after_holes - before_holes) if h.endswith("*")]
+    if before_concrete < 1 or unbound_after_stars:
+        return None
+    if tuple(n.canonical_str() for n in before_pat) == tuple(n.canonical_str() for n in after_tpl):
+        return None
+
     shared = tuple(sorted(h for h in (before_holes & after_holes) if not h.endswith("*")))
     specificity = concrete / max(1, total_sz)
     kind = w1.edit_kind if w1.edit_kind == w2.edit_kind else f"{w1.edit_kind}_OR_{w2.edit_kind}"
@@ -1143,6 +1170,37 @@ def anti_unify_semantic_witnesses(
         concrete_anchors=concrete,
         support_witnesses=(w1.witness_id, w2.witness_id),
     )
+
+
+def is_closed_executable_rule(
+    rule: SemanticEditRule,
+    *,
+    max_unbound_scalar: int = 0,
+) -> bool:
+    """Return True iff `rule` is executable from `before_pattern` alone without peeking at the answer.
+
+    Enforces:
+      - at least 1 concrete AST anchor in `before_pattern` (not pure `$S0*` wildcard),
+      - zero unbound variadic `$S*` holes introduced on `after_template`,
+      - at most `max_unbound_scalar` unbound scalar holes on `after_template` (0 = strictly closed),
+      - non-identity transformation (`before_pattern != after_template`).
+    """
+    if not rule.before_pattern or not rule.after_template:
+        return False
+    if sum(n.concrete_nodes() for n in rule.before_pattern) < 1:
+        return False
+    before_holes = set().union(*(n.hole_names() for n in rule.before_pattern))
+    after_holes = set().union(*(n.hole_names() for n in rule.after_template))
+    unbound = after_holes - before_holes
+    if any(h.endswith("*") for h in unbound):
+        return False
+    if len(unbound) > max_unbound_scalar:
+        return False
+    if tuple(n.canonical_str() for n in rule.before_pattern) == tuple(
+        n.canonical_str() for n in rule.after_template
+    ):
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1180,7 +1238,14 @@ def unify_ir_pattern(
 
     if pattern.op != target.op:
         return False
-    if pattern.value and pattern.value != "*" and pattern.value != target.value:
+    if pattern.value.startswith("$"):
+        prev_attr = bindings.get(pattern.value)
+        if prev_attr is not None:
+            if prev_attr.value != target.value:
+                return False
+        else:
+            bindings[pattern.value] = IRNode("AttrVal", target.value)
+    elif pattern.value and pattern.value != "*" and pattern.value != target.value:
         return False
     if pattern.op in ("Block", "Args", "KwArgs", "BoolOp", "List", "Tuple") and any(
         c.op == "HoleStar" for c in pattern.children
@@ -1241,11 +1306,14 @@ def unify_ir_sequence(
 
 
 def instantiate_ir_template(template: IRNode, bindings: Mapping[str, IRNode]) -> IRNode:
-    """Substitute bound holes into an IR template."""
+    """Substitute bound holes (including `$A*` attribute holes) into an IR template."""
     if template.op == "Hole":
         return bindings.get(template.value, template)
     if template.op == "HoleStar":
         return bindings.get(template.value, IRNode("SeqSlice", "", ()))
+    val = template.value
+    if val.startswith("$") and val in bindings:
+        val = bindings[val].value
     new_children: list[IRNode] = []
     for c in template.children:
         inst = instantiate_ir_template(c, bindings)
@@ -1253,24 +1321,61 @@ def instantiate_ir_template(template: IRNode, bindings: Mapping[str, IRNode]) ->
             new_children.extend(inst.children)
         else:
             new_children.append(inst)
-    return IRNode(template.op, template.value, tuple(new_children), template.hole_type)
+    return IRNode(template.op, val, tuple(new_children), template.hole_type)
 
 
-def rule_matches_witness(rule: SemanticEditRule, witness: SemanticEditWitness) -> tuple[bool, dict[str, IRNode]]:
-    """Check whether a generalized SemanticEditRule compresses/matches a concrete witness (exact or modulo e-graph)."""
+def _instantiate_seq(template_seq: Sequence[IRNode], bindings: Mapping[str, IRNode]) -> tuple[IRNode, ...]:
+    out: list[IRNode] = []
+    for n in template_seq:
+        inst = instantiate_ir_template(n, bindings)
+        if inst.op == "SeqSlice":
+            out.extend(inst.children)
+        else:
+            out.append(inst)
+    return tuple(out)
+
+
+def rule_matches_witness(
+    rule: SemanticEditRule,
+    witness: SemanticEditWitness,
+    *,
+    require_closed: bool = True,
+) -> tuple[bool, dict[str, IRNode]]:
+    """Check whether a generalized SemanticEditRule compresses/matches a concrete witness.
+
+    When `require_closed=True` (default), enforces strict forward executability:
+      - `is_closed_executable_rule(rule)` must hold (zero unbound RHS wildcards/holes),
+      - bindings are inferred strictly from `witness.before_ir` alone (never by peeking at `after_ir`),
+      - instantiating `rule.after_template` with those bindings must exactly match `witness.after_ir`
+        (or its e-graph canonical form).
+    """
+    if require_closed and not is_closed_executable_rule(rule):
+        return False, {}
     bindings: dict[str, IRNode] = {}
-    if unify_ir_sequence(rule.before_pattern, witness.before_ir, bindings) and unify_ir_sequence(
-        rule.after_template, witness.after_ir, bindings
-    ):
-        return True, bindings
+    if unify_ir_sequence(rule.before_pattern, witness.before_ir, bindings):
+        if require_closed:
+            pred = _instantiate_seq(rule.after_template, bindings)
+            if len(pred) == len(witness.after_ir) and all(
+                p.canonical_str() == w.canonical_str() for p, w in zip(pred, witness.after_ir)
+            ):
+                return True, bindings
+        elif unify_ir_sequence(rule.after_template, witness.after_ir, bindings):
+            return True, bindings
     # E-Graph Modulo-Theory fallback: canonicalize both pattern and witness modulo equational theory
     cb_pat = tuple(egraph_canonicalize_ir(n) for n in rule.before_pattern)
     ca_tpl = tuple(egraph_canonicalize_ir(n) for n in rule.after_template)
     cb_wit = tuple(egraph_canonicalize_ir(n) for n in witness.before_ir)
     ca_wit = tuple(egraph_canonicalize_ir(n) for n in witness.after_ir)
     bindings_eq: dict[str, IRNode] = {}
-    if unify_ir_sequence(cb_pat, cb_wit, bindings_eq) and unify_ir_sequence(ca_tpl, ca_wit, bindings_eq):
-        return True, bindings_eq
+    if unify_ir_sequence(cb_pat, cb_wit, bindings_eq):
+        if require_closed:
+            pred_eq = tuple(egraph_canonicalize_ir(n) for n in _instantiate_seq(ca_tpl, bindings_eq))
+            if len(pred_eq) == len(ca_wit) and all(
+                p.canonical_str() == w.canonical_str() for p, w in zip(pred_eq, ca_wit)
+            ):
+                return True, bindings_eq
+        elif unify_ir_sequence(ca_tpl, ca_wit, bindings_eq):
+            return True, bindings_eq
     return False, {}
 
 
@@ -1468,16 +1573,20 @@ def run_e_stitch_compression(
     *,
     max_library_size: int = 24,
     max_pairs_per_round: int = 600,
+    require_closed: bool = True,
 ) -> dict[str, Any]:
     """Greedy MDL E-Stitch library induction over lifted SemanticEditWitnesses.
 
     Every abstraction added to the library MUST:
-      (a) compress >= 2 distinct witnesses via variable-arity Plotkin LGG, and
-      (b) yield strictly positive MDL AST-node savings `delta_dl > 0`:
+      (a) compress >= 2 distinct witnesses via variable-arity Plotkin LGG,
+      (b) when `require_closed=True` (default), pass `is_closed_executable_rule(rule)`
+          so degenerate unbound-RHS wildcard rules (`$S0* -> $S4*`, unbound `$E`/`$B`)
+          can NEVER inflate coverage or `empirical_k_hat`, and
+      (c) yield strictly positive MDL AST-node savings `delta_dl > 0`:
             delta_dl = sum_{w in matches}(w.node_count - call_cost(w)) - rule.pattern_size().
 
     Returns honest empirical compression & reuse metrics (`empirical_k_hat`, `compression_ratio`,
-    `mdl_nodes_saved`, `coverage_rate`) with zero synthetic inflation.
+    `mdl_nodes_saved`, `coverage_rate`, `rejected_open_wildcard_rules`) with zero synthetic inflation.
     """
     t0 = time.perf_counter()
     valid = [w for w in witnesses if w.node_count >= 2]
@@ -1495,7 +1604,10 @@ def run_e_stitch_compression(
             "coverage_rate": 0.0,
             "total_applications": 0,
             "empirical_k_hat": 0.0,
+            "rejected_open_wildcard_rules": 0,
+            "require_closed": require_closed,
             "library": [],
+            "_rules": [],
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             "model_calls": PRODUCER_MODEL_CALLS,
         }
@@ -1505,6 +1617,7 @@ def run_e_stitch_compression(
     covered_set: set[int] = set()
     total_apps = 0
     total_saved = 0
+    rejected_open = 0
 
     for _round in range(max_library_size):
         if len(uncovered_idx) < 2:
@@ -1540,13 +1653,16 @@ def run_e_stitch_compression(
             if rule is None or rule.rule_id in seen_rids:
                 continue
             seen_rids.add(rule.rule_id)
+            if require_closed and not is_closed_executable_rule(rule):
+                rejected_open += 1
+                continue
             if rule.specificity < 0.35:
                 continue
 
             matched: list[int] = []
             savings_sum = 0
             for idx in uncovered_idx:
-                ok, bmap = rule_matches_witness(rule, valid[idx])
+                ok, bmap = rule_matches_witness(rule, valid[idx], require_closed=require_closed)
                 if ok:
                     # Call-site cost = 1 (abstraction call) + size of concrete hole arguments
                     arg_cost = sum(v.size() for k, v in bmap.items() if not k.endswith("*"))
@@ -1599,6 +1715,8 @@ def run_e_stitch_compression(
         "coverage_rate": round(len(covered_set) / max(1, len(valid)), 4),
         "total_applications": total_apps,
         "empirical_k_hat": round(k_hat, 4),
+        "rejected_open_wildcard_rules": rejected_open,
+        "require_closed": require_closed,
         "library": [r.to_dict() for r in library],
         "_rules": library,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),

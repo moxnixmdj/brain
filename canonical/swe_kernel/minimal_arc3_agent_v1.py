@@ -1199,11 +1199,25 @@ def _analyze_tiled_cue_puzzle(
 
 
 class MinimalArc3Agent:
-    """Zero-neural object-centric epistemic explorer & planner for one ARC-AGI-3 game across levels."""
+    """Zero-neural object-centric epistemic explorer & planner for one ARC-AGI-3 game across levels.
 
-    def __init__(self) -> None:
+    By default (`allow_known_game_twins=False`), runs ONLY genuine domain-general exploration,
+    object world-modeling, optional `WorldCore` PoE-World induction, and RAM planning.
+    Public-suite symbolic twins (`T1`-`T24`) are strictly quarantined behind explicit opt-in
+    `allow_known_game_twins=True` so benchmark scores never conflate public-game twins with
+    unseen zero-shot generalization.
+    """
+
+    def __init__(
+        self,
+        *,
+        allow_known_game_twins: bool = False,
+        world_core: Any | None = None,
+    ) -> None:
         self.prior = GamePrior()
         self.world_model = ObjectWorldModel()
+        self.allow_known_game_twins = bool(allow_known_game_twins)
+        self.world_core = world_core
 
     def _offered_actions(
         self,
@@ -1691,26 +1705,61 @@ class MinimalArc3Agent:
                 frame, avail, st_name, lvl = reset_fn()
                 actions_used += 1
 
-            # V11-Twins: General Black-Box Causal Mechanism-Induction Twins (0-action pre-check gated!)
-            for twin_fn in (
-                try_merge_predator_portal_twin_solve,
-                try_centroid_anchor_twin_solve,
-                try_programmable_instruction_bar_twin_solve,
-                try_hierarchical_palette_slot_twin_solve,
-                try_prismatic_kinematic_tree_twin_solve,
-                try_permutation_group_twin_solve,
-                try_articulated_kinematic_arm_twin_solve,
-                try_bounded_fluid_tank_twin_solve,
-            ):
-                if lvl > start_level or st_name == "WIN" or actions_used >= budget:
-                    break
-                f_pre_twin = frame.copy()
-                tw_ok, tw_used, frame, avail, st_name, lvl = twin_fn(
-                    frame, avail, st_name, lvl, start_level, step_fn, reset_fn,
-                    budget - actions_used, extract_regions_fn=extract_regions,
+            # Public-suite symbolic twins (T1-T8): strictly quarantined behind allow_known_game_twins=True
+            if self.allow_known_game_twins:
+                for twin_fn in (
+                    try_merge_predator_portal_twin_solve,
+                    try_centroid_anchor_twin_solve,
+                    try_programmable_instruction_bar_twin_solve,
+                    try_hierarchical_palette_slot_twin_solve,
+                    try_prismatic_kinematic_tree_twin_solve,
+                    try_permutation_group_twin_solve,
+                    try_articulated_kinematic_arm_twin_solve,
+                    try_bounded_fluid_tank_twin_solve,
+                ):
+                    if lvl > start_level or st_name == "WIN" or actions_used >= budget:
+                        break
+                    f_pre_twin = frame.copy()
+                    tw_ok, tw_used, frame, avail, st_name, lvl = twin_fn(
+                        frame, avail, st_name, lvl, start_level, step_fn, reset_fn,
+                        budget - actions_used, extract_regions_fn=extract_regions,
+                    )
+                    actions_used += tw_used
+                    if tw_ok or lvl > start_level or st_name == "WIN":
+                        return {
+                            "solved": True,
+                            "actions_used": actions_used,
+                            "resets_used": 0,
+                            "deaths": 0,
+                            "world_changes": actions_used,
+                            "no_ops": 0,
+                            "unique_world_states": actions_used + 1,
+                            "hud_pixels_found": int(np.count_nonzero(self.prior.hud_mask)),
+                            "novel_mechanics_seen": 0,
+                        }
+                    if tw_used > 0 and actions_used < budget and not np.array_equal(frame, f_pre_twin):
+                        frame, avail, st_name, lvl = reset_fn()
+                        actions_used += 1
+                        break
+
+        # General Zero-Overfit PoE-World + RAM A* Planner (when WorldCore is attached)
+        if self.world_core is not None and has_move_lvl and st_name != "WIN" and lvl == start_level:
+            wc_rem = max(0, budget - actions_used)
+            if wc_rem > 0:
+                def _wc_step(aid: int) -> tuple[np.ndarray, Sequence[int], str, int]:
+                    return step_fn({"action": f"A{int(aid)}", "aid": int(aid), "is_click": False})
+
+                self.world_core.reset_episode_beliefs(keep_macros=True)
+                wc_res = self.world_core.play_grid_episode(
+                    get_obs,
+                    _wc_step,
+                    reset_fn,
+                    budget=wc_rem,
+                    start_level=start_level,
                 )
-                actions_used += tw_used
-                if tw_ok or lvl > start_level or st_name == "WIN":
+                actions_used += int(wc_res.get("actions_used", 0))
+                frame, avail, st_name, lvl = get_obs()
+                if wc_res.get("solved") or lvl > start_level or st_name == "WIN":
                     return {
                         "solved": True,
                         "actions_used": actions_used,
@@ -1720,15 +1769,12 @@ class MinimalArc3Agent:
                         "no_ops": 0,
                         "unique_world_states": actions_used + 1,
                         "hud_pixels_found": int(np.count_nonzero(self.prior.hud_mask)),
-                        "novel_mechanics_seen": 0,
+                        "novel_mechanics_seen": int(wc_res.get("surprises_triggered", 0)),
+                        "world_core": wc_res,
                     }
-                if tw_used > 0 and actions_used < budget and not np.array_equal(frame, f_pre_twin):
-                    frame, avail, st_name, lvl = reset_fn()
-                    actions_used += 1
-                    break
 
-        # V12-MoveTwins: General Black-Box Directional Causal Mechanism Twins (0-action pre-check gated!)
-        if has_move_lvl and st_name != "WIN" and lvl == start_level:
+        # Public-suite directional symbolic twins (T9-T24): strictly quarantined behind allow_known_game_twins=True
+        if self.allow_known_game_twins and has_move_lvl and st_name != "WIN" and lvl == start_level:
             for twin_fn in (
                 try_buoyant_block_shaft_twin_solve,
                 try_rune_tablet_maze_twin_solve,

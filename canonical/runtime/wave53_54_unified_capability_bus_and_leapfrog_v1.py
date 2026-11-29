@@ -5229,6 +5229,37 @@ class Wave53To54UnifiedCapabilityBusMixin(Wave51To52UnifiedModelMixin):
         out["k3_model_calls"] = 0
         return out
 
+    def unified_inverted_flywheel(
+        self,
+        *,
+        r1_proposer: Any = None,
+        r2_proposer: Any = None,
+        adapter_backend: Any = None,
+        expert_synthesizer: Any = None,
+        fresh: bool = False,
+    ) -> Any:
+        """Return the 5-Organ Inverted Flywheel Core (Verify, Compile, Memory, World, Propose)."""
+        from canonical.runtime.inverted_flywheel_core_v1 import InvertedFlywheelOrchestrator
+
+        if (
+            fresh
+            or r1_proposer is not None
+            or r2_proposer is not None
+            or adapter_backend is not None
+            or expert_synthesizer is not None
+            or getattr(self, "_inverted_flywheel_core", None) is None
+        ):
+            inst = InvertedFlywheelOrchestrator(
+                r1_proposer=r1_proposer,
+                r2_proposer=r2_proposer,
+                adapter_backend=adapter_backend,
+                expert_synthesizer=expert_synthesizer,
+            )
+            if not fresh and r1_proposer is None and r2_proposer is None and adapter_backend is None and expert_synthesizer is None:
+                self._inverted_flywheel_core = inst
+            return inst
+        return self._inverted_flywheel_core
+
     def unified_fast_interventional_goal(self, env: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """Zero-LLM causal DO-intervention goal derivation."""
         out = self.unified_fast_spine().derive_interventional_goal(env, *args, **kwargs)
