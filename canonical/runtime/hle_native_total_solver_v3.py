@@ -30,8 +30,8 @@ def _confidence(r: Mapping[str, Any] | None, lane: str) -> int:
         return 60 if lane == "NATIVE_RESEARCH_V3" else 50
     if band == "LOW":
         return 25
-    if lane in {"SYMBOLIC_LARK_V2", "SYMBOLIC_SURFACE_V1"}:
-        return 60
+    if lane in {"SYMBOLIC_EXACT_CAS_V1", "SYMBOLIC_LARK_V2", "SYMBOLIC_SURFACE_V1"}:
+        return 75 if lane == "SYMBOLIC_EXACT_CAS_V1" else 60
     return 35
 
 
@@ -52,6 +52,7 @@ def solve(
     fetch_fn: Callable[..., Mapping[str, Any]] | None = None,
     ocr_fn: Callable[[Any], str] | None = None,
     mcq_proposer: Callable[..., Mapping[str, Any]] | None = None,
+    symbolic_exact_cas_proposer: Callable[..., Mapping[str, Any]] | None = None,
     symbolic_lark_proposer: Callable[..., Mapping[str, Any]] | None = None,
     symbolic_surface_proposer: Callable[..., Mapping[str, Any]] | None = None,
     research_proposer: Callable[..., Mapping[str, Any]] | None = None,
@@ -67,8 +68,24 @@ def solve(
 
     if mcq_proposer is None:
         from canonical.runtime.hle_mcq_retrieval_vote_v1 import propose as mcq_proposer
+    if symbolic_exact_cas_proposer is None:
+        from canonical.runtime.hle_exact_cas_solver_v1 import propose as symbolic_exact_cas_proposer
     if symbolic_lark_proposer is None:
-        from canonical.runtime.hle_symbolic_lark_solver_v2 import propose as symbolic_lark_proposer
+        try:
+            from canonical.runtime.hle_symbolic_lark_solver_v2 import propose as symbolic_lark_proposer
+        except ImportError as exc:
+            _missing_msg = f"{type(exc).__name__}: {exc}"
+
+            def symbolic_lark_proposer(*, task_id: str, question: str, **_kw: Any) -> dict[str, Any]:
+                return {
+                    "status": "ABSTAIN__OPTIONAL_DEPENDENCY_MISSING",
+                    "task_id": task_id,
+                    "detail": _missing_msg,
+                    "answer": "",
+                    "external_model_calls": 0,
+                    "external_reasoning_model_calls": 0,
+                    "model_dependency_count": 0,
+                }
     if symbolic_surface_proposer is None:
         from canonical.runtime.hle_symbolic_surface_solver_v1 import propose as symbolic_surface_proposer
     if research_proposer is None:
@@ -161,14 +178,24 @@ def solve(
         )
     else:
         attempt(
-            "SYMBOLIC_LARK_V2",
-            symbolic_lark_proposer,
+            "SYMBOLIC_EXACT_CAS_V1",
+            symbolic_exact_cas_proposer,
             {
                 "task_id": task_id,
                 "question": augmented,
                 "has_nonempty_image_payload": transformed_image_flag,
             },
         )
+        if chosen is None:
+            attempt(
+                "SYMBOLIC_LARK_V2",
+                symbolic_lark_proposer,
+                {
+                    "task_id": task_id,
+                    "question": augmented,
+                    "has_nonempty_image_payload": transformed_image_flag,
+                },
+            )
         if chosen is None:
             attempt(
                 "SYMBOLIC_SURFACE_V1",
