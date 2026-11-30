@@ -598,3 +598,85 @@ embed the artifact digest. Indexing one of them inside the artifact is a cycle`)
 understood here; what is not documented, and what this lap added, is that the *governance* tree is part
 of the hash input. A repo where a policy JSON and a compiled model are coupled in one digest needs the
 ordering written where the reader will hit it, not in a commit message.
+
+## §5m  All eleven capabilities re-measured in one runtime, and the frontier column moved twice underneath us
+
+The instruction was explicit: measure every advanced capability in a single runtime, now, so that no
+stale or biased number survives -- and do not turn a benchmark nobody ran into a loss. The instrument is
+`execution_guard/true_capability_harness_v1.py`; the command is the body of
+`.github/workflows/true-capability-receipt.yml` lines 74-83, verbatim, with `INSTANCE_MODE=full` so each
+spec draws `max(min_instances, 2000)` fresh instances. Eleven specs, one process each, back to back.
+
+**The measurement.** `TRUE_CAPABILITY_PASS` on all eleven, `fresh_pass_rate=1.0000` at 2000/2000 each, 0
+solver errors across the whole matrix, 40 declared oracles (11 `ANALYTIC_CLOSED_FORM`, the rest
+PROPERTY/METAMORPHIC plus the one `DIFFERENTIAL_EXTERNAL` in SACCR) all at 2000/2000. Per-spec wall time
+0.9 s to 13.1 s for the nine model-free capabilities; 242.8 s and 1320.3 s for the two `FILE_*` specs,
+which build real `.docx` packages per instance. Total 1647 s on a 2-core sandbox.
+
+**Where the run was nearly lost, twice, to my own shortcuts.** An explicit `--seed` of my choosing (a
+timestamp) was refused -- `explicit seed must be 16-64 hex chars`. A hex seed was accepted and every spec
+printed 2000/2000 -- and every line said `PASS__REPLAY_NOT_CREDITING`, because `derive_seed` marks
+`EXPLICIT_REPLAY` and `replay=True`. A replay is a re-run of known instances, and the harness refuses to
+let it count as a capability measurement. The credited run is the third one, with `--seed` omitted so each
+spec draws `OS_URANDOM` and `replay=false`. That is worth recording as a property of the instrument, not
+as a mistake: a benchmark number that silently reuses a seed is a number about the past.
+
+**Two numbers worth correcting, from the record itself.** §5l's table lists `734 s` for "all 11 specs, end
+to end" in CI, and that figure is *elapsed*, not a budget -- the step's ceiling is `timeout-minutes: 60`
+(line 55), which this cycle read rather than inferred. The comparison is informative in its own right:
+the same matrix took 1647 s here on 2 cores, 2.2x CI, and in both cases the whole difference is the two
+`FILE_*` specs. And §5l's other line -- `FILE_CHANGE_REQUEST_COPY_RENAME_APPEND_V1`, "> 1,000 s, no
+receipt, no oracle output", the spec that used to blow the job -- completed here with a full receipt at
+2000/2000 in 1320 s. The defect was never the spec's correctness; it was runtime on a tight core budget,
+and the whole matrix now fits the 60-minute ceiling with room: 1647 s of summed per-spec wall time here (2.2x headroom) against the same 734 s CI total (4.9x).
+
+**Would these specs notice a program that does nothing?** A perfect score on a self-written family is only
+evidence if the grader can tell right from not-even-wrong, so each spec's solver was replaced with a
+degenerate stand-in while its generator and oracles stayed byte-identical, on a scratch tree under `/tmp`.
+Two readings of "does nothing": return no answer, and return the input back as if it were the answer.
+**Result: 11/11 specs fail both.** The PASS lines are not free. The same probe checked the collusion
+direction the harness does *not* police -- a solver importing its own oracle layer (it forbids the reverse)
+-- across the solver file and every byte-pinned kernel: none. One honest blemish:
+`FILE_QUESTION_TAUGHT_WORDS_V1` gave the echo-input stub 14/40, so its oracle can be satisfied
+occasionally by a program that merely reflects the request.
+
+**What the numbers still do not license.** `published_canaries` total 1 across all eleven specs (only
+SACCR declares one), `pass_threshold` is 1.0 everywhere, and the declared `input_class` families are
+small -- 1-9 candidates, 2-9 items, 2-14 lines of 0-7 words, 1-8 linear credit trades. A threshold of 1.0
+prints the same figure for two easy instances as for two thousand hard ones, which is right for a
+determinism claim and insufficient for a capability claim. The label this cycle applies to every row above
+is `MEASURED_SANDBOX / NOT_INDEPENDENT_VERIFICATION`: `carrier=SANDBOX`, `authority=NONE`,
+`network_blocked=True`, and receipts written under `/tmp` rather than by the CI job.
+
+**The frontier, re-read on the day of writing.** It moved while this thread was landing other work.
+SWE-bench Pro (Scale, public board) now reads **93.0% for Claude Fable 5.2**, released 2026-11-09, where
+this document carried 81.2%; Claude Opus 5.5 is 89.9% and the best open-weight entry 67.7%. SWE-bench Pro
+v2: Claude Opus 5 99.4%, Gemini 4 Argon 99.2%, Fable 5.1 99.1%, GPT-6 Astra 96.9%. Terminal-Bench 4.0:
+Claude Code + Opus 5.5 at **64.8% ± 3.1%**, with Sonnet 5.5 at 61.8% ± 2.9% -- overlapping intervals, so
+the ranking is not separable at that confidence. Terminal-Bench 4.1 (verifiers re-cut for reward-hacking
+resistance, 2026-11-09): 71.2% GitHub Copilot + Copilot Fusion, 65.8% Claude Code with Opus 5.5 and with
+Fable 5.2. Harbor-Index 1.0: nothing above 30%, best 28.1%. OSWorld 2.0: 44.33% binary / 77.67% partial
+(Opus 5, max), against 20.6% at release. OSWorld-Verified: 90.19% top, 85.96% best bare model, human
+baseline 72.36%. GDPval-AA v2.1: 1,866.3 Elo Opus 5.5. HLE 61.4%. These were read from aggregator and
+vendor pages, not re-derived from primary boards, and they are labelled as reports rather than
+measurements for that reason.
+
+**Who wins, per capability** -- the full table with its settlement paths is in
+`reports/TRUE_CAPABILITY_ONE_RUNTIME_REMEASUREMENT_VS_FRONTIER_20261127_V1.md`, generated from the
+receipts rather than typed. Its shape: **five** rows say OURS, and each is a *property* over a family
+small enough to enumerate against a closed form or a brute-force reference (undominated schedule,
+frontier-fold equality, exact-inverse transactional edit, linear credit conservation, un-splittable
+supervisor identity). **Six** rows say NOT_COMPARABLE, which is a missing measurement and not a draw.
+**Zero** rows are losses on our own instrument. And on every axis a third party can check -- every public
+board above -- we have **no entry at all**: our eleven capabilities have not attempted one Terminal-Bench
+task between them. We win on certificates, the frontier wins on reach, and the gap in reach is the part
+that costs.
+
+**The fastest honest way to close it**, cheapest first: (1) widen `input_class` per spec -- the nine
+model-free specs cost seconds, the two `FILE_*` specs cost minutes per 2000 instances, so widen families
+before instance counts and parallelise the document generator; (2) publish decoy canaries per spec and
+re-run the stub probe against the widened generator, because a total of 1 canary for 11 specs is the thin
+place; (3) commission a second, independently authored oracle per capability, which the harness already
+accepts as `INDEPENDENT_REIMPLEMENTATION`; (4) enter one public board -- Terminal-Bench via Harbor, or
+OSWorld 2.0's office/file domains -- with these kernels behind a tool interface. Only (4) converts
+`NOT_ENTERED` into a comparable number; (1)-(3) harden what we already claim.
