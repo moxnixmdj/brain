@@ -2,17 +2,25 @@
 
 ```text
 schema      TRUE_CAPABILITY_ONE_RUNTIME_REMEASUREMENT_V1
-generated   2026-11-30T15:58:40Z (sandbox clock)
+generated   2026-11-30T16:01:06Z (sandbox clock)
 runtime     one continuous process, 11 specs back to back, no stitching across sessions
 instrument  execution_guard/true_capability_harness_v1.py (the only instrument in this repo that
             produces a capability number)
 command     the body of .github/workflows/true-capability-receipt.yml lines 74-83, verbatim,
             with INSTANCE_MODE=full so every spec runs max(min_instances, 2000) instances
-head        7121e93c   paths differing from HEAD at generation time: MOST_ADVANCED_CAPABILITIES_VS_FRONTIER_20261125_V1.md, canonical/astra_runtime/state/ASSOCIATIVE_MEMORY_V1.json, reports/
+head        record at 74e07ab3; the run executed the code at 7121e93c. every spec-loaded path (generators,
+            oracles, solvers, kernels, the harness itself) is UNCHANGED between those two commits: no diff
+            paths differing from HEAD at generation time: MOST_ADVANCED_CAPABILITIES_VS_FRONTIER_20261125_V1.md, canonical/astra_runtime/state/ASSOCIATIVE_MEMORY_V1.json, reports/TRUE_CAPABILITY_ONE_RUNTIME_REMEASUREMENT_VS_FRONTIER_20261127_V1.md
             `reports/` is this page's own output; the astra_runtime path is the runtime's state
             file. no spec, generator, oracle or solver references either (grepped), so the
             numbers above are the committed code's numbers, measured on this tree.
 credits     NONE. carrier=SANDBOX, authority=NONE - this is local evidence, not a CI receipt.
+enrollment  CHECK PASS: 0 problem(s); 11 capabilities derived, 11 pending bindings queued, 11 adapters
+main        origin/main is d925f5bc, 1 commit(s) ahead of this measured tree (rev-list, not
+            merge-base, which a shallow clone cannot answer). a receipt is byte-bound to its
+            base, so this page records THIS tree and is not a submission
+            against a moved one; landing it takes a merge lap, a re-measure, an intent, a
+            recompile, then the gates - in that order.
 ```
 
 ## 1. Why this page exists

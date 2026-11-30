@@ -672,6 +672,15 @@ board above -- we have **no entry at all**: our eleven capabilities have not att
 task between them. We win on certificates, the frontier wins on reach, and the gap in reach is the part
 that costs.
 
+**Base discipline, recorded because the ground moved mid-session.** These receipts are bound, by
+`git_blob_sha`, to the tree at 74e07ab3 - the tip this branch was cut from. While the run was in flight
+`origin/main` advanced to a tip 140 files and 106,739 insertions away, which is why no pull request
+was opened from this page: the harness byte-pins generator, oracle and kernel blobs, so a receipt
+measured on one base is not a receipt for another, and landing a "measured now" claim onto a moved main
+would quietly turn a fresh number into a carried one. The rebind tool exists for exactly this
+(`canonical/tools/rebind_intent_and_verify_gates_v1.py`), and the order it enforces is: merge main,
+re-measure, emit the single action intent, recompile, then gate.
+
 **The fastest honest way to close it**, cheapest first: (1) widen `input_class` per spec -- the nine
 model-free specs cost seconds, the two `FILE_*` specs cost minutes per 2000 instances, so widen families
 before instance counts and parallelise the document generator; (2) publish decoy canaries per spec and
