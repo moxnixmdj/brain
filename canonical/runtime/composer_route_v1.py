@@ -3570,6 +3570,27 @@ def _noun_matched_path(slot: str, paths: Sequence[str], goal: str) -> str | None
     return hits[0] if len(hits) == 1 else None
 
 
+def _declared_literal_names(entry: Mapping[str, Any] | None) -> set[str]:
+    """The literal (non-placeholder) argument names an entry's action template declares."""
+    if not isinstance(entry, Mapping):
+        return set()
+    declared = ((entry.get("action_template") or {}).get("args") or {})
+    return {str(k) for k, v in declared.items()
+            if not (isinstance(v, str) and v.startswith("${"))}
+
+
+def _destination_slot_name(signature: Mapping[str, str]) -> str:
+    """The slot that names a DESTINATION, when the signature has exactly one.
+
+    Used to keep a stated destination out of a stated INPUT.  Ambiguity refuses:
+    a capability with two destination slots keeps the historical binding rather
+    than have this rule guess which one the sentence meant.
+    """
+    named = [slot for slot, typ in (signature or {}).items()
+             if str(typ or "").upper() == "PATH_OUTPUT"]
+    return named[0] if len(named) == 1 else ""
+
+
 def bind(signature: Mapping[str, str], goal: str,
          inputs: Mapping[str, Any] | None = None,
          produced: Mapping[str, Any] | None = None,
@@ -3601,6 +3622,40 @@ def bind(signature: Mapping[str, str], goal: str,
         # and removing it leaves the command with nothing to run on.
         paths = [p for p in paths if p != str(_quoted)]
     args: dict[str, Any] = {}
+    # A LITERAL THE REGISTRY DECLARES IS PART OF THE CAPABILITY, NOT PROSE.
+    #
+    # `action_template.args` carries two different things: placeholders
+    # (`${input.x}`) that the binder must FILL from the sentence, and literals
+    # (`"command": "append_line"`) that the caller must DELIVER unchanged.  Only
+    # placeholders were exposed as slots by `capability_type_surface_v1.slots_of`,
+    # so the second kind was silently dropped here and the adapter ran without it.
+    #
+    # Measured 2026-11-30, on the tree at d925f5bc, with the door's own corpus
+    # (`canonical/tools/realistic_goal_reach_probe_v1.py`):
+    #
+    #   "Append the line settled admission round six to the file notes_round6.txt."
+    #       -> compiled_capability_id = file.line.appended.v1   (the RIGHT row)
+    #       -> args bound              = {goal, path}           (both correct)
+    #       -> adapter raised          = COMMAND_NOT_IMPLEMENTED:<none>
+    #
+    # The sentence was read correctly, the route was right, the path was right,
+    # and the row could not run because its own declared `command` was missing.
+    # The same hole covered the sibling rows that share the adapter:
+    # `file.rename.v1` (`command: rename`) and `file.copy.v1` (`command: copy`).
+    # A census over the registry found 11 adapters and 29 declared literals that
+    # their adapter reads out of `args` and that no slot exposes.
+    #
+    # A slot the caller supplied is never overwritten: `inputs` and `produced`
+    # still win, so a capability whose literal is also an overridable argument
+    # keeps working exactly as before.
+    _declared_literals = dict((entry or {}).get("action_template", {}).get("args", {})
+                              or {}) if isinstance(entry, Mapping) else {}
+    for _name, _value in _declared_literals.items():
+        if _name in args or _name in signature:
+            continue
+        if isinstance(_value, str) and _value.startswith("${"):
+            continue  # a placeholder is the binder's job, not a literal
+        args[_name] = _value
     for slot, typ in signature.items():
         if slot in inputs:
             args[slot] = inputs[slot]
@@ -3657,13 +3712,42 @@ def bind(signature: Mapping[str, str], goal: str,
             # Only the unambiguous case moves: exactly one existing repository
             # path, or exactly one existing path.  Anything else keeps the
             # historical order rule byte for byte.
+            # A PATH_OUTPUT slot is a DESTINATION, and on "Copy A to B" it takes
+            # the last name.  This branch then filled the READ slot from the same
+            # unfiltered list, so the destination stayed in the running for
+            # `path` too and, when the source was absent, won it outright.
+            #
+            # Measured 2026-11-30 on the door's own corpus, at d925f5bc:
+            #
+            #   "Copy the file notes_round6.txt to notes_copy.txt."   (source absent)
+            #       -> path = notes_copy.txt, output_path = notes_copy.txt
+            #       -> the row refused COPY_SOURCE_IS_ITS_OWN_DESTINATION
+            #
+            # and the mirror case, where the row instead CREATES the source it was
+            # told to read:
+            #
+            #   "Rename the file absent.txt to steady.txt."
+            #       -> path = steady.txt, output_path = steady.txt   (same refusal)
+            #       -> with a source that exists it renames the WRONG file
+            #
+            # The destination is not a candidate input, so it is masked out of the
+            # input list whenever the sentence states another name.  A sentence
+            # stating one name only keeps every path it stated, so nothing that
+            # already bound correctly can change.
+            input_candidates = paths
+            if len(paths) > 1:
+                destination = args.get(_destination_slot_name(signature))
+                if isinstance(destination, str) and destination:
+                    narrower = [p for p in paths if p != destination]
+                    if narrower:
+                        input_candidates = narrower
             if t == "PATH_DIR":
                 stated = _stated_directory(slot, goal)
                 if stated is not None:
                     args[slot] = stated
                     continue
-            named = _noun_matched_path(slot, paths, goal)
-            chosen = named if named is not None else _sole_existing_repository_path(paths)
+            named = _noun_matched_path(slot, input_candidates, goal)
+            chosen = named if named is not None else _sole_existing_repository_path(input_candidates)
             if chosen is not None and t == "PATH_DIR":
                 # A DIRECTORY slot takes a directory.  Measured the same day: on
                 # "Run the strict progress repair loop on the python source root
@@ -3737,6 +3821,36 @@ def bind(signature: Mapping[str, str], goal: str,
             body = extract_content(goal)
             if body:
                 args[slot] = body
+    # A SLOT NAMED `goal` RECEIVES THE SENTENCE, NOT THE PAYLOAD CARVED OUT OF IT.
+    #
+    # `extract_content` answers "what should be WITHDRAWN from this sentence and
+    # written somewhere", which is the right value for a payload slot and the
+    # wrong value for a capability that asks for the user's goal and parses it
+    # itself.  `file_edit` does exactly that: it looks for the path in the
+    # sentence it was given (`names_path(stated, path, root)`).
+    #
+    # Measured 2026-11-30 at d925f5bc, on the door's own corpus: after the
+    # declared literal was delivered correctly, the step still refused with
+    # `PATH_NOT_STATED_IN_THE_SENTENCE:notes_round6.txt` for
+    #
+    #   "Append the line settled admission round six to the file notes_round6.txt."
+    #
+    # because the sentence handed to the adapter was
+    # `"settled admission round six"` -- the line to append, with the file's own
+    # name removed from it.  The path was named by the user, bound correctly, and
+    # then read against a sentence that no longer mentioned it.
+    #
+    # Only the exact key `goal` is affected, and only when the sentence itself is
+    # available.  A payload slot is never called `goal`: `text`, `content`,
+    # `message`, `body` are the names the registry uses for those, and every one
+    # of them keeps the carved payload byte for byte.
+    # This OVERRIDES the carved payload the STRING branch just placed there, which
+    # is the whole point: when the sentence states a payload, `extract_content`
+    # always finds one, so a "leave it alone if already set" test would never fire.
+    # A caller that supplied `goal` itself still wins.
+    if ("goal" in signature and "goal" not in inputs and "goal" not in produced
+            and str(goal or "").strip()):
+        args["goal"] = str(goal)
     _repoint_an_output_that_is_the_file_the_step_only_reads(args, goal, entry)
     _place_a_read_commands_answer(args, goal, signature)
     return args
@@ -4195,7 +4309,11 @@ def execute_chain(chain: Sequence[str], goal: str,
         # Snapshot what already exists, so this step can only be credited with
         # files it actually created.
         existed_before = {v for v in (_pathish(a) for a in args.values()) if v and _exists_in_repo(v)}
-        errors = TS.check(sig, args)
+        # A literal the registry itself declares is a DECLARED argument, not an
+        # undeclared one: the type surface only names placeholder slots, so the
+        # declared literals this binder delivers would otherwise be reported as
+        # UNDECLARED_SLOT on every run of every row that has one.
+        errors = TS.check(sig, args, declared_literals=_declared_literal_names(entry))
         missing = sorted(set(sig) - set(args))
         if missing:
             return {"schema": SCHEMA, "pass": False, "goal": goal,

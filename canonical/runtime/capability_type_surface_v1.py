@@ -26,7 +26,7 @@ import json
 import re
 import shlex
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 SCHEMA = "PROJECT_BRAIN_CAPABILITY_TYPE_SURFACE_V1"
 REGISTRY = Path(__file__).resolve().parents[0] / "BOUND_CAPABILITY_REGISTRY_V1.json"
@@ -357,11 +357,20 @@ def unknowns(registry: Mapping[str, Any] | None = None) -> dict[str, list[str]]:
 
 # ----------------------------------------------------------------------------------- type checking
 
-def check(cid_signature: Mapping[str, str], args: Mapping[str, Any]) -> list[str]:
+def check(cid_signature: Mapping[str, str], args: Mapping[str, Any],
+          declared_literals: Iterable[str] = ()) -> list[str]:
     """Type errors in a proposed typed invocation. Empty list means the call is well-typed.
 
     This is the gate the plain-goal front end must pass through too: a capability is never
     invoked with a slot its type cannot accept.
+
+    `declared_literals` are the non-placeholder argument names the capability's own
+    `action_template` declares (e.g. `"command": "append_line"`).  `signature` is built
+    from placeholders alone, so without this argument a constant the registry itself
+    wrote is reported as `UNDECLARED_SLOT` -- a capability being told it is undeclared
+    in its own declaration.  Measured 2026-11-30 on `file.line.appended.v1`, whose
+    adapter does read `args["command"]`.  An argument that is in neither set is still
+    refused: this widens nothing that the registry did not already state.
     """
     errors: list[str] = []
     for slot, want in cid_signature.items():
@@ -371,8 +380,9 @@ def check(cid_signature: Mapping[str, str], args: Mapping[str, Any]) -> list[str
         value = args[slot]
         if not _accepts(want, value):
             errors.append(f"TYPE_MISMATCH:{slot}:want={want}:got={type(value).__name__}")
+    allowed_extra = {str(name) for name in (declared_literals or ())}
     for slot in args:
-        if slot not in cid_signature:
+        if slot not in cid_signature and slot not in allowed_extra:
             errors.append(f"UNDECLARED_SLOT:{slot}")
     return errors
 

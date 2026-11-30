@@ -5139,6 +5139,26 @@ def _composed_acceptance(goal: str, chain: Any, executed: Mapping[str, Any]) -> 
             value = args.get(key)
             if isinstance(value, str) and value.strip() and value not in effects:
                 effects.append(value)
+        # AN IN-PLACE EDIT HAS NO output_path, AND ITS EFFECT IS STILL REAL.
+        #
+        # Every adapter in the `file_edit` family rewrites the file it was given
+        # and returns that file's path in the result as `path`, with
+        # `output_verified` true only when the bytes on disk were re-read and
+        # compared after the write.  Taking effects from `args` alone therefore
+        # found nothing to accept an in-place edit against, `_composed_acceptance`
+        # returned provisional, and the door answered
+        # FAIL_CLOSED__COMPOSED_GOAL_NOT_VERIFIED over a write that had landed and
+        # verified.  Measured 2026-11-30: "Append the line ... to the file X" left
+        # `first line\nsettled admission round six\n` on disk, correct, and was
+        # still reported as not verified.
+        #
+        # This is not a widening: the path is the one the step itself reports it
+        # wrote, and only when the adapter says it proved the write.
+        outcome = row.get("result")
+        if isinstance(outcome, Mapping) and outcome.get("output_verified") is True:
+            wrote = outcome.get("path")
+            if isinstance(wrote, str) and wrote.strip() and wrote not in effects:
+                effects.append(wrote)
     if not effects:
         # Nothing the chain wrote, so there is no effect to accept against and
         # compile_contract would refuse on an empty set anyway.
