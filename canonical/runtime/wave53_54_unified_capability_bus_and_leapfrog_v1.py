@@ -4984,7 +4984,7 @@ class Wave53To54UnifiedCapabilityBusMixin(Wave51To52UnifiedModelMixin):
         """End-to-end zero-LLM HDC + PathHD + DBSP hybrid memory QA with temporal resolution & abstention."""
         from canonical.swe_kernel.unified_fast_spine_v1 import UnifiedFastSpine
 
-        idx = UnifiedFastSpine.build_hybrid_memory(conversation_or_turns, zset_deltas=zset_deltas)
+        idx = UnifiedFastSpine.get_or_build_hybrid_memory(conversation_or_turns, zset_deltas=zset_deltas)
         out = UnifiedFastSpine.answer_hybrid_memory(
             idx, question, top_k=top_k, abstain_threshold=abstain_threshold
         )

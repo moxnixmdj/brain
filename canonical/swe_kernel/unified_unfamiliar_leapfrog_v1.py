@@ -250,8 +250,12 @@ class ApartnessTreeInstantLearner:
 
             # Lightweight `1`-step suffix consistency check on merged frontier transitions
             for b in list(basis):
+                _ensure_one_step(b)
                 for act in acts:
-                    out_s, ch = b.children[act]
+                    entry = b.children.get(act)
+                    if entry is None:
+                        continue
+                    out_s, ch = entry
                     if ch in basis or (self.prune_error_sinks and _is_error_output(out_s)):
                         continue
                     target_pref = frontier_to_basis.get(ch.prefix)
@@ -266,6 +270,9 @@ class ApartnessTreeInstantLearner:
                         break
                 if changed:
                     break
+
+        for b in basis:
+            _ensure_one_step(b)
 
         state_ids = {b.prefix: f"q{idx}" for idx, b in enumerate(basis)}
         transitions: dict[str, dict[str, dict[str, str]]] = {}

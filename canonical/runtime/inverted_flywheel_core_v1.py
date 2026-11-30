@@ -43,7 +43,10 @@ import zlib
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-import numpy as np
+try:
+    import numpy as np  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - bare stdlib fallback
+    np = None  # type: ignore[assignment]
 
 from canonical.runtime.futamura_leapfrog_kernel_v1 import (
     CompiledSymbolicMealyMachine,
@@ -646,31 +649,50 @@ class FastRankRSubspaceAdapter:
         self.rank = int(rank)
         self.lr = float(lr)
         # Low-rank residual factorization delta_W = A @ B^T (dim x rank) x (rank x dim)
-        self._A = np.zeros((self.dim, self.rank), dtype=np.float64)
-        self._B = np.zeros((self.dim, self.rank), dtype=np.float64)
+        if np is not None:
+            self._A: Any = np.zeros((self.dim, self.rank), dtype=np.float64)
+            self._B: Any = np.zeros((self.dim, self.rank), dtype=np.float64)
+        else:
+            self._A = [[0.0] * self.rank for _ in range(self.dim)]
+            self._B = [[0.0] * self.rank for _ in range(self.dim)]
         self._slot = 0
         self.updates = 0
 
-    def _featurize(self, text: str) -> np.ndarray:
-        vec = np.zeros(self.dim, dtype=np.float64)
+    def _featurize(self, text: str) -> Any:
         tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|==|!=|<=|>=|[+\-*/%<>:]", text)
+        if np is not None:
+            vec = np.zeros(self.dim, dtype=np.float64)
+            for tok in tokens:
+                h = int(hashlib.blake2b(tok.encode("utf-8"), digest_size=4).hexdigest(), 16)
+                vec[h % self.dim] += 1.0
+            for i in range(len(tokens) - 1):
+                bg = f"{tokens[i]}__{tokens[i + 1]}"
+                h = int(hashlib.blake2b(bg.encode("utf-8"), digest_size=4).hexdigest(), 16)
+                vec[h % self.dim] += 0.5
+            norm = float(np.linalg.norm(vec))
+            return vec / norm if norm > 1e-12 else vec
+        vec_l = [0.0] * self.dim
         for tok in tokens:
             h = int(hashlib.blake2b(tok.encode("utf-8"), digest_size=4).hexdigest(), 16)
-            vec[h % self.dim] += 1.0
+            vec_l[h % self.dim] += 1.0
         for i in range(len(tokens) - 1):
             bg = f"{tokens[i]}__{tokens[i + 1]}"
             h = int(hashlib.blake2b(bg.encode("utf-8"), digest_size=4).hexdigest(), 16)
-            vec[h % self.dim] += 0.5
-        norm = float(np.linalg.norm(vec))
-        return vec / norm if norm > 1e-12 else vec
+            vec_l[h % self.dim] += 0.5
+        norm = math.sqrt(sum(v * v for v in vec_l))
+        return [v / norm for v in vec_l] if norm > 1e-12 else vec_l
 
     def score_candidate(self, query_text: str, candidate_text: str) -> float:
         q = self._featurize(query_text)
         c = self._featurize(candidate_text)
-        base = float(np.dot(q, c))
-        # Low-rank adapted bilinear score: q^T (I + A B^T) c
-        adapted = float((q @ self._A) @ (self._B.T @ c))
-        return base + adapted
+        if np is not None:
+            base = float(np.dot(q, c))
+            adapted = float((q @ self._A) @ (self._B.T @ c))
+            return base + adapted
+        base = sum(qi * ci for qi, ci in zip(q, c))
+        qa = [sum(q[i] * self._A[i][r] for i in range(self.dim)) for r in range(self.rank)]
+        bc = [sum(self._B[i][r] * c[i] for i in range(self.dim)) for r in range(self.rank)]
+        return float(base + sum(a * b for a, b in zip(qa, bc)))
 
     def compile_episode(
         self, context_text: str, verified_target: str, *, weight: float = 1.0
@@ -683,13 +705,22 @@ class FastRankRSubspaceAdapter:
         # Surprise-gated MIRAS rank-1 update into rotating rank-r subspace slot
         col = self._slot % self.rank
         scale = math.sqrt(max(0.05, self.lr * weight * (0.3 + surprise)))
-        if self.updates >= self.rank:
-            # Exponential forgetting retention factor (MIRAS momentum decay)
-            self._A[:, col] = 0.7 * self._A[:, col] + scale * q
-            self._B[:, col] = 0.7 * self._B[:, col] + scale * c
+        if np is not None:
+            if self.updates >= self.rank:
+                self._A[:, col] = 0.7 * self._A[:, col] + scale * q
+                self._B[:, col] = 0.7 * self._B[:, col] + scale * c
+            else:
+                self._A[:, col] = scale * q
+                self._B[:, col] = scale * c
         else:
-            self._A[:, col] = scale * q
-            self._B[:, col] = scale * c
+            if self.updates >= self.rank:
+                for i in range(self.dim):
+                    self._A[i][col] = 0.7 * self._A[i][col] + scale * q[i]
+                    self._B[i][col] = 0.7 * self._B[i][col] + scale * c[i]
+            else:
+                for i in range(self.dim):
+                    self._A[i][col] = scale * q[i]
+                    self._B[i][col] = scale * c[i]
         self._slot += 1
         self.updates += 1
         after = self.score_candidate(context_text, verified_target)
@@ -1569,8 +1600,12 @@ class MemoryCore:
                 # Propagate downstream invalidation on DBSP bus + RECON provenance DAG!
                 self.dbsp.analyze_impact(rid, mark_stale=True)
                 cascaded_ids.extend(self._cascade_invalidate(rid, obs_id, t_event))
-            elif rec.event_time == t_event and rec.ingestion_time < t_ingest and rec.valid_until > t_event:
-                # Same event_time corrected at a later ingestion_time -> newer ingestion wins!
+            elif (
+                rec.event_time == t_event
+                and (rec.ingestion_time < t_ingest or retract)
+                and rec.valid_until >= t_event
+            ):
+                # Same event_time corrected at a later ingestion_time or explicitly retracted -> newer wins!
                 rec.valid_until = t_event
                 rec.superseded_by = obs_id
                 superseded_ids.append(rid)
@@ -2069,7 +2104,7 @@ class InducedPhysicsBelief:
 
 # Type for modular PoE-World Python expert:
 # (grid, action_id, belief) -> predicted next grid (np.ndarray)
-PhysicsExpertFn = Callable[[np.ndarray, int, InducedPhysicsBelief], np.ndarray]
+PhysicsExpertFn = Callable[[Any, int, InducedPhysicsBelief], Any]
 
 
 def _find_avatar_cell(grid: np.ndarray, avatar_color: int | None) -> tuple[int, int] | None:
@@ -3339,11 +3374,43 @@ class InvertedFlywheelOrchestrator:
                 "widgets": self.world.perceive_canvas(inp["canvas_2d"]),
                 "model_calls": 0,
             }
-        # Default: exact formal/math checkability oracle
+        # Default: exact formal/math checkability oracle, falling back to exact CAS math solver
+        formal = self.verify.verify_formal_claim(goal, env=inp.get("env"))
+        if isinstance(formal, Mapping) and (formal.get("verified") or formal.get("passed") or formal.get("ok")):
+            return {
+                "ok": True,
+                "pass": True,
+                "kind": "FORMAL_MATH",
+                "result": formal,
+                "model_calls": 0,
+            }
+        math_res = self.solve_math_task(goal, task_id=str(inp.get("task_id") or "universal_math"))
+        _ans = (
+            math_res.get("candidate_answer")
+            if isinstance(math_res, Mapping) and math_res.get("candidate_answer") is not None
+            else (math_res.get("answer") if isinstance(math_res, Mapping) else None)
+        )
+        if isinstance(math_res, Mapping) and _ans is not None and (
+            bool(math_res.get("solved"))
+            or bool(math_res.get("candidate_answer_authority"))
+            or str(math_res.get("status", "")).startswith("PROPOSED_EXACT")
+        ):
+            return {
+                "ok": True,
+                "pass": True,
+                "status": "SOLVED",
+                "kind": "EXACT_CAS_MATH",
+                "answer": _ans,
+                "result": math_res,
+                "model_calls": 0,
+            }
         return {
-            "ok": True,
+            "ok": False,
+            "pass": False,
+            "status": "FAIL_CLOSED",
             "kind": "FORMAL_MATH",
-            "result": self.verify.verify_formal_claim(goal, env=inp.get("env")),
+            "result": formal,
+            "math_result": math_res,
             "model_calls": 0,
         }
 

@@ -989,6 +989,28 @@ def localize_faults(
             test_stems.add(bn[:-5].replace("_", ""))
 
     all_keys = set(ef_map) | set(tb_weight)
+    # Cache import-time declaration lines (`import`, `class`, `def` headers) per file so
+    # non-crashing declaration boilerplate never starves executed runtime method bodies
+    # when a failing test imports a module that passing tests did not.
+    _decl_lines_cache: dict[str, set[int]] = {}
+    for key in all_keys:
+        rel_k = key.rsplit(":", 1)[0]
+        if rel_k in _decl_lines_cache:
+            continue
+        dlines: set[int] = set()
+        fp = worktree / rel_k
+        if fp.is_file():
+            try:
+                _t = ast.parse(fp.read_text(encoding="utf-8", errors="replace"))
+                for _n in ast.walk(_t):
+                    if isinstance(_n, (ast.Import, ast.ImportFrom, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                        _ln = getattr(_n, "lineno", None)
+                        if isinstance(_ln, int):
+                            dlines.add(_ln)
+            except Exception:
+                pass
+        _decl_lines_cache[rel_k] = dlines
+
     sites: list[LocalizedSite] = []
     for key in all_keys:
         rel, ln_s = key.rsplit(":", 1)
@@ -1021,8 +1043,14 @@ def localize_faults(
             )
             else 0.0
         )
+        decl_penalty = 0.0
+        if tbb == 0.0:
+            if fn_nm == "<module>" or ln in _decl_lines_cache.get(rel, ()):
+                decl_penalty = 0.45
+            elif fn_nm == "__init__":
+                decl_penalty = 0.08
         # Calculated weight: Ochiai + traceback proximity + fail-only coverage + causal dominator + module/function proximity
-        weight = round(ochiai + 1.5 * tbb + 0.35 * fail_only + dom_bonus + stem_boost + func_boost, 6)
+        weight = round(ochiai + 1.5 * tbb + 0.35 * fail_only + dom_bonus + stem_boost + func_boost - decl_penalty, 6)
         sites.append(
             LocalizedSite(
                 file=rel,

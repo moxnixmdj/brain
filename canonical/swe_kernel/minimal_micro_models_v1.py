@@ -23,7 +23,10 @@ import re
 from collections import Counter, defaultdict
 from typing import Any, Sequence
 
-import numpy as np
+try:
+    import numpy as np  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - bare stdlib fallback
+    np = None  # type: ignore[assignment]
 
 SCHEMA = "BRAIN_MINIMAL_MICRO_MODELS_V1"
 
@@ -168,9 +171,11 @@ class SubspaceMemoryEncoder:
     def __init__(self, n_components: int = 96) -> None:
         self.n_components = n_components
         self.vocab: dict[str, int] = {}
-        self.idf: np.ndarray | None = None
-        self.proj: np.ndarray | None = None  # (V, k)
-        self.doc_vecs: np.ndarray | None = None  # (N, k) L2-normalized
+        self.idf: Any = None
+        self.proj: Any = None  # (V, k)
+        self.doc_vecs: Any = None  # (N, k) L2-normalized
+        self._sparse_docs: list[dict[int, float]] = []
+        self._sparse_norms: list[float] = []
 
     @staticmethod
     def _features(text: str) -> list[str]:
@@ -200,6 +205,23 @@ class SubspaceMemoryEncoder:
         kept = kept[:2500]
         self.vocab = {f: i for i, f in enumerate(kept)}
         v = len(kept)
+        if np is None:
+            idf_l = [math.log((n + 1.0) / (df[f] + 1.0)) + 1.0 for f in kept]
+            self.idf = idf_l
+            self._sparse_docs = []
+            self._sparse_norms = []
+            for fs in docs_feats:
+                vec: dict[int, float] = {}
+                for f, c in Counter(fs).items():
+                    j = self.vocab.get(f)
+                    if j is not None:
+                        vec[j] = (1.0 + math.log(c)) * idf_l[j]
+                norm = math.sqrt(sum(val * val for val in vec.values()))
+                self._sparse_docs.append(vec)
+                self._sparse_norms.append(norm)
+            self.proj = None
+            self.doc_vecs = None
+            return {"vocab": v, "k": 0, "size_bytes": v * 16}
         if v == 0 or n == 0:
             self.proj = np.zeros((0, 0), dtype=np.float32)
             self.doc_vecs = np.zeros((n, 0), dtype=np.float32)
@@ -240,7 +262,26 @@ class SubspaceMemoryEncoder:
         self.doc_vecs = (D / np.maximum(norms, 1e-8)).astype(np.float32)
         return {"vocab": v, "k": k, "size_bytes": int(self.proj.nbytes + self.doc_vecs.nbytes + self.idf.nbytes)}
 
-    def query_scores(self, question: str) -> np.ndarray:
+    def query_scores(self, question: str) -> Any:
+        if np is None:
+            if not self._sparse_docs or not self.idf:
+                return [0.0] * len(self._sparse_docs)
+            q_vec: dict[int, float] = {}
+            for f, c in Counter(self._features(question)).items():
+                j = self.vocab.get(f)
+                if j is not None:
+                    q_vec[j] = (1.0 + math.log(c)) * self.idf[j]
+            qn = math.sqrt(sum(v * v for v in q_vec.values()))
+            if qn < 1e-8:
+                return [0.0] * len(self._sparse_docs)
+            out: list[float] = []
+            for d_vec, dn in zip(self._sparse_docs, self._sparse_norms):
+                if dn < 1e-8:
+                    out.append(0.0)
+                else:
+                    dot = sum(qv * d_vec.get(j, 0.0) for j, qv in q_vec.items())
+                    out.append(dot / (qn * dn))
+            return out
         if self.proj is None or self.doc_vecs is None or self.proj.size == 0:
             return np.zeros(0 if self.doc_vecs is None else len(self.doc_vecs), dtype=np.float32)
         q = np.zeros(len(self.vocab), dtype=np.float32)

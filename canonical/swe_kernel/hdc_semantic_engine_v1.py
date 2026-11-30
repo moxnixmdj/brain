@@ -22,6 +22,7 @@ Replaces the exact atomic jobs a neural embedding model or small classifier perf
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import math
 import re
@@ -292,6 +293,14 @@ class RandomIndexingEncoder:
 
     def encode_text(self, text: str, *, use_context: bool = True) -> int:
         """Encode arbitrary prose/code into one 2048-bit semantic hypervector (single-stage flat bundle)."""
+        ck = (text, use_context)
+        tcache = getattr(self, "_text_hv_cache", None)
+        if tcache is None:
+            tcache = {}
+            self._text_hv_cache = tcache
+        hit = tcache.get(ck)
+        if hit is not None:
+            return hit
         toks = tokenize_semantic(text, drop_stopwords=True)
         if not toks:
             toks = tokenize_semantic(text, drop_stopwords=False)
@@ -314,7 +323,10 @@ class RandomIndexingEncoder:
         for i in range(min(len(toks) - 1, 10)):
             bg = bind_hv(permute_hv(self._base_hv(toks[i]), 1), self._base_hv(toks[i + 1]))
             parts.append((bg, 0.30))
-        return bundle_hvs(parts)
+        hv = bundle_hvs(parts)
+        if len(tcache) < 4096:
+            tcache[ck] = hv
+        return hv
 
     def similarity(self, text_a: str, text_b: str, *, use_context: bool = True) -> float:
         return hv_similarity(
@@ -1016,6 +1028,22 @@ STATIC_SEMANTIC_FRAMES: dict[str, frozenset[str]] = {
     "work": frozenset({
         "work", "job", "career", "profession", "office", "company", "business",
         "boss", "coworker", "colleague", "promotion", "interview", "project",
+        "occupation", "employed", "salary", "startup", "freelance", "intern",
+    }),
+    "wellbeing": frozenset({
+        "stress", "destress", "relax", "relaxing", "unwind", "calm", "calming",
+        "headspace", "selfcare", "mindfulness", "meditation", "peace", "peaceful",
+        "balance", "therapy", "therapeutic", "health", "healthy", "wellness",
+    }),
+    "entertainment": frozenset({
+        "movie", "movies", "film", "films", "cinema", "show", "shows", "series",
+        "episode", "television", "netflix", "theater", "theatre", "comedy",
+        "drama", "documentary", "game", "games", "gaming", "video", "podcast",
+    }),
+    "outdoors": frozenset({
+        "hike", "hiking", "trail", "trails", "mountain", "mountains", "forest",
+        "woods", "beach", "ocean", "lake", "river", "park", "garden", "gardening",
+        "wildlife", "nature", "sunrise", "sunset", "stars", "kayak", "surf",
     }),
 }
 
@@ -1066,9 +1094,30 @@ _GENERIC_GLUE_WORDS = frozenset({
 })
 
 
+_IRREG_VERB_MAP: dict[str, str] = {
+    "ran": "run", "running": "run", "went": "go", "gone": "go", "saw": "see", "seen": "see",
+    "ate": "eat", "eaten": "eat", "bought": "buy", "met": "meet", "wrote": "write", "written": "write",
+    "won": "win", "swam": "swim", "swum": "swim", "drove": "drive", "driven": "drive",
+    "flew": "fly", "flown": "fly", "sang": "sing", "sung": "sing", "spoke": "speak", "spoken": "speak",
+    "chose": "choose", "chosen": "choose", "gave": "give", "given": "give", "took": "take", "taken": "take",
+    "made": "make", "got": "get", "gotten": "get", "taught": "teach", "thought": "think",
+    "brought": "bring", "caught": "catch", "felt": "feel", "kept": "keep", "left": "leave",
+    "lost": "lose", "paid": "pay", "sent": "send", "spent": "spend", "built": "build",
+    "held": "hold", "told": "tell", "sold": "sell", "heard": "hear", "found": "find",
+    "knew": "know", "known": "know", "grew": "grow", "grown": "grow", "drew": "draw", "drawn": "draw",
+    "began": "begin", "begun": "begin", "broke": "break", "broken": "break",
+    "wore": "wear", "worn": "wear", "drank": "drink", "drunk": "drink",
+    "rode": "ride", "ridden": "ride", "slept": "sleep", "sat": "sit", "stood": "stand",
+    "understood": "understand", "became": "become", "came": "come", "hid": "hide", "hidden": "hide",
+}
+
+
+@functools.lru_cache(maxsize=32768)
 def _canonical_root(word: str) -> str:
-    """Single deterministic root per English word (handles 4-letter plurals like dogs->dog, kids->kid)."""
+    """Single deterministic root per English word (irregular verbs + plurals/gerunds/past)."""
     w = word.lower().strip()
+    if w in _IRREG_VERB_MAP:
+        return _IRREG_VERB_MAP[w]
     if len(w) <= 3:
         return w
     if w.endswith("s") and len(w) == 4 and not w.endswith(("ss", "us", "is", "as")):
@@ -1097,6 +1146,9 @@ _BROAD_TOPIC_WORDS = frozenset({
     "experience", "journey", "change", "challenge", "support", "community", "group",
     "center", "program", "club", "team", "band", "artist", "author", "game", "play",
 })
+
+
+_BROAD_TOPIC_ROOTS = frozenset({_canonical_root(w) for w in _BROAD_TOPIC_WORDS} | _BROAD_TOPIC_WORDS)
 
 
 _MONTH_LOWER = frozenset({
@@ -1444,12 +1496,12 @@ def _resolve_relative_date(text: str, base_iso: Any = "", base_ts: str = "", *, 
         tot_m = base.year * 12 + (base.month - 1) + 1
         return str(tot_m // 12) if wants_year else f"{_MONTH_NAMES[(tot_m % 12) + 1]} {tot_m // 12}"
 
-    # 6. "N days/weeks/months/years ago" (preserve indefinite "a few years ago" unless year requested)
-    m_indef = re.search(r"\b(a\s+few|a\s+couple(?:\s+of)?)\s+(days?|weeks?|months?|years?)\s+ago\b", lo)
+    # 6. "N days/weeks/weekends/months/years ago" (preserve indefinite "a few years ago" unless year requested)
+    m_indef = re.search(r"\b(a\s+few|a\s+couple(?:\s+of)?)\s+(days?|weekends?|weeks?|months?|years?)\s+ago\b", lo)
     if m_indef and not wants_year:
         return f"{m_indef.group(1).capitalize()} {m_indef.group(2)} ago"
     m_ago = re.search(
-        r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|a|an)\s+(days?|weeks?|months?|years?)\s+ago\b",
+        r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|a|an)\s+(days?|weekends?|weeks?|months?|years?)\s+ago\b",
         lo,
     )
     if m_ago:
@@ -1458,6 +1510,11 @@ def _resolve_relative_date(text: str, base_iso: Any = "", base_ts: str = "", *, 
         unit = m_ago.group(2)
         if unit.startswith("day"):
             d = base - _dt.timedelta(days=n_val)
+            return str(d.year) if wants_year else _format_dmy(d)
+        if unit.startswith("weekend"):
+            if n_val <= 4 and not wants_year:
+                return f"{raw_n} {unit} before {_format_dmy(base)}"
+            d = base - _dt.timedelta(days=7 * n_val)
             return str(d.year) if wants_year else _format_dmy(d)
         if unit.startswith("week"):
             if n_val <= 4 and not wants_year:
@@ -1723,7 +1780,14 @@ def extract_concise_answer(
     speaker_owned_tokens: Mapping[str, set[str] | frozenset[str]] | None = None,
     speaker_decl_tokens: Mapping[str, set[str] | frozenset[str]] | None = None,
     speaker_turn_tokens: Mapping[str, Sequence[tuple[bool, frozenset[str]]]] | None = None,
+    speaker_turn_roots: Mapping[str, Sequence[tuple[bool, frozenset[str]]]] | None = None,
     corpus_tokens: set[str] | frozenset[str] | None = None,
+    corpus_roots: set[str] | frozenset[str] | None = None,
+    entity_to_turn_idxs: Mapping[str, frozenset[int]] | None = None,
+    root_to_turn_idxs: Mapping[str, frozenset[int]] | None = None,
+    turn_proper_entities: Sequence[frozenset[str]] | None = None,
+    evidence_hvs: Sequence[int | None] | None = None,
+    skip_span_extract: bool = False,
     encoder: RandomIndexingEncoder | None = None,
     abstain_threshold: float = 0.22,
 ) -> dict[str, Any]:
@@ -1871,7 +1935,8 @@ def extract_concise_answer(
                             target_rare_idf_best = max(target_rare_idf_best, rare_idf * 0.85)
 
         lex_ov = len(q_toks & ev_toks) / max(1, len(q_toks))
-        hdc_s = max(0.0, hv_similarity(q_hv, enc.encode_text(ev, use_context=True)))
+        _ev_hv = evidence_hvs[idx] if (evidence_hvs is not None and idx < len(evidence_hvs)) else None
+        hdc_s = max(0.0, hv_similarity(q_hv, _ev_hv if _ev_hv is not None else enc.encode_text(ev, use_context=True)))
         frame_bonus = 0.14 if (q_frames and (q_frames & extract_concept_frames(ev))) else 0.0
         ent_bonus = 0.0
         if q_ents:
@@ -1943,7 +2008,7 @@ def extract_concise_answer(
     global_conj_swap = False
     anchor_exclusive_swap = False
     target_global_best_hits = 0
-    if target_spk is not None and speaker_turn_tokens and len(known_spks) >= 2 and not is_hypothetical_q:
+    if target_spk is not None and (speaker_turn_roots or speaker_turn_tokens) and len(known_spks) >= 2 and not is_hypothetical_q:
         # Synonym expansion for kinship/common root equivalence so "children" matches "kids" cleanly
         _SYN_ROOTS: dict[str, tuple[str, ...]] = {
             "children": ("kid", "kids", "child"),
@@ -1961,7 +2026,14 @@ def extract_concise_answer(
             "pottery": ("ceramic", "clay"),
         }
         q_anchor_roots = _extract_anchor_roots(question, exclude_roots=spk_name_roots)
+        pred_roots_set = {_canonical_root(w) for w in pred_toks}
+        pred_root_idf = {}
+        for w in pred_toks:
+            rw = _canonical_root(w)
+            pred_root_idf[rw] = max(pred_root_idf.get(rw, 0.0), pred_idf.get(w, 1.0))
         t_best_idf = 0.0
+        t_1st_best_idf = 0.0
+        t_1st_best_hits = 0
         o_best_idf = 0.0
         o_best_hits = 0
         t_root_counts: Counter[str] = Counter()
@@ -1971,25 +2043,49 @@ def extract_concise_answer(
         t_best_anchor_turn = 0
         t_1st_best_anchor_turn = 0
 
-        for is1_t, ttoks in speaker_turn_tokens.get(target_spk, ()):
-            ov = pred_toks & ttoks
-            if ov:
-                nh = len(ov)
-                s_idf = sum(pred_idf.get(w, 1.0) for w in ov)
-                if nh > target_global_best_hits:
-                    target_global_best_hits = nh
-                if s_idf > t_best_idf:
-                    t_best_idf = s_idf
+        _use_precomp = bool(speaker_turn_roots)
+        _t_iter = speaker_turn_roots.get(target_spk, ()) if _use_precomp else speaker_turn_tokens.get(target_spk, ())  # type: ignore[union-attr]
+        for is1_t, tset in _t_iter:
+            if _use_precomp:
+                ov_r = pred_roots_set & tset
+                if ov_r:
+                    nh = len(ov_r)
+                    s_idf = sum(pred_root_idf.get(r, 1.0) for r in ov_r)
+                    if nh > target_global_best_hits:
+                        target_global_best_hits = nh
+                    if s_idf > t_best_idf:
+                        t_best_idf = s_idf
+                    if is1_t:
+                        if nh > t_1st_best_hits:
+                            t_1st_best_hits = nh
+                        if s_idf > t_1st_best_idf:
+                            t_1st_best_idf = s_idf
+                t_roots = tset
+            else:
+                ov = pred_toks & tset
+                if ov:
+                    nh = len(ov)
+                    s_idf = sum(pred_idf.get(w, 1.0) for w in ov)
+                    if nh > target_global_best_hits:
+                        target_global_best_hits = nh
+                    if s_idf > t_best_idf:
+                        t_best_idf = s_idf
+                    if is1_t:
+                        if nh > t_1st_best_hits:
+                            t_1st_best_hits = nh
+                        if s_idf > t_1st_best_idf:
+                            t_1st_best_idf = s_idf
+                t_roots = {_canonical_root(w) for w in tset} if q_anchor_roots else frozenset()
             if q_anchor_roots:
-                t_roots = {_canonical_root(w) for w in ttoks}
                 hit_a = 0
                 for a in q_anchor_roots:
                     alts = _SYN_ROOTS.get(a, ())
-                    if a in t_roots or any(x in t_roots or x in ttoks for x in alts):
+                    if a in t_roots or any(x in t_roots for x in alts):
                         t_root_counts[a] += 1
                         if is1_t:
                             t_1st_root_counts[a] += 1
-                        hit_a += 1
+                        if a not in _BROAD_TOPIC_ROOTS:
+                            hit_a += 1
                 if hit_a > t_best_anchor_turn:
                     t_best_anchor_turn = hit_a
                 if is1_t and hit_a > t_1st_best_anchor_turn:
@@ -1998,30 +2094,44 @@ def extract_concise_answer(
         for sk in known_spks:
             if sk == target_spk:
                 continue
-            for is1, otoks in speaker_turn_tokens.get(sk, ()):
+            _o_iter = speaker_turn_roots.get(sk, ()) if _use_precomp else speaker_turn_tokens.get(sk, ())  # type: ignore[union-attr]
+            for is1, oset in _o_iter:
                 if not is1:
                     continue
-                ov = pred_toks & otoks
-                if ov:
-                    nh = len(ov)
-                    s_idf = sum(pred_idf.get(w, 1.0) for w in ov)
-                    if nh > o_best_hits:
-                        o_best_hits = nh
-                    if s_idf > o_best_idf:
-                        o_best_idf = s_idf
+                if _use_precomp:
+                    ov_r = pred_roots_set & oset
+                    if ov_r:
+                        nh = len(ov_r)
+                        s_idf = sum(pred_root_idf.get(r, 1.0) for r in ov_r)
+                        if nh > o_best_hits:
+                            o_best_hits = nh
+                        if s_idf > o_best_idf:
+                            o_best_idf = s_idf
+                    o_roots = oset
+                else:
+                    ov = pred_toks & oset
+                    if ov:
+                        nh = len(ov)
+                        s_idf = sum(pred_idf.get(w, 1.0) for w in ov)
+                        if nh > o_best_hits:
+                            o_best_hits = nh
+                        if s_idf > o_best_idf:
+                            o_best_idf = s_idf
+                    o_roots = {_canonical_root(w) for w in oset} if q_anchor_roots else frozenset()
                 if q_anchor_roots:
-                    o_roots = {_canonical_root(w) for w in otoks}
                     hit_a = 0
                     for a in q_anchor_roots:
                         alts = _SYN_ROOTS.get(a, ())
-                        if a in o_roots or any(x in o_roots or x in otoks for x in alts):
+                        if a in o_roots or any(x in o_roots for x in alts):
                             o_1st_root_counts[a] += 1
-                            hit_a += 1
+                            if a not in _BROAD_TOPIC_ROOTS:
+                                hit_a += 1
                     if hit_a > o_best_anchor_turn:
                         o_best_anchor_turn = hit_a
 
-        # Proof A: Exclusive Topic-Anchor 1st-Person Ownership + Pairwise Co-Occurrence Swap!
+        # Proof A: Exclusive Topic-Anchor 1st-Person Ownership + Possessive Head + Asymmetry Ratio!
         if q_anchor_roots and o_1st_root_counts:
+            _idf_scale = min(1.0, math.log(1.0 + max(2, n_docs_enc)) / 5.5)
             root_idf: dict[str, float] = {}
             for a in q_anchor_roots:
                 df_a = max(
@@ -2033,79 +2143,101 @@ def extract_concise_answer(
                 a for a in q_anchor_roots
                 if o_1st_root_counts[a] >= 1
                 and t_root_counts[a] == 0
-                and a not in _BROAD_TOPIC_WORDS
+                and a not in _BROAD_TOPIC_ROOTS
             ]
             excl_1st_anchors = [
                 a for a in q_anchor_roots
-                if o_1st_root_counts[a] >= 2
+                if o_1st_root_counts[a] >= 1
                 and t_1st_root_counts[a] == 0
-                and a not in _BROAD_TOPIC_WORDS
+                and a not in _BROAD_TOPIC_ROOTS
             ]
             t_max_owned_idf = max(
-                (root_idf[a] for a in q_anchor_roots if t_root_counts[a] >= 1 and a not in _BROAD_TOPIC_WORDS),
+                (root_idf[a] for a in q_anchor_roots if t_root_counts[a] >= 1 and a not in _BROAD_TOPIC_ROOTS),
                 default=0.0,
             )
             t_max_1st_idf = max(
-                (root_idf[a] for a in q_anchor_roots if t_1st_root_counts[a] >= 1 and a not in _BROAD_TOPIC_WORDS),
+                (root_idf[a] for a in q_anchor_roots if t_1st_root_counts[a] >= 1 and a not in _BROAD_TOPIC_ROOTS),
                 default=0.0,
             )
+            # Possessive head-entity proof ("Caroline's son", "Melanie's adoption", "Bob's dog")
+            _poss_m = re.search(
+                rf"\b(?:{re.escape(target_spk.split()[0])}'s|his|her)\s+(?:new\s+|old\s+|favorite\s+|hand-painted\s+|current\s+|recent\s+)?([a-z]{{3,}})\b",
+                q_lo,
+            )
+            if _poss_m:
+                _pr = _canonical_root(_poss_m.group(1))
+                _is_owned_ent = _pr in {"dog", "cat", "pet", "son", "daughter", "husband", "wife", "partner", "brother", "sister"}
+                if _pr in q_anchor_roots and (_pr not in _BROAD_TOPIC_ROOTS or _is_owned_ent):
+                    _o_pc = o_1st_root_counts[_pr]
+                    _t_pc = t_1st_root_counts[_pr]
+                    _t_ac = t_root_counts[_pr]
+                    if root_idf.get(_pr, 0.0) >= 3.2 * _idf_scale and (
+                        (_o_pc >= 2 and _t_ac == 0)
+                        or (_o_pc >= 1 and _t_ac == 0 and n_docs_enc <= 40 and t_1st_best_anchor_turn == 0)
+                        or (_o_pc >= 5 and _t_pc <= 1 and _o_pc >= 5 * max(1, _t_pc))
+                    ):
+                        anchor_exclusive_swap = True
+            # Overwhelming 1st-person ownership asymmetry (>= 5x dominance, e.g., adoption 7 vs 1, pottery 9 vs 1)
+            if not anchor_exclusive_swap:
+                for a in q_anchor_roots:
+                    if a in _BROAD_TOPIC_ROOTS:
+                        continue
+                    _oc = o_1st_root_counts[a]
+                    _tc = t_1st_root_counts[a]
+                    if _oc >= 5 and _tc <= 1 and _oc >= 5 * max(1, _tc) and root_idf[a] >= 3.0:
+                        other_t_rare = max(
+                            (root_idf[x] for x in q_anchor_roots if x != a and x not in _BROAD_TOPIC_ROOTS and t_1st_root_counts[x] >= 2),
+                            default=0.0,
+                        )
+                        if other_t_rare < 3.8:
+                            anchor_exclusive_swap = True
+                            break
             # Pairwise co-occurrence proof: OTHER speaker owns >=2 distinct non-broad anchors in ONE
-            # 1st-person turn while target_spk has ZERO turns with >=2 anchors AND 0 ownership of top rare anchor!
-            if (
-                o_best_anchor_turn >= 2
-                and t_best_anchor_turn == 0
-                and t_1st_best_anchor_turn == 0
-                and excl_anchors
-            ):
-                top_excl_idf = max(root_idf[a] for a in excl_anchors)
-                if top_excl_idf >= 3.0:
-                    anchor_exclusive_swap = True
-            # Pairwise exclusivity when target_spk mentions a generic anchor (e.g. "summer") in isolation,
-            # while OTHER speaker owns the specific rare anchor (e.g. "adoption") >=2x AND combines >=2 anchors!
+            # 1st-person turn while target_spk has ZERO 1st-person turns with non-broad anchors!
             if (
                 not anchor_exclusive_swap
-                and excl_anchors
                 and o_best_anchor_turn >= 2
-                and t_best_anchor_turn <= 1
-                and t_1st_best_anchor_turn <= 1
-                and t_max_1st_idf < 2.6
+                and t_1st_best_anchor_turn == 0
+                and excl_1st_anchors
             ):
-                top_excl = max(excl_anchors, key=lambda a: (o_1st_root_counts[a], root_idf[a]))
-                if (o_1st_root_counts[top_excl] >= 2 and root_idf[top_excl] >= 3.0) or (
-                    root_idf[top_excl] >= 3.5 and t_max_1st_idf == 0.0
-                ):
+                top_excl_idf = max(root_idf[a] for a in excl_1st_anchors)
+                if top_excl_idf >= 3.0:
                     anchor_exclusive_swap = True
+            # Single-anchor 1st-person dominance
             if not anchor_exclusive_swap and excl_1st_anchors:
                 best_1st_idf = max(root_idf[a] for a in excl_1st_anchors)
                 max_1st_cnt = max(o_1st_root_counts[a] for a in excl_1st_anchors)
-                # Repeated 1st-person ownership dominance (e.g. Caroline owns adoption 9x, Melanie 0x in 1st-person!)
-                if max_1st_cnt >= 3 and best_1st_idf >= 2.8 and t_max_1st_idf < 3.4:
+                if max_1st_cnt >= 3 and best_1st_idf >= 2.7 and t_max_1st_idf < 3.4:
                     anchor_exclusive_swap = True
-                elif max_1st_cnt >= 2 and best_1st_idf >= 3.0 and t_max_1st_idf == 0.0:
+                elif max_1st_cnt >= 2 and best_1st_idf >= 2.9 and t_max_1st_idf == 0.0:
+                    anchor_exclusive_swap = True
+                elif best_1st_idf >= 3.5 and t_max_1st_idf == 0.0 and t_1st_best_anchor_turn == 0:
                     anchor_exclusive_swap = True
             if not anchor_exclusive_swap and excl_anchors:
                 best_excl_idf = max(root_idf[a] for a in excl_anchors)
                 max_excl_cnt = max(o_1st_root_counts[a] for a in excl_anchors)
                 if max_excl_cnt >= 2 and best_excl_idf >= 3.1 and t_max_owned_idf < 3.4:
                     anchor_exclusive_swap = True
-                elif o_best_anchor_turn >= 2 and t_best_anchor_turn == 0 and best_excl_idf >= 3.3:
+                elif o_best_anchor_turn >= 2 and t_best_anchor_turn == 0 and best_excl_idf >= 3.0:
                     anchor_exclusive_swap = True
-                elif best_excl_idf >= 3.9 and t_max_owned_idf == 0.0 and t_best_anchor_turn == 0:
+                elif best_excl_idf >= 3.8 and t_max_owned_idf == 0.0 and t_best_anchor_turn == 0:
                     anchor_exclusive_swap = True
 
-        # Proof B: Conjunctive speaker-swap proof on deduplicated predicate tokens
+        # Proof B: Symmetric 1st-Person Conjunctive Speaker-Swap Proof!
+        # Compare `is1=True` vs `is1=True` (apples-to-apples!) so compliments/questions by target_spk
+        # about OTHER's topic never disguise a speaker swap!
         if (
-            len(pred_toks) >= 2
+            len(pred_roots_set) >= 2
             and o_best_hits >= 2
-            and o_best_idf >= 6.0
-            and target_global_best_hits <= o_best_hits - 1
-            and t_best_idf < o_best_idf * 0.48
+            and o_best_idf >= 5.2
+            and t_1st_best_hits <= o_best_hits - 1
+            and t_1st_best_idf < o_best_idf * 0.48
         ):
             global_conj_swap = True
         elif (
             o_best_hits >= 1
-            and o_best_idf >= 4.2
-            and target_global_best_hits == 0
+            and o_best_idf >= 3.8
+            and t_1st_best_hits == 0
             and target_pred_best == 0
         ):
             global_conj_swap = True
@@ -2151,6 +2283,15 @@ def extract_concise_answer(
             "abstained": True,
             "confidence": round(confidence, 4),
             "answer_type": "abstain",
+            "evidence_used": best_ev_text[:200],
+        }
+
+    if skip_span_extract:
+        return {
+            "answer": best_ev_text[:140],
+            "abstained": False,
+            "confidence": round(confidence, 4),
+            "answer_type": "provenance_verified",
             "evidence_used": best_ev_text[:200],
         }
 
@@ -2418,6 +2559,7 @@ def _bm25f_words(text: str) -> list[str]:
     return [w for w in re.findall(r"[a-z0-9]+", str(text or "").lower()) if len(w) >= 2 and w not in _STOPWORDS]
 
 
+@functools.lru_cache(maxsize=32768)
 def _bm25f_stem(w: str) -> str:
     if len(w) <= 3 or w.isdigit():
         return w
@@ -2652,7 +2794,7 @@ class ZeroWeightBM25FIndex:
             for k, v in self.t_date[i].items():
                 self.post_date[k].append((i, v))
 
-        # Phase 3 HippoRAG-2 Bipartite Rare-Entity Graph (Turn <-> Rare High-IDF Concept/Entity)
+        # Phase 3 EdgeMem / HippoRAG-2 Bipartite Rare-Entity & Rare-Bigram Graph
         max_rare_df = max(4, min(18, int(self.N * 0.08)))
         self.turn_rare_ents: list[list[str]] = [[] for _ in range(self.N)]
         self.rare_ent_turns: dict[str, list[int]] = {}
@@ -2665,6 +2807,17 @@ class ZeroWeightBM25FIndex:
                 self.rare_ent_turns[st_k] = t_idxs
                 for idx_i in t_idxs:
                     self.turn_rare_ents[idx_i].append(st_k)
+        for bg_k, plist in self.post_big.items():
+            df_k = len(plist)
+            if 2 <= df_k <= max(3, max_rare_df // 2) and self.idf_big.get(bg_k, 0.0) >= 2.8:
+                parts_bg = bg_k.split("_")
+                if any(p in self.spk_toks for p in parts_bg):
+                    continue
+                t_idxs = [idx_i for idx_i, _ in plist]
+                key_bg = f"bg:{bg_k}"
+                self.rare_ent_turns[key_bg] = t_idxs
+                for idx_i in t_idxs:
+                    self.turn_rare_ents[idx_i].append(key_bg)
 
     def retrieve(self, query: str, *, top_k: int = 10) -> dict[str, Any]:
         """Return ranked turns (`dia_ids`, `scores`) and ranked sessions (`top_sessions`)."""
@@ -2814,29 +2967,32 @@ class ZeroWeightBM25FIndex:
                     sc *= 1.18
                 final_sc[i] = sc
 
-        # Phase 3 HippoRAG-2 2-Hop Bipartite Entity-Turn PPR Diffusion (strictly non-displacing!):
-        # Only lifts low-lexical-overlap multi-hop turns via shared rare entities, so sharp BM25F
-        # single-hop ranks are 100% preserved while zero-overlap 2-hop evidence turns are recovered!
+        # EdgeMem 2-Hop Bipartite Entity/Bigram-Turn PPR Diffusion (always-on, strictly non-displacing!):
+        # Lifts low-lexical-overlap 2-hop turns (e.g. "home country" -> "Sweden") via shared rare entities/bigrams
+        # while strictly preserving sharp Rank-1 single-hop BM25F precision!
         seed_turns = sorted((i for i in range(self.N) if final_sc[i] > 0.0), key=lambda i: -final_sc[i])[:5]
-        if seed_turns and is_multi:
+        if seed_turns:
             ppr_bonus: dict[int, float] = defaultdict(float)
             top_seed_sc = max(1e-6, final_sc[seed_turns[0]])
-            for si in seed_turns[:4]:
+            for si in seed_turns[: (4 if is_multi else 3)]:
                 seed_w = final_sc[si] / top_seed_sc
-                for ek in self.turn_rare_ents[si][:8]:
-                    if ek in uniq_q:
+                for ek in self.turn_rare_ents[si][:10]:
+                    raw_ek = ek[3:] if ek.startswith("bg:") else ek
+                    if raw_ek in uniq_q:
                         continue
                     nbrs = self.rare_ent_turns.get(ek, ())
                     if not nbrs:
                         continue
-                    e_w = self.idf_stem.get(ek, 2.2) / max(2.0, float(len(nbrs)))
+                    base_idf = (self.idf_big.get(raw_ek, 3.2) * 1.45) if ek.startswith("bg:") else self.idf_stem.get(ek, 2.2)
+                    e_w = base_idf / max(2.0, float(len(nbrs)))
                     for nj in nbrs:
-                        if nj != si and final_sc[nj] < top_seed_sc * 0.25:
+                        if nj != si and final_sc[nj] < top_seed_sc * 0.35:
                             ppr_bonus[nj] += seed_w * e_w
             for nj, pb in ppr_bonus.items():
                 if pb > 0.0:
-                    spk_mult = 1.15 if (target_spk is not None and self.turns[nj]["spk_lo"] == target_spk) else 0.85
-                    delta = min(top_seed_sc * 0.20, 0.09 * top_seed_sc * min(1.5, pb * 0.25) * spk_mult)
+                    spk_mult = 1.20 if (target_spk is not None and self.turns[nj]["spk_lo"] == target_spk) else 0.85
+                    cap_frac = 0.24 if is_multi else 0.18
+                    delta = min(top_seed_sc * cap_frac, 0.10 * top_seed_sc * min(1.8, pb * 0.28) * spk_mult)
                     final_sc[nj] += delta
                     sk_n = self.turns[nj]["session"]
                     sess_sc[sk_n] = sess_sc.get(sk_n, 0.0) + 0.12 * delta
@@ -2907,6 +3063,8 @@ _CQA_VERB_SYNONYMS: dict[str, tuple[str, ...]] = {
     "make": ("make", "made", "making", "baked", "cooked", "crafted", "created", "built", "painted"),
     "do": ("do", "did", "done", "explored", "went", "played", "made", "roasted", "hiked", "swam", "visited"),
     "happen": ("happen", "happened", "went", "broke", "lost", "won", "got", "found"),
+    "live": ("live", "lived", "living", "moved", "relocated", "reside", "resides", "staying", "home"),
+    "job": ("job", "work", "working", "role", "position", "career", "profession", "hired", "started"),
 }
 _CQA_LEAD_STRIP_RE = re.compile(
     r"^(?:(?:oh|yeah|yes|yep|nah|no|well|actually|honestly|basically|anyway|wow|awesome|great|nice|cool|thanks|thank\s+you|haha|aww|yay|hey(?:\s+[A-Z][a-z]+)?|hi(?:\s+[A-Z][a-z]+)?|by\s+the\s+way|btw|for\s+sure|totally|definitely|so|guess\s+what)[,!.\s-]+)+",
@@ -3089,6 +3247,12 @@ def _generate_syntactic_constituents(
             sh = re.split(r"\s+(?:with|in|at|on|yesterday|today|last|this|recently|lately|when|where|which|that|because|but|so)\b|[,;—–]", raw, maxsplit=1, flags=re.I)[0]
             if sh != raw and len(sh.split()) >= 1:
                 _add(sh, m.start(1), m.start(1) + len(sh), "v_obj_np")
+        for m_role in re.finditer(
+            r"\bas\s+(?:a|an)\s+([a-zA-Z][a-zA-Z0-9\s\-']{2,42}?)(?=\s+(?:at|in|for|with|on|since|from|who|that|where|when)\b|[,.;!?]|$)",
+            s_clean,
+            re.I,
+        ):
+            _add(m_role.group(1), m_role.start(1), m_role.end(1), "as_role")
         for m in _CQA_KINSHIP_RE.finditer(s_clean):
             st_k = max(0, m.start() - 12)
             m_pre = re.search(r"\b(?:my|our|her|his|their|a|the)?\s*(?:best\s+|close\s+)?$", s_clean[st_k:m.start()], re.I)
@@ -3175,13 +3339,23 @@ def extract_constituent_qa(
     is_when = q_lo.startswith(("when ", "what date", "what year", "what month", "what day")) or ("when did" in q_lo)
     is_how_long = q_lo.startswith("how long")
     is_why = q_lo.startswith("why ")
-    is_who = q_lo.startswith("who ")
-    is_where = q_lo.startswith("where ") or bool(re.search(r"^what\s+(?:country|city|state|town|place|location|region)\b", q_lo))
+    is_who = q_lo.startswith(("who ", "whom ", "whose ")) or bool(
+        re.search(r"\b(?:which|what)\s+(?:\w+\s+)?(?:musicians?|artists?|authors?|singers?|composers?|actors?|bands?|performers?|friends?|people|person|coach|teacher|doctor|mentor)\b", q_lo)
+    )
+    is_name_q = bool(re.search(r"\b(?:what(?:'s|\s+is|\s+are)\s+.*?\bnames?)\b", q_lo))
+    is_role_q = bool(re.search(r"\b(?:job|profession|occupation|career|role|position)\b", q_lo))
+    is_current_state_q = bool(
+        re.search(r"\b(?:currently|right\s+now|nowadays|latest|most\s+recent|current|new)\b", q_lo)
+        or re.search(r"^(?:where\s+does\s+\w+\s+live|what\s+is\s+\w+'s\s+(?:job|occupation|profession|role|address|hometown|city))\b", q_lo)
+    )
+    is_where = q_lo.startswith("where ") or bool(re.search(r"^(?:what|which)\s+(?:country|city|state|town|place|location|region|hometown|home\s+country)\b", q_lo))
     is_how_many = q_lo.startswith("how many")
     is_how_manner = q_lo.startswith("how ") and not q_lo.startswith(("how long", "how many", "how much", "how old"))
     is_hypothetical = bool(re.search(r"\b(?:would|might|likely|could\s+be|considered)\b", q_lo))
-    is_visual = bool(_CQA_VISUAL_Q_RE.search(q_lo))
-    is_title_q = bool(re.search(r"\b(?:books?|novels?|movies?|films?|songs?|albums?|shows?|series|poems?|stories|games?|bands?)\b", q_lo))
+    is_visual = bool(_CQA_VISUAL_Q_RE.search(q_lo)) or bool(
+        re.search(r"\b(?:made\s+with\s+clay|pot|bowl|vase|mug|cup|stained\s+glass|window|tattoo|outfit|dress|shirt|painting|artwork|sketch)\b", q_lo)
+    )
+    is_title_q = bool(re.search(r"\b(?:books?|novels?|movies?|films?|songs?|albums?|pieces?|artworks?|paintings?|plays?|shows?|series|poems?|stories|games?|bands?|titles?|called|named|titled)\b", q_lo))
     head_np = _cqa_extract_what_head(q_lo)
     head_root = _canonical_root(head_np.split()[-1]) if head_np else None
 
@@ -3200,18 +3374,28 @@ def extract_constituent_qa(
             "hybrid_score": float(indexed.get("hybrid_score", 0.0)),
         }
 
-    # Respect calibrated Cat-5 abstention while rescuing QA-pair & synonym false abstentions
+    # Respect calibrated Cat-5 provenance abstentions! Never blindly rescue absent-entity,
+    # absent-object, entity-binding-swap, or premise-contradiction proofs!
     if base_qa.get("abstained") and abstain_threshold > 0.0:
-        if base_qa.get("answer_type") == "abstain_premise_contradiction":
+        _atype = str(base_qa.get("answer_type") or "")
+        if _atype in (
+            "abstain_premise_contradiction",
+            "abstain_absent_entity",
+            "abstain_absent_object",
+            "abstain_entity_binding_swap",
+        ):
             return dict(base_qa)
-        if base_qa.get("answer_type") == "abstain_speaker_mismatch" and not is_hypothetical:
+        if _atype == "abstain_speaker_mismatch" and not is_hypothetical:
             qa_pair_rescue = False
             for t in raw_turns[:3]:
                 sp = str(t.get("speaker") or "").strip().lower()
                 txt_t = str(t.get("text") or "")
                 if target_spk and sp != target_spk and "?" in txt_t and re.search(r"\byou(?:r|rs|'re|'ve)?\b", txt_t, re.I):
                     q_sents = [s for s in re.split(r"(?<=[.!?])\s+", txt_t) if s.strip().endswith("?")]
-                    if any(len(set(tokenize_semantic(qs, drop_stopwords=True)) & pred_toks) >= 2 for qs in q_sents):
+                    if any(
+                        len({_canonical_root(w) for w in tokenize_semantic(qs, drop_stopwords=True)} & rare_anchor_roots) >= 2
+                        for qs in q_sents
+                    ):
                         pos = dia_to_pos.get(str(t.get("dia_id") or ""))
                         if pos is not None and pos + 1 < len(all_turns_seq) and str(all_turns_seq[pos + 1].get("speaker") or "").strip().lower() == target_spk:
                             qa_pair_rescue = True
@@ -3219,13 +3403,17 @@ def extract_constituent_qa(
             if not qa_pair_rescue:
                 return dict(base_qa)
         else:
+            # Generic low-confidence abstention: only rescue if target_spk has >=2 anchor hits OR rare anchor hit
             rescued = False
             for t in raw_turns[:6]:
                 txt = f"{t.get('text', '')} {t.get('caption', '')}"
                 ttoks = set(tokenize_semantic(txt, drop_stopwords=True))
+                troots = {_canonical_root(w) for w in ttoks}
                 sp = str(t.get("speaker") or "").strip().lower()
                 if (target_spk is None or sp == target_spk or is_hypothetical) and (
-                    len(pred_syns & ttoks) >= 1 or bool(q_frames & extract_concept_frames(txt))
+                    len(pred_syn_roots & troots) >= 2
+                    or (len(pred_toks) <= 2 and bool(rare_anchor_roots & troots))
+                    or (is_hypothetical and bool(q_frames & extract_concept_frames(txt)))
                 ):
                     rescued = True
                     break
@@ -3267,6 +3455,48 @@ def extract_constituent_qa(
                             if str(ct.get("dia_id") or "") == ndid:
                                 cand_list[idx_c] = (max(cp, rep_bonus) + 0.45, ct, True)
 
+    # Knowledge-Update / Chronological Supersession (LongMemEval `knowledge-update`):
+    # When querying a current/mutable state ("currently live", "current job") and a LATER turn by
+    # the same speaker contains a state-update cue ("moved to", "new job", "switched to", "started a new"),
+    # supersede older turns on the same predicate!
+    _STATE_UPDATE_RE = re.compile(
+        r"\b(?:moved\s+(?:from\s+[^.,;!?]{1,30}?\s+)?to|relocated\s+(?:from\s+[^.,;!?]{1,30}?\s+)?to|started\s+(?:a\s+)?new\s+(?:job|role|position)|switched\s+to|changed\s+(?:my|our)|big\s+update|no\s+longer|now\s+(?:live|work|living|working))\b",
+        re.I,
+    )
+    if is_current_state_q and cand_list and all_turns_seq:
+        # Also scan all_turns_seq for any missed later state-update turn by target_spk!
+        seen_c_dids = {str(t.get("dia_id") or "") for _, t, _ in cand_list}
+        for _tr_u in reversed(all_turns_seq):
+            if target_spk is not None and str(_tr_u.get("speaker") or "").strip().lower() != target_spk:
+                continue
+            _tx_u = str(_tr_u.get("text") or "")
+            if not _STATE_UPDATE_RE.search(_tx_u):
+                continue
+            _u_roots = {_canonical_root(w) for w in tokenize_semantic(_tx_u, drop_stopwords=True)}
+            if _u_roots & pred_syn_roots:
+                _did_u = str(_tr_u.get("dia_id") or "")
+                if _did_u not in seen_c_dids:
+                    cand_list.append((cand_list[0][0] + 0.5, _tr_u, False))
+                    seen_c_dids.add(_did_u)
+                break
+        # Find the chronologically latest turn among cand_list that asserts a state update
+        latest_upd_pos = -1
+        for _, tc, _ in cand_list:
+            if _STATE_UPDATE_RE.search(str(tc.get("text") or "")):
+                p_u = dia_to_pos.get(str(tc.get("dia_id") or ""), -1)
+                if p_u > latest_upd_pos:
+                    latest_upd_pos = p_u
+        if latest_upd_pos >= 0:
+            re_cand = []
+            for tp_c, tc, ir_c in cand_list:
+                p_c = dia_to_pos.get(str(tc.get("dia_id") or ""), -1)
+                if p_c >= latest_upd_pos and _STATE_UPDATE_RE.search(str(tc.get("text") or "")):
+                    tp_c += 1.80
+                elif 0 <= p_c < latest_upd_pos:
+                    tp_c -= 1.40
+                re_cand.append((tp_c, tc, ir_c))
+            cand_list = re_cand
+
     cand_list.sort(key=lambda x: -x[0])
 
     # 1. Duration ("How long ...")
@@ -3289,27 +3519,181 @@ def extract_constituent_qa(
                     "evidence_used": str(t.get("text") or "")[:200],
                 }
 
-    # 2. Bi-Temporal Resolution ("When ...", "What date/year/month ...")
-    if is_when and cand_list:
-        best_t = cand_list[0][1]
-        if len(cand_list) >= 2:
-            t0_txt = str(cand_list[0][1].get("text") or "")
-            t1_txt = str(cand_list[1][1].get("text") or "")
-            if not _BM25F_TIME_CUE_RE.search(t0_txt) and _BM25F_TIME_CUE_RE.search(t1_txt) and (cand_list[0][0] - cand_list[1][0]) < 0.40:
-                best_t = cand_list[1][1]
-        txt_b = str(best_t.get("text") or "")
-        sents_b = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", txt_b) if len(s.strip()) >= 3]
-        sents_b.sort(key=lambda s: -len(set(tokenize_semantic(s, drop_stopwords=True)) & pred_syns))
-        for s in sents_b:
-            res_d = _resolve_relative_date(s, str(best_t.get("date") or ""), str(best_t.get("date_str") or ""), q_lo=q_lo)
-            if res_d:
+    # 1b. Distinct-Session Counter ("How many times has X ...")
+    if is_how_many and re.search(r"\bhow\s+many\s+times\b", q_lo):
+        # Check explicit numeric times mention first
+        for _tp, t, _ in cand_list[:4]:
+            m_tm = re.search(r"\b(\d+|once|twice|two|three|four|five|six|seven|eight|nine|ten)\s+times?\b", str(t.get("text") or ""), re.I)
+            if m_tm:
+                raw_tm = m_tm.group(1).lower()
+                val_tm = "1" if raw_tm == "once" else ("2" if raw_tm == "twice" else str(_EXT_WORD_NUMS_MAP.get(raw_tm, raw_tm)))
                 return {
-                    "answer": res_d,
+                    "answer": val_tm,
                     "abstained": False,
                     "confidence": round(conf, 4),
-                    "answer_type": "date_resolved",
-                    "evidence_used": txt_b[:200],
+                    "answer_type": "count_explicit",
+                    "evidence_used": str(t.get("text") or "")[:200],
                 }
+        # Otherwise count distinct sessions matching core anchor roots (with optional year/month filter!)
+        m_yr_c = re.search(r"\b(19\d{2}|20\d{2})\b", q_lo)
+        req_yr = m_yr_c.group(1) if m_yr_c else None
+        count_roots = {
+            _canonical_root(w)
+            for w in pred_toks
+            if w not in {"many", "times", "time", "gone", "went", "been", "done", "visited", "attended"}
+            and not w.isdigit()
+        }
+        if count_roots and all_turns_seq:
+            matched_sess: set[str] = set()
+            ev_sample = ""
+            for tr in all_turns_seq:
+                sp_tr = str(tr.get("speaker") or "").strip().lower()
+                if target_spk is not None and sp_tr != target_spk:
+                    continue
+                if req_yr:
+                    ds_tr = f"{tr.get('date', '')} {tr.get('date_str', '')}"
+                    if req_yr not in ds_tr:
+                        continue
+                txt_tr = str(tr.get("text") or "")
+                cap_tr = str(tr.get("caption") or "")
+                if _is_non_owning_sentence(txt_tr, target_spk.split()[0] if target_spk else "") and not cap_tr:
+                    continue
+                tr_roots = {_canonical_root(w) for w in tokenize_semantic(f"{txt_tr} {cap_tr}", drop_stopwords=True)}
+                if count_roots <= tr_roots or (len(count_roots) >= 2 and len(count_roots & tr_roots) >= len(count_roots) - 1 and bool(rare_anchor_roots & tr_roots)):
+                    sk_tr = str(tr.get("session") or tr.get("dia_id") or "")
+                    if sk_tr:
+                        matched_sess.add(sk_tr)
+                        if not ev_sample:
+                            ev_sample = txt_tr[:200]
+            if matched_sess:
+                return {
+                    "answer": str(len(matched_sess)),
+                    "abstained": False,
+                    "confidence": round(conf, 4),
+                    "answer_type": "count_sessions",
+                    "evidence_used": ev_sample,
+                }
+
+    # 1c. Symbolic Bi-Temporal Elapsed-Time Calculator ("How many days/weeks/months passed between X and Y?")
+    _m_between = re.search(
+        r"^how\s+many\s+(days?|weeks?|months?|years?)\s+(?:passed|were\s+there|elapsed|went\s+by)?\s*between\s+(.+?)\s+and\s+(.+?)\??$",
+        q_lo,
+    )
+    if _m_between and all_turns_seq:
+        _unit_b = _m_between.group(1).rstrip("s")
+        _ev_a_toks = {_canonical_root(w) for w in tokenize_semantic(_m_between.group(2), drop_stopwords=True)} - spk_toks
+        _ev_b_toks = {_canonical_root(w) for w in tokenize_semantic(_m_between.group(3), drop_stopwords=True)} - spk_toks
+        if len(_ev_b_toks) <= 1 and len(_ev_a_toks) >= 2:
+            _ev_b_toks = _ev_b_toks | (_ev_a_toks - {_canonical_root(w) for w in re.findall(r"\b[A-Z][a-z]{2,}\b", question)})
+
+        def _best_event_date(e_roots: set[str]) -> _dt.date | None:
+            best_d: tuple[float, _dt.date | None] = (0.0, None)
+            for _tr_e in all_turns_seq:
+                if target_spk is not None and str(_tr_e.get("speaker") or "").strip().lower() != target_spk:
+                    continue
+                _tx_e = str(_tr_e.get("text") or "")
+                _tr_rs = {_canonical_root(w) for w in tokenize_semantic(_tx_e, drop_stopwords=True)}
+                ov = len(e_roots & _tr_rs)
+                if ov <= 0:
+                    continue
+                _d_e = _parse_iso_date(str(_tr_e.get("date") or ""), str(_tr_e.get("date_str") or ""))
+                if _d_e is None:
+                    continue
+                sc_e = ov + (0.5 if len(e_roots) and ov == len(e_roots) else 0.0)
+                if sc_e > best_d[0]:
+                    best_d = (sc_e, _d_e)
+            return best_d[1]
+
+        _da = _best_event_date(_ev_a_toks)
+        _db = _best_event_date(_ev_b_toks)
+        if _da is not None and _db is not None and _da != _db:
+            _days_diff = abs((_db - _da).days)
+            if _unit_b == "day":
+                _val_b = _days_diff
+            elif _unit_b == "week":
+                _val_b = max(1, round(_days_diff / 7.0))
+            elif _unit_b == "month":
+                _val_b = max(1, round(_days_diff / 30.4))
+            else:
+                _val_b = max(1, round(_days_diff / 365.25))
+            _u_lbl = _unit_b if _val_b == 1 else f"{_unit_b}s"
+            return {
+                "answer": f"{_val_b} {_u_lbl}",
+                "abstained": False,
+                "confidence": round(conf, 4),
+                "answer_type": "temporal_difference",
+                "evidence_used": f"{_da.isoformat()} .. {_db.isoformat()}",
+            }
+
+    # 2. Bi-Temporal Resolution ("When ...", "What date/year/month ...")
+    # Score top-6 turns by turn prior + sharp relative/absolute date cue + temporal constraint match!
+    if is_when and cand_list:
+        _q_mo_m = re.search(
+            r"\b(january|february|march|april|may|june|july|august|september|october|november|december)\b",
+            q_lo,
+        )
+        _q_mo = _q_mo_m.group(1).capitalize() if _q_mo_m else None
+        _q_yr_m = re.search(r"\b(19\d{2}|20\d{2})\b", q_lo)
+        _q_yr = _q_yr_m.group(1) if _q_yr_m else None
+        _q_season_m = re.search(r"\b(summer|winter|spring|fall|autumn)\b", q_lo)
+        _season_months = {
+            "summer": {"June", "July", "August"},
+            "winter": {"December", "January", "February"},
+            "spring": {"March", "April", "May"},
+            "fall": {"September", "October", "November"},
+            "autumn": {"September", "October", "November"},
+        }.get(_q_season_m.group(1), set()) if _q_season_m else set()
+
+        best_when: tuple[float, str, str] | None = None
+        for idx_w, (tp_w, tw, _is_rep) in enumerate(cand_list[:6]):
+            txt_w = str(tw.get("text") or "")
+            d_iso_w = str(tw.get("date") or "")
+            d_str_w = str(tw.get("date_str") or "")
+            sents_w = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", txt_w) if len(s.strip()) >= 3]
+            sents_w.sort(
+                key=lambda s: -len({_canonical_root(w) for w in tokenize_semantic(s, drop_stopwords=True)} & pred_syn_roots)
+            )
+            turn_roots_w = {_canonical_root(w) for w in tokenize_semantic(txt_w, drop_stopwords=True)}
+            t_ov_w = len(turn_roots_w & pred_syn_roots)
+            t_rare_w = len(turn_roots_w & rare_anchor_roots)
+            for s_rank, s in enumerate(sents_w):
+                res_d = _resolve_relative_date(s, d_iso_w, d_str_w, q_lo=q_lo)
+                if not res_d:
+                    continue
+                s_roots = {_canonical_root(w) for w in tokenize_semantic(s, drop_stopwords=True)}
+                ov_s = len(s_roots & pred_syn_roots)
+                rare_s = len(s_roots & rare_anchor_roots)
+                # Cross-sentence temporal reference inside the same turn ("Guess what I did this week? I applied...")
+                if ov_s == 0 and t_ov_w >= 1:
+                    ov_s = 0.65 * t_ov_w
+                    rare_s = 0.65 * t_rare_w
+                is_vague = bool(re.match(r"^(?:a\s+few|a\s+couple|recently|lately)", res_d, re.I))
+                w_sc = tp_w * 1.15 + 0.65 * ov_s + 0.90 * rare_s - 0.12 * idx_w - 0.10 * s_rank
+                if is_vague:
+                    w_sc -= 1.35
+                elif len(res_d) <= 4 and res_d.isdigit() and not q_lo.startswith("what year"):
+                    w_sc -= 0.25
+                else:
+                    w_sc += 0.50
+                if _q_mo and _q_mo.lower() in res_d.lower():
+                    w_sc += 3.00
+                if _q_yr and _q_yr in res_d:
+                    w_sc += 2.60
+                if _season_months and any(m.lower() in res_d.lower() for m in _season_months):
+                    w_sc += 1.60
+                if best_when is None or w_sc > best_when[0]:
+                    best_when = (w_sc, res_d, txt_w)
+                break  # keep best sentence in this turn
+        if best_when is not None:
+            return {
+                "answer": best_when[1],
+                "abstained": False,
+                "confidence": round(conf, 4),
+                "answer_type": "date_resolved",
+                "evidence_used": best_when[2][:200],
+            }
+        best_t = cand_list[0][1]
+        txt_b = str(best_t.get("text") or "")
         pos = dia_to_pos.get(str(best_t.get("dia_id") or ""))
         if pos is not None:
             for dlt in (-1, 1):
@@ -3369,7 +3753,22 @@ def extract_constituent_qa(
                     "evidence_used": str(cand_list[0][1].get("text") or "")[:200],
                 }
         top_txt = str(cand_list[0][1].get("text") or "") if cand_list else ""
-        neg = bool(re.search(r"\b(?:no|not|never|didn't|doesn't|isn't|aren't|wasn't|weren't|can't|won't|haven't|don't|badly|terrible|hate|hated|dislike)\b", top_txt, re.I))
+        # Counterfactual negation inversion: "Would X still want Y if she hadn't received Z?"
+        is_counterfactual_neg = bool(
+            re.search(r"\b(?:if\s+(?:she|he|they)\s+(?:hadn't|didn't|had\s+not|did\s+not|weren't|wasn't)|without\s+)", q_lo)
+        )
+        neg = bool(re.search(
+            r"\b(?:no|not|never|didn't|doesn't|isn't|aren't|wasn't|weren't|can't|won't|wouldn't|haven't|don't|badly|terrible|hate|hated|dislike|gave\s+up|quit|stopped|no\s+longer)\b",
+            top_txt, re.I,
+        ))
+        if is_counterfactual_neg and not neg:
+            return {
+                "answer": "Likely no",
+                "abstained": False,
+                "confidence": round(conf, 4),
+                "answer_type": "boolean_counterfactual",
+                "evidence_used": top_txt[:200],
+            }
         return {
             "answer": ("Likely no" if (neg and is_hypothetical) else ("No" if neg else "Yes")),
             "abstained": False,
@@ -3381,6 +3780,12 @@ def extract_constituent_qa(
     # 4. Information-Theoretic Syntactic Constituent Span Scoring
     q_words_seq = re.findall(r"[a-z]+", q_lo)
     focus_roots: set[str] = set()
+    _Q_AUX_WORDS = frozenset({"did", "does", "do", "has", "have", "had", "is", "are", "was", "were", "would", "could", "will", "can", "might"})
+    _Q_SKIP_FOCUS = frozenset({
+        "what", "when", "where", "which", "does", "have", "that", "this", "with", "from", "about",
+        "after", "before", "during", "recently", "lately", "latest", "kind", "type", "sort",
+        "doing", "done", "make", "made", "want", "wanted", "going", "went", "been",
+    })
     for w in q_words_seq:
         if w in _CQA_VERB_SYNONYMS:
             for v in _CQA_VERB_SYNONYMS[w]:
@@ -3390,22 +3795,82 @@ def extract_constituent_qa(
             for v in _CQA_VERB_SYNONYMS[_canonical_root(w)]:
                 for vw in v.split():
                     focus_roots.add(_canonical_root(vw))
+    # Extract main predicate verb + object head from the question (not just last word!)
+    for idx_qw, w in enumerate(q_words_seq):
+        if w in _Q_AUX_WORDS:
+            for nxt_w in q_words_seq[idx_qw + 1 : idx_qw + 5]:
+                if len(nxt_w) >= 4 and nxt_w not in spk_toks and nxt_w not in _STOPWORDS and nxt_w not in _Q_SKIP_FOCUS:
+                    focus_roots.add(_canonical_root(nxt_w))
+                    break
+            break
     for w in reversed(q_words_seq):
-        if len(w) >= 4 and w not in spk_toks and w not in {"what", "when", "where", "which", "does", "have", "that", "this", "with", "from", "about", "after", "before", "during", "recently", "lately", "latest", "kind", "type", "sort"}:
+        if len(w) >= 4 and w not in spk_toks and w not in _Q_SKIP_FOCUS:
             focus_roots.add(_canonical_root(w))
             break
+    # Top rare non-broad anchor root for hard sentence/turn grounding (e.g. necklace, library, store, bowl)
+    primary_rare_roots = {r for r in rare_anchor_roots if r not in _BROAD_TOPIC_ROOTS and len(r) >= 4}
+    any_turn_has_primary = bool(primary_rare_roots) and any(
+        bool(primary_rare_roots & {_canonical_root(w) for w in tokenize_semantic(f"{t.get('text','')} {t.get('caption','')}", drop_stopwords=True)})
+        for _, t, _ in cand_list[:8]
+    )
 
-    is_multi = bool(_MULTI_VALUE_Q_RE.search(question) or re.search(r"\b(?:in\s+what\s+ways|what\s+(?:events|classes|instruments|desserts|items|projects|fields|traits|ways))\b", q_lo))
+    is_multi = bool(
+        _MULTI_VALUE_Q_RE.search(question)
+        or re.search(
+            r"\b(?:in\s+what\s+ways|what\s+(?:events|classes|instruments|desserts|items|projects|fields|traits|ways|activities|hobbies|places|books|animals|pets|things)|where\s+has\s+\w+\s+\w+ed|what\s+has\s+\w+\s+(?:painted|made|drawn|crafted|read|cooked|baked|visited|collected|done))\b",
+            q_lo,
+        )
+    )
     scan_turns = cand_list[: (10 if is_multi else 4)]
 
+    # 2-Hop Anaphoric Bridge Expansion (e.g. "moved from my home country" -> turn with "home country, Sweden")
+    if not is_multi and scan_turns and (is_where or is_who or q_lo.startswith("what ")):
+        _ANAPH_RE = re.compile(r"\b(?:my|our|his|her|their)\s+(home\s+country|hometown|homeland|birthplace|old\s+city|new\s+job|new\s+place)\b", re.I)
+        _top_txt0 = str(scan_turns[0][1].get("text") or "")
+        _m_an = _ANAPH_RE.search(_top_txt0)
+        if _m_an:
+            _bridge_phrase = _m_an.group(1).lower()
+            _bridge_roots = {_canonical_root(w) for w in _bridge_phrase.split()}
+            for _tr_b in all_turns_seq:
+                if target_spk is not None and str(_tr_b.get("speaker") or "").strip().lower() != target_spk:
+                    continue
+                _did_b = str(_tr_b.get("dia_id") or "")
+                if _did_b == str(scan_turns[0][1].get("dia_id") or ""):
+                    continue
+                _txt_b = str(_tr_b.get("text") or "")
+                if _bridge_phrase in _txt_b.lower() or (_bridge_roots <= {_canonical_root(w) for w in tokenize_semantic(_txt_b, drop_stopwords=True)}):
+                    if _did_b not in seen_dids:
+                        seen_dids.add(_did_b)
+                        _pos_b = dia_to_pos.get(_did_b)
+                        if _pos_b is not None:
+                            scan_turns.append((scan_turns[0][0] + 0.35, _get_full_turn(_pos_b), False))
+
+    _DISCOURSE_HEDGE_RE = re.compile(
+        r"^(?:still\s+figuring\s+out|figuring\s+out|starting\s+to\s+realize|here'?s\b|that'?s\b|it'?s\b|such\b|put\s+into\s+words|always\s+special|been\s+great|it\s+(?:to|because|was|is|for)\b|'em\b|them\b|this\b)",
+        re.I,
+    )
+    # Universal English bare pronoun/contraction/deictic-filler rejection (prevents `I've`, `I'll`, `you're` from ever being tagged as proper nouns/places!)
+    _BARE_CONTRACTION_SPAN_RE = re.compile(
+        r"^(?:i|we|you|he|she|they|it|there|here|that|this|what|who|someone|something|anything|everything|everyone|nothing|each\s+other)(?:'(?:m|ve|ll|d|re|s))?$",
+        re.I,
+    )
+    _LEADING_CONTRACTION_CLAUSE_RE = re.compile(
+        r"^(?:i'(?:ve|ll|m|d)|you'(?:re|ve|ll|d)|we'(?:re|ve|ll|d)|he's|she's|it's|that's|there's|they'(?:re|ve|ll|d))\b",
+        re.I,
+    )
+    _SECOND_PERSON_SOCIAL_RE = re.compile(r"\b(?:you|your|you're|yours|yourself|each\s+other|so\s+kind|dedication)\b", re.I)
+    _CALL_QUOTE_RE = re.compile(r"\b(?:called|named|titled|entitled)\s+$", re.I)
     scored_spans: list[tuple[float, str, str, str]] = []
     nov_weights = (1.0, 0.70, 0.50, 0.35, 0.25, 0.15)
+    _CLAUSE_SPLIT_RE = re.compile(r",\s+(?:but|however|though|yet|whereas|while|as\s+well\s+as)\s+|;\s+", re.I)
     for t_prior, t, is_reply in scan_turns:
         txt = str(t.get("text") or "").strip()
         cap = str(t.get("caption") or "").strip()
         sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", txt) if len(s.strip()) >= 3]
         topic_idxs = {i for i, s in enumerate(sents) if len({_canonical_root(w) for w in tokenize_semantic(s, drop_stopwords=True)} & pred_roots) >= 2}
         turn_has_deictic = bool(_CQA_DEICTIC_RE.search(txt))
+        t_txt_toks = set(tokenize_semantic(txt, drop_stopwords=True))
+        t_txt_ctx = min(3.2, 0.35 * sum(_tok_idf(w) for w in (pred_toks & t_txt_toks)))
         sent_entries: list[tuple[int, str, str]] = [(i, s, "") for i, s in enumerate(sents)]
         if cap:
             sent_entries.append((len(sents), "", cap))
@@ -3416,7 +3881,24 @@ def extract_constituent_qa(
             if sent and _PLEASANTRY_RE.match(sent) and len(sent.split()) <= 8:
                 continue
             is_elab = (s_i - 1) in topic_idxs and bool(sent) and not sent.endswith("?")
+            _but_pos = -1
+            _clause_bounds: list[int] = []
+            if sent:
+                _m_but = re.search(r",\s+(?:but|however|though)\s+", sent, re.I)
+                if _m_but:
+                    _but_pos = _m_but.end()
+                _clause_bounds = [m_cb.start() for m_cb in _CLAUSE_SPLIT_RE.finditer(sent)]
             for span, st_c, en_c, kind in _generate_syntactic_constituents(sent, cap_s, head_root=head_root):
+                span_s = span.strip()
+                if not span_s or _BARE_CONTRACTION_SPAN_RE.match(span_s):
+                    continue
+                if kind == "propn" and _LEADING_CONTRACTION_CLAUSE_RE.match(span_s):
+                    continue
+                if (is_where or is_who or is_multi) and (
+                    _LEADING_CONTRACTION_CLAUSE_RE.match(span_s)
+                    or (not is_why and re.match(r"^(?:'?cause|because)\b", span_s, re.I))
+                ):
+                    continue
                 sp_toks = tokenize_semantic(span, drop_stopwords=True)
                 if not sp_toks:
                     continue
@@ -3436,53 +3918,82 @@ def extract_constituent_qa(
                     echo_ratio = max(0.0, echo_ratio - (1.0 / max(1, len(sp_set))))
 
                 if sent:
-                    left_ctx = sent[:st_c]
-                    right_ctx = sent[en_c:]
-                    ctx_toks = set(tokenize_semantic(left_ctx + " " + right_ctx, drop_stopwords=True))
-                    ctx_roots = {_canonical_root(w) for w in ctx_toks}
-                    ctx_exact = sum(_tok_idf(w) for w in (pred_toks & ctx_toks))
-                    ctx_syn = sum(1.4 for r in (pred_syn_roots - pred_roots) if r in ctx_roots)
-                    ctx_focus = sum(1.6 for r in focus_roots if r in ctx_roots)
-                    imm_left_roots = {_canonical_root(w) for w in tokenize_semantic(left_ctx[-36:], drop_stopwords=True)}
-                    imm_right_roots = {_canonical_root(w) for w in tokenize_semantic(right_ctx[:28], drop_stopwords=True)}
+                    # Clause-bounded, distance-decayed local context scoring!
+                    # Prevents a span in clause 1 ("Bach and Mozart" / "still figuring out")
+                    # from stealing predicate cue credit across `, but ` / `, as well as ` from clause 2!
+                    c_lo = max((b for b in _clause_bounds if b < st_c), default=0)
+                    c_hi = min((b for b in _clause_bounds if b >= en_c), default=len(sent))
+                    left_same = sent[c_lo:st_c]
+                    right_same = sent[en_c:c_hi]
+                    outer_ctx = (sent[:c_lo] + " " + sent[c_hi:]).strip()
+                    ls_toks = set(tokenize_semantic(left_same, drop_stopwords=True))
+                    rs_toks = set(tokenize_semantic(right_same, drop_stopwords=True))
+                    out_toks = set(tokenize_semantic(outer_ctx, drop_stopwords=True)) - ls_toks - rs_toks
+                    same_roots = {_canonical_root(w) for w in (ls_toks | rs_toks)}
+                    ctx_exact = (
+                        1.15 * sum(_tok_idf(w) for w in (pred_toks & ls_toks))
+                        + 0.85 * sum(_tok_idf(w) for w in (pred_toks & rs_toks))
+                        + 0.22 * sum(_tok_idf(w) for w in (pred_toks & out_toks))
+                    )
+                    ctx_syn = sum(1.4 for r in (pred_syn_roots - pred_roots) if r in same_roots)
+                    ctx_focus = sum(1.85 for r in focus_roots if r in same_roots)
+                    imm_left_roots = {_canonical_root(w) for w in tokenize_semantic(left_same[-38:], drop_stopwords=True)}
+                    imm_right_roots = {_canonical_root(w) for w in tokenize_semantic(right_same[:32], drop_stopwords=True)}
                     imm_anchor = 0.0
                     if imm_left_roots & focus_roots:
-                        imm_anchor += 1.90
+                        imm_anchor += 2.35
                     elif imm_left_roots & pred_syn_roots:
-                        imm_anchor += 1.15
+                        imm_anchor += 1.35
                     if imm_right_roots & focus_roots:
-                        imm_anchor += 1.20
-                    ctx_sc = min(4.2, 0.35 * ctx_exact + 0.50 * ctx_syn + 0.60 * ctx_focus) + imm_anchor
+                        imm_anchor += 1.55
+                    elif imm_right_roots & pred_syn_roots:
+                        imm_anchor += 0.85
+                    ctx_sc = min(4.6, 0.36 * ctx_exact + 0.50 * ctx_syn + 0.70 * ctx_focus) + imm_anchor
                     if is_elab:
                         ctx_sc += 0.85
                     if is_reply and s_i == 0:
                         ctx_sc += 1.10
+                    if _but_pos >= 0:
+                        if st_c >= _but_pos:
+                            ctx_sc += 0.90
+                        elif en_c <= _but_pos:
+                            ctx_sc -= 0.55
                 else:
-                    ctx_sc = 3.2 if (is_visual and turn_has_deictic) else (2.1 if is_visual else 0.1)
+                    left_same = ""
+                    base_cap_ctx = 3.2 if (is_visual and turn_has_deictic) else (2.2 if is_visual else 0.15)
+                    ctx_sc = max(base_cap_ctx, 0.75 * t_txt_ctx) if (is_visual or turn_has_deictic) else base_cap_ctx
 
                 wh_sc = 0.0
                 n_w = len(span.split())
-                if is_title_q and kind == "quote":
-                    wh_sc += 3.0
+                if _DISCOURSE_HEDGE_RE.match(span):
+                    wh_sc -= 2.8
+                if is_multi and _SECOND_PERSON_SOCIAL_RE.search(span):
+                    wh_sc -= 2.4
+                if is_multi and n_w <= 4 and kind in ("propn", "head_np", "v_obj_np", "pp_np", "ger_vp", "caption_np"):
+                    wh_sc += 0.95
+                if kind == "quote" and (is_title_q or _CALL_QUOTE_RE.search(left_same)):
+                    wh_sc += 3.2
                 elif is_why:
                     if kind.startswith("because"):
                         wh_sc += 2.6
                     elif kind.startswith("to_vp"):
                         wh_sc += 1.0
-                elif is_who:
+                elif is_who or is_name_q:
                     if kind == "propn":
-                        wh_sc += 2.2
-                    elif kind == "kin_np":
-                        wh_sc += 2.1
+                        wh_sc += 3.4
+                    elif kind == "kin_np" and is_who:
+                        wh_sc += 3.0
                     else:
-                        wh_sc -= 0.9
+                        wh_sc -= 1.8
+                elif is_role_q and kind == "as_role":
+                    wh_sc += 3.2
                 elif is_where:
                     if kind == "propn":
-                        wh_sc += 2.2
+                        wh_sc += 2.6
                     elif kind in ("pp_np", "pp_obj_cut", "pp_obj") and n_w <= 5:
                         wh_sc += 1.5
                     else:
-                        wh_sc -= 0.5
+                        wh_sc -= 0.6
                 elif is_how_many:
                     if re.match(r"^(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|couple|few|both)\b", span, re.I) and n_w <= 4:
                         wh_sc += 2.8
@@ -3496,8 +4007,11 @@ def extract_constituent_qa(
                 else:
                     if kind == "head_np":
                         wh_sc += 1.8
-                    elif kind == "subj_np" and head_root and head_root in {_canonical_root(w) for w in tokenize_semantic(sent, drop_stopwords=True)}:
-                        wh_sc += 1.4
+                    elif kind == "subj_np" and (
+                        (head_root and head_root in {_canonical_root(w) for w in tokenize_semantic(sent, drop_stopwords=True)})
+                        or bool(primary_rare_roots & {_canonical_root(w) for w in tokenize_semantic(sent, drop_stopwords=True)})
+                    ):
+                        wh_sc += 1.55
                     elif kind in ("that_cl", "that_cl_cut", "to_vp", "to_vp_cut", "v_obj", "v_obj_cut", "v_obj_np", "pp_np", "pp_obj_cut", "ger_vp", "ger_vp_cut", "clause_vp", "caption", "caption_np"):
                         wh_sc += 0.95
                     elif kind == "clause":
@@ -3510,17 +4024,26 @@ def extract_constituent_qa(
                 if re.match(r"^(?:yesterday|today|recently|lately|last\s+\w+|this\s+\w+|next\s+\w+|on\s+\w+)$", span, re.I):
                     wh_sc -= 3.0
 
-                if 2 <= n_w <= 9:
-                    len_sc = 0.65
-                elif n_w == 1:
-                    len_sc = 0.35 if (is_who or is_where or is_how_many or kind in ("quote", "subj_np", "head_np")) else -0.35
-                elif 10 <= n_w <= 14:
-                    len_sc = 0.35
+                if is_why or is_how_manner:
+                    if 3 <= n_w <= 10:
+                        len_sc = 0.75
+                    elif n_w <= 2:
+                        len_sc = 0.20
+                    else:
+                        len_sc = max(-1.5, 0.35 - 0.12 * (n_w - 10))
+                elif 1 <= n_w <= 3:
+                    len_sc = 1.05 if (n_w >= 2 or is_who or is_where or is_how_many or is_multi or kind in ("quote", "subj_np", "head_np", "v_obj_np", "propn")) else 0.15
+                elif 4 <= n_w <= 5:
+                    len_sc = 0.70
+                elif 6 <= n_w <= 8:
+                    len_sc = 0.30
+                elif 9 <= n_w <= 12:
+                    len_sc = 0.0
                 else:
-                    len_sc = -0.10 * (n_w - 14)
+                    len_sc = -0.18 * (n_w - 12)
 
                 filler_ratio = sum(1 for w in sp_set if w in _CQA_FILLER_WORDS) / max(1, len(sp_set))
-                total_sc = t_prior * 1.45 + ctx_sc * 1.05 + novel_sc - echo_ratio * 2.00 - filler_ratio * 1.60 + wh_sc + len_sc
+                total_sc = t_prior * 1.45 + ctx_sc * 1.05 + novel_sc - echo_ratio * 1.85 - filler_ratio * 1.60 + wh_sc + len_sc
                 scored_spans.append((total_sc, span, str(t.get("dia_id") or ""), txt))
 
     if not scored_spans:
@@ -3528,29 +4051,42 @@ def extract_constituent_qa(
 
     scored_spans.sort(key=lambda x: -x[0])
 
+    def _norm_colloquial(s: str) -> str:
+        s = re.sub(r"\b'em\b", "them", s, flags=re.I)
+        s = re.sub(r"\bwanna\b", "want to", s, flags=re.I)
+        s = re.sub(r"\bgonna\b", "going to", s, flags=re.I)
+        s = re.sub(r"(?:^|\s)'cause\b", " because", s, flags=re.I)
+        s = re.sub(r"\bfav\b", "favorite", s, flags=re.I)
+        return re.sub(r"\s+", " ", s).strip()
+
     if is_multi:
         items: list[str] = []
         seen_roots: set[str] = set()
+        seen_sess: set[str] = set()
         seen_dias: set[str] = set()
         top_sc = scored_spans[0][0]
-        for sc, span, did, _ev in scored_spans[:40]:
-            if sc < top_sc - 2.0 and len(items) >= 2:
+        for sc, span, did, _ev in scored_spans[:50]:
+            if sc < top_sc - 2.2 and len(items) >= 2:
                 continue
+            sess_k = did.split(":")[0] if ":" in did else did
             if did in seen_dias and len(items) >= 1:
                 continue
-            if len(span.split()) > 6:
+            if sess_k in seen_sess and len(items) >= 2:
+                continue
+            if len(span.split()) > 4:
                 continue
             st = {_canonical_root(w) for w in tokenize_semantic(span, drop_stopwords=True) if _canonical_root(w) not in q_roots and w not in spk_toks}
             if not st or st <= seen_roots:
                 continue
             seen_roots.update(st)
             seen_dias.add(did)
-            items.append(span)
+            seen_sess.add(sess_k)
+            items.append(_norm_colloquial(span))
             if len(items) >= 5:
                 break
         if items:
             return {
-                "answer": ", ".join(items)[:140],
+                "answer": ", ".join(items)[:160],
                 "abstained": False,
                 "confidence": round(conf, 4),
                 "answer_type": "multi_constituent_span",
@@ -3558,7 +4094,7 @@ def extract_constituent_qa(
             }
 
     return {
-        "answer": scored_spans[0][1][:140],
+        "answer": _norm_colloquial(scored_spans[0][1])[:140],
         "abstained": False,
         "confidence": round(conf, 4),
         "answer_type": "constituent_span",

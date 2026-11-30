@@ -10,7 +10,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from PIL import Image
+try:
+    from PIL import Image  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - optional raster dependency
+    Image = None  # type: ignore[assignment]
 
 from canonical.runtime.bound_capabilities.image_ocr_tesseract import (
     verify_dependency_surface,

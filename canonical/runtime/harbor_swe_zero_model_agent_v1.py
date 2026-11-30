@@ -80,6 +80,7 @@ _KERNEL_FILES = (
     "canonical/swe_kernel/minimal_subtree_transfer_v1.py",
     "canonical/swe_kernel/hdc_semantic_engine_v1.py",
     "canonical/swe_kernel/unified_fast_spine_v1.py",
+    "canonical/swe_kernel/stdlib_cow_test_runner_v1.py",
 )
 
 

@@ -4115,6 +4115,11 @@ def _eval_candidate_fast(
         residuals: list[tuple[Any, Any, Any]] = []
         upgraded_timer = False
         for a in asserts:
+            # Once any assertion has already failed, this candidate CANNOT pass the suite:
+            # downgrade timer to tight 25ms so slow/DP/recursive failing mutants never waste full_timeout_ms!
+            if residuals and upgraded_timer and has_sigalrm:
+                _sig.setitimer(_sig.ITIMER_REAL, min(0.025, timeout_ms / 1000.0))
+                upgraded_timer = False
             t_expr = a.test
             if isinstance(t_expr, _ast.Compare) and len(t_expr.ops) == 1 and isinstance(t_expr.ops[0], (_ast.Eq, _ast.Is)):
                 try:
@@ -4129,7 +4134,7 @@ def _eval_candidate_fast(
                     )
                     if eq_ok:
                         n_pass += 1
-                        if not upgraded_timer and has_sigalrm and eff_full_ms > timeout_ms:
+                        if not residuals and not upgraded_timer and has_sigalrm and eff_full_ms > timeout_ms:
                             _sig.setitimer(_sig.ITIMER_REAL, eff_full_ms / 1000.0)
                             upgraded_timer = True
                     else:
@@ -4149,7 +4154,7 @@ def _eval_candidate_fast(
                     ok = bool(eval(compile(_ast.Expression(t_expr), "<assert>", "eval"), ns))
                     if ok:
                         n_pass += 1
-                        if not upgraded_timer and has_sigalrm and eff_full_ms > timeout_ms:
+                        if not residuals and not upgraded_timer and has_sigalrm and eff_full_ms > timeout_ms:
                             _sig.setitimer(_sig.ITIMER_REAL, eff_full_ms / 1000.0)
                             upgraded_timer = True
                     else:
@@ -4574,6 +4579,173 @@ def _generate_output_residual_repairs(
     return out
 
 
+def _extract_issue_reproducer_code(
+    issue_text: str,
+    root: pathlib.Path,
+    src_paths: Sequence[str],
+) -> str:
+    """Zero-model deterministic extraction of executable assertions from issue prose.
+    Supports:
+      1. Fenced Python code blocks containing `assert ...`
+      2. Python REPL doctests (`>>> expr\\nexpected`)
+      3. Standalone `assert ...` lines in issue prose
+    Automatically prepends `from <pkg.mod> import <sym>` for any referenced repo symbol.
+    Returns empty string if no safe executable assertion is found.
+    """
+    if not issue_text or len(issue_text) < 8:
+        return ""
+    import ast as _ast
+
+    snippets: list[str] = []
+    # 1. Fenced python blocks with `assert`
+    for m_fb in re.finditer(r"```(?:python|py)?\s*\n(.*?)```", issue_text, re.S | re.I):
+        blk = m_fb.group(1).strip()
+        if "assert " in blk and not any(bad in blk for bad in ("os.system", "subprocess", "rm -rf", "shutil.rmtree")):
+            try:
+                _ast.parse(blk)
+                snippets.append(blk)
+            except SyntaxError:
+                pass
+    # 2. Doctest pairs (`>>> call_expr\nexpected_literal`)
+    raw_lines = issue_text.splitlines()
+    for i, ln in enumerate(raw_lines):
+        m_dt = re.match(r"^\s*>>>\s+(.+)$", ln)
+        if not m_dt:
+            continue
+        expr = m_dt.group(1).strip()
+        if expr.startswith(("import ", "from ", "#")) or "=" in expr.split("(", 1)[0]:
+            continue
+        if i + 1 < len(raw_lines):
+            exp_ln = raw_lines[i + 1].strip()
+            if exp_ln and not exp_ln.startswith((">>>", "...", "Traceback")):
+                cand_a = f"assert ({expr}) == ({exp_ln})"
+                try:
+                    _ast.parse(cand_a)
+                    snippets.append(cand_a)
+                except SyntaxError:
+                    pass
+    # 3. Standalone inline `assert ...` lines
+    if not snippets:
+        for ln in raw_lines:
+            s = ln.strip().strip("`")
+            if s.startswith("assert ") and len(s) < 200:
+                try:
+                    _ast.parse(s)
+                    snippets.append(s)
+                except SyntaxError:
+                    pass
+    if not snippets:
+        return ""
+    body = "\n".join(snippets[:8])
+    sym_to_mod: dict[str, str] = {}
+    src_root = (root / "src") if (root / "src").is_dir() else root
+    for rel_sp in src_paths[:10]:
+        fp = root / rel_sp
+        if not fp.is_file():
+            continue
+        try:
+            rel_mod = fp.relative_to(src_root).with_suffix("")
+            mod_name = ".".join(rel_mod.parts)
+            tree_s = _ast.parse(fp.read_text(encoding="utf-8", errors="replace"))
+            for node in tree_s.body:
+                if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                    sym_to_mod.setdefault(node.name, mod_name)
+        except Exception:
+            continue
+    imports: list[str] = []
+    try:
+        t_b = _ast.parse(body)
+        defined = {
+            n.name for n in _ast.walk(t_b) if isinstance(n, (_ast.FunctionDef, _ast.ClassDef))
+        }
+        for n in _ast.walk(t_b):
+            if isinstance(n, (_ast.Import, _ast.ImportFrom)):
+                for al in n.names:
+                    defined.add(al.asname or al.name.split(".")[0])
+        needed = sorted({
+            n.id for n in _ast.walk(t_b)
+            if isinstance(n, _ast.Name) and isinstance(n.ctx, _ast.Load)
+            and n.id in sym_to_mod and n.id not in defined
+        })
+        for sym in needed:
+            imports.append(f"from {sym_to_mod[sym]} import {sym}")
+    except Exception:
+        pass
+    header = "\n".join(imports) + ("\n" if imports else "")
+    return f"{header}def test_issue_reproducer():\n" + "\n".join(f"    {ln}" for ln in body.splitlines()) + "\n"
+
+
+def _adapt_repo_test_for_cow(
+    root: pathlib.Path,
+    rel_sp: str,
+    test_src: str,
+) -> str:
+    """Adapt a repo test file (direct or cross-file) for fast in-process/CoW execution:
+    - Adds `root` and `root/src` to `sys.path`.
+    - Injects the candidate module directly into `sys.modules[mod_name]` for cross-file callers!
+    - Appends explicit calls to zero-arg `def test_*()` and `class Test*` methods when no top-level `assert` exists.
+    """
+    import ast as _ast
+
+    sp = root / rel_sp
+    mod_stem = sp.stem
+    src_base = (root / "src") if (root / "src").is_dir() and rel_sp.startswith("src/") else root
+    try:
+        mod_dotted = ".".join(sp.relative_to(src_base).with_suffix("").parts)
+    except Exception:
+        mod_dotted = mod_stem
+    top_pkg = mod_dotted.split(".")[0]
+
+    direct_import_re = re.compile(
+        rf"^\s*from\s+[A-Za-z0-9_.]*\b{re.escape(mod_stem)}\s+import\s+.*$",
+        flags=re.MULTILINE,
+    )
+    is_direct = bool(direct_import_re.search(test_src))
+    cleaned_test = direct_import_re.sub("", test_src) if is_direct else test_src
+
+    path_inserts = [f"if {str(root)!r} not in _sys.path: _sys.path.insert(0, {str(root)!r})"]
+    if (root / "src").is_dir():
+        path_inserts.append(f"if {str(root / 'src')!r} not in _sys.path: _sys.path.insert(0, {str(root / 'src')!r})")
+
+    preamble_lines = [
+        "import sys as _sys, types as _types",
+        *path_inserts,
+    ]
+    if not is_direct and mod_dotted:
+        preamble_lines.extend([
+            f"for _mk in [k for k in list(_sys.modules) if k == {top_pkg!r} or k.startswith({top_pkg + '.'!r})]:",
+            "    if _mk != __name__: _sys.modules.pop(_mk, None)",
+            f"_cand_mod = _types.ModuleType({mod_dotted!r})",
+            "_cand_mod.__dict__.update(globals())",
+            f"_sys.modules[{mod_dotted!r}] = _cand_mod",
+            f"if '.' in {mod_dotted!r}:",
+            f"    _pp_name, _attr_name = {mod_dotted!r}.rsplit('.', 1)",
+            "    try:",
+            "        import importlib as _il",
+            "        _pp_mod = _il.import_module(_pp_name)",
+            "        setattr(_pp_mod, _attr_name, _cand_mod)",
+            "    except Exception: pass",
+        ])
+
+    invocations: list[str] = []
+    try:
+        t_ast = _ast.parse(cleaned_test)
+        has_top_assert = any(isinstance(n, _ast.Assert) for n in t_ast.body)
+        if not has_top_assert:
+            for node in t_ast.body:
+                if isinstance(node, _ast.FunctionDef) and node.name.startswith("test_") and not node.args.args:
+                    invocations.append(f"{node.name}()")
+                elif isinstance(node, _ast.ClassDef) and node.name.startswith("Test"):
+                    for item in node.body:
+                        if isinstance(item, _ast.FunctionDef) and item.name.startswith("test_") and len(item.args.args) == 1:
+                            invocations.append(f"{node.name}().{item.name}()")
+    except SyntaxError:
+        pass
+
+    footer = ("\n" + "\n".join(invocations) + "\n") if invocations else ""
+    return "\n".join(preamble_lines) + "\n" + cleaned_test + footer
+
+
 class UnifiedFastSpine:
     """Single thin fast-path coordinator unifying Brain's verified zero-model organs."""
 
@@ -4838,8 +5010,9 @@ class UnifiedFastSpine:
         fast_harness = _extract_test_harness_fast(source, test_code)
         use_fast_screen = bool(fast_harness.get("asserts"))
         fast_timeout_ms = max(25, min(65, int(timeout_s * 350)))
-        verify_timeout_s = max(float(timeout_s), 0.75)
-        full_timeout_ms = max(fast_timeout_ms, int(verify_timeout_s * 1000))
+        verify_timeout_s = max(float(timeout_s), 3.0)
+        full_timeout_ms = max(fast_timeout_ms, min(850, int(max(float(timeout_s), 0.75) * 1000)))
+        struct_full_timeout_ms = max(full_timeout_ms, min(3200, int(verify_timeout_s * 1000)))
         if use_fast_screen:
             _, base_n_pass, base_n_tot, base_residuals = _eval_candidate_fast(
                 source, fast_harness, timeout_ms=fast_timeout_ms, full_timeout_ms=full_timeout_ms,
@@ -4856,7 +5029,10 @@ class UnifiedFastSpine:
         def _verify_candidate(cand_src: str, op_kind: str = "", *, is_struct: bool = False) -> bool:
             if use_fast_screen:
                 ok_f, np_c, _nt_c, res_c = _eval_candidate_fast(
-                    cand_src, fast_harness, timeout_ms=fast_timeout_ms, full_timeout_ms=full_timeout_ms,
+                    cand_src,
+                    fast_harness,
+                    timeout_ms=fast_timeout_ms,
+                    full_timeout_ms=struct_full_timeout_ms if is_struct else full_timeout_ms,
                 )
                 if ok_f:
                     return FastCoWVerifier.run_isolated(cand_src, test_code, timeout_s=verify_timeout_s).passed
@@ -5461,26 +5637,40 @@ class UnifiedFastSpine:
                 "model_calls": PRODUCER_MODEL_CALLS,
             }
 
-        test_rel = test_paths[0]
-        test_src = (root / test_rel).read_text(encoding="utf-8", errors="replace")
         # Collect all sibling test files for neighbor-test regression checking
         all_repo_tests = sorted(
             p.relative_to(root).as_posix()
             for p in root.rglob("*.py")
             if ".git" not in p.parts and (p.name.startswith("test_") or p.name.endswith("_test.py"))
         )
-        # Strip relative/module import of the candidate file when running in-process CoW exec
-        for rel_sp in src_paths[:max_files]:
+        # Select an ACTUALLY FAILING test file from `test_paths` (never blindly pick a green test at index 0!)
+        test_rel = test_paths[0]
+        all_probed_green = False
+        try:
+            from canonical.swe_kernel.minimal_epistemic_core_v1 import FastCoWVerifier as _CoWProbe
+            probed_any = False
+            found_failing = False
+            for cand_t in test_paths[:6]:
+                cand_t_src = (root / cand_t).read_text(encoding="utf-8", errors="replace")
+                probe_t = _adapt_repo_test_for_cow(root, src_paths[0], cand_t_src)
+                src0 = (root / src_paths[0]).read_text(encoding="utf-8", errors="replace")
+                pr = _CoWProbe.run_isolated(src0, probe_t, timeout_s=min(1.5, max(0.4, timeout_s * 3.0)))
+                probed_any = True
+                if not pr.passed:
+                    test_rel = cand_t
+                    found_failing = True
+                    break
+            if probed_any and not found_failing:
+                all_probed_green = True
+        except Exception:
+            pass
+        test_src = (root / test_rel).read_text(encoding="utf-8", errors="replace")
+        # Strip relative/module import OR inject cross-file sys.modules hook + auto-invoke `test_*()`!
+        # Skip Stage 1 if all probed tests are already green (let Issue-Only Green-Suite Mode handle it!).
+        for rel_sp in ([] if all_probed_green else src_paths[:max_files]):
             sp = root / rel_sp
             raw_src = sp.read_text(encoding="utf-8", errors="replace")
-            mod_stem = sp.stem
-            # Cleanly allow tests that write `from <mod> import ...` by removing self-import line in isolated exec
-            adapted_test = re.sub(
-                rf"^\s*from\s+[A-Za-z0-9_.]*{re.escape(mod_stem)}\s+import\s+.*$",
-                "",
-                test_src,
-                flags=re.MULTILINE,
-            )
+            adapted_test = _adapt_repo_test_for_cow(root, rel_sp, test_src)
             r = self.repair_function_fast(
                 raw_src,
                 adapted_test,
@@ -5640,13 +5830,15 @@ class UnifiedFastSpine:
                 )
                 from canonical.swe_kernel.minimal_epistemic_core_v1 import PriorRepairEngine
 
-                eval_tests = all_repo_tests or test_paths
-                wt_env = {**_os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(root)}
+                eval_tests = list(all_repo_tests or test_paths)
+                _src_pp = f"{root / 'src'}:{root}" if (root / "src").is_dir() else str(root)
+                wt_env = {**_os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": _src_pp}
 
                 _FAST_TEST_HARNESS = (
                     "import importlib.util, pathlib, sys, unittest\n"
                     "wt = pathlib.Path(sys.argv[1]).resolve()\n"
                     "sys.path.insert(0, str(wt))\n"
+                    "if (wt / 'src').is_dir(): sys.path.insert(0, str(wt / 'src'))\n"
                     "p_n = f_n = 0\n"
                     "for rel in sys.argv[2:]:\n"
                     "    spec = importlib.util.spec_from_file_location('tmod_' + str(p_n + f_n), str(wt / rel))\n"
@@ -5671,12 +5863,20 @@ class UnifiedFastSpine:
                     "                        else: f_n += 1\n"
                     "                    except Exception:\n"
                     "                        f_n += 1\n"
+                    "        elif isinstance(obj, type) and name.startswith('Test'):\n"
+                    "            for mn in dir(obj):\n"
+                    "                if mn.startswith('test_') and callable(getattr(obj, mn, None)):\n"
+                    "                    try:\n"
+                    "                        getattr(obj(), mn)(); p_n += 1\n"
+                    "                    except Exception:\n"
+                    "                        f_n += 1\n"
                     "print(f'{p_n} {f_n}')\n"
                 )
 
                 def _run_worktree_tests(wt: pathlib.Path, *, full_pytest: bool = False) -> tuple[int, int]:
                     """Return (passed_count, failed_count): ~20ms fast direct runner, pytest for final proof."""
-                    env_run = {**wt_env, "PYTHONPATH": str(wt)}
+                    wt_pp = f"{wt / 'src'}:{wt}" if (wt / "src").is_dir() else str(wt)
+                    env_run = {**wt_env, "PYTHONPATH": wt_pp}
                     if not full_pytest:
                         try:
                             proc = _sp.run(
@@ -5718,6 +5918,20 @@ class UnifiedFastSpine:
                         ignore=_shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", "node_modules"),
                     )
                     cur_pass, cur_fail = _run_worktree_tests(wt)
+                    # SWE-Pro V2 Issue-Only Green-Suite Mode: if all existing repo tests pass (`cur_fail == 0`),
+                    # synthesize a verified failing reproducer from issue prose (doctests / fenced asserts) inside `wt`!
+                    if cur_fail == 0 and issue_text:
+                        repro_code = _extract_issue_reproducer_code(issue_text, root, src_paths)
+                        if repro_code:
+                            repro_rel = "_brain_issue_repro_test.py"
+                            (wt / repro_rel).write_text(repro_code, encoding="utf-8")
+                            eval_tests = [*eval_tests, repro_rel]
+                            rp_n, rf_n = _run_worktree_tests(wt)
+                            if rf_n > 0:
+                                cur_pass, cur_fail = rp_n, rf_n
+                            else:
+                                eval_tests = eval_tests[:-1]
+                                (wt / repro_rel).unlink(missing_ok=True)
                     changed_files: dict[str, str] = {}
                     steps_log: list[dict[str, Any]] = []
                     engine_mf = PriorRepairEngine()
@@ -5752,12 +5966,13 @@ class UnifiedFastSpine:
                             orig_f_src = fp.read_text(encoding="utf-8", errors="replace")
                             focus = hot_by_file.get(rel_f) or None
                             cands: list[dict[str, Any]] = []
-                            cands.extend(engine_mf.generate_candidates(orig_f_src, executed_lines=focus or set(), exc_line=0, exc_type="", max_candidates=28))
+                            cands.extend(_generate_defuse_and_algebra_repairs(orig_f_src, max_candidates=24))
+                            cands.extend(engine_mf.generate_candidates(orig_f_src, executed_lines=focus or set(), exc_line=0, exc_type="", max_candidates=32))
                             cands.extend(_generate_universal_structural_repairs(orig_f_src, focus_lines=focus, max_candidates=36))
                             seen_f: set[str] = {orig_f_src}
                             best_cand: tuple[tuple[int, int], str, str] | None = None
                             after_best = 0
-                            for c_obj in cands[:36]:
+                            for c_obj in cands[:72]:
                                 if (time.perf_counter() - t_mf0) > mf_budget_s:
                                     break
                                 c_src = str(c_obj.get("source") or "")
@@ -5936,7 +6151,9 @@ class UnifiedFastSpine:
             RuleMemIndex,
             _FIRST_PERSON_RE,
             _SECOND_PERSON_RE,
+            _canonical_root,
             _is_non_owning_sentence,
+            _parse_iso_date,
             _split_first_person_owned_text,
             resolve_cross_turn_coreference,
             tokenize_semantic,
@@ -6028,7 +6245,19 @@ class UnifiedFastSpine:
         speaker_owned_tokens: dict[str, set[str]] = defaultdict(set)
         speaker_decl_tokens: dict[str, set[str]] = defaultdict(set)
         speaker_turn_tokens: dict[str, list[tuple[bool, frozenset[str]]]] = defaultdict(list)
+        speaker_turn_roots: dict[str, list[tuple[bool, frozenset[str]]]] = defaultdict(list)
         corpus_tokens: set[str] = set()
+        corpus_roots: set[str] = set()
+        entity_to_turn_idxs: dict[str, set[int]] = defaultdict(set)
+        root_to_turn_idxs: dict[str, set[int]] = defaultdict(set)
+        turn_proper_entities: list[frozenset[str]] = []
+        turn_dates: dict[str, Any] = {}
+        # First pass to collect all speakers for symmetric 2nd-person -> addressee attribution in 2-party chats
+        for t in indexed_turns:
+            _sp0 = str(t.get("speaker") or "").strip().lower()
+            if _sp0:
+                speakers_set.add(_sp0)
+        _two_party = sorted(speakers_set) if len(speakers_set) == 2 else []
         for idx, t in enumerate(indexed_turns):
             dia_id = str(t.get("dia_id") or f"T:{idx}")
             seq_map[dia_id] = idx
@@ -6041,18 +6270,43 @@ class UnifiedFastSpine:
             if spk_lo:
                 speakers_set.add(spk_lo)
             date_str = str(t.get("date_str") or t.get("session") or "")
+            turn_dates[dia_id] = _parse_iso_date(str(t.get("date") or ""), date_str)
             hv_cache[dia_id] = hdc_encoder.encode_text(f"{speaker} {date_str} {full_text}", use_context=True)
             path_kg.ingest_turn(full_text, speaker=speaker, turn_idx=idx + 1, timestamp_text=date_str, source_id=dia_id)
             rulemem.ingest_turn(dia_id, speaker, text, aux_text=f"{cap} {crf}".strip())
-            corpus_tokens.update(tokenize_semantic(full_text, drop_stopwords=True))
-            corpus_tokens.update(re.findall(r"[a-z]+", full_text.lower()))
+            _sem_toks = tokenize_semantic(full_text, drop_stopwords=True)
+            corpus_tokens.update(_sem_toks)
+            _raw_alpha = re.findall(r"[a-z]+", full_text.lower())
+            corpus_tokens.update(_raw_alpha)
+            for _tok_r in _sem_toks:
+                _rt = _canonical_root(_tok_r)
+                corpus_roots.add(_rt)
+                root_to_turn_idxs[_rt].add(idx)
+            for _rw in _raw_alpha:
+                if len(_rw) >= 3:
+                    corpus_roots.add(_canonical_root(_rw))
+            # Index mid-sentence and sentence-initial capitalized proper entities for O(1) entity-predicate co-binding
+            _t_ents: set[str] = set()
+            for _me in _ENTITY_TOKEN_RE.findall(full_text):
+                if _me not in _STOP_ENTITIES and len(_me) >= 3:
+                    _el = _me.lower()
+                    _t_ents.add(_el)
+                    entity_to_turn_idxs[_el].add(idx)
+            turn_proper_entities.append(frozenset(_t_ents))
             if spk_lo:
                 spk_first = spk_lo.split()[0]
+                _other_spk = (_two_party[1] if _two_party[0] == spk_lo else _two_party[0]) if _two_party else None
                 turn_decl_toks: set[str] = set()
                 turn_1st_toks: set[str] = set()
+                other_2nd_toks: set[str] = set()
                 for sent in re.split(r"(?<=[.!?])\s+|\n+", text.strip()):
                     sc = sent.strip()
-                    if not sc or _is_non_owning_sentence(sc, spk_first):
+                    if not sc:
+                        continue
+                    if _is_non_owning_sentence(sc, spk_first):
+                        # Pure 2nd-person sentence addressed to other_spk ("Your painting is awesome!" / "How's your adoption?")
+                        if _other_spk and _SECOND_PERSON_RE.search(sc) and not _FIRST_PERSON_RE.search(sc):
+                            other_2nd_toks.update(tokenize_semantic(sc, drop_stopwords=True))
                         continue
                     # STRICT 1st-person ownership isolation: strip 2nd-person attribution clauses
                     # ("I'm so excited for your adoption!" MUST NOT attribute "adoption" to speaker!)
@@ -6068,14 +6322,45 @@ class UnifiedFastSpine:
                         s_toks = tokenize_semantic(sc, drop_stopwords=True)
                         speaker_decl_tokens[spk_lo].update(s_toks)
                         turn_decl_toks.update(s_toks)
+                        # If immediately replying to other speaker's 2nd-person question in the same session,
+                        # pro-drop declaratives are 1st-person self-assertions!
+                        if idx > 0:
+                            _prev_t = indexed_turns[idx - 1]
+                            if (
+                                str(_prev_t.get("session") or "") == str(t.get("session") or "")
+                                and str(_prev_t.get("speaker") or "").strip().lower() != spk_lo
+                                and "?" in str(_prev_t.get("text") or "")
+                                and _SECOND_PERSON_RE.search(str(_prev_t.get("text") or ""))
+                            ):
+                                speaker_owned_tokens[spk_lo].update(s_toks)
+                                turn_1st_toks.update(s_toks)
+                                _pq_sents = [ps for ps in re.split(r"(?<=[.!?])\s+", str(_prev_t.get("text") or "")) if ps.strip().endswith("?")]
+                                for _pqs in _pq_sents:
+                                    _pqt = tokenize_semantic(_pqs, drop_stopwords=True)
+                                    speaker_owned_tokens[spk_lo].update(_pqt)
+                                    turn_1st_toks.update(_pqt)
+                    elif _other_spk:
+                        # 2nd-person attribution ("I'm so excited for your adoption!" -> attributes to addressee!)
+                        other_2nd_toks.update(tokenize_semantic(sc, drop_stopwords=True))
                 if cap:
                     cap_toks = tokenize_semantic(cap, drop_stopwords=True)
+                    speaker_owned_tokens[spk_lo].update(cap_toks)
                     speaker_decl_tokens[spk_lo].update(cap_toks)
+                    turn_1st_toks.update(cap_toks)
                     turn_decl_toks.update(cap_toks)
                 if turn_1st_toks:
-                    speaker_turn_tokens[spk_lo].append((True, frozenset(turn_1st_toks)))
+                    _f1 = frozenset(turn_1st_toks)
+                    speaker_turn_tokens[spk_lo].append((True, _f1))
+                    speaker_turn_roots[spk_lo].append((True, frozenset(_canonical_root(w) for w in _f1)))
                 if turn_decl_toks and turn_decl_toks != turn_1st_toks:
-                    speaker_turn_tokens[spk_lo].append((False, frozenset(turn_decl_toks)))
+                    _fd = frozenset(turn_decl_toks)
+                    speaker_turn_tokens[spk_lo].append((False, _fd))
+                    speaker_turn_roots[spk_lo].append((False, frozenset(_canonical_root(w) for w in _fd)))
+                if _other_spk and other_2nd_toks:
+                    _fo = frozenset(other_2nd_toks)
+                    speaker_decl_tokens[_other_spk].update(_fo)
+                    speaker_turn_tokens[_other_spk].append((False, _fo))
+                    speaker_turn_roots[_other_spk].append((False, frozenset(_canonical_root(w) for w in _fo)))
 
         # Popper Relation-Composition Induction & 2-Hop Deductive Closure
         popper_rules = path_kg.induce_composition_rules_from_graph()
@@ -6092,11 +6377,18 @@ class UnifiedFastSpine:
             "entity_to_dia": dict(ent_to_dia),
             "turn_by_dia": turn_by_dia,
             "seq_map": seq_map,
+            "pos_to_dia": [str(t.get("dia_id") or f"T:{i}") for i, t in enumerate(indexed_turns)],
             "speakers": sorted(speakers_set),
             "speaker_owned_tokens": {k: frozenset(v) for k, v in speaker_owned_tokens.items()},
             "speaker_decl_tokens": {k: frozenset(v) for k, v in speaker_decl_tokens.items()},
             "speaker_turn_tokens": dict(speaker_turn_tokens),
+            "speaker_turn_roots": dict(speaker_turn_roots),
             "corpus_tokens": frozenset(corpus_tokens),
+            "corpus_roots": frozenset(corpus_roots),
+            "entity_to_turn_idxs": {k: frozenset(v) for k, v in entity_to_turn_idxs.items()},
+            "root_to_turn_idxs": {k: frozenset(v) for k, v in root_to_turn_idxs.items()},
+            "turn_proper_entities": turn_proper_entities,
+            "turn_dates": turn_dates,
             "popper_rules_count": len(popper_rules),
             "popper_derived_count": len(popper_derived),
             "rulemem": rulemem,
@@ -6110,6 +6402,39 @@ class UnifiedFastSpine:
             "hv_cache": hv_cache,
             "build_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
+
+    _HYBRID_INDEX_CACHE: dict[str, dict[str, Any]] = {}
+    _HYBRID_INDEX_CACHE_ORDER: list[str] = []
+
+    @classmethod
+    def get_or_build_hybrid_memory(
+        cls,
+        conv_or_turns: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+        *,
+        zset_deltas: Sequence[tuple[str, str, str, int, int | None, int]] | None = None,
+    ) -> dict[str, Any]:
+        """LRU-cached wrapper around `build_hybrid_memory` keyed by exact content SHA-256 digest."""
+        import hashlib as _hl
+        import json as _js
+        try:
+            key_blob = _js.dumps(
+                {"c": conv_or_turns, "z": list(zset_deltas) if zset_deltas else None},
+                sort_keys=True,
+                default=str,
+            ).encode("utf-8", errors="ignore")
+            ck = _hl.sha256(key_blob).hexdigest()
+        except Exception:
+            ck = ""
+        if ck and ck in cls._HYBRID_INDEX_CACHE:
+            return cls._HYBRID_INDEX_CACHE[ck]
+        idx = cls.build_hybrid_memory(conv_or_turns, zset_deltas=zset_deltas)
+        if ck:
+            cls._HYBRID_INDEX_CACHE[ck] = idx
+            cls._HYBRID_INDEX_CACHE_ORDER.append(ck)
+            while len(cls._HYBRID_INDEX_CACHE_ORDER) > 16:
+                old = cls._HYBRID_INDEX_CACHE_ORDER.pop(0)
+                cls._HYBRID_INDEX_CACHE.pop(old, None)
+        return idx
 
     @staticmethod
     def query_hybrid_memory(
@@ -6198,7 +6523,130 @@ class UnifiedFastSpine:
                     if sim > 0.12:
                         scores[did] = scores.get(did, 0.0) + 0.12 * sim
 
-            ordered = sorted(scores.items(), key=lambda x: -x[1])[:top_k]
+            # Bi-Temporal Query-Date Alignment: when query specifies an explicit date/month/year
+            # ("on May 3, 2023", "in March 2023", "in July"), align session timestamps (allowing
+            # 0..+8 days after an event date to catch "yesterday" / "last week" retrospective turns!).
+            turn_dates_map: Mapping[str, Any] = index.get("turn_dates") or {}
+            if turn_dates_map:
+                import datetime as _dt_q
+                _MONTH_Q = {
+                    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
+                    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+                }
+                _q_lo_dt = query.lower()
+                _q_exact_d = None
+                _m_dmy = re.search(r"\b(\d{1,2})\s+(january|february|march|april|may|june|july|august|september|october|november|december),?\s+(20\d{2})\b", _q_lo_dt)
+                _m_mdy = re.search(r"\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b", _q_lo_dt)
+                if _m_dmy:
+                    try:
+                        _q_exact_d = _dt_q.date(int(_m_dmy.group(3)), _MONTH_Q[_m_dmy.group(2)], int(_m_dmy.group(1)))
+                    except ValueError:
+                        _q_exact_d = None
+                elif _m_mdy:
+                    try:
+                        _q_exact_d = _dt_q.date(int(_m_mdy.group(3)), _MONTH_Q[_m_mdy.group(1)], int(_m_mdy.group(2)))
+                    except ValueError:
+                        _q_exact_d = None
+                _m_my = re.search(r"\b(january|february|march|april|may|june|july|august|september|october|november|december),?\s+(20\d{2})\b", _q_lo_dt)
+                _m_mo_only = re.search(r"\bin\s+(january|february|march|april|may|june|july|august|september|october|november|december)\b", _q_lo_dt)
+                _m_yr_only = re.search(r"\bin\s+(20\d{2})\b", _q_lo_dt)
+                if _q_exact_d is not None:
+                    for did, td in turn_dates_map.items():
+                        if td is None:
+                            continue
+                        delta = (td - _q_exact_d).days
+                        if 0 <= delta <= 3:
+                            scores[did] = scores.get(did, 0.0) + 0.42
+                        elif 4 <= delta <= 10 or -2 <= delta < 0:
+                            scores[did] = scores.get(did, 0.0) + 0.22
+                elif _m_my:
+                    _qm, _qy = _MONTH_Q[_m_my.group(1)], int(_m_my.group(2))
+                    for did, td in turn_dates_map.items():
+                        if td is None:
+                            continue
+                        if td.year == _qy and td.month == _qm:
+                            scores[did] = scores.get(did, 0.0) + 0.28
+                        elif (td.year * 12 + td.month) == (_qy * 12 + _qm + 1):
+                            scores[did] = scores.get(did, 0.0) + 0.12
+                elif _m_mo_only:
+                    _qm = _MONTH_Q[_m_mo_only.group(1)]
+                    for did, td in turn_dates_map.items():
+                        if td is not None and td.month == _qm:
+                            scores[did] = scores.get(did, 0.0) + 0.16
+                elif _m_yr_only:
+                    _qy = int(_m_yr_only.group(1))
+                    for did, td in turn_dates_map.items():
+                        if td is not None and td.year == _qy:
+                            scores[did] = scores.get(did, 0.0) + 0.14
+
+            # Universal Dialogue Law: Question-Turn -> Direct-Reply Propagation (`t[?] -> t+1`).
+            # When speaker B asks a question matching the query (e.g. "What are your plans for the summer?"),
+            # speaker A's immediate next turn in the same session holds the factual answer!
+            seq_map: Mapping[str, int] = index.get("seq_map") or {}
+            pos_to_dia: Sequence[str] = index.get("pos_to_dia") or ()
+            if seq_map and pos_to_dia:
+                q_lo_ret = query.lower()
+                known_spks_ret = [str(s).strip().lower() for s in (index.get("speakers") or ()) if str(s).strip()]
+                q_target_spks = [
+                    sk for sk in known_spks_ret
+                    if re.search(rf"\b{re.escape(sk.split()[0])}\b", q_lo_ret)
+                ]
+                single_target_spk = q_target_spks[0] if len(q_target_spks) == 1 else None
+                top_pre = sorted(scores.items(), key=lambda x: -x[1])[:16]
+                prop_adds: dict[str, float] = {}
+                damp_dids: list[str] = []
+                for did, sc in top_pre:
+                    t_cur = turn_by_dia.get(did) or {}
+                    txt_cur = str(t_cur.get("text") or "")
+                    if "?" not in txt_cur:
+                        continue
+                    cur_pos = seq_map.get(did)
+                    if cur_pos is None or cur_pos + 1 >= len(pos_to_dia):
+                        continue
+                    nxt_did = pos_to_dia[cur_pos + 1]
+                    t_nxt = turn_by_dia.get(nxt_did) or {}
+                    if str(t_nxt.get("session") or "") != str(t_cur.get("session") or ""):
+                        continue
+                    cur_spk = str(t_cur.get("speaker") or "").strip().lower()
+                    nxt_spk = str(t_nxt.get("speaker") or "").strip().lower()
+                    if not nxt_spk or nxt_spk == cur_spk:
+                        continue
+                    if single_target_spk is not None:
+                        if nxt_spk == single_target_spk and cur_spk != single_target_spk:
+                            prop_adds[nxt_did] = max(prop_adds.get(nxt_did, 0.0), sc * 0.36)
+                            if not q_lo_ret.startswith(("when ", "what date", "what year", "what month", "how long")):
+                                damp_dids.append(did)
+                    else:
+                        prop_adds[nxt_did] = max(prop_adds.get(nxt_did, 0.0), sc * 0.16)
+                for ndid, add_v in prop_adds.items():
+                    scores[ndid] = scores.get(ndid, 0.0) + add_v
+                for ddid in damp_dids:
+                    scores[ddid] *= 0.88
+
+            # Session-Diverse MMR for Plural / Multi-Session Queries ("What books/countries/activities...", "How many times...")
+            _is_multi_ret = bool(re.search(
+                r"\b(?:what\s+(?:activities|hobbies|books|countries|places|cities|pets|sports|events|things|items|paintings|instruments|foods|genres|movies|shows|songs|games|friends|jobs|skills|subjects|topics|classes|trips|dishes|drinks)|how\s+many\s+times|list\s+|all\s+(?:the\s+)?\w+s|both\s+)",
+                query.lower(),
+            ))
+            ranked_all = sorted(scores.items(), key=lambda x: -x[1])
+            if _is_multi_ret and top_k >= 4:
+                ordered = []
+                sess_cnt: dict[str, int] = {}
+                overflow = []
+                for did, sc in ranked_all:
+                    sess = str((turn_by_dia.get(did) or {}).get("session") or "")
+                    if sess and sess_cnt.get(sess, 0) >= 2:
+                        overflow.append((did, sc))
+                        continue
+                    ordered.append((did, sc))
+                    if sess:
+                        sess_cnt[sess] = sess_cnt.get(sess, 0) + 1
+                    if len(ordered) >= top_k:
+                        break
+                if len(ordered) < top_k:
+                    ordered.extend(overflow[: top_k - len(ordered)])
+            else:
+                ordered = ranked_all[:top_k]
             dia_ids = [did for did, _ in ordered]
             top_turns = [
                 {
@@ -6289,6 +6737,8 @@ class UnifiedFastSpine:
         all_speakers = list(index.get("speakers") or ())
         path_kg = index.get("path_kg")
         facts = path_kg.query_facts(question, top_k=5) if path_kg is not None else []
+        hv_cache = index.get("hv_cache") or {}
+        ev_hvs = [hv_cache.get(str(t.get("dia_id") or "")) for t in base_turns]
         base_qa = extract_concise_answer(
             question,
             ev_texts,
@@ -6300,7 +6750,14 @@ class UnifiedFastSpine:
             speaker_owned_tokens=index.get("speaker_owned_tokens"),
             speaker_decl_tokens=index.get("speaker_decl_tokens"),
             speaker_turn_tokens=index.get("speaker_turn_tokens"),
+            speaker_turn_roots=index.get("speaker_turn_roots"),
             corpus_tokens=index.get("corpus_tokens"),
+            corpus_roots=index.get("corpus_roots"),
+            entity_to_turn_idxs=index.get("entity_to_turn_idxs"),
+            root_to_turn_idxs=index.get("root_to_turn_idxs"),
+            turn_proper_entities=index.get("turn_proper_entities"),
+            evidence_hvs=ev_hvs,
+            skip_span_extract=True,
             encoder=index.get("hdc_encoder"),
             abstain_threshold=abstain_threshold,
         )
@@ -6548,8 +7005,38 @@ class UnifiedFastSpine:
             except Exception as exc:
                 return {"schema": SCHEMA, "language": "go", "solved": False, "error": f"{type(exc).__name__}: {exc}", "model_calls": PRODUCER_MODEL_CALLS}
 
-        # 2. JavaScript / TypeScript repositories -> multilang + prose JS/TS engines
+        # 2. JavaScript / TypeScript repositories -> JS V8 VM-Batch Causal CEGIS + multilang + prose JS/TS engines
         if lang in ("js", "ts", "javascript", "typescript"):
+            # 2a. Fast V8 Node VM-Batch + 2-edit Causal CEGIS repair whenever a JS test file exists
+            try:
+                from canonical.swe_kernel import js_causal_cegis_repair_v1 as jsc
+                js_test_cands: list[str] = []
+                if test_target and (ws / test_target).is_file():
+                    js_test_cands.append(test_target)
+                else:
+                    for jp in sorted(ws.rglob("*.js")):
+                        rel_j = jp.relative_to(ws).as_posix()
+                        if "node_modules" in jp.parts or ".git" in jp.parts:
+                            continue
+                        if jp.name.startswith("test") or jp.name.endswith((".test.js", ".spec.js")) or rel_j.startswith(("test/", "tests/")):
+                            js_test_cands.append(rel_j)
+                for jt_rel in js_test_cands[:3]:
+                    r_js = jsc.repair_js_repo_causal_cegis(ws, jt_rel, timeout_s=10)
+                    if r_js.get("repaired") and r_js.get("patched_files"):
+                        if apply_patch:
+                            for rel_pf, p_txt in (r_js.get("patched_files") or {}).items():
+                                (ws / rel_pf).write_text(str(p_txt), encoding="utf-8")
+                        return {
+                            "schema": SCHEMA,
+                            "language": lang,
+                            "solved": True,
+                            "engine": "js_causal_cegis_repair_v1",
+                            "result": dict(r_js),
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                            "model_calls": PRODUCER_MODEL_CALLS,
+                        }
+            except Exception:
+                pass
             try:
                 from canonical.runtime import multilang_causal_swe_engine_v1 as ml
                 res = ml.solve_js_repository(ws)
@@ -7629,7 +8116,10 @@ class UnifiedFastSpine:
         evaluated: list[dict[str, Any]] = []
         best: dict[str, Any] | None = None
         sub_env = dict(_os.environ)
-        sub_env["PYTHONPATH"] = str(root) + (_os.pathsep + sub_env["PYTHONPATH"] if sub_env.get("PYTHONPATH") else "")
+        pp_parts = [str(root / "src"), str(root)] if (root / "src").is_dir() else [str(root)]
+        if sub_env.get("PYTHONPATH"):
+            pp_parts.append(sub_env["PYTHONPATH"])
+        sub_env["PYTHONPATH"] = _os.pathsep.join(pp_parts)
         sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
         try:
             for ci, c_src in enumerate(candidate_sources):

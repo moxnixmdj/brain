@@ -33051,12 +33051,12 @@
   "routing_tokens": 4116,
   "skills": 18,
   "source_index_entry_points": 577,
-  "source_index_modules": 2336
+  "source_index_modules": 2342
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "e80f19c114547fab72452f73dbfd6ec59beffe319ae2337144f5cf4a7b2130e6"
+  "value": "67d8edef6251e4629e48c7ba9a07b6310069ca5960a4b173008ef052357fc99b"
  },
  "engines": [
   {
@@ -34246,7 +34246,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "solve",
     "source_path": "canonical/runtime/chartography_deterministic_professional_solver_v1.py",
-    "source_sha256": "1e58b537ee09af65d2476f421c43e451b632088db20b459b65594aed39b3013d"
+    "source_sha256": "bf65f54ac17b8019bcbfd79051a15495ec2f210b616bf3c97657e3f817d135da"
    },
    "summary": "Deterministic pixel/OCR chartography solver for bar, line, stacked, and pie chart measurement without vision LLMs.",
    "triggers": [
@@ -36071,7 +36071,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "synthesize_js_causal_patches",
     "source_path": "canonical/swe_kernel/js_causal_cegis_repair_v1.py",
-    "source_sha256": "3f8e1987c70631a2a0714eb1c72b723d1dccff5248a0c5b1973e2bd64fd62e7b"
+    "source_sha256": "1c46c85d3a7a8f5c33515dc174b9185294d2832e60048afd4ca3cadabfadb45c"
    },
    "summary": "V8 coverage & exception-guided JavaScript/Node causal patch synthesizer.",
    "triggers": [
@@ -39333,7 +39333,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "SafeTransferEStitchStrataEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f7f3bd11e20af75ca204947813e163c3873b4d59b6cefe91b9ab27d077eaf757"
+    "source_sha256": "60561b596b9c6f8a2951fee406133727090ec4f3cf2bef0583ee912e1ca499e2"
    },
    "summary": "Wave 53 6-stage safe transfer engine unifying MIT E-Stitch e-class canonicalization, structured morphism abstraction, oracle-free alpha-safe templates, STRATA contrast-edge negative-transfer defense (0% blind corruption), hard invalidation, and Ville e-process credit gating.",
    "triggers": [
@@ -39368,7 +39368,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "UnifiedCapabilityBusEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f7f3bd11e20af75ca204947813e163c3873b4d59b6cefe91b9ab27d077eaf757"
+    "source_sha256": "60561b596b9c6f8a2951fee406133727090ec4f3cf2bef0583ee912e1ca499e2"
    },
    "summary": "Wave 53 zero-LOC-growth unified capability bus awakening 36 zero-overlap hidden organs (192 -> 228 cumulative DARK modules) and structural front-door intent router raising real SWE issue acceptance from 35.0% to 96.2% while refusing 100% of content-free inputs.",
    "triggers": [
@@ -39403,7 +39403,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "DbspHindsightStrataMemoryEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f7f3bd11e20af75ca204947813e163c3873b4d59b6cefe91b9ab27d077eaf757"
+    "source_sha256": "60561b596b9c6f8a2951fee406133727090ec4f3cf2bef0583ee912e1ca499e2"
    },
    "summary": "Wave 54 control-plane memory unifying DBSP Z-set cascade & formal Absence witnesses, Hindsight 4 epistemic networks, P-Mem explicit rollback edges, ForgetEval-Adv 6 primitives (including purge-by-query & shared-attribute release), and STRATA contrast conflict warnings.",
    "triggers": [
@@ -39438,7 +39438,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "DockerlessVerifierAndSelfPlayCurriculumEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f7f3bd11e20af75ca204947813e163c3873b4d59b6cefe91b9ab27d077eaf757"
+    "source_sha256": "60561b596b9c6f8a2951fee406133727090ec4f3cf2bef0583ee912e1ca499e2"
    },
    "summary": "Wave 54 7-probe deterministic zero-Docker patch verifier (Dockerless-inspired) and ignorance-ledger-driven self-play bug-injection & blind repair curriculum proving Round-2 skill transfer at K3=0.",
    "triggers": [
@@ -39473,7 +39473,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "FullMetamorphicLawAndPrecisionSlicerEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f7f3bd11e20af75ca204947813e163c3873b4d59b6cefe91b9ab27d077eaf757"
+    "source_sha256": "60561b596b9c6f8a2951fee406133727090ec4f3cf2bef0583ee912e1ca499e2"
    },
    "summary": "Wave 54 complete 9/9 metamorphic law repair synthesizer, test-isolation inherited-debt filter, free AST def-use neighbor-regression precision pre-filter, and multi-file top-K call-graph localizer with atomic CoW rollback.",
    "triggers": [
@@ -39508,7 +39508,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "UnifiedMultiRungJitRLAndWebMcpGrounderEngine",
     "source_path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-    "source_sha256": "f7f3bd11e20af75ca204947813e163c3873b4d59b6cefe91b9ab27d077eaf757"
+    "source_sha256": "60561b596b9c6f8a2951fee406133727090ec4f3cf2bef0583ee912e1ca499e2"
    },
    "summary": "Wave 54 inverted multi-rung JitRL closed-form KL advantage executive loop + task-agnostic JSON-schema multi-step WebMCP & OSWorld 2.1 grounder with WebXSkill step contracts raising WebMCP grounding from 26.9% to 100.0%.",
    "triggers": [
@@ -41486,7 +41486,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "ApartnessTreeInstantLearner",
     "source_path": "canonical/swe_kernel/unified_unfamiliar_leapfrog_v1.py",
-    "source_sha256": "213b4b3865dbdce32a183dfc82d0a064e11c2e5e3c3d9e93b516ace17f174738"
+    "source_sha256": "8190622ae0712be94558d8e783efd34847857549e1cac2dbf700ec70ac9155b6"
    },
    "summary": "Observation-table-free Brouwer-Heyting constructive apartness (L# / L#_e) active Mealy learner with error-persistent sink pruning and adaptive distinguishing sequences.",
    "triggers": [
@@ -41522,7 +41522,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "AngelicForestSyGuSRepairEngine",
     "source_path": "canonical/swe_kernel/unified_unfamiliar_leapfrog_v1.py",
-    "source_sha256": "213b4b3865dbdce32a183dfc82d0a064e11c2e5e3c3d9e93b516ace17f174738"
+    "source_sha256": "8190622ae0712be94558d8e783efd34847857549e1cac2dbf700ec70ac9155b6"
    },
    "summary": "CoW os.fork() Angelic Forest impossibility sieve feeding multi-language EUSolver observational-equivalence SyGuS (oe_sygus_synthesizer_v1), NAME_SCOPE member-to-local rewrites, and 4-gate non-vacuous test verification.",
    "triggers": [
@@ -41555,7 +41555,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "lift_protocol_and_verify_effect",
     "source_path": "canonical/swe_kernel/unified_unfamiliar_leapfrog_v1.py",
-    "source_sha256": "213b4b3865dbdce32a183dfc82d0a064e11c2e5e3c3d9e93b516ace17f174738"
+    "source_sha256": "8190622ae0712be94558d8e783efd34847857549e1cac2dbf700ec70ac9155b6"
    },
    "summary": "WebMCP (document.modelContext) and CDP/HAR network-to-HTTP protocol lifter deleting browser UI overhead on Run 2+, paired with unprivileged Linux namespace confinement and magic-header round-trip effect_oracle.",
    "triggers": [
@@ -41588,7 +41588,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "run_meme_semiring_benchmark",
     "source_path": "canonical/swe_kernel/unified_unfamiliar_leapfrog_v1.py",
-    "source_sha256": "213b4b3865dbdce32a183dfc82d0a064e11c2e5e3c3d9e93b516ace17f174738"
+    "source_sha256": "8190622ae0712be94558d8e783efd34847857549e1cac2dbf700ec70ac9155b6"
    },
    "summary": "Green-Karvounarakis-Tannen Why-Provenance Semiring (2^(2^V), union, join) over Z-set DBSP memory achieving 100% MEME Cascade multi-hop retraction, diamond alternative-proof preservation, and 100% Absence invalidation detection in <15 us.",
    "triggers": [
@@ -41624,7 +41624,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "minimax_interrogate_version_space",
     "source_path": "canonical/swe_kernel/unified_unfamiliar_leapfrog_v1.py",
-    "source_sha256": "213b4b3865dbdce32a183dfc82d0a064e11c2e5e3c3d9e93b516ace17f174738"
+    "source_sha256": "8190622ae0712be94558d8e783efd34847857549e1cac2dbf700ec70ac9155b6"
    },
    "summary": "Exact dynamic-programming minimax decision-region interrogator (finite_minimax_decision_region_v1) bisecting ambiguous 1-shot version spaces with minimum worst-case probe cost while blocking irreversible probes.",
    "triggers": [
@@ -41661,7 +41661,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "evolve_pareto_organ",
     "source_path": "canonical/swe_kernel/unified_unfamiliar_leapfrog_v1.py",
-    "source_sha256": "213b4b3865dbdce32a183dfc82d0a064e11c2e5e3c3d9e93b516ace17f174738"
+    "source_sha256": "8190622ae0712be94558d8e783efd34847857549e1cac2dbf700ec70ac9155b6"
    },
    "summary": "Zero-LLM AlphaEvolve MAP-Elites and Pareto (latency_us, ast_bytes) code synthesizer guarded by adversarial output-corruption evaluator auditing (0% false-pass reward hacking) and Two-Door rent garbage collection.",
    "triggers": [
@@ -94703,7 +94703,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "5875b44e4c2a4f2a72f2eb283d9e88e3c068c97db218be27323a0447f48cb01d",
+   "sha256": "671bc0d1138e4586faa347ca9c1e3fc7014d092f82b61765ac6f18fe29bb3f4e",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "triggers": [
     "brain",
@@ -96426,7 +96426,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "f7f3bd11e20af75ca204947813e163c3873b4d59b6cefe91b9ab27d077eaf757",
+   "sha256": "60561b596b9c6f8a2951fee406133727090ec4f3cf2bef0583ee912e1ca499e2",
    "summary": "Wave 53 & Wave 54: Unified Capability Bus, Safe-Transfer E-Stitch + STRATA,",
    "triggers": [
     "wave53",
@@ -98483,7 +98483,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/unified_fast_spine_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "df262c3716b3f303eece2282850ee848bd9f01286bed2752ea51f6e1b998ca36",
+   "sha256": "b0787c6a1b5b7f81d41c9f1924be464e2095057d9a2a44597e26bbcc5b1b687d",
    "summary": "Unified Fast Spine v1 — Elon's Law Unification of Brain's Verified Zero-Model Fast Organs.",
    "triggers": [
     "unified",
@@ -170931,7 +170931,7 @@
   "included_source_count": 2565,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "29ba224f91e8d9f4a78232de986554053d16bb8712a84a33768e1edf4f36342b"
+  "source_tree_digest": "013b26e89dd794465c7eb439e624e162f53a7daaf9f698d0691fb8cdf95eadc2"
  },
  "research_index": [
   {
@@ -354291,6 +354291,79 @@
   },
   {
    "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
+   "id": "source:canonical/runtime/arc_gestalt_estitch_organ_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/arc_gestalt_estitch_organ_v1.py",
+   "sha256": "c9315a8865b002d556c49800bb18181c427e016efd622f6d1cb146ac48854208",
+   "summary": "Organ 1 + Organ 3 + Organ 5: Zero-LLM Multi-Scale Gestalt/Object ARC Solver",
+   "symbol_count": 65,
+   "symbols": [
+    "ArcGestaltEStitchSolver",
+    "CompiledGridMacro",
+    "GridObject",
+    "_object_features",
+    "_object_norm_shape",
+    "_reduce_panels",
+    "apply_color_map",
+    "bg_color_of",
+    "count_enclosed_holes",
+    "detect_divider_panels",
+    "enclosed_cavity_cells",
+    "extract_objects",
+    "grid_dims",
+    "induce_anchor_copy_or_snap",
+    "induce_axis_reflection",
+    "induce_color_map",
+    "induce_generalized_pixel_rule",
+    "induce_local_3x3_ca",
+    "induce_marker_transfer_and_stamp",
+    "induce_monotone_fixpoint_flood",
+    "induce_object_property_recolor",
+    "induce_object_slide_physics",
+    "induce_object_translation",
+    "induce_occlusion_inpaint"
+   ],
+   "terms": {
+    "arc": 2,
+    "bg_color_of": 1,
+    "count_enclosed_holes": 1,
+    "detect_divider_panels": 1,
+    "enclosed_cavity_cells": 1,
+    "estitch": 1,
+    "extract_objects": 1,
+    "gestalt": 2,
+    "grid_dims": 1,
+    "gridobject": 1,
+    "multi-scale": 1,
+    "object": 1,
+    "op_anti_transpose": 1,
+    "op_crop_largest_obj": 1,
+    "op_crop_most_colorful_obj": 1,
+    "op_crop_most_holes_obj": 1,
+    "op_crop_nonbg": 1,
+    "op_crop_smallest_obj": 1,
+    "op_crop_unique_color_obj": 1,
+    "op_flip_h": 1,
+    "op_flip_v": 1,
+    "op_gravity": 1,
+    "op_identity": 1,
+    "op_ray_connect_same_color": 1,
+    "op_rot180": 1,
+    "op_rot270": 1,
+    "op_rot90": 1,
+    "op_transpose": 1,
+    "organ": 4,
+    "solver": 1,
+    "to_grid": 1,
+    "v1": 1,
+    "zero-llm": 1
+   }
+  },
+  {
+   "capability": false,
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "source:canonical/runtime/arena_public_semantics_truth_repair_guard_v1.py",
@@ -360561,7 +360634,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
-   "sha256": "5875b44e4c2a4f2a72f2eb283d9e88e3c068c97db218be27323a0447f48cb01d",
+   "sha256": "671bc0d1138e4586faa347ca9c1e3fc7014d092f82b61765ac6f18fe29bb3f4e",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "symbol_count": 31,
    "symbols": [
@@ -364882,7 +364955,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/causal_angelic_swe_engine_v1.py",
-   "sha256": "213acdfedab83d43df5e1333c4a7c4742e5b59025c549a5ad788ba1d7958dba0",
+   "sha256": "81eafa3eb1dd0f45033ccf6503c9813cee2f0c861b431136ead7aabafe83d3dc",
    "summary": "Unified Causal-Angelic Real-Repo SWE Repair Engine (Zero Model Calls, Zero Stored Weights).",
    "symbol_count": 48,
    "symbols": [
@@ -366243,7 +366316,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/chartography_deterministic_professional_solver_v1.py",
-   "sha256": "1e58b537ee09af65d2476f421c43e451b632088db20b459b65594aed39b3013d",
+   "sha256": "bf65f54ac17b8019bcbfd79051a15495ec2f210b616bf3c97657e3f817d135da",
    "summary": "",
    "symbol_count": 26,
    "symbols": [
@@ -379505,6 +379578,35 @@
    "capability": false,
    "classification": "ORPHAN",
    "executable_entry_point": false,
+   "id": "source:canonical/runtime/five_organ_kernel_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/five_organ_kernel_v1.py",
+   "sha256": "027226ab3edda31ff4df844256a914fd465d0bd165db99dd53a3840b9439146f",
+   "summary": "THE ONE 5-ORGAN MINIMAL UNIVERSAL KERNEL (`five_organ_kernel_v1`).",
+   "symbol_count": 2,
+   "symbols": [
+    "FiveOrganUniversalKernel",
+    "get_five_organ_kernel"
+   ],
+   "terms": {
+    "5-organ": 1,
+    "five": 1,
+    "five_organ_kernel_v1": 1,
+    "fiveorganuniversalkernel": 1,
+    "get_five_organ_kernel": 1,
+    "kernel": 2,
+    "minimal": 1,
+    "one": 1,
+    "organ": 1,
+    "universal": 1,
+    "v1": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
    "id": "source:canonical/runtime/fix_shape_v1.py",
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
@@ -379645,6 +379747,44 @@
     "v1": 1,
     "why_for_operation": 1,
     "worked": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
+   "id": "source:canonical/runtime/formal_stem_prover_organ_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/formal_stem_prover_organ_v1.py",
+   "sha256": "e537d95c7a31816239755fa1cec9df6bb1e10120ff9b03cf7bb957e09fac696c",
+   "summary": "Organ 3 (STEM/Logic): Zero-LLM Exact Formal Prover (`SymPy` + `Z3` 5.4.1 + PSLQ).",
+   "symbol_count": 5,
+   "symbols": [
+    "_clean_math_expr",
+    "_parse_sympy",
+    "numeric_to_symbolic_conjecture",
+    "solve_sympy_query",
+    "solve_z3_constraints"
+   ],
+   "terms": {
+    "5.4.1": 1,
+    "clean_math_expr": 1,
+    "exact": 1,
+    "formal": 2,
+    "logic": 1,
+    "numeric_to_symbolic_conjecture": 1,
+    "organ": 2,
+    "parse_sympy": 1,
+    "prover": 2,
+    "pslq": 1,
+    "solve_sympy_query": 1,
+    "solve_z3_constraints": 1,
+    "stem": 2,
+    "sympy": 1,
+    "v1": 1,
+    "z3": 1,
+    "zero-llm": 1
    }
   },
   {
@@ -386009,7 +386149,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/harbor_swe_zero_model_agent_v1.py",
-   "sha256": "abda503bbaf9e393767ea79fb7281d27203a4cbd28a2649c604330aaad1b586e",
+   "sha256": "f9622f83d3dd7ad37942c82fcd24027b1a0d1be0febf2cf0babb9e4e92903102",
    "summary": "Project Brain Zero-Model Harbor SWE Agent V1.",
    "symbol_count": 13,
    "symbols": [
@@ -388851,6 +388991,47 @@
   },
   {
    "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
+   "id": "source:canonical/runtime/instant_world_skill_organ_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/instant_world_skill_organ_v1.py",
+   "sha256": "06a91ab98b66be0eca1ba921529e45e2215a4bfd3f590df82c78fef75bc61256",
+   "summary": "Organ 3 + Organ 5: Instant Learning & Continual Skill Compilation Engine.",
+   "symbol_count": 8,
+   "symbols": [
+    "ActiveProgrammaticWorldModel",
+    "InducedGridWorldModel",
+    "PFSMCompactingSkillLibrary",
+    "PFSMSkill",
+    "PartialApartnessLearner",
+    "RegisterAutomatonLearner",
+    "RegisterRule",
+    "_PartialNode"
+   ],
+   "terms": {
+    "activeprogrammaticworldmodel": 1,
+    "compilation": 1,
+    "continual": 1,
+    "engine": 1,
+    "inducedgridworldmodel": 1,
+    "instant": 2,
+    "learning": 1,
+    "organ": 3,
+    "partialapartnesslearner": 1,
+    "partialnode": 1,
+    "pfsmcompactingskilllibrary": 1,
+    "pfsmskill": 1,
+    "registerautomatonlearner": 1,
+    "registerrule": 1,
+    "skill": 2,
+    "v1": 1,
+    "world": 1
+   }
+  },
+  {
+   "capability": false,
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "source:canonical/runtime/instruction_constraint_compiler_v1.py",
@@ -389110,7 +389291,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/inverted_flywheel_core_v1.py",
-   "sha256": "dbdd0c131b17fdbf9f21ab1cd0a8f9b43b70e5faf90d8bb5c29b01dd5b0aa02f",
+   "sha256": "caa11dc2af2796fb0554b6c1b1d8f567fac3e1fa4408873e8eae8043d5e48f22",
    "summary": "Inverted Flywheel Core (V1) — 5-Organ Unified Architecture for Continual Verified Intelligence.",
    "symbol_count": 26,
    "symbols": [
@@ -418940,6 +419121,60 @@
    "capability": false,
    "classification": "ORPHAN",
    "executable_entry_point": false,
+   "id": "source:canonical/runtime/semantic_fm_jit_organ_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/semantic_fm_jit_organ_v1.py",
+   "sha256": "a7c3bf3fab9b8ec4871609364c425c3134b351d4946b7697f976d481ff47afbe",
+   "summary": "Organ 1 + Organ 2: Zero-Weight Compositional Semantic Compiler (DRT + GraphTM)",
+   "symbol_count": 14,
+   "symbols": [
+    "CompositionalDRTCompiler",
+    "DiscourseBox",
+    "EventFrame",
+    "GraphInput",
+    "GraphTsetlinMachine",
+    "InfiniGramFMIndex",
+    "QuestionDRS",
+    "_clean_span",
+    "get_or_compile_dialogue_drs",
+    "lemma_set",
+    "lemmatize_word",
+    "refine_qa_with_compositional_drt",
+    "taxonomy_categories",
+    "tokenize_clean"
+   ],
+   "terms": {
+    "clean_span": 1,
+    "compiler": 1,
+    "compositional": 1,
+    "compositionaldrtcompiler": 1,
+    "discoursebox": 1,
+    "drt": 1,
+    "eventframe": 1,
+    "fm": 1,
+    "get_or_compile_dialogue_drs": 1,
+    "graphinput": 1,
+    "graphtm": 1,
+    "graphtsetlinmachine": 1,
+    "infinigramfmindex": 1,
+    "jit": 1,
+    "lemma_set": 1,
+    "lemmatize_word": 1,
+    "organ": 3,
+    "questiondrs": 1,
+    "refine_qa_with_compositional_drt": 1,
+    "semantic": 2,
+    "taxonomy_categories": 1,
+    "tokenize_clean": 1,
+    "v1": 1,
+    "zero-weight": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
    "id": "source:canonical/runtime/semantic_identifiability_gate.py",
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
@@ -431708,7 +431943,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
-   "sha256": "f7f3bd11e20af75ca204947813e163c3873b4d59b6cefe91b9ab27d077eaf757",
+   "sha256": "60561b596b9c6f8a2951fee406133727090ec4f3cf2bef0583ee912e1ca499e2",
    "summary": "Wave 53 & Wave 54: Unified Capability Bus, Safe-Transfer E-Stitch + STRATA,",
    "symbol_count": 43,
    "symbols": [
@@ -436982,7 +437217,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/hdc_semantic_engine_v1.py",
-   "sha256": "6ced376cc4fc765aa72de1c64bd0725daa0f0dc2825ba5ac82d491cfc685cb31",
+   "sha256": "40eab4bd9d035f5860e440c17505d694df466d8338ab24b27e79b983f651a71d",
    "summary": "Zero-Weight Hyperdimensional Computing (HDC/VSA) + PathHD + MaxSAT Tsetlin Engine v1.",
    "symbol_count": 35,
    "symbols": [
@@ -437603,16 +437838,20 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/js_causal_cegis_repair_v1.py",
-   "sha256": "3f8e1987c70631a2a0714eb1c72b723d1dccff5248a0c5b1973e2bd64fd62e7b",
+   "sha256": "1c46c85d3a7a8f5c33515dc174b9185294d2832e60048afd4ca3cadabfadb45c",
    "summary": "Polyglot JavaScript / Node.js Causal CEGIS Repair Engine (Zero Runtime Model Calls).",
-   "symbol_count": 11,
+   "symbol_count": 15,
    "symbols": [
+    "_batch_eval_js_candidates_vm",
+    "_can_use_js_vm_batch",
     "_discover_baseline_passing_js_tests",
     "_discover_js_target_files",
     "_ensure_tap_shim_dir",
     "_find_node",
     "_mine_js_repo_exports_and_options",
+    "_mine_js_scope_identifiers",
     "_mine_repo_js_bool_methods",
+    "_synthesize_treesitter_js_cst_patches",
     "repair_js_repo_causal_cegis",
     "repair_js_repo_from_issue_zero_leakage",
     "run_js_test",
@@ -437620,7 +437859,9 @@
     "synthesize_js_issue_oracle_test"
    ],
    "terms": {
+    "batch_eval_js_candidates_vm": 1,
     "calls": 1,
+    "can_use_js_vm_batch": 1,
     "causal": 2,
     "cegis": 2,
     "discover_baseline_passing_js_tests": 1,
@@ -437631,6 +437872,7 @@
     "javascript": 1,
     "js": 1,
     "mine_js_repo_exports_and_options": 1,
+    "mine_js_scope_identifiers": 1,
     "mine_repo_js_bool_methods": 1,
     "model": 1,
     "node.js": 1,
@@ -437642,6 +437884,7 @@
     "runtime": 1,
     "synthesize_js_causal_patches": 1,
     "synthesize_js_issue_oracle_test": 1,
+    "synthesize_treesitter_js_cst_patches": 1,
     "v1": 1,
     "zero": 1
    }
@@ -438566,7 +438809,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/minimal_micro_models_v1.py",
-   "sha256": "aaffe9f317718c360bcbb33919286ad4b2138a8d594d50cd2129c792c86889f0",
+   "sha256": "38e38aa330b16a5d7e94663a3e133c810a92f41e89351462fc9c3c95f0408a58",
    "summary": "Minimal Specialized Micro-Models v1 — Step 4 Pareto Frontier over Proven Job 4b / 5b Residuals.",
    "symbol_count": 4,
    "symbols": [
@@ -439848,6 +440091,44 @@
     "vendor_dependencies_and_verify": 1,
     "workflow": 1,
     "z3_verify_zero_based_slice_loops": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
+   "id": "source:canonical/swe_kernel/polyglot_graph_sting_gate_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/swe_kernel/polyglot_graph_sting_gate_v1.py",
+   "sha256": "4ea68ae5227a4dc0440a41076fd0f31db56a2041b95b5546c05330b693a9a304",
+   "summary": "Organ 1 + Organ 3 + Organ 4: Multi-File Polyglot SWE Graph, Tree-Sitter CST,",
+   "symbol_count": 6,
+   "symbols": [
+    "analyze_cross_file_impact",
+    "detect_lang_from_path",
+    "get_tree_sitter_parser",
+    "mine_repo_sibling_skeletons",
+    "parse_cst_symbols",
+    "sting_patch_soundness_gate"
+   ],
+   "terms": {
+    "analyze_cross_file_impact": 1,
+    "cst": 1,
+    "detect_lang_from_path": 1,
+    "gate": 1,
+    "get_tree_sitter_parser": 1,
+    "graph": 2,
+    "mine_repo_sibling_skeletons": 1,
+    "multi-file": 1,
+    "organ": 3,
+    "parse_cst_symbols": 1,
+    "polyglot": 2,
+    "sting": 1,
+    "sting_patch_soundness_gate": 1,
+    "swe": 1,
+    "tree-sitter": 1,
+    "v1": 1
    }
   },
   {
@@ -444123,9 +444404,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/unified_fast_spine_v1.py",
-   "sha256": "df262c3716b3f303eece2282850ee848bd9f01286bed2752ea51f6e1b998ca36",
+   "sha256": "b0787c6a1b5b7f81d41c9f1924be464e2095057d9a2a44597e26bbcc5b1b687d",
    "summary": "Unified Fast Spine v1 — Elon's Law Unification of Brain's Verified Zero-Model Fast Organs.",
-   "symbol_count": 18,
+   "symbol_count": 20,
    "symbols": [
     "CompiledWorkflowGraph",
     "DarkCapabilityRegistry",
@@ -444134,9 +444415,11 @@
     "UnifiedFastSpine",
     "WorkflowNode",
     "_InProcEvalTimeout",
+    "_adapt_repo_test_for_cow",
     "_content_bytes_for_comp",
     "_dual_splice",
     "_eval_candidate_fast",
+    "_extract_issue_reproducer_code",
     "_extract_test_harness_fast",
     "_generate_defuse_and_algebra_repairs",
     "_generate_output_residual_repairs",
@@ -444147,6 +444430,7 @@
     "self_check"
    ],
    "terms": {
+    "adapt_repo_test_for_cow": 1,
     "brain": 1,
     "compiledworkflowgraph": 1,
     "content_bytes_for_comp": 1,
@@ -444154,6 +444438,7 @@
     "dual_splice": 1,
     "elon": 1,
     "eval_candidate_fast": 1,
+    "extract_issue_reproducer_code": 1,
     "extract_test_harness_fast": 1,
     "fast": 3,
     "generate_defuse_and_algebra_repairs": 1,
@@ -444261,7 +444546,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/unified_unfamiliar_leapfrog_v1.py",
-   "sha256": "213b4b3865dbdce32a183dfc82d0a064e11c2e5e3c3d9e93b516ace17f174738",
+   "sha256": "8190622ae0712be94558d8e783efd34847857549e1cac2dbf700ec70ac9155b6",
    "summary": "Unified Unfamiliar-Name Frontier Leapfrog Engine (`K3 = 0`, `$0` spend, Elon's First Law).",
    "symbol_count": 22,
    "symbols": [

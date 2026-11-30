@@ -365,6 +365,477 @@ def _mine_repo_js_bool_methods(root: pathlib.Path) -> list[str]:
     return [m for m, _ in counts.most_common(4)]
 
 
+_JS_VM_BATCH_RUNNER = r"""'use strict';
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const Module = require('module');
+
+const payload = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const rootDir = payload.root;
+const targetAbs = path.resolve(rootDir, payload.target_file);
+const testAbs = path.resolve(rootDir, payload.test_file);
+const testSrc = fs.readFileSync(testAbs, 'utf8');
+const testDir = path.dirname(testAbs);
+const targetDir = path.dirname(targetAbs);
+const perMs = payload.per_cand_ms || 35;
+const totalBudgetMs = payload.total_budget_ms || 3500;
+const startTs = Date.now();
+const cands = payload.candidates || [];
+
+const testScript = new vm.Script('(function(exports, require, module, __filename, __dirname){\n' + testSrc + '\n})(__t_args[0], __t_args[1], __t_args[2], __t_args[3], __t_args[4]);', { filename: testAbs });
+const baseReqForTarget = Module.createRequire(targetAbs);
+const baseReqForTest = Module.createRequire(testAbs);
+
+function evalOne(candSrc) {
+  let assertsPassed = 0;
+  let assertsFailed = 0;
+  try {
+    const modScript = new vm.Script('(function(exports, require, module, __filename, __dirname){\n' + candSrc + '\n})(__m_args[0], __m_args[1], __m_args[2], __m_args[3], __m_args[4]);', { filename: targetAbs });
+    const cMod = { exports: {} };
+    const origConsole = {
+      log() {}, warn() {}, error() {}, info() {},
+      assert(cond) {
+        if (cond) { assertsPassed++; }
+        else { assertsFailed++; }
+      },
+    };
+    let userAssert = origConsole.assert;
+    const proxiedConsole = new Proxy(origConsole, {
+      set(obj, prop, val) {
+        if (prop === 'assert' && typeof val === 'function') {
+          userAssert = function(cond) {
+            if (cond) { assertsPassed++; }
+            else { assertsFailed++; }
+          };
+          return true;
+        }
+        obj[prop] = val;
+        return true;
+      },
+      get(obj, prop) {
+        if (prop === 'assert') return userAssert;
+        return obj[prop];
+      }
+    });
+    const customRequire = function(id) {
+      if (id && (id.startsWith('.') || id.startsWith('/'))) {
+        try {
+          const resolved = baseReqForTest.resolve(id);
+          if (resolved === targetAbs) return cMod.exports;
+        } catch (_) {}
+      }
+      return baseReqForTest(id);
+    };
+    customRequire.resolve = baseReqForTest.resolve;
+    const tMod = { exports: {} };
+    const ctxObj = {
+      console: proxiedConsole,
+      __m_args: [cMod.exports, baseReqForTarget, cMod, targetAbs, targetDir],
+      __t_args: [tMod.exports, customRequire, tMod, testAbs, testDir],
+      Math, Number, String, Boolean, Array, Object, Set, Map, RegExp, Date, JSON,
+      Error, TypeError, RangeError, ReferenceError, SyntaxError,
+      parseInt, parseFloat, isNaN, isFinite, Infinity, NaN, undefined,
+      BigInt, Symbol, Float64Array, Int32Array, Uint8Array, ArrayBuffer,
+      encodeURIComponent, decodeURIComponent, Buffer,
+    };
+    ctxObj.globalThis = ctxObj;
+    const ctx = vm.createContext(ctxObj);
+    modScript.runInContext(ctx, { timeout: perMs });
+    testScript.runInContext(ctx, { timeout: perMs });
+    if (assertsFailed > 0) return { passed: false, asserts_passed: assertsPassed, err: 'assert_fail' };
+    return { passed: true, asserts_passed: assertsPassed };
+  } catch (e) {
+    return { passed: false, asserts_passed: assertsPassed, err: String(e && e.message || e).slice(0, 80) };
+  }
+}
+
+const baseRes = evalOne(payload.orig_src);
+const baseScore = baseRes.err && baseRes.err.includes('timed out') ? -1 : baseRes.asserts_passed;
+let passedIdx = -1;
+let testedCount = 0;
+const improving = [];
+for (let i = 0; i < cands.length; i++) {
+  if ((Date.now() - startTs) > totalBudgetMs) break;
+  testedCount++;
+  const r = evalOne(cands[i]);
+  if (r.passed) {
+    passedIdx = i;
+    break;
+  }
+  if (r.asserts_passed > baseScore) {
+    improving.push([i, r.asserts_passed]);
+  }
+}
+process.stdout.write(JSON.stringify({
+  base_passed: baseRes.passed,
+  base_asserts: baseRes.asserts_passed,
+  passed_idx: passedIdx,
+  tested: testedCount,
+  improving: improving.sort((a, b) => b[1] - a[1]).slice(0, 64),
+}));
+"""
+
+
+def _can_use_js_vm_batch(root: pathlib.Path, rf: str, test_file: str) -> bool:
+    """Fast sync CommonJS eligibility check for the in-process Node VM batch evaluator."""
+    if not rf.endswith(".js") or test_file.endswith((".ts", ".mts", ".cts", ".mjs")):
+        return False
+    try:
+        t_txt = (root / test_file).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    if any(k in t_txt for k in ("node:test", "require('tap')", 'require("tap")', "require('tape')", 'require("tape")', "async ", "setTimeout", "setInterval", "process.exit", "import ", "assert.throws", "instanceof ")):
+        return False
+    return True
+
+
+def _batch_eval_js_candidates_vm(
+    root: pathlib.Path,
+    rf: str,
+    test_file: str,
+    orig_src: str,
+    cand_srcs: Sequence[str],
+    *,
+    per_cand_ms: int = 120,
+    total_timeout_s: float = 12.0,
+) -> dict[str, Any] | None:
+    """Evaluate hundreds of JS candidates in ONE Node.js process via isolated `vm.Script` contexts."""
+    node = _find_node()
+    if not node or not cand_srcs:
+        return None
+    runner_p = pathlib.Path(tempfile.gettempdir()) / "_brain_js_vm_batch_v1.js"
+    if not runner_p.is_file() or runner_p.read_text(encoding="utf-8", errors="replace") != _JS_VM_BATCH_RUNNER:
+        runner_p.write_text(_JS_VM_BATCH_RUNNER, encoding="utf-8")
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as tf:
+        json.dump(
+            {
+                "root": str(root),
+                "target_file": rf,
+                "test_file": test_file,
+                "orig_src": orig_src,
+                "candidates": list(cand_srcs),
+                "per_cand_ms": per_cand_ms,
+                "total_budget_ms": int(max(1200, (total_timeout_s - 0.6) * 1000)),
+            },
+            tf,
+        )
+        payload_p = tf.name
+    try:
+        cp = subprocess.run(
+            [node, str(runner_p), payload_p],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=max(2.0, total_timeout_s),
+        )
+        if cp.returncode == 0 and cp.stdout.strip():
+            return json.loads(cp.stdout)
+    except Exception:
+        return None
+    finally:
+        try:
+            os.unlink(payload_p)
+        except OSError:
+            pass
+    return None
+
+
+def _mine_js_scope_identifiers(source: str) -> tuple[list[str], list[str]]:
+    """Extract in-scope parameter/local variable identifiers and array/string-like variables in `source`."""
+    _JS_KW = frozenset({
+        "const", "let", "var", "function", "return", "if", "else", "for", "while", "do",
+        "switch", "case", "break", "continue", "default", "try", "catch", "finally", "throw",
+        "new", "typeof", "instanceof", "in", "of", "true", "false", "null", "undefined",
+        "this", "class", "extends", "super", "import", "export", "from", "as", "async", "await",
+        "Math", "Number", "String", "Boolean", "Array", "Object", "Set", "Map", "RegExp", "Date",
+        "JSON", "Error", "Infinity", "NaN", "parseInt", "parseFloat", "isNaN", "isFinite",
+        "console", "module", "exports", "require", "length", "push", "pop", "shift", "unshift",
+        "slice", "splice", "split", "join", "map", "filter", "reduce", "forEach", "sort",
+        "reverse", "includes", "indexOf", "lastIndexOf", "toLowerCase", "toUpperCase", "trim",
+        "replace", "match", "test", "startsWith", "endsWith", "charAt", "charCodeAt", "fromCharCode",
+        "keys", "values", "entries", "from", "isArray", "abs", "min", "max", "floor", "ceil",
+        "round", "trunc", "sqrt", "pow", "log", "sign", "toString", "valueOf", "concat", "flat",
+        "some", "every", "find", "findIndex", "fill", "size", "has", "add", "get", "set", "delete",
+    })
+    vars_ordered: list[str] = []
+    seen_v: set[str] = set()
+
+    def _add_v(v: str) -> None:
+        if v and v not in _JS_KW and v not in seen_v and re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*$", v):
+            seen_v.add(v)
+            vars_ordered.append(v)
+
+    # 1. Function parameters (`(a, b) =>` or `function f(a, b)`)
+    for m_p in re.finditer(r"(?:function\s*[A-Za-z0-9_$]*\s*|=>\s*|\bconst\s+[A-Za-z0-9_$]+\s*=\s*)\(([^()]{1,120})\)", source):
+        for raw_p in m_p.group(1).split(","):
+            p = raw_p.strip().lstrip(".").split("=")[0].strip()
+            _add_v(p)
+    # 2. Variable & loop declarations (`let/const/var a = 0, b = [], c;`, `for (const x of ...)`)
+    for m_d in re.finditer(r"\b(?:let|const|var)\s+([^\n;]{1,140})", source):
+        decl_str = m_d.group(1)
+        # Strip array/object literals & calls before splitting on commas so `var fact = [], i = 0` yields BOTH `fact` and `i`!
+        cleaned = re.sub(r"\[[^\]]*\]|\{[^}]*\}|\([^)]*\)|'[^']*'|\"[^\"]*\"", "", decl_str)
+        for seg in cleaned.split(","):
+            seg_s = seg.strip().split("=")[0].strip()
+            if seg_s and " " not in seg_s:
+                _add_v(seg_s)
+    for m_for in re.finditer(r"\bfor\s*\(\s*(?:let|const|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+(?:of|in)\b", source):
+        _add_v(m_for.group(1))
+    # 3. Arrow single-param (`x =>`)
+    for m_ap in re.finditer(r"\b([A-Za-z_$][A-Za-z0-9_$]*)\s*=>", source):
+        _add_v(m_ap.group(1))
+
+    # Identify likely array/string collections (used with `.length`, `[...]`, `of `, `.map`, `.filter`, `.reduce`, `.push`)
+    seq_vars: list[str] = []
+    for v in vars_ordered:
+        if re.search(rf"\b{re.escape(v)}(?:\.length\b|\s*\[|\.(?:map|filter|reduce|push|pop|slice|split|forEach|includes|indexOf)\b)|of\s+{re.escape(v)}\b", source):
+            seq_vars.append(v)
+    return vars_ordered[:18], seq_vars[:6]
+
+
+def _synthesize_treesitter_js_cst_patches(
+    source: str,
+    candidate_lines: Sequence[int],
+    *,
+    max_cst_patches: int = 380,
+) -> list[tuple[str, int, str]]:
+    """Native Tree-Sitter JS CST structural mutations (exact byte offsets, zero regex fragility)."""
+    try:
+        from canonical.swe_kernel.polyglot_graph_sting_gate_v1 import get_tree_sitter_parser
+        parser = get_tree_sitter_parser("javascript")
+    except Exception:
+        parser = None
+    if parser is None:
+        return []
+
+    src_b = source.encode("utf-8", errors="replace")
+    tree = parser.parse(src_b)
+    if tree is None or tree.root_node is None:
+        return []
+
+    cand_set = set(candidate_lines)
+    out: list[tuple[str, int, str]] = []
+    seen: set[str] = {source}
+
+    def _emit_bytes(lbl: str, ln: int, new_b: bytes) -> None:
+        if len(out) >= max_cst_patches:
+            return
+        try:
+            s = new_b.decode("utf-8")
+        except Exception:
+            return
+        if s not in seen:
+            seen.add(s)
+            out.append((lbl, ln, s))
+
+    def _swap_nodes(lbl: str, ln: int, n1: Any, n2: Any) -> None:
+        a0, a1 = n1.start_byte, n1.end_byte
+        b0, b1 = n2.start_byte, n2.end_byte
+        if not (0 <= a0 < a1 <= b0 < b1 <= len(src_b)):
+            return
+        nb = src_b[:a0] + src_b[b0:b1] + src_b[a1:b0] + src_b[a0:a1] + src_b[b1:]
+        _emit_bytes(lbl, ln, nb)
+
+    def _replace_node(lbl: str, ln: int, node: Any, repl: bytes) -> None:
+        a0, a1 = node.start_byte, node.end_byte
+        if not (0 <= a0 <= a1 <= len(src_b)):
+            return
+        _emit_bytes(lbl, ln, src_b[:a0] + repl + src_b[a1:])
+
+    # Walk CST breadth-first
+    stack = [tree.root_node]
+    while stack and len(out) < max_cst_patches:
+        node = stack.pop(0)
+        ln = node.start_point[0] + 1
+        ntype = node.type
+        on_cand = (not cand_set) or (ln in cand_set)
+
+        if on_cand:
+            # 1. Binary expression: operand swap + exact subtree reduction `(L op R) -> L | R` + bitwise/arith/cmp CST duals
+            if ntype == "binary_expression":
+                left = node.child_by_field_name("left")
+                op = node.child_by_field_name("operator")
+                right = node.child_by_field_name("right")
+                if left is not None and op is not None and right is not None:
+                    op_s = src_b[op.start_byte:op.end_byte].decode("utf-8", errors="ignore")
+                    if op_s in ("-", "/", "%", "**", "<", "<=", ">", ">="):
+                        _swap_nodes(f"TS_JS_SWAP_BIN_{op_s}_L{ln}", ln, left, right)
+                    # Subtree reduction `(L op R) -> L` or `R` (catches excess terms & excess boolean clauses across arbitrary parens!)
+                    # Skip dropping RHS inside `while (...)` condition if it removes loop bound!
+                    parent_t = node.parent.type if node.parent is not None else ""
+                    if op_s in ("+", "-", "*", "/", "%", "&&", "||") and parent_t != "parenthesized_expression":
+                        lb = src_b[left.start_byte:left.end_byte]
+                        rb = src_b[right.start_byte:right.end_byte]
+                        _replace_node(f"TS_JS_DROP_RHS_{op_s}_L{ln}", ln, node, lb)
+                        if op_s in ("+", "*", "&&", "||"):
+                            _replace_node(f"TS_JS_DROP_LHS_{op_s}_L{ln}", ln, node, rb)
+                    elif op_s in ("+", "-", "*", "/", "%", "&&", "||"):
+                        # Inside `( ... )`, only drop if parent is NOT a `while_statement` condition (avoids infinite loops!)
+                        gp_t = node.parent.parent.type if (node.parent is not None and node.parent.parent is not None) else ""
+                        if gp_t != "while_statement":
+                            lb = src_b[left.start_byte:left.end_byte]
+                            rb = src_b[right.start_byte:right.end_byte]
+                            _replace_node(f"TS_JS_DROP_RHS_{op_s}_L{ln}", ln, node, lb)
+                            if op_s in ("+", "*", "&&", "||"):
+                                _replace_node(f"TS_JS_DROP_LHS_{op_s}_L{ln}", ln, node, rb)
+                    if op_s == ">>":
+                        _replace_node(f"TS_JS_RSHIFT_TO_DIV_L{ln}", ln, node, b"Math.floor(" + src_b[left.start_byte:left.end_byte] + b" / (2 ** " + src_b[right.start_byte:right.end_byte] + b"))")
+                        _replace_node(f"TS_JS_RSHIFT_TO_LSHIFT_L{ln}", ln, op, b"<<")
+                    elif op_s == "<<":
+                        _replace_node(f"TS_JS_LSHIFT_TO_RSHIFT_L{ln}", ln, op, b">>")
+                    elif op_s == "&":
+                        _replace_node(f"TS_JS_BAND_TO_MOD_L{ln}", ln, node, b"(" + src_b[left.start_byte:left.end_byte] + b" % 2)")
+                        _replace_node(f"TS_JS_BAND_TO_BOR_L{ln}", ln, op, b"|")
+                    elif op_s == "|":
+                        _replace_node(f"TS_JS_BOR_TO_BAND_L{ln}", ln, op, b"&")
+                        _replace_node(f"TS_JS_BOR_TO_BXOR_L{ln}", ln, op, b"^")
+                    elif op_s == "^":
+                        _replace_node(f"TS_JS_BXOR_TO_POW_L{ln}", ln, op, b"**")
+                    elif op_s == "==":
+                        _replace_node(f"TS_JS_EQ_TO_STRICTEQ_L{ln}", ln, op, b"===")
+                    elif op_s == "===":
+                        _replace_node(f"TS_JS_STRICTEQ_TO_LOOSE_L{ln}", ln, op, b"==")
+                    elif op_s == "&&":
+                        _replace_node(f"TS_JS_AND_TO_OR_L{ln}", ln, op, b"||")
+                    elif op_s == "||":
+                        _replace_node(f"TS_JS_OR_TO_AND_L{ln}", ln, op, b"&&")
+                    elif op_s == "**":
+                        _replace_node(f"TS_JS_POW_TO_MUL_L{ln}", ln, op, b"*")
+                    # Precedence fix: `(a + b) * c` -> `a + b * c` or `a + b * c` -> `(a + b) * c`
+                    if op_s in ("*", "/", "%") and left.type == "binary_expression":
+                        lb = src_b[left.start_byte:left.end_byte]
+                        rb = src_b[right.start_byte:right.end_byte]
+                        _replace_node(f"TS_JS_PAREN_LHS_L{ln}", ln, node, b"(" + lb + b") " + op_s.encode() + b" " + rb)
+                    if op_s in ("+", "-") and right.type == "binary_expression":
+                        r_op = right.child_by_field_name("operator")
+                        if r_op is not None and src_b[r_op.start_byte:r_op.end_byte] in (b"*", b"/", b"%"):
+                            r_l = right.child_by_field_name("left")
+                            r_r = right.child_by_field_name("right")
+                            if r_l is not None and r_r is not None:
+                                _replace_node(
+                                    f"TS_JS_REGROUP_PREC_L{ln}", ln, node,
+                                    b"(" + src_b[left.start_byte:left.end_byte] + b" " + op_s.encode() + b" " + src_b[r_l.start_byte:r_l.end_byte] + b") " + src_b[r_op.start_byte:r_op.end_byte] + b" " + src_b[r_r.start_byte:r_r.end_byte],
+                                )
+
+            # 2. Ternary branch swap (`cond ? a : b` -> `cond ? b : a`) + collapse to branch `a` or `b`
+            elif ntype == "ternary_expression":
+                cons = node.child_by_field_name("consequence")
+                alt = node.child_by_field_name("alternative")
+                if cons is not None and alt is not None:
+                    _swap_nodes(f"TS_JS_SWAP_TERNARY_L{ln}", ln, cons, alt)
+                    _replace_node(f"TS_JS_TERNARY_CONS_L{ln}", ln, node, src_b[cons.start_byte:cons.end_byte])
+                    _replace_node(f"TS_JS_TERNARY_ALT_L{ln}", ln, node, src_b[alt.start_byte:alt.end_byte])
+
+            # 3. If/else branch swap (`if (c) A else B` -> `if (c) B else A`)
+            elif ntype == "if_statement":
+                cons = node.child_by_field_name("consequence")
+                alt_clause = node.child_by_field_name("alternative")
+                if cons is not None and alt_clause is not None and alt_clause.type == "else_clause":
+                    alt_body = next((ch for ch in alt_clause.named_children), None)
+                    if alt_body is not None and alt_body.type != "if_statement":
+                        _swap_nodes(f"TS_JS_SWAP_IF_ELSE_L{ln}", ln, cons, alt_body)
+
+            # 4. Call expression: 2-arg swap + 0-arg method chain unwrap (`x.reverse()` -> `x`) + 1-arg wrapper unwrap (`Math.abs(x)` -> `x`)
+            elif ntype == "call_expression":
+                fn_n = node.child_by_field_name("function")
+                args_n = node.child_by_field_name("arguments")
+                if args_n is not None:
+                    n_args = len(args_n.named_children)
+                    if n_args == 2:
+                        _swap_nodes(f"TS_JS_SWAP_ARGS2_L{ln}", ln, args_n.named_children[0], args_n.named_children[1])
+                    elif n_args == 0 and fn_n is not None and fn_n.type == "member_expression":
+                        obj_n = fn_n.child_by_field_name("object")
+                        prop_n = fn_n.child_by_field_name("property")
+                        if obj_n is not None and prop_n is not None:
+                            pm = src_b[prop_n.start_byte:prop_n.end_byte]
+                            if pm in (b"reverse", b"sort", b"toLowerCase", b"toUpperCase", b"trim", b"flat"):
+                                _replace_node(f"TS_JS_UNWRAP_METH_{pm.decode()}_L{ln}", ln, node, src_b[obj_n.start_byte:obj_n.end_byte])
+                    elif n_args == 1 and fn_n is not None:
+                        fn_b = src_b[fn_n.start_byte:fn_n.end_byte]
+                        if fn_b in (b"Math.abs", b"Math.floor", b"Math.ceil", b"Math.round", b"Math.trunc", b"Number", b"parseInt"):
+                            a0 = args_n.named_children[0]
+                            _replace_node(f"TS_JS_UNWRAP_FN_L{ln}", ln, node, src_b[a0.start_byte:a0.end_byte])
+
+            # 5. Subscript expression off-by-one for ARBITRARY index expressions (`arr[expr]` -> `arr[(expr)-1]`, `arr[(expr)+1]`)
+            elif ntype == "subscript_expression":
+                idx_n = node.child_by_field_name("index")
+                if idx_n is not None and idx_n.type not in ("string", "template_string"):
+                    ib = src_b[idx_n.start_byte:idx_n.end_byte]
+                    if len(ib) <= 32:
+                        _replace_node(f"TS_JS_SUB_M1_L{ln}", ln, idx_n, b"(" + ib + b") - 1")
+                        _replace_node(f"TS_JS_SUB_P1_L{ln}", ln, idx_n, b"(" + ib + b") + 1")
+
+            # 6. Augmented assignment step mutations (`i += 2` <-> `i += 1`, `+=` <-> `-=` <-> `=`)
+            elif ntype == "augmented_assignment_expression":
+                op_c = next((ch for ch in node.children if not ch.is_named), None)
+                rhs_n = node.child_by_field_name("right")
+                if op_c is not None and rhs_n is not None:
+                    op_b = src_b[op_c.start_byte:op_c.end_byte]
+                    rb = src_b[rhs_n.start_byte:rhs_n.end_byte]
+                    if op_b == b"+=":
+                        _replace_node(f"TS_JS_AUG_TO_EQ_L{ln}", ln, op_c, b"=")
+                        if rb == b"2":
+                            _replace_node(f"TS_JS_STEP_2_TO_1_L{ln}", ln, rhs_n, b"1")
+                        elif rb == b"1":
+                            _replace_node(f"TS_JS_STEP_1_TO_2_L{ln}", ln, rhs_n, b"2")
+                    elif op_b == b"-=" and rb == b"2":
+                        _replace_node(f"TS_JS_STEP_M2_TO_1_L{ln}", ln, rhs_n, b"1")
+
+            # 7. Break <-> Continue swap inside loops
+            elif ntype == "break_statement":
+                _replace_node(f"TS_JS_BREAK_TO_CONT_L{ln}", ln, node, b"continue;")
+            elif ntype == "continue_statement":
+                _replace_node(f"TS_JS_CONT_TO_BREAK_L{ln}", ln, node, b"break;")
+
+            # 8. Return expression structural transforms: self-composition `f(x)` -> `f(f(x))`, unwrap `f(x)` -> `x`, chain wraps
+            elif ntype == "return_statement" and len(node.named_children) == 1:
+                expr_n = node.named_children[0]
+                expr_b = src_b[expr_n.start_byte:expr_n.end_byte]
+                if expr_n.type == "call_expression":
+                    fn_n = expr_n.child_by_field_name("function")
+                    args_n = expr_n.child_by_field_name("arguments")
+                    if fn_n is not None and args_n is not None and len(args_n.named_children) == 1:
+                        fn_b = src_b[fn_n.start_byte:fn_n.end_byte]
+                        arg0_b = src_b[args_n.named_children[0].start_byte:args_n.named_children[0].end_byte]
+                        if b"." not in fn_b:
+                            _replace_node(f"TS_JS_SELF_COMPOSE_L{ln}", ln, expr_n, fn_b + b"(" + expr_b + b")")
+                            _replace_node(f"TS_JS_UNWRAP_CALL_L{ln}", ln, expr_n, arg0_b)
+                if len(expr_b) <= 64 and expr_b not in (b"true", b"false", b"null", b"undefined", b"0", b"1", b"-1"):
+                    for suf_b, tag_r in (
+                        (b".slice().reverse()", "REV"),
+                        (b".slice().sort((a, b) => a - b)", "SORT_ASC"),
+                        (b".slice().sort((a, b) => b - a)", "SORT_DESC"),
+                        (b".trim()", "TRIM"),
+                        (b".toLowerCase()", "LOWER"),
+                        (b".toUpperCase()", "UPPER"),
+                    ):
+                        if suf_b not in expr_b:
+                            _replace_node(f"TS_JS_RET_{tag_r}_L{ln}", ln, expr_n, b"(" + expr_b + b")" + suf_b)
+                    _replace_node(f"TS_JS_RET_DEDUP_L{ln}", ln, expr_n, b"[...new Set(" + expr_b + b")]")
+
+            # 9. Statement block: swap adjacent non-return statements & hoist early return out of loop
+            elif ntype == "statement_block":
+                stmts = list(node.named_children)
+                for si in range(len(stmts) - 1):
+                    s1, s2 = stmts[si], stmts[si + 1]
+                    if s1.type not in ("return_statement", "lexical_declaration", "variable_declaration") and s2.type not in ("lexical_declaration", "variable_declaration"):
+                        if (s1.start_point[0] + 1) in cand_set or (s2.start_point[0] + 1) in cand_set:
+                            _swap_nodes(f"TS_JS_SWAP_STMTS_L{s1.start_point[0]+1}", s1.start_point[0] + 1, s1, s2)
+            elif ntype in ("for_statement", "for_in_statement", "while_statement"):
+                body_n = node.child_by_field_name("body")
+                if body_n is not None and body_n.type == "statement_block":
+                    for ch in body_n.named_children:
+                        if ch.type == "return_statement":
+                            ret_b = src_b[ch.start_byte:ch.end_byte]
+                            nb = src_b[:ch.start_byte] + src_b[ch.end_byte:node.end_byte] + b"\n  " + ret_b + src_b[node.end_byte:]
+                            _emit_bytes(f"TS_JS_HOIST_RETURN_LOOP_L{ch.start_point[0]+1}", ch.start_point[0] + 1, nb)
+
+        stack.extend(node.named_children)
+
+    return out
+
+
 def synthesize_js_causal_patches(
     source: str,
     candidate_lines: Sequence[int],
@@ -372,7 +843,7 @@ def synthesize_js_causal_patches(
     err_kind: str = "",
     err_prop: str = "",
     habited_bool_methods: Sequence[str] = (),
-    max_patches: int = 160,
+    max_patches: int = 480,
 ) -> list[tuple[str, int, str]]:
     """Synthesize minimal first-principles JS causal repair candidates on `candidate_lines`."""
     lines = source.splitlines(keepends=True)
@@ -384,10 +855,11 @@ def synthesize_js_causal_patches(
             seen.add(psrc)
             out.append((lbl, ln, psrc))
 
-    # Mine scope boolean option properties (`options.foo` / `opts.foo`) from the file for habitation
+    # Mine scope boolean option properties (`options.foo` / `opts.foo`) and all in-scope variables
     opt_flags = sorted(
         set(re.findall(r"\b(?:options|opts)\.(include[A-Za-z0-9_]+|[a-z][A-Za-z0-9_]{3,})\b", source))
     )[:4]
+    scope_vars, seq_vars = _mine_js_scope_identifiers(source)
 
     # Collect high-priority repo-native wrapper-to-method reduction matches across candidate lines first!
     # Pattern: `fn(arg0, String(obj), ...)` -> `obj.<habited_bool_method>(arg0)` (plus symmetric multi-site batch!)
@@ -494,33 +966,32 @@ def synthesize_js_causal_patches(
                 rep = txt[: m_lz.start()] + guard_g + txt[m_lz.end() :]
                 _emit(f"JS_LEN_TYPE_GUARD_{tag_g}_{xv}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
 
+    # Filter executable lines cleanly once (breadth-first across ALL lines per operator tier so
+    # early lines NEVER starve later lines!)
+    exec_lns: list[tuple[int, str, str, str]] = []
     for ln in candidate_lines:
         if not (1 <= ln <= len(lines)):
             continue
         txt = lines[ln - 1]
         st = txt.strip()
-        if not st or st.startswith(("//", "/*", "*", "const ", "let ", "var ")) and err_kind != "NULL_PROP_DEREF" and "=" not in st:
+        if not st or st.startswith(("//", "/*", "*", "module.exports")):
+            continue
+        if st.startswith(("const ", "let ", "var ")) and err_kind != "NULL_PROP_DEREF" and "=" not in st:
             continue
         indent = txt[: len(txt) - len(txt.lstrip(" \t"))]
+        exec_lns.append((ln, txt, st, indent))
 
-        # --- FAMILY JS-1: NULL / UNDEFINED DEREF (`TypeError: Cannot read properties of null/undefined`) ---
-        if err_kind == "NULL_PROP_DEREF" and err_prop:
-            # Optional chaining `obj.prop` -> `obj?.prop` AND inline nullish-coalesced defaults `(obj?.prop ?? rv)`
-            # Works cleanly on BOTH single-line (`function f(a) { return a.length; }`) and multi-line functions!
+    # --- TIER 0: NULL / UNDEFINED DEREF (`TypeError: Cannot read properties of null/undefined`) ---
+    if err_kind == "NULL_PROP_DEREF" and err_prop:
+        for ln, txt, st, indent in exec_lns:
             m_dot = re.search(rf"\b([A-Za-z_$][A-Za-z0-9_$.]*)\.{re.escape(err_prop)}\b", txt)
             if m_dot:
                 recv = m_dot.group(1)
                 rep = txt[: m_dot.start()] + f"{recv}?.{err_prop}" + txt[m_dot.end() :]
-                psrc = "".join(lines[: ln - 1]) + rep + "".join(lines[ln:])
-                _emit(f"JS_OPTIONAL_CHAIN_{recv}_{err_prop}", ln, psrc)
+                _emit(f"JS_OPTIONAL_CHAIN_{recv}_{err_prop}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
                 for rv in ("0", "''", "false", "null", "[]"):
                     rep_nc = txt[: m_dot.start()] + f"({recv}?.{err_prop} ?? {rv})" + txt[m_dot.end() :]
-                    _emit(
-                        f"JS_NULLISH_COALESCE_{recv}_{err_prop}_{rv}_L{ln}",
-                        ln,
-                        "".join(lines[: ln - 1]) + rep_nc + "".join(lines[ln:]),
-                    )
-                # Early-return null guard: inside `{ ... }` for single-line functions, or before line for multi-line
+                    _emit(f"JS_NULLISH_COALESCE_{recv}_{err_prop}_{rv}_L{ln}", ln, "".join(lines[: ln - 1]) + rep_nc + "".join(lines[ln:]))
                 m_single_fn = re.search(r"(\{\s*)(return\b)", txt)
                 if m_single_fn:
                     for rv in ("0", "null", "undefined", "false", "''"):
@@ -529,53 +1000,442 @@ def synthesize_js_causal_patches(
                 else:
                     for rv in ("0", "null", "undefined", "false", "''"):
                         g = f"{indent}if ({recv} == null) return {rv}\n"
-                        psrc_g = "".join(lines[: ln - 1]) + g + "".join(lines[ln - 1 :])
-                        _emit(f"JS_NULL_GUARD_RET_{rv}_L{ln}", ln, psrc_g)
+                        _emit(f"JS_NULL_GUARD_RET_{rv}_L{ln}", ln, "".join(lines[: ln - 1]) + g + "".join(lines[ln - 1 :]))
 
-        # --- FAMILY JS-2: JS RELATIONAL / EQUALITY / ARITHMETIC / LOGICAL / BOOLEAN / STRING DUALS ---
-        op_swaps = (
-            (" === ", " !== "),
-            (" !== ", " === "),
-            (" == ", " != "),
-            (" != ", " == "),
-            (" <= ", " < "),
-            (" < ", " <= "),
-            (" >= ", " > "),
-            (" > ", " >= "),
-            (" - ", " + "),
-            (" + ", " - "),
-            (" * ", " / "),
-            (" / ", " * "),
-            (" && ", " || "),
-            (" || ", " && "),
-            (".replace(", ".replaceAll("),
-            (".trim()", ".trimEnd()"),
-            (".trimEnd()", ".trim()"),
-        )
+    # --- TIER 0.5: NATIVE TREE-SITTER CST STRUCTURAL + SYNCHRONIZED MULTI-SITE + DEAD-VAR/ARROW REPAIRS ---
+    # 0.5a Native Tree-Sitter JS CST mutations (exact byte offsets: bin/ternary/if-else/arg/stmt swaps, hoist return, self-compose)
+    for cst_lbl, cst_ln, cst_src in _synthesize_treesitter_js_cst_patches(source, candidate_lines, max_cst_patches=360):
+        _emit(cst_lbl, cst_ln, cst_src)
+
+    # 0.5b Corrupted arrow function inside HOF (`arr.filter(x > cond)` -> `arr.filter(x => cond)` + composed `<` <-> `<=`)
+    for ln, txt, st, indent in exec_lns:
+        m_hof = re.search(r"\.(filter|map|some|every|find|findIndex|forEach|sort)\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*([>=])\s*([^)]+)\)", txt)
+        if m_hof and "=>" not in txt[m_hof.start():m_hof.end()]:
+            meth_h, arg_h, body_h = m_hof.group(1), m_hof.group(2), m_hof.group(4)
+            fixed_body_opts = [body_h]
+            for a_op, b_op in ((" < ", " <= "), (" <= ", " < "), (" > ", " >= "), (" >= ", " > "), (" == ", " != "), (" === ", " !== "), (" != ", " == "), (" !== ", " === ")):
+                if a_op in body_h:
+                    fixed_body_opts.append(body_h.replace(a_op, b_op, 1))
+            for idx_fb, fb in enumerate(fixed_body_opts):
+                rep = txt[: m_hof.start()] + f".{meth_h}({arg_h} => {fb})" + txt[m_hof.end() :]
+                _emit(f"JS_FIX_ARROW_{meth_h}_{idx_fb}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+
+    # 0.5c Dead-Object / Unused-Map Lookup Pipeline Injection (e.g. declared `const value_map = {...}` never referenced!)
+    for m_obj in re.finditer(r"\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\{", source):
+        mname = m_obj.group(1)
+        if len(re.findall(rf"\b{re.escape(mname)}\b", source)) == 1:
+            # Unused lookup table! Inject sort-by-map or map-by-map into any `.join(` or `.filter(` chain line
+            for ln, txt, st, indent in exec_lns:
+                if ".join(" in txt:
+                    for inj, tag_i in (
+                        (f".sort((a, b) => {mname}[a] - {mname}[b]).join(", "SORT_ASC"),
+                        (f".sort((a, b) => {mname}[b] - {mname}[a]).join(", "SORT_DESC"),
+                        (f".map(x => {mname}[x]).join(", "MAP"),
+                    ):
+                        rep = txt.replace(".join(", inj, 1)
+                        _emit(f"JS_DEAD_MAP_{mname}_{tag_i}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+                elif ".filter(" in txt:
+                    for inj, tag_i in (
+                        (f"\n{indent}.sort((a, b) => {mname}[a] - {mname}[b])", "SORT_ASC"),
+                        (f"\n{indent}.sort((a, b) => {mname}[b] - {mname}[a])", "SORT_DESC"),
+                    ):
+                        rep = txt.rstrip("\r\n") + inj + "\n"
+                        _emit(f"JS_DEAD_MAP_AFTER_FILTER_{mname}_{tag_i}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+
+    # 0.5d Missing Array Sort/Reverse Statement Insertion after array construction (`var arr = x.filter(...)`)
+    for ln, txt, st, indent in exec_lns:
+        m_arr_decl = re.match(r"^\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*.+\.(?:filter|slice|map)\(", txt)
+        if m_arr_decl:
+            av = m_arr_decl.group(1)
+            if f"{av}.sort(" not in source:
+                for stmt_i, tag_s in (
+                    (f"{indent}{av}.sort((a, b) => a - b);\n", "SORT_NUM_ASC"),
+                    (f"{indent}{av}.sort((a, b) => b - a);\n", "SORT_NUM_DESC"),
+                    (f"{indent}{av}.sort();\n", "SORT_LEX"),
+                    (f"{indent}{av}.reverse();\n", "REVERSE"),
+                ):
+                    _emit(f"JS_INSERT_{av}_{tag_s}_L{ln}", ln, "".join(lines[:ln]) + stmt_i + "".join(lines[ln:]))
+
+    # 0.5e Synchronized Multi-Site Atomic Repairs (fixes correlated 2-4 line bugs in ONE candidate!)
+    # (i) Synchronized small-integer shift across ALL exec lines (`1 -> 2`, `0 -> 1`, `2 -> 1`)
+    for old_k, new_k in (("1", "2"), ("0", "1"), ("2", "1"), ("1", "0"), ("2", "3")):
+        k_pat = re.compile(rf"(?<![A-Za-z0-9_$.]){old_k}(?![A-Za-z0-9_$.])")
+        hit_lns = [ln for ln, txt, _st, _ind in exec_lns if k_pat.search(txt)]
+        if 2 <= len(hit_lns) <= 6:
+            # First-occurrence-per-line sync (fixes `if (n < 1)` + `for (let k = 1; k < n - 1; ...)` without touching `n - 1`!)
+            nl_first = list(lines)
+            for hln in hit_lns:
+                nl_first[hln - 1] = k_pat.sub(new_k, nl_first[hln - 1], count=1)
+            _emit(f"JS_SYNC_NUM_{old_k}_TO_{new_k}_FIRST", hit_lns[0], "".join(nl_first))
+            new_lns = list(lines)
+            for hln in hit_lns:
+                new_lns[hln - 1] = k_pat.sub(new_k, new_lns[hln - 1])
+            _emit(f"JS_SYNC_NUM_{old_k}_TO_{new_k}_ALL", hit_lns[0], "".join(new_lns))
+            if len(hit_lns) > 2:
+                nl2 = list(lines)
+                for hln in hit_lns[:2]:
+                    nl2[hln - 1] = k_pat.sub(new_k, nl2[hln - 1], count=1)
+                _emit(f"JS_SYNC_NUM_{old_k}_TO_{new_k}_TOP2", hit_lns[0], "".join(nl2))
+
+    # (ii) Block-Wide / Tail Variable-Pair Swap (`v1 <-> v2` for co-occurring variables, e.g. `begin <-> end`, `left <-> right`)
+    co_pairs: list[tuple[str, str]] = []
+    seen_cp: set[tuple[str, str]] = set()
+    for _ln, txt, _st, _ind in exec_lns:
+        present = [v for v in scope_vars[:10] if re.search(rf"(?<![A-Za-z0-9_$.]){re.escape(v)}(?![A-Za-z0-9_$])", txt)]
+        for i_p in range(len(present)):
+            for j_p in range(i_p + 1, len(present)):
+                pair = (present[i_p], present[j_p])
+                if pair not in seen_cp and (pair[1], pair[0]) not in seen_cp:
+                    seen_cp.add(pair)
+                    co_pairs.append(pair)
+    ctrl_starts = [ln for ln, _txt, st, _ind in exec_lns if st.startswith(("while", "for", "if"))]
+    for v1, v2 in co_pairs[:8]:
+        p1 = re.compile(rf"(?<![A-Za-z0-9_$.]){re.escape(v1)}(?![A-Za-z0-9_$])")
+        p2 = re.compile(rf"(?<![A-Za-z0-9_$.]){re.escape(v2)}(?![A-Za-z0-9_$])")
+        lhs_re = re.compile(rf"^\s*(?:{re.escape(v1)}|{re.escape(v2)})\s*=(?!=)")
+        tok_tmp = "__BRAIN_SWAP_TMP__"
+        # Try swapping from each control-flow block header onward (BOTH full-tail AND read-only / non-LHS swap!)
+        for start_ln in ctrl_starts[:4]:
+            tail_lines = lines[start_ln - 1 :]
+            tail_txt = "".join(tail_lines)
+            if p1.search(tail_txt) and p2.search(tail_txt):
+                swapped_ro = "".join(
+                    (tl if lhs_re.match(tl) else p2.sub(v1, p1.sub(tok_tmp, tl)).replace(tok_tmp, v2))
+                    for tl in tail_lines
+                )
+                _emit(f"JS_SWAP_TAIL_RO_{v1}_{v2}_FROM_L{start_ln}", start_ln, "".join(lines[: start_ln - 1]) + swapped_ro)
+                swapped = p2.sub(v1, p1.sub(tok_tmp, tail_txt)).replace(tok_tmp, v2)
+                _emit(f"JS_SWAP_TAIL_{v1}_{v2}_FROM_L{start_ln}", start_ln, "".join(lines[: start_ln - 1]) + swapped)
+
+    # (iii) Synchronized comparison/arithmetic operator flip across all exec lines
+    for op_a, op_b in ((" < ", " <= "), (" <= ", " < "), (" > ", " >= "), (" >= ", " > "), (" === ", " !== "), (" + ", " - "), (" - ", " + ")):
+        op_lns = [ln for ln, txt, _st, _ind in exec_lns if op_a in txt]
+        if 2 <= len(op_lns) <= 6:
+            new_lns = list(lines)
+            for hln in op_lns:
+                new_lns[hln - 1] = new_lns[hln - 1].replace(op_a, op_b)
+            _emit(f"JS_SYNC_OP_{op_a.strip()}_TO_{op_b.strip()}", op_lns[0], "".join(new_lns))
+
+    # --- TIER 1 (BREADTH-FIRST ALL LINES): RELATIONAL / EQUALITY / ARITHMETIC / LOGICAL / METHOD DUALS ---
+    # Includes BOTH spaced and regex-boundary unspaced operators (`i<n`, `a==b`, `x+1`, `n%2`)!
+    op_swaps = (
+        (" === ", " !== "), (" !== ", " === "),
+        (" == ", " != "), (" != ", " == "),
+        (" <= ", " < "), (" < ", " <= "),
+        (" >= ", " > "), (" > ", " >= "),
+        (" < ", " > "), (" > ", " < "),
+        (" <= ", " >= "), (" >= ", " <= "),
+        (" == ", " < "), (" == ", " > "), (" == ", " <= "), (" == ", " >= "),
+        (" === ", " < "), (" === ", " > "), (" === ", " <= "), (" === ", " >= "),
+        (" < ", " == "), (" > ", " == "), (" <= ", " == "), (" >= ", " == "),
+        (" != ", " < "), (" != ", " > "),
+        (" - ", " + "), (" + ", " - "),
+        (" - ", " % "), (" % ", " - "),
+        (" * ", " / "), (" / ", " * "),
+        (" * ", " + "), (" + ", " * "),
+        (" * ", " ** "), (" ** ", " * "),
+        (" % ", " / "), (" / ", " % "),
+        (" += ", " -= "), (" -= ", " += "), (" *= ", " += "), (" += ", " *= "),
+        (" /= ", " *= "), (" *= ", " /= "),
+        (" && ", " || "), (" || ", " && "),
+        (" > ", " => "),
+        ("Math.max(", "Math.min("), ("Math.min(", "Math.max("),
+        ("Math.floor(", "Math.ceil("), ("Math.ceil(", "Math.floor("),
+        ("Math.floor(", "Math.round("), ("Math.round(", "Math.floor("),
+        ("Math.ceil(", "Math.round("), ("Math.round(", "Math.ceil("),
+        ("Math.floor(", "Math.trunc("), ("Math.trunc(", "Math.floor("),
+        ("parseInt(", "parseFloat("), ("parseFloat(", "parseInt("), ("parseInt(", "Number("),
+        (".toLowerCase()", ".toUpperCase()"), (".toUpperCase()", ".toLowerCase()"),
+        (".push(", ".unshift("), (".unshift(", ".push("),
+        (".pop()", ".shift()"), (".shift()", ".pop()"),
+        (".indexOf(", ".lastIndexOf("), (".lastIndexOf(", ".indexOf("),
+        (".startsWith(", ".endsWith("), (".endsWith(", ".startsWith("),
+        (".some(", ".every("), (".every(", ".some("),
+        (".find(", ".filter("), (".filter(", ".map("),
+        (".replace(", ".replaceAll("), (".replaceAll(", ".replace("),
+        (".slice(", ".substring("), (".substring(", ".slice("),
+        (".trim()", ".trimEnd()"), (".trimEnd()", ".trim()"), (".trimStart()", ".trim()"),
+        ("Object.keys(", "Object.values("), ("Object.values(", "Object.keys("),
+        ("Object.keys(", "Object.entries("), ("Object.values(", "Object.entries("),
+        (".sort()", ".sort((a, b) => a - b)"),
+        (".sort()", ".sort((a, b) => b - a)"),
+        ("(a, b) => a - b", "(a, b) => b - a"), ("(a, b) => b - a", "(a, b) => a - b"),
+        ("(a,b) => a-b", "(a,b) => b-a"), ("(a,b) => b-a", "(a,b) => a-b"),
+        ("a - b", "b - a"),
+        ("split('')", "split(' ')"), ("split(' ')", "split('')"),
+        ('split("")', 'split(" ")'), ('split(" ")', 'split("")'),
+        ("join('')", "join(' ')"), ("join(' ')", "join('')"),
+        ('join("")', 'join(" ")'), ('join(" ")', 'join("")'),
+        ("''", "' '"), ("' '", "''"), ('""', '" "'), ('" "', '""'),
+        ("break", "continue"), ("continue", "break"),
+        ("Infinity", "-Infinity"), ("-Infinity", "Infinity"),
+    )
+    # Regex-based unspaced operator swaps (covers `i<n`, `n%2==0`, `a+b`, `x!=y`, `a<=b`, `x+=1` without spaces!)
+    regex_op_swaps = (
+        (re.compile(r"(?<![=!<>])===(?!=)"), ("!==", "<", ">", "<=", ">=")),
+        (re.compile(r"!=="), ("===",)),
+        (re.compile(r"(?<![=!<>])==(?!=)"), ("!=", "<", ">", "<=", ">=")),
+        (re.compile(r"(?<!=)!=(?!=)"), ("==", "<", ">")),
+        (re.compile(r"(?<!<)<=(?!=)"), ("<", ">=", ">", "==")),
+        (re.compile(r"(?<!>)>=(?!=)"), (">", "<=", "<", "==")),
+        (re.compile(r"(?<![<=!])<(?![<=])"), ("<=", ">", ">=", "==")),
+        (re.compile(r"(?<![>=!])>(?![>=])"), (">=", "<", "<=", "==")),
+        (re.compile(r"(?<!&)&{2}(?!&)"), ("||",)),
+        (re.compile(r"(?<!\|)\|{2}(?!\|)"), ("&&",)),
+        (re.compile(r"(?<=[A-Za-z0-9_$\)\]])\+(?=[A-Za-z0-9_$\(\[])"), ("-", "*")),
+        (re.compile(r"(?<=[A-Za-z0-9_$\)\]])-(?=[A-Za-z0-9_$\(\[])"), ("+", "%")),
+        (re.compile(r"(?<=[A-Za-z0-9_$\)\]])\*(?![*=])(?=[A-Za-z0-9_$\(\[])"), ("/", "+", "**")),
+        (re.compile(r"(?<=[A-Za-z0-9_$\)\]])/(?![/=])(?=[A-Za-z0-9_$\(\[])"), ("*", "%")),
+        (re.compile(r"(?<=[A-Za-z0-9_$\)\]])%(?!=)(?=[A-Za-z0-9_$\(\[])"), ("/", "-")),
+        (re.compile(r"\+="), ("-=", "*=")),
+        (re.compile(r"-="), ("+=",)),
+    )
+    for ln, txt, st, indent in exec_lns:
         for old_op, new_op in op_swaps:
             if old_op in txt:
-                rep = txt.replace(old_op, new_op, 1)
-                psrc = "".join(lines[: ln - 1]) + rep + "".join(lines[ln:])
-                _emit(f"JS_OP_{old_op.strip()}_TO_{new_op.strip()}_L{ln}", ln, psrc)
+                start_i = 0
+                hits = 0
+                while hits < 2:
+                    pos = txt.find(old_op, start_i)
+                    if pos == -1:
+                        break
+                    if old_op == " > " and pos > 0 and txt[pos] == "=":
+                        start_i = pos + len(old_op)
+                        continue
+                    rep = txt[:pos] + new_op + txt[pos + len(old_op) :]
+                    _emit(f"JS_OP_{old_op.strip()}_TO_{new_op.strip()}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+                    start_i = pos + len(old_op)
+                    hits += 1
+        # Unspaced regex operator swaps (deduplicated automatically by `seen`!)
+        for rx_o, alts_o in regex_op_swaps:
+            for m_ro in list(rx_o.finditer(txt))[:2]:
+                # Never corrupt arrow `=>` or comments `//`
+                if m_ro.group(0) == ">" and m_ro.start() > 0 and txt[m_ro.start() - 1] == "=":
+                    continue
+                if m_ro.group(0) == "/" and (
+                    (m_ro.start() > 0 and txt[m_ro.start() - 1] in ("/", "*"))
+                    or (m_ro.end() < len(txt) and txt[m_ro.end()] in ("/", "*"))
+                ):
+                    continue
+                for alt_o in alts_o:
+                    rep = txt[: m_ro.start()] + alt_o + txt[m_ro.end() :]
+                    _emit(f"JS_ROP_{m_ro.group(0)}_TO_{alt_o}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Safe `++` / `--` mutation (NEVER turn `for (... < ...; i++)` into guaranteed infinite `i--`!)
+        if "--" in txt:
+            rep = txt.replace("--", "++", 1)
+            _emit(f"JS_OP_DEC_TO_INC_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        elif "++" in txt and not (st.startswith("for") and "<" in txt):
+            rep = txt.replace("++", "--", 1)
+            _emit(f"JS_OP_INC_TO_DEC_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Boolean literal flip (`true` <-> `false` anywhere on line, not just `return true`)
+        for m_bl in list(re.finditer(r"\b(true|false)\b", txt))[:2]:
+            flp = "false" if m_bl.group(1) == "true" else "true"
+            rep = txt[: m_bl.start()] + flp + txt[m_bl.end() :]
+            _emit(f"JS_BOOL_{m_bl.group(1)}_TO_{flp}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Strip stray unary `!` (outside `!=`/`!==`) anywhere on line
+        for m_bang in list(re.finditer(r"!(?!=)", txt))[:2]:
+            rep = txt[: m_bang.start()] + txt[m_bang.end() :]
+            _emit(f"JS_STRIP_BANG_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # JavaScript integer-division fix: wrap `a / b` in `Math.floor(a / b)` / `Math.trunc(a / b)`
+        if "Math.floor(" not in txt and "Math.trunc(" not in txt:
+            for m_div in list(re.finditer(r"(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$.\[\]]*|\d+)\s*/\s*([A-Za-z_$][A-Za-z0-9_$.\[\]]*|\d+)(?![A-Za-z0-9_$.])", txt))[:1]:
+                if (m_div.start() > 0 and txt[m_div.start() - 1] in ("/", "*")) or "//" in txt[: m_div.start()]:
+                    continue
+                for fn_d, tag_d in (("Math.floor", "FLOOR"), ("Math.trunc", "TRUNC")):
+                    rep = txt[: m_div.start()] + f"{fn_d}({m_div.group(0)})" + txt[m_div.end() :]
+                    _emit(f"JS_INTDIV_{tag_d}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Common delimiter/character literal swaps (`,`, `.`, `-`, `_`, `\n`, `'a'`/`'A'`, `'0'`/`'1'`)
+        for old_ch, new_ch in (
+            ("','", "' '"), ("' '", "','"), ('","', '" "'), ('" "', '","'),
+            ("'.'", "' '"), ("'-'", "'_'"), ("'_'", "'-'"), ("'\\n'", "' '"),
+            ("'a'", "'A'"), ("'A'", "'a'"), ("'z'", "'Z'"), ("'Z'", "'z'"),
+            ('"a"', '"A"'), ('"A"', '"a"'), ('"z"', '"Z"'), ('"Z"', '"z"'),
+            ("'aeiou'", "'aeiouAEIOU'"), ('"aeiou"', '"aeiouAEIOU"'),
+            ("'aeiou'", "'aeiouy'"), ('"aeiou"', '"aeiouy"'),
+        ):
+            if old_ch in txt:
+                rep = txt.replace(old_ch, new_ch, 1)
+                _emit(f"JS_CHAR_SWAP_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
 
-        # Boolean return flip (`return true` <-> `return false`)
-        if re.match(r"^\s*return\s+true\b", txt):
-            rep = re.sub(r"\breturn\s+true\b", "return false", txt, count=1)
-            _emit(f"JS_RET_TRUE_TO_FALSE_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
-        elif re.match(r"^\s*return\s+false\b", txt):
-            rep = re.sub(r"\breturn\s+false\b", "return true", txt, count=1)
-            _emit(f"JS_RET_FALSE_TO_TRUE_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+    # --- TIER 2 (BREADTH-FIRST ALL LINES): OFF-BY-ONE, ARITHMETIC STRIP, SLICE BOUNDS & NUMERIC/SENTINEL LITERALS ---
+    for ln, txt, st, indent in exec_lns:
+        # Strip excess trailing arithmetic term (`+ 1`, `- 1`, `+ 1.0`, `- 1.0`, `* 2`, `/ 2`, `+ x`, `- x`, `* x`)
+        for m_ex in re.finditer(r"(\s*[+\-*/]\s*(?:\d+(?:\.\d+)?|[A-Za-z_$][A-Za-z0-9_$]*))(?=\s*[;,\)\]\}]|\s*$)", txt):
+            if m_ex.start() > 0 and txt[m_ex.start() - 1] in ("=", "+", "-", "*", "/"):
+                continue
+            rep = txt[: m_ex.start()] + txt[m_ex.end() :]
+            _emit(f"JS_STRIP_ARITH_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Insert `+ 1` or `- 1` after `.length`, `Math.floor(...)`, or `slice(a, b)` / `[idx]`
+        for m_len in re.finditer(r"\b([A-Za-z_$][A-Za-z0-9_$.]*\.length)\b(?!\s*[+\-])", txt):
+            for suf_d, tag_d in ((" - 1", "M1"), (" + 1", "P1")):
+                rep = txt[: m_len.end()] + suf_d + txt[m_len.end() :]
+                _emit(f"JS_LEN_{tag_d}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        for m_sl in re.finditer(r"\.(slice|substring)\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)", txt):
+            a_s, b_s = m_sl.group(2), m_sl.group(3)
+            for new_args, tag_sl in (
+                (f"{a_s}, {b_s} + 1", "B_P1"),
+                (f"{a_s}, {b_s} - 1", "B_M1"),
+                (f"{a_s} + 1, {b_s}", "A_P1"),
+                (f"{a_s} - 1, {b_s}", "A_M1"),
+                (f"{a_s}", "DROP_B"),
+            ):
+                rep = txt[: m_sl.start()] + f".{m_sl.group(1)}({new_args})" + txt[m_sl.end() :]
+                _emit(f"JS_SLICE_{tag_sl}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Integer literal mutations (`0 <-> 1 <-> 2`, `k -> k+1, k-1, 0, 1, -k`)
+        for m_num in re.finditer(r"(?<![A-Za-z0-9_$.])(\d+)(?![A-Za-z0-9_$.])", txt):
+            val_i = int(m_num.group(1))
+            if val_i > 1000:
+                continue
+            cand_nums = [1, 2, -1] if val_i == 0 else ([0, 2, -1] if val_i == 1 else [val_i + 1, val_i - 1, 0, 1, -val_i])
+            for cn in cand_nums:
+                rep = txt[: m_num.start()] + str(cn) + txt[m_num.end() :]
+                _emit(f"JS_NUM_{val_i}_TO_{cn}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Sentinel return swaps (`return null` <-> `undefined` <-> `-1` <-> `0` <-> `""` <-> `[]` <-> `false`)
+        m_sret = re.match(r"^(\s*return\s+)(null|undefined|-1|0|1|''|\"\"|\[\])(\s*;?\s*)$", txt)
+        if m_sret:
+            cur_sr = m_sret.group(2)
+            for alt_sr in ("null", "-1", "0", "''", "[]", "false", "true"):
+                if alt_sr != cur_sr:
+                    _emit(f"JS_RET_SENTINEL_{alt_sr}_L{ln}", ln, "".join(lines[: ln - 1]) + f"{m_sret.group(1)}{alt_sr}{m_sret.group(3)}\n" + "".join(lines[ln:]))
+        # Array subscript index off-by-one (`arr[i]` -> `arr[i - 1]`, `arr[i + 1]`)
+        for m_idx in list(re.finditer(r"(\[)([A-Za-z_$][A-Za-z0-9_$]*)(\])", txt))[:2]:
+            iv = m_idx.group(2)
+            for delta_s, tag_i in ((" - 1", "M1"), (" + 1", "P1")):
+                rep = txt[: m_idx.start()] + f"[{iv}{delta_s}]" + txt[m_idx.end() :]
+                _emit(f"JS_IDX_{tag_i}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Return-expression wraps (`return expr` -> `return !expr`, `return -expr`, `return expr + 1`, `return expr - 1`, `Math.abs/floor/round`)
+        m_rex = re.match(r"^(\s*return\s+)([^;\n]+?)(\s*;?\s*)$", txt)
+        if m_rex and m_rex.group(2).strip() not in ("true", "false", "null", "undefined", "0", "1", "-1", "''", '""', "[]"):
+            expr_r = m_rex.group(2).strip()
+            for wrap_expr, tag_rw in (
+                (f"!({expr_r})", "NOT"),
+                (f"-({expr_r})", "NEG"),
+                (f"({expr_r}) + 1", "P1"),
+                (f"({expr_r}) - 1", "M1"),
+                (f"Math.abs({expr_r})", "ABS"),
+                (f"Math.floor({expr_r})", "FLOOR"),
+                (f"Math.round({expr_r})", "ROUND"),
+                (f"Math.ceil({expr_r})", "CEIL"),
+            ):
+                _emit(f"JS_RET_WRAP_{tag_rw}_L{ln}", ln, "".join(lines[: ln - 1]) + f"{m_rex.group(1)}{wrap_expr}{m_rex.group(3)}\n" + "".join(lines[ln:]))
 
-        # Boolean clause drop / scope-flag refinement on `if (...)`
+    # --- TIER 3 (BREADTH-FIRST ALL LINES): MATH.ABS, CASE-FOLD, SPREAD, RECV-ARG SWAP, DEDUP, FILTER-RET, WHILE-SLICE ---
+    for ln, txt, st, indent in exec_lns:
+        # Wrap subtraction RHS in `Math.abs(...)`
+        m_sub_rhs = re.search(r"(=\s*|return\s+)([^;,\n]+?\s+-\s+[^;,\n]+?)(\s*;?\s*$)", txt)
+        if m_sub_rhs and "Math.abs(" not in m_sub_rhs.group(2):
+            rep = txt[: m_sub_rhs.start(2)] + f"Math.abs({m_sub_rhs.group(2).strip()})" + txt[m_sub_rhs.end(2) :]
+            _emit(f"JS_WRAP_ABS_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Spread array or `(acc, loopVar)` in `Math.max(arr)` / `Math.min(arr)`
+        m_mm = re.search(r"\b(Math\.(?:max|min))\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)", txt)
+        if m_mm:
+            fn_mm, arg_mm = m_mm.group(1), m_mm.group(2)
+            rep_sp = txt[: m_mm.start()] + f"{fn_mm}(...{arg_mm})" + txt[m_mm.end() :]
+            _emit(f"JS_SPREAD_{fn_mm}_L{ln}", ln, "".join(lines[: ln - 1]) + rep_sp + "".join(lines[ln:]))
+            m_lhs_mm = re.match(r"^\s*(?:(?:var|let|const)\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*=", txt)
+            if m_lhs_mm:
+                acc_v = m_lhs_mm.group(1)
+                for sv in scope_vars:
+                    if sv != acc_v and sv != arg_mm:
+                        rep_2 = txt[: m_mm.start()] + f"{fn_mm}({acc_v}, {sv})" + txt[m_mm.end() :]
+                        _emit(f"JS_ACC_{fn_mm}_{acc_v}_{sv}_L{ln}", ln, "".join(lines[: ln - 1]) + rep_2 + "".join(lines[ln:]))
+        # Receiver-argument swap `a.meth(b)` -> `b.meth(a)`
+        for m_ra in re.finditer(r"\b([A-Za-z_$][A-Za-z0-9_$]*)\.(indexOf|includes|startsWith|endsWith|lastIndexOf|localeCompare)\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)", txt):
+            a_v, m_v, b_v = m_ra.group(1), m_ra.group(2), m_ra.group(3)
+            if a_v != b_v:
+                rep = txt[: m_ra.start()] + f"{b_v}.{m_v}({a_v})" + txt[m_ra.end() :]
+                _emit(f"JS_SWAP_RECV_ARG_{m_v}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Case normalization `s` -> `s.toLowerCase()`
+        if ".toLowerCase(" not in txt and any(k in txt for k in ("Set(", "==", "===", "indexOf", "includes", "split", "replace", "match")):
+            for sv in scope_vars[:6]:
+                for m_sv in re.finditer(rf"(?<![A-Za-z0-9_$.]){re.escape(sv)}(?![A-Za-z0-9_$.\(])", txt):
+                    if re.match(r"^\s*=(?!=)", txt[m_sv.end() :]):
+                        continue
+                    rep = txt[: m_sv.start()] + f"{sv}.toLowerCase()" + txt[m_sv.end() :]
+                    _emit(f"JS_LOWER_{sv}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+                    break
+        # Unassigned pure array transform (`arr.filter(...);` -> `arr = arr.filter(...);` and `return arr.filter(...);`)
+        m_unass = re.match(r"^(\s*)([A-Za-z_$][A-Za-z0-9_$]*)\.(filter|map|slice|concat|flat)\((.+)\)\s*;?\s*$", txt)
+        if m_unass:
+            ind_u, av_u = m_unass.group(1), m_unass.group(2)
+            _emit(f"JS_ASSIGN_PURE_{av_u}_L{ln}", ln, "".join(lines[: ln - 1]) + f"{ind_u}{av_u} = {st}\n" + "".join(lines[ln:]))
+            _emit(f"JS_RETURN_PURE_{av_u}_L{ln}", ln, "".join(lines[: ln - 1]) + f"{ind_u}return {st}\n" + "".join(lines[ln:]))
+        # Deduplicate array on `return arr.sort(...)` -> `return Array.from(new Set(arr)).sort(...)`
+        m_dedup = re.search(r"\breturn\s+([A-Za-z_$][A-Za-z0-9_$]*)\.sort\(", txt)
+        if m_dedup and "Set(" not in txt:
+            av_d = m_dedup.group(1)
+            rep = txt[: m_dedup.start(1)] + f"Array.from(new Set({av_d}))" + txt[m_dedup.end(1) :]
+            _emit(f"JS_DEDUP_SET_{av_d}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Double-application of helper on `return fn(arg);` -> `return fn(fn(arg));`
+        m_dbl = re.match(r"^(\s*return\s+)([A-Za-z_$][A-Za-z0-9_$]*)\(([^()]+)\)(\s*;?\s*)$", txt)
+        if m_dbl:
+            rep = f"{m_dbl.group(1)}{m_dbl.group(2)}({m_dbl.group(2)}({m_dbl.group(3)})){m_dbl.group(4)}\n"
+            _emit(f"JS_DOUBLE_CALL_{m_dbl.group(2)}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Method unwrap (`x.reverse() -> x`, `x.toLowerCase() -> x`, `x.trim() -> x`)
+        for m_unw in re.finditer(r"\.(?:reverse|toLowerCase|toUpperCase|trim)\(\)", txt):
+            rep = txt[: m_unw.start()] + txt[m_unw.end() :]
+            _emit(f"JS_UNWRAP_METH_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Slice arg inside `while` loop (`fn(s)` -> `fn(s.slice(idx))`)
+        if st.startswith("while"):
+            for m_wc in re.finditer(r"\b([A-Za-z_$][A-Za-z0-9_$]*)\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)", txt):
+                fn_w, arg_w = m_wc.group(1), m_wc.group(2)
+                for idx_v in scope_vars:
+                    if idx_v != arg_w and idx_v != fn_w:
+                        rep = txt[: m_wc.start()] + f"{fn_w}({arg_w}.slice({idx_v}))" + txt[m_wc.end() :]
+                        _emit(f"JS_WHILE_SLICE_{arg_w}_{idx_v}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Pre-return collection fixes (`result.pop()`, `result.reverse()`, `result.sort((a,b)=>a-b)`)
+        m_ret_id = re.match(r"^(\s*)return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?\s*$", txt)
+        if m_ret_id:
+            ind_r, rv_id = m_ret_id.group(1), m_ret_id.group(2)
+            if rv_id in seq_vars:
+                for fix_s, tag_s in (
+                    (f"{ind_r}{rv_id}.pop();\n", "POP"),
+                    (f"{ind_r}{rv_id}.reverse();\n", "REV"),
+                    (f"{ind_r}{rv_id}.sort((a, b) => a - b);\n", "SORT"),
+                ):
+                    _emit(f"JS_PRE_RET_{tag_s}_{rv_id}_L{ln}", ln, "".join(lines[: ln - 1]) + fix_s + "".join(lines[ln - 1 :]))
+        # Swap operands around non-commutative binary ops (`-`, `/`, `%`) and 2-arg calls `fn(a, b)` -> `fn(b, a)`
+        for m_nc in list(re.finditer(r"\b([A-Za-z_$][A-Za-z0-9_$\[\]\.]*)\s*(-|/|%)\s*([A-Za-z_$][A-Za-z0-9_$\[\]\.]*)\b", txt))[:2]:
+            if m_nc.group(1) != m_nc.group(3):
+                rep = txt[: m_nc.start()] + f"{m_nc.group(3)} {m_nc.group(2)} {m_nc.group(1)}" + txt[m_nc.end() :]
+                _emit(f"JS_SWAP_BINOP_{m_nc.group(2)}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        for m_2a in list(re.finditer(r"\b([A-Za-z_$][A-Za-z0-9_$.]*)\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)", txt))[:2]:
+            if m_2a.group(1) not in ("if", "for", "while", "switch", "catch", "function") and m_2a.group(2) != m_2a.group(3):
+                rep = txt[: m_2a.start()] + f"{m_2a.group(1)}({m_2a.group(3)}, {m_2a.group(2)})" + txt[m_2a.end() :]
+                _emit(f"JS_SWAP_ARGS_{m_2a.group(1)}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+
+    # --- TIER 3B: UNIVERSAL EMPTY / EDGE-CASE BASE-GUARD INSERTION AT FUNCTION ENTRY (`missing logic`) ---
+    if scope_vars:
+        entry_ln = -1
+        entry_ind = "  "
+        for idx_l, raw_l in enumerate(lines):
+            if re.search(r"(?:\bfunction\b|=>)\s*.*\{\s*$", raw_l):
+                entry_ln = idx_l + 1  # insert right after opening `{`
+                if entry_ln < len(lines):
+                    nxt = lines[entry_ln]
+                    entry_ind = nxt[: len(nxt) - len(nxt.lstrip(" \t"))] or "  "
+                break
+        if entry_ln > 0:
+            p0 = scope_vars[0]
+            for cond_g, tag_g in (
+                (f"!{p0} || {p0}.length === 0", "EMPTY"),
+                (f"{p0} <= 0", "LE0"),
+                (f"{p0} <= 1", "LE1"),
+                (f"{p0} < 2", "LT2"),
+            ):
+                for rv_g in ("[]", "0", "1", "''", "true", "false", "null", "-1"):
+                    guard_line = f"{entry_ind}if ({cond_g}) return {rv_g};\n"
+                    _emit(f"JS_ENTRY_GUARD_{tag_g}_{rv_g}_L{entry_ln}", entry_ln, "".join(lines[:entry_ln]) + guard_line + "".join(lines[entry_ln:]))
+
+    # --- TIER 4 (BREADTH-FIRST ALL LINES): IF-CLAUSE DROP, NEGATION, OPTIONS & STATEMENT DELETE ---
+    for ln, txt, st, indent in exec_lns:
         m_if = re.match(r"^(\s*(?:else\s+)?if\s*\()(.+)(\)\s*(?:\{)?\s*\r?\n?)$", txt)
         if m_if:
             pre_i, inner_i, suf_i = m_if.group(1), m_if.group(2), m_if.group(3)
-            # Negate entire condition
             if inner_i.startswith("!"):
                 _emit(f"JS_UNNEG_IF_L{ln}", ln, "".join(lines[: ln - 1]) + f"{pre_i}{inner_i[1:].strip()}{suf_i}" + "".join(lines[ln:]))
             else:
                 _emit(f"JS_NEG_IF_L{ln}", ln, "".join(lines[: ln - 1]) + f"{pre_i}!({inner_i}){suf_i}" + "".join(lines[ln:]))
-            # Clause drop on top-level `&&` or `||`
             for sep, tag in ((" && ", "AND"), (" || ", "OR")):
                 if sep in inner_i:
                     parts = inner_i.split(sep)
@@ -583,22 +1443,11 @@ def synthesize_js_causal_patches(
                         kept = sep.join(p for j, p in enumerate(parts) if j != di)
                         if kept.strip():
                             _emit(f"JS_DROP_{tag}_{di}_L{ln}", ln, "".join(lines[: ln - 1]) + f"{pre_i}{kept}{suf_i}" + "".join(lines[ln:]))
-            # Codebase-habited scope-option conjunction (`!options.flag && (...)` / `options.flag || (...)`)
             for flag in opt_flags[:2]:
                 opt_var = "options" if f"options.{flag}" in source else "opts"
                 if flag not in inner_i:
-                    _emit(
-                        f"JS_GUARD_NOT_{flag}_L{ln}",
-                        ln,
-                        "".join(lines[: ln - 1]) + f"{pre_i}!{opt_var}.{flag} && ({inner_i}){suf_i}" + "".join(lines[ln:]),
-                    )
-                    _emit(
-                        f"JS_GUARD_OR_{flag}_L{ln}",
-                        ln,
-                        "".join(lines[: ln - 1]) + f"{pre_i}{opt_var}.{flag} || ({inner_i}){suf_i}" + "".join(lines[ln:]),
-                    )
-
-        # Call-argument option forwarding (`fn(a, b)` -> `fn(a, b, options)` if `options` is in file)
+                    _emit(f"JS_GUARD_NOT_{flag}_L{ln}", ln, "".join(lines[: ln - 1]) + f"{pre_i}!{opt_var}.{flag} && ({inner_i}){suf_i}" + "".join(lines[ln:]))
+                    _emit(f"JS_GUARD_OR_{flag}_L{ln}", ln, "".join(lines[: ln - 1]) + f"{pre_i}{opt_var}.{flag} || ({inner_i}){suf_i}" + "".join(lines[ln:]))
         if "options" in source and "options" not in txt:
             m_call = re.search(r"\b([A-Za-z_$][A-Za-z0-9_$.]*)\(([^()]+)\)", txt)
             if m_call and not m_call.group(1).endswith(("if", "for", "while", "switch", "catch")):
@@ -606,6 +1455,51 @@ def synthesize_js_causal_patches(
                 if args_c and not args_c.endswith(","):
                     rep = txt[: m_call.start()] + f"{fn_c}({args_c}, options)" + txt[m_call.end() :]
                     _emit(f"JS_FORWARD_OPTIONS_{fn_c}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+        # Excess single-line statement deletion (works with OR without trailing semicolon!)
+        if (
+            not st.startswith(("return ", "return;", "for ", "for(", "while ", "while(", "if ", "if(", "else", "const ", "let ", "var ", "function ", "module.exports", "}", "{"))
+            and "{" not in st
+            and "}" not in st
+            and not st.endswith(("(", ",", "&&", "||", "?", ":"))
+        ):
+            _emit(f"JS_DELETE_STMT_L{ln}", ln, "".join(lines[: ln - 1]) + "".join(lines[ln:]))
+        # Excess 1-to-3-line `if (...) { ... }` block deletion (common `excess logic` bug!)
+        if st.startswith("if") and st.endswith("{"):
+            depth_b = 0
+            end_ln = -1
+            for k_b in range(ln - 1, min(len(lines), ln + 5)):
+                depth_b += lines[k_b].count("{") - lines[k_b].count("}")
+                if depth_b == 0:
+                    end_ln = k_b + 1
+                    break
+            if end_ln > ln and end_ln - ln <= 4 and not (end_ln < len(lines) and lines[end_ln].strip().startswith("else")):
+                _emit(f"JS_DELETE_IFBLK_L{ln}", ln, "".join(lines[: ln - 1]) + "".join(lines[end_ln:]))
+        elif st.startswith("if") and not st.endswith("{") and ln < len(lines) and not lines[ln].strip().startswith(("else", "{")):
+            # Braceless 2-line `if (cond)\n  stmt;` deletion
+            _emit(f"JS_DELETE_IF2_L{ln}", ln, "".join(lines[: ln - 1]) + "".join(lines[ln + 1 :]))
+
+    # --- TIER 5 (BREADTH-FIRST ALL LINES): IN-SCOPE VARIABLE & `.length` SUBSTITUTION (`variable misuse`) ---
+    if scope_vars:
+        for ln, txt, st, indent in exec_lns:
+            if "=>" in st and st.startswith(("const ", "let ", "var ")) and "{" in st:
+                continue
+            line_vars = []
+            for m_id in re.finditer(r"(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*)(?![A-Za-z0-9_$])", txt):
+                vid = m_id.group(1)
+                if vid in scope_vars and not re.match(r"^\s*\(", txt[m_id.end() :]):
+                    line_vars.append((m_id.start(), m_id.end(), vid))
+            for st_i, en_i, vid in line_vars[:4]:
+                if re.search(r"\b(?:const|let|var)\s+$", txt[:st_i]):
+                    continue
+                for seq_v in seq_vars[:3]:
+                    if seq_v != vid and f"{seq_v}.length" not in txt[max(0, st_i - 10) : en_i + 10]:
+                        rep = txt[:st_i] + f"{seq_v}.length" + txt[en_i:]
+                        _emit(f"JS_VAR_{vid}_TO_{seq_v}_LEN_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
+                for alt_v in scope_vars[:10]:
+                    if alt_v == vid:
+                        continue
+                    rep = txt[:st_i] + alt_v + txt[en_i:]
+                    _emit(f"JS_VAR_{vid}_TO_{alt_v}_L{ln}", ln, "".join(lines[: ln - 1]) + rep + "".join(lines[ln:]))
 
     return out[:max_patches]
 
@@ -623,7 +1517,7 @@ def repair_js_repo_causal_cegis(
     t0 = time.monotonic()
     root = pathlib.Path(repo_root).resolve()
 
-    base = run_js_test(root, test_file, timeout_s=min(12, timeout_s), collect_v8_coverage=True)
+    base = run_js_test(root, test_file, timeout_s=min(2, timeout_s) if timeout_s <= 6 else min(12, timeout_s), collect_v8_coverage=True)
     if base.get("passed"):
         return {
             "repaired": False,
@@ -718,8 +1612,176 @@ def repair_js_repo_causal_cegis(
             err_kind=err_kind,
             err_prop=err_prop,
             habited_bool_methods=habited_methods,
-            max_patches=180,
+            max_patches=2200,
         )
+
+        # FAST PATH: Single-process isolated Node `vm.Script` batch evaluation (100x faster, 20ms hard cap per candidate!)
+        # Every passing candidate is ALWAYS independently confirmed by a clean `run_js_test` subprocess!
+        if patches and _can_use_js_vm_batch(root, rf, test_file):
+            rem_s = max(2.0, timeout_s - (time.monotonic() - t0))
+            vm_res = _batch_eval_js_candidates_vm(
+                root,
+                rf,
+                test_file,
+                orig_src,
+                [p[2] for p in patches],
+                per_cand_ms=20,
+                total_timeout_s=min(10.0, rem_s),
+            )
+            if vm_res is not None:
+                cands_tested += int(vm_res.get("tested") or 0)
+                p_idx = int(vm_res.get("passed_idx", -1))
+                if p_idx >= 0 and p_idx < len(patches):
+                    lbl, ln, psrc = patches[p_idx]
+                    try:
+                        fp.write_text(psrc, encoding="utf-8")
+                        chk_real = run_js_test(root, test_file, timeout_s=min(8, timeout_s), collect_v8_coverage=False)
+                    finally:
+                        fp.write_text(orig_src, encoding="utf-8")
+                    if chk_real.get("passed") and _regression_fail_count(fp, psrc, orig_src) == 0:
+                        law_id = _admit_js_law(lbl, rf, ln)
+                        return {
+                            "repaired": True,
+                            "method": "JS_V8_VM_BATCH_CEGIS",
+                            "rule": lbl,
+                            "err_kind": err_kind,
+                            "patched_file": rf,
+                            "patched_line": ln,
+                            "patched_source": psrc,
+                            "patched_files": {rf: psrc},
+                            "candidates_verified": cands_tested,
+                            "learned_law_id": law_id,
+                            "elapsed_ms": int((time.monotonic() - t0) * 1000),
+                            "model_calls": 0,
+                        }
+                # 2-Edit Assertion-Gradient Beam Composition supporting MOD + INS + DEL edits!
+                imp_list = list(vm_res.get("improving") or [])
+                if (time.monotonic() - t0) < timeout_s:
+                    def _extract_atomic_delta(src_i: str) -> tuple[str, int, str] | None:
+                        pl_i = src_i.splitlines(keepends=True)
+                        n_o, n_p = len(orig_lines), len(pl_i)
+                        if n_p == n_o:
+                            diffs = [k for k in range(n_o) if pl_i[k] != orig_lines[k]]
+                            if len(diffs) == 1:
+                                return ("MOD", diffs[0], pl_i[diffs[0]])
+                        elif n_p == n_o + 1:
+                            # Single-line insertion at first differing index
+                            k = 0
+                            while k < n_o and pl_i[k] == orig_lines[k]:
+                                k += 1
+                            if pl_i[k + 1 :] == orig_lines[k:]:
+                                return ("INS", k, pl_i[k])
+                        elif n_p == n_o - 1:
+                            # Single-line deletion at first differing index
+                            k = 0
+                            while k < n_p and pl_i[k] == orig_lines[k]:
+                                k += 1
+                            if pl_i[k:] == orig_lines[k + 1 :]:
+                                return ("DEL", k, "")
+                        return None
+
+                    def _compose_two_deltas(d1: tuple[str, int, str], d2: tuple[str, int, str]) -> str | None:
+                        k1, i1, t1 = d1
+                        k2, i2, t2 = d2
+                        if i1 == i2 and {k1, k2} != {"INS", "MOD"}:
+                            return None
+                        # Apply MOD before INS when at the same index, and higher index before lower index!
+                        cl = list(orig_lines)
+                        for kk, ii, tt in sorted([(k1, i1, t1), (k2, i2, t2)], key=lambda x: (x[1], 1 if x[0] == "MOD" else 0), reverse=True):
+                            if kk == "MOD":
+                                cl[ii] = tt
+                            elif kk == "INS":
+                                cl.insert(ii, tt)
+                            elif kk == "DEL":
+                                cl.pop(ii)
+                        return "".join(cl)
+
+                    comp_cands: list[tuple[str, int, str]] = []
+                    seen_comp: set[str] = set()
+                    # Line-diverse top-K selection (max 3 edits per distinct line, up to 18 total)
+                    top_imp: list[tuple[tuple[str, int, str], str]] = []
+                    per_line_cnt: dict[tuple[str, int], int] = {}
+                    for i_idx, _ap in imp_list:
+                        if len(top_imp) >= 18:
+                            break
+                        lbl_i, _ln_i, src_i = patches[int(i_idx)]
+                        delta = _extract_atomic_delta(src_i)
+                        if delta is not None:
+                            key_l = (delta[0], delta[1])
+                            if per_line_cnt.get(key_l, 0) < 3:
+                                per_line_cnt[key_l] = per_line_cnt.get(key_l, 0) + 1
+                                top_imp.append((delta, lbl_i))
+                    # Also include high-signal structural insertions (e.g. `JS_INSERT_*_SORT*`, `JS_FIX_ARROW_*`)
+                    # paired with top Tier-1/2 edits on other lines when assertion gradient is sparse!
+                    struct_ins: list[tuple[tuple[str, int, str], str]] = []
+                    for lbl_p, _ln_p, src_p in patches:
+                        if len(struct_ins) >= 4:
+                            break
+                        if lbl_p.startswith(("JS_INSERT_", "JS_FIX_ARROW_")):
+                            delta = _extract_atomic_delta(src_p)
+                            if delta is not None:
+                                struct_ins.append((delta, lbl_p))
+                    for d_ins, l_ins in struct_ins:
+                        top_imp.append((d_ins, l_ins))
+                    if struct_ins and len(top_imp) < 20:
+                        # Add diverse Tier-1/2 operator & literal edits on OTHER lines to compose with structural insertions!
+                        for lbl_p, _ln_p, src_p in patches:
+                            if len(top_imp) >= 34:
+                                break
+                            if lbl_p.startswith(("JS_NUM_", "JS_OP_", "JS_ROP_", "JS_LEN_", "JS_SLICE_")):
+                                delta = _extract_atomic_delta(src_p)
+                                if delta is not None:
+                                    key_l = (delta[0], delta[1])
+                                    if per_line_cnt.get(key_l, 0) < 6:
+                                        per_line_cnt[key_l] = per_line_cnt.get(key_l, 0) + 1
+                                        top_imp.append((delta, lbl_p))
+                    for a_i in range(len(top_imp)):
+                        for b_i in range(a_i + 1, len(top_imp)):
+                            da, la = top_imp[a_i]
+                            db, lb = top_imp[b_i]
+                            csrc = _compose_two_deltas(da, db)
+                            if csrc is not None and csrc not in seen_comp:
+                                seen_comp.add(csrc)
+                                comp_cands.append((f"JS_2EDIT({la}+{lb})", min(da[1], db[1]) + 1, csrc))
+                    if comp_cands:
+                        vm2 = _batch_eval_js_candidates_vm(
+                            root,
+                            rf,
+                            test_file,
+                            orig_src,
+                            [c[2] for c in comp_cands[:360]],
+                            per_cand_ms=20,
+                            total_timeout_s=min(5.0, max(1.5, timeout_s - (time.monotonic() - t0))),
+                        )
+                        if vm2 is not None:
+                            cands_tested += int(vm2.get("tested") or 0)
+                            p2 = int(vm2.get("passed_idx", -1))
+                            if 0 <= p2 < len(comp_cands):
+                                lbl2, ln2, psrc2 = comp_cands[p2]
+                                try:
+                                    fp.write_text(psrc2, encoding="utf-8")
+                                    chk2 = run_js_test(root, test_file, timeout_s=min(8, timeout_s), collect_v8_coverage=False)
+                                finally:
+                                    fp.write_text(orig_src, encoding="utf-8")
+                                if chk2.get("passed") and _regression_fail_count(fp, psrc2, orig_src) == 0:
+                                    law_id = _admit_js_law(lbl2, rf, ln2)
+                                    return {
+                                        "repaired": True,
+                                        "method": "JS_V8_VM_2EDIT_CEGIS",
+                                        "rule": lbl2,
+                                        "err_kind": err_kind,
+                                        "patched_file": rf,
+                                        "patched_line": ln2,
+                                        "patched_source": psrc2,
+                                        "patched_files": {rf: psrc2},
+                                        "candidates_verified": cands_tested,
+                                        "learned_law_id": law_id,
+                                        "elapsed_ms": int((time.monotonic() - t0) * 1000),
+                                        "model_calls": 0,
+                                    }
+                # VM batch already evaluated all single-line candidates cleanly; move to next target file
+                continue
+
         # Track strictly-improving single-line edits (`failure_count < base_failures`) for O(N) multi-site composition!
         improving_edits: list[tuple[int, int, str, str]] = []  # (line_idx, fc, lbl, new_line)
         seen_imp_lines: set[tuple[int, str]] = set()
