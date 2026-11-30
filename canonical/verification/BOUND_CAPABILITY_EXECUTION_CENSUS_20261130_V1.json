@@ -1,0 +1,1327 @@
+{
+ "authority": "NONE__PRODUCER_RUN_SANDBOX_MEASUREMENT",
+ "measured_rows": 145,
+ "negative_control_leaks": 0,
+ "negative_controls": [
+  {
+   "capability_id": "docx.document.verify.ooxml",
+   "label": "docx_verifier_handed_a_png",
+   "leak": false,
+   "reason": "FAIL_CLOSED",
+   "refused": true,
+   "why_if_leak": "a DOCX verifier that passes a PNG is verifying nothing"
+  },
+  {
+   "capability_id": "xlsx.table.verify_against_json_records",
+   "label": "xlsx_verifier_handed_a_pdf",
+   "leak": false,
+   "reason": "FAIL_CLOSED",
+   "refused": true,
+   "why_if_leak": "an XLSX verifier that passes a PDF is verifying nothing"
+  },
+  {
+   "capability_id": "python.source.audit.ast",
+   "label": "audit_of_a_path_that_does_not_exist",
+   "leak": false,
+   "reason": "FAIL_CLOSED",
+   "refused": true,
+   "why_if_leak": "an audit that passes on nothing is a counter, not an audit"
+  },
+  {
+   "capability_id": "json.query.jq",
+   "label": "jq_on_a_file_that_does_not_exist",
+   "leak": false,
+   "reason": "FAIL_CLOSED",
+   "refused": true,
+   "why_if_leak": "a query engine that answers a missing input is inventing an answer"
+  },
+  {
+   "capability_id": "text.file.write",
+   "label": "text_write_with_no_destination",
+   "leak": false,
+   "reason": "FAIL_CLOSED",
+   "refused": true,
+   "why_if_leak": "a writer with no destination must refuse, not pick one"
+  }
+ ],
+ "non_claims": [
+  "NOT_CREDIT__SANDBOX_PRODUCER_MEASUREMENT",
+  "PASS_MEANS_ONE_FRESH_INSTANCE_RAN_AND_AN_INDEPENDENT_ORACLE_AGREED",
+  "NO_ORACLE_ROWS_ARE_NOT_WINS",
+  "ADAPTER_SELF_VERIFICATION_IS_NOT_EVIDENCE"
+ ],
+ "pass_rate_over_measured": 0.1793,
+ "registry_rows": 145,
+ "registry_sha256": "8b35d61e542273e308ae81f294d8ef38e67fde025a3569b79ea0c0c2ef3a6415",
+ "rows": [
+  {
+   "capability_id": "archive.tar_gz.create_from_manifest",
+   "elapsed_ms": 255.65,
+   "oracle_detail": {
+    "gnu_readable_members": [
+     "arena/scratch/census/1796061637_797702/canonical/astra_runtime/tmp/CENSUS_ARCHIVE_145902/manifest.json"
+    ]
+   },
+   "reason": "ADAPTER_RETURNED_PASS_AND_ORACLE_DISAGREES",
+   "verdict": "ORACLE_MISMATCH__ADAPTER_CLAIMED_AND_ORACLE_REFUTED"
+  },
+  {
+   "capability_id": "archive.verify.tar_gz.gnu",
+   "elapsed_ms": 46.99,
+   "oracle_detail": {
+    "archive_members": [
+     "arena/scratch/census/1796061637_797702/canonical/astra_runtime/tmp/CENSUS_ARCHIVE_V_348435/a.txt"
+    ]
+   },
+   "reason": "FAIL_CLOSED RuntimeError:ARCHIVE_MEMBER_SET_MISMATCH:{\"expected\": [\".arena/scratch/census/1796061637_797702/canonical/astra_runtime/tmp/CENSUS_ARCHIVE_V_348435/manifest.json\"], \"observed\": [\".arena/scratch/census/1796061637_797702/canonical/astra_runtime/tmp/CENSUS_ARCHIVE_V_348435/a.txt\"]}",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "auto.apt.zint",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "auto.npm.dfinity-cbor",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "auto.npm.msgpack-msgpack",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "auto.npm.shelacek-ubjson",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "auto.pypi.bson-modern",
+   "elapsed_ms": 61.74,
+   "oracle_detail": {
+    "roundtrip_exact": true
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "auto.pypi.msgpack",
+   "elapsed_ms": 1049.61,
+   "oracle_detail": {
+    "why": "bin missing"
+   },
+   "reason": "FAIL_CLOSED Blocker:BOUND_PYPI_INSTALL_FAILED:ERROR: msgpack-1.2.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl is not a supported wheel on this platform.\n",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "chart.raster.axis_title_unit_binding.v1",
+   "elapsed_ms": 962.17,
+   "oracle_detail": {
+    "titles": []
+   },
+   "reason": "FAIL_CLOSED FileNotFoundError:[Errno 2] No such file or directory: 'tesseract'",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "chart.raster.curve_value_query.v1",
+   "elapsed_ms": 24.35,
+   "oracle_detail": {
+    "expected": 20.0,
+    "found_near": false
+   },
+   "reason": "FAIL_CLOSED FileNotFoundError:[Errno 2] No such file or directory: 'tesseract'",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "chart.raster.curve_x_at_y_query.v1",
+   "elapsed_ms": 36.61,
+   "oracle_detail": {
+    "expected_x": 50.0,
+    "found_near": false
+   },
+   "reason": "FAIL_CLOSED FileNotFoundError:[Errno 2] No such file or directory: 'tesseract'",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "chart.raster.direct_curve_label_family_rank.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "chart.raster.legend_style_binding.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "chart.raster.scene_graph.v1",
+   "elapsed_ms": 1128.5,
+   "oracle_detail": {
+    "mentions_two_series": true
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "chart.read.binary_phase_solvus.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "chart.read.legend_linear_intersection.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "code.impact.tree_sitter.testselect.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "code.index.tree_sitter.incremental.v1",
+   "elapsed_ms": 574.1,
+   "oracle_detail": {
+    "calc_present": true,
+    "files": 3
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "code.multilanguage.parse.tree_sitter.v1",
+   "elapsed_ms": 35.32,
+   "oracle_detail": {
+    "errors": 0,
+    "files": 3,
+    "symbols": 3
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "code.patch.tree_sitter.verify.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "code.polyglot.transform_and_verify.v1",
+   "elapsed_ms": 12.33,
+   "oracle_detail": {
+    "docstring_present": false,
+    "parses": true
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:code.polyglot.transform_and_verify.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "decision.synthesis.typed.stdlib",
+   "elapsed_ms": 21.09,
+   "oracle_detail": {
+    "names_cheaper": false
+   },
+   "reason": "FAIL_CLOSED DecisionSynthesisError:DECISION_SCHEMA_INVALID",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "decision.synthesis.verify.stdlib",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "document.convert.markdown_pdf.pandoc_weasyprint",
+   "elapsed_ms": 0.06,
+   "oracle_detail": null,
+   "reason": "RuntimeError: pandoc/weasyprint absent",
+   "verdict": "INPUTS_UNAVAILABLE"
+  },
+  {
+   "capability_id": "docx.document.create.python_docx",
+   "elapsed_ms": 34.41,
+   "oracle_detail": {
+    "why": "docx missing"
+   },
+   "reason": "FAIL_CLOSED Blocker:BOUND_APT_METADATA_NOT_FOUND:python3-docx",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "docx.document.create_from_json_record",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "docx.document.verify.intent_ooxml",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "docx.document.verify.ooxml",
+   "elapsed_ms": 5.04,
+   "oracle_detail": {
+    "title_in_ooxml": true
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_TEMPLATE_RENDER_FAILED:Blocker:BOUND_CAPABILITY_INPUT_MISSING:expected_structure",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "evidence.claim_relation.generic_units.stdlib",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "evidence.claim_spec.bind.explicit_comparison.stdlib",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "evidence.oracle.concrete_execution.v1",
+   "elapsed_ms": 4.59,
+   "oracle_detail": {
+    "independent_samples_agree": true
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_TEMPLATE_RENDER_FAILED:Blocker:BOUND_CAPABILITY_INPUT_MISSING:source",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "evidence.oracle.hypothesis_property.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "execution.pipeline.8stage.v1",
+   "elapsed_ms": 40.63,
+   "oracle_detail": {
+    "keys": []
+   },
+   "reason": "FAIL_CLOSED Blocker:ACTION_EXPECTATION_FAILED:output_verified:OBSERVED=False:RESULT={\"adapter\":\"execution_pipeline_8stage_v1\",\"capability_id\":\"execution.pipeline.8stage.v1\",\"model_dependency_count\":0,\"output_path\":\".arena/scratch/census/1796061637_797702/out/8stage.json\",\"output_sha256\":\"5b1c5227b4b35d3e99a7c0e5f06b6cb50627a4dd26a9abace8dc71cb8b2fe964\",\"verified\":false}",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "file.copy.v1",
+   "elapsed_ms": 4.82,
+   "oracle_detail": {
+    "destination_equal": false,
+    "source_retained": true
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:RENDERED_BOUND_ACTION_CAPABILITY_ID_MISMATCH",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "file.line.appended.v1",
+   "elapsed_ms": 12.6,
+   "oracle_detail": {
+    "lines": [
+     "first line 271"
+    ]
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:RENDERED_BOUND_ACTION_CAPABILITY_ID_MISMATCH",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "file.question.taught_words.v1",
+   "elapsed_ms": 4.71,
+   "oracle_detail": {
+    "answer": "",
+    "expected": "v877927"
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:RENDERED_BOUND_ACTION_CAPABILITY_ID_MISMATCH",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "file.rename.v1",
+   "elapsed_ms": 12.72,
+   "oracle_detail": {
+    "destination_matches": false,
+    "source_absent": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:RENDERED_BOUND_ACTION_CAPABILITY_ID_MISMATCH",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "finance.saccr.credit.addon.v1",
+   "elapsed_ms": 29.6,
+   "oracle_detail": {
+    "keys": []
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:finance.saccr.credit.addon.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "git.repository.operate.v1",
+   "elapsed_ms": 88.69,
+   "oracle_detail": {
+    "git_commit": "4660181",
+    "present": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:git.repository.operate.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "http.json.fetch_from_state",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "image.code.decode.zbarimg",
+   "elapsed_ms": 0.07,
+   "oracle_detail": null,
+   "reason": "RuntimeError: zbarimg absent",
+   "verdict": "INPUTS_UNAVAILABLE"
+  },
+  {
+   "capability_id": "image.extract.ocr.tesseract",
+   "elapsed_ms": 0.02,
+   "oracle_detail": null,
+   "reason": "RuntimeError: tesseract absent",
+   "verdict": "INPUTS_UNAVAILABLE"
+  },
+  {
+   "capability_id": "image.qr.generate.qrencode",
+   "elapsed_ms": 0.03,
+   "oracle_detail": null,
+   "reason": "RuntimeError: qrencode absent",
+   "verdict": "INPUTS_UNAVAILABLE"
+  },
+  {
+   "capability_id": "json.file.write",
+   "elapsed_ms": 31.46,
+   "oracle_detail": {
+    "parsed": true
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "json.query.jq",
+   "elapsed_ms": 4.72,
+   "oracle_detail": {
+    "why": "output missing"
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_TEMPLATE_RENDER_FAILED:Blocker:BOUND_CAPABILITY_INPUT_MISSING:jq_filter",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "knowledge.consistency.assess",
+   "elapsed_ms": 0.03,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "knowledge.json.fetch.external",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "knowledge.status.assert",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "knowledge.support.materialize",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "math.numeric_expression.sympy",
+   "elapsed_ms": 12.48,
+   "oracle_detail": {
+    "why": "output missing"
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:math.numeric_expression.sympy",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "orchestration.verify.bridge_enumeration.v1",
+   "elapsed_ms": 6554.03,
+   "oracle_detail": {
+    "keys": [
+     "adapter",
+     "bridge_verified",
+     "capability_id",
+     "counts",
+     "dependency",
+     "emits_verified",
+     "incremental_spend_usd",
+     "model_dependency_count"
+    ]
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "pdf.extract.ocr.tesseract",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "pdf.extract.text.pypdf",
+   "elapsed_ms": 91.36,
+   "oracle_detail": {
+    "oracle_chars": 43,
+    "reported_chars": 43
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "plain_goal.bound_capability.grounding.stdlib",
+   "elapsed_ms": 55.51,
+   "oracle_detail": {
+    "pdf_bound": true
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "plain_goal.bound_capability.grounding.verify.stdlib",
+   "elapsed_ms": 89.12,
+   "oracle_detail": {
+    "accepted_real_grounding": true,
+    "refused_bogus": true
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "professional.artifact.visual_observer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "pypi.provenance.audit_live_artifact",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.contract.check.crosshair.v1",
+   "elapsed_ms": 11.32,
+   "oracle_detail": {
+    "keys": []
+   },
+   "reason": "FAIL_CLOSED Blocker:BOUND_PYPI_SOURCE_INCOMPLETE",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.contract.issue_orchestration.fusion.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.evidence.contract.supercomposer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.fault.localize.dynamic.dataflow.v1",
+   "elapsed_ms": 3.83,
+   "oracle_detail": {
+    "bug_file_ranked": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:python.fault.localize.dynamic.dataflow.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.fault.patch.supercomposer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.fault.provenance.fusion.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.fault.provenance.interprocedural.value.v1",
+   "elapsed_ms": 3.91,
+   "oracle_detail": {
+    "bug_file_present": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:python.fault.provenance.interprocedural.value.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.issue.natural_language.parse_edit_intent.v1",
+   "elapsed_ms": 16.96,
+   "oracle_detail": {
+    "symbol_and_file_found": false
+   },
+   "reason": "FAIL_CLOSED Blocker:ACTION_EXPECTATION_FAILED:complete:OBSERVED=False:RESULT={\"adapter\":\"python_issue_nl_parse_edit_intent\",\"capability_id\":\"python.issue.natural_language.parse_edit_intent.v1\",\"output_path\":\".arena/scratch/census/1796061637_797702/out/nl.json\",\"output_sha256\":\"6d3c8550ffde52e9dd78d29702470ce477ae19cc3d294b7023c619d9f232c646\"}",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.orchestration.symbol.supercomposer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.patch.review.supercomposer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.patch.search.test_guided.ast.v1",
+   "elapsed_ms": 194.59,
+   "oracle_detail": {
+    "suite_green": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:python.patch.search.test_guided.ast.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.pipeline.allowlist_gate.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.pr.land.composer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.provenance.coupling.supercomposer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.refactor.extract_function.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.refactor.inline_helper.v1",
+   "elapsed_ms": 21.69,
+   "oracle_detail": {
+    "helper_removed": false
+   },
+   "reason": "FAIL_CLOSED RuntimeError:TEST_ROOT_MISSING",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.refactor.rename_parameter.v1",
+   "elapsed_ms": 28.4,
+   "oracle_detail": {
+    "signature": "x, y"
+   },
+   "reason": "FAIL_CLOSED Blocker:BOUND_CAPABILITY_SOURCE_UNSUPPORTED:runtime",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.refactor.rename_symbol.v1",
+   "elapsed_ms": 22.27,
+   "oracle_detail": {
+    "new_symbol_present": false,
+    "old_definition_gone": false
+   },
+   "reason": "FAIL_CLOSED Blocker:BOUND_CAPABILITY_SOURCE_UNSUPPORTED:runtime",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.refactor.test_scaffold.fusion.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.repo.diff_apply_full_testgate.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.repo.pr_realize.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.repository.acceptance.measure.v1",
+   "elapsed_ms": 65.47,
+   "oracle_detail": {
+    "fixture_suite_green": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:python.repository.acceptance.measure.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.review.diff_coverage_gate.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.review.diff_mutation_gate.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.review.diff_perf_gate.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.review.diff_security_gate.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.review.diff_static_triage.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.review.diff_type_gate.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.software.issue_to_pr.orchestrate.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.software.repair.apply.verified.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.software.repair.guided.provenance.coupled.v1",
+   "elapsed_ms": 187.04,
+   "oracle_detail": {
+    "suite_green": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:python.software.repair.guided.provenance.coupled.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.software.repair.loop.coupled.ast.v1",
+   "elapsed_ms": 163.79,
+   "oracle_detail": {
+    "suite_green": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:python.software.repair.loop.coupled.ast.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.software.repair.loop.strict_progress.ast.v1",
+   "elapsed_ms": 191.97,
+   "oracle_detail": {
+    "suite_green": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:python.software.repair.loop.strict_progress.ast.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.software.repair.loop.test_guided.ast.v1",
+   "elapsed_ms": 153.69,
+   "oracle_detail": {
+    "suite_green": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:python.software.repair.loop.test_guided.ast.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.software.repair.measured_acceptance.v1",
+   "elapsed_ms": 0.01,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.software.repair.route.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.software.repair.semantic_acceptance.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.software.request.semantic_behavior.compile.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.source.audit.ast",
+   "elapsed_ms": 25.23,
+   "oracle_detail": {
+    "ast_classes": 1,
+    "ast_files": 3,
+    "ast_functions": 7,
+    "audited_set_matches_fixture": true,
+    "reported": [
+     3,
+     7,
+     1
+    ]
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "python.source.change_impact.testselect.v1",
+   "elapsed_ms": 49.39,
+   "oracle_detail": {
+    "selected": [
+     ".arena/scratch/census/1796061637_797702/proj_4122/tests/test_calc.py"
+    ]
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "python.source.complexity.v1",
+   "elapsed_ms": 25.38,
+   "oracle_detail": {
+    "artifact_names": [
+     "add",
+     "add_27",
+     "legacy",
+     "never_called",
+     "scale",
+     "scale_helper",
+     "total"
+    ],
+    "expected": 7,
+    "functions_measured": 7
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "python.source.crossfile_edit.choreograph.v1",
+   "elapsed_ms": 43.71,
+   "oracle_detail": {
+    "keys": [
+     "adapter",
+     "affected_file_count",
+     "ambiguous_site_count",
+     "cache_used",
+     "capability_id",
+     "dependency",
+     "edit_op_count",
+     "output_path"
+    ]
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "python.source.dead_code.v1",
+   "elapsed_ms": 64.15,
+   "oracle_detail": {
+    "names_never_called_flagged": true
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "python.source.definition_count.v1",
+   "elapsed_ms": 22.06,
+   "oracle_detail": {
+    "ast_functions": 9,
+    "reported": 9
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "python.source.secret_scan.v1",
+   "elapsed_ms": 70.63,
+   "oracle_detail": {
+    "findings": 1,
+    "leaked_secret": false,
+    "located": true
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "python.source.symbols.index.ast",
+   "elapsed_ms": 43.51,
+   "oracle_detail": {
+    "artifact_symbols": [
+     "LIMIT",
+     "T",
+     "add",
+     "add_30",
+     "legacy",
+     "never_called",
+     "scale",
+     "scale_helper",
+     "test_add",
+     "test_scale",
+     "total"
+    ],
+    "missing": []
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "python.source.symbols.resolve.v1",
+   "elapsed_ms": 35.12,
+   "oracle_detail": {
+    "artifact_has_query": true,
+    "unresolved": 0
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "python.source.taint_flow.v1",
+   "elapsed_ms": 26.28,
+   "oracle_detail": {
+    "keys": [
+     "adapter",
+     "analysis_model",
+     "answer",
+     "capability_id",
+     "dependency",
+     "finding",
+     "finding_count",
+     "is_security_proof"
+    ]
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "python.source.test_adequacy.v1",
+   "elapsed_ms": 116.9,
+   "oracle_detail": {
+    "fixture_tests": 2,
+    "reported": null
+   },
+   "reason": "FAIL_CLOSED RuntimeError:TRACE_RUNNER_FAILED:    raise ImportError('Start directory is not importable: %r' % start_dir)\nImportError: Start directory is not importable: '/home/user/brain/.arena/scratch/census/1796061637_797702/proj_383185/tests'\n",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.swe.transform_and_synthesize.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.symbol.resolve.standalone.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.task.acceptance.measured.objective.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.test.pipeline.verifier.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.tests.advance.mutation_kill.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "python.tests.audit.unittest",
+   "elapsed_ms": 128.72,
+   "oracle_detail": {
+    "reported": [
+     2,
+     2
+    ]
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "python.tests.generate.scaffold.v1",
+   "elapsed_ms": 42.87,
+   "oracle_detail": {
+    "target_in_scaffold": false
+   },
+   "reason": "FAIL_CLOSED Blocker:ACTION_EXPECTATION_FAILED:verified:OBSERVED=False:RESULT={\"adapter\":\"python_tests_generate_scaffold\",\"capability_id\":\"python.tests.generate.scaffold.v1\",\"output_path\":\".arena/scratch/census/1796061637_797702/out/scaffold.json\",\"output_sha256\":\"ad53306f5e8a7acf16d11c4854c7a3c3895521a0759eb2f72f89be30c6b30b66\",\"verified\":false}",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.tests.synthesize.pynguin.v1",
+   "elapsed_ms": 5.85,
+   "oracle_detail": {
+    "keys": []
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:python.tests.synthesize.pynguin.v1",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "python.vcs.merge_conflict.resolve.v1",
+   "elapsed_ms": 42.81,
+   "oracle_detail": {
+    "markers_left": true
+   },
+   "reason": "FAIL_CLOSED RuntimeError:TEST_ROOT_MISSING",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "shell.command.run",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.analysis.diagnose_and_architect.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.evidence.synthesis.supercomposer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.hardcore.closing.supercomposer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.hardcore.final.supercomposer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.hardcore.kernel.orchestrate.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.hardcore.swe.supercomposer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.patch.synthesize.cegis.z3.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.repair.choreograph.crossfile.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.repair.loop.cegis_hypothesis.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.review.gate.composer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.review.synthesis.supercomposer.v1",
+   "elapsed_ms": 0.02,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "software.synthesis.grid_induction.v1",
+   "elapsed_ms": 20.57,
+   "oracle_detail": {
+    "keys": []
+   },
+   "reason": "FAIL_CLOSED Blocker:BOUND_CAPABILITY_SOURCE_UNSUPPORTED:brain_owned_deterministic",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "software.test.contract.supercomposer.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "source.authority.identity.ror",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "source.candidates.enumerate.stdlib",
+   "elapsed_ms": 12.86,
+   "oracle_detail": {
+    "calc_present": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_TEMPLATE_RENDER_FAILED:Blocker:BOUND_CAPABILITY_INPUT_MISSING:goal",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "source.evidence.extract.objective_grounded.stdlib",
+   "elapsed_ms": 4.84,
+   "oracle_detail": {
+    "calc_present": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:source.evidence.extract.objective_grounded.stdlib",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "source.objective_relevance.rank.bm25",
+   "elapsed_ms": 4.53,
+   "oracle_detail": {
+    "calc_present": false
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:source.objective_relevance.rank.bm25",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "sqlite.table.create_from_json_records",
+   "elapsed_ms": 36.7,
+   "oracle_detail": {
+    "columns": [
+     "name",
+     "v"
+    ],
+    "names_match": true,
+    "sqlite_rows": 5
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "sqlite.table.verify_against_json_records",
+   "elapsed_ms": 29.67,
+   "oracle_detail": {
+    "match": true,
+    "sqlite_names": 4
+   },
+   "reason": "FAIL_CLOSED RuntimeError:SQLITE_DUPLICATE_ID:sqlite.table.verify_against_json_records",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "structured.decision_evidence.locate.stdlib",
+   "elapsed_ms": 1122.47,
+   "oracle_detail": {
+    "keys": [
+     "adapter",
+     "alternative_count",
+     "capability_id",
+     "constraint_count",
+     "dependency",
+     "evidence_count",
+     "incremental_spend_usd",
+     "json_files_scanned"
+    ]
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "task.acceptance.objective.lossless.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "terminal.kstar.root.assess.stdlib",
+   "elapsed_ms": 12.59,
+   "oracle_detail": {
+    "keys": []
+   },
+   "reason": "FAIL_CLOSED BoundExecutionError:BOUND_CAPABILITY_INDEPENDENT_VERIFICATION_NOT_EVIDENT:terminal.kstar.root.assess.stdlib",
+   "verdict": "ADAPTER_REFUSED"
+  },
+  {
+   "capability_id": "test.slice.never_miss.v1",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "text.file.write",
+   "elapsed_ms": 21.86,
+   "oracle_detail": {
+    "read_back": true
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "web.browser.rendered.capture.chromedriver",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "web.release.verify.independent_http",
+   "elapsed_ms": 0.0,
+   "oracle_detail": null,
+   "reason": "NO_SYNTHESIZED_INPUT_CASE",
+   "verdict": "NO_ORACLE__NOT_JUDGED"
+  },
+  {
+   "capability_id": "xlsx.table.create_from_json_records",
+   "elapsed_ms": 317.28,
+   "oracle_detail": {
+    "header": [
+     "name",
+     "v"
+    ],
+    "names_match": true,
+    "rows": 3
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "xlsx.table.verify_against_json_records",
+   "elapsed_ms": 45.81,
+   "oracle_detail": {
+    "names_match": true
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  },
+  {
+   "capability_id": "yaml.to_json.yq",
+   "elapsed_ms": 39.26,
+   "oracle_detail": {
+    "replicas": 4
+   },
+   "reason": "ADAPTER_AND_INDEPENDENT_ORACLE_AGREE",
+   "verdict": "PASS"
+  }
+ ],
+ "schema": "PROJECT_BRAIN_BOUND_CAPABILITY_EXECUTION_CENSUS_V1",
+ "seed": 20261130,
+ "tally": {
+  "ADAPTER_REFUSED": 42,
+  "INPUTS_UNAVAILABLE": 4,
+  "NO_ORACLE__NOT_JUDGED": 72,
+  "ORACLE_MISMATCH__ADAPTER_CLAIMED_AND_ORACLE_REFUTED": 1,
+  "PASS": 26
+ }
+}
