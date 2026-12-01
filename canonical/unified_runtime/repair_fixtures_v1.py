@@ -77,144 +77,108 @@ def _discover(fixture_root: pathlib.Path) -> list[dict]:
     return out
 
 
-def _imported_packages(tests_text: str) -> list[str]:
-    """Third-party package roots the upstream tests import (stdlib excluded)."""
-    skip = set(sys.stdlib_module_names) | {"__future__", "pytest", "unittest", "typing"}
-    roots: list[str] = []
-    for line in tests_text.splitlines():
-        line = line.strip()
-        mod = ""
-        if line.startswith("from ") and " import " in line:
-            mod = line[5:].split(" import ")[0].strip()
-        elif line.startswith("import "):
-            mod = line[7:].split()[0].split(" as ")[0].strip(" ,;")
-        if not mod or mod.startswith("."):
-            continue
-        root = mod.split(".")[0]
-        if root in skip:
-            continue
-        if root not in roots:
-            roots.append(root)
-    return roots
-
-
-def _top_level_names(source: str) -> set[str]:
-    """The names a file defines at module level.  Used to find the file's host module."""
-    import ast as _ast
+def _provenance(fixture_root: pathlib.Path) -> dict[str, dict]:
+    """Case id -> provenance row. The provenance is the authority; the directory is not."""
+    pj = fixture_root / "PROVENANCE.json"
+    if not pj.is_file():
+        return {}
     try:
-        tree = _ast.parse(source)
-    except SyntaxError:
-        return set()
-    names: set[str] = set()
-    for n in tree.body:
-        if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
-            names.add(n.name)
-        elif isinstance(n, _ast.Assign):
-            for t in n.targets:
-                if isinstance(t, _ast.Name):
-                    names.add(t.id)
-        elif isinstance(n, _ast.AnnAssign) and isinstance(n.target, _ast.Name):
-            names.add(n.target.id)
-    return {x for x in names if not x.startswith("_")}
+        data = json.loads(pj.read_text())
+    except json.JSONDecodeError:
+        return {}
+    return {row["id"]: row for row in (data.get("cases") or []) if row.get("id")}
 
 
-def _guess_module_path(fixture: dict, substrate_dir: pathlib.Path | None = None) -> str:
-    """Where the fixture's source belongs inside the package its tests import.
-
-    Two situations, and conflating them silently is what makes a harness lie:
-
-    * the tests name the exact submodule (``from boltons.mathutils import Bits``) -- use it;
-    * they only name the package (``import more_itertools as mi``) -- then find the submodule
-      that defines the same names the fixture file defines.  If no such submodule exists the
-      answer is ``""`` and the caller must refuse to measure, because dropping the file at the
-      temp root leaves the tests running against the released wheel and any "failure" it
-      reports belongs to the baseline, not to the fixture.
-    """
-    tests = pathlib.Path(fixture["dir"]) / "upstream_tests.txt"
-    try:
-        text = tests.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-    substrate_dir = substrate_dir or SUBSTRATE_DIR
-    # 1. exact submodule named by the tests
-    for pkg in _imported_packages(text):
-        for line in text.splitlines():
-            line = line.strip()
-            if not (line.startswith("from ") or line.startswith("import ")):
-                continue
-            mod = (line[5:].split(" import ")[0] if line.startswith("from ")
-                   else line[7:].split()[0].split(" as ")[0]).strip(" ,;")
-            if mod.startswith(pkg + "."):
-                leaf = mod.split(".")[1]
-                if _has_submodule(substrate_dir, pkg, leaf):
-                    return f"{pkg}/{leaf}.py"
-    # 2. package only: match the fixture's own defined names against the package's modules
-    src = pathlib.Path(fixture["dir"]) / "before.py"
-    names = _top_level_names(src.read_text(encoding="utf-8", errors="replace")) if src.is_file() else set()
-    if names:
-        for pkg in _imported_packages(text):
-            for leaf in _submodules(substrate_dir, pkg):
-                mod_names = _top_level_names(_submodule_source(substrate_dir, pkg, leaf) or "")
-                if mod_names & names:
-                    return f"{pkg}/{leaf}.py"
-    return ""
-
-
-def _wheel_modules(substrate_dir: pathlib.Path) -> dict[str, list[str]]:
-    """package -> submodule stems present in the unpacked substrate wheels."""
-    out: dict[str, list[str]] = {}
-    if not substrate_dir.is_dir():
-        return out
-    for whl in sorted(substrate_dir.glob("*.whl")):
-        try:
-            with zipfile.ZipFile(whl) as z:
-                for m in z.namelist():
-                    if not m.endswith(".py") or ".dist-info/" in m or "/tests/" in m:
-                        continue
-                    parts = m[:-3].split("/")
-                    if len(parts) != 2:
-                        continue
-                    out.setdefault(parts[0], []).append(parts[1])
-        except (zipfile.BadZipFile, OSError):
-            continue
-    return out
-
-
-def _has_submodule(substrate_dir: pathlib.Path, pkg: str, leaf: str) -> bool:
-    return leaf in _wheel_modules(substrate_dir).get(pkg, [])
-
-
-def _submodules(substrate_dir: pathlib.Path, pkg: str) -> list[str]:
-    mods = _wheel_modules(substrate_dir).get(pkg, [])
-    return [m for m in mods if m != "__init__"]
-
-
-def _submodule_source(substrate_dir: pathlib.Path, pkg: str, leaf: str) -> str | None:
-    target = f"{pkg}/{leaf}.py"
-    for whl in sorted(substrate_dir.glob("*.whl")):
-        try:
-            with zipfile.ZipFile(whl) as z:
-                if target in z.namelist():
-                    return z.read(target).decode("utf-8", "replace")
-        except (zipfile.BadZipFile, OSError):
-            continue
+# Which fixture file belongs at which path inside the package. The directory names the
+# fixture author chose ("recipes.py", "init.py") describe the ROLE, not the destination.
+def _auxiliary_destination(rel_path: str, package_root: str) -> str | None:
+    name = pathlib.Path(rel_path).name
+    if name == "init.py":
+        return f"{package_root}/__init__.py"
+    if name.endswith(".py") and name not in ("before.py", "after.py"):
+        return f"{package_root}/{name}"
     return None
 
 
-def _self_imports(output: str, module_path: str) -> bool:
-    """True when the fixture file imports itself (an upstream file cut at a bad boundary).
+def _resolve_case_path(fixture: dict, fixture_root: pathlib.Path | None = None) -> dict:
+    """Resolve a fixture to the exact paths it must occupy, using PROVENANCE.json.
 
-    ``more_itertools/recipes.py`` in the fixture set contains ``from .recipes import (...)``
-    because the snaphot kept a re-export block from a different module.  Placed at its real
-    path it is a circular import, so pytest cannot collect in EITHER phase.  That is a defect
-    in the fixture, and shipping it as a passing repair would be a claim about a test that
-    never ran.
+    Guessing from the test file's imports is wrong twice over: it cannot see the real source
+    path (``more_itertools/more.py``, not ``recipes.py``) and it cannot see the auxiliary
+    package files the fixture ships. Reading the provenance is the part-free answer: no
+    per-case table, and every case in any future fixture set resolves the same way.
+
+    Returns ``{"source_path": str, "aux": {dest: src}, "selected_test": str|None}`` or an
+    empty dict when the fixture is not described (and therefore not measurable).
+    """
+    froot = fixture_root or pathlib.Path(fixture["dir"]).parent
+    row = _provenance(froot).get(fixture["name"])
+    if not row or not row.get("source_path"):
+        return {}
+    package_root = row["source_path"].split("/")[0]
+    aux: dict[str, str] = {}
+    for rel in row.get("files") or []:
+        src = froot / rel
+        if not src.is_file():
+            continue
+        dest = _auxiliary_destination(rel, package_root)
+        if dest and not dest.endswith(row["source_path"].split("/")[-1]):
+            aux[dest] = str(src)
+    return {"source_path": row["source_path"], "aux": aux,
+            "selected_test": row.get("selected_test"),
+            "upstream_test_path": row.get("upstream_test_path")}
+
+
+def _test_source(fixture: dict, selected_test: str | None) -> str:
+    """The upstream test source, narrowed to the selected definition when one is named.
+
+    The fixture's ``upstream_tests.txt`` is usually the upstream project's whole test module,
+    which imports names that only exist in the whole package. Slicing it line-by-line is a
+    trap: dropping a ``def`` while keeping its body yields a file that does not parse. So the
+    preamble (every module-level statement before the first definition, kept whole) is
+    followed by the selected node taken with ``ast.get_source_segment`` -- byte for byte, the
+    same way the project's own curriculum extracts an upstream test.
+    """
+    import ast as _ast
+    text = (pathlib.Path(fixture["dir"]) / "upstream_tests.txt").read_text(encoding="utf-8")
+    if not selected_test:
+        return text
+    try:
+        tree = _ast.parse(text)
+    except SyntaxError:
+        return text
+    defs = [n for n in tree.body
+            if isinstance(n, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef))]
+    selected = [n for n in defs if n.name == selected_test]
+    if not selected:
+        return text
+    preamble = ""
+    if defs:
+        # lineno is a LINE number: slice the line list, never the string.
+        lines = text.splitlines(keepends=True)
+        preamble = "".join(lines[:defs[0].lineno - 1]).rstrip() + "\n\n"
+    bodies = []
+    for node in selected:
+        seg = _ast.get_source_segment(text, node)
+        if seg is None:
+            return text          # cannot narrow safely, so run the file as it is
+        bodies.append(seg)
+    return preamble + "\n\n".join(bodies) + "\n"
+
+
+def _self_imports(output: str, module_path: str) -> bool:
+    """True when a fixture file imports itself (a cut taken mid-module).
+
+    A file whose body contains ``from .recipes import (...)`` because the snapshot boundary
+    fell inside a re-export block becomes a circular import at its real path, so pytest
+    cannot collect in EITHER phase. That is a defect in the fixture, not a passing repair,
+    and shipping it as one would be a claim about a test that never ran.
     """
     if not module_path:
         return False
     leaf = pathlib.Path(module_path).stem
-    return (f"partially initialized module" in output and leaf in output) or \
-           (f"most likely due to a circular import" in output and leaf in output)
+    return ("partially initialized module" in output and leaf in output) or \
+           ("most likely due to a circular import" in output and leaf in output)
 
 
 def _overlay_packages(tmp: pathlib.Path) -> list[str]:
@@ -243,7 +207,7 @@ def _overlay_packages(tmp: pathlib.Path) -> list[str]:
     return placed
 
 
-def _run_phase(fixture: dict, phase: str, module_path: str, timeout_s: float) -> dict:
+def _run_phase(fixture: dict, phase: str, case: dict, timeout_s: float) -> dict:
     """Materialise one state of the fixture in a temp dir and run the upstream tests."""
     src = pathlib.Path(fixture["dir"]) / f"{phase}.py"
     if not src.is_file():
@@ -251,19 +215,29 @@ def _run_phase(fixture: dict, phase: str, module_path: str, timeout_s: float) ->
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="brain_fix_"))
     try:
         placed = _overlay_packages(tmp)
-        dest = tmp / (module_path or src.name)
+        # The fixture's own auxiliary files go at their real package paths first.
+        for dest_rel, src_path in (case.get("aux") or {}).items():
+            d = tmp / dest_rel
+            d.parent.mkdir(parents=True, exist_ok=True)
+            d.write_text(pathlib.Path(src_path).read_text(encoding="utf-8"))
+        dest = tmp / case["source_path"]
         dest.parent.mkdir(parents=True, exist_ok=True)
         # The fixture file is written AFTER the package so it shadows the released copy.
         dest.write_text(src.read_text(encoding="utf-8"))
         # Make every directory from the temp root down to the module a package, so the
         # fixture's own ``from boltons.mathutils import ...`` resolves against these files
-        # and never against an installed copy of the real project.
+        # and never against an installed copy of the real project.  Never overwrite a package
+        # ``__init__.py`` the fixture deliberately ships: more-itertools' own init performs the
+        # ``from .more import *`` dance, and blanking it silently installed the fixture's
+        # ``more`` module WITHOUT the code path the run() method monkeypatches -- which made a
+        # documented pre_rc=1 -> post_rc=0 repair measure as "same failures both phases".
         cur = dest.parent
         while cur != tmp:
-            (cur / "__init__.py").write_text("")
+            init = cur / "__init__.py"
+            if not init.exists():
+                init.write_text("")
             cur = cur.parent
-        (tmp / "test_upstream.py").write_text(
-            (pathlib.Path(fixture["dir"]) / "upstream_tests.txt").read_text(encoding="utf-8"))
+        (tmp / "test_upstream.py").write_text(_test_source(fixture, case.get("selected_test")))
         proc = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "test_upstream.py", "--no-header",
              "--tb=no", "-p", "no:cacheprovider"],
@@ -283,7 +257,7 @@ def _run_phase(fixture: dict, phase: str, module_path: str, timeout_s: float) ->
             "collected": not collection_error,
             "substrate_files": len(placed),
             "failing": failing,
-            "self_import": _self_imports(proc.stdout or proc.stderr or "", module_path),
+            "self_import": _self_imports(proc.stdout or proc.stderr or "", case["source_path"]),
         }
     except subprocess.TimeoutExpired:
         return {"status": "TIMEOUT", "rc": None, "tail": f"{timeout_s}s"}
@@ -296,15 +270,16 @@ def run_fixture(fixture: dict, *, timeout_s: float = 120.0) -> dict:
     if not (fixture["before"] and fixture["after"] and fixture["tests"]):
         return {**fixture, "status": STATUS_MISSING, "reproduced": False,
                 "reason": "fixture needs before.py, after.py and upstream_tests.txt"}
-    module_path = _guess_module_path(fixture)
-    if not module_path:
+    case = _resolve_case_path(fixture)
+    if not case:
         return {**fixture, "module_path": "", "status": STATUS_NO_MODULE_PATH,
                 "reproduced": False, "pre_rc": None, "post_rc": None,
-                "reason": ("the fixture file could not be placed at its host module, so the "
-                           "upstream tests would run against the released wheel; refusing to "
-                           "report a number that measures the baseline instead of the fixture")}
-    before = _run_phase(fixture, "before", module_path, timeout_s)
-    after = _run_phase(fixture, "after", module_path, timeout_s)
+                "reason": ("the fixture has no PROVENANCE case describing its real source "
+                           "path, so the upstream tests would run against the released wheel; "
+                           "refusing to report a number that measures the baseline instead")}
+    module_path = case["source_path"]
+    before = _run_phase(fixture, "before", case, timeout_s)
+    after = _run_phase(fixture, "after", case, timeout_s)
     pre_rc, post_rc = before.get("rc"), after.get("rc")
 
     if before.get("self_import") or after.get("self_import"):

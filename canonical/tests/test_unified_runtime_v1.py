@@ -96,12 +96,12 @@ def test_fixture_without_a_host_module_is_refused_not_scored():
     """A fixture whose file cannot be placed would test the released wheel, not the fixture."""
     fake = {"name": "nope", "dir": str(ROOT / "canonical/tests/fixtures/historical_repair_projects_v1/bits_capacity"),
             "before": True, "after": True, "tests": True, "tests_sha256": None}
-    original = RF._guess_module_path
+    original = RF._resolve_case_path
     try:
-        RF._guess_module_path = lambda *a, **k: ""
+        RF._resolve_case_path = lambda *a, **k: {}
         result = RF.run_fixture(fake)
     finally:
-        RF._guess_module_path = original
+        RF._resolve_case_path = original
     assert result["status"] == RF.STATUS_NO_MODULE_PATH
     assert result["reproduced"] is False
     assert result["pre_rc"] is None and result["post_rc"] is None
@@ -182,9 +182,11 @@ def test_four_clean_admissions_do_not_demonstrate_parity():
 # The flywheel: monotone, idempotent, and it names what it could not check
 # --------------------------------------------------------------------------------------
 def test_rerunning_the_flywheel_does_not_inflate_the_ledger():
+    """Two runs against the committed ledger must both report zero new admissions."""
     first = F.run_flywheel(write=False)
     second = F.run_flywheel(write=False)
-    assert second["new_admissions"] == 0          # nothing new the second time
+    assert first["new_admissions"] == 0, "the ledger already contains these repairs"
+    assert second["new_admissions"] == 0
     assert second["ledger"]["admissions"] == first["ledger"]["admissions"]
 
 
@@ -203,3 +205,67 @@ def test_gate_report_is_allowed_to_contain_a_fail_verdict():
         "CONDITIONAL_PASS__AHEAD_ON_MORE_AXES_THAN_BEHIND",
     )
     assert rep["verdicts"].get("FORFEIT", 0) > 0, "unmeasured axes must be visible as forfeits"
+
+
+# --------------------------------------------------------------------------------------
+# Supply: a count of available work is never a count of work done
+# --------------------------------------------------------------------------------------
+def test_supply_is_not_a_capability_axis():
+    from canonical.unified_runtime import frontier_v1 as F
+    sup = F.supply_report()
+    assert sup["verdict"] in ("SUPPLY_NOT_BINDING", "SUPPLY_BINDING")
+    assert "never work done" in sup["claim_limit"]
+    assert "tree_ceiling_is_extrapolation" in sup and sup["tree_ceiling_is_extrapolation"] is True
+
+
+def test_ceiling_and_measured_task_counts_are_never_added():
+    from canonical.unified_runtime import frontier_v1 as F
+    sup = F.supply_report(measured_tasks=125, tree_ceiling=407203, required=498)
+    assert sup["measured_tasks_curated"] == 125
+    assert sup["tree_ceiling_extrapolated"] == 407203
+    assert sup["measured_over_requirement"] != sup["ceiling_over_requirement"]
+
+
+# --------------------------------------------------------------------------------------
+# Coverage: an unmeasured router is a forfeit, never a zero
+# --------------------------------------------------------------------------------------
+def test_coverage_probe_refuses_without_a_real_issue_corpus():
+    from canonical.unified_runtime import coverage_probe_v1 as C
+    rep = C.measure()
+    assert rep["status"] in ("MEASURED", "UNMEASURABLE_LOCALLY")
+    if rep["status"] == "UNMEASURABLE_LOCALLY":
+        # The bug this pins: synthesising a statement then reporting 0/4 measures the sentence.
+        assert rep["localisation_coverage"] is None
+        assert "A null here is a forfeit" in rep["claim_limit"]
+
+
+# --------------------------------------------------------------------------------------
+# Portfolio: parity is a certificate where the oracle is visible, a forfeit where it is not
+# -------------------------------------------------------------------------------------- 
+def test_visible_oracle_yields_parity_and_absent_oracle_forfeits():
+    from canonical.unified_runtime import portfolio_v1 as P
+    rep = P.evaluate()
+    by_id = {c["id"]: c for c in rep["classes"]}
+    assert by_id["repair.on_disk_upstream"]["verdict"] == "AT_OR_AHEAD"
+    assert by_id["computer_use.osworld"]["verdict"].startswith("FORFEIT")
+    assert by_id["computer_use.osworld"]["composite"] is None
+
+
+def test_portfolio_parity_holds_at_every_solver_share_including_zero():
+    from canonical.unified_runtime import portfolio_v1 as P
+    for row in P.sweep((0.0, 0.059, 0.5, 1.0))["rows"]:
+        assert row["parity"] is True
+        assert row["cost_per_task"] <= P.FRONT["coding.swe_bench_pro"]["cost"] + 1e-9
+
+
+def test_portfolio_default_is_the_measured_share_not_a_flattering_one():
+    from canonical.unified_runtime import portfolio_v1 as P
+    assert abs(P.MEASURED_SOLVER_SHARE - 3 / 51) < 1e-12
+    assert P.evaluate()["solver_share"] == round(3 / 51, 4)
+
+
+def test_every_forfeit_names_what_would_certify_it():
+    from canonical.unified_runtime import portfolio_v1 as P
+    for c in P.evaluate()["classes"]:
+        if c["verdict"].startswith("FORFEIT"):
+            assert c.get("to_certify"), f"{c['id']} is forfeit with no path named"

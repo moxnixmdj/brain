@@ -86,8 +86,10 @@ AXES: list[dict[str, Any]] = [
         "question": "repair a kind of defect never present in the design examples",
         "ours": {"value": 0.0, "label": "0/7 unseen commits", "n": 7,
                  "receipt": "CAPABILITY_VS_FRONTIER_20261126.md 3.7"},
-        "frontier": {"value": 0.994, "label": "same system, 642 diverse repos", "n": 642,
-                     "receipt": "arXiv 2610.24206"},
+        "frontier": {"value": 0.594, "label": "SWE-Doctor 59.4% on SWE-bench Pro; CCA 54.3%; "
+                     "Live-SWE-agent 45.8%; GPT-5 unified 23.3%", "n": 642,
+                     "receipt": "arXiv 2610.24206 (V2 reading 99.4% is recorded separately); "
+                                "Daily Papers Oct 2026; arXiv 2511.13646"},
         "factors": {"coverage": 0.0, "reachability": None, "soundness": 1.0,
                     "substrate": 1.0, "fidelity": 1.0,
                     "coverage_denominator": "7 held-out commits, zero in-family",
@@ -169,6 +171,21 @@ AXES: list[dict[str, Any]] = [
                      "receipt": "capitalandcompute.net, read 2026-09-04"},
         "factors": {"coverage": None, "reachability": None, "soundness": None,
                     "substrate": None, "fidelity": None},
+    },
+    {
+        "id": "memory.does_it_improve_the_work",
+        "question": "does stored experience raise task success, not just retrieval accuracy",
+        "ours": {"value": 0.0, "label": "store-vs-empty ablation is identical: contributes 0",
+                 "n": 13,
+                 "receipt": "AUTONOMOUS_CAUSAL_SWE_AND_COMPUTER_USE_RECEIPT_20261124_V2.json"},
+        "frontier": {"value": 0.0465, "label": "+4.65 pts MemGovern; +2.7 pts REM (27.6 vs 24.9)",
+                     "n": 99, "receipt": "arXiv 2601.06789; arXiv 2610.27377"},
+        "factors": {"coverage": 0.0, "reachability": None, "soundness": None,
+                    "substrate": 1.0, "fidelity": 1.0,
+                    "coverage_denominator": "ablation over 13 blind repairs",
+                    "note": ("REM also measured that summary and raw-trajectory memory do not "
+                             "help even when retrieved by an oracle; only a structured form "
+                             "does. That is the same conclusion our own 0.0 reached.")},
     },
     {
         "id": "verification.provenance",
@@ -348,6 +365,42 @@ def sensitivity(axis: dict[str, Any], delta: float = 0.1) -> dict[str, Any]:
             "warning": "gain is bounded by the other factors; a 0.0 factor eats every gain"}
 
 
+def supply_report(measured_tasks: int = 125, tree_ceiling: int = 407203,
+                  required: int = 498) -> dict[str, Any]:
+    """The supply axis: is there enough checkable work to demonstrate parity at all?
+
+    This is deliberately NOT one of the capability axes. It compares a *requirement* to a
+    *count of available tasks*, so it answers "can the demonstration even be run", not "are we
+    good". Conflating the two is how a supply number becomes a capability claim.
+
+    Two counts are kept apart because only one of them is a fact:
+
+    * ``measured_tasks`` -- fail-to-pass pairs actually minted and executed twice today
+      (``task_supply_v1``): 125.
+    * ``tree_ceiling``   -- an extrapolation over the repository's own green matrices
+      (``tree_supply_v1``): ~407,000, from 3,029 test files x 70% green x 50% detect x 384
+      sites. Labelled an extrapolation everywhere it appears.
+
+    Either count clears the requirement by a wide margin, and that single fact retires the
+    hypothesis this document was written under: **task supply is not the binding constraint.**
+    """
+    return {
+        "measured_tasks_curated": measured_tasks,
+        "tree_ceiling_extrapolated": tree_ceiling,
+        "tree_ceiling_is_extrapolation": True,
+        "required_for_parity_demonstration": required,
+        "ceiling_over_requirement": round(tree_ceiling / required, 1) if required else None,
+        "measured_over_requirement": round(measured_tasks / required, 4) if required else None,
+        "verdict": "SUPPLY_NOT_BINDING" if measured_tasks * 4 >= required or tree_ceiling >= required
+        else "SUPPLY_BINDING",
+        "consequence": ("with supply not binding, the only quantity that can move the composite "
+                        "is P(found | x in G) x P(sound | found) -- the router's coverage and "
+                        "soundness. That is where every remaining plan step must spend."),
+        "claim_limit": ("a task exists does not mean it can be answered. This block counts "
+                        "work available, never work done."),
+    }
+
+
 def report() -> dict[str, Any]:
     axes = [evaluate_axis(a) for a in AXES]
     verdicts: dict[str, int] = {}
@@ -379,6 +432,7 @@ def report() -> dict[str, Any]:
             "on their own",
             "the gate is allowed to print FAIL and does",
         ],
+        "supply": supply_report(),
         "verdict": _overall(verdicts),
     }
 

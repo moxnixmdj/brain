@@ -7,6 +7,20 @@
    "pre_rc": 1,
    "status": "REPRODUCED"
   },
+  "repair_fixture:chunked_even_zero": {
+   "evidence": "canonical/tests/fixtures/historical_repair_projects_v1/chunked_even_zero",
+   "kind": "repair_fixture",
+   "post_rc": 0,
+   "pre_rc": 1,
+   "status": "REPRODUCED"
+  },
+  "repair_fixture:ichunked_zero": {
+   "evidence": "canonical/tests/fixtures/historical_repair_projects_v1/ichunked_zero",
+   "kind": "repair_fixture",
+   "post_rc": 0,
+   "pre_rc": 1,
+   "status": "REPRODUCED"
+  },
   "repair_fixture:unit_boundary": {
    "evidence": "canonical/tests/fixtures/historical_repair_projects_v1/unit_boundary",
    "kind": "repair_fixture",

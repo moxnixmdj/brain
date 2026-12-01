@@ -1,13 +1,4 @@
 {
- "entries": {
-  "repair_fixture:chunked_even_zero": {
-   "reason": "pytest could not collect the upstream tests even with the pinned substrate unpacked; the fixture needs a dependency this tree does not carry",
-   "status": "BLOCKED_SUBSTRATE"
-  },
-  "repair_fixture:ichunked_zero": {
-   "reason": "pytest could not collect the upstream tests even with the pinned substrate unpacked; the fixture needs a dependency this tree does not carry",
-   "status": "BLOCKED_SUBSTRATE"
-  }
- },
+ "entries": {},
  "schema": "BRAIN_ABSTENTIONS_V1"
 }

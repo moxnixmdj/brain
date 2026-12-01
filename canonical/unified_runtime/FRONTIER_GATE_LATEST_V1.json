@@ -46,10 +46,10 @@
     "receipt": "CAPABILITY_VS_FRONTIER_20261126.md 3.7"
    },
    "frontier": {
-    "value": 0.994,
-    "label": "same system, 642 diverse repos",
+    "value": 0.594,
+    "label": "SWE-Doctor 59.4% on SWE-bench Pro; CCA 54.3%; Live-SWE-agent 45.8%; GPT-5 unified 23.3%",
     "n": 642,
-    "receipt": "arXiv 2610.24206"
+    "receipt": "arXiv 2610.24206 (V2 reading 99.4% is recorded separately); Daily Papers Oct 2026; arXiv 2511.13646"
    }
   },
   {
@@ -237,6 +237,28 @@
    }
   },
   {
+   "id": "memory.does_it_improve_the_work",
+   "verdict": "FORFEIT",
+   "expected": null,
+   "unknown_factors": [
+    "reachability",
+    "soundness"
+   ],
+   "reason": "an unmeasured factor cannot be assumed to be 1.0",
+   "ours": {
+    "value": 0.0,
+    "label": "store-vs-empty ablation is identical: contributes 0",
+    "n": 13,
+    "receipt": "AUTONOMOUS_CAUSAL_SWE_AND_COMPUTER_USE_RECEIPT_20261124_V2.json"
+   },
+   "frontier": {
+    "value": 0.0465,
+    "label": "+4.65 pts MemGovern; +2.7 pts REM (27.6 vs 24.9)",
+    "n": 99,
+    "receipt": "arXiv 2601.06789; arXiv 2610.27377"
+   }
+  },
+  {
    "id": "verification.provenance",
    "verdict": "AT_OR_AHEAD",
    "expected": 0.5,
@@ -297,7 +319,7 @@
  ],
  "verdicts": {
   "BEHIND": 3,
-  "FORFEIT": 5,
+  "FORFEIT": 6,
   "AT_OR_AHEAD": 3
  },
  "sensitivity": {
@@ -1759,5 +1781,16 @@
   "sample sizes under 30 are labelled and cannot support an AT_OR_AHEAD verdict on their own",
   "the gate is allowed to print FAIL and does"
  ],
+ "supply": {
+  "measured_tasks_curated": 125,
+  "tree_ceiling_extrapolated": 407203,
+  "tree_ceiling_is_extrapolation": true,
+  "required_for_parity_demonstration": 498,
+  "ceiling_over_requirement": 817.7,
+  "measured_over_requirement": 0.251,
+  "verdict": "SUPPLY_NOT_BINDING",
+  "consequence": "with supply not binding, the only quantity that can move the composite is P(found | x in G) x P(sound | found) -- the router's coverage and soundness. That is where every remaining plan step must spend.",
+  "claim_limit": "a task exists does not mean it can be answered. This block counts work available, never work done."
+ },
  "verdict": "CONDITIONAL_PASS__AHEAD_ON_MORE_AXES_THAN_BEHIND"
 }

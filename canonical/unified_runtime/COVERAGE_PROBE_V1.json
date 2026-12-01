@@ -1,0 +1,12 @@
+{
+ "baseline_coverage_swe_pro_20261127": 0.0588,
+ "cases": 0,
+ "claim_limit": "nothing was measured. A null here is a forfeit, not a zero: reporting 0.0 would be a claim that the router failed, and the router was never asked.",
+ "contract_coverage": null,
+ "localisation_coverage": null,
+ "only_real_coverage_number": "3/51 = 0.0588, produced inside the official container on 2026-11-27 and recorded in swe-pro-v2-hard51-receipt.json. That remains the only coverage figure this repository is entitled to quote.",
+ "reason": "no issue corpus on disk: the SWE-bench Pro residue holds task ids, configs and verifier logs but no problem_statement bodies, and synthesising one would measure the synthesised sentence rather than the router",
+ "rows": [],
+ "schema": "BRAIN_COVERAGE_PROBE_V1",
+ "status": "UNMEASURABLE_LOCALLY"
+}
