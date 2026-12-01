@@ -7535,6 +7535,17 @@ def main(argv: list[str] | None = None) -> int:
     solve_p.add_argument("--mode", default="AUTO", choices=["AUTO", "RECALL", "SOLVE_OR_LEARN", "EPISTEMIC"])
     solve_p.add_argument("--capability-id", default=None)
     solve_p.add_argument("--instance-id", default=None)
+    repair_p = sub.add_parser(
+        "repair",
+        help="minimal-edit repair: search one-edit mutations until the red test is green")
+    repair_p.add_argument("--root", required=True, help="project root the test runs in")
+    repair_p.add_argument("--module", required=True, help="file to edit, relative to root")
+    repair_p.add_argument("--test-path", required=True, help="test file, relative to root")
+    repair_p.add_argument("--test-func", required=True, help="the one red test function")
+    repair_p.add_argument("--functions", default="",
+                          help="comma list of localized function names (optional)")
+    repair_p.add_argument("--max-attempts", type=int, default=300)
+    repair_p.add_argument("--apply", action="store_true", help="write the winning source back")
     ns = parser.parse_args(argv)
 
     model = open_model(ns.artifact)
@@ -7547,6 +7558,14 @@ def main(argv: list[str] | None = None) -> int:
     if ns.command == "recall":
         _print(model.recall(ns.query, top_k=ns.top_k))
         return 0
+    if ns.command == "repair":
+        from canonical.swe_kernel.minimal_edit_repair_v1 import repair as _repair
+        names = [x for x in ns.functions.split(",") if x.strip()] or None
+        result = _repair(root=ns.root, module_path=ns.module, test_path=ns.test_path,
+                         test_func=ns.test_func, function_names=names,
+                         max_attempts=ns.max_attempts, apply_in_place=ns.apply)
+        _print(result.as_dict())
+        return 0 if result.repaired else 1
     if ns.command == "organs":
         if not ns.invoke:
             _print(model.frontier_organs())
