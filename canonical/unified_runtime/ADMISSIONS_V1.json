@@ -1,0 +1,19 @@
+{
+ "entries": {
+  "repair_fixture:bits_capacity": {
+   "evidence": "canonical/tests/fixtures/historical_repair_projects_v1/bits_capacity",
+   "kind": "repair_fixture",
+   "post_rc": 0,
+   "pre_rc": 1,
+   "status": "REPRODUCED"
+  },
+  "repair_fixture:unit_boundary": {
+   "evidence": "canonical/tests/fixtures/historical_repair_projects_v1/unit_boundary",
+   "kind": "repair_fixture",
+   "post_rc": 0,
+   "pre_rc": 1,
+   "status": "REPRODUCED"
+  }
+ },
+ "schema": "BRAIN_ADMISSIONS_V1"
+}
