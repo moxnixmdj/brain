@@ -1,0 +1,133 @@
+{
+ "schema": "BRAIN_MINIMAL_EDIT_REPAIR_RECEIPT_V1",
+ "generated_by": "canonical/tools/minimal_edit_repair_receipt_v1.py",
+ "authority": "NONE__SANDBOX_MEASUREMENT",
+ "part_a_real_fixtures": {
+  "cases": [
+   {
+    "schema": "BRAIN_MINIMAL_EDIT_REPAIR_V1",
+    "repaired": true,
+    "status": "REPAIRED",
+    "attempts": 14,
+    "probes": 15,
+    "elapsed_ms": 215.7,
+    "per_candidate_ms": 14.38,
+    "winning_edit": "cmp@216:Gt->GtE",
+    "model_calls": 0,
+    "case": "bits_capacity",
+    "upstream_edit_matches_real_fix": true
+   },
+   {
+    "schema": "BRAIN_MINIMAL_EDIT_REPAIR_V1",
+    "repaired": true,
+    "status": "REPAIRED",
+    "attempts": 10,
+    "probes": 11,
+    "elapsed_ms": 309.8,
+    "per_candidate_ms": 28.16,
+    "winning_edit": "cmp@1282:LtE->Lt",
+    "model_calls": 0,
+    "case": "unit_boundary",
+    "upstream_edit_matches_real_fix": true
+   },
+   {
+    "schema": "BRAIN_MINIMAL_EDIT_REPAIR_V1",
+    "repaired": true,
+    "status": "REPAIRED",
+    "attempts": 18,
+    "probes": 19,
+    "elapsed_ms": 1849.0,
+    "per_candidate_ms": 97.31,
+    "winning_edit": "guard_insert@93:neq0->return",
+    "model_calls": 0,
+    "case": "ichunked_zero",
+    "upstream_edit_matches_real_fix": true
+   },
+   {
+    "schema": "BRAIN_MINIMAL_EDIT_REPAIR_V1",
+    "repaired": true,
+    "status": "REPAIRED",
+    "attempts": 89,
+    "probes": 90,
+    "elapsed_ms": 8862.7,
+    "per_candidate_ms": 98.47,
+    "winning_edit": "guard_insert@117:neq0->return",
+    "model_calls": 0,
+    "case": "chunked_even_zero",
+    "upstream_edit_matches_real_fix": true
+   }
+  ],
+  "repaired": 4,
+  "n": 4,
+  "total_ms": 11237.2,
+  "median_ms": 1849.0,
+  "model_calls": 0
+ },
+ "part_b_holdout_mutants": {
+  "schema": "BRAIN_MUTATION_HOLDOUT_BENCH_V1",
+  "seed": 20261201,
+  "cases_measured": 31,
+  "mutants_unprobeable_by_harness": 52,
+  "probe_coverage": 0.3735,
+  "unprobeable_reasons": {
+   "behaviour_unserialisable": 7,
+   "all_points_raise": 14,
+   "no_witness_in_pool": 31
+  },
+  "single_edit_repair_rate": 0.9032,
+  "repaired": 28,
+  "by_kind": {
+   "binop": "7/8",
+   "boolop": "6/6",
+   "cmp": "10/10",
+   "const": "5/7"
+  },
+  "latency_ms": {
+   "median": 63.3,
+   "p90": 172.7,
+   "max": 223.7
+  },
+  "model_calls": 0,
+  "non_claims": [
+   "SINGLE_OPERATOR_MUTANTS_ONLY__NOT_A_BENCHMARK_SCORE",
+   "UPPER_BOUND_ON_REAL_BUG_SHARE__MISSING_STATEMENT_AND_CONTRACT_BUGS_EXCLUDED",
+   "FUNCTIONS_HARVESTED_FROM_THIS_REPO__NOT_AN_EXTERNAL_CORPUS"
+  ],
+  "failures": [
+   {
+    "case": "recursive_self_architect_v1.make_unified_diff",
+    "kind": "binop",
+    "repaired": false,
+    "status": "EXHAUSTED__NO_MINIMAL_EDIT_GREENS_THE_RED_TEST",
+    "attempts": 53,
+    "elapsed_ms": 178.92686599998342
+   },
+   {
+    "case": "the_callers_were_never_asked_v1.module_of",
+    "kind": "const",
+    "repaired": false,
+    "status": "EXHAUSTED__NO_MINIMAL_EDIT_GREENS_THE_RED_TEST",
+    "attempts": 38,
+    "elapsed_ms": 111.16103399990607
+   },
+   {
+    "case": "cow_angelic_zygote_v1.canonical_ast_delta_fingerprint",
+    "kind": "const",
+    "repaired": false,
+    "status": "EXHAUSTED__NO_MINIMAL_EDIT_GREENS_THE_RED_TEST",
+    "attempts": 34,
+    "elapsed_ms": 198.59638700017967
+   }
+  ]
+ },
+ "wall_s": 79.6,
+ "model_calls": 0,
+ "weights_stored": 0,
+ "network_calls": 0,
+ "non_claims": [
+  "PART_A_IS_N4_AND_THE_FIXTURES_LIVE_IN_TREE",
+  "PART_B_MEASURES_ONE_CLOSED_OPERATOR_SET__UPPER_BOUND_NOT_A_SCORE",
+  "NO_EXTERNAL_BENCHMARK_WAS_RUN",
+  "DOES_NOT_MEASURE_LOCALIZATION__TEST_COMES_FROM_THE_CALLER"
+ ]
+}
