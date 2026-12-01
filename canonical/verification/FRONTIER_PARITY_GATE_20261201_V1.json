@@ -1,0 +1,644 @@
+{
+  "authority": "NONE__ARITHMETIC_OVER_RECEIPTS_THIS_GATE_DID_NOT_PRODUCE",
+  "binding_constraint": {
+    "binding": "C",
+    "equal_scale": 2.7284,
+    "rows": [
+      {
+        "ceiling": 0.95,
+        "current": 0.558,
+        "equal_scale_required": 0.95,
+        "factor": "C",
+        "headroom_multiplier": 1.703,
+        "log_deficit": 1.0037
+      },
+      {
+        "ceiling": 0.98,
+        "current": 0.28,
+        "equal_scale_required": 0.764,
+        "factor": "S",
+        "headroom_multiplier": 3.5,
+        "log_deficit": 1.0037
+      },
+      {
+        "ceiling": 0.85,
+        "current": 0.1938,
+        "equal_scale_required": 0.5288,
+        "factor": "R",
+        "headroom_multiplier": 4.386,
+        "log_deficit": 1.0037
+      }
+    ],
+    "status": "OK"
+  },
+  "claim_limit": "The gate prices a plan; it does not show the plan works. A PROJECTED factor is a claim with a named experiment, and until that experiment lands the plan is on credit. C, R and S below are task-level and were measured on 231 real tasks by another round; they are not a forecast for any benchmark this sandbox cannot run.",
+  "current": {
+    "C": 0.558,
+    "R": 0.1938,
+    "S": 0.28
+  },
+  "factors": {
+    "C_ask_is_parsed": {
+      "meaning": "mean coverage of a real issue's ask by the shipped gate",
+      "pointer": "summary/A_shipped_gate/mean_coverage",
+      "source": "canonical/verification/IS_THE_GATE_MEASURING_THE_TASK_20261124_V1.json",
+      "source_sha256": "fa598663cbb8c8f5049c467707f2653f14ad894c8a292aa966c25faf24505926",
+      "status": "MEASURED",
+      "value": 0.2932
+    },
+    "C_task_has_a_candidate": {
+      "meaning": "share of real tasks for which at least one candidate patch exists",
+      "pointer": "the_decomposition_measured_here/share_with_a_candidate",
+      "source": "canonical/verification/WHERE_THE_SWE_BENCH_LOSS_IS_20261124_V1.json",
+      "source_sha256": "e6855c0fa2a7b63d8716bd581db049cd6c48875bdf5c4cfeaac43200052559c6",
+      "status": "MEASURED",
+      "value": 0.558
+    },
+    "P_end_to_end_measured": {
+      "meaning": "measured end-to-end task resolve rate (the gate must reproduce this)",
+      "pointer": "the_decomposition_measured_here/candidates_that_resolve",
+      "source": "canonical/verification/WHERE_THE_SWE_BENCH_LOSS_IS_20261124_V1.json",
+      "source_sha256": "e6855c0fa2a7b63d8716bd581db049cd6c48875bdf5c4cfeaac43200052559c6",
+      "status": "MEASURED",
+      "value": 0.04329
+    },
+    "R_candidate_satisfies_target": {
+      "meaning": "of tasks with a candidate, share where some candidate passes the target test",
+      "pointer": "the_second_failure_mode_measured_here/tasks_with_a_candidate_that_makes_the_target_test_pass",
+      "source": "canonical/verification/WHERE_THE_SWE_BENCH_LOSS_IS_20261124_V1.json",
+      "source_sha256": "e6855c0fa2a7b63d8716bd581db049cd6c48875bdf5c4cfeaac43200052559c6",
+      "status": "MEASURED",
+      "value": 0.193798
+    },
+    "S_admission_keeps_the_fix": {
+      "meaning": "of tasks whose candidate passed the target test, share that resolved",
+      "pointer": "the_second_failure_mode_measured_here/tasks_with_a_candidate_that_makes_the_target_test_pass",
+      "source": "canonical/verification/WHERE_THE_SWE_BENCH_LOSS_IS_20261124_V1.json",
+      "source_sha256": "e6855c0fa2a7b63d8716bd581db049cd6c48875bdf5c4cfeaac43200052559c6",
+      "status": "MEASURED",
+      "value": 0.28
+    },
+    "p_one_action_correct": {
+      "meaning": "measured P(correct | one shell action) = determined x seen",
+      "pointer": "operating_point/p_correct",
+      "source": "canonical/verification/CAPABILITY_LAW_20261116_V1.json",
+      "source_sha256": "858044eb881e52dd084d4cd913eec639001933de4f886b0538b3963e91923438",
+      "status": "MEASURED",
+      "value": 0.2978
+    },
+    "store_exact_recall": {
+      "meaning": "P(a lesson is recalled exactly) = recurrence x exact replay",
+      "pointer": "by_rung/context_both/recurrence_share",
+      "source": "canonical/verification/SKILL_RECURRENCE_20261116_V1.json",
+      "source_sha256": "a117a7497eb2d1b74ff74c43461e6a506d63540206cc4812912054f397c628b0",
+      "status": "MEASURED",
+      "value": 0.048138
+    }
+  },
+  "frontier_targets": {
+    "osworld_2_0_binary_completion": {
+      "minimal_plan": {
+        "achieved_at_required": 0.206,
+        "factors_moved": [
+          "C",
+          "R"
+        ],
+        "multiplier_required": {
+          "C": 1.703,
+          "R": 3.996
+        },
+        "parts": 2,
+        "required": {
+          "C": 0.95,
+          "R": 0.7744
+        },
+        "status": "REACHABLE",
+        "subsets_that_could_reach_the_target": 3,
+        "target": 0.206,
+        "unused_headroom": {
+          "S": 3.5
+        }
+      },
+      "plans": [
+        {
+          "margin": -0.1757,
+          "on_credit": [],
+          "plan": "P0_current_wiring",
+          "predicted": {
+            "C": 0.558,
+            "R": 0.1938,
+            "S": 0.28
+          },
+          "product": 0.0303,
+          "shortfall_multiplier": 6.803,
+          "target": 0.206,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.1087,
+          "on_credit": [
+            "S=0.9 <- S_admission_keeps_the_fix on the 25 tasks whose candidate passed the target test, with the whole module run (16 of 18 unresolved never ran it)"
+          ],
+          "plan": "P1_run_the_whole_module_on_every_candidate",
+          "predicted": {
+            "C": 0.558,
+            "R": 0.1938,
+            "S": 0.9
+          },
+          "product": 0.0973,
+          "shortfall_multiplier": 2.117,
+          "target": 0.206,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.0665,
+          "on_credit": [
+            "C=0.8 <- C_ask_is_parsed re-measured with the repository attached to the ask",
+            "S=0.9 <- as P1"
+          ],
+          "plan": "P2_P1_plus_corpus_query_for_the_ask",
+          "predicted": {
+            "C": 0.8,
+            "R": 0.1938,
+            "S": 0.9
+          },
+          "product": 0.1395,
+          "shortfall_multiplier": 1.476,
+          "target": 0.206,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": 0.406,
+          "on_credit": [
+            "C=0.8 <- as P2",
+            "R=0.85 <- R_candidate_satisfies_target on a store whose key is the edit site, not the edit program",
+            "S=0.9 <- as P1"
+          ],
+          "plan": "P3_P2_plus_store_recall_raised",
+          "predicted": {
+            "C": 0.8,
+            "R": 0.85,
+            "S": 0.9
+          },
+          "product": 0.612,
+          "shortfall_multiplier": 0.337,
+          "target": 0.206,
+          "unresolved": [],
+          "verdict": "ON_CREDIT_ABOVE_FRONTIER"
+        },
+        {
+          "margin": 0.4114,
+          "on_credit": [
+            "C=0.95 <- C_task_has_a_candidate re-measured with the repository attached: every name the fix introduces resolves inside the task's own tree at parent",
+            "R=0.67 <- R_candidate_satisfies_target with the store keyed on the edit SITE (not the edit program) plus the corpus query",
+            "S=0.97 <- S_admission_keeps_the_fix with the whole module run on every candidate that passes the target test"
+          ],
+          "plan": "P5_P3_reallocated_by_the_solver",
+          "predicted": {
+            "C": 0.95,
+            "R": 0.67,
+            "S": 0.97
+          },
+          "product": 0.6174,
+          "shortfall_multiplier": 0.334,
+          "target": 0.206,
+          "unresolved": [],
+          "verdict": "ON_CREDIT_ABOVE_FRONTIER"
+        },
+        {
+          "margin": -0.206,
+          "on_credit": [],
+          "plan": "P4_add_a_trained_model",
+          "predicted": {
+            "S": 0.28
+          },
+          "product": 0.0,
+          "shortfall_multiplier": null,
+          "target": 0.206,
+          "unresolved": [
+            "C: no local receipt; the only arm that could measure it is an external benchmark this sandbox cannot run",
+            "R: same"
+          ],
+          "verdict": "REJECTED_UNMEASURED"
+        }
+      ],
+      "source": "XLANG Lab, 108 workflows, best agent, read 2026-12-01",
+      "target": 0.206
+    },
+    "swe_bench_pro_public": {
+      "minimal_plan": {
+        "achieved_at_required": 0.615,
+        "factors_moved": [
+          "C",
+          "R",
+          "S"
+        ],
+        "multiplier_required": {
+          "C": 1.703,
+          "R": 3.454,
+          "S": 3.454
+        },
+        "parts": 3,
+        "required": {
+          "C": 0.95,
+          "R": 0.6694,
+          "S": 0.9671
+        },
+        "status": "REACHABLE",
+        "subsets_that_could_reach_the_target": 1,
+        "target": 0.615,
+        "unused_headroom": {}
+      },
+      "plans": [
+        {
+          "margin": -0.5847,
+          "on_credit": [],
+          "plan": "P0_current_wiring",
+          "predicted": {
+            "C": 0.558,
+            "R": 0.1938,
+            "S": 0.28
+          },
+          "product": 0.0303,
+          "shortfall_multiplier": 20.311,
+          "target": 0.615,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.5177,
+          "on_credit": [
+            "S=0.9 <- S_admission_keeps_the_fix on the 25 tasks whose candidate passed the target test, with the whole module run (16 of 18 unresolved never ran it)"
+          ],
+          "plan": "P1_run_the_whole_module_on_every_candidate",
+          "predicted": {
+            "C": 0.558,
+            "R": 0.1938,
+            "S": 0.9
+          },
+          "product": 0.0973,
+          "shortfall_multiplier": 6.319,
+          "target": 0.615,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.4755,
+          "on_credit": [
+            "C=0.8 <- C_ask_is_parsed re-measured with the repository attached to the ask",
+            "S=0.9 <- as P1"
+          ],
+          "plan": "P2_P1_plus_corpus_query_for_the_ask",
+          "predicted": {
+            "C": 0.8,
+            "R": 0.1938,
+            "S": 0.9
+          },
+          "product": 0.1395,
+          "shortfall_multiplier": 4.408,
+          "target": 0.615,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.003,
+          "on_credit": [
+            "C=0.8 <- as P2",
+            "R=0.85 <- R_candidate_satisfies_target on a store whose key is the edit site, not the edit program",
+            "S=0.9 <- as P1"
+          ],
+          "plan": "P3_P2_plus_store_recall_raised",
+          "predicted": {
+            "C": 0.8,
+            "R": 0.85,
+            "S": 0.9
+          },
+          "product": 0.612,
+          "shortfall_multiplier": 1.005,
+          "target": 0.615,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": 0.0024,
+          "on_credit": [
+            "C=0.95 <- C_task_has_a_candidate re-measured with the repository attached: every name the fix introduces resolves inside the task's own tree at parent",
+            "R=0.67 <- R_candidate_satisfies_target with the store keyed on the edit SITE (not the edit program) plus the corpus query",
+            "S=0.97 <- S_admission_keeps_the_fix with the whole module run on every candidate that passes the target test"
+          ],
+          "plan": "P5_P3_reallocated_by_the_solver",
+          "predicted": {
+            "C": 0.95,
+            "R": 0.67,
+            "S": 0.97
+          },
+          "product": 0.6174,
+          "shortfall_multiplier": 0.996,
+          "target": 0.615,
+          "unresolved": [],
+          "verdict": "ON_CREDIT_ABOVE_FRONTIER"
+        },
+        {
+          "margin": -0.615,
+          "on_credit": [],
+          "plan": "P4_add_a_trained_model",
+          "predicted": {
+            "S": 0.28
+          },
+          "product": 0.0,
+          "shortfall_multiplier": null,
+          "target": 0.615,
+          "unresolved": [
+            "C: no local receipt; the only arm that could measure it is an external benchmark this sandbox cannot run",
+            "R: same"
+          ],
+          "verdict": "REJECTED_UNMEASURED"
+        }
+      ],
+      "source": "personalagentbench.com, public leader, read 2026-11-25",
+      "target": 0.615
+    },
+    "swe_bench_verified_bash_only": {
+      "minimal_plan": {
+        "achieved_at_required": 0.768,
+        "factors_moved": [
+          "C",
+          "R",
+          "S"
+        ],
+        "multiplier_required": {
+          "C": 1.703,
+          "R": 4.257,
+          "S": 3.5
+        },
+        "parts": 3,
+        "required": {
+          "C": 0.95,
+          "R": 0.8249,
+          "S": 0.98
+        },
+        "status": "REACHABLE",
+        "subsets_that_could_reach_the_target": 1,
+        "target": 0.768,
+        "unused_headroom": {}
+      },
+      "plans": [
+        {
+          "margin": -0.7377,
+          "on_credit": [],
+          "plan": "P0_current_wiring",
+          "predicted": {
+            "C": 0.558,
+            "R": 0.1938,
+            "S": 0.28
+          },
+          "product": 0.0303,
+          "shortfall_multiplier": 25.364,
+          "target": 0.768,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.6707,
+          "on_credit": [
+            "S=0.9 <- S_admission_keeps_the_fix on the 25 tasks whose candidate passed the target test, with the whole module run (16 of 18 unresolved never ran it)"
+          ],
+          "plan": "P1_run_the_whole_module_on_every_candidate",
+          "predicted": {
+            "C": 0.558,
+            "R": 0.1938,
+            "S": 0.9
+          },
+          "product": 0.0973,
+          "shortfall_multiplier": 7.891,
+          "target": 0.768,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.6285,
+          "on_credit": [
+            "C=0.8 <- C_ask_is_parsed re-measured with the repository attached to the ask",
+            "S=0.9 <- as P1"
+          ],
+          "plan": "P2_P1_plus_corpus_query_for_the_ask",
+          "predicted": {
+            "C": 0.8,
+            "R": 0.1938,
+            "S": 0.9
+          },
+          "product": 0.1395,
+          "shortfall_multiplier": 5.504,
+          "target": 0.768,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.156,
+          "on_credit": [
+            "C=0.8 <- as P2",
+            "R=0.85 <- R_candidate_satisfies_target on a store whose key is the edit site, not the edit program",
+            "S=0.9 <- as P1"
+          ],
+          "plan": "P3_P2_plus_store_recall_raised",
+          "predicted": {
+            "C": 0.8,
+            "R": 0.85,
+            "S": 0.9
+          },
+          "product": 0.612,
+          "shortfall_multiplier": 1.255,
+          "target": 0.768,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.1506,
+          "on_credit": [
+            "C=0.95 <- C_task_has_a_candidate re-measured with the repository attached: every name the fix introduces resolves inside the task's own tree at parent",
+            "R=0.67 <- R_candidate_satisfies_target with the store keyed on the edit SITE (not the edit program) plus the corpus query",
+            "S=0.97 <- S_admission_keeps_the_fix with the whole module run on every candidate that passes the target test"
+          ],
+          "plan": "P5_P3_reallocated_by_the_solver",
+          "predicted": {
+            "C": 0.95,
+            "R": 0.67,
+            "S": 0.97
+          },
+          "product": 0.6174,
+          "shortfall_multiplier": 1.244,
+          "target": 0.768,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.768,
+          "on_credit": [],
+          "plan": "P4_add_a_trained_model",
+          "predicted": {
+            "S": 0.28
+          },
+          "product": 0.0,
+          "shortfall_multiplier": null,
+          "target": 0.768,
+          "unresolved": [
+            "C: no local receipt; the only arm that could measure it is an external benchmark this sandbox cannot run",
+            "R: same"
+          ],
+          "verdict": "REJECTED_UNMEASURED"
+        }
+      ],
+      "source": "benchleader.com, Claude Opus 4.5 official harness, read 2026-11-25",
+      "target": 0.768
+    },
+    "terminal_bench_4_1": {
+      "minimal_plan": {
+        "achieved_at_required": 0.712,
+        "factors_moved": [
+          "C",
+          "R",
+          "S"
+        ],
+        "multiplier_required": {
+          "C": 1.703,
+          "R": 3.946,
+          "S": 3.5
+        },
+        "parts": 3,
+        "required": {
+          "C": 0.95,
+          "R": 0.7648,
+          "S": 0.98
+        },
+        "status": "REACHABLE",
+        "subsets_that_could_reach_the_target": 1,
+        "target": 0.712,
+        "unused_headroom": {}
+      },
+      "plans": [
+        {
+          "margin": -0.6817,
+          "on_credit": [],
+          "plan": "P0_current_wiring",
+          "predicted": {
+            "C": 0.558,
+            "R": 0.1938,
+            "S": 0.28
+          },
+          "product": 0.0303,
+          "shortfall_multiplier": 23.515,
+          "target": 0.712,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.6147,
+          "on_credit": [
+            "S=0.9 <- S_admission_keeps_the_fix on the 25 tasks whose candidate passed the target test, with the whole module run (16 of 18 unresolved never ran it)"
+          ],
+          "plan": "P1_run_the_whole_module_on_every_candidate",
+          "predicted": {
+            "C": 0.558,
+            "R": 0.1938,
+            "S": 0.9
+          },
+          "product": 0.0973,
+          "shortfall_multiplier": 7.316,
+          "target": 0.712,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.5725,
+          "on_credit": [
+            "C=0.8 <- C_ask_is_parsed re-measured with the repository attached to the ask",
+            "S=0.9 <- as P1"
+          ],
+          "plan": "P2_P1_plus_corpus_query_for_the_ask",
+          "predicted": {
+            "C": 0.8,
+            "R": 0.1938,
+            "S": 0.9
+          },
+          "product": 0.1395,
+          "shortfall_multiplier": 5.103,
+          "target": 0.712,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.1,
+          "on_credit": [
+            "C=0.8 <- as P2",
+            "R=0.85 <- R_candidate_satisfies_target on a store whose key is the edit site, not the edit program",
+            "S=0.9 <- as P1"
+          ],
+          "plan": "P3_P2_plus_store_recall_raised",
+          "predicted": {
+            "C": 0.8,
+            "R": 0.85,
+            "S": 0.9
+          },
+          "product": 0.612,
+          "shortfall_multiplier": 1.163,
+          "target": 0.712,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.0946,
+          "on_credit": [
+            "C=0.95 <- C_task_has_a_candidate re-measured with the repository attached: every name the fix introduces resolves inside the task's own tree at parent",
+            "R=0.67 <- R_candidate_satisfies_target with the store keyed on the edit SITE (not the edit program) plus the corpus query",
+            "S=0.97 <- S_admission_keeps_the_fix with the whole module run on every candidate that passes the target test"
+          ],
+          "plan": "P5_P3_reallocated_by_the_solver",
+          "predicted": {
+            "C": 0.95,
+            "R": 0.67,
+            "S": 0.97
+          },
+          "product": 0.6174,
+          "shortfall_multiplier": 1.153,
+          "target": 0.712,
+          "unresolved": [],
+          "verdict": "REJECTED_BELOW_FRONTIER"
+        },
+        {
+          "margin": -0.712,
+          "on_credit": [],
+          "plan": "P4_add_a_trained_model",
+          "predicted": {
+            "S": 0.28
+          },
+          "product": 0.0,
+          "shortfall_multiplier": null,
+          "target": 0.712,
+          "unresolved": [
+            "C: no local receipt; the only arm that could measure it is an external benchmark this sandbox cannot run",
+            "R: same"
+          ],
+          "verdict": "REJECTED_UNMEASURED"
+        }
+      ],
+      "source": "morphllm / tbench.ai 4.1, Copilot Fusion, read 2026-11-25",
+      "target": 0.712
+    }
+  },
+  "reproduction_check": {
+    "factors_in_product": {
+      "C_task_has_a_candidate": 0.558,
+      "R_candidate_satisfies_target": 0.193798,
+      "S_admission_keeps_the_fix": 0.28
+    },
+    "measured_end_to_end": 0.04329,
+    "product": 0.030279,
+    "ratio_product_over_measured": 0.6994,
+    "status": "REPRODUCED",
+    "tolerance": "0.5x .. 2.0x, declared before the run"
+  },
+  "schema": "BRAIN_FRONTIER_PARITY_GATE_V1"
+}
