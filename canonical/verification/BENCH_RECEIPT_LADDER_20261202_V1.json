@@ -1,0 +1,1379 @@
+{
+ "schema": "BRAIN_THE_LADDER_IS_THE_MEASURE_V1",
+ "authority": "NONE__PRODUCER_RUN_SANDBOX",
+ "date": "2026-12-02",
+ "model_calls": 0,
+ "parameters_stored": 0,
+ "corpus": "canonical/corpus/fail_to_pass_tasks_20261124_V1.json",
+ "corpus_rule": "a commit that changes both a test and a source file, where the added test fails on the parent as a genuine TEST FAILURE (pytest rc==1)",
+ "oracle": "the fix commit's own test text, applied to the parent",
+ "how_this_file_was_produced": "three sweeps of canonical/tools/the_ladder_is_the_measure_v1.py in one sandbox (A1,A4,A5 then A2,A3 then --check) merged row-by-row by node id; each sweep re-materialised the same pinned parents, and every row's A0 was re-validated in its own sweep",
+ "A2_task_budget_s": 60.0,
+ "summary": {
+  "tasks": 28,
+  "valid_oracle": 28,
+  "A1_patch_search": "0/28",
+  "A2_fast_spine": "0/28",
+  "A3_repo_native": "0/28",
+  "A4_generic_raise_chain": "1/28 (fired on 15/28)",
+  "A5_ceiling_all_fix_files": "28/28"
+ },
+ "rows": [
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "dec6213e562b69ffb680d5b9a82a899fafe4dc02",
+    "sha": "f91ea7931fa551eb498ca2cdf5644dbbf20bcbc6",
+    "test": "tests/test_markers.py",
+    "source_files": [
+     "src/packaging/markers.py",
+     "src/packaging/requirements.py"
+    ]
+   },
+   "node": "tests/test_markers.py::TestMarker::test_invalid_marker_defers_argument_formatting",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.38
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 18.21
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 2,
+     "s": 0.39
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 2,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.17s\n",
+     "s": 0.39
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 20)",
+     "s": 1.8
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 9.72
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "0efe21aa398df645c259ee31e54a8a4400b1fc6b",
+    "sha": "f1c57155f97329b1723b3c088dd664f9294f3d25",
+    "test": "tests/test_direct_url.py",
+    "source_files": [
+     "src/packaging/_structures.py",
+     "src/packaging/direct_url.py",
+     "src/packaging/pylock.py"
+    ]
+   },
+   "node": "tests/test_direct_url.py::test_pickle_old_dict_state_loads[direct_url0]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.23
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 300,
+     "s": 13.85
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.0
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 3,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.03s\n",
+     "s": 0.26
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 16)",
+     "s": 1.69
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 8.36
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "46167dcdb1c8ae42c2dd72d3fdb91564be65a0db",
+    "sha": "0efe21aa398df645c259ee31e54a8a4400b1fc6b",
+    "test": "tests/test_markers.py",
+    "source_files": [
+     "src/packaging/markers.py",
+     "src/packaging/requirements.py"
+    ]
+   },
+   "node": "tests/test_markers.py::TestMarker::test_invalid_marker_syntax_details",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.41
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 19.43
+    },
+    "A4": {
+     "pass": true,
+     "fired": true,
+     "sites": 2,
+     "s": 0.38
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 2,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.16s\n",
+     "s": 0.37
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 20)",
+     "s": 54.32
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 9.78
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "ecf963ad0dccf246d1e774c7ede599241e9205b0",
+    "sha": "46167dcdb1c8ae42c2dd72d3fdb91564be65a0db",
+    "test": "tests/test_ranges.py",
+    "source_files": [
+     "src/packaging/ranges.py"
+    ]
+   },
+   "node": "tests/test_ranges.py::test_copy_and_pickle_preserve_state[False--None-copy]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.65
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 26.76
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.02
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.39s\n",
+     "s": 0.6
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 20)",
+     "s": 2.01
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 18.42
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "8e21512a575ff7cab33e15f77d5f67f278271f07",
+    "sha": "8efde605cc2666f4ab75e028b578b395ba288401",
+    "test": "tests/test_dependency_groups.py",
+    "source_files": [
+     "src/packaging/dependency_groups.py"
+    ]
+   },
+   "node": "tests/test_dependency_groups.py::test_cyclic_include_self_with_unnormalized_spelling[group1-Group1-group1]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.3
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 308,
+     "s": 16.5
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.0
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.06s\n",
+     "s": 0.26
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 19)",
+     "s": 17.04
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 5.43
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "491af5d517cdf6d72c2cf754f6eafd247ab8f559",
+    "sha": "7d0611d420c80d4da99eb5c254e7c4acdbabbe30",
+    "test": "tests/test_markers.py",
+    "source_files": [
+     "src/packaging/markers.py"
+    ]
+   },
+   "node": "tests/test_markers.py::TestExtraSetEvaluation::test_marker_evaluation[set-extra == \"gpu\"-extras0-True]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.33
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 19.1
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 2,
+     "s": 0.34
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.11s\n",
+     "s": 0.33
+    },
+    "A2": {
+     "pass": false,
+     "reason": "TIMEOUT",
+     "budget_s": 60.0,
+     "s": 60.03
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 7.95
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "a03bde12d560b16b175c336c373040347773ce03",
+    "sha": "491af5d517cdf6d72c2cf754f6eafd247ab8f559",
+    "test": "tests/test_markers.py",
+    "source_files": [
+     "src/packaging/markers.py"
+    ]
+   },
+   "node": "tests/test_markers.py::test_chaining_associativity_and_str",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.33
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 17.69
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 2,
+     "s": 0.28
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.09s\n",
+     "s": 0.27
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 20)",
+     "s": 1.64
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 8.36
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "cd91074b050056e2013c08611370abb4138165e7",
+    "sha": "a03bde12d560b16b175c336c373040347773ce03",
+    "test": "tests/test_requirements.py",
+    "source_files": [
+     "src/packaging/requirements.py"
+    ]
+   },
+   "node": "tests/test_requirements.py::test_requirement_copy_preserves_inner_prereleases[pickle]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.38
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 15.65
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 3,
+     "s": 0.37
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.16s\n",
+     "s": 0.37
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 8)",
+     "s": 2.24
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 5.27
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "15d35165020680d21772aea2a552c00dab30ed11",
+    "sha": "cd91074b050056e2013c08611370abb4138165e7",
+    "test": "tests/test_ranges.py",
+    "source_files": [
+     "src/packaging/ranges.py"
+    ]
+   },
+   "node": "tests/test_ranges.py::TestPrereleaseRegion::test_named_literal_prerelease_inside_union_bounds[None-False]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.57
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 24.48
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.01
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.37s\n",
+     "s": 0.57
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 8)",
+     "s": 2.84
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 16.37
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "7f843b213ba9a19b6d2d45be5c1be2397443996b",
+    "sha": "8c37b0476f9406aa4578b853bbbcf7af1967d703",
+    "test": "tests/test_licenses.py",
+    "source_files": [
+     "src/packaging/licenses/__init__.py"
+    ]
+   },
+   "node": "tests/test_licenses.py::test_licenseref_rejects_kelvin_sign[LicenseRef-\\u212austom]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.23
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 300,
+     "s": 12.97
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.0
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.03s\n",
+     "s": 0.24
+    },
+    "A2": {
+     "pass": false,
+     "reason": "TIMEOUT",
+     "budget_s": 60.0,
+     "s": 60.08
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 3.16
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "984e438362464a05da2a4fa31f0497ad7654c4db",
+    "sha": "b1c439b0f1fb1a8c541a5f0770946983c5d38b8c",
+    "test": "tests/test_metadata.py",
+    "source_files": [
+     "src/packaging/metadata.py"
+    ]
+   },
+   "node": "tests/test_metadata.py::TestMetadata::test_subclass_round_trip[False-False]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.34
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 311,
+     "s": 18.04
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 1,
+     "s": 0.34
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.12s\n",
+     "s": 0.32
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 16)",
+     "s": 2.42
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 8.83
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "bddb69038b25b974bdf27d06d500dc05b1f8f97e",
+    "sha": "31b2d0131910196c9ef494a6ce2d0b12354efad6",
+    "test": "tests/test_dependency_groups.py",
+    "source_files": [
+     "src/packaging/dependency_groups.py"
+    ]
+   },
+   "node": "tests/test_dependency_groups.py::test_malformed_group_does_not_hide_included_group_errors",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.26
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 308,
+     "s": 15.25
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.0
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.07s\n",
+     "s": 0.29
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 19)",
+     "s": 14.76
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 3.94
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "80fe325abd60f27b7879efe7caef115ca65a76d7",
+    "sha": "bddb69038b25b974bdf27d06d500dc05b1f8f97e",
+    "test": "tests/test_markers.py",
+    "source_files": [
+     "src/packaging/markers.py"
+    ]
+   },
+   "node": "tests/test_markers.py::TestMarker::test_set_valued_marker_rejects_string[-in-extras]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.35
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 16.01
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 2,
+     "s": 0.34
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.14s\n",
+     "s": 0.33
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 20)",
+     "s": 58.34
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 6.61
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "6973aafb53dd00ae0e0bd767f884996bb11d2e99",
+    "sha": "2d57ce2b15a85be2c2b07ad5831ed4921429edcb",
+    "test": "tests/test_dependency_groups.py",
+    "source_files": [
+     "src/packaging/dependency_groups.py"
+    ]
+   },
+   "node": "tests/test_dependency_groups.py::test_expand_contract_model_only_does_inner_lookup_once",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.29
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 308,
+     "s": 14.86
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.0
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.06s\n",
+     "s": 0.26
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 16)",
+     "s": 2.01
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 5.3
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "4b243af94ff6885c89b8acd7a22fc5714b18cb96",
+    "sha": "5706b87c213ab3171a6dfbd5e9ff91259d19931c",
+    "test": "tests/test_markers.py",
+    "source_files": [
+     "src/packaging/markers.py",
+     "src/packaging/requirements.py"
+    ]
+   },
+   "node": "tests/test_markers.py::TestMarker::test_repeated_serialization_reuses_the_string[python_version >= \"3.10\" and sys_platform == \"linux\"]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.37
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 16.76
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 2,
+     "s": 0.36
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 2,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.13s\n",
+     "s": 0.34
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 20)",
+     "s": 1.31
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 6.48
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "7464e38990e0e140206051d8ebadd1c2f83239e6",
+    "sha": "4b243af94ff6885c89b8acd7a22fc5714b18cb96",
+    "test": "tests/test_requirements.py",
+    "source_files": [
+     "src/packaging/requirements.py"
+    ]
+   },
+   "node": "tests/test_requirements.py::test_replace",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.37
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 311,
+     "s": 16.45
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 3,
+     "s": 0.36
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.17s\n",
+     "s": 0.37
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 20)",
+     "s": 1.92
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 4.58
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "2c87a33f665828b7aa0f650b1b50243b3ab95695",
+    "sha": "2aada00b158feb36109d77dc91d62baa91f7d400",
+    "test": "tests/test_requirements.py",
+    "source_files": [
+     "src/packaging/specifiers.py"
+    ]
+   },
+   "node": "tests/test_requirements.py::TestRequirementParsing::test_error_on_missing_arbitrary_version[foo===]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.4
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 16.33
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.01
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.16s\n",
+     "s": 0.36
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 8)",
+     "s": 1.89
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 6.32
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "0625596e502163179b9a82796aee82c178efc16d",
+    "sha": "2c87a33f665828b7aa0f650b1b50243b3ab95695",
+    "test": "tests/test_licenses.py",
+    "source_files": [
+     "src/packaging/licenses/__init__.py"
+    ]
+   },
+   "node": "tests/test_licenses.py::test_licenseref_case_variants_use_first_spelling[LicenseRef-mit OR licenseref-MIT-LicenseRef-mit OR LicenseRef-mit]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.23
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 300,
+     "s": 13.22
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.0
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.02s\n",
+     "s": 0.21
+    },
+    "A2": {
+     "pass": false,
+     "reason": "TIMEOUT",
+     "budget_s": 60.0,
+     "s": 60.13
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 3.02
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "d17cfaf0b77a5690f03087359e7c8d665a3c728d",
+    "sha": "959bb79c06cb883bf1ecd1ddc94a079294907e0f",
+    "test": "tests/test_dependency_groups.py",
+    "source_files": [
+     "src/packaging/dependency_groups.py"
+    ]
+   },
+   "node": "tests/test_dependency_groups.py::test_expand_contract_model_only_does_inner_lookup_once",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.29
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 308,
+     "s": 14.7
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.0
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.08s\n",
+     "s": 0.29
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 16)",
+     "s": 1.78
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 5.34
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "f7c930eb18b556930564c1131fde78e576352ddc",
+    "sha": "d17cfaf0b77a5690f03087359e7c8d665a3c728d",
+    "test": "tests/test_markers.py",
+    "source_files": [
+     "src/packaging/_parser.py"
+    ]
+   },
+   "node": "tests/test_markers.py::TestNode::test_process_python_str_skips_literal_eval_for_plain_string[\"plain\"-plain]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.28
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 311,
+     "s": 16.84
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 1,
+     "s": 0.0
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.09s\n",
+     "s": 0.31
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 8)",
+     "s": 2.4
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 6.95
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "23669b1b69fb5fffbc773a68fc099166fc847356",
+    "sha": "2602dd07d8bd5d6c54a3ce0e212f52eb2e127f3e",
+    "test": "tests/test_requirements.py",
+    "source_files": [
+     "src/packaging/_tokenizer.py"
+    ]
+   },
+   "node": "tests/test_requirements.py::TestRequirementParsing::test_error_when_suffixed_with_line_break[name @ https://example.com/name.whl-\\n]",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.4
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 308,
+     "s": 16.84
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.0
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.17s\n",
+     "s": 0.39
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 20)",
+     "s": 1.57
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 4.51
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "7b898d9f0b343ca06993157fc328d7caad51d5c2",
+    "sha": "23669b1b69fb5fffbc773a68fc099166fc847356",
+    "test": "tests/test_pylock_select.py",
+    "source_files": [
+     "src/packaging/pylock.py"
+    ]
+   },
+   "node": "tests/test_pylock_select.py::test_unknown_extras",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.27
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 308,
+     "s": 15.85
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 7,
+     "s": 0.26
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.03s\n",
+     "s": 0.24
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 16)",
+     "s": 1.51
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 7.85
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "pypa/packaging",
+    "parent": "4840c3a6817fbd0831f7e520c9a55367472a4a08",
+    "sha": "55cbf1b9426f44455fa1a9e0836f1fc082cc8452",
+    "test": "tests/test_ranges.py",
+    "source_files": [
+     "src/packaging/_ranges.py"
+    ]
+   },
+   "node": "tests/test_ranges.py::TestUnboundedEnds::test_lower_spellings_are_one_bound",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.51
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 311,
+     "s": 23.7
+    },
+    "A4": {
+     "pass": false,
+     "fired": false,
+     "sites": 0,
+     "s": 0.01
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.30s\n",
+     "s": 0.52
+    },
+    "A2": {
+     "pass": false,
+     "error": "SyntaxError:from __future__ imports must occur at the beginning of the file (<test_prefix>, line 8)",
+     "s": 2.5
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 10.73
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "hukkin/tomli",
+    "parent": "c20c49113890c226ffb27a67befe20d14fcf0c73",
+    "sha": "e1fdb94bc998377f1c2545c7cd4f70ff2a3fb4e4",
+    "test": "tests/test_misc.py",
+    "source_files": [
+     "src/tomli/_parser.py"
+    ]
+   },
+   "node": "tests/test_misc.py::TestMiscellaneous::test_key_recursion_limit",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.23
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 17.46
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 1,
+     "s": 0.29
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.03s\n",
+     "s": 0.25
+    },
+    "A2": {
+     "pass": false,
+     "reason": "TIMEOUT",
+     "budget_s": 60.0,
+     "s": 60.08
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 8.53
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "hukkin/tomli",
+    "parent": "59ed9efb3d6bb7ec71454601a72088b0a6853b8c",
+    "sha": "d1d6a8571b06b18005af8bf9078c1d37de5353e1",
+    "test": "tests/test_error.py",
+    "source_files": [
+     "src/tomli/_parser.py"
+    ]
+   },
+   "node": "tests/test_error.py::TestError::test_deprecated_tomldecodeerror",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.26
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 14.68
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 1,
+     "s": 0.22
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.01s\n",
+     "s": 0.25
+    },
+    "A2": {
+     "pass": false,
+     "reason": "TIMEOUT",
+     "budget_s": 60.0,
+     "s": 60.04
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 7.78
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "hukkin/tomli",
+    "parent": "facdab0f5aacc5eb223753c42604d5de7bdaee9d",
+    "sha": "4e245a4bbbefed99e550e196095ea65c851cf31d",
+    "test": "tests/test_error.py",
+    "source_files": [
+     "src/tomli/_parser.py"
+    ]
+   },
+   "node": "tests/test_error.py::TestError::test_type_error",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.21
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 13.6
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 1,
+     "s": 0.2
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.01s\n",
+     "s": 0.19
+    },
+    "A2": {
+     "pass": false,
+     "reason": "FAST_SPINE_NO_PASSING_CANDIDATE",
+     "s": 26.18
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 7.96
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "hukkin/tomli",
+    "parent": "0eaf93dd85934636f727c43f413a13e06509d2d6",
+    "sha": "794c8e50d676f1e8e081914eb77e4a48a4f6a20b",
+    "test": "tests/test_error.py",
+    "source_files": [
+     "src/tomli/_parser.py"
+    ]
+   },
+   "node": "tests/test_error.py::TestError::test_invalid_parse_float",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.2
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 13.55
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 1,
+     "s": 0.23
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.02s\n",
+     "s": 0.28
+    },
+    "A2": {
+     "pass": false,
+     "reason": "TIMEOUT",
+     "budget_s": 60.0,
+     "s": 60.07
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 6.34
+    }
+   }
+  },
+  {
+   "task": {
+    "repo": "hukkin/tomli",
+    "parent": "e4da05c35a41a4d53fce7af292b94506b1ea68a7",
+    "sha": "8b962e13490a569d4aab90076451def23ed6c6d8",
+    "test": "tests/test_misc.py",
+    "source_files": [
+     "src/tomli/_parser.py"
+    ]
+   },
+   "node": "tests/test_misc.py::TestMiscellaneous::test_incorrect_load",
+   "arms": {
+    "A0": {
+     "pass": false,
+     "rc": 1,
+     "s": 0.22
+    },
+    "A1": {
+     "pass": false,
+     "status": "OPEN__NO_VERIFIED_CANDIDATE_IN_BOUNDED_SEARCH",
+     "tested": 314,
+     "s": 15.02
+    },
+    "A4": {
+     "pass": false,
+     "fired": true,
+     "sites": 1,
+     "s": 0.22
+    },
+    "A5": {
+     "pass": true,
+     "files_written": 1,
+     "rc": 0,
+     "tail": ".                                                                        [100%]\n1 passed in 0.01s\n",
+     "s": 0.19
+    },
+    "A2": {
+     "pass": false,
+     "reason": "TIMEOUT",
+     "budget_s": 60.0,
+     "s": 60.05
+    },
+    "A3": {
+     "pass": false,
+     "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+     "s": 6.32
+    }
+   }
+  }
+ ]
+}
