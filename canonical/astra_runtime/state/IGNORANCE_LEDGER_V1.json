@@ -1925,6 +1925,17 @@
    "what": "lines",
    "why": "unknown_operator root3171eee6accb"
   },
+  "gf6dc117bba533bdc666af01d3f8f5a6e931c6d74ef35a0ca080e9e97e6fc3e2a": {
+   "cost": 1.0,
+   "created": 1796246227.4754753,
+   "helped": 0,
+   "id": "gf6dc117bba533bdc666af01d3f8f5a6e931c6d74ef35a0ca080e9e97e6fc3e2a",
+   "last_seen": 1796246228.570428,
+   "resolved": false,
+   "trials": 0,
+   "what": "Create a Python function that adds two numbers",
+   "why": "raw goal compilation gap (FAIL__RAW_GOAL_COMPILATION_GAP)"
+  },
   "gfa59701bf68c453bf2d72216614abe4de49b83d6be16cbfa637b96d0321521a2": {
    "cost": 1.0,
    "created": 1795627780.680065,
