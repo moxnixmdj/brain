@@ -1,0 +1,192 @@
+{
+ "authority": "NONE__PRODUCER_RUN_SANDBOX",
+ "cost": {
+  "cost_usd": 0.0,
+  "model_calls": 0,
+  "parameters_written_to_weights": 0
+ },
+ "date_utc": "2026-12-02T14:50:24+00:00",
+ "headline": "0 of 6 cross-commit applications are test-verified transfers",
+ "honest_limits": [
+  "A verified transfer on a small sample is existence, not a rate.",
+  "Producer-run sandbox; no independent identity has re-run this.",
+  "Firing without verification (NOT_FIRED / NO_EFFECT rows) is recorded, not hidden."
+ ],
+ "pairs": [
+  {
+   "morph_after": [
+    "return (_H0_, _H1_ or '')"
+   ],
+   "morph_before": [
+    "if _H1_ is None:\n    return None",
+    "return (_H0_, _H1_)"
+   ],
+   "outcome": "NOT_FIRED_ON_TARGET",
+   "target": "werkzeug@884437aef",
+   "target_file": "src/werkzeug/routing/map.py",
+   "target_test_files": [
+    "tests/test_routing.py"
+   ],
+   "unpatched": {
+    "detail": "1 failed, 149 passed in 2.07s",
+    "failed": 1,
+    "passed": 149,
+    "status": "RAN"
+   },
+   "witness": "click@05f6fd0df",
+   "witness_file": "src/click/core.py"
+  },
+  {
+   "morph_after": [
+    "return (_H0_, _H1_ or '')"
+   ],
+   "morph_before": [
+    "if _H1_ is None:\n    return None",
+    "return (_H0_, _H1_)"
+   ],
+   "outcome": "NO_EFFECT",
+   "patch_applied_to": "src/click/core.py",
+   "patch_bytes_delta": -28124,
+   "patched": {
+    "detail": "5 failed, 3 passed in 0.02s",
+    "failed": 5,
+    "passed": 3,
+    "status": "RAN"
+   },
+   "target": "click@fc518e412",
+   "target_file": "src/click/core.py",
+   "target_test_files": [
+    "tests/test_abort_interrupt.py"
+   ],
+   "unpatched": {
+    "detail": "5 failed, 3 passed in 0.02s",
+    "failed": 5,
+    "passed": 3,
+    "status": "RAN"
+   },
+   "witness": "click@05f6fd0df",
+   "witness_file": "src/click/core.py"
+  },
+  {
+   "morph_after": [
+    "_H0_"
+   ],
+   "morph_before": [
+    "_H0_ is not None"
+   ],
+   "outcome": "REGRESSION",
+   "patch_applied_to": "src/werkzeug/routing/map.py",
+   "patch_bytes_delta": -3488,
+   "patched": {
+    "detail": "4 failed, 146 passed in 1.16s",
+    "failed": 4,
+    "passed": 146,
+    "status": "RAN"
+   },
+   "target": "werkzeug@884437aef",
+   "target_file": "src/werkzeug/routing/map.py",
+   "target_test_files": [
+    "tests/test_routing.py"
+   ],
+   "unpatched": {
+    "detail": "1 failed, 149 passed in 2.01s",
+    "failed": 1,
+    "passed": 149,
+    "status": "RAN"
+   },
+   "witness": "click@c53d3732b",
+   "witness_file": "src/click/core.py"
+  },
+  {
+   "morph_after": [
+    "_H0_"
+   ],
+   "morph_before": [
+    "_H0_ is not None"
+   ],
+   "outcome": "NO_EFFECT",
+   "patch_applied_to": "src/click/core.py",
+   "patch_bytes_delta": -28902,
+   "patched": {
+    "detail": "5 failed, 3 passed in 0.02s",
+    "failed": 5,
+    "passed": 3,
+    "status": "RAN"
+   },
+   "target": "click@fc518e412",
+   "target_file": "src/click/core.py",
+   "target_test_files": [
+    "tests/test_abort_interrupt.py"
+   ],
+   "unpatched": {
+    "detail": "5 failed, 3 passed in 0.03s",
+    "failed": 5,
+    "passed": 3,
+    "status": "RAN"
+   },
+   "witness": "click@c53d3732b",
+   "witness_file": "src/click/core.py"
+  },
+  {
+   "morph_after": [
+    "if _H7_ is not None:\n    return f'{_H5_} {_H7_}'",
+    "if not _H8_.parameters:\n    return _H5_",
+    "if _H8_.type == 'digest':\n    _H9_ = []\n    for _H10_, _H11_ in _H4_:\n        if _H10_ in {'realm', 'domain', 'nonce', 'opaque', 'qop'}:\n            _H11_ = _H0_\n        else:\n            _H11_ = _H3_\n        _H1_\n    return f'Digest {_H6_}'",
+    "return f'{_H5_} {_H2_}'"
+   ],
+   "morph_before": [
+    "if _H7_ is not None:\n    return f'{_H5_} {_H7_}'",
+    "if _H8_.type == 'digest':\n    _H9_ = []\n    for _H10_, _H11_ in _H4_:\n        if _H10_ in {'realm', 'domain', 'nonce', 'opaque', 'qop'}:\n            _H11_ = _H0_\n        else:\n            _H11_ = _H3_\n        _H1_\n    return f'Digest {_H6_}'",
+    "return f'{_H5_} {_H2_}'"
+   ],
+   "outcome": "NOT_FIRED_ON_TARGET",
+   "target": "werkzeug@884437aef",
+   "target_file": "src/werkzeug/routing/map.py",
+   "target_test_files": [
+    "tests/test_routing.py"
+   ],
+   "unpatched": {
+    "detail": "1 failed, 149 passed in 1.96s",
+    "failed": 1,
+    "passed": 149,
+    "status": "RAN"
+   },
+   "witness": "werkzeug@051fd6635",
+   "witness_file": "src/werkzeug/datastructures/auth.py"
+  },
+  {
+   "morph_after": [
+    "if _H7_ is not None:\n    return f'{_H5_} {_H7_}'",
+    "if not _H8_.parameters:\n    return _H5_",
+    "if _H8_.type == 'digest':\n    _H9_ = []\n    for _H10_, _H11_ in _H4_:\n        if _H10_ in {'realm', 'domain', 'nonce', 'opaque', 'qop'}:\n            _H11_ = _H0_\n        else:\n            _H11_ = _H3_\n        _H1_\n    return f'Digest {_H6_}'",
+    "return f'{_H5_} {_H2_}'"
+   ],
+   "morph_before": [
+    "if _H7_ is not None:\n    return f'{_H5_} {_H7_}'",
+    "if _H8_.type == 'digest':\n    _H9_ = []\n    for _H10_, _H11_ in _H4_:\n        if _H10_ in {'realm', 'domain', 'nonce', 'opaque', 'qop'}:\n            _H11_ = _H0_\n        else:\n            _H11_ = _H3_\n        _H1_\n    return f'Digest {_H6_}'",
+    "return f'{_H5_} {_H2_}'"
+   ],
+   "outcome": "NOT_FIRED_ON_TARGET",
+   "target": "click@fc518e412",
+   "target_file": "src/click/core.py",
+   "target_test_files": [
+    "tests/test_abort_interrupt.py"
+   ],
+   "unpatched": {
+    "detail": "5 failed, 3 passed in 0.03s",
+    "failed": 5,
+    "passed": 3,
+    "status": "RAN"
+   },
+   "witness": "werkzeug@051fd6635",
+   "witness_file": "src/werkzeug/datastructures/auth.py"
+  }
+ ],
+ "question": "does a skill lifted from one verified fix, applied to a DIFFERENT commit's bug state, pass that commit's own tests?",
+ "schema": "BRAIN_TRANSFER_CORRECTNESS_PROBE_V1",
+ "tally": {
+  "NOT_FIRED_ON_TARGET": 3,
+  "NO_EFFECT": 2,
+  "REGRESSION": 1
+ }
+}

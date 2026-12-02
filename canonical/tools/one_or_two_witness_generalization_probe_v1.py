@@ -93,12 +93,16 @@ def probe(repos_dir: pathlib.Path, witnesses: Sequence[Mapping[str, str]],
                 "arity_before": [a.get("before_arity"), b.get("before_arity")],
                 "arity_after": [a.get("after_arity"), b.get("after_arity")],
                 "unified": au is not None,
-                # named explicitly, because "returns None" is otherwise indistinguishable from
-                # "no generalization exists": the operator refused, it did not search and fail.
+                # 2026-12-02: the previous label here GUESSED a cause from the two inputs'
+                # arities ("ARITY_MISMATCH_BEFORE"). The operator has since learned to search
+                # variable-arity cores, so a guessed cause is a false claim: a fresh re-run
+                # showed 0/3 pairs still refusing while every refusal carried that stale label.
+                # Report only what is known: the operator returned None. Arity fields above
+                # stay as information, not as diagnosis.
                 "refusal_reason": ("" if au is not None else
-                                   ("ARITY_MISMATCH_BEFORE" if a.get("before_arity") != b.get("before_arity")
-                                    else "ARITY_MISMATCH_AFTER" if a.get("after_arity") != b.get("after_arity")
-                                    else "NO_COMMON_SHAPE")),
+                                   "OPERATOR_RETURNED_NONE__CAUSE_NOT_REPORTED"),
+                "arity_differs": (a.get("before_arity") != b.get("before_arity")
+                                  or a.get("after_arity") != b.get("after_arity")),
                 "unified_pattern": [s.strip()[:78] for s in au.before_stmts_pattern] if au else [],
             })
 
@@ -147,12 +151,16 @@ def main(argv: list[str] | None = None) -> int:
     d = probe(pathlib.Path(ns.repos_dir), [parse(w) for w in ns.witness],
               [parse(t) for t in ns.target] or [parse(w) for w in ns.witness[1:]])
     n_pairs = d["anti_unification_pairs"]
-    verdict = ("ANTI_UNIFICATION_REFUSES_ON_ARY" if n_pairs and all(not p["unified"] for p in n_pairs)
+    # 2026-12-02: renamed from ANTI_UNIFICATION_REFUSES_ON_ARY. The operator now searches
+    # variable-arity cores; "refuses on arity" asserted a cause the probe cannot know. The
+    # verdict reports the measurement only: no pair unified.
+    verdict = ("NO_PAIRS_UNIFIED" if n_pairs and all(not p["unified"] for p in n_pairs)
                else "SOME_PAIRS_UNIFIED" if n_pairs else "SINGLE_WITNESS_ONLY")
     d["verdict"] = verdict
-    d["reading"] = ("the composition operator, not the number of exposures, decides: with mismatched "
-                    "statement arity two witnesses cannot be generalized at all"
-                    if verdict == "ANTI_UNIFICATION_REFUSES_ON_ARY" else
+    d["reading"] = ("no pair of witnesses anti-unified on this corpus -- the operator returned None "
+                    "for every pair; whether that is correct (the fixes share no core) or a defect "
+                    "needs the operator's own refusal reasons, which it does not yet report"
+                    if verdict == "NO_PAIRS_UNIFIED" else
                     "at least one pair unified -- check whether it then applied cross-commit before "
                     "crediting it; a unified rule that never fires is still no capability")
     payload = json.dumps(d, indent=1, sort_keys=True) + "\n"

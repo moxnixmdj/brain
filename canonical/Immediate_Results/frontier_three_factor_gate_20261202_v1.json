@@ -1,0 +1,556 @@
+{
+ "authority": "NONE__PRODUCER_RUN_SANDBOX",
+ "axes": [
+  {
+   "factors": {
+    "coverage": {
+     "counted": true,
+     "note": "55.8% of 128 judged tasks get >=1 candidate",
+     "receipt": "canonical/action_intents/WHERE_THE_SWE_BENCH_LOSS_IS_20261124_V1.json",
+     "receipt_exists": true,
+     "value": 0.558
+    },
+    "found": {
+     "counted": true,
+     "note": "5/128 tasks resolve; 0.039/0.558 = 0.070 of covered tasks",
+     "receipt": "canonical/action_intents/WHERE_THE_SWE_BENCH_LOSS_IS_20261124_V1.json",
+     "receipt_exists": true,
+     "value": 0.07
+    },
+    "sound": {
+     "counted": true,
+     "note": "referee re-runs the task's own tests; no false successes claimed",
+     "receipt": "canonical/action_intents/WHERE_THE_SWE_BENCH_LOSS_IS_20261124_V1.json",
+     "receipt_exists": true,
+     "value": 1.0
+    }
+   },
+   "frontier": {
+    "label": "SWE-bench Pro V2, 642 tasks",
+    "source": "arXiv 2610.24206 board snapshot Nov 2026",
+    "value": 0.994
+   },
+   "id": "swe_resolve_real_distribution",
+   "product": 0.039060000000000004,
+   "provenance": "REAL_UNMODIFIED_TASKS",
+   "question": "Resolve a real repository issue under the issue's own tests",
+   "shortfall_x": 25.4,
+   "verdict": "GAP",
+   "why": "product 0.0391 < frontier 0.994; shortfall x25.4"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "found": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "sound": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    }
+   },
+   "frontier": {
+    "label": "HARD-51, 51 tasks",
+    "source": "arXiv 2610.24206 board snapshot Nov 2026",
+    "value": 0.98
+   },
+   "id": "swe_hard51",
+   "provenance": "NO_MEASUREMENT",
+   "question": "HARD-51 hard coding tasks",
+   "verdict": "FORFEIT",
+   "why": "no measured coverage, found, sound with an existing receipt; unknown is not competitive"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "found": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "sound": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    }
+   },
+   "frontier": {
+    "label": "Terminal-Bench 4.1, 66 tasks",
+    "source": "tbench.ai board Nov 2026",
+    "value": 0.712
+   },
+   "id": "terminal_bench_41",
+   "provenance": "NO_MEASUREMENT",
+   "question": "Terminal / sysadmin tasks",
+   "verdict": "FORFEIT",
+   "why": "no measured coverage, found, sound with an existing receipt; unknown is not competitive"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "found": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "sound": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    }
+   },
+   "frontier": {
+    "label": "OSWorld-Verified (harness-mechanism agent)",
+    "source": "arXiv 2611.36988 Nov 2026; board 0.861 Oct 2026",
+    "value": 0.935
+   },
+   "id": "osworld_computer_use",
+   "provenance": "NO_MEASUREMENT",
+   "question": "Desktop computer-use workflows",
+   "verdict": "FORFEIT",
+   "why": "no measured coverage, found, sound with an existing receipt; unknown is not competitive"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": true,
+     "note": "whole-repo candidate scan; every candidate was in one file",
+     "receipt": "canonical/action_intents/WHERE_THE_SWE_BENCH_LOSS_IS_20261124_V1.json",
+     "receipt_exists": true,
+     "value": 1.0
+    },
+    "found": {
+     "counted": true,
+     "note": "expert file rank-1 40.0% (42.8% with organ), rank-10 83.8%, 500 tasks",
+     "receipt": "canonical/action_intents/WHERE_THE_SWE_BENCH_LOSS_IS_20261124_V1.json",
+     "receipt_exists": true,
+     "value": 0.4
+    },
+    "sound": {
+     "counted": true,
+     "note": "ranking judged against the expert patch, not self-reported",
+     "receipt": "canonical/action_intents/WHERE_THE_SWE_BENCH_LOSS_IS_20261124_V1.json",
+     "receipt_exists": true,
+     "value": 1.0
+    }
+   },
+   "frontier": {
+    "label": "LocAgent-class file-level rank-1 (vendor)",
+    "source": "vendor numbers Nov 2026",
+    "value": 0.927
+   },
+   "id": "fault_localization",
+   "product": 0.4,
+   "provenance": "REAL_UNMODIFIED_TASKS",
+   "question": "Rank the file the expert patch touches rank-1",
+   "shortfall_x": 2.3,
+   "verdict": "GAP",
+   "why": "product 0.4000 < frontier 0.927; shortfall x2.3"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": true,
+     "note": "3/6 cross-commit applications fire at shape level (re-run 2026-12-02)",
+     "receipt": "canonical/Immediate_Results/one_or_two_witness_generalization_probe_20261202_rerun_v1.json",
+     "receipt_exists": true,
+     "value": 0.5
+    },
+    "found": {
+     "counted": true,
+     "note": "0/3 fired applications verified; 2 NO_EFFECT, 1 REGRESSION (1->4 failures)",
+     "receipt": "canonical/Immediate_Results/transfer_correctness_probe_20261202_v1.json",
+     "receipt_exists": true,
+     "value": 0.0
+    },
+    "sound": {
+     "counted": true,
+     "note": "graded by the target commit's own tests, unpatched-fails confirmed first",
+     "receipt": "canonical/Immediate_Results/transfer_correctness_probe_20261202_v1.json",
+     "receipt_exists": true,
+     "value": 1.0
+    }
+   },
+   "frontier": {
+    "label": "no published zero-parameter closed-loop equivalent; the honest bar is >=1 reproducible verified transfer",
+    "source": "research sweep 2026-12-02 (HSE/MemGovern/Probe/Tycho)",
+    "value": null
+   },
+   "id": "instant_learning_cross_bug_transfer",
+   "product": 0.0,
+   "provenance": "REAL_UNMODIFIED_TASKS",
+   "question": "A skill lifted from one verified fix repairs a DIFFERENT commit's bug under that commit's own tests",
+   "verdict": "GAP",
+   "why": "product 0.0000 = 0 against a bar of >=1 verified instance"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": true,
+     "note": "all 6 protocol operations instantiated, 36/36",
+     "receipt": "canonical/verification/MEME_PROTOCOL_BENCH_V1_SCORECARD_20261126.json",
+     "receipt_exists": true,
+     "value": 1.0
+    },
+    "found": {
+     "counted": true,
+     "note": "36/36 pass vs flat-retrieval control 12/36; re-run 2026-12-02 reproduced",
+     "receipt": "canonical/verification/MEME_PROTOCOL_BENCH_V1_SCORECARD_20261126.json",
+     "receipt_exists": true,
+     "value": 1.0
+    },
+    "sound": {
+     "counted": true,
+     "note": "judged by a from-scratch semi-naive evaluator; liar controls caught (discrimination 0.833, 20 false-success claims refused)",
+     "receipt": "canonical/verification/MEME_PROTOCOL_BENCH_V1_SCORECARD_20261126.json",
+     "receipt_exists": true,
+     "value": 1.0
+    }
+   },
+   "frontier": {
+    "label": "MEME Cas 0.03 / Abs 0.01 mean across six systems",
+    "source": "arXiv 2605.12477",
+    "value": 0.03
+   },
+   "id": "dependency_memory_meme",
+   "limits": "n=36, producer-run, self-written oracle. Ahead on a small honest sample.",
+   "product": 1.0,
+   "provenance": "REAL_PROTOCOL_INSTANCES",
+   "question": "Dependency-correct memory ops (cascade, absence, aggregation, tracking, deletion, exact recall)",
+   "verdict": "PARITY_AHEAD",
+   "why": "product 1.0000 >= frontier 0.03"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": true,
+     "note": "one environment, one document, goal observed",
+     "receipt": "canonical/verification/THE_GAP_CLOSES_THE_LOOP_20261124_V1.json",
+     "receipt_exists": true,
+     "value": 1.0
+    },
+    "found": {
+     "counted": true,
+     "note": "learn 55.3 ms, recall 0.3 ms; prose-only control refused",
+     "receipt": "canonical/verification/THE_GAP_CLOSES_THE_LOOP_20261124_V1.json",
+     "receipt_exists": true,
+     "value": 1.0
+    },
+    "sound": {
+     "counted": true,
+     "note": "0 model calls, 0 stored parameters, 0 network at run time",
+     "receipt": "canonical/verification/THE_GAP_CLOSES_THE_LOOP_20261124_V1.json",
+     "receipt_exists": true,
+     "value": 1.0
+    }
+   },
+   "frontier": {
+    "label": "no comparable one-shot closed loop published (test-time training and ICL are transient; fast-weight retention is an open problem)",
+    "source": "research sweep 2026-12-02 (uTTT arXiv 2610.05484, FwPKM 2601.00671)",
+    "value": null
+   },
+   "id": "single_exposure_learning_loop",
+   "product": 1.0,
+   "provenance": "REAL_UNMODIFIED_TASKS",
+   "question": "Learn a procedure from ONE external document and recall it verifiably",
+   "verdict": "MECHANISM_LEAD_UNRANKED",
+   "why": "measured closed loop with no published equivalent; not a benchmark parity claim"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": true,
+     "note": "whole verified surface",
+     "receipt": "canonical/verification/BRAIN_UNIFIED_MODEL_V1_VERIFICATION_20261020.json",
+     "receipt_exists": true,
+     "value": 1.0
+    },
+    "found": {
+     "counted": true,
+     "note": "$0.00, 0 model calls -- structural: no model on the path",
+     "receipt": "canonical/verification/BRAIN_UNIFIED_MODEL_V1_VERIFICATION_20261020.json",
+     "receipt_exists": true,
+     "value": 0.0
+    },
+    "sound": {
+     "counted": true,
+     "note": "38/38 model checks pass",
+     "receipt": "canonical/verification/BRAIN_UNIFIED_MODEL_V1_VERIFICATION_20261020.json",
+     "receipt_exists": true,
+     "value": 1.0
+    }
+   },
+   "frontier": {
+    "label": "$1.46-$52.09 per solved terminal task",
+    "source": "Terminal-Bench 4.1 board rows Nov 2026",
+    "value": 1.46
+   },
+   "id": "cost_per_verified_action",
+   "product": null,
+   "provenance": "STRUCTURAL",
+   "question": "Spend per verified answer",
+   "verdict": "STRUCTURAL_ADVANTAGE",
+   "why": "advantage is structural (no model on the path), not a benchmark run"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": true,
+     "note": "memory aggregate + query + protocol ops",
+     "receipt": "canonical/verification/MEME_PROTOCOL_BENCH_V1_SCORECARD_20261126.json",
+     "receipt_exists": true,
+     "value": 1.0
+    },
+    "found": {
+     "counted": true,
+     "note": "query 8 us, aggregate 94 us, 36 protocol instances in 4.7 ms",
+     "receipt": "canonical/verification/MEME_PROTOCOL_BENCH_V1_SCORECARD_20261126.json",
+     "receipt_exists": true,
+     "value": 1.0
+    },
+    "sound": {
+     "counted": true,
+     "note": "same runs judge correctness",
+     "receipt": "canonical/verification/MEME_PROTOCOL_BENCH_V1_SCORECARD_20261126.json",
+     "receipt_exists": true,
+     "value": 1.0
+    }
+   },
+   "frontier": {
+    "label": "seconds per agent step (frontier agents)",
+    "source": "board runtimes Nov 2026",
+    "value": null
+   },
+   "id": "narrow_op_latency",
+   "product": null,
+   "provenance": "STRUCTURAL",
+   "question": "Latency of a verified memory/knowledge op",
+   "verdict": "STRUCTURAL_ADVANTAGE",
+   "why": "advantage is structural (no model on the path), not a benchmark run"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": true,
+     "note": "all gates, all engines",
+     "receipt": "canonical/verification/BRAIN_UNIFIED_MODEL_V1_VERIFICATION_20261020.json",
+     "receipt_exists": true,
+     "value": 1.0
+    },
+    "found": {
+     "counted": true,
+     "note": "38/38 checks, ALL_GATES_PASS",
+     "receipt": "canonical/verification/BRAIN_UNIFIED_MODEL_V1_VERIFICATION_20261020.json",
+     "receipt_exists": true,
+     "value": 1.0
+    },
+    "sound": {
+     "counted": true,
+     "note": "negative controls refused; digest recomputes; byte-identical recompile",
+     "receipt": "canonical/verification/BRAIN_UNIFIED_MODEL_V1_VERIFICATION_20261020.json",
+     "receipt_exists": true,
+     "value": 1.0
+    }
+   },
+   "frontier": {
+    "label": "LLM judges and vendor harnesses; vericoding kernels exist but are not general agent practice",
+    "source": "CAPABILITY_VS_FRONTIER_20261126.md",
+    "value": null
+   },
+   "id": "verification_integrity",
+   "product": null,
+   "provenance": "STRUCTURAL",
+   "question": "Fail-closed verdicts with witnesses, re-runnable at zero cost",
+   "verdict": "STRUCTURAL_ADVANTAGE",
+   "why": "advantage is structural (no model on the path), not a benchmark run"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "found": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "sound": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    }
+   },
+   "frontier": {
+    "label": "LongMemEval 95.60% / LoCoMo 93.60%",
+    "source": "arXiv 2608.29606",
+    "value": 0.956
+   },
+   "id": "conversational_memory",
+   "provenance": "NO_MEASUREMENT",
+   "question": "Long-horizon conversational memory QA",
+   "verdict": "FORFEIT",
+   "why": "no measured coverage, found, sound with an existing receipt; unknown is not competitive"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "found": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "sound": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    }
+   },
+   "frontier": {
+    "label": "GPQA Diamond",
+    "source": "trackers Nov 2026",
+    "value": 0.96
+   },
+   "id": "phd_science_qa",
+   "provenance": "NO_MEASUREMENT",
+   "question": "GPQA Diamond science QA",
+   "verdict": "FORFEIT",
+   "why": "no measured coverage, found, sound with an existing receipt; unknown is not competitive"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "found": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "sound": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    }
+   },
+   "frontier": {
+    "label": "HLE with tools",
+    "source": "tracker Nov 2026",
+    "value": 0.732
+   },
+   "id": "hle_tools",
+   "provenance": "NO_MEASUREMENT",
+   "question": "Humanity's Last Exam with tools",
+   "verdict": "FORFEIT",
+   "why": "no measured coverage, found, sound with an existing receipt; unknown is not competitive"
+  },
+  {
+   "factors": {
+    "coverage": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "found": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    },
+    "sound": {
+     "counted": false,
+     "note": "",
+     "receipt": null,
+     "receipt_exists": false,
+     "value": null
+    }
+   },
+   "frontier": {
+    "label": "ARC-AGI-3 CONTESTED (vendor mirror 81.2% vs independent tracker top 7.78%)",
+    "source": "BenchLM/ARC boards Nov 2026; Tycho arXiv 2607.28287 RHAE 88-100",
+    "value": 0.812
+   },
+   "id": "arc_agi_3_interactive",
+   "provenance": "NO_MEASUREMENT",
+   "question": "Learn an unfamiliar interactive game's mechanics and win",
+   "verdict": "FORFEIT",
+   "why": "no measured coverage, found, sound with an existing receipt; unknown is not competitive"
+  }
+ ],
+ "cost": {
+  "cost_usd": 0.0,
+  "model_calls": 0,
+  "parameters_written_to_weights": 0
+ },
+ "formula": "P_real(pass) = P(x in G) * P(found | x in G, T) * P(sound | found)",
+ "reading": "GAP axes name the factor to move; FORFEIT axes have no receipt and claim nothing; STRUCTURAL_ADVANTAGE axes are won by mechanism, not by a benchmark run; no verdict in this document may be quoted without its receipt existing on disk.",
+ "schema": "BRAIN_FRONTIER_THREE_FACTOR_GATE_V1",
+ "tally": {
+  "FORFEIT": 7,
+  "GAP": 3,
+  "MECHANISM_LEAD_UNRANKED": 1,
+  "PARITY_AHEAD": 1,
+  "STRUCTURAL_ADVANTAGE": 3
+ }
+}

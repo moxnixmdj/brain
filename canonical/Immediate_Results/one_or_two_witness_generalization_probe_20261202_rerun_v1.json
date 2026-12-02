@@ -1,0 +1,177 @@
+{
+ "anti_unification_pairs": [
+  {
+   "arity_after": [
+    1,
+    1
+   ],
+   "arity_before": [
+    2,
+    1
+   ],
+   "arity_differs": true,
+   "refusal_reason": "OPERATOR_RETURNED_NONE__CAUSE_NOT_REPORTED",
+   "unified": false,
+   "unified_pattern": [],
+   "witnesses": [
+    "click@05f6fd0df",
+    "click@c53d3732b"
+   ]
+  },
+  {
+   "arity_after": [
+    1,
+    4
+   ],
+   "arity_before": [
+    2,
+    3
+   ],
+   "arity_differs": true,
+   "refusal_reason": "OPERATOR_RETURNED_NONE__CAUSE_NOT_REPORTED",
+   "unified": false,
+   "unified_pattern": [],
+   "witnesses": [
+    "click@05f6fd0df",
+    "werkzeug@051fd6635"
+   ]
+  },
+  {
+   "arity_after": [
+    1,
+    4
+   ],
+   "arity_before": [
+    1,
+    3
+   ],
+   "arity_differs": true,
+   "refusal_reason": "OPERATOR_RETURNED_NONE__CAUSE_NOT_REPORTED",
+   "unified": false,
+   "unified_pattern": [],
+   "witnesses": [
+    "click@c53d3732b",
+    "werkzeug@051fd6635"
+   ]
+  }
+ ],
+ "cross_commit_applications": [
+  {
+   "byte_delta_vs_real_fix": null,
+   "skill_from": "click@05f6fd0df",
+   "target": "werkzeug@884437aef",
+   "unifies": false
+  },
+  {
+   "byte_delta_vs_real_fix": -3443,
+   "skill_from": "click@c53d3732b",
+   "target": "werkzeug@884437aef",
+   "unifies": true
+  },
+  {
+   "byte_delta_vs_real_fix": null,
+   "skill_from": "werkzeug@051fd6635",
+   "target": "werkzeug@884437aef",
+   "unifies": false
+  },
+  {
+   "byte_delta_vs_real_fix": -29096,
+   "skill_from": "click@05f6fd0df",
+   "target": "click@fc518e412",
+   "unifies": true
+  },
+  {
+   "byte_delta_vs_real_fix": -29874,
+   "skill_from": "click@c53d3732b",
+   "target": "click@fc518e412",
+   "unifies": true
+  },
+  {
+   "byte_delta_vs_real_fix": null,
+   "skill_from": "werkzeug@051fd6635",
+   "target": "click@fc518e412",
+   "unifies": false
+  }
+ ],
+ "lifts": [
+  {
+   "after_arity": 1,
+   "after_template": [
+    "return (_H0_, _H1_ or '')"
+   ],
+   "before_arity": 2,
+   "before_pattern": [
+    "if _H1_ is None:\n    return None",
+    "return (_H0_, _H1_)"
+   ],
+   "file": "src/click/core.py",
+   "hole_types": {
+    "_H0_": "expr",
+    "_H1_": "expr",
+    "_H2_": "ident",
+    "_H3_": "ident"
+   },
+   "lift": "OK",
+   "param_holes": [],
+   "unbound_foreign_idents": [],
+   "witness": "click@05f6fd0df"
+  },
+  {
+   "after_arity": 1,
+   "after_template": [
+    "_H0_"
+   ],
+   "before_arity": 1,
+   "before_pattern": [
+    "_H0_ is not None"
+   ],
+   "file": "src/click/core.py",
+   "hole_types": {
+    "_H0_": "ident"
+   },
+   "lift": "OK",
+   "param_holes": [],
+   "unbound_foreign_idents": [],
+   "witness": "click@c53d3732b"
+  },
+  {
+   "after_arity": 4,
+   "after_template": [
+    "if _H7_ is not None:\n    return f'{_H5_} {_H7_}'",
+    "if not _H8_.parameters:\n    return _H5_",
+    "if _H8_.type == 'digest':\n    _H9_ = []\n    for _H10_, _H11_ in _H4_:\n        ",
+    "return f'{_H5_} {_H2_}'"
+   ],
+   "before_arity": 3,
+   "before_pattern": [
+    "if _H7_ is not None:\n    return f'{_H5_} {_H7_}'",
+    "if _H8_.type == 'digest':\n    _H9_ = []\n    for _H10_, _H11_ in _H4_:\n        ",
+    "return f'{_H5_} {_H2_}'"
+   ],
+   "file": "src/werkzeug/datastructures/auth.py",
+   "hole_types": {
+    "_H0_": "expr",
+    "_H10_": "ident",
+    "_H11_": "ident",
+    "_H12_": "ident",
+    "_H13_": "ident",
+    "_H1_": "expr",
+    "_H2_": "expr",
+    "_H3_": "expr",
+    "_H4_": "expr",
+    "_H5_": "expr",
+    "_H6_": "expr",
+    "_H7_": "expr",
+    "_H8_": "ident",
+    "_H9_": "ident"
+   },
+   "lift": "OK",
+   "param_holes": [],
+   "unbound_foreign_idents": [],
+   "witness": "werkzeug@051fd6635"
+  }
+ ],
+ "reading": "no pair of witnesses anti-unified on this corpus -- the operator returned None for every pair; whether that is correct (the fixes share no core) or a defect needs the operator's own refusal reasons, which it does not yet report",
+ "schema": "BRAIN_ONE_OR_TWO_WITNESS_GENERALIZATION_PROBE_V1",
+ "verdict": "NO_PAIRS_UNIFIED"
+}
