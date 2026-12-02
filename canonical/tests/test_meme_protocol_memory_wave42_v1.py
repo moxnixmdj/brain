@@ -42,8 +42,8 @@ class TestTheThreeMissingOperations(unittest.TestCase):
     def test_01_the_module_names_its_schema_and_passes_its_own_six_checks(self):
         report = module_self_check()
         self.assertEqual(report["schema"], SCHEMA)
-        self.assertEqual(report["checks"], 8)
-        self.assertEqual(report["passed"], 8, report)
+        self.assertEqual(report["checks"], 10)
+        self.assertEqual(report["passed"], 10, report)
 
     def test_02_an_aggregate_is_exact_while_every_contribution_is_live(self):
         mem = DependencyMemory()
@@ -167,6 +167,21 @@ class TestTheThreeMissingOperations(unittest.TestCase):
                          "one supporting proof survived")
         mem.retract("proj-b", "ready", "yes")
         self.assertEqual(mem.query("proj", "status")["status"], ABSENCE_SUPPORT_INVALIDATED)
+
+    def test_09b_first_order_variables_join_and_retract_with_provenance(self):
+        rules = [
+            Rule("ancestor", ("?x", "ancestor", "?z"),
+                 [("?x", "parent", "?y"), ("?y", "parent", "?z")]),
+        ]
+        premises = {("ada", "parent", "bea"), ("bea", "parent", "cy")}
+        mem = DependencyMemory()
+        mem.add_rule(rules[0].rule_id, rules[0].head, rules[0].body)
+        for fact in sorted(premises):
+            mem.assert_premise(*fact)
+        self.assertEqual(mem.query("ada", "ancestor")["values"], ["cy"])
+        self.assertIn(("ada", "ancestor", "cy"), reference_fixpoint(premises, rules))
+        mem.retract("bea", "parent", "cy")
+        self.assertEqual(mem.query("ada", "ancestor")["status"], ABSENCE_SUPPORT_INVALIDATED)
 
 
 class TestTheIncrementalStoreAgainstAFromScratchOracle(unittest.TestCase):

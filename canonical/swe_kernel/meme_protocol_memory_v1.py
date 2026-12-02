@@ -26,8 +26,8 @@ Those three gaps are the difference between "a fact was deleted" and "a question
 Design (composes, does not re-implement):
   * the fact store, the Why-Provenance polynomials and cascade retraction stay in
     `SemiringProvenanceJTMSMemory`; this module never touches a polynomial directly;
-  * a ground rule layer (`add_rule`) saturates incrementally -- only rules whose body mentions a
-    changed triple are re-evaluated -- and is checked against `reference_fixpoint`, a from-scratch
+  * a first-order Datalog rule layer (`add_rule`) saturates incrementally -- only rules whose body
+    unifies with a changed triple are re-evaluated -- and is checked against `reference_fixpoint`, a from-scratch
     semi-naive evaluator written *without* the incremental bookkeeping, so the incremental answer
     can be wrong in a way the test would see;
   * aggregates are maintained as a Z-set of contributions (`+1` on establish, `-1` on retract) and
@@ -78,12 +78,55 @@ def _witness(*parts: str) -> str:
 
 @dataclass
 class Rule:
-    """A ground rule `head <- body`. Ground because this memory is propositional, and saying so is
-    cheaper than pretending it does unification."""
+    """A Datalog-style rule `head <- body`.
+
+    Terms beginning with ``?`` are universally quantified variables.  All other
+    terms are literals.  Keeping variables in the same triple form as facts lets
+    the existing provenance store retain one witness polynomial per grounded
+    derivation instead of adding a second memory implementation.
+    """
 
     rule_id: str
     head: Triple
     body: Tuple[Triple, ...]
+
+
+def _is_variable(term: str) -> bool:
+    return isinstance(term, str) and term.startswith("?") and len(term) > 1
+
+
+def _unify_pattern(pattern: Triple, fact: Triple, bindings: Dict[str, str]) -> Dict[str, str] | None:
+    """Unify one first-order triple pattern with one ground fact.
+
+    This is deliberately directional: variables occur only in the rule pattern,
+    while stored facts remain ordinary strings.  Repeated variables must bind to
+    one value, which is the constraint that makes joins such as
+    ``(?x, parent, ?y), (?y, parent, ?z)`` meaningful.
+    """
+    out = dict(bindings)
+    for token, value in zip(pattern, fact):
+        if _is_variable(token):
+            known = out.get(token)
+            if known is None:
+                out[token] = value
+            elif known != value:
+                return None
+        elif token != value:
+            return None
+    return out
+
+
+def _instantiate(pattern: Triple, bindings: Dict[str, str]) -> Triple | None:
+    values: list[str] = []
+    for token in pattern:
+        if _is_variable(token):
+            value = bindings.get(token)
+            if value is None:
+                return None
+            values.append(value)
+        else:
+            values.append(token)
+    return tuple(values)  # type: ignore[return-value]
 
 
 @dataclass
@@ -173,42 +216,85 @@ class DependencyMemory:
         return {"rule_id": rule_id, "fired": fired}
 
     def _rules_touching(self, touched: Set[Triple]) -> List[Rule]:
-        return [r for r in self.rules.values() if touched & (set(r.body) | {r.head})]
+        """Return rules whose body can unify with a changed fact.
+
+        A ground equality check would miss the whole first-order extension: a
+        change to ``(ada, role, engineer)`` must wake ``(?person, role,
+        engineer)``.  Rules without a matching changed fact are still evaluated
+        when installed, because `add_rule` supplies their body patterns as the
+        initial frontier.
+        """
+        selected: list[Rule] = []
+        for rule in self.rules.values():
+            if any(_unify_pattern(pattern, fact, {}) is not None
+                   for pattern in rule.body for fact in touched):
+                selected.append(rule)
+        return selected
+
+    def _rule_instances(self, rule: Rule) -> Iterable[Tuple[Triple, Tuple[Triple, ...]]]:
+        """Yield concrete `(head, body)` proof instances for one rule.
+
+        The join is small and deterministic: body atoms are processed in their
+        declared order and every candidate comes from the current established
+        store.  A relation join therefore expands a grammar of rules rather
+        than routing through a task-name table.
+        """
+        known = sorted(self._established())
+        states: list[Tuple[Dict[str, str], Tuple[Triple, ...]]] = [(dict(), tuple())]
+        for pattern in rule.body:
+            next_states: list[Tuple[Dict[str, str], Tuple[Triple, ...]]] = []
+            for bindings, grounded_body in states:
+                for fact in known:
+                    joined = _unify_pattern(pattern, fact, bindings)
+                    if joined is not None:
+                        next_states.append((joined, grounded_body + (fact,)))
+            states = next_states
+            if not states:
+                return
+        for bindings, grounded_body in states:
+            head = _instantiate(rule.head, bindings)
+            if head is not None:
+                yield head, grounded_body
 
     def _saturate(self, *, touched: Set[Triple], max_rounds: int = 64) -> int:
-        """Re-evaluate only the rules whose body or head mentions a changed triple, to a fixpoint."""
+        """Semi-naively materialize grounded first-order rule instances.
+
+        Retraction is handled by the provenance JTMS before this routine runs.
+        On assertion, each new support polynomial is propagated until no head
+        changes.  The same rule can yield many heads and many alternative proofs
+        for one head; neither is discarded merely because the symbolic rule has
+        been seen before.
+        """
         derived = 0
         frontier: Set[Triple] = set(touched)
-        seen: Set[Triple] = set()
+        pending_rules: List[Rule] = list(self.rules.values())
         for _ in range(max_rounds):
-            pending = self._rules_touching(frontier)
+            if frontier:
+                pending_rules = self._rules_touching(frontier) or pending_rules
             new_touched: Set[Triple] = set()
-            for rule in pending:
-                key = rule.head
-                if key in seen:
-                    continue
-                if not self._body_supported(rule.body):
-                    continue
-                before = self.store.provenance_poly.get(rule.head, frozenset())
-                info = self.store.derive_fact(rule.head, body_triples=list(rule.body))
-                if not info.get("derived"):
-                    continue
-                after = self.store.provenance_poly.get(rule.head, frozenset())
-                if after != before:
-                    derived += 1
-                    new_touched.add(rule.head)
-                    # a new fact is a contribution to any aggregate over its relation
-                    for spec in self.aggregates.values():
-                        if spec.rel == rule.head[1]:
-                            self.contributions.setdefault(rule.head, set())
+            for rule in pending_rules:
+                for head, grounded_body in self._rule_instances(rule):
+                    before = self.store.provenance_poly.get(head, frozenset())
+                    info = self.store.derive_fact(head, body_triples=grounded_body)
+                    if not info.get("derived"):
+                        continue
+                    after = self.store.provenance_poly.get(head, frozenset())
+                    if after != before:
+                        derived += 1
+                        new_touched.add(head)
+                        for spec in self.aggregates.values():
+                            if spec.rel == head[1]:
+                                self.contributions.setdefault(head, set())
             if not new_touched:
                 break
-            seen |= frontier & set()
             frontier = new_touched
+            pending_rules = self._rules_touching(frontier)
         return derived
 
     def _body_supported(self, body: Sequence[Triple]) -> bool:
-        return all(self.store.provenance_poly.get(t) for t in body)
+        """Compatibility helper for callers that ask whether a rule has a proof."""
+        probe = Rule("_support_probe", ("_", "_", "_"), tuple(body))
+        return any(True for _ in self._rule_instances(probe))
 
     # ------------------------------------------------------------------ aggregates (Z-set)
 
@@ -409,11 +495,23 @@ def reference_fixpoint(
     known: Set[Triple] = set(premises)
     for _ in range(depth):
         added: Set[Triple] = set()
+        ordered = sorted(known)
         for rule in rule_list:
-            if rule.head in known:
-                continue
-            if all(b in known for b in rule.body):
-                added.add(rule.head)
+            states: list[Dict[str, str]] = [dict()]
+            for pattern in rule.body:
+                next_states: list[Dict[str, str]] = []
+                for bindings in states:
+                    for fact in ordered:
+                        joined = _unify_pattern(pattern, fact, bindings)
+                        if joined is not None:
+                            next_states.append(joined)
+                states = next_states
+                if not states:
+                    break
+            for bindings in states:
+                head = _instantiate(rule.head, bindings)
+                if head is not None and head not in known:
+                    added.add(head)
         if not added:
             break
         known |= added
@@ -456,6 +554,17 @@ def self_check() -> Dict[str, Any]:
     blocked.add_rule("needs-two", ("o", "ok", "yes"), [("o", "a", "1"), ("o", "b", "2")])
     blocked.assert_premise("o", "a", "1")
     ok.append(blocked.query("o", "ok")["status"] == UNKNOWN_UPSTREAM_SUPERSEDED)
+    first_order = DependencyMemory()
+    first_order.add_rule(
+        "ancestor-step",
+        ("?x", "ancestor", "?z"),
+        [("?x", "parent", "?y"), ("?y", "parent", "?z")],
+    )
+    first_order.assert_premise("ada", "parent", "bea")
+    first_order.assert_premise("bea", "parent", "cy")
+    ok.append(first_order.query("ada", "ancestor")["values"] == ["cy"])
+    first_order.retract("bea", "parent", "cy")
+    ok.append(first_order.query("ada", "ancestor")["status"] == ABSENCE_SUPPORT_INVALIDATED)
     capped = DependencyMemory()
     capped.declare_aggregate("total", "cost", lambda vs: sum(int(v) for v in vs), empty=0)
     capped.add_rule("quoted", ("acct", "cost", "30"), [("quote", "amount", "30")])

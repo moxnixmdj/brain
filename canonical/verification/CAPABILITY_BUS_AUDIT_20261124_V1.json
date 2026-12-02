@@ -25,20 +25,21 @@
   "harbor_swe_zero_model_agent_v1",
   "weight_space_fuel_v1",
   "experience_corpus_training_readiness_v1",
-  "wave53_54_unified_capability_bus_and_leapfrog_v1"
+  "wave53_54_unified_capability_bus_and_leapfrog_v1",
+  "unified_instant_kernel_v1"
  ],
- "declared": 29,
+ "declared": 30,
  "failed": [],
- "import_ms_total": 210.86,
+ "import_ms_total": 206.83,
  "plugins": [
   {
    "detail": "self_check passed",
    "entry": "admit",
-   "import_ms": 11.12,
+   "import_ms": 4.19,
    "module": "canonical.swe_kernel.structured_morphism_abstraction_v1",
    "plugin_id": "structured_morphism_abstraction_v1",
    "rung": 1,
-   "self_check_ms": 2.56,
+   "self_check_ms": 4.33,
    "state": "ADMITTED",
    "triggers": [
     "repair.abstract"
@@ -47,11 +48,11 @@
   {
    "detail": "self_check passed",
    "entry": "self_check",
-   "import_ms": 14.11,
+   "import_ms": 8.66,
    "module": "canonical.swe_kernel.single_experience_transfer_v1",
    "plugin_id": "single_experience_transfer_v1",
    "rung": 1,
-   "self_check_ms": 1.83,
+   "self_check_ms": 1.02,
    "state": "ADMITTED",
    "triggers": [
     "repair.transfer.measure"
@@ -60,11 +61,11 @@
   {
    "detail": "self_check passed",
    "entry": "settle_taught_edit",
-   "import_ms": 4.33,
+   "import_ms": 3.49,
    "module": "canonical.swe_kernel.taught_actions.settled_admission_v1",
    "plugin_id": "settled_admission_v1",
    "rung": 1,
-   "self_check_ms": 13.73,
+   "self_check_ms": 6.29,
    "state": "ADMITTED",
    "triggers": [
     "repair.admit.taught"
@@ -73,11 +74,11 @@
   {
    "detail": "self_check passed",
    "entry": "learn_scope",
-   "import_ms": 1.52,
+   "import_ms": 1.61,
    "module": "canonical.swe_kernel.rule_scope_learning_v1",
    "plugin_id": "rule_scope_learning_v1",
    "rung": 1,
-   "self_check_ms": 8.16,
+   "self_check_ms": 8.34,
    "state": "ADMITTED",
    "triggers": [
     "repair.scope"
@@ -86,11 +87,11 @@
   {
    "detail": "self_check passed",
    "entry": "recheck",
-   "import_ms": 0.2,
+   "import_ms": 0.21,
    "module": "canonical.swe_kernel.skill_recheck_v1",
    "plugin_id": "skill_recheck_v1",
    "rung": 1,
-   "self_check_ms": 0.03,
+   "self_check_ms": 0.08,
    "state": "ADMITTED",
    "triggers": [
     "store.recheck"
@@ -99,7 +100,7 @@
   {
    "detail": "self_check passed",
    "entry": "rule_is_applicable",
-   "import_ms": 0.44,
+   "import_ms": 0.48,
    "module": "canonical.tools.invalidation_enforcement_v1",
    "plugin_id": "invalidation_enforcement_v1",
    "rung": 1,
@@ -112,11 +113,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 0.42,
+   "import_ms": 0.4,
    "module": "canonical.tools.what_the_operand_names_cost_v1",
    "plugin_id": "what_the_operand_names_cost_v1",
    "rung": 1,
-   "self_check_ms": 1.35,
+   "self_check_ms": 1.39,
    "state": "ADMITTED",
    "triggers": [
     "repair.alpha_safe"
@@ -125,11 +126,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 0.17,
+   "import_ms": 0.18,
    "module": "canonical.swe_kernel.retained_repair_session_v1",
    "plugin_id": "retained_repair_session_v1",
    "rung": 1,
-   "self_check_ms": 2.25,
+   "self_check_ms": 2.23,
    "state": "ADMITTED",
    "triggers": [
     "repair.session"
@@ -138,11 +139,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 4.23,
+   "import_ms": 4.33,
    "module": "canonical.swe_kernel.concept_library_v1",
    "plugin_id": "concept_library_v1",
    "rung": 1,
-   "self_check_ms": 0.73,
+   "self_check_ms": 0.72,
    "state": "ADMITTED",
    "triggers": [
     "library.egraph"
@@ -164,11 +165,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 0.69,
+   "import_ms": 0.75,
    "module": "canonical.swe_kernel.metamorphic_plugin_v1",
    "plugin_id": "metamorphic_plugin_v1",
    "rung": 1,
-   "self_check_ms": 0.55,
+   "self_check_ms": 0.58,
    "state": "ADMITTED",
    "triggers": [
     "test.metamorphic"
@@ -177,11 +178,11 @@
   {
    "detail": "self_check passed",
    "entry": "rank_violations",
-   "import_ms": 0.51,
+   "import_ms": 0.52,
    "module": "canonical.swe_kernel.violation_attribution_v1",
    "plugin_id": "violation_attribution_v1",
    "rung": 1,
-   "self_check_ms": 0.23,
+   "self_check_ms": 0.2,
    "state": "ADMITTED",
    "triggers": [
     "test.attribute"
@@ -190,11 +191,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 51.11,
+   "import_ms": 54.39,
    "module": "canonical.runtime.swe_typed_plan_v1",
    "plugin_id": "swe_typed_plan_v1",
    "rung": 1,
-   "self_check_ms": 3.65,
+   "self_check_ms": 3.89,
    "state": "ADMITTED",
    "triggers": [
     "plan.swe"
@@ -203,11 +204,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 0.38,
+   "import_ms": 0.49,
    "module": "canonical.runtime.grounded_action_v1",
    "plugin_id": "grounded_action_v1",
    "rung": 1,
-   "self_check_ms": 21.87,
+   "self_check_ms": 21.62,
    "state": "ADMITTED",
    "triggers": [
     "plan.grounded"
@@ -216,7 +217,7 @@
   {
    "detail": "no self_check(): cannot prove itself, never dispatched",
    "entry": "",
-   "import_ms": 0.23,
+   "import_ms": 0.31,
    "module": "canonical.runtime.solve_v1",
    "plugin_id": "solve_v1",
    "rung": 1,
@@ -229,11 +230,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 34.69,
+   "import_ms": 37.97,
    "module": "canonical.swe_kernel.perfect_algorithm_unified_v8",
    "plugin_id": "perfect_algorithm_unified_v8",
    "rung": 1,
-   "self_check_ms": 2.24,
+   "self_check_ms": 2.25,
    "state": "ADMITTED",
    "triggers": [
     "core.loop"
@@ -242,11 +243,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 3.64,
+   "import_ms": 3.84,
    "module": "canonical.runtime.wave41_rung3_proposer_jitrl_continual_flywheel_v1",
    "plugin_id": "wave41_rung3_proposer_jitrl_continual_flywheel_v1",
    "rung": 2,
-   "self_check_ms": 0.36,
+   "self_check_ms": 0.39,
    "state": "ADMITTED",
    "triggers": [
     "propose.rung3"
@@ -255,11 +256,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 0.19,
+   "import_ms": 0.23,
    "module": "canonical.swe_kernel.experiential_strategy_extractor_v1",
    "plugin_id": "experiential_strategy_extractor_v1",
    "rung": 1,
-   "self_check_ms": 0.4,
+   "self_check_ms": 0.44,
    "state": "ADMITTED",
    "triggers": [
     "learn.strategy"
@@ -272,7 +273,7 @@
    "module": "canonical.runtime.ignorance_ledger_v1",
    "plugin_id": "ignorance_ledger_v1",
    "rung": 1,
-   "self_check_ms": 1.12,
+   "self_check_ms": 1.04,
    "state": "ADMITTED",
    "triggers": [
     "learn.curriculum"
@@ -281,11 +282,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 0.22,
+   "import_ms": 0.38,
    "module": "canonical.runtime.experience_v1",
    "plugin_id": "experience_v1",
    "rung": 1,
-   "self_check_ms": 0.5,
+   "self_check_ms": 0.74,
    "state": "ADMITTED",
    "triggers": [
     "learn.experience"
@@ -294,11 +295,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 0.0,
+   "import_ms": 0.01,
    "module": "canonical.runtime.credit_gates_v1",
    "plugin_id": "credit_gates_v1",
    "rung": 1,
-   "self_check_ms": 0.03,
+   "self_check_ms": 0.04,
    "state": "ADMITTED",
    "triggers": [
     "learn.credit"
@@ -307,7 +308,7 @@
   {
    "detail": "no self_check(): cannot prove itself, never dispatched",
    "entry": "",
-   "import_ms": 2.65,
+   "import_ms": 4.2,
    "module": "canonical.runtime.osworld_v21_brain_agent_adapter_v1",
    "plugin_id": "osworld_v21_brain_agent_adapter_v1",
    "rung": 1,
@@ -320,7 +321,7 @@
   {
    "detail": "no self_check(): cannot prove itself, never dispatched",
    "entry": "",
-   "import_ms": 0.48,
+   "import_ms": 0.79,
    "module": "canonical.runtime.osworld_v21_local_qwen_policy_v1",
    "plugin_id": "osworld_v21_local_qwen_policy_v1",
    "rung": 2,
@@ -333,11 +334,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 46.92,
+   "import_ms": 37.29,
    "module": "canonical.swe_kernel.epistemic_computer_agent_v1",
    "plugin_id": "epistemic_computer_agent_v1",
    "rung": 1,
-   "self_check_ms": 0.44,
+   "self_check_ms": 0.79,
    "state": "ADMITTED",
    "triggers": [
     "cua.epistemic"
@@ -346,11 +347,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 0.84,
+   "import_ms": 1.53,
    "module": "canonical.runtime.mysterymechanism_sparse_symbolic_adapter_v2",
    "plugin_id": "mysterymechanism_sparse_symbolic_adapter_v2",
    "rung": 1,
-   "self_check_ms": 192.98,
+   "self_check_ms": 121.71,
    "state": "ADMITTED",
    "triggers": [
     "discover.active"
@@ -359,11 +360,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 18.89,
+   "import_ms": 10.38,
    "module": "canonical.runtime.harbor_swe_zero_model_agent_v1",
    "plugin_id": "harbor_swe_zero_model_agent_v1",
    "rung": 1,
-   "self_check_ms": 36.74,
+   "self_check_ms": 12.28,
    "state": "ADMITTED",
    "triggers": [
     "swe.harbor"
@@ -372,11 +373,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 0.83,
+   "import_ms": 0.72,
    "module": "canonical.tools.weight_space_fuel_v1",
    "plugin_id": "weight_space_fuel_v1",
    "rung": 2,
-   "self_check_ms": 188.37,
+   "self_check_ms": 151.44,
    "state": "ADMITTED",
    "triggers": [
     "weights.readiness"
@@ -385,11 +386,11 @@
   {
    "detail": "self_check passed",
    "entry": "",
-   "import_ms": 0.37,
+   "import_ms": 0.39,
    "module": "canonical.tools.experience_corpus_training_readiness_v1",
    "plugin_id": "experience_corpus_training_readiness_v1",
    "rung": 2,
-   "self_check_ms": 0.14,
+   "self_check_ms": 0.19,
    "state": "ADMITTED",
    "triggers": [
     "weights.corpus"
@@ -398,11 +399,11 @@
   {
    "detail": "self_check passed",
    "entry": "self_check",
-   "import_ms": 11.4,
+   "import_ms": 12.49,
    "module": "canonical.runtime.wave53_54_unified_capability_bus_and_leapfrog_v1",
    "plugin_id": "wave53_54_unified_capability_bus_and_leapfrog_v1",
    "rung": 1,
-   "self_check_ms": 76.06,
+   "self_check_ms": 54.96,
    "state": "ADMITTED",
    "triggers": [
     "bus.unified_leapfrog",
@@ -411,12 +412,28 @@
     "memory.dbsp_hindsight_strata",
     "cua.webmcp_agent_s4"
    ]
+  },
+  {
+   "detail": "self_check passed",
+   "entry": "dispatch",
+   "import_ms": 16.28,
+   "module": "canonical.runtime.unified_instant_kernel_v1",
+   "plugin_id": "unified_instant_kernel_v1",
+   "rung": 1,
+   "self_check_ms": 20.19,
+   "state": "ADMITTED",
+   "triggers": [
+    "kernel.instant",
+    "memory.first_order",
+    "verify.cow_boundary",
+    "petri.checkpoint"
+   ]
   }
  ],
  "schema": "BRAIN_CAPABILITY_BUS_V1_AUDIT",
- "self_check_ms_total": 556.36,
+ "self_check_ms_total": 417.21,
  "states": {
-  "ADMITTED": 26,
+  "ADMITTED": 27,
   "UNVERIFIED": 3
  },
  "unverified": [
