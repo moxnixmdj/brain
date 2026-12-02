@@ -362,12 +362,12 @@ class TestWave53To54UnifiedCapabilityBusAndLeapfrog(unittest.TestCase):
         self.assertEqual(len(plan["plan"]), 4)
         self.assertEqual(plan["tool_sequence"], ["open_door", "talk_to_animal", "talk_to_animal", "return_to_hallway"])
 
-    def test_11_play0_manifest_capability_bus_26_of_29_admitted_and_fail_closed(self) -> None:
-        """Play 0: Manifest CapabilityBus admits 26/29 plugins (0 failed) and refuses unverified triggers."""
+    def test_11_play0_manifest_capability_bus_27_of_30_admitted_and_fail_closed(self) -> None:
+        """Play 0: Manifest CapabilityBus admits 27/30 plugins (0 failed) and refuses unverified triggers."""
         aud = audit_manifest_capability_bus()
         self.assertTrue(aud["pass"])
-        self.assertEqual(aud["declared"], 29)
-        self.assertEqual(aud["admitted_count"], 26)
+        self.assertEqual(aud["declared"], 30)
+        self.assertEqual(aud["admitted_count"], 27)
         self.assertEqual(aud["failed_count"], 0)
         self.assertIn("wave53_54_unified_capability_bus_and_leapfrog_v1", aud["admitted"])
         # Negative control: unverified OSWorld trigger must fail closed
@@ -376,7 +376,7 @@ class TestWave53To54UnifiedCapabilityBusAndLeapfrog(unittest.TestCase):
         # UnifiedModel exposes manifest_audit directly with +0 LOC growth in brain_unified_model_v1.py
         model = load_unified_model()
         via_model = model.unified_capability_bus_op("manifest_audit")
-        self.assertEqual(via_model["admitted_count"], 26)
+        self.assertEqual(via_model["admitted_count"], 27)
 
     def test_12_play1_play2_trigger_keyed_4arm_ablation_beats_edit_keyed(self) -> None:
         """Play 1-2: Failing-condition TriggerKeyedTransferIndex beats EMPTY/RAW/EDIT_KEYED with 0 clean corruptions."""
@@ -522,7 +522,7 @@ class TestWave53To54UnifiedCapabilityBusAndLeapfrog(unittest.TestCase):
         self.assertFalse(gov["terminal_authority"])
         self.assertEqual(gov["authority"], "NONE__PRODUCER_RUN_SANDBOX")
         self.assertGreaterEqual(gov["contradictions_detected"], 1)
-        self.assertEqual(gov["capability_bus_admitted"], 26)
+        self.assertEqual(gov["capability_bus_admitted"], 27)
         self.assertEqual(gov["capability_bus_failed"], 0)
         self.assertTrue(gov["credit_gate_e_process"]["statistically_supported"])
 

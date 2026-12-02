@@ -267,6 +267,18 @@
         "cua.webmcp_agent_s4"
       ],
       "rung": 0
+    },
+    {
+      "plugin_id": "unified_instant_kernel_v1",
+      "module": "canonical.runtime.unified_instant_kernel_v1",
+      "entry": "dispatch",
+      "triggers": [
+        "kernel.instant",
+        "memory.first_order",
+        "verify.cow_boundary",
+        "petri.checkpoint"
+      ],
+      "rung": 0
     }
   ]
 }

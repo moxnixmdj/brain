@@ -33040,8 +33040,8 @@
   "extended_source_index_modules": 707,
   "federated_kernel_engines": 244,
   "harvested_admitted": 0,
-  "harvested_capabilities": 702,
-  "harvested_contract_surfaces": 44,
+  "harvested_capabilities": 703,
+  "harvested_contract_surfaces": 45,
   "harvested_program_surfaces": 658,
   "knowledge_documents": 786,
   "promotion_callable": 31,
@@ -33050,13 +33050,13 @@
   "research_index_records": 7471,
   "routing_tokens": 4116,
   "skills": 18,
-  "source_index_entry_points": 577,
-  "source_index_modules": 2342
+  "source_index_entry_points": 578,
+  "source_index_modules": 2343
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "67d8edef6251e4629e48c7ba9a07b6310069ca5960a4b173008ef052357fc99b"
+  "value": "0a4e88f12570d8006cd53642f696daa1d615cfa76cc617d821da456afb184a53"
  },
  "engines": [
   {
@@ -38187,7 +38187,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "run_protocol",
     "source_path": "canonical/swe_kernel/meme_protocol_memory_v1.py",
-    "source_sha256": "f0070993f3d4d5fbbe706ca4a1d089895231596a3ae4e180485963abfc711903"
+    "source_sha256": "86a19bff9ea01b4249bf292463934215f7504cead885e5b4bf9d7bcf743761c5"
    },
    "summary": "Answers the three MEME protocol operations the semiring store could not: exact Z-set aggregates that refuse to report a total over a set that lost a member, rename tracking that carries derived facts and poisons the stale name, and absence for a rule that never fired; scored by a six-operation bench judged by a from-scratch fixpoint oracle.",
    "triggers": [
@@ -94703,7 +94703,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "671bc0d1138e4586faa347ca9c1e3fc7014d092f82b61765ac6f18fe29bb3f4e",
+   "sha256": "448c600b4dcca6d99814df1d0f6a716161937fe32421b1ecd420d3012deb3e8e",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "triggers": [
     "brain",
@@ -96240,6 +96240,28 @@
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
+   "entrypoint": "run",
+   "id": "canonical.runtime.unified_instant_kernel_v1.hidden.v1",
+   "invocation": "contract",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/runtime/unified_instant_kernel_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "29c3448f2d92dcfe216e1390a9dd3d46795ce42582ea21d993fcf3c8a0b69d8f",
+   "summary": "Small deterministic hot path for local observation, synthesis, verification, and memory.",
+   "triggers": [
+    "unified",
+    "instant",
+    "kernel"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": true,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
    "entrypoint": "main",
    "id": "canonical.runtime.universal_epistemic_kernel_v1.hidden.v1",
    "invocation": "cli",
@@ -97346,7 +97368,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/meme_protocol_memory_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "f0070993f3d4d5fbbe706ca4a1d089895231596a3ae4e180485963abfc711903",
+   "sha256": "86a19bff9ea01b4249bf292463934215f7504cead885e5b4bf9d7bcf743761c5",
    "summary": "MEME protocol memory: the six operations a dependency memory has to answer, not three.",
    "triggers": [
     "meme",
@@ -170928,10 +170950,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2565,
+  "included_source_count": 2566,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "013b26e89dd794465c7eb439e624e162f53a7daaf9f698d0691fb8cdf95eadc2"
+  "source_tree_digest": "6fd6d0924d6f4ac63de7c275b2816d927aa2a08ad5be9b62d334491eb00e9b5c"
  },
  "research_index": [
   {
@@ -244312,7 +244334,7 @@
    "kind": "RESEARCH_RECORD",
    "path": "canonical/verification/CAPABILITY_BUS_AUDIT_20261124_V1.json",
    "schema": "BRAIN_CAPABILITY_BUS_V1_AUDIT",
-   "sha256": "4310ed5b3402387421d7a7d3c99c900b2bf1cbbec89a9e1367df1138d2ee37cc",
+   "sha256": "b132e693e29fc58be09ef010006b227d173d431f9233ec412d8d790d58f8344d",
    "status": "",
    "terms": {
     "20261124": 1,
@@ -360634,7 +360656,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
-   "sha256": "671bc0d1138e4586faa347ca9c1e3fc7014d092f82b61765ac6f18fe29bb3f4e",
+   "sha256": "448c600b4dcca6d99814df1d0f6a716161937fe32421b1ecd420d3012deb3e8e",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "symbol_count": 31,
    "symbols": [
@@ -427963,6 +427985,75 @@
   },
   {
    "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
+   "id": "source:canonical/runtime/unified_instant_kernel_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/unified_instant_kernel_v1.py",
+   "sha256": "29c3448f2d92dcfe216e1390a9dd3d46795ce42582ea21d993fcf3c8a0b69d8f",
+   "summary": "Small deterministic hot path for local observation, synthesis, verification, and memory.",
+   "symbol_count": 20,
+   "symbols": [
+    "ActiveMealyWorldLearner",
+    "BidirectionalObsEGraphSynthesizer",
+    "CoWZygoteDifferentialVerifier",
+    "DBSPCompoundingMemoryBus",
+    "KernelInputError",
+    "PetriCutSupervisor",
+    "RelationMicroSimulator",
+    "SourceObservation",
+    "TomographyAndJITCompiler",
+    "UnifiedInstantKernel",
+    "_as_text",
+    "_as_triple",
+    "_called_name",
+    "_estitch_macro_candidates",
+    "_normalized_ast_shape",
+    "_sha_text",
+    "_source_observation",
+    "dispatch",
+    "run",
+    "self_check"
+   ],
+   "terms": {
+    "activemealyworldlearner": 1,
+    "as_text": 1,
+    "as_triple": 1,
+    "bidirectionalobsegraphsynthesizer": 1,
+    "called_name": 1,
+    "cowzygotedifferentialverifier": 1,
+    "dbspcompoundingmemorybus": 1,
+    "deterministic": 1,
+    "dispatch": 1,
+    "estitch_macro_candidates": 1,
+    "hot": 1,
+    "instant": 1,
+    "kernel": 1,
+    "kernelinputerror": 1,
+    "local": 1,
+    "memory": 1,
+    "normalized_ast_shape": 1,
+    "observation": 1,
+    "path": 1,
+    "petricutsupervisor": 1,
+    "relationmicrosimulator": 1,
+    "run": 1,
+    "self_check": 1,
+    "sha_text": 1,
+    "small": 1,
+    "source_observation": 1,
+    "sourceobservation": 1,
+    "synthesis": 1,
+    "tomographyandjitcompiler": 1,
+    "unified": 1,
+    "unifiedinstantkernel": 1,
+    "v1": 1,
+    "verification": 1
+   }
+  },
+  {
+   "capability": false,
    "classification": "ORPHAN",
    "executable_entry_point": false,
    "id": "source:canonical/runtime/universal_active_transfer_learner_v2.py",
@@ -438228,13 +438319,16 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/meme_protocol_memory_v1.py",
-   "sha256": "f0070993f3d4d5fbbe706ca4a1d089895231596a3ae4e180485963abfc711903",
+   "sha256": "86a19bff9ea01b4249bf292463934215f7504cead885e5b4bf9d7bcf743761c5",
    "summary": "MEME protocol memory: the six operations a dependency memory has to answer, not three.",
-   "symbol_count": 8,
+   "symbol_count": 11,
    "symbols": [
     "AggregateSpec",
     "DependencyMemory",
     "Rule",
+    "_instantiate",
+    "_is_variable",
+    "_unify_pattern",
     "_witness",
     "reference_aggregate",
     "reference_fixpoint",
@@ -438246,6 +438340,8 @@
     "answer": 1,
     "dependency": 1,
     "dependencymemory": 1,
+    "instantiate": 1,
+    "is_variable": 1,
     "meme": 2,
     "memory": 3,
     "not": 1,
@@ -438258,6 +438354,7 @@
     "self_check": 1,
     "six": 1,
     "three": 1,
+    "unify_pattern": 1,
     "v1": 1,
     "witness": 1
    }

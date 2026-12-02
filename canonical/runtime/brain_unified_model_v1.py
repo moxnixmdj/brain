@@ -1519,6 +1519,12 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
         from canonical.runtime import swe_kernel_organ_bridge_v1 as bridge
 
         swe_organs = bridge.list_organs()
+        swe_organs.append({
+            "organ_id": "unified_instant_kernel",
+            "module_path": "canonical/runtime/unified_instant_kernel_v1.py",
+            "frontier_domain": "capability_composition",
+            "capability_role": "Four-part observation, synthesis, CoW verification, and first-order provenance memory hot path",
+        })
         plays = [
             {
                 "organ_id": "play_1_contract_world_model",
@@ -1730,6 +1736,10 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
     ) -> dict[str, Any]:
         """Execute a wired `swe_kernel` organ or Frontier Leapfrog Play/Move through the Unified Runtime."""
         req = dict(payload or {})
+        if organ_id == "unified_instant_kernel":
+            from canonical.runtime import unified_instant_kernel_v1
+
+            return unified_instant_kernel_v1.run(req, ROOT)
         if organ_id == "play_1_contract_world_model":
             from canonical.runtime import state_contract_world_model_v1 as p1
 
