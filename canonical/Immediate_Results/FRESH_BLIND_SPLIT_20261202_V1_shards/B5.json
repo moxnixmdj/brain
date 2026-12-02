@@ -1,0 +1,18 @@
+{
+  "set_id": "B",
+  "row": {
+    "tid": "B5",
+    "family": "int_to_roman",
+    "mode": "synthesis",
+    "solver_status": "NO_FIX",
+    "solver_method": null,
+    "solver_s": 10.02,
+    "found": false,
+    "sound": false,
+    "in_G": false,
+    "visible_fail": [
+      "no candidate"
+    ],
+    "hidden_fail": []
+  }
+}

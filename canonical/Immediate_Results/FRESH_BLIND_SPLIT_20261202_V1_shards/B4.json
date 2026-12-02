@@ -1,0 +1,18 @@
+{
+  "set_id": "B",
+  "row": {
+    "tid": "B4",
+    "family": "topo_order",
+    "mode": "synthesis",
+    "solver_status": "NO_FIX",
+    "solver_method": null,
+    "solver_s": 0.1,
+    "found": false,
+    "sound": false,
+    "in_G": false,
+    "visible_fail": [
+      "no candidate"
+    ],
+    "hidden_fail": []
+  }
+}

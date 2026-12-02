@@ -1,0 +1,317 @@
+{
+  "schema": "FRESH_BLIND_SPLIT_V1",
+  "date": "2026-12-02",
+  "tmax_s": 10.0,
+  "seed_visible": 7771,
+  "seed_hidden": 20261202,
+  "gate": "P_real = P(x in G) * P(found | x in G, T_max) * P(sound | found)",
+  "set_A": {
+    "set": "A_phase11_probes",
+    "n": 9,
+    "rows": [
+      {
+        "tid": "A1",
+        "family": "crt",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 10.0,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "A2",
+        "family": "minstack",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 0.07,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "A3",
+        "family": "edit_distance",
+        "mode": "synthesis",
+        "solver_status": "OK",
+        "solver_method": "UNIFIED_REPAIR_FAST_V1",
+        "solver_s": 0.17,
+        "found": true,
+        "sound": true,
+        "in_G": true,
+        "visible_fail": [],
+        "hidden_fail": []
+      },
+      {
+        "tid": "A4",
+        "family": "group_by",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 10.01,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "A5",
+        "family": "shortest_path",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 39.33,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "A6",
+        "family": "sokoban",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 0.08,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "A7",
+        "family": "ui_binding",
+        "mode": "repair",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 27.31,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "A8",
+        "family": "multi_step_pipeline",
+        "mode": "repair",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 33.25,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "A9",
+        "family": "universal_memory",
+        "mode": "repair",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 10.0,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      }
+    ],
+    "P_x_in_G": 0.111,
+    "P_found_given_G": 1.0,
+    "P_sound_given_found": 1.0,
+    "P_real": 0.1111,
+    "sound_passes": 1
+  },
+  "set_B": {
+    "set": "B_fresh_blind",
+    "n": 10,
+    "rows": [
+      {
+        "tid": "B1",
+        "family": "rle_encode",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 10.0,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "B10",
+        "family": "glob_match",
+        "mode": "repair",
+        "solver_status": "OK",
+        "solver_method": "UNIFIED_CONCEPT_RECALL_V1",
+        "solver_s": 0.02,
+        "found": true,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [],
+        "hidden_fail": [
+          "glob_match('a*', ''): got 'True' want False",
+          "glob_match('*b', 'a.c'): got 'True' want False",
+          "glob_match('*b', 'axc'): got 'True' want False",
+          "glob_match('*b', 'a/b/x'): got 'True' want False"
+        ]
+      },
+      {
+        "tid": "B2",
+        "family": "merge_intervals",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 55.5,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "B3",
+        "family": "doomsday",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 10.0,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "B4",
+        "family": "topo_order",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 0.1,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "B5",
+        "family": "int_to_roman",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 10.02,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "B6",
+        "family": "josephus",
+        "mode": "synthesis",
+        "solver_status": "OK",
+        "solver_method": "UNIFIED_REPAIR_FAST_V1",
+        "solver_s": 0.17,
+        "found": true,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [],
+        "hidden_fail": [
+          "josephus(49, 6): got '11' want 39",
+          "josephus(24, 17): got '0' want 6",
+          "josephus(7, 19): got '20' want 7",
+          "josephus(52, 2): got '15' want 41"
+        ]
+      },
+      {
+        "tid": "B7",
+        "family": "spiral_order",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 42.29,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "B8",
+        "family": "word_break",
+        "mode": "synthesis",
+        "solver_status": "NO_FIX",
+        "solver_method": null,
+        "solver_s": 10.01,
+        "found": false,
+        "sound": false,
+        "in_G": false,
+        "visible_fail": [
+          "no candidate"
+        ],
+        "hidden_fail": []
+      },
+      {
+        "tid": "B9",
+        "family": "round_half_even",
+        "mode": "repair",
+        "solver_status": "OK",
+        "solver_method": "UNIFIED_DELTA_REPAIR_V1",
+        "solver_s": 0.3,
+        "found": true,
+        "sound": true,
+        "in_G": true,
+        "visible_fail": [],
+        "hidden_fail": []
+      }
+    ],
+    "P_x_in_G": 0.1,
+    "P_found_given_G": 1.0,
+    "P_sound_given_found": 1.0,
+    "P_real": 0.1,
+    "sound_passes": 1
+  }
+}

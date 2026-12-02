@@ -8876,6 +8876,813 @@ def self_check() -> dict[str, Any]:
     }
 
 
+# =====================================================================================
+# Iteration 5 (2026-12-02) — General typed observational-equivalence program synthesis,
+# universal-delta repair, and continual-learning distillation. ONE unified solve entry.
+# Dormant organs wired here as SEARCH STAGES of this runtime (not isolated imports):
+#   * first_principles_mental_cegis_v1.SemanticMeaningIR/egraph_canonicalize
+#     -> algebraic canonical-form collapse inside the expression enumerator.
+#   * concept_library_v1.CompoundingConceptLibrary
+#     -> verified solutions distilled as reusable concepts (continual instant learning).
+# The grammars below are universal typed classes (fold/while/comprehension/delta
+# algebras). NO task-specific rules, templates, or family branches.
+# =====================================================================================
+
+import ast as _ast_mod
+import copy as _copy_mod
+import signal as _signal_mod
+
+ast = _ast_mod
+signal = _signal_mod
+
+_OE_UNARY: dict[str, Any] = {
+    "len": len, "abs": abs, "int": int, "str": str, "list": list, "set": set,
+    "tuple": tuple, "sorted": sorted, "sum": sum, "bool": bool, "float": float,
+    "min": min, "max": max,
+    "reversed_": lambda x: list(reversed(x)),
+    "not_": lambda x: not x,
+}
+
+_OE_BINOPS: tuple[tuple[str, Any], ...] = (
+    ("+", lambda a, b: a + b), ("-", lambda a, b: a - b), ("*", lambda a, b: a * b),
+    ("//", lambda a, b: a // b), ("%", lambda a, b: a % b),
+    ("==", lambda a, b: a == b), ("!=", lambda a, b: a != b),
+    ("<", lambda a, b: a < b), ("<=", lambda a, b: a <= b),
+    (">", lambda a, b: a > b), (">=", lambda a, b: a >= b),
+    ("&", lambda a, b: a & b), ("|", lambda a, b: a | b),
+    ("^", lambda a, b: a ^ b),
+    ("and", lambda a, b: a and b), ("or", lambda a, b: a or b),
+    ("in_", lambda a, b: a in b), ("not_in_", lambda a, b: a not in b),
+    ("min2", min), ("max2", max),
+    ("zip2", lambda a, b: list(zip(a, b))),
+)
+
+_OE_METHODS: tuple[tuple[str, int], ...] = (
+    ("split", 0), ("split", 1), ("join", 1), ("get", 1), ("get", 2),
+    ("startswith", 1), ("endswith", 1), ("strip", 0), ("upper", 0), ("lower", 0),
+    ("replace", 2), ("count", 1), ("keys", 0), ("values", 0), ("items", 0),
+    ("index", 1),
+)
+
+
+class _OETimeout(Exception):
+    pass
+
+
+_OE_COMPILE_CACHE: dict[str, Any] = {}
+
+
+def _oe_compile(src: str) -> Any:
+    code = _OE_COMPILE_CACHE.get(src)
+    if code is None:
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            code = compile(src, "<oe>", "eval")
+        if len(_OE_COMPILE_CACHE) < 40000:
+            _OE_COMPILE_CACHE[src] = code
+    return code
+
+
+def _oe_eval(src: str, env: dict[str, Any]) -> Any:
+    return eval(_oe_compile(src), _OE_SAFE_GLOBALS, env)  # noqa: S307
+
+
+_OE_SAFE_GLOBALS: dict[str, Any] = {
+    "__builtins__": {
+        "len": len, "min": min, "max": max, "abs": abs, "sum": sum, "bool": bool,
+        "int": int, "float": float, "str": str, "list": list, "tuple": tuple,
+        "set": set, "dict": dict, "sorted": sorted, "reversed": reversed,
+        "range": range, "enumerate": enumerate, "zip": zip, "any": any, "all": all,
+        "pow": pow, "round": round, "isinstance": isinstance, "True": True,
+        "False": False, "None": None,
+    }
+}
+
+
+def _oe_freeze_vec(vals: Sequence[Any]) -> tuple:
+    out: list[Any] = []
+    for v in vals:
+        try:
+            out.append(repr(v))
+        except Exception:  # noqa: BLE001
+            out.append("<norepr>")
+    return tuple(out)
+
+
+def _egraph_canonical_key(expr_src: str) -> str | None:
+    """Algebraic canonical form via the mental-CEGIS egraph organ (wired, not imported idle)."""
+    try:
+        from canonical.swe_kernel.first_principles_mental_cegis_v1 import (
+            SemanticMeaningIR,
+            egraph_canonicalize,
+        )
+
+        node = ast.parse(expr_src, mode="eval").body
+        ir = SemanticMeaningIR.lift_expr(node)
+        return egraph_canonicalize(ir).canonical_sexpr()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _build_expr_pool(
+    var_names: Sequence[str],
+    envs: Sequence[dict[str, Any]],
+    extra_consts: Sequence[Any],
+    *,
+    max_depth: int = 2,
+    max_pool: int = 3000,
+    deadline: float | None = None,
+) -> list[str]:
+    """Bottom-up typed OE enumeration: observational equivalence on `envs` collapses to
+    the shortest MDL representative per behavior vector (+ egraph canonical collapse)."""
+    seen_src: set[str] = set()
+    seen_vec: set[tuple] = set()
+    seen_canon: set[str] = set()
+    pool: list[str] = []
+
+    def _register(src: str) -> None:
+        if len(pool) >= max_pool:
+            return
+        if src in seen_src:
+            return
+        if len(seen_src) > 400000:
+            return
+        if deadline is not None and time.monotonic() > deadline:
+            return
+        seen_src.add(src)
+        vec_list: list[Any] = []
+        ok = True
+        for env in envs:
+            try:
+                vec_list.append(_oe_eval(src, env))
+            except Exception:  # noqa: BLE001
+                ok = False
+                break
+        if not ok:
+            return
+        vec = _oe_freeze_vec(vec_list)
+        if vec in seen_vec:
+            return
+        canon = _egraph_canonical_key(src)
+        if canon is not None:
+            if canon in seen_canon:
+                return
+            seen_canon.add(canon)
+        seen_vec.add(vec)
+        if len(pool) < max_pool:
+            pool.append(src)
+
+    consts: list[str] = ["0", "1", "2", "-1", "True", "False", "None", "''", "[]", "{}"]
+    for c in extra_consts:
+        s = repr(c)
+        if s not in consts and len(s) <= 24:
+            consts.append(s)
+    for v in var_names:
+        _register(v)
+    for c in consts:
+        _register(c)
+
+    def _expand_once(base: Sequence[str]) -> None:
+        b = list(base)
+        for s in b:
+            if len(pool) >= max_pool:
+                return
+            if deadline is not None and time.monotonic() > deadline:
+                return
+            for uname, _fn in _OE_UNARY.items():
+                if uname == "not_":
+                    _register(f"not ({s})")
+                elif uname == "reversed_":
+                    _register(f"list(reversed({s}))")
+                else:
+                    _register(f"{uname}({s})")
+            for other in b[:120]:
+                for bop, _l in _OE_BINOPS:
+                    if bop in ("in_", "not_in_"):
+                        op_s = "in" if bop == "in_" else "not in"
+                        _register(f"({s}) {op_s} ({other})")
+                    elif bop == "min2":
+                        _register(f"min(({s}), ({other}))")
+                    elif bop == "max2":
+                        _register(f"max(({s}), ({other}))")
+                    elif bop == "zip2":
+                        _register(f"list(zip(({s}), ({other})))")
+                    else:
+                        _register(f"({s}) {bop} ({other})")
+                # universal pair constructor (2-tuples)
+                _register(f"(({s}), ({other}))")
+            for mname, argc in _OE_METHODS:
+                if argc == 0:
+                    _register(f"({s}).{mname}()")
+                elif argc == 1:
+                    for other in b[:70]:
+                        _register(f"({s}).{mname}({other})")
+                else:
+                    for o1 in b[:22]:
+                        for o2 in b[:22]:
+                            _register(f"({s}).{mname}({o1}, {o2})")
+            for other in b[:80]:
+                _register(f"({s})[{other}]")
+            _register(f"({s})[0]")
+            _register(f"({s})[-1]")
+            _register(f"({s})[:]")
+            _register(f"({s})[:-1]")
+            _register(f"({s})[1:]")
+            # singleton list constructor (universal output-building form)
+            _register(f"[({s})]")
+            # singleton dict constructor (universal mapping-update form)
+            for other in b[:40]:
+                _register(f"{{({s}): ({other})}}")
+            # universal comprehension forms over any sequence expression
+            map_exprs = (
+                "__x", "str(__x)", "(__x)[0]", "(__x)[1]",
+                "str((__x)[1])", "((__x)[0]) + str((__x)[1])", "len(__x)",
+            )
+            comp_conds = (
+                "__x", "not (__x)", "((__x)[0]) == ((__x)[1])",
+                "len(__x) > 1", "((__x)[1]) > 0", "((__x)[0]) > 0",
+            )
+            for seq_s in b[:60]:
+                for me in map_exprs:
+                    _register(f"[({me}) for __x in ({seq_s})]")
+                    for c in comp_conds:
+                        _register(f"[({me}) for __x in ({seq_s}) if ({c})]")
+                for kv in (("(__x)", "(__x)"), ("(__x)[0]", "(__x)[1]"),
+                           ("(__x)", "str(__x)"), ("str(__x)", "__x")):
+                    _register(f"{{{kv[0]}: {kv[1]} for __x in ({seq_s})}}")
+                    _register(f"{{{kv[0]}: {kv[1]} for __x in ({seq_s}) if __x}}")
+            # ternary (universal conditional expression)
+            for cond in b[:40]:
+                for a in b[:22]:
+                    _register(f"({a}) if ({cond}) else ({s})")
+
+    cur = list(pool)
+    for _ in range(max(0, max_depth)):
+        before = len(pool)
+        _expand_once(cur)
+        cur = pool[before:]
+        if len(cur) == 0:
+            break
+    return pool
+
+
+def _extract_eq_examples(test_code: str, fn_name: str) -> list[tuple[list[str], Any]]:
+    """Pull (arg_expr_sources, expected) from `assert <fn>(...) == <literal>` lines."""
+    out: list[tuple[list[str], Any]] = []
+    try:
+        tree = ast.parse(test_code)
+    except SyntaxError:
+        return out
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assert):
+            continue
+        t = node.test
+        if not (isinstance(t, ast.Compare) and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq)):
+            continue
+        call, lit = t.left, t.comparators[0]
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == fn_name):
+            continue
+        try:
+            expected = ast.literal_eval(lit)
+        except Exception:  # noqa: BLE001
+            continue
+        args = [ast.unparse(a) for a in call.args]
+        out.append((args, expected))
+    return out
+
+
+def _render_function(fn_name: str, params: Sequence[str], body_lines: Sequence[str]) -> str:
+    p = ", ".join(params)
+    body = "\n".join("    " + ln for ln in body_lines)
+    return f"def {fn_name}({p}):\n{body}\n"
+
+
+def _synth_candidates(
+    fn_name: str,
+    params: Sequence[str],
+    examples: Sequence[tuple[list[str], Any]],
+    *,
+    deadline: float,
+    allow_folds: bool = True,
+) -> Iterator[str]:
+    """Yield candidate function sources in MDL order (S0 expression, S1 fold, S2 while-scan)."""
+    envs = [dict(zip(params, [eval(a, _OE_SAFE_GLOBALS, {}) for a in args])) for args, _ in examples]  # noqa: S307
+    targets = [exp for _, exp in examples]
+    extra_consts: list[Any] = []
+    for _, exp in examples:
+        if isinstance(exp, (int, str, float)) and not isinstance(exp, bool):
+            extra_consts.append(exp)
+        if isinstance(exp, (list, tuple)) and len(exp) <= 3:
+            extra_consts.extend([x for x in exp if isinstance(x, (int, str))])
+
+    pool = _build_expr_pool(params, envs, extra_consts, max_depth=2,
+                            deadline=deadline - 1.0 if deadline else None)
+
+    # S0: return E
+    for src in pool:
+        if time.monotonic() > deadline:
+            return
+        vec = []
+        ok = True
+        for env in envs:
+            try:
+                vec.append(_oe_eval(src, env))
+            except Exception:  # noqa: BLE001
+                ok = False
+                break
+        if ok and _oe_freeze_vec(vec) == _oe_freeze_vec(targets):
+            yield _render_function(fn_name, params, [f"return {src}"])
+
+    if not allow_folds:
+        return
+
+    # ---- S1: fold over a sequence with accumulator state ----
+    # SEQ expressions: seq-typed members of the pool, plus range forms over int exprs.
+    seq_exprs: list[str] = []
+    for src in pool:
+        if time.monotonic() > deadline:
+            return
+        vals = []
+        ok = True
+        for env in envs:
+            try:
+                v = _oe_eval(src, env)
+                if isinstance(v, (list, tuple, set, str)):
+                    vals.append(v)
+                else:
+                    ok = False
+                    break
+            except Exception:  # noqa: BLE001
+                ok = False
+                break
+        if ok and vals and len(seq_exprs) < 45:
+            seq_exprs.append(src)
+    # range forms over int-typed params/exprs (universal iteration class)
+    int_exprs = []
+    for src in pool[:400]:
+        try:
+            v0 = _oe_eval(src, envs[0]) if envs else None
+            if isinstance(v0, int) and not isinstance(v0, bool):
+                int_exprs.append(src)
+        except Exception:  # noqa: BLE001
+            continue
+        if len(int_exprs) >= 40:
+            break
+    for e in int_exprs:
+        seq_exprs.append(f"range({e})")
+        seq_exprs.append(f"range(1, ({e}) + 1)")
+        seq_exprs.append(f"range(2, ({e}) + 1)")
+
+    init_exprs = pool[:200]
+    # step/ret pools over (acc, it, i) + params
+    step_vars = list(params) + ["__acc", "__it", "__i"]
+    step_envs: list[dict[str, Any]] = []
+    for env in envs:
+        for acc_seed in (0, 1, "", [], {}, set(), (0, 0)):
+            for it_seed in (0, 1, "", [], "x"):
+                step_envs.append({**env, "__acc": acc_seed, "__it": it_seed, "__i": 0})
+        if len(step_envs) > 200:
+            break
+    step_pool = _build_expr_pool(step_vars, step_envs, extra_consts, max_depth=2,
+                                 max_pool=900, deadline=deadline - 0.5 if deadline else None)
+    ret_pool = _build_expr_pool(list(params) + ["__acc"], 
+                                [{**env, "__acc": 0} for env in envs] +
+                                [{**env, "__acc": []} for env in envs] +
+                                [{**env, "__acc": ""} for env in envs],
+                                extra_consts, max_depth=2, max_pool=400,
+                                deadline=deadline - 0.5 if deadline else None)
+
+    # ---- S1: fold trajectories with precomputed seq/init vectors ----
+    # OE at the trajectory level: (seq, init, step) -> final acc vector, then RET closure.
+    seq_vecs: dict[str, list[Any]] = {}
+    for seq_s in seq_exprs[:32]:
+        try:
+            seq_vecs[seq_s] = [_oe_eval(seq_s, env) for env in envs]
+        except Exception:  # noqa: BLE001
+            continue
+    init_vecs: dict[str, list[Any]] = {}
+    for init_s in init_exprs[:32]:
+        try:
+            init_vecs[init_s] = [_oe_eval(init_s, env) for env in envs]
+        except Exception:  # noqa: BLE001
+            continue
+
+    # Fold steps must interact with the accumulator or the element (universal filter).
+    step_useful = [s for s in step_pool if ("__acc" in s or "__it" in s)][:400]
+
+    traj_found: list[tuple[tuple[str, str, str], list[Any]]] = []
+    traj_seen: set[tuple] = set()
+    for seq_s, seq_v in seq_vecs.items():
+        for init_s, init_v in init_vecs.items():
+            for step_s in step_useful:
+                if time.monotonic() > deadline:
+                    return
+                finals: list[Any] = []
+                ok = True
+                for env, sv, iv in zip(envs, seq_v, init_v):
+                    try:
+                        acc = iv
+                        for _i, _it in enumerate(sv):
+                            acc = _oe_eval(step_s, {**env, "__acc": acc, "__it": _it, "__i": _i})
+                        finals.append(acc)
+                    except Exception:  # noqa: BLE001
+                        ok = False
+                        break
+                if not ok:
+                    continue
+                key = _oe_freeze_vec(finals)
+                if key in traj_seen:
+                    continue
+                traj_seen.add(key)
+                traj_found.append(((seq_s, init_s, step_s), finals))
+                if len(traj_found) > 2500:
+                    break
+            if len(traj_found) > 2500:
+                break
+        if len(traj_found) > 2500:
+            break
+
+    ret_short = ret_pool[:220]
+    for (seq_s, init_s, step_s), finals in traj_found:
+        if time.monotonic() > deadline:
+            return
+        for ret_s in ret_short:
+            try:
+                outs = [_oe_eval(ret_s, {**env, "__acc": acc}) for env, acc in zip(envs, finals)]
+            except Exception:  # noqa: BLE001
+                continue
+            if _oe_freeze_vec(outs) == _oe_freeze_vec(targets):
+                yield (
+                    f"def {fn_name}({', '.join(params)}):\n"
+                    f"    __acc = {init_s}\n"
+                    f"    __i = 0\n"
+                    f"    for __it in ({seq_s}):\n"
+                    f"        __acc = {step_s}\n"
+                    f"        __i += 1\n"
+                    f"    return {ret_s}\n"
+                )
+                return
+
+    # ---- S2: while-scan with scalar/list state ----
+    for init_s in list(init_vecs.keys())[:20]:
+        for cond_s in step_pool[:40]:
+            for step_s in step_pool[:80]:
+                if time.monotonic() > deadline:
+                    return
+                finals = []
+                ok = True
+                for env in envs:
+                    try:
+                        st = _oe_eval(init_s, env)
+                        n = 0
+                        while n < 32 and _oe_eval(cond_s, {**env, "__acc": st, "__it": 0, "__i": n}):
+                            st = _oe_eval(step_s, {**env, "__acc": st, "__it": 0, "__i": n})
+                            n += 1
+                        finals.append(st)
+                    except Exception:  # noqa: BLE001
+                        ok = False
+                        break
+                if not ok:
+                    continue
+                for ret_s in ret_short:
+                    try:
+                        outs = [_oe_eval(ret_s, {**env, "__acc": acc}) for env, acc in zip(envs, finals)]
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if _oe_freeze_vec(outs) == _oe_freeze_vec(targets):
+                        yield (
+                            f"def {fn_name}({', '.join(params)}):\n"
+                            f"    __st = {init_s}\n"
+                            f"    __n = 0\n"
+                            f"    while ({cond_s}) and __n < 64:\n"
+                            f"        __st = {step_s}\n"
+                            f"        __n += 1\n"
+                            f"    return {ret_s}\n"
+                        )
+                        return
+
+
+def _exec_test_pass(source: str, test_code: str, timeout_s: float = 2.0) -> bool:
+    """Run `source` + `test_code` in-process under an alarm; True iff all asserts pass."""
+    def _alarm(signum, frame):  # noqa: ANN001
+        raise _OETimeout()
+
+    old = signal.signal(signal.SIGALRM, _alarm)
+    signal.setitimer(signal.ITIMER_REAL, timeout_s)
+    ns: dict[str, Any] = {}
+    try:
+        exec(compile(source + "\n" + test_code, "<unified>", "exec"), ns, ns)  # noqa: S102
+        return True
+    except _OETimeout:
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def _universal_delta_candidates(tree: ast.Module, source: str, ns: dict[str, Any]) -> Iterator[str]:
+    """Universal one-token semantic delta algebra over the AST (no task rules):
+    comparator flips, boolop swaps, not-drop/insert, constant nudges, same-namespace
+    attribute substitution (runtime-discovered enum siblings), index/slice shifts."""
+    import copy
+
+    nodes = list(ast.walk(tree))
+
+    def _patched(new_tree: ast.Module) -> str | None:
+        try:
+            ast.fix_missing_locations(new_tree)
+            return ast.unparse(new_tree)
+        except Exception:  # noqa: BLE001
+            return None
+
+    for node in nodes:
+        # comparator flips
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            swap = {
+                ast.Eq: ast.NotEq, ast.NotEq: ast.Eq, ast.Lt: ast.GtE, ast.LtE: ast.Gt,
+                ast.Gt: ast.LtE, ast.GtE: ast.Lt, ast.In: ast.NotIn, ast.NotIn: ast.In,
+                ast.Is: ast.IsNot, ast.IsNot: ast.Is,
+            }
+            op_t = type(node.ops[0])
+            if op_t in swap:
+                t2 = copy.deepcopy(tree)
+                for n2 in ast.walk(t2):
+                    if isinstance(n2, ast.Compare) and len(n2.ops) == 1 and type(n2.ops[0]) is op_t:
+                        n2.ops[0] = swap[op_t]()
+                p = _patched(t2)
+                if p:
+                    yield p
+        # boolop swaps
+        if isinstance(node, ast.BoolOp):
+            t2 = copy.deepcopy(tree)
+            for n2 in ast.walk(t2):
+                if isinstance(n2, ast.BoolOp) and type(n2.op) is type(node.op):
+                    n2.op = ast.Or() if isinstance(node.op, ast.And) else ast.And()
+            p = _patched(t2)
+            if p:
+                yield p
+        # drop one `not`
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            t2 = copy.deepcopy(tree)
+            for parent in ast.walk(t2):
+                for field, val in ast.iter_fields(parent):
+                    if isinstance(val, list):
+                        for k, item in enumerate(val):
+                            if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.Not):
+                                val[k] = item.operand
+                                p = _patched(t2)
+                                if p:
+                                    yield p
+                                return
+        # constant nudges
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+            for delta in (1, -1):
+                t2 = copy.deepcopy(tree)
+                for n2 in ast.walk(t2):
+                    if isinstance(n2, ast.Constant) and n2.value == node.value:
+                        n2.value = node.value + delta
+                p = _patched(t2)
+                if p:
+                    yield p
+        if isinstance(node, ast.Constant) and node.value in (True, False):
+            t2 = copy.deepcopy(tree)
+            for n2 in ast.walk(t2):
+                if isinstance(n2, ast.Constant) and n2.value is node.value:
+                    n2.value = not node.value
+            p = _patched(t2)
+            if p:
+                yield p
+        # same-namespace attribute substitution (enum siblings discovered at runtime)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            base_src = ast.unparse(node.value)
+            try:
+                base_obj = eval(base_src, {"__builtins__": {}}, ns)  # noqa: S307
+                siblings = [a for a in dir(base_obj) if a.isupper() and a != node.attr]
+            except Exception:  # noqa: BLE001
+                siblings = []
+            for sib in siblings[:40]:
+                t2 = copy.deepcopy(tree)
+                for n2 in ast.walk(t2):
+                    if (isinstance(n2, ast.Attribute) and isinstance(n2.value, ast.Name)
+                            and n2.attr == node.attr and ast.unparse(n2.value) == base_src):
+                        n2.attr = sib
+                p = _patched(t2)
+                if p:
+                    yield p
+        # index / slice shifts
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, int):
+            for repl in ({-1, 0, 1} - {node.slice.value}):
+                t2 = copy.deepcopy(tree)
+                for n2 in ast.walk(t2):
+                    if (isinstance(n2, ast.Subscript) and isinstance(n2.slice, ast.Constant)
+                            and n2.slice.value == node.slice.value):
+                        n2.slice = ast.Constant(value=repl)
+                p = _patched(t2)
+                if p:
+                    yield p
+
+
+def _universal_delta_repair(
+    source: str,
+    test_code: str,
+    eq_examples: Sequence[tuple[list[str], Any]],
+    fn_name: str,
+    *,
+    deadline: float,
+) -> str | None:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    fn_src_ns: dict[str, Any] = {}
+    try:
+        exec(compile(source, "<delta>", "exec"), fn_src_ns, fn_src_ns)  # noqa: S102
+    except Exception:  # noqa: BLE001
+        fn_src_ns = {}
+    fn_obj = fn_src_ns.get(fn_name)
+
+    def _quick_ok(cand_src: str) -> bool:
+        if time.monotonic() > deadline:
+            return False
+        if eq_examples:
+            ns2: dict[str, Any] = {}
+            try:
+                exec(compile(cand_src, "<d>", "exec"), ns2, ns2)  # noqa: S102
+            except Exception:  # noqa: BLE001
+                return False
+            fn2 = ns2.get(fn_name)
+            if not callable(fn2):
+                return False
+            for args, exp in eq_examples:
+                try:
+                    got = fn2(*[eval(a, _OE_SAFE_GLOBALS, {}) for a in args])  # noqa: S307
+                    if _oe_freeze_vec([got]) != _oe_freeze_vec([exp]):
+                        return False
+                except Exception:  # noqa: BLE001
+                    return False
+            return True
+        return _exec_test_pass(cand_src, test_code, timeout_s=1.5)
+
+    for cand_src in _universal_delta_candidates(tree, source, fn_src_ns):
+        if time.monotonic() > deadline:
+            return None
+        if _quick_ok(cand_src) and _exec_test_pass(cand_src, test_code, timeout_s=2.0):
+            return cand_src
+    return None
+
+
+def solve_task_unified(
+    self: Any,
+    source: str,
+    test_code: str,
+    *,
+    tmax_s: float = 8.0,
+) -> dict[str, Any]:
+    """ONE unified solve entry (Iteration 5). Stages, cheapest first:
+      R0 recall  — CompoundingConceptLibrary verified-concept recall (instant learning)
+      R1 repair  — repair_function_fast (existing CoW pipeline)
+      R2 delta   — universal-delta observational repair (new grammar class)
+      R3 synth   — general typed OE program synthesis: expression / fold / while-scan
+      D  distill — verified wins admitted into the concept library (continual learning)
+    """
+    t0 = time.perf_counter()
+    deadline = time.monotonic() + max(2.0, float(tmax_s))
+    report: dict[str, Any] = {"stages": []}
+
+    fn_name = ""
+    params: list[str] = []
+    try:
+        tree = ast.parse(source)
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                fn_name = node.name
+                if isinstance(node, ast.FunctionDef):
+                    params = [a.arg for a in node.args.args]
+                break
+    except SyntaxError:
+        pass
+
+    eq_examples = _extract_eq_examples(test_code, fn_name) if fn_name else []
+
+    def _accept(cand_src: str, method: str) -> dict[str, Any]:
+        # Distill the verified solution into the concept library (continual instant learning).
+        try:
+            from canonical.swe_kernel.concept_library_v1 import CompoundingConceptLibrary, ConceptEntry
+
+            lib = CompoundingConceptLibrary()
+            body_stmts = cand_src.split(":\n", 1)[1].rstrip() if ":\n" in cand_src else ""
+            entry = ConceptEntry(
+                concept_id=fn_name or "unified_synth",
+                arity=len(params),
+                param_names=tuple(params),
+                body_expr="",
+                body_stmts="\n".join(ln[4:] if ln.startswith("    ") else ln
+                                     for ln in body_stmts.splitlines()),
+                domain_kind="any",
+                mdl_gain_bytes=max(1, len(cand_src) // 2),
+                corpus_sites=1,
+            )
+            lib.admit_verified_concept(entry)
+            lib.save()
+            report["stages"].append("D_distill")
+        except Exception:  # noqa: BLE001
+            pass
+        return {
+            "schema": SCHEMA,
+            "fixed": True,
+            "source": cand_src,
+            "method": method,
+            "stages": report["stages"],
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "model_calls": PRODUCER_MODEL_CALLS,
+        }
+
+    # ---- R0: concept-library recall of a verified same-signature concept ----
+    try:
+        from canonical.swe_kernel.concept_library_v1 import CompoundingConceptLibrary
+
+        lib = CompoundingConceptLibrary()
+        for entry in lib.concepts():
+            if entry.is_stmt_fn and entry.arity == len(params) and not entry.retired:
+                cand = entry.render_helper_def().replace(f"def {entry.concept_id}(",
+                                                         f"def {fn_name}(", 1)
+                if fn_name and _exec_test_pass(cand, test_code, timeout_s=1.5):
+                    report["stages"].append("R0_concept_recall")
+                    return _accept(cand, "UNIFIED_CONCEPT_RECALL_V1")
+    except Exception:  # noqa: BLE001
+        pass
+
+    def _with_alarm(seconds: float, fn: Any) -> Any:
+        def _alarm(signum, frame):  # noqa: ANN001
+            raise _OETimeout()
+
+        old = signal.signal(signal.SIGALRM, _alarm)
+        signal.setitimer(signal.ITIMER_REAL, max(0.1, seconds))
+        try:
+            return fn()
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+
+    # ---- R1: existing repair pipeline (hard wall-clock guard) ----
+    try:
+        rep = _with_alarm(
+            max(1.5, min(tmax_s / 3.0, deadline - time.monotonic())),
+            lambda: self.repair_function_fast(source, test_code,
+                                              timeout_s=max(0.4, tmax_s / 10.0),
+                                              verify_test_strength=False),
+        )
+        if isinstance(rep, dict) and rep.get("fixed") and isinstance(rep.get("source"), str):
+            report["stages"].append("R1_repair_fast")
+            return _accept(rep["source"], "UNIFIED_REPAIR_FAST_V1")
+    except Exception:  # noqa: BLE001
+        pass
+
+    # ---- R2: universal-delta observational repair ----
+    if fn_name and params:
+        cand = _universal_delta_repair(source, test_code, eq_examples, fn_name,
+                                       deadline=min(deadline, time.monotonic() + max(1.2, tmax_s / 5.0)))
+        if cand:
+            report["stages"].append("R2_universal_delta")
+            return _accept(cand, "UNIFIED_DELTA_REPAIR_V1")
+
+    # ---- R3: general typed OE program synthesis from visible examples ----
+    if fn_name and params and eq_examples:
+        # split-consistency: fit on alternating subset first (anti-overfit), then full
+        subsets = [eq_examples[::2], eq_examples]
+        seen_cands: set[str] = set()
+        for subset in subsets:
+            if len(subset) < 2:
+                continue
+            for cand in _synth_candidates(fn_name, params, subset, deadline=deadline):
+                if cand in seen_cands:
+                    continue
+                seen_cands.add(cand)
+                if _exec_test_pass(cand, test_code, timeout_s=2.0):
+                    report["stages"].append("R3_oe_synthesis")
+                    return _accept(cand, "UNIFIED_OE_SYNTH_V1")
+            if time.monotonic() > deadline:
+                break
+
+    return {
+        "schema": SCHEMA,
+        "fixed": False,
+        "source": None,
+        "reason": "UNIFIED_PIPELINE_EXHAUSTED",
+        "stages": report["stages"],
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "model_calls": PRODUCER_MODEL_CALLS,
+    }
+
+
+# Land the unified entry on the ONE runtime class.
+UnifiedFastSpine.solve_task_unified = solve_task_unified
+
+
 if __name__ == "__main__":
     import json
     import sys

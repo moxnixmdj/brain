@@ -1,0 +1,21 @@
+{
+  "set_id": "B",
+  "row": {
+    "tid": "B10",
+    "family": "glob_match",
+    "mode": "repair",
+    "solver_status": "OK",
+    "solver_method": "UNIFIED_CONCEPT_RECALL_V1",
+    "solver_s": 0.02,
+    "found": true,
+    "sound": false,
+    "in_G": false,
+    "visible_fail": [],
+    "hidden_fail": [
+      "glob_match('a*', ''): got 'True' want False",
+      "glob_match('*b', 'a.c'): got 'True' want False",
+      "glob_match('*b', 'axc'): got 'True' want False",
+      "glob_match('*b', 'a/b/x'): got 'True' want False"
+    ]
+  }
+}

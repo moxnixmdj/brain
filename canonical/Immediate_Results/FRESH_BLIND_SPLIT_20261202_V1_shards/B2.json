@@ -1,0 +1,18 @@
+{
+  "set_id": "B",
+  "row": {
+    "tid": "B2",
+    "family": "merge_intervals",
+    "mode": "synthesis",
+    "solver_status": "NO_FIX",
+    "solver_method": null,
+    "solver_s": 55.5,
+    "found": false,
+    "sound": false,
+    "in_G": false,
+    "visible_fail": [
+      "no candidate"
+    ],
+    "hidden_fail": []
+  }
+}

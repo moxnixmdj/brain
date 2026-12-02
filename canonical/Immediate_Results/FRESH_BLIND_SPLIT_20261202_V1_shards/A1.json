@@ -1,0 +1,18 @@
+{
+  "set_id": "A",
+  "row": {
+    "tid": "A1",
+    "family": "crt",
+    "mode": "synthesis",
+    "solver_status": "NO_FIX",
+    "solver_method": null,
+    "solver_s": 10.0,
+    "found": false,
+    "sound": false,
+    "in_G": false,
+    "visible_fail": [
+      "no candidate"
+    ],
+    "hidden_fail": []
+  }
+}

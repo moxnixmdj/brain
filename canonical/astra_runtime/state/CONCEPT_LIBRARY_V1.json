@@ -35,6 +35,70 @@
       ],
       "uses": 468,
       "verified_hits": 0
+    },
+    "edit_distance": {
+      "arity": 2,
+      "body_expr": "",
+      "body_stmts": "_prev = list(range(len(b) + 1))\nfor _i in range(len(a)):\n    _cur = [_i + 1] + [0] * len(b)\n    for _j in range(len(b)):\n        _cur[_j + 1] = min(_prev[_j + 1] + 1, _cur[_j] + 1, _prev[_j] + 0 if a[_i] == b[_j] else _prev[_j] + 1)\n    _prev = _cur\nreturn _prev[len(b)]",
+      "concept_id": "edit_distance",
+      "corpus_sites": 1,
+      "disconfirmations": 0,
+      "domain_kind": "any",
+      "mdl_gain_bytes": 167,
+      "param_names": [
+        "a",
+        "b"
+      ],
+      "uses": 0,
+      "verified_hits": 0
+    },
+    "glob_match": {
+      "arity": 2,
+      "body_expr": "",
+      "body_stmts": "return (s <= 'main.py')",
+      "concept_id": "glob_match",
+      "corpus_sites": 1,
+      "disconfirmations": 0,
+      "domain_kind": "any",
+      "mdl_gain_bytes": 27,
+      "param_names": [
+        "pattern",
+        "s"
+      ],
+      "uses": 0,
+      "verified_hits": 0
+    },
+    "josephus": {
+      "arity": 2,
+      "body_expr": "",
+      "body_stmts": "def josephus(n, k):\n    return min(((n) * (n)), ((k) + (1)))\nif n <= 17:\n    return josephus(n, k)\nelif k == 3:\n    return 17\nreturn (17 - k)",
+      "concept_id": "josephus",
+      "corpus_sites": 1,
+      "disconfirmations": 0,
+      "domain_kind": "any",
+      "mdl_gain_bytes": 94,
+      "param_names": [
+        "n",
+        "k"
+      ],
+      "uses": 0,
+      "verified_hits": 0
+    },
+    "round_half_even": {
+      "arity": 2,
+      "body_expr": "",
+      "body_stmts": "\"\"\"Round x to nd decimal places, ties to even.\"\"\"\nd = decimal.Decimal(repr(x))\nq = decimal.Decimal(1).scaleb(-nd)\nreturn float(d.quantize(q, rounding=decimal.ROUND_HALF_EVEN))",
+      "concept_id": "round_half_even",
+      "corpus_sites": 1,
+      "disconfirmations": 0,
+      "domain_kind": "any",
+      "mdl_gain_bytes": 128,
+      "param_names": [
+        "x",
+        "nd"
+      ],
+      "uses": 0,
+      "verified_hits": 0
     }
   },
   "schema": "PROJECT_BRAIN_COMPOUNDING_CONCEPT_LIBRARY_V1"

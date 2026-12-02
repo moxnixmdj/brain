@@ -1,0 +1,18 @@
+{
+  "set_id": "A",
+  "row": {
+    "tid": "A8",
+    "family": "multi_step_pipeline",
+    "mode": "repair",
+    "solver_status": "NO_FIX",
+    "solver_method": null,
+    "solver_s": 33.25,
+    "found": false,
+    "sound": false,
+    "in_G": false,
+    "visible_fail": [
+      "no candidate"
+    ],
+    "hidden_fail": []
+  }
+}

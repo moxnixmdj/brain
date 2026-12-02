@@ -1,0 +1,16 @@
+{
+  "set_id": "A",
+  "row": {
+    "tid": "A3",
+    "family": "edit_distance",
+    "mode": "synthesis",
+    "solver_status": "OK",
+    "solver_method": "UNIFIED_REPAIR_FAST_V1",
+    "solver_s": 0.17,
+    "found": true,
+    "sound": true,
+    "in_G": true,
+    "visible_fail": [],
+    "hidden_fail": []
+  }
+}

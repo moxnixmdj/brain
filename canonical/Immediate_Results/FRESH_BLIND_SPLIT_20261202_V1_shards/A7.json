@@ -1,0 +1,18 @@
+{
+  "set_id": "A",
+  "row": {
+    "tid": "A7",
+    "family": "ui_binding",
+    "mode": "repair",
+    "solver_status": "NO_FIX",
+    "solver_method": null,
+    "solver_s": 27.31,
+    "found": false,
+    "sound": false,
+    "in_G": false,
+    "visible_fail": [
+      "no candidate"
+    ],
+    "hidden_fail": []
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "set_id": "B",
+  "row": {
+    "tid": "B6",
+    "family": "josephus",
+    "mode": "synthesis",
+    "solver_status": "OK",
+    "solver_method": "UNIFIED_REPAIR_FAST_V1",
+    "solver_s": 0.17,
+    "found": true,
+    "sound": false,
+    "in_G": false,
+    "visible_fail": [],
+    "hidden_fail": [
+      "josephus(49, 6): got '11' want 39",
+      "josephus(24, 17): got '0' want 6",
+      "josephus(7, 19): got '20' want 7",
+      "josephus(52, 2): got '15' want 41"
+    ]
+  }
+}
