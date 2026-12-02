@@ -180,7 +180,7 @@ the diffs are printed above in the run log and the classification is reproducibl
 
 | shape | rows | what the edit *is* | expressible by a local, non-model proposer? |
 |---|---|---|---|
-| exception plumbing (new `__init__`, forwarded attributes, new raise site, message text) | 0, 2, 9, 12, 24, 25, 27 | add fields to an exception and forward the cause | **yes** — A4's shape, 3 edits |
+| exception plumbing (new `__init__`, forwarded attributes, new raise site, message text) | 0, 2, 9, 12, 24, 25, 27 | add fields to an exception and forward the cause | **yes** — A4's shape |
 | pickle/copy state (`__getstate__`/`__setstate__`/`__reduce__`) | 1, 3, 7, 14, 15 | add a state method and its inverse | yes, if the proposer knows the protocol |
 | guard / validation raise | 21, 23, 26 | one `if not <invariant>: raise <Error>(...)` | **yes** — 1 edit |
 | regex or constant literal | 16, 20 | `*` → `+`, `[^ \t]+` → `\S+` | yes — 1 edit |
@@ -188,19 +188,19 @@ the diffs are printed above in the run log and the classification is reproducibl
 | parameter threading / signature change | 4, 8, 18 | add an argument and pass it down | yes, 2–4 edits |
 | data-structure or logic rewrite | 5, 6, 10, 11, 17, 19, 22 | a different algorithm for the same function | **no** — not a local edit |
 
-**16 of 28 (57%) are local edits of a kind a rule-based proposer could in principle write; 12 of 28
-are genuine rewrites.** That number is the hard ceiling of any non-model proposer on this corpus, and
-it is the number the next round has to beat before it may claim anything: today A4 gets 1 of those
-16, so the *within-expressible* rate is 1/16 = 6%, and the ladder prices the missing 15 at zero
-model calls each.
+**Union of the six non-rewrite shapes: 21 of 28 rows (75%).** The seven logic rewrites
+(rows 5, 6, 10, 11, 17, 19, 22) are not local edits under any rule set; they are where a
+non-model proposer stops. So 21/28 is the *upper bound* on this corpus for a protocol-aware
+proposer, and **7/28 is the bound for A4's own shape**, where A4 today gets 1/7 (14%).
 
 Note the direction this points, and it is the opposite of "more templates":
 
-- The three highest-frequency shapes (exception plumbing, guard clauses, state methods — 12 rows
-  between them) are **protocols**, not tasks. A proposer that knows Python's exception, pickle and
-  copy protocols can write all three without knowing anything about packaging or tomli.
+- The three highest-frequency shapes (exception plumbing, guard clauses, state methods — 14 rows
+  between them, counting overlaps once) are **protocols**, not tasks. A proposer that knows
+  Python's exception, pickle and copy protocols can write them without knowing anything about
+  packaging or tomli.
 - They are exactly what "instant learning / JIT knowledge" should buy: a *protocol* is learned once
-  and reused, which is why A4 reproduces at 1/28 while a protocol-aware proposer would be at 12/28
-  before it reads a single test.
+  and reused. A4 reproduces 1/28 with one shape; a proposer with three shapes is bounded at 14/28
+  before it reads a single test, and the ladder prices each missing shape at zero model calls.
 
 That is the next measurement, and it is one arm wide.
