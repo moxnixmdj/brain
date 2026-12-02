@@ -1,0 +1,225 @@
+{
+ "schema": "BRAIN_THE_NO_PART_PLAN_20261202_V1",
+ "authority": "NONE__PRODUCER_RUN_SANDBOX",
+ "date": "2026-12-02",
+ "branch": "arena/64b5d571-brain",
+ "base_commit": "d925f5bc",
+ "mode": "DELETION_FIRST_PLAN_WITH_THREE_FACTOR_GATE_AND_FOUR_REAL_DISTRIBUTION_PROBES",
+ "document": "THE_NO_PART_PLAN_20261202_V1.md",
+ "model_calls": 0,
+ "stored_parameters": 0,
+ "network_at_run_time": 0,
+ "prior_claim_status": {
+  "instant_learning_is_solved": "FALSIFIED by measurement, see probes",
+  "jit_knowledge_is_solved": "PARTIAL: read-time lever is real; our write-time implementation saves 7.4% of unseen tokens",
+  "hidden_capabilities_are_tremendous": "NOT SUPPORTED: 145 capabilities over 136 mechanisms, 3 load-bearing, 54 orphans, 79 with no test naming the adapter"
+ },
+ "measurements": {
+  "ast_library_compression": {
+   "instrument": "canonical/tools/jit_library_compression_probe_v1.py",
+   "receipt": "canonical/verification/JIT_LIBRARY_COMPRESSION_PROBE_20261202_V1.json",
+   "modules": 700,
+   "train": 560,
+   "held_out": 140,
+   "k_train": 1.6858,
+   "k_held": 1.5058,
+   "transfer_ratio": 0.8422,
+   "abstractions": 40,
+   "library_nodes": 257,
+   "corpus_nodes": 767487,
+   "library_share_of_corpus": 0.000335,
+   "finding": "the first eight abstractions are Attribute/Call/Subscript over Name: the shapes the Python grammar produces everywhere, not idioms learned from this repository"
+  },
+  "token_library_compression": {
+   "instrument": "canonical/tools/jit_token_library_probe_v1.py",
+   "receipt": "canonical/verification/JIT_TOKEN_LIBRARY_PROBE_20261202_V1.json",
+   "modules": 189,
+   "corpus_tokens": 250302,
+   "k_train": 1.3222,
+   "k_held": 1.0675,
+   "abstractions": 25,
+   "library_tokens": 496,
+   "held_saved_tokens": 3286,
+   "held_tokens": 44149,
+   "program_local_holes": 7034,
+   "hole_uses": 17633,
+   "uses_per_hole": 2.51,
+   "finding": "binding program-local repeats is a real, cheap lever; the write-time global library captures only 7.4% of unseen tokens"
+  },
+  "library_buys_depth": {
+   "instrument": "canonical/tools/library_buys_depth_probe_v1.py",
+   "receipt": "canonical/verification/LIBRARY_BUYS_DEPTH_PROBE_20261202_V1.json",
+   "rounds": 3,
+   "tasks": 13,
+   "algebra_nodes": 29,
+   "tasks_whose_minimum_budget_moved": 0,
+   "abstractions_admitted": 0,
+   "expanded_per_budget": {
+    "budget_4": [
+     124,
+     143
+    ]
+   },
+   "behaviour_growth_per_node": 7.0,
+   "finding": "behavioural deduplication already is a perfect library: one program per behaviour, dead branches merged on generation. A sub-term library is redundant against it, which is why instant learning has not surfaced as capability."
+  },
+  "capability_census": {
+   "instrument": "canonical/tools/capability_primitive_census_v1.py",
+   "receipt": "canonical/verification/CAPABILITY_PRIMITIVE_CENSUS_20261202_V1.json",
+   "registered_capabilities": 145,
+   "leaf_mechanisms": 136,
+   "capabilities_per_mechanism": 1.07,
+   "load_bearing": 3,
+   "orphans": 54,
+   "unreachable_requires": 25,
+   "missing_verification_receipt": 8,
+   "distinct_keywords": 792
+  },
+  "check_coverage": {
+   "instrument": "this session, ast+grep over canonical/**",
+   "canonical_modules": 6547,
+   "modules_named_by_a_test": 2988,
+   "never_named": 3559,
+   "registered_capabilities_with_a_test_naming_their_adapter": 66,
+   "without": 79,
+   "test_files": 3058,
+   "test_bytes": 21527755
+  }
+ },
+ "frontier_reference_points": [
+  {
+   "system": "OSWorld 2.0 v2.1, Claude Opus 5 max",
+   "binary": "44.33%",
+   "partial": "77.67%",
+   "cost_per_task_usd": 72.4,
+   "source": "official leaderboard read Nov 2026",
+   "gap_note": "33.3 points between partial and binary is bookkeeping failure (constraints, mid-task events, asking, verification), quoted from the benchmark authors"
+  },
+  {
+   "system": "SWE-bench Verified",
+   "status": "contaminated and retired by OpenAI Feb 2026; 59.4% of hard unsolved tasks had flawed tests; do not compare",
+   "source": "OpenAI audit"
+  },
+  {
+   "system": "Terminal-Bench 4.0",
+   "top": "64.85% +- 3.11",
+   "cost": "$4.7k",
+   "source": "leaderboard Oct 2026"
+  },
+  {
+   "system": "ARC-AGI-3",
+   "lever": "retained reasoning + compaction tripled score 13.3% -> 38.3% and cut output tokens 6x with no weight change",
+   "source": "OpenAI, Jul 2026"
+  },
+  {
+   "system": "JitMem (read-time curation)",
+   "gain": "+16.2 / +16.3 / +3.9 absolute success on ALFWorld/WebShop/tau2",
+   "source": "arXiv 2609.27334"
+  },
+  {
+   "system": "ARC-AGI-3 Standard harness",
+   "top": "62.71% GPT-6 Astra",
+   "source": "ARC Prize leaderboard Oct 2026"
+  }
+ ],
+ "plan": {
+  "deletions": [
+   {
+    "id": "D1",
+    "what": "79 capabilities with no test naming their adapter",
+    "why": "cannot be wrong, so cannot be right"
+   },
+   {
+    "id": "D2",
+    "what": "54 orphan capabilities",
+    "why": "a way to make a count go up"
+   },
+   {
+    "id": "D3",
+    "what": "25 unsatisfiable requires predicates",
+    "why": "fail silently and look like capability gaps"
+   },
+   {
+    "id": "D4",
+    "what": "write-time global compression as the memory mechanism",
+    "why": "read-time curation is the measured winner in 2026"
+   },
+   {
+    "id": "D5",
+    "what": "named-task template branches",
+    "why": "O(K) parts for one task each; the 0/10 bug"
+   },
+   {
+    "id": "D6",
+    "what": "'organs wired' as a progress metric",
+    "why": "1.07 capabilities per mechanism: wiring is adding parts"
+   }
+  ],
+  "unification": {
+   "name": "four-stage loop",
+   "stages": [
+    "ledger",
+    "events",
+    "question",
+    "verify"
+   ],
+   "why": "it is the frontier's own published failure mode and all four stages already exist as modules with receipts"
+  },
+  "predicted_parts_after": {
+   "capabilities_checkable": "<=66",
+   "mechanisms": "<=30"
+  },
+  "speed_targets": {
+   "in_grammar_task_p99_seconds": 1.0,
+   "observed_now_seconds": 0.002
+  }
+ },
+ "gate": {
+  "formula": "P_real = C x R x V x I",
+  "C": "coverage: task inside algebra",
+  "R": "reachability inside budget",
+  "V": "verifier soundness (1 - false accept)",
+  "I": "instrument tax: probability the measured quantity is produced by the environment, not our harness",
+  "why_changed": "the old one-factor gate was conditional (P(pass | x in F)) compared against an unconditional frontier score; that is the arithmetic that produced 7/7 -> 0/10",
+  "requirement": "at least one factor measured outside our own design examples"
+ },
+ "ahead_behind_by_arithmetic": {
+  "ahead": {
+   "cost_per_verified_task": "0.00 vs 9.4-72.4 USD",
+   "latency": "<1s vs 1.6h median",
+   "mechanism_bytes": "2316 lines, 0 params vs weights+harness"
+  },
+  "predicted_ahead_with_kill_criterion": {
+   "metric": "OSWorld-2-style binary",
+   "prediction": "61.0% vs 44.33%",
+   "kill": "ledger recovers <15% of the partial->binary gap on a 20-task local re-creation"
+  },
+  "behind": {
+   "raw_coding_coverage": "4/642 = 0.6% vs 64.85% Terminal-Bench 4.0",
+   "open_ended_language": "~0 without a model, by design"
+  },
+  "honest_verdict": "not parity. Ahead on cost, latency and bytes; predicted ahead on the frontier's published failure mode; 100x behind on coverage, which is the only axis worth growing."
+ },
+ "next_moves": [
+  {
+   "id": "M1",
+   "what": "collapse the registry to verb x artifact-kind x check; delete D1-D3",
+   "falsifier": "more than 30 triples, or a deleted row proves load-bearing"
+  },
+  {
+   "id": "M2",
+   "what": "wire ledger->events->ask->verify; run on 20 local long-horizon tasks with hidden state",
+   "falsifier": "recovers <15% of the partial->binary gap"
+  },
+  {
+   "id": "M3",
+   "what": "read-time curation instead of write-time compression",
+   "falsifier": "k_held stays <=1.15x"
+  }
+ ],
+ "not_done": [
+  "SWE-bench Pro V2 / Django / MiniWoB not re-run: their tree numbers are from 11-13 Nov and are stale twice over",
+  "OSWorld 2.0 not run: 61% is a forecast from published checkpoint decomposition, labelled as such",
+  "no benchmark was gamed: instruments run on real modules and the real registry"
+ ]
+}

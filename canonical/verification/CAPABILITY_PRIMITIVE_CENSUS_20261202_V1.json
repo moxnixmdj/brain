@@ -1,0 +1,221 @@
+{
+  "schema": "CAPABILITY_PRIMITIVE_CENSUS_V1",
+  "registry": "canonical/runtime/BOUND_CAPABILITY_REGISTRY_V1.json",
+  "registered_capabilities": 145,
+  "leaf_mechanisms": 136,
+  "capabilities_per_mechanism_mean": 1.07,
+  "load_bearing": 3,
+  "orphans": 54,
+  "unreachable_requires": 25,
+  "missing_verification_receipt": 8,
+  "distinct_keywords": 792,
+  "top_keywords": [
+    [
+      "python",
+      35
+    ],
+    [
+      "evidence",
+      15
+    ],
+    [
+      "test",
+      13
+    ],
+    [
+      "verify",
+      12
+    ],
+    [
+      "software",
+      12
+    ],
+    [
+      "repair",
+      11
+    ],
+    [
+      "diff",
+      11
+    ],
+    [
+      "supercomposer",
+      11
+    ],
+    [
+      "review",
+      11
+    ],
+    [
+      "pull request",
+      10
+    ],
+    [
+      "patch",
+      9
+    ],
+    [
+      "refactor",
+      9
+    ]
+  ],
+  "top_mechanisms": [
+    [
+      "cli_command",
+      3
+    ],
+    [
+      "node_library_codec",
+      3
+    ],
+    [
+      "python_library_codec",
+      2
+    ],
+    [
+      "canonical/runtime/bound_capabilities/chartography_deterministic_professional_v1.py",
+      2
+    ],
+    [
+      "runtime_native_action",
+      2
+    ],
+    [
+      "knowledge_status_adapter",
+      2
+    ],
+    [
+      "canonical/runtime/bound_capabilities/file_ops.py",
+      2
+    ],
+    [
+      "canonical/runtime/bound_capabilities/archive_tarfile.py",
+      1
+    ],
+    [
+      "canonical/runtime/bound_capabilities/archive_verify_gnu_tar.py",
+      1
+    ],
+    [
+      "canonical/runtime/bound_capabilities/chart_axis_title_unit_binding_v1.py",
+      1
+    ],
+    [
+      "canonical/runtime/bound_capabilities/chart_curve_value_query_v1.py",
+      1
+    ],
+    [
+      "canonical/runtime/bound_capabilities/chart_curve_x_at_y_query_v1.py",
+      1
+    ],
+    [
+      "canonical/runtime/bound_capabilities/chart_direct_curve_label_family_rank_v1.py",
+      1
+    ],
+    [
+      "canonical/runtime/bound_capabilities/chart_legend_style_binding_v1.py",
+      1
+    ],
+    [
+      "canonical/runtime/bound_capabilities/chart_raster_scene_graph_v1.py",
+      1
+    ]
+  ],
+  "orphan_ids": [
+    "auto.apt.zint",
+    "code.multilanguage.parse.tree_sitter.v1",
+    "code.polyglot.transform_and_verify.v1",
+    "docx.document.create.python_docx",
+    "docx.document.verify.intent_ooxml",
+    "docx.document.verify.ooxml",
+    "execution.pipeline.8stage.v1",
+    "image.code.decode.zbarimg",
+    "image.qr.generate.qrencode",
+    "json.file.write",
+    "orchestration.verify.bridge_enumeration.v1",
+    "plain_goal.bound_capability.grounding.stdlib",
+    "python.refactor.extract_function.v1",
+    "python.refactor.inline_helper.v1",
+    "python.refactor.rename_parameter.v1",
+    "python.refactor.rename_symbol.v1",
+    "python.repo.diff_apply_full_testgate.v1",
+    "python.repo.pr_realize.v1",
+    "python.review.diff_coverage_gate.v1",
+    "python.review.diff_mutation_gate.v1",
+    "python.review.diff_perf_gate.v1",
+    "python.review.diff_security_gate.v1",
+    "python.review.diff_static_triage.v1",
+    "python.review.diff_type_gate.v1",
+    "python.software.request.semantic_behavior.compile.v1",
+    "python.source.audit.ast",
+    "python.source.complexity.v1",
+    "python.source.dead_code.v1",
+    "python.source.definition_count.v1",
+    "python.source.secret_scan.v1",
+    "python.source.symbols.index.ast",
+    "python.source.symbols.resolve.v1",
+    "python.source.taint_flow.v1",
+    "python.source.test_adequacy.v1",
+    "python.swe.transform_and_synthesize.v1",
+    "python.tests.audit.unittest",
+    "python.vcs.merge_conflict.resolve.v1",
+    "shell.command.run",
+    "software.analysis.diagnose_and_architect.v1",
+    "software.hardcore.kernel.orchestrate.v1"
+  ],
+  "unreachable_require_samples": [
+    "archive.tar_gz.available",
+    "artifact.file.available",
+    "candidate.response_or_fields.available",
+    "chart.query.x_value.available",
+    "chart.query.y_value.available",
+    "chart.question.binary_phase_solvus.available",
+    "chart.question.legend_linear_intersection.available",
+    "chart.series.label.available",
+    "git.repository.available",
+    "image.file.available",
+    "manifest.json.available",
+    "markdown.file.available",
+    "network.http.available",
+    "node.runtime.available",
+    "pdf.file.available"
+  ],
+  "missing_receipt_samples": [
+    [
+      "code.multilanguage.parse.tree_sitter.v1",
+      "canonical/verification/HARDCORE_VERIFY_CODE_MULTILANGUAGE_PARSE_TREE_SITTER_V1_V1.json"
+    ],
+    [
+      "software.hardcore.closing.supercomposer.v1",
+      "canonical/verification/HARDCORE_VERIFY_SOFTWARE_HARDCORE_ULTIMATE_SUPERCOMPOSER_V1_V1.json"
+    ],
+    [
+      "software.hardcore.kernel.orchestrate.v1",
+      "canonical/verification/HARDCORE_VERIFY_SOFTWARE_HARDCORE_KERNEL_ORCHESTRATE_V1_V1.json"
+    ],
+    [
+      "software.repair.choreograph.crossfile.v1",
+      "canonical/verification/HARDCORE_VERIFY_SOFTWARE_REPAIR_CHOREOGRAPH_V1_V1.json"
+    ],
+    [
+      "software.repair.loop.cegis_hypothesis.v1",
+      "canonical/verification/HARDCORE_VERIFY_SOFTWARE_REPAIR_LOOP_CEGIS_HYPOTHESIS_V1.json"
+    ],
+    [
+      "software.review.gate.composer.v1",
+      "canonical/verification/HARDCORE_VERIFY_SOFTWARE_REVIEW_GATE_COMPOSER_V1.json"
+    ],
+    [
+      "software.synthesis.grid_induction.v1",
+      "canonical/verification/HARDCORE_VERIFY_SOFTWARE_SYNTHESIS_GRID_INDUCTION_V1_V1.json"
+    ],
+    [
+      "test.slice.never_miss.v1",
+      "canonical/verification/HARDCORE_VERIFY_TEST_SLICE_NEVER_MISS_V1.json"
+    ]
+  ],
+  "claim": "a part is a mechanism, not a row; count mechanisms, not adapters",
+  "model_calls": 0,
+  "parameters": 0,
+  "network": 0
+}

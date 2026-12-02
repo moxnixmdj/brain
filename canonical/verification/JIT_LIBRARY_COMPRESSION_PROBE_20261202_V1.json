@@ -1,0 +1,397 @@
+{
+  "schema": "JIT_LIBRARY_COMPRESSION_PROBE_V1",
+  "claim": "a parameterless kernel gets faster with experience; the library is the model",
+  "corpus": {
+    "root": "canonical/runtime",
+    "modules": 700,
+    "train": 560,
+    "held_out": 140,
+    "skipped": 21,
+    "train_nodes": 767487,
+    "held_nodes": 172883
+  },
+  "learned_on_train": {
+    "abstractions": 40,
+    "library_nodes": 257,
+    "corpus_after": 455006,
+    "k": 1.6858,
+    "curve": [
+      {
+        "iter": 0,
+        "abstraction": "f0",
+        "shape_nodes": 4,
+        "uses": 25189,
+        "net_gain": 75562,
+        "shape": "Attribute(Name(Load()), Load())",
+        "corpus_after": 691920
+      },
+      {
+        "iter": 1,
+        "abstraction": "f1",
+        "shape_nodes": 5,
+        "uses": 8213,
+        "net_gain": 32846,
+        "shape": "Call(Name(Load()), Name(Load()))",
+        "corpus_after": 659068
+      },
+      {
+        "iter": 2,
+        "abstraction": "f2",
+        "shape_nodes": 10,
+        "uses": 3457,
+        "net_gain": 31102,
+        "shape": "Subscript(Name(Load()), Tuple(Name(Load()), Name(Load()), Load()), Load())",
+        "corpus_after": 627955
+      },
+      {
+        "iter": 3,
+        "abstraction": "f3",
+        "shape_nodes": 7,
+        "uses": 3689,
+        "net_gain": 22126,
+        "shape": "Call(Name(Load()), Name(Load()), Name(Load()))",
+        "corpus_after": 605821
+      },
+      {
+        "iter": 4,
+        "abstraction": "f4",
+        "shape_nodes": 5,
+        "uses": 5254,
+        "net_gain": 21010,
+        "shape": "Subscript(Name(Load()), Constant(), Load())",
+        "corpus_after": 584805
+      },
+      {
+        "iter": 5,
+        "abstraction": "f5",
+        "shape_nodes": 4,
+        "uses": 3645,
+        "net_gain": 10930,
+        "shape": "Call(Name(Load()), Constant())",
+        "corpus_after": 573870
+      },
+      {
+        "iter": 6,
+        "abstraction": "f6",
+        "shape_nodes": 6,
+        "uses": 1913,
+        "net_gain": 9558,
+        "shape": "Subscript(Name(Load()), Name(Load()), Load())",
+        "corpus_after": 564305
+      },
+      {
+        "iter": 7,
+        "abstraction": "f7",
+        "shape_nodes": 6,
+        "uses": 1512,
+        "net_gain": 7553,
+        "shape": "Assign(Name(Store()), Call($0, Constant()))",
+        "corpus_after": 556745
+      },
+      {
+        "iter": 8,
+        "abstraction": "f8",
+        "shape_nodes": 4,
+        "uses": 2441,
+        "net_gain": 7318,
+        "shape": "Call($0, Name(Load()))",
+        "corpus_after": 549422
+      },
+      {
+        "iter": 9,
+        "abstraction": "f9",
+        "shape_nodes": 9,
+        "uses": 898,
+        "net_gain": 7174,
+        "shape": "Call(Name(Load()), BoolOp(Or(), Call($0, Constant()), Constant()))",
+        "corpus_after": 542238
+      },
+      {
+        "iter": 10,
+        "abstraction": "f10",
+        "shape_nodes": 4,
+        "uses": 2175,
+        "net_gain": 6520,
+        "shape": "Assign(Name(Store()), Constant())",
+        "corpus_after": 535713
+      },
+      {
+        "iter": 11,
+        "abstraction": "f11",
+        "shape_nodes": 6,
+        "uses": 1282,
+        "net_gain": 6403,
+        "shape": "Tuple(Name(Store()), Name(Store()), Store())",
+        "corpus_after": 529303
+      },
+      {
+        "iter": 12,
+        "abstraction": "f12",
+        "shape_nodes": 4,
+        "uses": 1484,
+        "net_gain": 4447,
+        "shape": "UnaryOp(Not(), Name(Load()))",
+        "corpus_after": 524851
+      },
+      {
+        "iter": 13,
+        "abstraction": "f13",
+        "shape_nodes": 5,
+        "uses": 1061,
+        "net_gain": 4238,
+        "shape": "Compare(Name(Load()), Eq(), Constant())",
+        "corpus_after": 520607
+      },
+      {
+        "iter": 14,
+        "abstraction": "f14",
+        "shape_nodes": 5,
+        "uses": 1019,
+        "net_gain": 4070,
+        "shape": "comprehension(Name(Store()), Name(Load()))",
+        "corpus_after": 516531
+      },
+      {
+        "iter": 15,
+        "abstraction": "f15",
+        "shape_nodes": 6,
+        "uses": 753,
+        "net_gain": 3758,
+        "shape": "Compare(Call($0, Constant()), IsNot(), Constant())",
+        "corpus_after": 512766
+      },
+      {
+        "iter": 16,
+        "abstraction": "f16",
+        "shape_nodes": 4,
+        "uses": 1191,
+        "net_gain": 3568,
+        "shape": "Assign(Name(Store()), $1)",
+        "corpus_after": 509193
+      },
+      {
+        "iter": 17,
+        "abstraction": "f17",
+        "shape_nodes": 7,
+        "uses": 519,
+        "net_gain": 3106,
+        "shape": "BoolOp(Or(), Call($0, Constant()), List(Load()))",
+        "corpus_after": 506079
+      },
+      {
+        "iter": 18,
+        "abstraction": "f18",
+        "shape_nodes": 4,
+        "uses": 950,
+        "net_gain": 2845,
+        "shape": "Expr(Call($0, Constant()))",
+        "corpus_after": 503229
+      },
+      {
+        "iter": 19,
+        "abstraction": "f19",
+        "shape_nodes": 7,
+        "uses": 475,
+        "net_gain": 2842,
+        "shape": "Compare(Call($0, Constant()), NotEq(), Name(Load()))",
+        "corpus_after": 500379
+      },
+      {
+        "iter": 20,
+        "abstraction": "f20",
+        "shape_nodes": 6,
+        "uses": 568,
+        "net_gain": 2833,
+        "shape": "Call(Name(Load()), Call($0, Constant()))",
+        "corpus_after": 497539
+      },
+      {
+        "iter": 21,
+        "abstraction": "f21",
+        "shape_nodes": 5,
+        "uses": 704,
+        "net_gain": 2810,
+        "shape": "BinOp(Constant(), Add(), Name(Load()))",
+        "corpus_after": 494723
+      },
+      {
+        "iter": 22,
+        "abstraction": "f22",
+        "shape_nodes": 6,
+        "uses": 544,
+        "net_gain": 2713,
+        "shape": "Compare(Name(Load()), In(), Name(Load()))",
+        "corpus_after": 492003
+      },
+      {
+        "iter": 23,
+        "abstraction": "f23",
+        "shape_nodes": 5,
+        "uses": 674,
+        "net_gain": 2690,
+        "shape": "Assign(Name(Store()), List(Load()))",
+        "corpus_after": 489307
+      },
+      {
+        "iter": 24,
+        "abstraction": "f24",
+        "shape_nodes": 5,
+        "uses": 662,
+        "net_gain": 2642,
+        "shape": "Subscript(Name(Load()), Constant(), Store())",
+        "corpus_after": 486659
+      },
+      {
+        "iter": 25,
+        "abstraction": "f25",
+        "shape_nodes": 4,
+        "uses": 824,
+        "net_gain": 2467,
+        "shape": "Tuple(Constant(), Constant(), Load())",
+        "corpus_after": 484187
+      },
+      {
+        "iter": 26,
+        "abstraction": "f26",
+        "shape_nodes": 5,
+        "uses": 594,
+        "net_gain": 2370,
+        "shape": "BinOp(Name(Load()), Add(), Constant())",
+        "corpus_after": 481811
+      },
+      {
+        "iter": 27,
+        "abstraction": "f27",
+        "shape_nodes": 6,
+        "uses": 467,
+        "net_gain": 2328,
+        "shape": "Tuple(Name(Load()), Name(Load()), Load())",
+        "corpus_after": 479476
+      },
+      {
+        "iter": 28,
+        "abstraction": "f28",
+        "shape_nodes": 4,
+        "uses": 773,
+        "net_gain": 2314,
+        "shape": "Call(Name(Load()), $4)",
+        "corpus_after": 477157
+      },
+      {
+        "iter": 29,
+        "abstraction": "f29",
+        "shape_nodes": 5,
+        "uses": 575,
+        "net_gain": 2294,
+        "shape": "Subscript(Name(Load()), $2, Load())",
+        "corpus_after": 474857
+      },
+      {
+        "iter": 30,
+        "abstraction": "f30",
+        "shape_nodes": 4,
+        "uses": 761,
+        "net_gain": 2278,
+        "shape": "arguments(arg(Name(Load())))",
+        "corpus_after": 472574
+      },
+      {
+        "iter": 31,
+        "abstraction": "f31",
+        "shape_nodes": 6,
+        "uses": 442,
+        "net_gain": 2203,
+        "shape": "Compare(Call($0, Constant()), Is(), Constant())",
+        "corpus_after": 470364
+      },
+      {
+        "iter": 32,
+        "abstraction": "f32",
+        "shape_nodes": 6,
+        "uses": 413,
+        "net_gain": 2058,
+        "shape": "Compare(Call($0, Constant()), NotEq(), Constant())",
+        "corpus_after": 468299
+      },
+      {
+        "iter": 33,
+        "abstraction": "f33",
+        "shape_nodes": 4,
+        "uses": 670,
+        "net_gain": 2005,
+        "shape": "Call(Name(Load()), $1)",
+        "corpus_after": 466289
+      },
+      {
+        "iter": 34,
+        "abstraction": "f34",
+        "shape_nodes": 5,
+        "uses": 502,
+        "net_gain": 2002,
+        "shape": "Compare(Name(Load()), Is(), Constant())",
+        "corpus_after": 464281
+      },
+      {
+        "iter": 35,
+        "abstraction": "f35",
+        "shape_nodes": 6,
+        "uses": 399,
+        "net_gain": 1988,
+        "shape": "Compare(Name(Load()), NotIn(), Name(Load()))",
+        "corpus_after": 462286
+      },
+      {
+        "iter": 36,
+        "abstraction": "f36",
+        "shape_nodes": 5,
+        "uses": 488,
+        "net_gain": 1946,
+        "shape": "Compare(Name(Load()), IsNot(), Constant())",
+        "corpus_after": 460334
+      },
+      {
+        "iter": 37,
+        "abstraction": "f37",
+        "shape_nodes": 6,
+        "uses": 376,
+        "net_gain": 1873,
+        "shape": "Subscript(Name(Load()), Name(Load()), Store())",
+        "corpus_after": 458454
+      },
+      {
+        "iter": 38,
+        "abstraction": "f38",
+        "shape_nodes": 7,
+        "uses": 296,
+        "net_gain": 1768,
+        "shape": "arguments(arg(Name(Load())), arg(Name(Load())))",
+        "corpus_after": 456678
+      },
+      {
+        "iter": 39,
+        "abstraction": "f39",
+        "shape_nodes": 5,
+        "uses": 418,
+        "net_gain": 1666,
+        "shape": "Assign(Name(Store()), Call($0))",
+        "corpus_after": 455006
+      }
+    ]
+  },
+  "transfer_to_unseen": {
+    "held_saved_nodes": 58331,
+    "held_best_possible": 69258,
+    "transfer_ratio": 0.8422,
+    "k_on_held_out": 1.5058,
+    "abstractions_that_fire": 25,
+    "use_rate": 0.625
+  },
+  "speed": {
+    "seconds": 79.999,
+    "modules_per_second": 8.8
+  },
+  "parameters": 0,
+  "model_calls": 0,
+  "network": 0,
+  "digest": "c5f7d2277977cb50"
+}

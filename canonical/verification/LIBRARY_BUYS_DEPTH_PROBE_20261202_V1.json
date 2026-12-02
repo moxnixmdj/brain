@@ -1,0 +1,164 @@
+{
+  "schema": "LIBRARY_BUYS_DEPTH_PROBE_V1",
+  "algebra_nodes": 29,
+  "library_kind": "Plotkin LGG, 1 hole, MDL-gated",
+  "rounds": [
+    {
+      "round": 0,
+      "library_size_in": 0,
+      "library_in": [],
+      "tasks": [
+        {
+          "id": "reverse",
+          "sol_nodes": 2,
+          "render_solution": "rev(input)",
+          "min_budget_primitives_only": 2,
+          "min_budget_with_library": 2,
+          "solved_at_fixed_budget": true,
+          "expanded_at_fixed_budget": 135,
+          "seconds": 0.003
+        },
+        {
+          "id": "sorted",
+          "sol_nodes": 2,
+          "render_solution": "sort(input)",
+          "min_budget_primitives_only": 2,
+          "min_budget_with_library": 2,
+          "solved_at_fixed_budget": true,
+          "expanded_at_fixed_budget": 124,
+          "seconds": 0.003
+        },
+        {
+          "id": "tail",
+          "sol_nodes": 2,
+          "render_solution": "tl(input)",
+          "min_budget_primitives_only": 2,
+          "min_budget_with_library": 2,
+          "solved_at_fixed_budget": true,
+          "expanded_at_fixed_budget": 124,
+          "seconds": 0.003
+        },
+        {
+          "id": "inc_all",
+          "sol_nodes": 3,
+          "render_solution": "map(lam_add1,input)",
+          "min_budget_primitives_only": 3,
+          "min_budget_with_library": 3,
+          "solved_at_fixed_budget": true,
+          "expanded_at_fixed_budget": 129,
+          "seconds": 0.003
+        },
+        {
+          "id": "positives",
+          "sol_nodes": 3,
+          "render_solution": "filter(pred_ispos,input)",
+          "min_budget_primitives_only": 3,
+          "min_budget_with_library": 3,
+          "solved_at_fixed_budget": true,
+          "expanded_at_fixed_budget": 133,
+          "seconds": 0.003
+        },
+        {
+          "id": "rev_sort",
+          "sol_nodes": 3,
+          "render_solution": "rev(sort(input))",
+          "min_budget_primitives_only": 3,
+          "min_budget_with_library": 3,
+          "solved_at_fixed_budget": true,
+          "expanded_at_fixed_budget": 124,
+          "seconds": 0.003
+        }
+      ],
+      "learned": []
+    },
+    {
+      "round": 1,
+      "library_size_in": 0,
+      "library_in": [],
+      "tasks": [
+        {
+          "id": "rev_sort_tail",
+          "sol_nodes": 4,
+          "render_solution": "tl(rev(sort(input)))",
+          "min_budget_primitives_only": 4,
+          "min_budget_with_library": 4,
+          "solved_at_fixed_budget": true,
+          "expanded_at_fixed_budget": 124,
+          "seconds": 0.001
+        },
+        {
+          "id": "sort_rev_tail",
+          "sol_nodes": 4,
+          "render_solution": "tl(sort(rev(input)))",
+          "min_budget_primitives_only": 3,
+          "min_budget_with_library": 3,
+          "solved_at_fixed_budget": true,
+          "expanded_at_fixed_budget": 124,
+          "seconds": 0.001
+        },
+        {
+          "id": "inc_then_tail",
+          "sol_nodes": 4,
+          "render_solution": "tl(map(lam_add1,input))",
+          "min_budget_primitives_only": 4,
+          "min_budget_with_library": 4,
+          "solved_at_fixed_budget": true,
+          "expanded_at_fixed_budget": 129,
+          "seconds": 0.002
+        },
+        {
+          "id": "pos_then_rev",
+          "sol_nodes": 4,
+          "render_solution": "rev(filter(pred_ispos,input))",
+          "min_budget_primitives_only": 4,
+          "min_budget_with_library": 4,
+          "solved_at_fixed_budget": true,
+          "expanded_at_fixed_budget": 133,
+          "seconds": 0.001
+        }
+      ],
+      "learned": []
+    },
+    {
+      "round": 2,
+      "library_size_in": 0,
+      "library_in": [],
+      "tasks": [
+        {
+          "id": "dup_rev_sort",
+          "sol_nodes": 5,
+          "render_solution": "cons(i1,rev(sort(input)))",
+          "min_budget_primitives_only": 5,
+          "min_budget_with_library": 5,
+          "solved_at_fixed_budget": false,
+          "expanded_at_fixed_budget": 124,
+          "seconds": 0.002
+        },
+        {
+          "id": "rev_sort_ded",
+          "sol_nodes": 4,
+          "render_solution": "dedupe(rev(sort(input)))",
+          "min_budget_primitives_only": 4,
+          "min_budget_with_library": 4,
+          "solved_at_fixed_budget": true,
+          "expanded_at_fixed_budget": 143,
+          "seconds": 0.002
+        },
+        {
+          "id": "rev_sort_app",
+          "sol_nodes": 7,
+          "render_solution": "app(rev(sort(input)),rev(sort(input)))",
+          "min_budget_primitives_only": 7,
+          "min_budget_with_library": 7,
+          "solved_at_fixed_budget": false,
+          "expanded_at_fixed_budget": 124,
+          "seconds": 0.001
+        }
+      ],
+      "learned": []
+    }
+  ],
+  "seconds": 0.22,
+  "model_calls": 0,
+  "parameters": 0
+}

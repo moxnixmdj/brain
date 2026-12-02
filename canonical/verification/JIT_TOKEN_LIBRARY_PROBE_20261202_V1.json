@@ -1,0 +1,255 @@
+{
+  "schema": "JIT_TOKEN_LIBRARY_PROBE_V1",
+  "corpus": {
+    "root": "canonical/runtime",
+    "modules": 189,
+    "tokens": 250302,
+    "program_local_holes": 7034,
+    "hole_uses": 17633
+  },
+  "library": {
+    "abstractions": 25,
+    "tokens": 496,
+    "corpus_after": 188813,
+    "k_tokens": 1.3222,
+    "curve": [
+      {
+        "iter": 0,
+        "abstraction": "f0",
+        "tokens": 24,
+        "uses": 177,
+        "net_gain": 3870,
+        "corpus_after": 203167,
+        "shape": "If(k,k)"
+      },
+      {
+        "iter": 1,
+        "abstraction": "f1",
+        "tokens": 8,
+        "uses": 345,
+        "net_gain": 2062,
+        "corpus_after": 200640,
+        "shape": "Assign(Name(Store),k)"
+      },
+      {
+        "iter": 2,
+        "abstraction": "f2",
+        "tokens": 16,
+        "uses": 96,
+        "net_gain": 1328,
+        "corpus_after": 200130,
+        "shape": "UnaryOp(Not,k)"
+      },
+      {
+        "iter": 3,
+        "abstraction": "f3",
+        "tokens": 17,
+        "uses": 77,
+        "net_gain": 1138,
+        "corpus_after": 199117,
+        "shape": "BoolOp(Or,k,k)"
+      },
+      {
+        "iter": 4,
+        "abstraction": "f4",
+        "tokens": 9,
+        "uses": 162,
+        "net_gain": 1125,
+        "corpus_after": 197994,
+        "shape": "Call(Name(Load),k)"
+      },
+      {
+        "iter": 5,
+        "abstraction": "f5",
+        "tokens": 32,
+        "uses": 37,
+        "net_gain": 1078,
+        "corpus_after": 197752,
+        "shape": "keyword(k)"
+      },
+      {
+        "iter": 6,
+        "abstraction": "f6",
+        "tokens": 19,
+        "uses": 59,
+        "net_gain": 984,
+        "corpus_after": 197047,
+        "shape": "Tuple(k,k,Load)"
+      },
+      {
+        "iter": 7,
+        "abstraction": "f7",
+        "tokens": 35,
+        "uses": 27,
+        "net_gain": 856,
+        "corpus_after": 196796,
+        "shape": "Assign(k,k)"
+      },
+      {
+        "iter": 8,
+        "abstraction": "f8",
+        "tokens": 11,
+        "uses": 91,
+        "net_gain": 808,
+        "corpus_after": 195951,
+        "shape": "Call(Attribute(Name(Load),Load),k)"
+      },
+      {
+        "iter": 9,
+        "abstraction": "f9",
+        "tokens": 13,
+        "uses": 73,
+        "net_gain": 790,
+        "corpus_after": 195522,
+        "shape": "Compare(k,NotEq,Constant)"
+      },
+      {
+        "iter": 10,
+        "abstraction": "f10",
+        "tokens": 6,
+        "uses": 172,
+        "net_gain": 682,
+        "corpus_after": 194466,
+        "shape": "Attribute(k,Load)"
+      },
+      {
+        "iter": 11,
+        "abstraction": "f11",
+        "tokens": 10,
+        "uses": 73,
+        "net_gain": 574,
+        "corpus_after": 194043,
+        "shape": "Return(k)"
+      },
+      {
+        "iter": 12,
+        "abstraction": "f12",
+        "tokens": 12,
+        "uses": 49,
+        "net_gain": 478,
+        "corpus_after": 193545,
+        "shape": "GeneratorExp(k,comprehension(Name(Store),Name(Load)))"
+      },
+      {
+        "iter": 13,
+        "abstraction": "f13",
+        "tokens": 16,
+        "uses": 35,
+        "net_gain": 474,
+        "corpus_after": 193099,
+        "shape": "arguments(k,k)"
+      },
+      {
+        "iter": 14,
+        "abstraction": "f14",
+        "tokens": 32,
+        "uses": 16,
+        "net_gain": 448,
+        "corpus_after": 192693,
+        "shape": "List(k,k,Load)"
+      },
+      {
+        "iter": 15,
+        "abstraction": "f15",
+        "tokens": 12,
+        "uses": 46,
+        "net_gain": 448,
+        "corpus_after": 192335,
+        "shape": "If(CALL3,k)"
+      },
+      {
+        "iter": 16,
+        "abstraction": "f16",
+        "tokens": 105,
+        "uses": 5,
+        "net_gain": 410,
+        "corpus_after": 191993,
+        "shape": "Dict(Constant,Constant,Constant,Constant,Constant,Constant,Constant,k,k,k,k,k,k,k)"
+      },
+      {
+        "iter": 17,
+        "abstraction": "f17",
+        "tokens": 9,
+        "uses": 59,
+        "net_gain": 404,
+        "corpus_after": 191401,
+        "shape": "Compare(k,NotEq,k)"
+      },
+      {
+        "iter": 18,
+        "abstraction": "f18",
+        "tokens": 25,
+        "uses": 18,
+        "net_gain": 389,
+        "corpus_after": 191169,
+        "shape": "BinOp(BinOp(k,Add,Constant),Add,k)"
+      },
+      {
+        "iter": 19,
+        "abstraction": "f19",
+        "tokens": 11,
+        "uses": 43,
+        "net_gain": 376,
+        "corpus_after": 190593,
+        "shape": "BoolOp(And,k,k)"
+      },
+      {
+        "iter": 20,
+        "abstraction": "f20",
+        "tokens": 29,
+        "uses": 15,
+        "net_gain": 376,
+        "corpus_after": 190169,
+        "shape": "Dict(Constant,Constant,Constant,k,k,k)"
+      },
+      {
+        "iter": 21,
+        "abstraction": "f21",
+        "tokens": 10,
+        "uses": 46,
+        "net_gain": 358,
+        "corpus_after": 189965,
+        "shape": "comprehension(Name(Store),k)"
+      },
+      {
+        "iter": 22,
+        "abstraction": "f22",
+        "tokens": 8,
+        "uses": 59,
+        "net_gain": 346,
+        "corpus_after": 189587,
+        "shape": "Compare(k,NotEq,Name(Load))"
+      },
+      {
+        "iter": 23,
+        "abstraction": "f23",
+        "tokens": 13,
+        "uses": 32,
+        "net_gain": 339,
+        "corpus_after": 189268,
+        "shape": "ListComp(k,comprehension(Name(Store),Name(Load)))"
+      },
+      {
+        "iter": 24,
+        "abstraction": "f24",
+        "tokens": 14,
+        "uses": 29,
+        "net_gain": 334,
+        "corpus_after": 188813,
+        "shape": "BinOp(k,Add,k)"
+      }
+    ]
+  },
+  "transfer": {
+    "held_tokens": 44149,
+    "held_after": 40863,
+    "k_on_held_out": 1.0675,
+    "saved_tokens": 3286
+  },
+  "speed": {
+    "seconds": 32.3
+  },
+  "model_calls": 0,
+  "parameters": 0,
+  "network": 0
+}
