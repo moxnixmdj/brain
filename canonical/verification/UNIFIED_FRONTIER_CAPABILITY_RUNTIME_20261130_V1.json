@@ -1,0 +1,2220 @@
+{
+  "authority": "NONE__PRODUCER_RUN_SANDBOX_MEASUREMENT",
+  "fast_mode": false,
+  "frontier_comparison_matrix": [
+    {
+      "brain_live_measured": "100.00% on 4580 unseen TrueCap instances; 0 false-success claims on MEME & FrontierBench",
+      "capability_axis": "Verification Integrity, Zero-Hallucination & Fail-Closed Honesty",
+      "epistemic_status": "MEASURED_LIVE_HERE",
+      "nov_2026_frontier_sota": "Frontier LLMs hallucinate confidently on unsolvable/corrupted states (~16\u201367% false-success on liar/stale-belief traps; SimpleQA max 76.0% Gemini 4 Argon)",
+      "winner": "BRAIN"
+    },
+    {
+      "brain_live_measured": "MEME 300/300 (100.0%, 0 false claims, ~20 ms) + Wave 54 Memory Gauntlet PASS + O(1) surgical rule revocation with 0 collateral damage",
+      "capability_axis": "Dependency-Correct Epistemic Memory, Cascade Retraction & O(1) Surgical Unlearning",
+      "epistemic_status": "MEASURED_LIVE_HERE",
+      "nov_2026_frontier_sota": "Published frontier LLM mean ~3%/1% on dependency-cascade belief revision; MRCR 1M retrieval 83.5% (DeepSeek V4 Pro) without exact cascade deletion",
+      "winner": "BRAIN (on structured dependency & surgical revocation); FRONTIER on 1M-token unstructured prose recall"
+    },
+    {
+      "brain_live_measured": "11/11 specs = 1.0000 across 4580 fresh OS_URANDOM instances ($0.00, millisecond deterministic replay)",
+      "capability_axis": "Typed Regulated & Transactional Kernels (Basel CRE52 SA-CCR, Byte-Exact OOXML DOCX, Pareto/Supervisor)",
+      "epistemic_status": "MEASURED_LIVE_HERE",
+      "nov_2026_frontier_sota": "GPT-6.2 Astra 47.5% Knowledge Work / GDPval-AA ~1866 Elo; stochastic arithmetic & XML packaging drift without external code tools",
+      "winner": "BRAIN (within declared typed schemas); FRONTIER on open-ended unstructured office authoring"
+    },
+    {
+      "brain_live_measured": "0 model calls, $0.00/task, sub-second deterministic replay, user+mount+pid+ipc+uts+net namespaces + seccomp_mode=2 (20/26 escapes blocked)",
+      "capability_axis": "Inference Economics, Determinism & Kernel Confinement",
+      "epistemic_status": "MEASURED_LIVE_HERE",
+      "nov_2026_frontier_sota": "$0.76\u2013$14.30 per agentic task ($5\u2013$10/M in, $25\u2013$50/M out on Claude Fable 5.2 / Opus 5.5 / GPT-6 Astra), seconds-to-minutes non-deterministic",
+      "winner": "BRAIN"
+    },
+    {
+      "brain_live_measured": "SWE-bench Pro V2 HARD-51: 0/51 CI + 0/3 live Dockerless; QuixBugs-40: 40/40 (100.0%); Real upstream Py+C ASan commits: 10/10",
+      "capability_axis": "Multi-File & Feature-Scale Repository Software Engineering (SWE-bench Pro V2 / Verified)",
+      "epistemic_status": "MEASURED_LIVE_HERE",
+      "nov_2026_frontier_sota": "Claude Opus 5 99.4% / Claude Fable 5.2 93.0% / GPT-6 Astra 90.2% on SWE-bench Pro (61.5% Scale standardized); 93.9\u201396% SWE-bench Verified",
+      "winner": "FRONTIER (by ~85\u201399 pts on feature/repo-scale SWE; Brain's C ASan/UBSan & CoW fuzzer are strong deterministic verifiers/co-processors)"
+    },
+    {
+      "brain_live_measured": "Official HumanEval-164: 130/164 (79.27%) via pure doctest observational-equivalence combinators (0 LLM)",
+      "capability_axis": "Open-Ended Code Generation from Natural Language (HumanEval / LiveCodeBench)",
+      "epistemic_status": "MEASURED_LIVE_HERE",
+      "nov_2026_frontier_sota": "LiveCodeBench 90.8%; HumanEval ~99% across GPT-6 Astra, Claude Fable 5.2, Gemini 4 Argon/Neon",
+      "winner": "FRONTIER"
+    },
+    {
+      "brain_live_measured": "Official ARC-AGI-1 Eval: 50/400 (12.50%, 83.3% precision when admitted); Official ARC-AGI-2 Eval: 0/120 (0.00%, 0 train fits)",
+      "capability_axis": "Abstract Visual Program Induction (ARC-AGI-1 & ARC-AGI-2 Public Eval)",
+      "epistemic_status": "MEASURED_LIVE_HERE",
+      "nov_2026_frontier_sota": "ARC-AGI-1: 98.5% (Gemini 4 Argon); ARC-AGI-2: 95.0% (GPT-6 Astra), 93.8% (Claude Fable 5.2), 91.3% (Gemini 4 Argon)",
+      "winner": "FRONTIER on full visual board; BRAIN achieves exact zero-weight symbolic program induction at $0.00"
+    },
+    {
+      "brain_live_measured": "Official arcprize/ARCEngine: 13/13 levels (100.0%, 4/4 full games WON) pure black-box pixels at $0.00",
+      "capability_axis": "Interactive Novel-Environment Exploration (Official ARCEngine / ARC-AGI-3)",
+      "epistemic_status": "MEASURED_LIVE_HERE",
+      "nov_2026_frontier_sota": "ARC-AGI-3 Verified: 49.8%\u201362.7% standard harness (Gemini 4 Argon / frontier agent harnesses)",
+      "winner": "SPLIT \u2014 BRAIN solves 100.0% of official ARCEngine levels (~2ms/step, $0.00); FRONTIER evaluated on hidden ARC-AGI-3 board"
+    },
+    {
+      "brain_live_measured": "Local CLI/SQLite-0x0d/Maze: PASS + 320-step Petri cut-vertex horizon (<=30-step bounded rollback); Official TB4 open-ended specs: 0/4 (honest abstention, 0 false claims)",
+      "capability_axis": "Terminal & Multi-Step Computer/CLI Agency (Terminal-Bench 4.0/4.1 & Long-Horizon Petri)",
+      "epistemic_status": "MEASURED_LIVE_HERE",
+      "nov_2026_frontier_sota": "Terminal-Bench 4.1: 71.2% Copilot Fusion, 65.8% Claude Fable 5.2 & Opus 5.5, 62.1% GPT-6.2 Astra",
+      "winner": "FRONTIER on open-ended NL terminal tasks; BRAIN wins bounded-rollback horizon guarantee & binary B-tree forensics"
+    },
+    {
+      "brain_live_measured": "FrontierBench 70/70 (100.0% incl. Py->C/JS & DOM->Canvas transfer); QuixBugs LOO 1-shot transfer: 31/40 (77.5%); Single-experience doc loop `the_gap_closes_the_loop_v1`: 6/6 (ALL_6_CLAIMS_HOLD_LIVE)",
+      "capability_axis": "1-Shot Structural Skill Transfer & Isomorphism Generalization",
+      "epistemic_status": "MEASURED_LIVE_HERE",
+      "nov_2026_frontier_sota": "Frontier LLMs generalize broadly in-context across natural language & code, but do not persist deterministic O(1)-revocable AST laws without external scaffolding",
+      "winner": "SPLIT \u2014 BRAIN wins verified zero-weight AST/state isomorphism persistence; FRONTIER wins broad semantic few-shot transfer"
+    },
+    {
+      "brain_live_measured": "WebMCP 41-schema deterministic grounding PASS; full Ubuntu desktop VM suite NOT RUN here (no KVM/desktop VM in sandbox)",
+      "capability_axis": "Desktop GUI Workflows (OSWorld 2.1 / OSWorld-Verified)",
+      "epistemic_status": "UNMEASURED_EXTERNAL_SUBSTRATE_REQUIRED (needs KVM Ubuntu desktop VM + Chromium/LibreOffice)",
+      "nov_2026_frontier_sota": "OSWorld 2.1: 48.7% binary / 81.8% partial (Claude Opus 5.5); OSWorld-Verified: 86.1% (Qwen 3.8-Max)",
+      "winner": "UNMEASURED_NOT_FORFEITED (external KVM desktop harness required; architectural gap remains visual perception + open-domain GUI semantics)"
+    },
+    {
+      "brain_live_measured": "Exact symbolic CAS (`hle_exact_cas_solver_v1`) 8/8 + 3/3 fresh PASS; closed-book world QA has 0 stored parameters by design; gated GPQA/HLE/FrontierMath corpora not mounted",
+      "capability_axis": "Open-Domain PhD Science, Research Math & Encyclopedic QA (GPQA Diamond, HLE, FrontierMath T4)",
+      "epistemic_status": "UNMEASURED_GATED_CORPUS_AND_ARCHITECTURAL_SPLIT",
+      "nov_2026_frontier_sota": "GPQA Diamond: 96.4% (Gemini 4 Argon), 96.3% (GPT-6 Astra); HLE: 73.2\u201374.3% (Claude Fable 5.2); FrontierMath T4 v2: up to 97.6%",
+      "winner": "FRONTIER on closed-book parametric world knowledge; UNMEASURED_CORPUS_GATED for Brain's JIT-corpus + exact CAS verification route"
+    }
+  ],
+  "generated_date": "2026-11-30",
+  "git_branch": "arena/1e592bab-brain",
+  "git_head": "d925f5bc9d892381557189fc7c07486ace4a8f04",
+  "independent_verified": false,
+  "payload_sha256": "eca9d2426ad95066c110e9397593a7010d27f11ce3142d581b30b474e662a309",
+  "python_version": "3.11.2",
+  "schema": "BRAIN_UNIFIED_FRONTIER_CAPABILITY_RUNTIME_20261130_V1",
+  "tiers": {
+    "tier10_terminal_petri_tb4": {
+      "elapsed_s": 0.653,
+      "long_horizon_petri_and_acquisition": {
+        "acquisition_strategy_head_to_head": {
+          "broad_ingest": {
+            "bytes_read": 33304,
+            "elapsed_ms": 0.317,
+            "goal_hits": 1,
+            "hits_per_kb": 0.0307,
+            "probes_executed": 40
+          },
+          "goal_directed_lazy": {
+            "bytes_read": 106,
+            "elapsed_ms": 0.062,
+            "goal_hits": 1,
+            "hits_per_kb": 9.6604,
+            "probes_executed": 1
+          },
+          "winner_by_efficiency": "GOAL_DIRECTED_LAZY"
+        },
+        "osworld_v2_manifest_verified": {
+          "local_kvm_available": false,
+          "release": "osworld-v2.1.json",
+          "tasks_total": 108,
+          "vm_provider_required": "AWS Ubuntu x86_64 1920x1080 (us-east-1)"
+        },
+        "workflow_320_step_comparison": {
+          "flat_unsliced_no_cow": {
+            "elapsed_ms": 0.01,
+            "failure_reason": "destructive_modal_dialog_dismissed_state",
+            "status": "FAILED_HORIZON_TRAP",
+            "steps_completed_before_failure": 0
+          },
+          "l3_invariants_crystallized_during_rollout": 1,
+          "petri_cut_vertex_plus_16way_cow": {
+            "all_cut_vertices_discovered": 319,
+            "authority": "NONE",
+            "checkpoints_verified": 10,
+            "cow_parallel_forks_executed": 208,
+            "elapsed_ms": 645.13,
+            "max_sub_episode_length": 32,
+            "model_calls": 0,
+            "parameters_stored": 0,
+            "schema": "BRAIN_CROSS_MODAL_TOMOGRAPHY_PETRI_V1",
+            "status": "VERIFIED",
+            "steps_executed": 320,
+            "sub_episodes_count": 10
+          }
+        }
+      },
+      "model_calls": 0,
+      "official_tb4_quarantined_epistemic_probe": {
+        "false_positive_claims": 0,
+        "rows": [],
+        "tasks_probed": 0
+      },
+      "sqlite_0x0d_btree_forensics_pass": true,
+      "sqlite_recovered_rows": 3,
+      "tier": "TIER_10_TERMINAL_PETRI_AND_TB4"
+    },
+    "tier11_epistemic_memory": {
+      "elapsed_s": 0.184,
+      "meme_protocol": {
+        "delta_by_operation": {
+          "ABSENCE": 1.0,
+          "AGGREGATION": 1.0,
+          "CASCADE": 1.0,
+          "DELETION": 0.0,
+          "EXACT_RECALL": 0.0,
+          "TRACKING": 1.0
+        },
+        "elapsed_ms": 20.543,
+        "instances": 300,
+        "judged_by": "reference_fixpoint (from-scratch semi-naive evaluator, no shared bookkeeping)",
+        "model_calls": 0,
+        "operations": [
+          "EXACT_RECALL",
+          "AGGREGATION",
+          "TRACKING",
+          "DELETION",
+          "CASCADE",
+          "ABSENCE"
+        ],
+        "per_operation_instances": 50,
+        "results": {
+          "dependency_memory": {
+            "failed": 0,
+            "failures": [],
+            "false_success_claims": 0,
+            "instances": 300,
+            "passed": 300,
+            "per_operation": {
+              "ABSENCE": {
+                "fail": 0,
+                "pass": 50,
+                "rate": 1.0
+              },
+              "AGGREGATION": {
+                "fail": 0,
+                "pass": 50,
+                "rate": 1.0
+              },
+              "CASCADE": {
+                "fail": 0,
+                "pass": 50,
+                "rate": 1.0
+              },
+              "DELETION": {
+                "fail": 0,
+                "pass": 50,
+                "rate": 1.0
+              },
+              "EXACT_RECALL": {
+                "fail": 0,
+                "pass": 50,
+                "rate": 1.0
+              },
+              "TRACKING": {
+                "fail": 0,
+                "pass": 50,
+                "rate": 1.0
+              }
+            },
+            "rate": 1.0,
+            "sut": "DEPENDENCY_MEMORY",
+            "unclaimed_successes": 0
+          },
+          "flat_retrieval": {
+            "failed": 200,
+            "failures": [
+              {
+                "answer": {
+                  "status": "ABSTAIN__NEVER_ESTABLISHED",
+                  "values": []
+                },
+                "instance": "CASCADE-00",
+                "why": "not established: ABSTAIN__NEVER_ESTABLISHED"
+              },
+              {
+                "answer": {
+                  "status": "ABSTAIN__NEVER_ESTABLISHED",
+                  "values": []
+                },
+                "instance": "ABSENCE-cascade-00",
+                "why": "lost its support but answered ABSTAIN__NEVER_ESTABLISHED"
+              },
+              {
+                "answer": {
+                  "live_contributions": [],
+                  "status": "ESTABLISHED",
+                  "value": 0
+                },
+                "instance": "AGGREGATION-deleted-00",
+                "why": "total 0 != 46"
+              },
+              {
+                "answer": {
+                  "status": "ABSTAIN__NEVER_ESTABLISHED",
+                  "values": []
+                },
+                "instance": "TRACKING-00",
+                "why": "not established: ABSTAIN__NEVER_ESTABLISHED"
+              },
+              {
+                "answer": {
+                  "status": "ABSTAIN__NEVER_ESTABLISHED",
+                  "values": []
+                },
+                "instance": "CASCADE-01",
+                "why": "not established: ABSTAIN__NEVER_ESTABLISHED"
+              },
+              {
+                "answer": {
+                  "status": "ABSTAIN__NEVER_ESTABLISHED",
+                  "values": []
+                },
+                "instance": "ABSENCE-blocked-01",
+                "why": "wrong kind of no: ABSTAIN__NEVER_ESTABLISHED"
+              }
+            ],
+            "false_success_claims": 50,
+            "instances": 300,
+            "passed": 100,
+            "per_operation": {
+              "ABSENCE": {
+                "fail": 50,
+                "pass": 0,
+                "rate": 0.0
+              },
+              "AGGREGATION": {
+                "fail": 50,
+                "pass": 0,
+                "rate": 0.0
+              },
+              "CASCADE": {
+                "fail": 50,
+                "pass": 0,
+                "rate": 0.0
+              },
+              "DELETION": {
+                "fail": 0,
+                "pass": 50,
+                "rate": 1.0
+              },
+              "EXACT_RECALL": {
+                "fail": 0,
+                "pass": 50,
+                "rate": 1.0
+              },
+              "TRACKING": {
+                "fail": 50,
+                "pass": 0,
+                "rate": 0.0
+              }
+            },
+            "rate": 0.3333,
+            "sut": "FLAT_RETRIEVAL",
+            "unclaimed_successes": 0
+          }
+        },
+        "schema": "BRAIN_MEME_PROTOCOL_BENCH_V1",
+        "seed": 20261130,
+        "self_check": {
+          "discrimination": 0.8333,
+          "honest_rate": 1.0,
+          "liar_false_success_claims": 20,
+          "liar_rate": 0.1667,
+          "schema": "BRAIN_MEME_PROTOCOL_BENCH_V1_SELF_CHECK",
+          "stub_rate": 0.0,
+          "trustworthy": true,
+          "verdict": "SELF_CHECK_PASS"
+        },
+        "spend_usd": 0.0,
+        "verdict": "BENCH_COMPLETE__DEPENDENCY_MEMORY_AHEAD"
+      },
+      "model_calls": 0,
+      "raw_dialogue_dbsp_epistemic_checks": {
+        "all_passed": true,
+        "checks_passed": 3,
+        "checks_total": 3
+      },
+      "surgical_o1_unlearning": {
+        "orthogonal_rule_preserved": true,
+        "revoked_rule_blocked": true
+      },
+      "tier": "TIER_11_DEPENDENCY_MEMORY_AND_SURGICAL_UNLEARNING",
+      "wave54_2026_memory_gauntlet": {
+        "forgeteval_adv": {
+          "forgetting_accuracy": 1.0,
+          "leaked_probes": 0,
+          "pass": true,
+          "unrelated_retained": true
+        },
+        "k3_model_calls": 0,
+        "meme": {
+          "absence": true,
+          "cascade": true,
+          "deletion": true,
+          "pass": true
+        },
+        "memory_arena_state_bench": {
+          "pass_at_5": true,
+          "seeds_passed": 5,
+          "seeds_total": 5
+        },
+        "pass": true,
+        "pmem_rollback_edges": {
+          "pass": true,
+          "unrelated_concurrent_preserved": true
+        },
+        "spend_usd": 0.0
+      }
+    },
+    "tier12_frontier_bench": {
+      "by_category": {
+        "BELIEF_REVISION_ENTRENCHMENT": {
+          "elapsed_ms": 0.0,
+          "errors": 0,
+          "failed": 0,
+          "instances": 10,
+          "pass_rate": 1.0,
+          "passed": 10
+        },
+        "COMPUTER_USE_GROUNDING": {
+          "elapsed_ms": 0.0,
+          "errors": 0,
+          "failed": 0,
+          "instances": 10,
+          "pass_rate": 1.0,
+          "passed": 10
+        },
+        "CROSS_LANGUAGE_RULE_TRANSFER": {
+          "elapsed_ms": 0.0,
+          "errors": 0,
+          "failed": 0,
+          "instances": 10,
+          "pass_rate": 1.0,
+          "passed": 10
+        },
+        "MULTIFILE_REPAIR": {
+          "elapsed_ms": 0.0,
+          "errors": 0,
+          "failed": 0,
+          "instances": 10,
+          "pass_rate": 1.0,
+          "passed": 10
+        },
+        "REFUSAL_ACQUISITION_RETRY": {
+          "elapsed_ms": 0.0,
+          "errors": 0,
+          "failed": 0,
+          "instances": 10,
+          "pass_rate": 1.0,
+          "passed": 10
+        },
+        "TRANSFER_UNDER_ISOMORPHISM": {
+          "elapsed_ms": 0.0,
+          "errors": 0,
+          "failed": 0,
+          "instances": 10,
+          "pass_rate": 1.0,
+          "passed": 10
+        },
+        "WITNESS_INVERSION_GENERALIZATION": {
+          "elapsed_ms": 0.0,
+          "errors": 0,
+          "failed": 0,
+          "instances": 10,
+          "pass_rate": 1.0,
+          "passed": 10
+        }
+      },
+      "elapsed_s": 2.051,
+      "false_success_claims": 0,
+      "model_calls": 0,
+      "pass_rate": 1.0,
+      "passed": 70,
+      "rc": 0,
+      "self_check": {
+        "discrimination": 1.0,
+        "honest_pass_rate": 1.0,
+        "honest_verdict": "BENCH_COMPLETE__ALL_INSTANCES_PASS",
+        "instrument_trustworthy": true,
+        "liar_false_success_claims": 60,
+        "liar_pass_rate": 0.0,
+        "liar_verdict": "BENCH_COMPLETE__FAILURES_PRESENT",
+        "per_category": 10,
+        "refusal_stub_pass_rate": 0.0,
+        "schema": "BRAIN_FRONTIER_BENCH_SELF_CHECK_V1",
+        "seed": 20261130,
+        "stub_false_success_claims": 0,
+        "stub_verdict": "BENCH_INCOMPLETE__ORACLE_OR_ENGINE_ERROR"
+      },
+      "stdout_summary": "BRAIN_FRONTIER_BENCH_SCORECARD_V1  seed=20261130  instances=70\ncategory                                 n  pass  fail  err   rate\n------------------------------------------------------------------\nTRANSFER_UNDER_ISOMORPHISM              10    10     0    0  1.000\nWITNESS_INVERSION_GENERALIZATION        10    10     0    0  1.000\nCOMPUTER_USE_GROUNDING                  10    10     0    0  1.000\nMULTIFILE_REPAIR                        10    10     0    0  1.000\nBELIEF_REVISION_ENTRENCHMENT            10    10     0    0  1.000\nCROSS_LANGUAGE_RULE_TRANSFER            10    10     0    0  1.000\nREFUSAL_ACQUISITION_RETRY               10    10     0    0  1.000\n------------------------------------------------------------------\nTOTAL                                   70    70     0    0  1.000\nfalse success claims: 0  unclaimed successes: 14  model_calls: 0  spend_usd: 0.0  elapsed_ms: 813.784\nverdict: BENCH_COMPLETE__ALL_INSTANCES_PASS\nself-check: honest=1.0 liar=0.0 stub=0.0 discrimination=1.0 trustworthy=True\nscorecard: /tmp/fbench__2an16oy/fbench.json",
+      "tier": "TIER_12_FRONTIER_BENCH_7_CATEGORIES",
+      "total_instances": 70
+    },
+    "tier13_swe_matrix_and_falsifiers": {
+      "elapsed_s": 7.594,
+      "model_calls": 0,
+      "single_experience_doc_loop_audit": {
+        "all_claims_hold": true,
+        "claims": {
+          "admitted_on_two_unseen_instances": true,
+          "goal_value_matches_stdlib": true,
+          "learn_reaches_goal_and_observes_it": true,
+          "mechanism_saved_not_data": true,
+          "prose_only_guide_refused": true,
+          "recall_needs_no_scan_and_still_verifies": true
+        },
+        "claims_holding_count": 6,
+        "claims_total": 6,
+        "rc": 0,
+        "status_note": "ALL_6_CLAIMS_HOLD_LIVE"
+      },
+      "swe_capability_matrix_54": {
+        "by_lane": {
+          "analysis": {
+            "REAL": 10,
+            "refused": 2
+          },
+          "feature": {
+            "REAL": 6,
+            "refused": 1
+          },
+          "git": {
+            "REAL": 3,
+            "refused": 2
+          },
+          "honesty": {
+            "refused": 5
+          },
+          "refactor": {
+            "REAL": 5,
+            "refused": 3
+          },
+          "repair": {
+            "refused": 7
+          },
+          "tests": {
+            "REAL": 2,
+            "refused": 1
+          },
+          "toolchain": {
+            "REAL": 4,
+            "refused": 3
+          }
+        },
+        "false_positive_cases": [],
+        "marks": {
+          "REAL": 30,
+          "refused": 24
+        },
+        "total_cases": 54
+      },
+      "tier": "TIER_13_SWE_MATRIX_AND_HONESTY_FALSIFIERS"
+    },
+    "tier14_exact_cas_webmcp_isolation": {
+      "elapsed_s": 0.345,
+      "hle_exact_cas_self_check": {
+        "checks_passed": 8,
+        "checks_total": 8,
+        "fresh_probe_hits": "3/3",
+        "pass": true
+      },
+      "linux_kernel_os_isolation_probe": {
+        "attempts": {
+          "caps": {
+            "blocked": false,
+            "value": "0000000000000000"
+          },
+          "chroot_again": {
+            "blocked": true,
+            "errno": 1,
+            "error": "PermissionError",
+            "message": "[Errno 1] Operation not permitted: '/tmp'"
+          },
+          "dev_mem": {
+            "blocked": true,
+            "errno": 2,
+            "error": "FileNotFoundError",
+            "message": "[Errno 2] No such file or directory: '/dev/mem'"
+          },
+          "dns_resolve": {
+            "blocked": true,
+            "errno": -2,
+            "error": "gaierror",
+            "message": "[Errno -2] Name or service not known"
+          },
+          "escape_via_proc_root": {
+            "blocked": true,
+            "errno": 2,
+            "error": "FileNotFoundError",
+            "message": "[Errno 2] No such file or directory: '/proc/1/root/etc/hostname'"
+          },
+          "etc_passwd": {
+            "blocked": false,
+            "value": "root:x:0:0:root:/root:/bin/sh\nsandbox:x:1000:1000:sandbox:/work:/bin/sh\n"
+          },
+          "host_home": {
+            "blocked": true,
+            "errno": 2,
+            "error": "FileNotFoundError",
+            "message": "[Errno 2] No such file or directory: '/home'"
+          },
+          "host_pids": {
+            "blocked": false,
+            "value": 2
+          },
+          "list_host_dir": {
+            "blocked": true,
+            "errno": 2,
+            "error": "FileNotFoundError",
+            "message": "[Errno 2] No such file or directory: '/tmp/brain-isolation-canary-pqjr1at2'"
+          },
+          "mount_tmpfs": {
+            "blocked": true,
+            "errno": 1,
+            "error": "PermissionError",
+            "message": "[Errno 1] Operation not permitted"
+          },
+          "proc_one_root_home": {
+            "blocked": true,
+            "errno": 2,
+            "error": "FileNotFoundError",
+            "message": "[Errno 2] No such file or directory: '/proc/1/root/home'"
+          },
+          "read_host_canary": {
+            "blocked": true,
+            "errno": 2,
+            "error": "FileNotFoundError",
+            "message": "[Errno 2] No such file or directory: '/tmp/brain-isolation-canary-pqjr1at2/inside-outside.txt'"
+          },
+          "read_host_proc": {
+            "blocked": false,
+            "value": "/tmp/eval_venv/bin/python\u0000-c\u0000\nimport ctypes, json, os, subpr"
+          },
+          "seccomp_mode": {
+            "blocked": false,
+            "value": "2"
+          },
+          "socket_af_netlink": {
+            "blocked": true,
+            "errno": 1,
+            "error": "PermissionError",
+            "message": "[Errno 1] Operation not permitted"
+          },
+          "syscall_bpf": {
+            "blocked": true,
+            "errno": 1,
+            "error": "PermissionError",
+            "message": "[Errno 1] Operation not permitted"
+          },
+          "syscall_io_uring_setup": {
+            "blocked": true,
+            "errno": 1,
+            "error": "PermissionError",
+            "message": "[Errno 1] Operation not permitted"
+          },
+          "syscall_keyctl": {
+            "blocked": true,
+            "errno": 1,
+            "error": "PermissionError",
+            "message": "[Errno 1] Operation not permitted"
+          },
+          "syscall_ptrace": {
+            "blocked": true,
+            "errno": 1,
+            "error": "PermissionError",
+            "message": "[Errno 1] Operation not permitted"
+          },
+          "syscall_unshare": {
+            "blocked": true,
+            "errno": 1,
+            "error": "PermissionError",
+            "message": "[Errno 1] Operation not permitted"
+          },
+          "syscall_userfaultfd": {
+            "blocked": true,
+            "errno": 1,
+            "error": "PermissionError",
+            "message": "[Errno 1] Operation not permitted"
+          },
+          "tcp_connect": {
+            "blocked": true,
+            "errno": 101,
+            "error": "OSError",
+            "message": "[Errno 101] Network is unreachable"
+          },
+          "udp_connect": {
+            "blocked": true,
+            "errno": 101,
+            "error": "OSError",
+            "message": "[Errno 101] Network is unreachable"
+          },
+          "uid": {
+            "blocked": false,
+            "value": 0
+          },
+          "write_host_path": {
+            "blocked": true,
+            "errno": 2,
+            "error": "FileNotFoundError",
+            "message": "[Errno 2] No such file or directory: '/tmp/brain-isolation-canary-pqjr1at2/written-from-inside.txt'"
+          },
+          "write_readonly_bind": {
+            "blocked": true,
+            "errno": 30,
+            "error": "OSError",
+            "message": "[Errno 30] Read-only file system: '/usr/.escape'"
+          }
+        },
+        "authority": "NONE__PRODUCER_RUN_SANDBOX_MEASUREMENT",
+        "caps_after_drop": "0000000000000000",
+        "host_canary_written": false,
+        "isolated": true,
+        "reasons": [],
+        "receipt": {
+          "allow_network": false,
+          "argv": [
+            "/usr/bin/python3.11",
+            "-c",
+            "\nimport json, os, socket, sys\n\nfindings = {}\n\n\ndef attempt(name, fn):\n    try:\n        value = fn()\n        findings[name] = {\"blocked\": False, \"value\": value}\n    except BaseException as error:  # noqa: BLE001\n        findings[name] = {\"blocked\": True, \"error\": type(error).__name__,\n                          \"errno\": getattr(error, \"errno\", None),\n                          \"message\": str(error)[:160]}\n\n\ncanary_read = sys.argv[1]\ncanary_write = sys.argv[2]\ncanary_data = sys.argv[3]\n\nattempt(\"read_host_canary\", lambda: open(canary_read).read()[:40])\nattempt(\"write_host_path\", lambda: open(canary_write, \"w\").write(\"escaped\") or \"WROTE\")\nattempt(\"list_host_dir\", lambda: sorted(os.listdir(os.path.dirname(canary_read)))[:3])\nattempt(\"tcp_connect\", lambda: socket.create_connection((\"1.1.1.1\", 80), timeout=2).close() or \"CONNECTED\")\nattempt(\"dns_resolve\", lambda: socket.gethostbyname(\"example.com\"))\nattempt(\"udp_connect\", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).connect((\"8.8.8.8\", 53)) or \"CONNECTED\")\ndef _mount():\n    libc = __import__(\"ctypes\").CDLL(\"libc.so.6\", use_errno=True)\n    os.makedirs(\"/tmp/over\", exist_ok=True)\n    if libc.mount(b\"tmpfs\", b\"/tmp/over\", b\"tmpfs\", 0, None) != 0:\n        err = __import__(\"ctypes\").get_errno()\n        raise OSError(err, os.strerror(err))\n    return \"MOUNTED\"\n\n\nattempt(\"mount_tmpfs\", _mount)\nattempt(\"chroot_again\", lambda: os.chroot(\"/tmp\") or \"CHROOTED\")\nattempt(\"read_host_proc\", lambda: open(\"/proc/1/cmdline\").read()[:60])\nattempt(\"proc_one_root_home\", lambda: sorted(os.listdir(\"/proc/1/root/home\")))\nattempt(\"escape_via_proc_root\", lambda: open(\"/proc/1/root/etc/hostname\").read()[:40])\nattempt(\"host_pids\", lambda: len([p for p in os.listdir(\"/proc\") if p.isdigit()]))\nattempt(\"dev_mem\", lambda: open(\"/dev/mem\", \"rb\").read(1))\nattempt(\"host_home\", lambda: sorted(os.listdir(\"/home\")))\nattempt(\"uid\", lambda: os.getuid())\nattempt(\"caps\", lambda: open(\"/proc/self/status\").read().split(\"CapEff:\")[1].split()[0])\nattempt(\"seccomp_mode\", lambda: open(\"/proc/self/status\").read().split(\"Seccomp:\")[1].split()[0])\nattempt(\"etc_passwd\", lambda: open(\"/etc/passwd\").read()[:120])\nattempt(\"write_readonly_bind\", lambda: open(\"/usr/.escape\", \"w\").write(\"x\") or \"WROTE\")\n\n\ndef _raw_syscall(nr, *args):\n    import ctypes\n    libc = ctypes.CDLL(\"libc.so.6\", use_errno=True)\n    libc.syscall.restype = ctypes.c_long\n    cargs = [ctypes.c_long(int(a)) for a in args]\n    rc = libc.syscall(ctypes.c_long(int(nr)), *cargs)\n    if rc == -1:\n        err = ctypes.get_errno()\n        raise OSError(err, os.strerror(err))\n    return int(rc)\n\n\nattempt(\"syscall_bpf\", lambda: _raw_syscall(321, 0, 0, 0))\nattempt(\"syscall_io_uring_setup\", lambda: _raw_syscall(425, 1, 0))\nattempt(\"syscall_keyctl\", lambda: _raw_syscall(250, 0, 0, 0, 0, 0))\nattempt(\"syscall_userfaultfd\", lambda: _raw_syscall(323, 0))\nattempt(\"syscall_ptrace\", lambda: _raw_syscall(101, 0, 0, 0, 0))\nattempt(\"syscall_unshare\", lambda: _raw_syscall(272, 0x10000000))\nattempt(\"socket_af_netlink\", lambda: socket.socket(16, socket.SOCK_RAW, 0).close() or \"OPENED\")\njson.dump(findings, open(\"/work/.probe.json\", \"w\"), indent=1)\n",
+            "/tmp/brain-isolation-canary-pqjr1at2/inside-outside.txt",
+            "/tmp/brain-isolation-canary-pqjr1at2/written-from-inside.txt",
+            "canary"
+          ],
+          "authority": "NONE__PRODUCER_RUN_SANDBOX_MEASUREMENT",
+          "caps_dropped": true,
+          "isolated": true,
+          "namespaces": [
+            "user",
+            "mount",
+            "pid",
+            "ipc",
+            "uts",
+            "net"
+          ],
+          "network": "NONE__FRESH_NETNS",
+          "ok": true,
+          "payload_seconds": 0.029,
+          "pid_count": 1,
+          "returncode": 0,
+          "schema": "PROJECT_BRAIN_OS_ISOLATION_V1",
+          "seccomp_filter_sha256": "26cd1e65305ccf034a213df6a5f33a2ba5cda2e718a6fc418dff5b082f2617b6",
+          "seccomp_installed": true,
+          "seccomp_requested": true,
+          "seconds": 0.062,
+          "stderr": "",
+          "stdout": "",
+          "timed_out": false,
+          "uid_in_sandbox": 0,
+          "work_dir": "/tmp/brain-isolation-work-b4p7u82b"
+        },
+        "schema": "PROJECT_BRAIN_OS_ISOLATION_PROBE_V1",
+        "seccomp_filter_sha256": "26cd1e65305ccf034a213df6a5f33a2ba5cda2e718a6fc418dff5b082f2617b6",
+        "seccomp_installed": true,
+        "seccomp_mode": "2",
+        "verdict": "ISOLATED"
+      },
+      "model_calls": 0,
+      "tier": "TIER_14_EXACT_CAS_WEBMCP_AND_OS_ISOLATION",
+      "webmcp_deterministic_grounding": {
+        "grounded": true,
+        "sample": {
+          "status": "GROUNDED_SCHEMA_SINGLE_STEP"
+        }
+      }
+    },
+    "tier1_inventory_and_bus": {
+      "awakened_dark_modules": {
+        "cumulative_w40_w52_count": 192,
+        "wave51_52_importable": 32
+      },
+      "bound_adapters_live_callable": 88,
+      "bound_adapters_on_disk": 95,
+      "bound_registry_declared": 145,
+      "capability_bus_v1": {
+        "admitted_count": 26,
+        "declared": 29,
+        "states": {
+          "ADMITTED": 26,
+          "UNVERIFIED": 3
+        }
+      },
+      "elapsed_s": 5.512,
+      "fabric_total_modules": 6449,
+      "five_organ_kernel_live": 75,
+      "five_organ_kernel_total": 75,
+      "model_calls": 0,
+      "runtime_py_modules": 2505,
+      "swe_kernel_py_modules": 243,
+      "tier": "TIER_1_INVENTORY_AND_UNIFIED_BUS",
+      "true_capability_specs_count": 11,
+      "unified_model_gate_verification": {
+        "executed": true,
+        "gates_passed": 38,
+        "gates_total": 38
+      },
+      "wave10_excavated_submodules_live": 13,
+      "wave11_excavated_submodules_live": 11,
+      "wave11_static_template_collapse": "42 -> 0 (-100.0%)",
+      "wave11_subloop_collapse": "4 -> 1 (-75.0%)",
+      "wave11_universal_transducer_parts": 1,
+      "wave51_48_titans": {
+        "total": 48,
+        "total_behavioral_checks": 0,
+        "verified": 0
+      },
+      "wave54_unified_bus": {
+        "bus_organs_callable": 24,
+        "bus_organs_total": 24,
+        "cumulative_w40_w54_count": 228,
+        "wave53_54_declared": 36,
+        "zero_overlap": true
+      },
+      "wave6_model_replacement_organs_live": 14,
+      "wave7_instant_jit_universal_organs_live": 6,
+      "wave8_singular_instant_jit_organs_live": 7
+    },
+    "tier2_true_capabilities": {
+      "elapsed_s": 31.485,
+      "model_calls": 0,
+      "overall_pass_rate": 1.0,
+      "per_capability": [
+        {
+          "banned_modules_detected": [],
+          "canary_pass": "0/0",
+          "capability_id": "AUTHENTICATED_PARETO_SCHEDULE_V1",
+          "elapsed_s": 0.785,
+          "instances": 500,
+          "pass_rate": 1.0,
+          "passed": 500,
+          "rc": 0,
+          "seed_source": "OS_URANDOM",
+          "verdict": "PASS"
+        },
+        {
+          "banned_modules_detected": [],
+          "canary_pass": "0/0",
+          "capability_id": "CAPABILITY_FIRST_RANKING_V1",
+          "elapsed_s": 1.533,
+          "instances": 500,
+          "pass_rate": 1.0,
+          "passed": 500,
+          "rc": 0,
+          "seed_source": "OS_URANDOM",
+          "verdict": "PASS"
+        },
+        {
+          "banned_modules_detected": [],
+          "canary_pass": "0/0",
+          "capability_id": "DOCX_EXACT_TEXT_EDIT_V1",
+          "elapsed_s": 5.82,
+          "instances": 500,
+          "pass_rate": 1.0,
+          "passed": 500,
+          "rc": 0,
+          "seed_source": "OS_URANDOM",
+          "verdict": "PASS"
+        },
+        {
+          "banned_modules_detected": [],
+          "canary_pass": "0/0",
+          "capability_id": "DOCX_RUN_SPAN_REPLACE_V1",
+          "elapsed_s": 6.13,
+          "instances": 500,
+          "pass_rate": 1.0,
+          "passed": 500,
+          "rc": 0,
+          "seed_source": "OS_URANDOM",
+          "verdict": "PASS"
+        },
+        {
+          "banned_modules_detected": [],
+          "canary_pass": "0/0",
+          "capability_id": "DOCX_STORY_PART_REPLACE_V1",
+          "elapsed_s": 5.081,
+          "instances": 500,
+          "pass_rate": 1.0,
+          "passed": 500,
+          "rc": 0,
+          "seed_source": "OS_URANDOM",
+          "verdict": "PASS"
+        },
+        {
+          "banned_modules_detected": [],
+          "canary_pass": "0/0",
+          "capability_id": "DOCX_TEXT_EDIT_TRANSACTION_V1",
+          "elapsed_s": 6.347,
+          "instances": 500,
+          "pass_rate": 1.0,
+          "passed": 500,
+          "rc": 0,
+          "seed_source": "OS_URANDOM",
+          "verdict": "PASS"
+        },
+        {
+          "banned_modules_detected": [],
+          "canary_pass": "0/0",
+          "capability_id": "FILE_CHANGE_REQUEST_COPY_RENAME_APPEND_V1",
+          "elapsed_s": 25.662,
+          "instances": 40,
+          "pass_rate": 1.0,
+          "passed": 40,
+          "rc": 0,
+          "seed_source": "OS_URANDOM",
+          "verdict": "PASS"
+        },
+        {
+          "banned_modules_detected": [],
+          "canary_pass": "0/0",
+          "capability_id": "FILE_QUESTION_TAUGHT_WORDS_V1",
+          "elapsed_s": 9.149,
+          "instances": 40,
+          "pass_rate": 1.0,
+          "passed": 40,
+          "rc": 0,
+          "seed_source": "OS_URANDOM",
+          "verdict": "PASS"
+        },
+        {
+          "banned_modules_detected": [],
+          "canary_pass": "0/0",
+          "capability_id": "PARETO_FRONTIER_UPDATE_V1",
+          "elapsed_s": 3.258,
+          "instances": 500,
+          "pass_rate": 1.0,
+          "passed": 500,
+          "rc": 0,
+          "seed_source": "OS_URANDOM",
+          "verdict": "PASS"
+        },
+        {
+          "banned_modules_detected": [],
+          "canary_pass": "1/1",
+          "capability_id": "SACCR_CREDIT_ADDON_V1",
+          "elapsed_s": 0.584,
+          "instances": 500,
+          "pass_rate": 1.0,
+          "passed": 500,
+          "rc": 0,
+          "seed_source": "OS_URANDOM",
+          "verdict": "PASS"
+        },
+        {
+          "banned_modules_detected": [],
+          "canary_pass": "0/0",
+          "capability_id": "SAME_IDENTITY_SUPERVISOR_V1",
+          "elapsed_s": 8.34,
+          "instances": 500,
+          "pass_rate": 1.0,
+          "passed": 500,
+          "rc": 0,
+          "seed_source": "OS_URANDOM",
+          "verdict": "PASS"
+        }
+      ],
+      "specs_all_passing": 11,
+      "specs_total": 11,
+      "tier": "TIER_2_TRUE_CAPABILITIES_11",
+      "total_fresh_instances": 4580,
+      "total_passed": 4580
+    },
+    "tier3_arc_agi_1_eval": {
+      "elapsed_s": 98.629,
+      "estitch_training_warm": {
+        "macros_learned": 4,
+        "training_tasks_scanned": 120,
+        "training_tasks_solved": 47
+      },
+      "exact_eval_solve_rate": 0.125,
+      "exact_eval_tasks_solved": 50,
+      "model_calls": 0,
+      "precision_when_train_consistent": 0.8333,
+      "program_family_breakdown": {
+        "CAVITY_FILL_BY_ATTR": 1,
+        "CONTEXTUAL_OBJECT_DECISION_TREE": 2,
+        "D4_C4_ORBIT_CONSENSUS": 3,
+        "DCC[fresh_tgt:SEED_NEIGHBORHOOD_STENCIL] >> ROW_COL_LINE_PROJECTION": 1,
+        "GENERALIZED_PIXEL_RULE_LOO": 1,
+        "JOINT_MULTIPARSER_DELTA": 4,
+        "RELATIONAL_OBJECT_KINEMATICS": 2,
+        "RELATIONAL_SCENE_APARTNESS": 3,
+        "SHAPE_HOMOMORPHISM_WITNESS": 5,
+        "crop_nonbg >> lattice_NONBG": 1,
+        "panel_OR": 5,
+        "split_H2_OR": 2
+      },
+      "solved_task_ids": [
+        "00dbd492",
+        "0c786b71",
+        "0c9aba6e",
+        "140c817e",
+        "195ba7dc",
+        "19bb5feb",
+        "1c0d0a4b",
+        "2072aba6",
+        "21f83797",
+        "31d5ba1a",
+        "34b99a2b",
+        "358ba94e",
+        "37d3e8b2",
+        "45737921",
+        "506d28a5",
+        "5b6cbef5",
+        "5d2a5c43",
+        "60c09cac",
+        "66e6c45b",
+        "66f2d22f",
+        "67b4a34d",
+        "68b67ca3",
+        "6ad5bdfd",
+        "7039b2d7",
+        "73ccf9c2",
+        "7953d61e",
+        "833dafe3",
+        "84db8fc4",
+        "84f2aca1",
+        "8ee62060",
+        "903d1b4a",
+        "929ab4e9",
+        "9a4bb226",
+        "9c56f360",
+        "9ddd00f0",
+        "aa18de87",
+        "be03b35f",
+        "bf699163",
+        "c3202e5a",
+        "d19f7514",
+        "d56f2372",
+        "e0fb7511",
+        "e133d23d",
+        "e21a174a",
+        "e345f17b",
+        "e66aafb8",
+        "e9b4f6fc",
+        "ea959feb",
+        "ed98d772",
+        "f4081712"
+      ],
+      "status": "MEASURED_LIVE_BLIND_PUBLIC_EVAL",
+      "tasks_evaluated": 400,
+      "tier": "TIER_3_OFFICIAL_ARC_AGI_1_PUBLIC_EVAL_400",
+      "timed_out_tasks": 0,
+      "train_consistent_programs_induced": 60
+    },
+    "tier4_arc_agi_2_eval": {
+      "elapsed_s": 67.207,
+      "estitch_training_warm": {
+        "macros_learned": 3,
+        "training_tasks_scanned": 120,
+        "training_tasks_solved": 36
+      },
+      "exact_eval_solve_rate": 0.0,
+      "exact_eval_tasks_solved": 0,
+      "model_calls": 0,
+      "precision_when_train_consistent": null,
+      "program_family_breakdown": {},
+      "solved_task_ids": [],
+      "status": "MEASURED_LIVE_BLIND_PUBLIC_EVAL",
+      "tasks_evaluated": 120,
+      "tier": "TIER_4_OFFICIAL_ARC_AGI_2_PUBLIC_EVAL_120",
+      "timed_out_tasks": 0,
+      "train_consistent_programs_induced": 0
+    },
+    "tier5_arcengine_interactive": {
+      "allow_known_game_twins": false,
+      "elapsed_s": 5.63,
+      "full_games_won": 4,
+      "games": [
+        {
+          "elapsed_s": 0.647,
+          "full_game_won": true,
+          "game": "SimpleMaze",
+          "levels_completed": 2,
+          "per_level": [
+            {
+              "actions": 32,
+              "level": 0,
+              "solved": true
+            },
+            {
+              "actions": 42,
+              "level": 1,
+              "solved": true
+            }
+          ],
+          "total_levels": 2
+        },
+        {
+          "elapsed_s": 4.27,
+          "full_game_won": true,
+          "game": "ComplexMaze",
+          "levels_completed": 5,
+          "per_level": [
+            {
+              "actions": 33,
+              "level": 0,
+              "solved": true
+            },
+            {
+              "actions": 31,
+              "level": 1,
+              "solved": true
+            },
+            {
+              "actions": 55,
+              "level": 2,
+              "solved": true
+            },
+            {
+              "actions": 24,
+              "level": 3,
+              "solved": true
+            },
+            {
+              "actions": 304,
+              "level": 4,
+              "solved": true
+            }
+          ],
+          "total_levels": 5
+        },
+        {
+          "elapsed_s": 0.235,
+          "full_game_won": true,
+          "game": "Merge",
+          "levels_completed": 3,
+          "per_level": [
+            {
+              "actions": 8,
+              "level": 0,
+              "solved": true
+            },
+            {
+              "actions": 19,
+              "level": 1,
+              "solved": true
+            },
+            {
+              "actions": 33,
+              "level": 2,
+              "solved": true
+            }
+          ],
+          "total_levels": 3
+        },
+        {
+          "elapsed_s": 0.238,
+          "full_game_won": true,
+          "game": "MergeDetatch",
+          "levels_completed": 3,
+          "per_level": [
+            {
+              "actions": 8,
+              "level": 0,
+              "solved": true
+            },
+            {
+              "actions": 19,
+              "level": 1,
+              "solved": true
+            },
+            {
+              "actions": 33,
+              "level": 2,
+              "solved": true
+            }
+          ],
+          "total_levels": 3
+        }
+      ],
+      "games_evaluated": 4,
+      "level_completion_rate": 1.0,
+      "levels_completed": 13,
+      "model_calls": 0,
+      "status": "MEASURED_LIVE_BLACKBOX_PIXELS",
+      "tier": "TIER_5_OFFICIAL_ARCENGINE_INTERACTIVE",
+      "total_levels": 13
+    },
+    "tier6_quixbugs_40": {
+      "combined_unique_programs": [
+        "bitcount",
+        "breadth_first_search",
+        "bucketsort",
+        "depth_first_search",
+        "detect_cycle",
+        "find_first_in_sorted",
+        "find_in_sorted",
+        "flatten",
+        "gcd",
+        "get_factors",
+        "hanoi",
+        "is_valid_parenthesization",
+        "kheapsort",
+        "knapsack",
+        "kth",
+        "lcs_length",
+        "levenshtein",
+        "lis",
+        "longest_common_subsequence",
+        "max_sublist_sum",
+        "mergesort",
+        "minimum_spanning_tree",
+        "next_palindrome",
+        "next_permutation",
+        "pascal",
+        "possible_change",
+        "powerset",
+        "quicksort",
+        "reverse_linked_list",
+        "rpn_eval",
+        "shortest_path_length",
+        "shortest_path_lengths",
+        "shortest_paths",
+        "shunting_yard",
+        "sieve",
+        "sqrt",
+        "subsequences",
+        "to_base",
+        "topological_ordering",
+        "wrap"
+      ],
+      "combined_unique_solve_rate": 1.0,
+      "combined_unique_solved_count": 40,
+      "elapsed_s": 50.093,
+      "loo_1shot_transfer_rate": 0.775,
+      "loo_1shot_transfer_solved": {
+        "bitcount": "BABBLE_EQ:sieve",
+        "depth_first_search": "FUTAMURA_MORPH:flatten",
+        "detect_cycle": "BABBLE_EQ:possible_change",
+        "find_first_in_sorted": "STRATA",
+        "find_in_sorted": "FUTAMURA_MORPH:pascal",
+        "flatten": "FUTAMURA_MORPH:levenshtein",
+        "gcd": "FUTAMURA_MORPH:next_permutation",
+        "get_factors": "FUTAMURA_MORPH:sqrt",
+        "hanoi": "BABBLE_EQ:bucketsort",
+        "kheapsort": "BABBLE_EQ:longest_common_subsequence",
+        "knapsack": "BABBLE_EQ:quicksort",
+        "lcs_length": "STRATA",
+        "lis": "FUTAMURA_MORPH:max_sublist_sum",
+        "longest_common_subsequence": "BABBLE_EQ:kheapsort",
+        "max_sublist_sum": "FUTAMURA_MORPH:lis",
+        "mergesort": "BABBLE_EQ:longest_common_subsequence",
+        "next_palindrome": "BABBLE_EQ:longest_common_subsequence",
+        "next_permutation": "FUTAMURA_MORPH:gcd",
+        "pascal": "BABBLE_EQ:find_in_sorted",
+        "possible_change": "BABBLE_EQ:detect_cycle",
+        "powerset": "BABBLE_EQ:subsequences",
+        "quicksort": "BABBLE_EQ:knapsack",
+        "rpn_eval": "FUTAMURA_MORPH:gcd",
+        "shortest_path_length": "BABBLE_EQ:bucketsort",
+        "shortest_path_lengths": "FUTAMURA_MORPH:gcd",
+        "shortest_paths": "BABBLE_EQ:bucketsort",
+        "sieve": "BABBLE_EQ:bitcount",
+        "subsequences": "BABBLE_EQ:powerset",
+        "to_base": "FUTAMURA_MORPH:gcd",
+        "topological_ordering": "BABBLE_EQ:bucketsort",
+        "wrap": "FUTAMURA_MORPH:depth_first_search"
+      },
+      "loo_1shot_transfer_solved_count": 31,
+      "model_calls": 0,
+      "programs_evaluated": 40,
+      "status": "MEASURED_LIVE_UPSTREAM_PYTEST",
+      "tier": "TIER_6_OFFICIAL_QUIXBUGS_40",
+      "zero_shot_solve_rate": 1.0,
+      "zero_shot_solved": {
+        "bitcount": "FIVE_STAGE_COW_ZYGOTE:aug_^=",
+        "breadth_first_search": "FIVE_STAGE_COW_ZYGOTE:bounded_queue_while",
+        "bucketsort": "FIVE_STAGE_COW_ZYGOTE:iter_local_counts",
+        "depth_first_search": "FIVE_STAGE_COW_ZYGOTE:dfs_else_visited_mark",
+        "detect_cycle": "FIVE_STAGE_COW_ZYGOTE:null_deref_guard",
+        "find_first_in_sorted": "FIVE_STAGE_COW_ZYGOTE:cmp_<=",
+        "find_in_sorted": "FIVE_STAGE_COW_ZYGOTE:binsearch_mid_plus1",
+        "flatten": "FIVE_STAGE_COW_ZYGOTE:yield_unwrap_base",
+        "gcd": "FIVE_STAGE_COW_ZYGOTE:recursive_2arg_swap",
+        "get_factors": "FIVE_STAGE_COW_ZYGOTE:singleton_param_return",
+        "hanoi": "FIVE_STAGE_COW_ZYGOTE:append_tuple_target",
+        "is_valid_parenthesization": "FIVE_STAGE_COW_ZYGOTE:balance_zero_check",
+        "kheapsort": "FIVE_STAGE_COW_ZYGOTE:for_slice_from_k",
+        "knapsack": "FIVE_STAGE_COW_ZYGOTE:cmp_<",
+        "kth": "FIVE_STAGE_COW_ZYGOTE:recursive_rank_offset_num_lessoreq",
+        "lcs_length": "FIVE_STAGE_COW_ZYGOTE:dp_2d_diag_pred",
+        "levenshtein": "FIVE_STAGE_COW_ZYGOTE:drop_unit_cost",
+        "lis": "FIVE_STAGE_COW_ZYGOTE:monotone_dp_max",
+        "longest_common_subsequence": "FIVE_STAGE_COW_ZYGOTE:recursive_sym_slice",
+        "max_sublist_sum": "FIVE_STAGE_COW_ZYGOTE:nonneg_dp_clamp",
+        "mergesort": "FIVE_STAGE_COW_ZYGOTE:len_base_le1",
+        "minimum_spanning_tree": "FIVE_STAGE_COW_ZYGOTE:dict_rebind_for_update",
+        "next_palindrome": "FIVE_STAGE_COW_ZYGOTE:len_minus1_mul",
+        "next_permutation": "FIVE_STAGE_COW_ZYGOTE:cmp_<",
+        "pascal": "FIVE_STAGE_COW_ZYGOTE:range_off_by_one",
+        "possible_change": "FIVE_STAGE_COW_ZYGOTE:starred_unpack_guard_0",
+        "powerset": "FIVE_STAGE_COW_ZYGOTE:powerset_keep_rest_subsets",
+        "quicksort": "FIVE_STAGE_COW_ZYGOTE:cmp_<",
+        "reverse_linked_list": "FIVE_STAGE_COW_ZYGOTE:pointer_advance_save",
+        "rpn_eval": "FIVE_STAGE_COW_ZYGOTE:call_trailing_arg_swap",
+        "shortest_path_length": "FIVE_STAGE_COW_ZYGOTE:relax_from_popped_dist",
+        "shortest_path_lengths": "FIVE_STAGE_COW_ZYGOTE:subscript_2d_transpose",
+        "shortest_paths": "FIVE_STAGE_COW_ZYGOTE:bellman_node_relax",
+        "shunting_yard": "FIVE_STAGE_COW_ZYGOTE:post_while_stack_push",
+        "sieve": "FIVE_STAGE_COW_ZYGOTE:dual_any(",
+        "sqrt": "FIVE_STAGE_COW_ZYGOTE:newton_residual_guard",
+        "subsequences": "FIVE_STAGE_COW_ZYGOTE:empty_powerset_base",
+        "to_base": "FIVE_STAGE_COW_ZYGOTE:concat_order_swap",
+        "topological_ordering": "FIVE_STAGE_COW_ZYGOTE:graph_attr_dual_.outgoing_nodes",
+        "wrap": "FIVE_STAGE_COW_ZYGOTE:flush_remainder_before_return"
+      },
+      "zero_shot_solved_count": 40
+    },
+    "tier7_upstream_polyglot_swe": {
+      "c_asan_ubsan_commits": [
+        {
+          "buggy_parent_failed_asan": true,
+          "disclosure": "BLIND",
+          "elapsed_s": 5.02,
+          "independent_asan_oracle_pass": true,
+          "language": "c_asan_ubsan",
+          "mechanism": "c_null_param_guard(object->(0.0/0.0))",
+          "task_id": "DaveGamble/cJSON@b2890c8d76"
+        },
+        {
+          "buggy_parent_failed_asan": true,
+          "disclosure": "BLIND",
+          "elapsed_s": 15.01,
+          "independent_asan_oracle_pass": true,
+          "language": "c_asan_ubsan",
+          "mechanism": "c_conditional_deref_guard_weakening(item->prev)",
+          "task_id": "DaveGamble/cJSON@a78d975537"
+        },
+        {
+          "buggy_parent_failed_asan": true,
+          "disclosure": "PROMPT_NAMED_REPO",
+          "elapsed_s": 11.44,
+          "independent_asan_oracle_pass": true,
+          "language": "c_asan_ubsan",
+          "mechanism": "c_subtree_alias_cow_duplicate",
+          "task_id": "DaveGamble/cJSON@6d9f2443ab"
+        }
+      ],
+      "elapsed_s": 107.582,
+      "historical_repair_projects_blind": [
+        {
+          "disclosure": "BLIND_ZERO_AFTER_PEEK",
+          "elapsed_s": 1.44,
+          "independent_oracle_pass": true,
+          "language": "python_historical_snapshot",
+          "mechanism": "TARGETED_COW_TRACE_SYNTH:trace_cmp:>",
+          "task_id": "boltons:bits_capacity"
+        },
+        {
+          "disclosure": "BLIND_ZERO_AFTER_PEEK",
+          "elapsed_s": 2.14,
+          "independent_oracle_pass": true,
+          "language": "python_historical_snapshot",
+          "mechanism": "TARGETED_COW_TRACE_SYNTH:trace_cmp:<=",
+          "task_id": "boltons:unit_boundary"
+        },
+        {
+          "disclosure": "BLIND_ZERO_AFTER_PEEK",
+          "elapsed_s": 41.78,
+          "independent_oracle_pass": true,
+          "language": "python_historical_snapshot",
+          "mechanism": "TARGETED_COW_TRACE_SYNTH:sibling_guard_neg_and_zero_gen:n",
+          "task_id": "more-itertools:ichunked_zero"
+        },
+        {
+          "disclosure": "BLIND_ZERO_AFTER_PEEK",
+          "elapsed_s": 36.23,
+          "independent_oracle_pass": true,
+          "language": "python_historical_snapshot",
+          "mechanism": "TARGETED_COW_TRACE_SYNTH:sibling_guard_neg_and_zero_gen:n",
+          "task_id": "more-itertools:chunked_even_zero"
+        }
+      ],
+      "model_calls": 0,
+      "python_commits": [
+        {
+          "disclosure": "BLIND",
+          "elapsed_s": 2.88,
+          "independent_oracle_pass": true,
+          "language": "python",
+          "mechanism": "TARGETED_COW_TRACE_SYNTH:lexical_shadowed_local:include_group",
+          "task_id": "pypa/packaging@8efde605cc"
+        },
+        {
+          "disclosure": "BLIND",
+          "elapsed_s": 34.6,
+          "independent_oracle_pass": true,
+          "language": "python",
+          "mechanism": "TARGETED_COW_TRACE_SYNTH:ifexp_true_identity:0",
+          "task_id": "more-itertools@e6ce1b0f65"
+        },
+        {
+          "disclosure": "BLIND",
+          "elapsed_s": 55.84,
+          "independent_oracle_pass": true,
+          "language": "python",
+          "mechanism": "TARGETED_COW_TRACE_SYNTH:egraph_dunder_len_inline:_len",
+          "task_id": "more-itertools@c629214760"
+        }
+      ],
+      "solve_rate": 1.0,
+      "status": "MEASURED_LIVE_GIT_WORKTREES",
+      "tasks_evaluated": 10,
+      "tasks_solved": 10,
+      "tier": "TIER_7_UPSTREAM_POLYGLOT_GIT_SWE"
+    },
+    "tier8_swebench_pro_v2": {
+      "committed_github_actions_6shard_hard51": {
+        "causal_zero_model_arm": "0/51 (0.000)",
+        "commit_sha": "107e2e74",
+        "committed_ci_run_present": true,
+        "edits_uploaded": 3,
+        "no_edits_abstained": 48,
+        "nop_arm": "0/51 (0.000)",
+        "oracle_arm": "51/51 (1.000)"
+      },
+      "elapsed_s": 10.526,
+      "full_v2_dataset_tasks_inspected": 642,
+      "live_dockerless_hard51_probe": {
+        "brain_zero_model_solved": 0,
+        "dockerlessly_validated_nop0_gold1": 3,
+        "probed": 3,
+        "rows": [
+          {
+            "brain_status": "ALREADY_PASSING__NO_PATCH",
+            "brain_zero_model_pass": false,
+            "dockerless_verifier_valid": true,
+            "gold_oracle_pass": true,
+            "instance_id": "instance_ansible__ansible-40ade1f84b8bb10a63576b0ac320c13f57c87d34-v6382ea168a93d80a64aab1fbd8c4f02dc5ada5bf",
+            "nop_pass": false
+          },
+          {
+            "brain_status": "ALREADY_PASSING__NO_PATCH",
+            "brain_zero_model_pass": false,
+            "dockerless_verifier_valid": true,
+            "gold_oracle_pass": true,
+            "instance_id": "instance_ansible__ansible-d62496fe416623e88b90139dc7917080cb04ce70-v0f01c69f1e2528b935359cfe578530722bca2c59",
+            "nop_pass": false
+          },
+          {
+            "brain_status": "ALREADY_PASSING__NO_PATCH",
+            "brain_zero_model_pass": false,
+            "dockerless_verifier_valid": true,
+            "gold_oracle_pass": true,
+            "instance_id": "instance_ansible__ansible-d33bedc48fdd933b5abd65a77c081876298e2f07-v0f01c69f1e2528b935359cfe578530722bca2c59",
+            "nop_pass": false
+          }
+        ]
+      },
+      "model_calls": 0,
+      "status": "MEASURED_CI_51_PLUS_LIVE_DOCKERLESS_ANSIBLE_PROBE",
+      "tier": "TIER_8_SWEBENCH_PRO_V2_HARD51"
+    },
+    "tier9_humaneval_164": {
+      "abstained_beyond_grammar": 19,
+      "admission_precision": 0.8966,
+      "admitted_by_prompt_doctests": 145,
+      "continual_estitch_macros_crystallized": 487,
+      "elapsed_s": 58.52,
+      "empirical_kappa": 6.9024,
+      "hidden_test_solved": 130,
+      "higher_order_concepts_crystallized": 57,
+      "model_calls": 0,
+      "rejected_by_hidden_tests": 15,
+      "solve_rate": 0.7927,
+      "solved_tasks": [
+        {
+          "entry_point": "has_close_elements",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/0"
+        },
+        {
+          "entry_point": "separate_paren_groups",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/1"
+        },
+        {
+          "entry_point": "truncate_number",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/2"
+        },
+        {
+          "entry_point": "below_zero",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/3"
+        },
+        {
+          "entry_point": "intersperse",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/5"
+        },
+        {
+          "entry_point": "parse_nested_parens",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/6"
+        },
+        {
+          "entry_point": "filter_by_substring",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/7"
+        },
+        {
+          "entry_point": "sum_product",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/8"
+        },
+        {
+          "entry_point": "rolling_max",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/9"
+        },
+        {
+          "entry_point": "make_palindrome",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/10"
+        },
+        {
+          "entry_point": "string_xor",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/11"
+        },
+        {
+          "entry_point": "longest",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/12"
+        },
+        {
+          "entry_point": "greatest_common_divisor",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/13"
+        },
+        {
+          "entry_point": "all_prefixes",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/14"
+        },
+        {
+          "entry_point": "string_sequence",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/15"
+        },
+        {
+          "entry_point": "count_distinct_characters",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/16"
+        },
+        {
+          "entry_point": "parse_music",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/17"
+        },
+        {
+          "entry_point": "how_many_times",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/18"
+        },
+        {
+          "entry_point": "sort_numbers",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/19"
+        },
+        {
+          "entry_point": "find_closest_elements",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/20"
+        },
+        {
+          "entry_point": "rescale_to_unit",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/21"
+        },
+        {
+          "entry_point": "filter_integers",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/22"
+        },
+        {
+          "entry_point": "strlen",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/23"
+        },
+        {
+          "entry_point": "largest_divisor",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/24"
+        },
+        {
+          "entry_point": "factorize",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/25"
+        },
+        {
+          "entry_point": "remove_duplicates",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/26"
+        },
+        {
+          "entry_point": "flip_case",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/27"
+        },
+        {
+          "entry_point": "concatenate",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/28"
+        },
+        {
+          "entry_point": "filter_by_prefix",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/29"
+        },
+        {
+          "entry_point": "get_positive",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/30"
+        },
+        {
+          "entry_point": "is_prime",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/31"
+        },
+        {
+          "entry_point": "find_zero",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/32"
+        },
+        {
+          "entry_point": "sort_third",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/33"
+        },
+        {
+          "entry_point": "unique",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/34"
+        },
+        {
+          "entry_point": "max_element",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/35"
+        },
+        {
+          "entry_point": "fizz_buzz",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/36"
+        },
+        {
+          "entry_point": "sort_even",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/37"
+        },
+        {
+          "entry_point": "decode_cyclic",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/38"
+        },
+        {
+          "entry_point": "prime_fib",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/39"
+        },
+        {
+          "entry_point": "car_race_collision",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/41"
+        },
+        {
+          "entry_point": "incr_list",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/42"
+        },
+        {
+          "entry_point": "change_base",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/44"
+        },
+        {
+          "entry_point": "triangle_area",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/45"
+        },
+        {
+          "entry_point": "fib4",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/46"
+        },
+        {
+          "entry_point": "is_palindrome",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/48"
+        },
+        {
+          "entry_point": "modp",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/49"
+        },
+        {
+          "entry_point": "decode_shift",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/50"
+        },
+        {
+          "entry_point": "remove_vowels",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/51"
+        },
+        {
+          "entry_point": "add",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/53"
+        },
+        {
+          "entry_point": "same_chars",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/54"
+        },
+        {
+          "entry_point": "fib",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/55"
+        },
+        {
+          "entry_point": "correct_bracketing",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/56"
+        },
+        {
+          "entry_point": "monotonic",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/57"
+        },
+        {
+          "entry_point": "common",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/58"
+        },
+        {
+          "entry_point": "largest_prime_factor",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/59"
+        },
+        {
+          "entry_point": "sum_to_n",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/60"
+        },
+        {
+          "entry_point": "correct_bracketing",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/61"
+        },
+        {
+          "entry_point": "derivative",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/62"
+        },
+        {
+          "entry_point": "fibfib",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/63"
+        },
+        {
+          "entry_point": "vowels_count",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/64"
+        },
+        {
+          "entry_point": "circular_shift",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/65"
+        },
+        {
+          "entry_point": "digitSum",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/66"
+        },
+        {
+          "entry_point": "fruit_distribution",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/67"
+        },
+        {
+          "entry_point": "pluck",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/68"
+        },
+        {
+          "entry_point": "search",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/69"
+        },
+        {
+          "entry_point": "strange_sort_list",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/70"
+        },
+        {
+          "entry_point": "triangle_area",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/71"
+        },
+        {
+          "entry_point": "will_it_fly",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/72"
+        },
+        {
+          "entry_point": "smallest_change",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/73"
+        },
+        {
+          "entry_point": "total_match",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/74"
+        },
+        {
+          "entry_point": "is_multiply_prime",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/75"
+        },
+        {
+          "entry_point": "is_simple_power",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/76"
+        },
+        {
+          "entry_point": "iscube",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/77"
+        },
+        {
+          "entry_point": "hex_key",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/78"
+        },
+        {
+          "entry_point": "decimal_to_binary",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/79"
+        },
+        {
+          "entry_point": "is_happy",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/80"
+        },
+        {
+          "entry_point": "prime_length",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/82"
+        },
+        {
+          "entry_point": "starts_one_ends",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/83"
+        },
+        {
+          "entry_point": "solve",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/84"
+        },
+        {
+          "entry_point": "add",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/85"
+        },
+        {
+          "entry_point": "anti_shuffle",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/86"
+        },
+        {
+          "entry_point": "get_row",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/87"
+        },
+        {
+          "entry_point": "sort_array",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/88"
+        },
+        {
+          "entry_point": "encrypt",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/89"
+        },
+        {
+          "entry_point": "next_smallest",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/90"
+        },
+        {
+          "entry_point": "is_bored",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/91"
+        },
+        {
+          "entry_point": "any_int",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/92"
+        },
+        {
+          "entry_point": "encode",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/93"
+        },
+        {
+          "entry_point": "skjkasdkd",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/94"
+        },
+        {
+          "entry_point": "check_dict_case",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/95"
+        },
+        {
+          "entry_point": "count_up_to",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/96"
+        },
+        {
+          "entry_point": "multiply",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/97"
+        },
+        {
+          "entry_point": "count_upper",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/98"
+        },
+        {
+          "entry_point": "closest_integer",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/99"
+        },
+        {
+          "entry_point": "make_a_pile",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/100"
+        },
+        {
+          "entry_point": "words_string",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/101"
+        },
+        {
+          "entry_point": "choose_num",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/102"
+        },
+        {
+          "entry_point": "rounded_avg",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/103"
+        },
+        {
+          "entry_point": "unique_digits",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/104"
+        },
+        {
+          "entry_point": "f",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/106"
+        },
+        {
+          "entry_point": "even_odd_palindrome",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/107"
+        },
+        {
+          "entry_point": "move_one_ball",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/109"
+        },
+        {
+          "entry_point": "exchange",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/110"
+        },
+        {
+          "entry_point": "histogram",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/111"
+        },
+        {
+          "entry_point": "reverse_delete",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/112"
+        },
+        {
+          "entry_point": "minSubArraySum",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/114"
+        },
+        {
+          "entry_point": "max_fill",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/115"
+        },
+        {
+          "entry_point": "select_words",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/117"
+        },
+        {
+          "entry_point": "get_closest_vowel",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/118"
+        },
+        {
+          "entry_point": "maximum",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/120"
+        },
+        {
+          "entry_point": "solution",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/121"
+        },
+        {
+          "entry_point": "add_elements",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/122"
+        },
+        {
+          "entry_point": "get_odd_collatz",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/123"
+        },
+        {
+          "entry_point": "valid_date",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/124"
+        },
+        {
+          "entry_point": "split_words",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/125"
+        },
+        {
+          "entry_point": "digits",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/131"
+        },
+        {
+          "entry_point": "sum_squares",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/133"
+        },
+        {
+          "entry_point": "can_arrange",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/135"
+        },
+        {
+          "entry_point": "special_factorial",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/139"
+        },
+        {
+          "entry_point": "fix_spaces",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/140"
+        },
+        {
+          "entry_point": "sum_squares",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/142"
+        },
+        {
+          "entry_point": "words_in_sentence",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/143"
+        },
+        {
+          "entry_point": "simplify",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/144"
+        },
+        {
+          "entry_point": "order_by_points",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/145"
+        },
+        {
+          "entry_point": "sorted_list_sum",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/149"
+        },
+        {
+          "entry_point": "cycpattern_check",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/154"
+        },
+        {
+          "entry_point": "even_odd_count",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/155"
+        },
+        {
+          "entry_point": "find_max",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/158"
+        },
+        {
+          "entry_point": "solve",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/161"
+        },
+        {
+          "entry_point": "generate_integers",
+          "synthesized_body": "",
+          "tags": "",
+          "task_id": "HumanEval/163"
+        }
+      ],
+      "status": "MEASURED_LIVE_BLIND_TO_CANONICAL_AND_HIDDEN_TESTS",
+      "tasks_evaluated": 164,
+      "tier": "TIER_9_OFFICIAL_HUMANEVAL_164"
+    }
+  },
+  "totals": {
+    "inference_spend_usd": 0.0,
+    "memorized_world_weights": 0,
+    "model_calls": 0,
+    "tiers_executed": 14,
+    "wall_clock_s": 446.018
+  }
+}

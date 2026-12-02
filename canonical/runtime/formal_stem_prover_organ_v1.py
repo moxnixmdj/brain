@@ -144,7 +144,7 @@ def solve_sympy_query(query: str) -> dict[str, Any]:
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
                 }
 
-        # 4. Number theory: Euler totient, modular inverse, prime factorization, CRT
+        # 4. Number theory: Euler totient, modular inverse, prime factorization, Chinese Remainder Theorem (CRT)
         m_tot = re.search(r"(?:euler(?:'s)?\s+totient|phi)\s*\(\s*(\d+)\s*\)|totient\s+of\s+(\d+)", q, re.I)
         if m_tot:
             n = int(m_tot.group(1) or m_tot.group(2))
@@ -164,6 +164,60 @@ def solve_sympy_query(query: str) -> dict[str, Any]:
                 "answer": str(ans), "proof": f"{a} * {ans} == 1 (mod {m})",
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
             }
+
+        # Chinese Remainder Theorem: e.g. "x ≡ 2 (mod 3), x ≡ 3 (mod 5), x ≡ 2 (mod 7)" or "x = 2 mod 3; x = 3 mod 5"
+        crt_pairs = re.findall(r"(?:[a-zA-Z]\s*)?(?:≡|==|=|congruent\s+to)\s*(-?\d+)\s*\(?\s*(?:mod|modulo)\s*(\d+)\s*\)?", q, re.I)
+        if len(crt_pairs) >= 2:
+            from sympy.ntheory.modular import crt
+            rems = [int(r) for r, _ in crt_pairs]
+            mods = [int(m) for _, m in crt_pairs]
+            crt_res = crt(mods, rems)
+            if crt_res is not None:
+                x_sol, mod_lcm = int(crt_res[0]), int(crt_res[1])
+                if "positive" in q_lo and x_sol == 0:
+                    x_sol = mod_lcm
+                if all(x_sol % m == r % m for r, m in zip(rems, mods)):
+                    return {
+                        "schema": SCHEMA, "status": "SOLVED", "lane": "SYMPY_CRT",
+                        "answer": str(x_sol), "modulus_lcm": mod_lcm,
+                        "proof": " && ".join(f"{x_sol} % {m} == {r % m}" for r, m in zip(rems, mods)),
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+                    }
+
+        # Prime factorization: "prime factorization of 360" / "factorize 360"
+        m_pf = re.search(r"(?:prime\s+factors?|prime\s+factorization|factorint)\s+(?:of\s+)?(\d+)", q, re.I)
+        if m_pf:
+            n_pf = int(m_pf.group(1))
+            fdict = {int(p): int(e) for p, e in sp.factorint(n_pf).items()}
+            prod_chk = 1
+            for p_k, e_v in fdict.items():
+                prod_chk *= p_k ** e_v
+            if prod_chk == n_pf:
+                return {
+                    "schema": SCHEMA, "status": "SOLVED", "lane": "SYMPY_FACTORINT",
+                    "answer": str(fdict), "proof": f"prod(p**e) == {n_pf}",
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+                }
+
+        # Symbolic Summation: "sum of <expr> for <var> from <a> to <b>"
+        m_sum = re.search(
+            r"(?:sum|summation)\s+(?:of\s+)?(.+?)\s+(?:for\s+([a-zA-Z])\s*=?\s*)?from\s+([a-zA-Z]\s*=\s*)?([^\s]+)\s+to\s+([^\s\?\.]+)",
+            q, re.I,
+        )
+        if m_sum:
+            s_expr, _ = _parse_sympy(m_sum.group(1))
+            v_nm = m_sum.group(2) or (m_sum.group(3).replace("=", "").strip() if m_sum.group(3) else None)
+            free_s = sorted(s_expr.free_symbols, key=lambda s: s.name)
+            v_sym = sp.Symbol(v_nm) if v_nm else (free_s[0] if free_s else sp.Symbol("k"))
+            lo_v, _ = _parse_sympy(m_sum.group(4))
+            hi_v, _ = _parse_sympy(m_sum.group(5))
+            ans_s = sp.simplify(sp.summation(s_expr, (v_sym, lo_v, hi_v)))
+            if not ans_s.has(sp.Sum):
+                return {
+                    "schema": SCHEMA, "status": "SOLVED", "lane": "SYMPY_SUMMATION",
+                    "answer": str(ans_s), "proof": f"Sum({s_expr}, ({v_sym}, {lo_v}, {hi_v})) = {ans_s}",
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+                }
 
         # 5. Matrix determinant / eigenvalues: "determinant of [[...]]" or "eigenvalues of [[...]]"
         m_mat = re.search(r"(determinant|eigenvalues?|trace|rank|inverse)\s+of\s+(\[\s*\[.+\]\s*\])", q, re.I)
@@ -225,8 +279,8 @@ def solve_sympy_query(query: str) -> dict[str, Any]:
                         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
                     }
 
-        # 7. Exact rational/algebraic sequence conjecture (PSLQ / rational recurrence via SymPy nsimplify)
-        m_simp = re.search(r"(?:simplify|factor|expand|evaluate)\s+(.+?)[\?\.]*$", q, re.I)
+        # 7. Exact rational/algebraic simplification / factoring / evaluation
+        m_simp = re.search(r"(?:simplify|factor|expand|evaluate|what\s+is|compute)\s+(.+?)[\?\.]*$", q, re.I)
         if m_simp:
             cmd = q_lo.split()[0]
             expr, _ = _parse_sympy(m_simp.group(1))
@@ -241,6 +295,53 @@ def solve_sympy_query(query: str) -> dict[str, Any]:
                 "answer": str(ans), "proof": f"{cmd}({expr}) = {ans}",
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
             }
+
+        # 8. Bare equation or natural-language integer/real Z3 constraint fallback
+        if "=" in q and not any(op in q for op in ("<=", ">=", "!=")):
+            lhs_b, rhs_b = q.rstrip("?.").split("=", 1)
+            lhs_e, _ = _parse_sympy(lhs_b)
+            rhs_e, _ = _parse_sympy(rhs_b)
+            eq_b = sp.Eq(lhs_e, rhs_e)
+            b_syms = sorted(eq_b.free_symbols, key=lambda s: s.name)
+            if b_syms:
+                sol_b = sp.solve([eq_b], b_syms, dict=True)
+                ver_b = [
+                    {str(k): str(sp.simplify(v)) for k, v in sd.items()}
+                    for sd in sol_b
+                    if sp.simplify(eq_b.lhs.subs(sd) - eq_b.rhs.subs(sd)) == 0
+                ]
+                if ver_b:
+                    return {
+                        "schema": SCHEMA, "status": "SOLVED", "lane": "SYMPY_BARE_EQUATION",
+                        "answer": str(ver_b if len(ver_b) > 1 or len(b_syms) > 1 else next(iter(ver_b[0].values()))),
+                        "solutions": ver_b,
+                        "proof": f"substitution_verified({len(ver_b)} solutions)",
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+                    }
+
+        m_z3_nl = re.search(
+            r"(?:minimize|maximize)\s+([^,;]+?)\s+(?:subject\s+to|where|given)\s+(.+?)[\?\.]*$",
+            q, re.I,
+        )
+        if m_z3_nl:
+            is_min = q_lo.lstrip().startswith("minimize")
+            obj_raw = _clean_math_expr(m_z3_nl.group(1))
+            raw_cs = [c.strip() for c in re.split(r"\s+and\s+|,\s*|;\s*", m_z3_nl.group(2)) if c.strip()]
+            norm_cs = [re.sub(r"(?<![<>!=])=(?!=)", "==", _clean_math_expr(c)) for c in raw_cs]
+            var_names = sorted({
+                v for v in re.findall(r"\b[a-zA-Z]\b", obj_raw + " " + " ".join(norm_cs))
+                if v not in ("e", "E", "I")
+            })
+            use_int = "integer" in q_lo or "int" in q_lo
+            z3_r = solve_z3_constraints(
+                int_vars=var_names if use_int else (),
+                real_vars=() if use_int else var_names,
+                constraints=norm_cs,
+                minimize=obj_raw if is_min else None,
+                maximize=None if is_min else obj_raw,
+            )
+            if z3_r.get("status") == "SOLVED":
+                return z3_r
     except Exception:
         pass
 

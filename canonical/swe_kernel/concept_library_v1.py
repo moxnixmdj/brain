@@ -990,8 +990,9 @@ def canonicalize_ast_via_egraph(mod: ast.Module) -> ast.Module:
 
 
 def _normalize_function_for_plotkin_lgg(fn: ast.FunctionDef) -> tuple[ast.FunctionDef, set[str], list[str]] | None:
-    """Alpha-normalize a loop function and desugar `AugAssign` (`acc += e` -> `acc = acc + e`) for Plotkin LGG."""
-    if fn.decorator_list or not (1 <= len(fn.args.args) <= 4) or len(fn.body) < 2:
+    """Alpha-normalize a loop/comprehension function and desugar `AugAssign` (`acc += e` -> `acc = acc + e`) for Plotkin LGG."""
+    has_iter = any(isinstance(s, (ast.For, ast.While, ast.comprehension)) for s in ast.walk(fn))
+    if fn.decorator_list or not (1 <= len(fn.args.args) <= 4) or (len(fn.body) < 2 and not has_iter):
         return None
     cloned = copy.deepcopy(fn)
 
@@ -1022,8 +1023,14 @@ def _normalize_function_for_plotkin_lgg(fn: ast.FunctionDef) -> tuple[ast.Functi
             for b_sub in ast.walk(sub):
                 if isinstance(b_sub, ast.Name) and isinstance(b_sub.ctx, ast.Store):
                     in_loop_targets.add(b_sub.id)
-        elif isinstance(sub, ast.comprehension) and isinstance(sub.target, ast.Name):
-            in_loop_targets.add(sub.target.id)
+        elif isinstance(sub, ast.While):
+            for b_sub in ast.walk(sub):
+                if isinstance(b_sub, ast.Name) and isinstance(b_sub.ctx, ast.Store):
+                    in_loop_targets.add(b_sub.id)
+        elif isinstance(sub, ast.comprehension):
+            for t_nd in ast.walk(sub.target):
+                if isinstance(t_nd, ast.Name):
+                    in_loop_targets.add(t_nd.id)
             for b_sub in ast.walk(sub):
                 if isinstance(b_sub, ast.Name) and isinstance(b_sub.ctx, ast.Store):
                     in_loop_targets.add(b_sub.id)
@@ -1279,6 +1286,14 @@ def higher_order_plotkin_lgg(
                 if u_iter is None or u_body is None:
                     return None
                 out_s.append(ast.For(target=copy.deepcopy(s1.target), iter=u_iter, body=u_body, orelse=[]))
+            elif isinstance(s1, ast.While) and isinstance(s2, ast.While):
+                if s1.orelse or s2.orelse:
+                    return None
+                u_test = _anti_unify_expr(s1.test, s2.test)
+                u_body = _anti_unify_stmt_list(s1.body, s2.body)
+                if u_test is None or u_body is None:
+                    return None
+                out_s.append(ast.While(test=u_test, body=u_body, orelse=[]))
             elif isinstance(s1, ast.If) and isinstance(s2, ast.If):
                 u_test = _anti_unify_expr(s1.test, s2.test)
                 u_b = _anti_unify_stmt_list(s1.body, s2.body)

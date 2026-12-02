@@ -2800,9 +2800,20 @@ def trace_c_backward_causal_slice(c_source: str, crash_lineno: int, window: int 
     `crash_lineno` and slice backward along pointer/identifier data-flow to find causal entry
     aliases, type checks, and pointer bounds!
     """
-    import tree_sitter_languages as tsl
+    try:
+        import tree_sitter_languages as tsl
 
-    parser = tsl.get_parser("c")
+        parser = tsl.get_parser("c")
+    except ImportError:
+        import tree_sitter as _ts
+        import tree_sitter_c as _tsc
+
+        _c_lang = _ts.Language(_tsc.language())
+        try:
+            parser = _ts.Parser(_c_lang)
+        except TypeError:
+            parser = _ts.Parser()
+            parser.set_language(_c_lang)  # type: ignore[attr-defined]
     # Normalize line-preserving C visibility/export macros `MACRO(ret_type)` -> `ret_type` so Tree-Sitter parses functions!
     norm_source = re.sub(r"\b[A-Z][A-Z0-9_]{2,}\s*\(\s*([^()\n]+?)\s*\)", r"\1", c_source)
     raw = norm_source.encode("utf-8")

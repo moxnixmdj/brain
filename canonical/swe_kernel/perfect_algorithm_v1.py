@@ -507,7 +507,7 @@ def admit(rule: Mapping[str, Any], fresh_instances: Sequence[Any],
             reset(inst)
             plan = list(rule.get("plan_sketch") or [])
             for a in plan:
-                act(inst, a)
+                act(inst, _bind_sketch_step(str(a), state(inst)))
             reached = bool(goal_predicate(state(inst)))
         except Exception as e:  # noqa: BLE001
             rows.append({"instance_id": i, "verdict": "ERROR", "error": str(e)[:200]})
@@ -528,6 +528,37 @@ def admit(rule: Mapping[str, Any], fresh_instances: Sequence[Any],
 # --------------------------------------------------------------------------- #
 # 6. THE LOOP
 # --------------------------------------------------------------------------- #
+
+_STATE_SLOT_TOKEN = "__BRAIN_STATE_INPUT_SLOT__"
+
+
+def _bind_sketch_step(step: str, obs: Any) -> str:
+    """Bind a slot-abstracted mechanism step to the live instance input payload."""
+    s = str(step)
+    if _STATE_SLOT_TOKEN not in s:
+        return s
+    payload = obs[1] if (isinstance(obs, tuple) and len(obs) >= 2 and obs[0] == "input") else obs
+    return s.replace(_STATE_SLOT_TOKEN, repr(payload))
+
+
+def _abstract_doc_call_to_sketch(stmt: str) -> str | None:
+    """Abstract a verified single-call transcript `pkg.fn(<literal>)` into `pkg.fn(__BRAIN_STATE_INPUT_SLOT__)`."""
+    import ast as _ast
+
+    try:
+        tr = _ast.parse(str(stmt).strip(), mode="eval")
+    except SyntaxError:
+        return None
+    body = tr.body
+    if not isinstance(body, _ast.Call) or len(body.args) != 1 or body.keywords:
+        return None
+    try:
+        _ast.literal_eval(body.args[0])
+    except Exception:
+        return None
+    fn_src = _ast.unparse(body.func)
+    return f"{fn_src}({_STATE_SLOT_TOKEN})"
+
 
 def _importable(name: str) -> bool:
     """Whether a bare name is a module this interpreter can import, asked once and cheaply."""
@@ -755,7 +786,7 @@ def run(env: Any, goal: str, actions: Sequence[Any],
             try:
                 env.reset()
                 for a in list(rule.get("plan_sketch") or []):
-                    env.act(str(a))
+                    env.act(_bind_sketch_step(str(a), env.state()))
                 reached = bool(goal_predicate(env.state()))
                 receipts["steps"]["memory_replay"] = {
                     "status": "PASS__REPLAY_REACHED_GOAL" if reached else "OPEN__REPLAY_FAILED",
@@ -924,7 +955,97 @@ def run(env: Any, goal: str, actions: Sequence[Any],
         closed = _plan_from_document(retrieved, actions, goal)
         receipts["steps"]["document_as_test_suite"] = closed
         if closed.get("status") == "PASS__PLAN_FROM_A_DOCUMENT":
-            receipts["plan"] = closed["plan"]
+            doc_plan = list(closed["plan"])
+            # Attempt live state-slot binding + execution + verification when env carries an input state
+            sketch_steps = [_abstract_doc_call_to_sketch(st) for st in doc_plan]
+            saved_snap = env.snapshot() if hasattr(env, "snapshot") else None
+            doc_reached = False
+            doc_sketch: list[str] | None = None
+            for cand_st in sketch_steps:
+                if cand_st is None:
+                    continue
+                try:
+                    env.reset()
+                    bound_cmd = _bind_sketch_step(cand_st, env.state())
+                    env.act(bound_cmd)
+                    if bool(goal_predicate(env.state())):
+                        doc_reached = True
+                        doc_sketch = [cand_st]
+                        receipts["steps"]["act"] = {
+                            "status": "PASS__GOAL_VERIFIED_OBSERVED",
+                            "executed": ["<state-bound-mechanism>"],
+                            "actions_taken": 1,
+                            "reached": True,
+                        }
+                        break
+                except Exception:
+                    if hasattr(env, "restore") and saved_snap is not None:
+                        try:
+                            env.restore(saved_snap)
+                        except Exception:
+                            pass
+            if doc_reached and doc_sketch is not None:
+                gen_out = generalize(
+                    [{"plan_sketch": doc_sketch, "goal_family": family, "env_kind": kind}],
+                    goal,
+                    goal_family=family,
+                    env_kind=kind,
+                    plan=doc_sketch,
+                    evidence={"source": closed["authority"], "plan_length": len(doc_sketch)},
+                )
+                gen_rule = gen_out.get("generalization")
+                receipts["steps"]["learn"] = {
+                    "status": gen_out.get("status"),
+                    "rule_id": gen_rule.get("rule_id") if gen_rule else None,
+                    "plan_sketch": doc_sketch,
+                }
+                if unseen_instances and fresh_reset and fresh_act and fresh_state:
+                    adm = admit(
+                        gen_rule,
+                        unseen_instances,
+                        goal_predicate,
+                        reset=fresh_reset,
+                        act=fresh_act,
+                        state=fresh_state,
+                    )
+                    persist_doc = adm.get("verdict") == "ADMIT" and adm.get("reached", 0) == len(unseen_instances)
+                else:
+                    adm = {
+                        "schema": SCHEMA,
+                        "verdict": "REFUSED",
+                        "reason": "NO_FRESH_INSTANCES_OFFERED__NOT_PERSISTED",
+                        "authority": "NONE",
+                    }
+                    persist_doc = False
+                adm["persist"] = persist_doc
+                receipts["steps"]["admit"] = adm
+                if persist_doc and gen_rule is not None:
+                    new_mem = remember(memory, gen_rule)
+                    save_memory(new_mem, memory_path_)
+                    receipts["steps"]["save"] = {"status": "PASS__SAVED_TO_MEMORY", "rule_id": gen_rule.get("rule_id")}
+                    receipts["memory"] = new_mem
+                else:
+                    receipts["steps"]["save"] = {"status": "REFUSED__NOT_PERSISTED", "reason": adm.get("reason")}
+                    receipts["memory"] = memory
+                receipts["plan"] = doc_sketch
+                receipts["plan_source"] = closed["authority"]
+                receipts["status"] = "PASS__DOCUMENT_PLAN_EXECUTED_AND_VERIFIED"
+                receipts["pass"] = True
+                receipts["outcome"] = (
+                    "DOCUMENT_PLAN_LEARNED_AND_ADMITTED"
+                    if persist_doc
+                    else "DOCUMENT_PLAN_VERIFIED_RULE_REFUSED"
+                )
+                receipts["authority"] = closed["authority"]
+                receipts["duration_s"] = round(time.time() - started, 4)
+                return receipts
+
+            if hasattr(env, "restore") and saved_snap is not None:
+                try:
+                    env.restore(saved_snap)
+                except Exception:
+                    pass
+            receipts["plan"] = doc_plan
             receipts["plan_source"] = closed["authority"]
             receipts["status"] = "PASS__PLAN_FROM_A_DOCUMENT"
             receipts["pass"] = False  # a plan is not a solved goal; the caller still executes it

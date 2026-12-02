@@ -224,9 +224,11 @@ def _detect_repo_language(root: pathlib.Path) -> str:
     return "python"
 
 
-def _py_module_path(rel_posix: str, has_src_layout: bool) -> str:
+def _py_module_path(rel_posix: str, src_root: bool | str) -> str:
     p = rel_posix
-    if has_src_layout and p.startswith("src/"):
+    if isinstance(src_root, str) and src_root and p.startswith(f"{src_root}/"):
+        p = p[len(src_root) + 1 :]
+    elif src_root is True and p.startswith("src/"):
         p = p[4:]
     if p.endswith("/__init__.py"):
         p = p[:-12]
@@ -243,7 +245,13 @@ def scan_repo_symbols(repo_root: pathlib.Path) -> RepoSymbolIndex:
 
     if lang == "python":
         has_src = (root / "src").is_dir() and any((root / "src").rglob("*.py"))
-        idx.python_src_root = "src" if has_src else ""
+        has_lib = (
+            not has_src
+            and (root / "lib").is_dir()
+            and not (root / "lib" / "__init__.py").exists()
+            and any((root / "lib").rglob("*.py"))
+        )
+        idx.python_src_root = "src" if has_src else ("lib" if has_lib else "")
         all_py = _iter_repo_files(root, (".py",))
         for fp in all_py:
             rel = fp.relative_to(root).as_posix()
@@ -282,9 +290,9 @@ def scan_repo_symbols(repo_root: pathlib.Path) -> RepoSymbolIndex:
                 continue
 
             # Source file
-            if has_src and not rel.startswith("src/"):
+            if idx.python_src_root and not rel.startswith(f"{idx.python_src_root}/"):
                 continue
-            mod = _py_module_path(rel, has_src)
+            mod = _py_module_path(rel, idx.python_src_root)
             if not mod:
                 continue
             if not idx.package_name:
@@ -896,6 +904,72 @@ def _compile_prose_clauses(issue_text: str, repo_index: RepoSymbolIndex) -> list
             continue
         seen_spans.add(span)
         call_hits.append((span[0], span[1], call_expr, matched_sym))
+
+    if not call_hits and lang == "python":
+        # DRT Focal-Symbol Implicit-Call Resolution:
+        # When prose names one focal function `` `sym` `` + states an error/rejection obligation (`instead of rejecting` / `rather than an error`),
+        # resolve inline backticked input examples `` `lit` returns `obs` `` to `with pytest.raises(Exc): sym(repr(lit))`!
+        bt_funcs = [
+            s for s in dict.fromkeys(re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", issue_text[:900]))
+            if s in sym_set and any(e.kind == "function" for e in repo_index.symbols.get(s, ()))
+        ]
+        wants_reject = bool(
+            re.search(
+                r"(?i)(?:instead\s+of\s+rejecting|rather\s+than\s+(?:an\s+)?error|should\s+(?:raise|reject)|must\s+(?:raise|reject)|not\s+valid\b[^.\n]{0,80}\brather\s+than)",
+                issue_text[:1500],
+            )
+        )
+        if len(bt_funcs) == 1 and wants_reject:
+            focal = bt_funcs[0]
+            bad_lits = [
+                m_b.group(1)
+                for m_b in re.finditer(r"`([^`\n]{2,80})`\s+(?:returns|produces|yields|evaluates\s+to)\s+`?[^`\n.,;]+`?", issue_text)
+                if m_b.group(1) != focal and "(" not in m_b.group(1)
+            ]
+            if bad_lits:
+                # Harvest the file's own exception class (`the_edit_is_in_the_files_own_alphabet_v1`) per candidate definition!
+                f_entries = [e for e in repo_index.symbols.get(focal, ()) if e.kind == "function"]
+                for f_ent in f_entries[:4]:
+                    own_exc = "Exception"
+                    extra_exc_refs: list[str] = []
+                    f_path = pathlib.Path(repo_index.repo_root) / f_ent.rel_path
+                    if f_path.is_file():
+                        try:
+                            f_tree = ast.parse(f_path.read_text(encoding="utf-8", errors="replace"))
+                            for fn_nd in ast.walk(f_tree):
+                                if isinstance(fn_nd, ast.FunctionDef) and fn_nd.name == focal:
+                                    for r_nd in ast.walk(fn_nd):
+                                        if isinstance(r_nd, ast.Raise) and r_nd.exc is not None:
+                                            exc_call = r_nd.exc.func if isinstance(r_nd.exc, ast.Call) else r_nd.exc
+                                            if isinstance(exc_call, ast.Name):
+                                                own_exc = exc_call.id
+                                                if own_exc in repo_index.symbols:
+                                                    extra_exc_refs.append(own_exc)
+                                                break
+                        except Exception:
+                            pass
+                    imps_f = ["import pytest", f"from {f_ent.module_path} import {focal}"]
+                    if extra_exc_refs:
+                        imps_f.extend(_build_python_imports(extra_exc_refs, repo_index))
+                    stmts_f = [f"with pytest.raises({own_exc}):\n        {focal}({ repr(lit) })" for lit in bad_lits[:4]]
+                    src_f = "\n".join(dict.fromkeys(imps_f)) + "\n\ndef test_issue_reproducer():\n" + "\n".join(f"    {s}" for s in stmts_f) + "\n"
+                    try:
+                        ast.parse(src_f)
+                        specs.append(
+                            CompiledReproSpec(
+                                kind="prose_raises",
+                                language="python",
+                                test_source=src_f,
+                                referenced_symbols=[focal] + extra_exc_refs,
+                                expected_exception=own_exc,
+                                assertion_count=len(stmts_f),
+                                has_contrastive=False,
+                                description=f"drt_focal_reject({f_ent.module_path}.{focal}, {len(stmts_f)} inputs)",
+                            )
+                        )
+                    except SyntaxError:
+                        pass
+        return specs
 
     if not call_hits:
         return specs
@@ -2439,6 +2513,18 @@ def solve_issue_from_description(
                 "parameters_stored": 0,
             }
 
+        babble_learned: list[str] = []
+        try:
+            from canonical.runtime.singular_instant_jit_loop_v1 import extract_babble_equational_morphisms
+
+            for pf_rel, pf_src in patched_files.items():
+                if pf_rel.endswith(".py"):
+                    orig_py = (root / pf_rel).read_text(encoding="utf-8", errors="replace")
+                    for bm in extract_babble_equational_morphisms(orig_py, pf_src, donor_id=f"{root.name}:{pf_rel}"):
+                        babble_learned.append(bm.equational_key)
+        except Exception:
+            pass
+
         return {
             "schema": SCHEMA,
             "authority": AUTHORITY,
@@ -2454,6 +2540,7 @@ def solve_issue_from_description(
             },
             "patch_diff": "".join(diff_chunks),
             "patched_files": patched_files,
+            "babble_equational_morphisms": babble_learned,
             "regression_tests": reg_tests,
             "regression_report": reg_report,
             "elapsed_s": round(time.monotonic() - t0, 3),

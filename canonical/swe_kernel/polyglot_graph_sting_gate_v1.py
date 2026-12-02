@@ -65,6 +65,16 @@ def get_tree_sitter_parser(lang: str) -> Any | None:
         _TS_PARSERS[lang_k] = parser
         return parser
     except Exception:
+        try:
+            import tree_sitter_languages as tsl
+            tsl_map = {"py": "python", "python": "python", "js": "javascript", "javascript": "javascript", "ts": "typescript", "typescript": "typescript", "go": "go", "rs": "rust", "rust": "rust", "c": "c"}
+            mapped = tsl_map.get(lang_k)
+            if mapped:
+                parser = tsl.get_parser(mapped)
+                _TS_PARSERS[lang_k] = parser
+                return parser
+        except Exception:
+            pass
         return None
 
 

@@ -1708,6 +1708,114 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
                 "frontier_domain": "continual_learning",
                 "capability_role": "Babble/Stitch Meaning-IR anti-unification + zero-shot verified cross-language recall (Python/JS/TS/Go/Rust) + MDL bit-rent eviction",
             },
+            {
+                "organ_id": "w6_a1_jit_contract_experiment",
+                "module_path": "canonical/runtime/zero_weight_five_stage_engine_v1.py",
+                "frontier_domain": "instant_learning",
+                "capability_role": "Wave-6 A1 JIT prose/synonym/0-example contract compiler + CompositionalDRT + boundary witness experiment",
+            },
+            {
+                "organ_id": "w6_a2_dac_witness_synthesizer",
+                "module_path": "canonical/runtime/zero_weight_five_stage_engine_v1.py",
+                "frontier_domain": "coding_agents",
+                "capability_role": "Wave-6 A2 Divide-Align-Conquer (DA&C) two-stage projection o FlashMeta W1..W4 witness inversion + Mealy scanl + E-Stitch HO-LGG",
+            },
+            {
+                "organ_id": "w6_a3_arise_angelic_swe",
+                "module_path": "canonical/runtime/wave51_52_sliced_structural_swe_and_stranded_treasury_v1.py",
+                "frontier_domain": "coding_agents",
+                "capability_role": "Wave-6 A3 <5ms O(1) AST import-path + AriseDefUseSlicerKernel + blind EpistemicIssueReproducer + CoW Angelic SWE",
+            },
+            {
+                "organ_id": "w6_a4_gestalt_arc_estitch",
+                "module_path": "canonical/runtime/arc_gestalt_estitch_organ_v1.py",
+                "frontier_domain": "world_model",
+                "capability_role": "Wave-6 A4 In-grid floating 2xK/Kx2 key-table legend + sequential MDL-decreasing residual operator chaining + ARCEngine",
+            },
+            {
+                "organ_id": "w6_a5_hybrid_cu_hle_meme_futamura",
+                "module_path": "canonical/runtime/five_organ_kernel_v1.py",
+                "frontier_domain": "capability_composition",
+                "capability_role": "Wave-6 A5 62-organ FiveOrganUniversalKernel uniting 3-channel Hybrid CU (OSWorld/WebMCP/AimedAction), Open HLE CAS, MEME-300, and 1st Futamura",
+            },
+            {
+                "organ_id": "w7_m1_semantic_ir_egraph_estitch",
+                "module_path": "canonical/swe_kernel/e_stitch_semantic_generalizer_v1.py",
+                "frontier_domain": "continual_learning",
+                "capability_role": "Wave-7 M1 Variable-Arity SemanticIR E-Graph Canonicalization + Needleman-Wunsch Plotkin LGG (kappa > 5.0 continual compression)",
+            },
+            {
+                "organ_id": "w7_m2_jit_stdlib_stun_synthesizer",
+                "module_path": "canonical/runtime/zero_weight_five_stage_engine_v1.py",
+                "frontier_domain": "instant_learning",
+                "capability_role": "Wave-7 M2 Live Runtime Stdlib Denotational Introspection + STUN Counterfactual Dual-Branch Splicer",
+            },
+            {
+                "organ_id": "w7_m3_galois_object_delta_arc",
+                "module_path": "canonical/runtime/arc_gestalt_estitch_organ_v1.py",
+                "frontier_domain": "world_model",
+                "capability_role": "Wave-7 M3 Task-Local Galois Version-Space Object-Delta & Wallpaper/Halo/Filter Instant Learner (100% precision across 1,920 ARC tasks)",
+            },
+            {
+                "organ_id": "w7_m4_repo_plastic_surgery_and_wall_closers",
+                "module_path": "canonical/swe_kernel/residual_wall_closers_v1.py",
+                "frontier_domain": "coding_agents",
+                "capability_role": "Wave-7 M4 <40ms git-grep symbol localizer + pkgutil.extend_path 5,400-file overlay + 13 ResidualWallCloser relational laws + Repo Component Mining",
+            },
+            {
+                "organ_id": "w7_m5_refusal_curriculum_affordance_cu",
+                "module_path": "canonical/tools/the_refusal_is_the_curriculum_v1.py",
+                "frontier_domain": "computer_use",
+                "capability_role": "Wave-7 M5 Environment-Published Help/Refusal Grammar Instant Learner + 75-organ FiveOrganUniversalKernel",
+            },
+            {
+                "organ_id": "w8_p1_slotted_estitch_and_edit_morphism",
+                "module_path": "canonical/swe_kernel/taught_actions/edit_by_example_v1.py",
+                "frontier_domain": "continual_learning",
+                "capability_role": "Wave-8 P1 Slotted Sub-IR DAG E-Stitch (kappa=6.53+) + Plotkin/Alpha AST Edit-Morphism & edit_by_example 1-shot transfer",
+            },
+            {
+                "organ_id": "w8_p2_live_bidirectional_angelic_sep",
+                "module_path": "canonical/swe_kernel/unified_unfamiliar_leapfrog_v1.py",
+                "frontier_domain": "coding_agents",
+                "capability_role": "Wave-8 P2 Smyth/Burst Live Bidirectional Angelic Witness Inversion + SEP Minimax Equivalence Partitioning",
+            },
+            {
+                "organ_id": "w8_p3_pep669_warm_cow_angelic_swe",
+                "module_path": "canonical/swe_kernel/unified_epistemic_portfolio_v1.py",
+                "frontier_domain": "coding_agents",
+                "capability_role": "Wave-8 P3 PEP 669 ZeroOverheadLineMonitor + WarmCoWForkScreener + angelic_cegis_repair_v1 + TrigramImpactIndex",
+            },
+            {
+                "organ_id": "w8_p4_relational_scene_apartness_transducer",
+                "module_path": "canonical/runtime/arc_gestalt_estitch_organ_v1.py",
+                "frontier_domain": "instant_learning",
+                "capability_role": "Wave-8 P4 Relational Scene-Graph Apartness, Divider-Fiber Quotient, Masked-Window Symmetry Inpaint & 2-Anchor Rigid D4 Registration",
+            },
+            {
+                "organ_id": "w8_p5_declarative_mealy_hcu_and_jit_stem",
+                "module_path": "canonical/swe_kernel/canonical_env_discovery_spine_v1.py",
+                "frontier_domain": "computer_use",
+                "capability_role": "Wave-8 P5 Conflict-Aware Register-Guard Mealy Automaton + LensStandingFact Declarative HCU + JIT STEM CAS Prover",
+            },
+            {
+                "organ_id": "w9_three_operator_instant_jit_supercompiler",
+                "module_path": "canonical/runtime/five_organ_kernel_v1.py",
+                "frontier_domain": "instant_learning",
+                "capability_role": "Wave-9 Admitted 3-Operator Instant-JIT Supercompiler (75->3 collapse: Op1 Probe+JIT+2ndWitness+Tomography, Op2 COGS+Popper-DCC+XFTA, Op3 Futamura+StructuredMorphism+AstDiscrTree)",
+            },
+            {
+                "organ_id": "w10_singular_instant_jit_epistemic_loop",
+                "module_path": "canonical/runtime/singular_instant_jit_loop_v1.py",
+                "frontier_domain": "instant_learning",
+                "capability_role": "Wave-10 Admitted Singular Instant-JIT Epistemic Loop (75->3->1 collapse: JIT OperatorSpec Enumeration, OGIS Distinguishing Witness, Babble Equational Morphisms, ARC Shape+Kinematics, Provenance Memory)",
+            },
+            {
+                "organ_id": "w11_zero_template_instant_jit_universal_transducer",
+                "module_path": "canonical/runtime/singular_instant_jit_loop_v1.py",
+                "frontier_domain": "instant_learning",
+                "capability_role": "Wave-11 Admitted Zero-Template Instant-JIT Universal Transducer (subloops 4->1, static templates 42->0, Slotted-UIR Babble LOO, 2-Decoy Boundary Soundness, Smyth Bidirectional Loops, ARC D4/C4 Consensus + Contextual Object Decision Tree)",
+            },
         ]
         return {
             "schema": SOLUTION_SCHEMA,
@@ -1825,6 +1933,356 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
             return self.prospective_memtx_op(**req)
         if organ_id == "w39_meaning_ir_cross_lang_ratchet":
             return self.consolidate_meaning_ir_skill(**req)
+        if organ_id == "w6_a1_jit_contract_experiment":
+            from canonical.runtime.zero_weight_five_stage_engine_v1 import (
+                _compile_zero_example_prose_witnesses,
+                compile_function_contract,
+            )
+
+            prompt_src = str(req.get("prompt_src") or "def f(n: int) -> int:\n    '''Return factorial of n.'''\n")
+            c0 = compile_function_contract(prompt_src, entry_point=req.get("entry_point"))
+            c1 = _compile_zero_example_prose_witnesses(c0)
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "func_name": c1.func_name,
+                "param_names": list(c1.param_names),
+                "examples_count": len(c1.examples),
+                "model_calls": 0,
+            }
+        if organ_id == "w6_a2_dac_witness_synthesizer":
+            from canonical.runtime.zero_weight_five_stage_engine_v1 import ZeroWeightFiveStageEngine
+
+            prompt_src = str(
+                req.get("prompt_src")
+                or "def rolling_max(numbers: list[int]) -> list[int]:\n    '''>>> rolling_max([1, 2, 3, 2, 3, 4, 2])\n    [1, 2, 3, 3, 3, 4, 4]\n    '''\n"
+            )
+            eng = ZeroWeightFiveStageEngine()
+            return eng.synthesize_function(prompt_src, entry_point=req.get("entry_point"))
+        if organ_id == "w6_a3_arise_angelic_swe":
+            from canonical.runtime.wave51_52_sliced_structural_swe_and_stranded_treasury_v1 import AriseDefUseSlicerKernel
+
+            src_code = str(req.get("source_code") or "def f(x):\n    y = x + 1\n    z = y * 2\n    return z\n")
+            fn_name = str(req.get("func_name") or "f")
+            target_ln = int(req.get("target_line") or 4)
+            sl = AriseDefUseSlicerKernel.get_dataflow_slice(src_code, fn_name, seed_line=target_ln, direction="backward")
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "sliced_lines": list(sl.get("slice_lines") or []),
+                "model_calls": 0,
+            }
+        if organ_id == "w6_a4_gestalt_arc_estitch":
+            from canonical.runtime.arc_gestalt_estitch_organ_v1 import ArcGestaltEStitchSolver
+
+            solver = ArcGestaltEStitchSolver()
+            if "task" in req and isinstance(req["task"], Mapping):
+                return solver.solve_task(req["task"], timeout_s=float(req.get("timeout_s") or 0.9))
+            return {"status": "OK", "organ_id": organ_id, "learned_macros": len(solver.learned_macros), "model_calls": 0}
+        if organ_id == "w6_a5_hybrid_cu_hle_meme_futamura":
+            from canonical.runtime.five_organ_kernel_v1 import get_five_organ_kernel
+
+            kern = get_five_organ_kernel()
+            inv = kern.organ_inventory()
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "all_organs_live": inv["all_organs_live"],
+                "all_organs_total": inv["all_organs_total"],
+                "wave6_organs_live": inv["wave6_model_replacement_organs_live"],
+                "model_calls": 0,
+            }
+        if organ_id == "w7_m1_semantic_ir_egraph_estitch":
+            import ast as _ast
+            from canonical.swe_kernel import e_stitch_semantic_generalizer_v1 as _esg
+            from canonical.runtime.zero_weight_five_stage_engine_v1 import ContinualEStitchLibrary
+
+            src_a = str(req.get("prog_a") or "def f(xs):\n    acc = 0\n    for v in xs:\n        if not (v <= 0):\n            acc = acc + v\n    return acc\n")
+            src_b = str(req.get("prog_b") or "def g(ys):\n    tot = 0\n    step = 1\n    for u in ys:\n        if u > 0:\n            tot = tot + u * step\n    return tot\n")
+            fn_a = _ast.parse(src_a).body[0]
+            fn_b = _ast.parse(src_b).body[0]
+            ir_a = _esg.IRNode("Block", "", tuple(_esg.egraph_canonicalize_ir(_esg.ast_to_ir(s)) for s in fn_a.body))  # type: ignore[attr-defined]
+            ir_b = _esg.IRNode("Block", "", tuple(_esg.egraph_canonicalize_ir(_esg.ast_to_ir(s)) for s in fn_b.body))  # type: ignore[attr-defined]
+            lgg_ir = _esg.plotkin_lgg_ir(ir_a, ir_b)
+            lib = ContinualEStitchLibrary()
+            lib.bootstrap_textbook_schemas()
+            lib.record_verified_program(src_a)
+            lib.record_verified_program(src_b)
+            lib.sleep_compress()
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "shared_concrete_nodes": lgg_ir.concrete_nodes(),
+                "variadic_and_typed_holes": sorted(lgg_ir.hole_names()),
+                "empirical_kappa": lib.empirical_kappa,
+                "active_macros": len(lib.active_macros()),
+                "model_calls": 0,
+            }
+        if organ_id == "w7_m2_jit_stdlib_stun_synthesizer":
+            from canonical.runtime.zero_weight_five_stage_engine_v1 import (
+                ZeroWeightFiveStageEngine,
+                _probe_jit_stdlib_catalog,
+            )
+
+            cat = _probe_jit_stdlib_catalog()
+            prompt_src = str(
+                req.get("prompt_src")
+                or "def factorize(n: int) -> list[int]:\n    '''>>> factorize(8)\n    [2, 2, 2]\n    >>> factorize(25)\n    [5, 5]\n    >>> factorize(70)\n    [2, 5, 7]\n    '''\n"
+            )
+            eng = ZeroWeightFiveStageEngine()
+            syn = eng.synthesize_function(prompt_src, entry_point=req.get("entry_point"))
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "jit_stdlib_probed_counts": {k: len(v) for k, v in cat.items()},
+                "synthesis_status": syn.get("status"),
+                "pass": bool(syn.get("pass")),
+                "semantic_tags": syn.get("semantic_tags"),
+                "model_calls": 0,
+            }
+        if organ_id == "w7_m3_galois_object_delta_arc":
+            from canonical.runtime.arc_gestalt_estitch_organ_v1 import (
+                induce_galois_object_delta_version_space,
+                to_grid,
+            )
+
+            raw_train = req.get("train") or [
+                {"input": [[1, 2], [3, 4]], "output": [[1, 2, 2, 1], [3, 4, 4, 3], [3, 4, 4, 3], [1, 2, 2, 1]]},
+                {"input": [[5, 0], [0, 8]], "output": [[5, 0, 0, 5], [0, 8, 8, 0], [0, 8, 8, 0], [5, 0, 0, 5]]},
+            ]
+            tp = [(to_grid(p["input"]), to_grid(p["output"])) for p in raw_train]
+            fn = induce_galois_object_delta_version_space(tp)
+            test_g = to_grid(req.get("test_input") or [[7, 9], [6, 0]])
+            pred = [list(r) for r in fn(test_g)] if fn is not None else None
+            return {
+                "status": "OK" if fn is not None else "ABSTAIN",
+                "organ_id": organ_id,
+                "induced": fn is not None,
+                "prediction": pred,
+                "model_calls": 0,
+            }
+        if organ_id == "w7_m4_repo_plastic_surgery_and_wall_closers":
+            from canonical.swe_kernel import residual_wall_closers_v1 as _rwc
+
+            src_code = str(
+                req.get("source_code")
+                or "class HeaderAuth:\n    token: str | None\n    def to_header(self) -> str:\n        if self.token is not None:\n            return 'Bearer ' + self.token\n        return ''\n"
+            )
+            fn_nm = str(req.get("target_function") or "HeaderAuth.to_header")
+            cands = _rwc.ResidualWallCloser().mine_all(src_code, fn_nm, repo_sources=[src_code])
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "candidates_mined": len(cands),
+                "mechanisms": [c.mechanism for c in cands],
+                "model_calls": 0,
+            }
+        if organ_id == "w7_m5_refusal_curriculum_affordance_cu":
+            from canonical.tools import the_refusal_is_the_curriculum_v1 as _rc
+            from canonical.runtime.five_organ_kernel_v1 import get_five_organ_kernel
+
+            help_sample = str(
+                req.get("help_page")
+                or "COMMANDS:\n  s file   Save input to a file.\n  q        Quit viewer.\n"
+            )
+            rows = _rc.parse_rows(help_sample)
+            inv = get_five_organ_kernel().organ_inventory()
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "parsed_affordance_rows": len(rows),
+                "all_organs_live": inv["all_organs_live"],
+                "all_organs_total": inv["all_organs_total"],
+                "wave7_organs_live": inv["wave7_instant_jit_universal_organs_live"],
+                "model_calls": 0,
+            }
+        if organ_id == "w8_p1_slotted_estitch_and_edit_morphism":
+            from canonical.runtime.zero_weight_five_stage_engine_v1 import (
+                ContinualEStitchLibrary,
+                apply_alpha_ast_edit_morphism,
+                extract_alpha_ast_edit_morphisms,
+            )
+
+            before_s = str(req.get("before_source") or "def search(lo, hi):\n    while lo <= hi:\n        return lo\n")
+            after_s = str(req.get("after_source") or "def search(lo, hi):\n    while lo < hi:\n        return lo\n")
+            target_s = str(req.get("target_source") or "def scan(a, b):\n    while a <= b:\n        a += 1\n    return a\n")
+            morphs = extract_alpha_ast_edit_morphisms(before_s, after_s)
+            rewrites = [out_s for m_i in morphs for out_s in apply_alpha_ast_edit_morphism(target_s, m_i)]
+            lib = ContinualEStitchLibrary()
+            lib.record_verified_program("def f1(xs):\n    return [v * 2 for v in xs if v > 0]\n")
+            lib.record_verified_program("def f2(ys):\n    n = len(ys)\n    return [u * 2 for u in ys if u > 0]\n")
+            lib.sleep_compress()
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "morphisms_extracted": len(morphs),
+                "transferred_candidates": len(rewrites),
+                "transferred_preview": rewrites[0].strip() if rewrites else "",
+                "empirical_kappa": lib.empirical_kappa,
+                "model_calls": 0,
+            }
+        if organ_id == "w8_p2_live_bidirectional_angelic_sep":
+            from canonical.runtime.zero_weight_five_stage_engine_v1 import ZeroWeightFiveStageEngine
+            from canonical.swe_kernel.unified_unfamiliar_leapfrog_v1 import minimax_interrogate_version_space
+
+            prompt_s = str(
+                req.get("prompt")
+                or 'def drain_grid(grid, cap):\n    """\n    grid = [[0, 0, 1, 0],\n            [0, 1, 0, 0]]\n    cap = 1\n    output : 2\n    grid = [[1, 1, 1],\n            [0, 1, 1]]\n    cap = 2\n    output : 3\n    """\n'
+            )
+            syn = ZeroWeightFiveStageEngine().synthesize_function(prompt_s, entry_point=req.get("entry_point"))
+            vs_check = minimax_interrogate_version_space(
+                hypotheses={"ceil_row": lambda x: (x + 1) // 2, "floor_row": lambda x: x // 2},
+                candidate_probes=[{"id": "p_odd", "input": 3, "reversible": True}],
+                true_oracle=lambda x: (x + 1) // 2,
+            )
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "pass": bool(syn.get("pass")),
+                "semantic_tags": syn.get("semantic_tags"),
+                "minimax_survivors": len(vs_check.get("surviving_worlds") or []),
+                "model_calls": 0,
+            }
+        if organ_id == "w8_p3_pep669_warm_cow_angelic_swe":
+            from canonical.swe_kernel.unified_epistemic_portfolio_v1 import ZeroOverheadLineMonitor
+            from canonical.swe_kernel.angelic_cegis_repair_v1 import synthesize_failure_demand_patches
+
+            sample_src = str(req.get("source_code") or "def parse_tail(s):\n    return s.split(':', 1)\n")
+            patches = synthesize_failure_demand_patches(
+                sample_src,
+                [{"line": 2, "score": 1.0}],
+                {"exc_type": "AssertionError", "quoted_values": [":"], "exc_msg": "AssertionError: expected rsplit"},
+                max_patches=8,
+            )
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "line_monitor_backend": ZeroOverheadLineMonitor(ROOT).backend,
+                "angelic_demand_patches": len(patches),
+                "model_calls": 0,
+            }
+        if organ_id == "w8_p4_relational_scene_apartness_transducer":
+            from canonical.runtime.arc_gestalt_estitch_organ_v1 import (
+                induce_relational_scene_apartness_transducer,
+                to_grid,
+            )
+
+            pairs_in = req.get("train_pairs") or [
+                ([[1, 5, 0], [5, 5, 5], [0, 5, 2]], [[1, 0], [0, 2]]),
+                ([[3, 5, 3], [5, 5, 5], [4, 5, 0]], [[3, 3], [4, 0]]),
+            ]
+            tr_p = [(to_grid(a), to_grid(b)) for a, b in pairs_in]
+            fn_tr = induce_relational_scene_apartness_transducer(tr_p)
+            test_g = to_grid(req.get("test_input") or [[7, 5, 8], [5, 5, 5], [0, 5, 9]])
+            pred_g = [list(r) for r in fn_tr(test_g)] if fn_tr is not None else None
+            return {
+                "status": "OK" if fn_tr is not None else "ABSTAINED",
+                "organ_id": organ_id,
+                "induced": fn_tr is not None,
+                "prediction": pred_g,
+                "model_calls": 0,
+            }
+        if organ_id == "w8_p5_declarative_mealy_hcu_and_jit_stem":
+            from canonical.runtime.five_organ_kernel_v1 import get_five_organ_kernel
+
+            kern = get_five_organ_kernel()
+            stem_q = str(req.get("stem_problem") or "Find the smallest positive integer x such that x ≡ 2 (mod 3), x ≡ 3 (mod 5), x ≡ 2 (mod 7)")
+            cas_tr = kern.transduce_jit_instant_deductive(stem_q)
+            cas_ans = (cas_tr.get("op2_op3_witness_verify_result") or {}).get("answer")
+            inv = kern.organ_inventory()
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "cas_solved": bool(cas_tr.get("solved") and cas_ans is not None),
+                "cas_answer": cas_ans,
+                "all_organs_live": inv["all_organs_live"],
+                "wave8_organs_live": inv["wave8_singular_instant_jit_organs_live"],
+                "model_calls": 0,
+            }
+        if organ_id == "w9_three_operator_instant_jit_supercompiler":
+            from canonical.runtime.five_organ_kernel_v1 import get_five_organ_kernel
+
+            kern = get_five_organ_kernel()
+            pipe = kern.execute_three_operator_pipeline(
+                str(req.get("task_input") or 'def area(a, h):\n    """Return area for a triangle.\n    >>> area(5, 3)\n    7.5\n    """\n'),
+                entry_point=req.get("entry_point"),
+                donor_pair=req.get("donor_pair") or ("def f(a, b):\n    return g(a, b)\n", "def f(a, b):\n    return g(b, a)\n"),
+                target_src=str(req.get("target_src") or "def h(x, y):\n    return k(x, y)\n"),
+            )
+            inv = kern.organ_inventory()
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "active_singular_operators": pipe["active_singular_operators"],
+                "operator_collapse": inv["operator_collapse"],
+                "wave9_fused_submodules_live": inv["wave9_fused_submodules_live"],
+                "op2_solved": pipe["op2"]["solved"],
+                "op3_transferred": len(pipe["op3"].get("transferred_candidates") or []),
+                "model_calls": 0,
+            }
+        if organ_id == "w10_singular_instant_jit_epistemic_loop":
+            from canonical.runtime.five_organ_kernel_v1 import get_five_organ_kernel
+
+            kern = get_five_organ_kernel()
+            loop_out = kern.execute_singular_epistemic_loop(
+                str(req.get("task_input") or 'def hyp(a, b):\n    """Return Euclidean hypotenuse.\n    >>> hyp(3, 4)\n    5.0\n    """\n'),
+                entry_point=req.get("entry_point"),
+                donor_pair=req.get("donor_pair") or ("def f(x):\n    return x < 10\n", "def f(x):\n    return x <= 10\n"),
+                target_src=str(req.get("target_src") or "def g(n):\n    return n < 5\n"),
+                cli_binary=req.get("cli_binary"),
+            )
+            inv = kern.organ_inventory()
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "active_parts": loop_out["active_parts"],
+                "operator_collapse": inv["wave10_operator_collapse"],
+                "wave10_excavated_submodules_live": inv["wave10_excavated_submodules_live"],
+                "jit_operators_scanned": loop_out["jit_operators_scanned"],
+                "solved": loop_out["solved"],
+                "babble_transferred": len(loop_out.get("babble_transferred_candidates") or []),
+                "all_organs_live": inv["all_organs_live"],
+                "model_calls": 0,
+            }
+        if organ_id == "w11_zero_template_instant_jit_universal_transducer":
+            from canonical.runtime.five_organ_kernel_v1 import get_five_organ_kernel
+            from canonical.runtime.singular_instant_jit_loop_v1 import get_singular_instant_jit_loop
+
+            kern = get_five_organ_kernel()
+            sloop = get_singular_instant_jit_loop()
+            linv = sloop.loop_inventory()
+            inv = kern.organ_inventory()
+            u_py = sloop.transduce_universal(
+                str(req.get("domain") or "python"),
+                req.get("spec")
+                or {
+                    "param_names": ["n"],
+                    "examples": [((12,), [2, 2, 3]), ((15,), [3, 5]), ((7,), [7])],
+                },
+            )
+            donor = req.get("donor_pair") or (
+                "def solve(items):\n    if items is None:\n        return 0\n    return len(items)\n",
+                "def solve(items):\n    if items is None or len(items) == 0:\n        return 0\n    return len(items)\n",
+            )
+            sloop.learn_babble_morphism(donor[0], donor[1], donor_id="w11_uir_probe")
+            u_bab = sloop.transduce_universal(
+                "babble_transfer",
+                {"target_src": str(req.get("target_src") or "def f(k, xs):\n    if k == 0:\n        return None\n    return xs[0]\n")},
+            )
+            return {
+                "status": "OK",
+                "organ_id": organ_id,
+                "active_parts": linv["active_parts"],
+                "internal_domain_subloops": linv["internal_domain_subloops"],
+                "static_task_templates": linv["static_task_templates"],
+                "subloop_collapse": inv["wave11_subloop_collapse"],
+                "static_template_collapse": inv["wave11_static_template_collapse"],
+                "wave11_excavated_submodules_live": inv["wave11_excavated_submodules_live"],
+                "solved": bool(u_py.get("solved")),
+                "babble_transferred": len(u_bab.get("candidates") or []),
+                "all_organs_live": inv["all_organs_live"],
+                "model_calls": 0,
+            }
 
         from canonical.runtime import swe_kernel_organ_bridge_v1 as bridge
 

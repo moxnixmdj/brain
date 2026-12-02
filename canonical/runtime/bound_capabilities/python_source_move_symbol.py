@@ -226,6 +226,8 @@ def run(args: Mapping[str, Any], root: str | pathlib.Path) -> dict[str, Any]:
 
     if src_file == dst_file:
         raise RuntimeError("SOURCE_AND_TARGET_IDENTICAL")
+    if out_path.resolve() in (src_file.resolve(), dst_file.resolve()) or out_path.suffix == ".py":
+        out_path = out_path.with_name(out_path.stem + "_move_report.json")
 
     all_py = sorted(p for p in proj.rglob("*.py") if "__pycache__" not in p.parts and ".git" not in p.parts)
     snap: dict[pathlib.Path, bytes | None] = {p: p.read_bytes() for p in all_py}

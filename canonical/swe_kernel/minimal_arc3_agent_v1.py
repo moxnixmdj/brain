@@ -244,10 +244,10 @@ class GamePrior:
         h, w = self.hud_mask.shape
 
         border_zone = np.zeros((h, w), dtype=bool)
-        border_zone[:4, :] = True
-        border_zone[max(0, h - 4):, :] = True
-        border_zone[:, :3] = True
-        border_zone[:, max(0, w - 3):] = True
+        border_zone[:5, :] = True
+        border_zone[max(0, h - 5):, :] = True
+        border_zone[:, :4] = True
+        border_zone[:, max(0, w - 4):] = True
 
         def _mark_hud(mask_slice: np.ndarray, *, immediate_edge_bar: bool = False) -> None:
             nonlocal grew
@@ -257,28 +257,28 @@ class GamePrior:
             before = int(np.count_nonzero(self.hud_mask))
             self.hud_mask |= masked_slice
             self.tiny_change_hits[masked_slice] += 1
-            for r in (0, 1, 2, h - 3, h - 2, h - 1):
+            for r in (0, 1, 2, 3, 4, h - 5, h - 4, h - 3, h - 2, h - 1):
                 if 0 <= r < h:
                     hits_r = int(np.count_nonzero(self.tiny_change_hits[r, :] > 0))
-                    is_outer_strip = r in (0, h - 1)
-                    if hits_r >= 3 or (immediate_edge_bar and is_outer_strip and hits_r >= 2 and len(np.unique(next_frame[r, :])) <= 2):
+                    is_outer_strip = r in (0, 1, h - 2, h - 1)
+                    if hits_r >= 3 or (immediate_edge_bar and is_outer_strip and hits_r >= 2 and len(np.unique(next_frame[r, :])) <= 3):
                         self.hud_mask[r, :] = True
-            for c in (0, 1, w - 2, w - 1):
+            for c in (0, 1, 2, w - 3, w - 2, w - 1):
                 if 0 <= c < w:
                     hits_c = int(np.count_nonzero(self.tiny_change_hits[:, c] > 0))
-                    is_outer_strip = c in (0, w - 1)
-                    if hits_c >= 3 or (immediate_edge_bar and is_outer_strip and hits_c >= 2 and len(np.unique(next_frame[:, c])) <= 2):
+                    is_outer_strip = c in (0, 1, w - 2, w - 1)
+                    if hits_c >= 3 or (immediate_edge_bar and is_outer_strip and hits_c >= 2 and len(np.unique(next_frame[:, c])) <= 3):
                         self.hud_mask[:, c] = True
             if int(np.count_nonzero(self.hud_mask)) > before:
                 grew = True
 
-        if 1 <= raw_px <= 3:
+        if 1 <= raw_px <= 3 or (1 <= raw_px <= 16 and bool(np.all(border_zone[diff]))):
             _mark_hud(diff, immediate_edge_bar=bool(np.all(border_zone[diff])))
         elif raw_px > 0:
             self.step_change_hits[diff] += 1
             border_diff = diff & border_zone
             b_px = int(np.count_nonzero(border_diff))
-            if 1 <= b_px <= 2 and raw_px >= 12:
+            if 1 <= b_px <= 8 and raw_px >= b_px + 8:
                 _mark_hud(border_diff, immediate_edge_bar=False)
 
         world_px = int(np.count_nonzero(diff & ~self.hud_mask))
@@ -339,6 +339,14 @@ class GamePrior:
             t = self.shape_tries[shape_cls]
             return (self.shape_hits.get(shape_cls, 0) + 0.2) / (t + 0.4)
         return None
+
+    def is_globally_inert_click(self) -> bool:
+        c_tries = sum(v for k, v in self.cls_tries.items() if k.startswith("C:"))
+        c_hits = sum(v for k, v in self.cls_world_hits.items() if k.startswith("C:"))
+        return c_tries >= 5 and c_hits == 0
+
+    def is_globally_inert_a5(self) -> bool:
+        return self.cls_tries.get("A5", 0) >= 5 and self.cls_world_hits.get("A5", 0) == 0
 
     def record_win_trace(self, trace_specs: Sequence[dict[str, Any]]) -> None:
         """Persist the action/color classes that appeared on a solved level's path."""
@@ -1665,6 +1673,547 @@ class MinimalArc3Agent:
                 break
         return (lvl > start_level or st_name == "WIN"), used, frame, avail, st_name, lvl
 
+    def _try_isomorphic_assembly_world_model(
+        self,
+        frame: np.ndarray,
+        avail: Sequence[int],
+        st_name: str,
+        lvl: int,
+        start_level: int,
+        step_fn: Callable[[dict[str, Any]], tuple[np.ndarray, Sequence[int], str, int]],
+        reset_fn: Callable[[], tuple[np.ndarray, Sequence[int], str, int]],
+        budget: int,
+    ) -> tuple[bool, int, np.ndarray, Sequence[int], str, int]:
+        """General AWM Blueprint Subgraph Isomorphism + Active L# Control/Detach/Docking Planner (0 game priors)."""
+        used = 0
+        if budget < 6 or not all(a in avail for a in (1, 2, 3, 4)):
+            return False, 0, frame, avail, st_name, lvl
+
+        h, w = frame.shape
+        regs0 = extract_regions(frame)
+        if len(regs0) < 4:
+            return False, 0, frame, avail, st_name, lvl
+
+        # 1. Identify playfield background & interior playfield bounds purely from largest region
+        bg_reg = max(regs0, key=lambda r: r["area"])
+        bg_c = int(bg_reg["color"])
+        ix0, iy0, ix1, iy1 = bg_reg["bbox"]
+        border_cols = {
+            r["color"] for r in regs0
+            if r["bbox"] == (0, 0, w - 1, h - 1) and r["color"] != bg_c
+        }
+
+        # 2. Detect any static blueprint container panel P whose interior foreground histogram
+        #    equals the exterior playfield foreground histogram (conservation of visual mass).
+        blueprint_box: tuple[int, int, int, int] | None = None
+        template_map: dict[tuple[int, int], int] = {}
+
+        cand_panels = [
+            r for r in regs0
+            if r is not bg_reg
+            and r["color"] not in border_cols
+            and 80 <= r["area"] <= 1800
+            and 10 <= r["bw"] <= 40
+            and 10 <= r["bh"] <= 40
+        ]
+        for pan in cand_panels:
+            px0, py0, px1, py1 = pan["bbox"]
+            p_col = int(pan["color"])
+            in_fg: dict[tuple[int, int], int] = {}
+            out_fg_cnt: Counter[int] = Counter()
+            in_fg_cnt: Counter[int] = Counter()
+            for y in range(h):
+                for x in range(w):
+                    if self.prior.hud_mask[y, x]:
+                        continue
+                    c = int(frame[y, x])
+                    if c in border_cols:
+                        continue
+                    if px0 <= x <= px1 and py0 <= y <= py1:
+                        if c != p_col and c != bg_c:
+                            in_fg[(x, y)] = c
+                            in_fg_cnt[c] += 1
+                    elif ix0 <= x <= ix1 and iy0 <= y <= iy1 and c != bg_c:
+                        out_fg_cnt[c] += 1
+            if in_fg_cnt and sum(in_fg_cnt.values()) >= 8 and in_fg_cnt == out_fg_cnt:
+                tx0 = min(x for x, _ in in_fg)
+                ty0 = min(y for _, y in in_fg)
+                blueprint_box = (px0, py0, px1, py1)
+                template_map = {(x - tx0, y - ty0): col for (x, y), col in in_fg.items()}
+                break
+
+        if blueprint_box is None or not template_map:
+            return False, 0, frame, avail, st_name, lvl
+
+        px0, py0, px1, py1 = blueprint_box
+        fg_colors = set(template_map.values())
+        tmpl_w = max(dx for dx, _ in template_map) + 1
+        tmpl_h = max(dy for _, dy in template_map) + 1
+        ref_patch_0 = frame[py0 : py1 + 1, px0 : px1 + 1].copy()
+
+        def _do_act(aid: int, cx: int = 0, cy: int = 0) -> bool:
+            nonlocal frame, avail, st_name, lvl, used
+            if used >= budget or lvl > start_level or st_name in ("WIN", "GAME_OVER"):
+                return False
+            if aid == 6:
+                spec = {"action": f"C:{cx}:{cy}", "aid": 6, "is_click": True, "x": int(cx), "y": int(cy)}
+            else:
+                spec = {"action": f"A{aid}", "aid": int(aid), "is_click": False}
+            prev_f = frame
+            frame, avail, st_name, lvl = step_fn(spec)
+            used += 1
+            self.prior.observe_diff(prev_f, frame)
+            if st_name == "GAME_OVER" and used < budget:
+                frame, avail, st_name, lvl = reset_fn()
+                used += 1
+                return False
+            return True
+
+        def _extract_play_bodies(fr: np.ndarray) -> tuple[list[dict[str, Any]], set[tuple[int, int]]]:
+            """Extract 4-connected single-color rigid bodies in playfield + static obstacle cells."""
+            fg_cells: dict[tuple[int, int], int] = {}
+            obstacles: set[tuple[int, int]] = set()
+            for y in range(h):
+                for x in range(w):
+                    if px0 <= x <= px1 and py0 <= y <= py1:
+                        obstacles.add((x, y))
+                        continue
+                    c = int(fr[y, x])
+                    if c in fg_colors and not self.prior.hud_mask[y, x] and ix0 <= x <= ix1 and iy0 <= y <= iy1:
+                        fg_cells[(x, y)] = c
+                    elif c != bg_c:
+                        obstacles.add((x, y))
+            # Jordan-curve interior enclosure closure: any small non-bg region inside playfield
+            # 100% 4-surrounded by a single foreground color `c_host` is an interior state pip of that sprite!
+            cand_pips = {
+                pt for pt in obstacles
+                if ix0 <= pt[0] <= ix1 and iy0 <= pt[1] <= iy1
+                and not (px0 <= pt[0] <= px1 and py0 <= pt[1] <= py1)
+                and int(fr[pt[1], pt[0]]) not in border_cols
+            }
+            seen_pip: set[tuple[int, int]] = set()
+            for ppt in list(cand_pips):
+                if ppt in seen_pip:
+                    continue
+                pq_p = deque([ppt])
+                seen_pip.add(ppt)
+                pcomp: set[tuple[int, int]] = set()
+                host_cols: set[int] = set()
+                enclosed = True
+                while pq_p:
+                    px_c, py_c = pq_p.popleft()
+                    pcomp.add((px_c, py_c))
+                    for nx_c, ny_c in ((px_c - 1, py_c), (px_c + 1, py_c), (px_c, py_c - 1), (px_c, py_c + 1)):
+                        if (nx_c, ny_c) in cand_pips:
+                            if (nx_c, ny_c) not in seen_pip:
+                                seen_pip.add((nx_c, ny_c))
+                                pq_p.append((nx_c, ny_c))
+                        elif (nx_c, ny_c) in fg_cells:
+                            host_cols.add(fg_cells[(nx_c, ny_c)])
+                        else:
+                            enclosed = False
+                if enclosed and len(pcomp) <= 12 and len(host_cols) == 1:
+                    hcol = next(iter(host_cols))
+                    for pt_fill in pcomp:
+                        obstacles.discard(pt_fill)
+                        fg_cells[pt_fill] = hcol
+            seen_b: set[tuple[int, int]] = set()
+            bodies: list[dict[str, Any]] = []
+            for pt in sorted(fg_cells.keys(), key=lambda p: (fg_cells[p], p[1], p[0])):
+                if pt in seen_b:
+                    continue
+                bcol = fg_cells[pt]
+                q = deque([pt])
+                seen_b.add(pt)
+                comp: set[tuple[int, int]] = set()
+                while q:
+                    cx, cy = q.popleft()
+                    comp.add((cx, cy))
+                    for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+                        if fg_cells.get((nx, ny)) == bcol and (nx, ny) not in seen_b:
+                            seen_b.add((nx, ny))
+                            q.append((nx, ny))
+                x0 = min(x for x, _ in comp)
+                y0 = min(y for _, y in comp)
+                rel_pts = tuple(sorted((x - x0, y - y0) for x, y in comp))
+                bodies.append({
+                    "color": bcol,
+                    "x0": x0,
+                    "y0": y0,
+                    "cells": comp,
+                    "rel_pts": rel_pts,
+                    "area": len(comp),
+                    "sig": (bcol, rel_pts),
+                })
+            bodies.sort(key=lambda b: (b["color"], -b["area"], b["rel_pts"], b["y0"], b["x0"]))
+            return bodies, obstacles
+
+        def _match_bodies_to_template(bodies: Sequence[dict[str, Any]]) -> list[tuple[int, int]] | None:
+            """Find exact disjoint target offsets `[(ox_i, oy_i), ...]` of `bodies` inside `template_map`."""
+            if sum(b["area"] for b in bodies) != len(template_map):
+                return None
+            cand_offs: list[list[tuple[int, int, set[tuple[int, int]]]]] = []
+            for bd in bodies:
+                bcol = bd["color"]
+                rpts = bd["rel_pts"]
+                bw = max(dx for dx, _ in rpts) + 1
+                bh = max(dy for _, dy in rpts) + 1
+                matches: list[tuple[int, int, set[tuple[int, int]]]] = []
+                for oy in range(tmpl_h - bh + 1):
+                    for ox in range(tmpl_w - bw + 1):
+                        if all(template_map.get((ox + dx, oy + dy)) == bcol for dx, dy in rpts):
+                            cov = {(ox + dx, oy + dy) for dx, dy in rpts}
+                            matches.append((ox, oy, cov))
+                if not matches:
+                    return None
+                cand_offs.append(matches)
+
+            order = sorted(range(len(bodies)), key=lambda i: len(cand_offs[i]))
+            chosen_off: dict[int, tuple[int, int]] = {}
+
+            def _bt(idx: int, used_t: set[tuple[int, int]]) -> bool:
+                if idx == len(order):
+                    return len(used_t) == len(template_map)
+                bi = order[idx]
+                for ox, oy, cov in cand_offs[bi]:
+                    if not (cov & used_t):
+                        chosen_off[bi] = (ox, oy)
+                        if _bt(idx + 1, used_t | cov):
+                            return True
+                return False
+
+            if _bt(0, set()):
+                return [chosen_off[i] for i in range(len(bodies))]
+            return None
+
+        # 3. Active L# Kinematic & Motor-Avatar Probe (verify blueprint invariance + learn A1..A4 + avatar)
+        step_vecs: dict[int, tuple[int, int]] = {}
+        avatar_sig: tuple[int, tuple[tuple[int, int], ...]] | None = None
+        can_detach: bool | None = None
+
+        bodies_init, _ = _extract_play_bodies(frame)
+        if len(bodies_init) < 2 or _match_bodies_to_template(bodies_init) is None:
+            return False, 0, frame, avail, st_name, lvl
+
+        for aid_p in (1, 2, 3, 4):
+            if (len(step_vecs) >= 4 and avatar_sig is not None) or used >= budget - 2:
+                break
+            if aid_p in step_vecs and avatar_sig is not None:
+                continue
+            b_before, _ = _extract_play_bodies(frame)
+            if not _do_act(aid_p):
+                break
+            if lvl > start_level or st_name == "WIN":
+                return True, used, frame, avail, st_name, lvl
+            if not np.array_equal(frame[py0 : py1 + 1, px0 : px1 + 1], ref_patch_0):
+                frame, avail, st_name, lvl = reset_fn()
+                used += 1
+                return False, used, frame, avail, st_name, lvl
+            b_after, _ = _extract_play_bodies(frame)
+            if len(b_after) != len(b_before):
+                continue
+            before_set = {(b["sig"], b["x0"], b["y0"]) for b in b_before}
+            after_set = {(b["sig"], b["x0"], b["y0"]) for b in b_after}
+            moved_b = sorted(before_set - after_set)
+            moved_a = sorted(after_set - before_set)
+            if moved_b and len(moved_b) == len(moved_a):
+                sig0, bx0, by0 = moved_b[0]
+                match_a = [m for m in moved_a if m[0] == sig0]
+                if match_a:
+                    dx = match_a[0][1] - bx0
+                    dy = match_a[0][2] - by0
+                    if (dx != 0) ^ (dy != 0):
+                        step_vecs[aid_p] = (dx, dy)
+                        inv_map = {1: 2, 2: 1, 3: 4, 4: 3}
+                        if inv_map[aid_p] not in step_vecs:
+                            step_vecs[inv_map[aid_p]] = (-dx, -dy)
+                        if len(moved_b) == 1:
+                            avatar_sig = sig0
+                        elif avatar_sig is None and 5 in avail and used < budget - 3:
+                            _do_act(5)
+                            b_det0, _ = _extract_play_bodies(frame)
+                            _do_act(inv_map[aid_p])
+                            if lvl > start_level or st_name == "WIN":
+                                return True, used, frame, avail, st_name, lvl
+                            b_det1, _ = _extract_play_bodies(frame)
+                            d0_set = {(b["sig"], b["x0"], b["y0"]) for b in b_det0}
+                            d1_set = {(b["sig"], b["x0"], b["y0"]) for b in b_det1}
+                            det_moved = list(d0_set - d1_set)
+                            if len(det_moved) == 1:
+                                avatar_sig = det_moved[0][0]
+                                can_detach = True
+                            elif det_moved:
+                                can_detach = False
+                                avatar_sig = min((m[0] for m in det_moved), key=lambda s: len(s[1]))
+                        elif avatar_sig is None:
+                            avatar_sig = min((m[0] for m in moved_b), key=lambda s: len(s[1]))
+
+        if len(step_vecs) < 4 or avatar_sig is None:
+            return False, used, frame, avail, st_name, lvl
+
+        def _plan_awm_assembly(
+            bodies: Sequence[dict[str, Any]],
+            obstacles: set[tuple[int, int]],
+            target_offs: Sequence[tuple[int, int]],
+            av_idx: int,
+            init_att_mask: int,
+            allow_detach: bool,
+            max_expansions: int = 12000,
+        ) -> list[int] | None:
+            """Exact AWM Rigid-Body Push-Weld & Detach A* Planner in coarse state space."""
+            k = len(bodies)
+            full_mask = (1 << k) - 1
+            rels = [bd["rel_pts"] for bd in bodies]
+            bcols = [bd["color"] for bd in bodies]
+            init_pos = tuple((bd["x0"], bd["y0"]) for bd in bodies)
+
+            def _is_goal(pos_t: tuple[tuple[int, int], ...], att_m: int) -> bool:
+                if att_m != full_mask:
+                    return False
+                ox0 = pos_t[0][0] - target_offs[0][0]
+                oy0 = pos_t[0][1] - target_offs[0][1]
+                if all(pos_t[i] == (ox0 + target_offs[i][0], oy0 + target_offs[i][1]) for i in range(k)):
+                    return True
+                gx0 = min(pos_t[i][0] + dx for i in range(k) for dx, _ in rels[i])
+                gy0 = min(pos_t[i][1] + dy for i in range(k) for _, dy in rels[i])
+                pix: dict[tuple[int, int], int] = {}
+                for i in range(k):
+                    px_i, py_i = pos_t[i]
+                    col_i = bcols[i]
+                    for dx, dy in rels[i]:
+                        pix[(px_i + dx - gx0, py_i + dy - gy0)] = col_i
+                return pix == template_map
+
+            stride_u = max(1, max(abs(v[0]) + abs(v[1]) for v in step_vecs.values()))
+
+            def _heuristic(pos_t: tuple[tuple[int, int], ...], att_m: int) -> int:
+                ax, ay = pos_t[av_idx]
+                aox, aoy = target_offs[av_idx]
+                h_val = 0
+                for i in range(k):
+                    if i == av_idx:
+                        continue
+                    tx = ax - aox + target_offs[i][0]
+                    ty = ay - aoy + target_offs[i][1]
+                    dist = (abs(pos_t[i][0] - tx) + abs(pos_t[i][1] - ty)) // stride_u
+                    if att_m & (1 << i):
+                        if (pos_t[i][0], pos_t[i][1]) != (tx, ty):
+                            h_val += 30 + dist
+                    else:
+                        h_val += dist + 1
+                return h_val
+
+            import heapq
+
+            start_state = (init_pos, init_att_mask)
+            pq: list[tuple[int, int, int, tuple[tuple[tuple[int, int], ...], int]]] = []
+            counter = 0
+            h0 = _heuristic(init_pos, init_att_mask)
+            heapq.heappush(pq, (h0, 0, counter, start_state))
+            best_g: dict[tuple[tuple[tuple[int, int], ...], int], int] = {start_state: 0}
+            parent: dict[
+                tuple[tuple[tuple[int, int], ...], int],
+                tuple[tuple[tuple[tuple[int, int], ...], int], int],
+            ] = {}
+
+            expansions = 0
+            while pq and expansions < max_expansions:
+                _f, g_cost, _, cur_st = heapq.heappop(pq)
+                if g_cost > best_g.get(cur_st, 10**9):
+                    continue
+                pos_t, att_m = cur_st
+                if _is_goal(pos_t, att_m):
+                    plan_rev: list[int] = []
+                    cur = cur_st
+                    while cur in parent:
+                        cur, act_id = parent[cur]
+                        plan_rev.append(act_id)
+                    plan_rev.reverse()
+                    return plan_rev
+
+                expansions += 1
+                if g_cost >= 52:
+                    continue
+
+                unatt_cells: dict[int, set[tuple[int, int]]] = {}
+                for j in range(k):
+                    if not (att_m & (1 << j)):
+                        jx, jy = pos_t[j]
+                        unatt_cells[j] = {(jx + dx, jy + dy) for dx, dy in rels[j]}
+
+                for aid_m, (dx_m, dy_m) in step_vecs.items():
+                    next_att = att_m
+                    grown = True
+                    while grown:
+                        grown = False
+                        shifted_att = {
+                            (pos_t[i][0] + dx_m + rdx, pos_t[i][1] + dy_m + rdy)
+                            for i in range(k)
+                            if (next_att & (1 << i))
+                            for rdx, rdy in rels[i]
+                        }
+                        for j, j_cells in list(unatt_cells.items()):
+                            if not (next_att & (1 << j)) and (shifted_att & j_cells):
+                                next_att |= (1 << j)
+                                grown = True
+
+                    blocked = False
+                    for i in range(k):
+                        if next_att & (1 << i):
+                            nx_i = pos_t[i][0] + dx_m
+                            ny_i = pos_t[i][1] + dy_m
+                            for rdx, rdy in rels[i]:
+                                fx, fy = nx_i + rdx, ny_i + rdy
+                                if not (ix0 <= fx <= ix1 and iy0 <= fy <= iy1) or (fx, fy) in obstacles:
+                                    blocked = True
+                                    break
+                            if blocked:
+                                break
+                    if blocked:
+                        continue
+
+                    next_pos = tuple(
+                        (pos_t[i][0] + dx_m, pos_t[i][1] + dy_m) if (next_att & (1 << i)) else pos_t[i]
+                        for i in range(k)
+                    )
+                    if not allow_detach and next_att != att_m:
+                        ax_n, ay_n = next_pos[av_idx]
+                        aox, aoy = target_offs[av_idx]
+                        bad_weld = any(
+                            (next_att & (1 << i))
+                            and next_pos[i] != (ax_n - aox + target_offs[i][0], ay_n - aoy + target_offs[i][1])
+                            for i in range(k)
+                        )
+                        if bad_weld:
+                            continue
+
+                    nxt_st = (next_pos, next_att)
+                    ng = g_cost + 1
+                    if ng < best_g.get(nxt_st, 10**9):
+                        best_g[nxt_st] = ng
+                        parent[nxt_st] = (cur_st, aid_m)
+                        counter += 1
+                        heapq.heappush(pq, (ng + _heuristic(next_pos, next_att), ng, counter, nxt_st))
+
+                if allow_detach and att_m != (1 << av_idx):
+                    nxt_st = (pos_t, 1 << av_idx)
+                    ng = g_cost + 1
+                    if ng < best_g.get(nxt_st, 10**9):
+                        best_g[nxt_st] = ng
+                        parent[nxt_st] = (cur_st, 5)
+                        counter += 1
+                        heapq.heappush(pq, (ng + _heuristic(pos_t, 1 << av_idx), ng, counter, nxt_st))
+
+            return None
+
+        # 4. Closed-Loop AWM Plan-Execute-Verify Loop
+        cur_attached_sigs: set[tuple[int, tuple[tuple[int, int], ...]]] = {avatar_sig}
+        replan_attempts = 0
+
+        while used < budget - 1 and lvl == start_level and st_name not in ("WIN", "GAME_OVER") and replan_attempts < 8:
+            replan_attempts += 1
+            bodies, obstacles = _extract_play_bodies(frame)
+            target_offs = _match_bodies_to_template(bodies)
+            if target_offs is None:
+                break
+            av_candidates = [i for i, b in enumerate(bodies) if b["sig"] == avatar_sig]
+            if not av_candidates:
+                break
+            av_idx = av_candidates[0]
+            init_att_mask = 1 << av_idx
+            for i, b in enumerate(bodies):
+                if b["sig"] in cur_attached_sigs:
+                    init_att_mask |= (1 << i)
+
+            plan = _plan_awm_assembly(
+                bodies, obstacles, target_offs, av_idx, init_att_mask, allow_detach=False, max_expansions=10000
+            )
+            if plan is None and 5 in avail and can_detach is not False:
+                plan = _plan_awm_assembly(
+                    bodies, obstacles, target_offs, av_idx, init_att_mask, allow_detach=True, max_expansions=18000
+                )
+            if not plan:
+                for aid_try in (1, 2, 3, 4):
+                    if not _do_act(aid_try):
+                        break
+                    if lvl > start_level or st_name == "WIN":
+                        return True, used, frame, avail, st_name, lvl
+                break
+
+            diverged = False
+            sim_pos = [(b["x0"], b["y0"]) for b in bodies]
+            sim_att = init_att_mask
+            for aid_step in plan:
+                b_pre = _extract_play_bodies(frame)[0]
+                if not _do_act(aid_step):
+                    diverged = True
+                    break
+                if lvl > start_level or st_name == "WIN":
+                    return True, used, frame, avail, st_name, lvl
+
+                b_post, _ = _extract_play_bodies(frame)
+                if len(b_post) != len(bodies):
+                    diverged = True
+                    break
+
+                if aid_step == 5:
+                    cur_attached_sigs = {avatar_sig}
+                    sim_att = 1 << av_idx
+                else:
+                    dx_s, dy_s = step_vecs[aid_step]
+                    pre_map = {(b["sig"], idx): (b["x0"], b["y0"]) for idx, b in enumerate(b_pre)}
+                    moved_sigs: set[tuple[int, tuple[tuple[int, int], ...]]] = set()
+                    for idx_p, bp in enumerate(b_post):
+                        old_xy = pre_map.get((bp["sig"], idx_p))
+                        if old_xy is not None and (bp["x0"] - old_xy[0], bp["y0"] - old_xy[1]) == (dx_s, dy_s):
+                            moved_sigs.add(bp["sig"])
+                    if moved_sigs:
+                        if sim_att == (1 << av_idx) and len(moved_sigs) > 1:
+                            expected_weld = False
+                            for bu in b_pre:
+                                if bu["sig"] != avatar_sig and bu["sig"] in moved_sigs:
+                                    av_pre = next((x for x in b_pre if x["sig"] == avatar_sig), None)
+                                    if av_pre is not None:
+                                        sh = {(cx + dx_s, cy + dy_s) for cx, cy in av_pre["cells"]}
+                                        if sh & bu["cells"]:
+                                            expected_weld = True
+                            if not expected_weld and 5 in plan:
+                                can_detach = False
+                        cur_attached_sigs = set(moved_sigs)
+                    else:
+                        diverged = True
+                        break
+
+                if aid_step in step_vecs:
+                    dx_s, dy_s = step_vecs[aid_step]
+                    grown = True
+                    while grown:
+                        grown = False
+                        sh_cells = {
+                            (sim_pos[i][0] + dx_s + rdx, sim_pos[i][1] + dy_s + rdy)
+                            for i in range(len(bodies))
+                            if (sim_att & (1 << i))
+                            for rdx, rdy in bodies[i]["rel_pts"]
+                        }
+                        for j in range(len(bodies)):
+                            if not (sim_att & (1 << j)):
+                                j_c = {(sim_pos[j][0] + rdx, sim_pos[j][1] + rdy) for rdx, rdy in bodies[j]["rel_pts"]}
+                                if sh_cells & j_c:
+                                    sim_att |= (1 << j)
+                                    grown = True
+                    for i in range(len(bodies)):
+                        if sim_att & (1 << i):
+                            sim_pos[i] = (sim_pos[i][0] + dx_s, sim_pos[i][1] + dy_s)
+                    real_set = sorted((b["sig"], b["x0"], b["y0"]) for b in b_post)
+                    sim_set = sorted((bodies[i]["sig"], sim_pos[i][0], sim_pos[i][1]) for i in range(len(bodies)))
+                    if real_set != sim_set:
+                        diverged = True
+                        break
+            if not diverged and lvl == start_level and st_name not in ("WIN", "GAME_OVER"):
+                break
+
+        return (lvl > start_level or st_name == "WIN"), used, frame, avail, st_name, lvl
+
     def play_level(
         self,
         get_obs: Callable[[], tuple[np.ndarray, Sequence[int], str, int]],
@@ -1683,6 +2232,27 @@ class MinimalArc3Agent:
         # V8-1: General Tiled-Cue Visual Analogy + Z_p Linear Toggle Fast-Path (0 LLM, ExecuteChecked)
         actions_used = 0
         has_move_lvl = any(int(a) in (1, 2, 3, 4) for a in avail)
+        if has_move_lvl and st_name != "WIN" and lvl == start_level:
+            awm_ok, awm_used, frame, avail, st_name, lvl = self._try_isomorphic_assembly_world_model(
+                frame, avail, st_name, lvl, start_level, step_fn, reset_fn, budget,
+            )
+            actions_used += awm_used
+            if awm_ok or lvl > start_level or st_name == "WIN":
+                return {
+                    "solved": True,
+                    "actions_used": actions_used,
+                    "resets_used": 0,
+                    "deaths": 0,
+                    "world_changes": awm_used,
+                    "no_ops": 0,
+                    "unique_world_states": awm_used + 1,
+                    "hud_pixels_found": int(np.count_nonzero(self.prior.hud_mask)),
+                    "novel_mechanics_seen": 1,
+                }
+            if awm_used > 0 and actions_used < budget and st_name != "GAME_OVER":
+                frame, avail, st_name, lvl = reset_fn()
+                actions_used += 1
+
         if not has_move_lvl and (6 in avail) and st_name != "WIN" and lvl == start_level:
             tc_ok, tc_used, frame, avail, st_name, lvl = self._try_tiled_cue_solve(
                 frame, avail, st_name, lvl, start_level, step_fn, budget,
@@ -1947,6 +2517,8 @@ class MinimalArc3Agent:
                 and act not in self.prior.undo_actions
                 and not (s["aid"] == 7 and self.prior.cls_tries.get(act, 0) >= 1)
                 and not (s["is_click"] and (s["x"], s["y"]) in redundant_click_coords)
+                and not (not modal_ok and s["is_click"] and s.get("has_move") and self.prior.is_globally_inert_click())
+                and not (not modal_ok and act == "A5" and self.prior.is_globally_inert_a5())
                 and not (not modal_ok and s["is_click"] and (self.prior.is_dead_click_color(s["color_cls"]) if s.get("has_move") else self.prior.is_dead_click_cls(s["cls"], s["color_cls"], shape_cls=s.get("shape_cls"))))
                 and not (not modal_ok and s["is_click"] and not s.get("has_move") and (s["x"], s["y"], int(s["color_cls"].split(":")[1])) in dead_click_coords)
             ]
@@ -2118,8 +2690,8 @@ class MinimalArc3Agent:
                 ram_pref: str | None = None
                 if (
                     has_move_lvl
-                    and (6 not in avail)
-                    and (5 not in avail)
+                    and ((6 not in avail) or self.prior.is_globally_inert_click())
+                    and ((5 not in avail) or self.prior.is_globally_inert_a5())
                     and untried_here
                     and self.world_model.avatar_bbox is not None
                     and len(self.world_model.all_steps()) >= 2
@@ -2279,13 +2851,39 @@ class MinimalArc3Agent:
                             if undo_spec is not None:
                                 chosen = undo_spec
                             else:
+                                start_has_frontier = (
+                                    cur_key != start_key
+                                    and bool(bfs_to_frontier(start_key, max_depth=64, require_non_wall=False))
+                                )
                                 fallbacks = [
                                     s for act, s in action_specs.get(cur_key, {}).items()
                                     if (cur_key, act) not in dead_edges and (cur_key, act) not in death_edges
                                     and act not in self.prior.undo_actions
                                     and not (s["is_click"] and (self.prior.is_dead_click_color(s["color_cls"]) if s.get("has_move") else self.prior.is_dead_click_cls(s["cls"], s["color_cls"], shape_cls=s.get("shape_cls"))))
                                 ]
-                                if fallbacks and (resets_used >= 2 or consecutive_empty_resets >= 2):
+                                if start_has_frontier and actions_used < budget - 1 and consecutive_empty_resets < 6:
+                                    # Tarjan Dead-Sink Escape: `cur_key` cannot reach any untried edge, while `start_key` CAN!
+                                    frame, avail, st_name, lvl = reset_fn()
+                                    actions_used += 1
+                                    resets_used += 1
+                                    steps_since_reset = 0
+                                    consecutive_empty_resets += 1
+                                    cur_key = self.prior.world_key(frame)
+                                    cur_hist = self.prior.color_histogram(frame)
+                                    ensure_state(cur_key, frame, avail)
+                                    last_action = None
+                                    prev_prev_frame = None
+                                    just_fired_mechanic = False
+                                    state_stack = [cur_key]
+                                    recent_trace.clear()
+                                    planned_path.clear()
+                                    ram_plan_active = False
+                                    self.world_model.on_reset()
+                                    re_bb = self.world_model.locate_avatar_on_frame(frame, self.prior.hud_mask)
+                                    if re_bb is not None:
+                                        player_pos = (0.5 * (re_bb[0] + re_bb[2]), 0.5 * (re_bb[1] + re_bb[3]))
+                                    continue
+                                elif fallbacks and (resets_used >= 2 or consecutive_empty_resets >= 2):
                                     fallbacks.sort(key=lambda s: visit_count.get(transitions.get(cur_key, {}).get(s["action"], ""), 0))
                                     chosen = fallbacks[0]
                                     consecutive_empty_resets = 0
@@ -2522,6 +3120,18 @@ class MinimalArc3Agent:
                     player_pos = new_center
                 last_diff_center = new_center
 
+            if (
+                has_move_lvl
+                and self.prior.win_target_colors
+                and player_pos is not None
+                and next_key not in state_goal_dist
+            ):
+                live_targs = _goal_centers_for_level(frame)
+                if live_targs:
+                    px_l, py_l = player_pos
+                    d_live = min(((px_l - gx) ** 2 + (py_l - gy) ** 2) ** 0.5 for gx, gy in live_targs)
+                    state_goal_dist[next_key] = d_live + 10.0 * max(0, len(live_targs) - 1)
+
             # V8-5: Modal Click Unlock — when a small selector/palette click changes local pixels (2..36px)
             # without moving an avatar, lift previously-cached dead click coords & colors for the new mode!
             if chosen["is_click"] and 2 <= world_px <= 36 and modal_unlock_state != next_key:
@@ -2544,17 +3154,24 @@ class MinimalArc3Agent:
                         steps_since_reset = max(0, steps_since_reset - max(4, level_step_limit // 2))
                     self.world_model.visited_bboxes.clear()
 
-            # OPINE-World rare-mechanic detection + additive topological color birth/extinction bonus
+            # OPINE-World rare-mechanic detection + Betti-0 topological contact/split + color birth/extinction bonus
             novel_mech = False
             if not chosen["is_click"]:
                 hist_diff = next_hist - prev_hist
                 hist_l1 = int(np.abs(hist_diff).sum())
+                betti0_delta = len(extract_regions(frame)) - len(extract_regions(prev_frame))
                 topo_event = bool(
-                    np.any((prev_hist == 0) & (next_hist >= 3))
+                    betti0_delta != 0
+                    or np.any((prev_hist == 0) & (next_hist >= 3))
                     or np.any((prev_hist >= 3) & (next_hist == 0))
                 )
                 if hist_l1 >= 6 or distant_effect or topo_event:
-                    sig = (chosen["cls"], tuple(int(np.sign(x)) for x in hist_diff), min(4, hist_l1 // 8))
+                    sig = (
+                        chosen["cls"],
+                        tuple(int(np.sign(x)) for x in hist_diff),
+                        min(4, hist_l1 // 8),
+                        int(np.sign(betti0_delta)),
+                    )
                     if sig not in seen_mech_sigs:
                         seen_mech_sigs.add(sig)
                         novel_mech = True
