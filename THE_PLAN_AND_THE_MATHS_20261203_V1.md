@@ -15,7 +15,7 @@ of it.
 | Deleted | Why it was there | Evidence that it earned nothing |
 |---|---|---|
 | **"We need an AI model" (any size)** | A model would be trained on the corpus whose ceiling I measured. The ceiling is not knowledge. | `missed-fixes`: given the *ground-truth* edit line, the existing generator reaches green on 2/4 real fixtures. Knowledge was never the missing term; *construction* is. |
-| **More operators of the same shape** | The tree has ~2,300 runtime modules and 21 "mega-engines"; the numbers did not move. | `one-line-census`: a closed operator family expresses **7/157** single-line hunks (4.5%). The 157 hunks are the *easiest* class; 118 more hunks are multi-line. |
+| **More operators of the same shape** | The tree has ~2,300 runtime modules and 21 "mega-engines"; the numbers did not move. | A closed operator family expresses 7/157 single-line hunks — but that number is now **demoted** (§3.3): the corpus it was measured on is 82 feature commits and 5 candidates, so it measures rewrite coverage of *new* behaviour, not of repairs. The decision survives; the number no longer supports it. |
 | **A new search engine** | There are already 21. | `reach.py` probe: `egraph_and_deductive_synthesizer_v1`, `first_principles_mental_cegis_v1`, `metamorphic_habitation_zipper_v1`, `concept_library_v1`, `futamura_leapfrog_kernel_v1` are **all imported by `unified_fast_spine_v1`** — they were not dormant, they were unreachable from the query path. Wiring ≠ value; the missing part was one observer (§1). |
 | **Designing to the benchmark** | The stated failure mode of the previous phase. | The new organ's rule set contains no task name (tests `test_operator_families_are_classes_not_task_names`, `test_a_guard_wider_than_the_witnesses_is_not_emitted`). The fixtures it now solves were **not** used to select the rules; the rules came from the *failure signal* (an instrumented call log). |
 
@@ -113,18 +113,75 @@ generation: measured 0/12 vs 12/12). The plan below therefore allocates work to 
 *can* win and to raising `P(bind)`, and explicitly refuses the "beat 99.4% on 642 tasks
 without a model" claim.
 
-### 3.3 The one reach estimate worth writing down
+### 3.3 The denominator problem (measured, and it inverted the previous paragraph)
 
-In the 87-commit corpus: **381 hunks** = 157 single-line replace + 118 multi-line replace +
-13 pure insert + 92 other insert + 14 delete. The class the shipped organ addresses (an
-insertion of a guard/early-out, which the rewrite grammar cannot produce) is **at most 13 +
-(share of the 118)**. With `n = 4` fixtures I will **not** extrapolate a percentage. The next
-measurement, not this document, decides it:
+The previous version of this section planned to "extend `missed-fixes` from 4 fixtures to the
+other in-repo tasks so that `P(generate|locus)` gets a denominator > 10". Doing that produced
+a different answer than expected, so the plan changed.
 
-- extend `missed-fixes` from 4 fixtures to every in-repo task whose fix is an insertion
-  (`retained_repair_projects_v1`, `heldout_unseen_repos_20261124_V1` — 8 more real tasks),
-- report `P(generate|locus)` for that class with a denominator > 10,
-- only then quote a class-level rate.
+**The corpus is not a repair corpus.** `real_fix_pairs_20261119_V1.json` holds 87 commits
+across 3 repositories. Checking every one against its upstream checkout, by resolving the
+`failed_nodes` path at the parent commit:
+
+| | n |
+|---|---|
+| failed test **present** at the parent (a repair is possible) | 82 |
+| failed test **absent** at the parent (the test arrives with the fix → a feature) | 2 |
+| no failed nodes recorded at all | 3 |
+
+Both "test arrives with the fix" cases are commits where nothing was broken. Two of 87.
+
+**The upstream history has no repairs in the window either.** Mining real commits with the
+only oracle that can decide it — the repository's own suite, tests untouched, red at the
+parent and green at the child:
+
+| repository | commits scanned | candidates | child not green | parent already green | oracle error | **repairs** | time |
+|---|---|---|---|---|---|---|---|
+| `pypa/packaging` | 400 | 57 | 6 | 38 | 13 | **0** | 305 s |
+| `hukkin/tomli` | 325 | 0 | — | — | — | **0** | 2 s |
+| `pallets/itsdangerous` | 436 | 0 | — | — | — | **0** | 3 s |
+
+The 13 oracle errors and the 6 child failures are the *environment* (missing `tomli_w`,
+`hypothesis` under the wrong interpreter), not the repositories, and they are named rather
+than counted as evidence. The 38 parents are green because those commits are refactors,
+docs, and performance work on code their test module already covered and passed.
+
+**What this means, stated without spin:** the only verified repair population in this tree is
+the four fixtures in `historical_repair_projects_v1/` — mined per-commit with the whole-suite
+check, which is exactly why they are 4 and not 400. `P(generate|locus) = 4/4` on them is real
+and reproducible. Everywhere else in this repository, "repair rates" so far were rates over a
+population that contains no repairs. That is the same class of error as comparing a
+conditional accuracy to an unconditional one, one layer deeper: the condition was not just
+narrow, the population was wrong.
+
+**The consequence for the plan:** do not buy a bigger denominator by importing one. A repair
+population has to be *constructed* — pin upstream commits whose test predates the fix and
+whose suite is red at the parent — and that costs one whole-suite run per commit. Until that
+exists, the honest statement of capability is "4/4 on the four verified repairs, 0/4 before"
+with no rate attached, and the next measurement is not a benchmark but a population.
+
+`canonical/tools/real_repair_population_v1.py` reproduces every row above:
+
+```
+python3 -m canonical.tools.real_repair_population_v1 census
+python3 -m canonical.tools.real_repair_population_v1 corpus --repo pypa/packaging=/path/to/checkout
+python3 -m canonical.tools.real_repair_population_v1 mine   --repo /path/to/checkout --max-commits 400
+```
+
+---
+
+### 3.4 One more mistake, caught the same day, because it is the same mistake
+
+While measuring §3.3 I wrote a quick audit that reported "82 of 87 have their test **absent**
+at the parent". It was wrong: the tuple of labels was inverted, and the true split is 82
+present / 2 absent. The shipped tool disagreed with my scratch script, which is the only
+reason it was caught before it reached this document.
+
+Recorded here because it is the fifth flavour of the same failure: a number produced by a
+scratch harness that nothing re-runs. The countermeasure is already in the tree — every
+number in §3.3 is emitted by a committed command with a schema, a refusal list, and a test
+file, and the test file contains a case that fails if a missing repository is reported as a
+repair instead of as unverified.
 
 ---
 
