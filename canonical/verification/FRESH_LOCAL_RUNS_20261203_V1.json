@@ -1,0 +1,85 @@
+{
+ "authority": "NONE__PRODUCER_RUN_IN_SANDBOX",
+ "cost_usd": 0.0,
+ "date_utc": "2026-12-03T18:22:56Z",
+ "git_branch": "arena/5a9bc499-brain",
+ "git_head": "d925f5bc9d892381557189fc7c07486ace4a8f04",
+ "known_blocked_here": {
+  "django_quixbugs_full": "full datasets not on disk",
+  "osworld_live_chromium": "no display/chromium in sandbox",
+  "swe_bench_pro_hard51_docker": "51 docker repos not on disk; cold-start 0/51 receipt dated 20261125 stands as the last real run"
+ },
+ "model_calls": 0,
+ "network_calls": 0,
+ "python": "3.11.2",
+ "runs": [
+  {
+   "command": "/tmp/venv/bin/python -m pytest canonical/tests/test_historical_repair_transfer_v1.py -x -q",
+   "duration_s": 181.59,
+   "fresh": true,
+   "id": "historical_repair_cross_issue_transfer",
+   "result": "13 passed",
+   "what_it_measures": "4 real public historical bugs (boltons bits_capacity/unit_boundary, more-itertools ichunked_zero/chunked_even_zero): teach on one issue, held-out sibling issue repaired by the same solver, upstream test bodies unchanged, expert fixed source never given to the solver, audits executed separately.",
+   "why_non_circular": "fixtures are pinned upstream sources (PROVENANCE.json sha256); teaching and held-out tasks are different issues; pass requires executed audits, not recorded claims."
+  },
+  {
+   "command": "python3 json-derivation over canonical/unified_model/BRAIN_UNIFIED_MODEL_V1.json",
+   "fresh": true,
+   "id": "unified_model_reachability_counts",
+   "result": {
+    "by_missing_attribute": {
+     "ADAPTER_UNRECEIPTED": 4,
+     "INVISIBLE": 137,
+     "RECEIPTED_UNBOUND": 0,
+     "ROUTED": 31,
+     "ROUTED_NO_RECEIPT": 36,
+     "SOURCE_ONLY": 641
+    },
+    "callable_now": 31,
+    "callable_share": 0.037,
+    "capabilities": 462,
+    "engines": 270,
+    "extended_source_index_modules": 707,
+    "harvested_capabilities": 702,
+    "knowledge_documents": 786,
+    "needs_a_thin_adapter": 641,
+    "not_indexed": 137,
+    "promotable_without_new_code": 4,
+    "promotion_candidates": 849,
+    "research_index_records": 7471,
+    "routed_ids_live_count": 732,
+    "skills": 18,
+    "source_index_modules": 2342,
+    "stored_parameters": 0
+   }
+  },
+  {
+   "command": "python3 -m canonical.runtime.brain_unified_model_v1 route \"repair a failing python function in a repository given its test\"",
+   "fresh": true,
+   "id": "router_live_probe",
+   "result": {
+    "best_id": "python.fault.localize.dynamic.dataflow.v1",
+    "best_kind": "BOUND_CAPABILITY",
+    "coverage": 0.857143,
+    "score": 21.66
+   }
+  },
+  {
+   "command": "grep -n run_targets_cow_fork canonical/swe_kernel/canonical_swe_spine_v1.py; grep -n SkillStoreV2 canonical/swe_kernel/canonical_swe_spine_v1.py; ls canonical/swe_kernel/cold_start_swe_adapter_v1.py canonical/swe_kernel/swe_bench_local_harness_v1.py",
+   "fresh": true,
+   "id": "ultimate_plan_parts_wired_check",
+   "result": {
+    "part1_honest_oracle_cow_runner_wired": "canonical_swe_spine_v1.py:482-484",
+    "part2_skillstorev2_wired": [
+     "2790",
+     "2867",
+     "3318"
+    ],
+    "part3_cold_start_adapter_present": true,
+    "part4_local_harness_present": true
+   }
+  }
+ ],
+ "schema": "BRAIN_FRESH_LOCAL_RUNS_20261203_V1",
+ "verifier": "NONE_YET__NOBODY_ELSE_HAS_RUN_IT"
+}
