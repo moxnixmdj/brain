@@ -303,16 +303,36 @@ No protected path touched; no family flipped; no capability self-registered;
    classes are out of scope by construction). 44/44 contract tests green. The
    apply-path class stays 1/3 — A5 does not rewrite another engine's
    measurement. Receipt: `FRONT_DOOR_EXPANSION_MEASURE_20261203_V1.json`.
-5. **A6 candidate (next) — raise-guard class.** Target: repairs the oracle
-   states as `assertRaisesRegex(ValueError, msg)` / `pytest.raises` obligations
-   (the `backoff_factor_one` degenerate-parameter case; note `chunked_negative_n`
-   shows vocabulary composition already works when the guard message exists
-   in-file — the apply engine repaired it). Pre-action math: same cap as A2/A5 —
-   1/1 gives Wilson95 lower 0.0615, 2/2 gives 0.342, both < 0.459, so the lane
-   can never carry parity alone; it is coverage widening only, ≤1 capability
-   slot, fail-closed, no task name in any branch. If it cannot synthesize a
-   sound raise verified by the oracle, the misses stand and the gate re-fails.
-6. **Standing rule**: no wave ships without a gate receipt. The gate's exit
+5. **A6 — raise-guard lane — DONE, measured 2026-12-03.**
+   `canonical/swe_kernel/raise_guard_lane_v1.py` synthesizes entry raise-guards
+   for the class "the oracle demands a named builtin exception on concrete
+   inputs" (`pytest.raises` / `assertRaises` / `assertRaisesRegex`, incl.
+   `match=`): generic predicates over observed raise-triggering constants
+   (unary-minus folded: `neg`, `neg_nonNone`, `eq`), message taken only from
+   the obligation, never invented. Wired as the fourth fail-closed fallback
+   (spine → A2 → A5 → A6). Measured: front door now repairs **2/3** expansion
+   fixtures — `singularize_ss` via A5 @7.8 s and `chunked_negative_n` via A6
+   @26.3 s (guard `n < 0` + the oracle's own message "n must be at least 0"),
+   both 0 model calls, JIT ingested, independent oracle re-run green;
+   `backoff_factor_one` stays `FAIL_CLOSED` (compound class: every candidate
+   conflicts with a value obligation in the same suite — an honest open gap).
+   A probe proves verification drives candidate ordering: the bounded suite
+   rejects `n < 0` when it exercises `None`, and the None-safe variant is
+   accepted instead. 50/50 contract tests green. Receipt:
+   `FRONT_DOOR_EXPANSION_MEASURE_20261203_V2.json`.
+6. **A7 candidate (next) — compound-obligation class.** Target: the
+   `backoff_factor_one` shape where one parameter carries BOTH a raise demand
+   (start != stop) and a value demand (start == stop → `[5.0]`); synthesis
+   needs coordinated multi-edit structure, not a single guard. Pre-action math:
+   same cap as A2/A5/A6 — 1/1 gives Wilson95 lower 0.0615 < 0.459, so no lane
+   can ever carry parity alone; coverage widening only, ≤1 capability slot,
+   fail-closed, no task name in any branch. If compound synthesis cannot be
+   demonstrated sound, the miss stands and the gate re-fails the plan.
+   Alternative A7 direction if compound proves too narrow: widen the real
+   distribution further (more commit-pinned upstream tasks through the same
+   PROVENANCE + witness discipline) so the combined bound tightens on a larger
+   honest sample.
+7. **Standing rule**: no wave ships without a gate receipt. The gate's exit
    code is the plan's verdict. If the math says below frontier, the plan is
    redesigned before a single line of code — which is precisely what
    iterations 1→2 above demonstrate.

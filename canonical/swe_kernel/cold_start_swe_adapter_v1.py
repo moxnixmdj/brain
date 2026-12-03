@@ -338,6 +338,25 @@ def _guard_lane(
         return None
 
 
+def _raise_lane(
+    root: pathlib.Path, bound: Mapping[str, Any], timeout_s: float
+) -> dict[str, Any] | None:
+    """A6 last-resort computed lane: oracle-demanded validation guards (raise
+    obligations the current implementation does not honor), verified by the
+    project's own runner. Returns the accepted edit or None (fail-closed)."""
+    try:
+        from canonical.swe_kernel import raise_guard_lane_v1 as lane
+
+        return lane.attempt(
+            root,
+            list(bound.get("test_targets") or ()),
+            list(bound.get("candidate_files") or ()),
+            timeout_s=min(10.0, max(2.0, float(timeout_s) / 3.0)),
+        )
+    except Exception:
+        return None
+
+
 def scan_repository(root: pathlib.Path) -> dict[str, Any]:
     """Structural read of the repository. Pure I/O; no interpretation, no model."""
     files = _repo_files(root)
@@ -571,6 +590,10 @@ def solve_from_issue(
             # A5: the oracle-driven idempotence-guard lane (identity-echo class,
             # the synthesis gap A4 measured), same verification discipline.
             lane_out = _guard_lane(root, bound, timeout_s)
+        if lane_out is None:
+            # A6: the oracle-demanded raise-guard lane (validation class), same
+            # verification discipline; compound obligations stay fail-closed.
+            lane_out = _raise_lane(root, bound, timeout_s)
         if lane_out is not None and keep_patch_applied:
             try:
                 (root / str(lane_out["edit"]["file"])).write_text(

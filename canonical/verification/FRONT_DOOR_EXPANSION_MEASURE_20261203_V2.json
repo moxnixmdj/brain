@@ -1,0 +1,41 @@
+{
+  "cases": [
+    {
+      "elapsed_s": 7.77,
+      "id": "singularize_ss",
+      "ingest": "JIT_INDEX_UPDATED",
+      "model_calls": 0,
+      "oracle_rc": 0,
+      "pass": true,
+      "status": "PASS__IDENTITY_GUARD_LANE",
+      "tier": "IDENTITY_GUARD_LANE"
+    },
+    {
+      "elapsed_s": 7.42,
+      "id": "backoff_factor_one",
+      "ingest": "NO_VERIFIED_REPAIR",
+      "model_calls": 0,
+      "oracle_rc": 1,
+      "pass": false,
+      "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+      "tier": "REPO_NATIVE_EXHAUSTED_FAIL_CLOSED"
+    },
+    {
+      "elapsed_s": 26.26,
+      "id": "chunked_negative_n",
+      "ingest": "JIT_INDEX_UPDATED",
+      "model_calls": 0,
+      "oracle_rc": 0,
+      "pass": true,
+      "status": "PASS__RAISE_GUARD_LANE",
+      "tier": "RAISE_GUARD_LANE"
+    }
+  ],
+  "chain": "spine -> A2 identity-injection -> A5 idempotence-guard -> A6 raise-guard (all fail-closed, overlay-verified)",
+  "measured_at": "2026-12-03T01:55:11",
+  "schema": "FRONT_DOOR_EXPANSION_MEASURE_V2",
+  "summary": {
+    "pass": 2,
+    "tasks": 3
+  }
+}
