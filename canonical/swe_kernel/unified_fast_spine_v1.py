@@ -2316,6 +2316,27 @@ def _generate_universal_structural_repairs(
     indexed_nodes = list(enumerate(all_nodes))
     indexed_nodes.sort(key=lambda pair: (0 if _is_focus(pair[1]) else 1, getattr(pair[1], "lineno", 9999)))
 
+    # Pre-pass: comparison operator flips FIRST. Off-by-one (`>`->`>=`) is the
+    # highest-frequency real bug class; without priority, flips land at index
+    # 174+ and are cut off by max_candidates (measured on bits_capacity).
+    _flip_map_pre = {
+        _ast.Lt: _ast.LtE, _ast.LtE: _ast.Lt,
+        _ast.Gt: _ast.GtE, _ast.GtE: _ast.Gt,
+        _ast.Eq: _ast.NotEq, _ast.NotEq: _ast.Eq,
+        _ast.Is: _ast.IsNot, _ast.IsNot: _ast.Is,
+    }
+    for idx, node in indexed_nodes:
+        if len(out) >= max_candidates:
+            break
+        if isinstance(node, _ast.Compare) and len(node.ops) == 1:
+            _new_cls = _flip_map_pre.get(type(node.ops[0]))
+            if _new_cls is not None:
+                new_cmp = _copy.deepcopy(node)
+                new_cmp.ops[0] = _new_cls()
+                mod = _replace_node_by_index(idx, new_cmp)
+                if mod is not None:
+                    _emit(mod, "cmp_op_flip", int(getattr(node, "lineno", 0)))
+
     # --- Pass 1: High-signal Families 1-5 (Unwrap, CallArgVarDelta, MonotonicAccum, UnaryBuiltin, PairSwap) ---
     for idx, node in indexed_nodes:
         if len(out) >= max_candidates:
@@ -2422,6 +2443,24 @@ def _generate_universal_structural_repairs(
                     mod = _replace_node_by_index(idx, new_cmp)
                     if mod is not None and not _emit(mod, "cmp_var_to_seq_idx", ln):
                         return out
+        # Comparison operator flip (off-by-one class): `>`<->`>=`, `<`<->`<=`, `==`<->`!=`.
+        # General primitive covering the entire boundary-bug class (bits_capacity,
+        # unit_boundary), not a task template. Measured 2026-12-03: Stage 1 missed
+        # `>`->`>=` because this flip was absent from the main generator.
+        if isinstance(node, _ast.Compare) and len(node.ops) == 1:
+            _flip_map = {
+                _ast.Lt: _ast.LtE, _ast.LtE: _ast.Lt,
+                _ast.Gt: _ast.GtE, _ast.GtE: _ast.Gt,
+                _ast.Eq: _ast.NotEq, _ast.NotEq: _ast.Eq,
+                _ast.Is: _ast.IsNot, _ast.IsNot: _ast.Is,
+            }
+            _new_op_cls = _flip_map.get(type(node.ops[0]))
+            if _new_op_cls is not None:
+                new_cmp = _copy.deepcopy(node)
+                new_cmp.ops[0] = _new_op_cls()
+                mod = _replace_node_by_index(idx, new_cmp)
+                if mod is not None and not _emit(mod, "cmp_op_flip", ln):
+                    return out
         if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name) and node.func.id == "sorted" and len(node.args) == 1:
             has_rev = any(kw.arg == "reverse" for kw in node.keywords)
             if not has_rev:
@@ -4066,6 +4105,15 @@ def _extract_test_harness_fast(source: str, test_code: str) -> dict[str, Any]:
             # Interleaved statements inside check(): fallback to raw_test mode
             return {"entry_point": entry_point, "prefix_code": None, "asserts": [], "raw_test": test_code}
 
+    # Strip `from __future__` imports: they are compile-time directives that must
+    # be the first statement in a file, but prefix_stmts may interleave them with
+    # other top-level statements (e.g. large upstream test files). They are no-ops
+    # for harness execution, so dropping them is safe and fixes SyntaxError on
+    # 5k-line modules (ichunked_zero / chunked_even_zero).
+    prefix_stmts = [
+        s for s in prefix_stmts
+        if not (isinstance(s, _ast.ImportFrom) and s.module == "__future__")
+    ]
     prefix_code = None
     if prefix_stmts:
         mod = _ast.Module(body=prefix_stmts, type_ignores=[])
@@ -5583,6 +5631,21 @@ class UnifiedFastSpine:
         and automatic multi-file closed-loop fallback (`solve_repository_closed_loop`)."""
         t0 = time.perf_counter()
         root = pathlib.Path(repo_root).resolve()
+        # Soundness invariant: `repaired=False` MUST mean source unchanged.
+        # Stage 4's closed-loop solver mutates source during search (apply_to_source),
+        # so snapshot every .py file now and restore on failure. Without this, a
+        # "failed" repair silently mutates the repo (measured on bits_capacity:
+        # correct patch applied, repaired=False, post_rc=0).
+        _snapshot: dict[str, str] = {}
+        if apply_patch:
+            for _p in root.rglob("*.py"):
+                if ".git" not in _p.parts:
+                    try:
+                        _snapshot[_p.relative_to(root).as_posix()] = _p.read_text(
+                            encoding="utf-8", errors="replace"
+                        )
+                    except Exception:
+                        pass
         # Pre-task active instant learning: mine `.git` commits into originating AST subtree rules once per repo
         if (root / ".git").exists() and str(root) not in self._learned_repos:
             try:
@@ -6073,6 +6136,14 @@ class UnifiedFastSpine:
             except Exception:
                 pass
 
+        # Restore snapshot: failure must leave source untouched.
+        if apply_patch and _snapshot:
+            for _rel, _content in _snapshot.items():
+                try:
+                    (_root := root)  # noqa: F841 (clarity)
+                    (_root / _rel).write_text(_content, encoding="utf-8")
+                except Exception:
+                    pass
         return {
             "schema": SCHEMA,
             "repaired": False,
