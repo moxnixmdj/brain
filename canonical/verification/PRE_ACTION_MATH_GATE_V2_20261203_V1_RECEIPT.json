@@ -1,0 +1,157 @@
+{
+ "schema": "PRE_ACTION_MATH_GATE_V2_20261203_V1",
+ "utc": "2026-12-03T16:44:24+00:00",
+ "formula": "P_real = P(x in G) * P(found | x in G, T_max) * P(sound | found)",
+ "freshness_rule": "session receipt valid < 48.0h AND code sha256 unchanged",
+ "authority": "NONE \u2014 SANDBOX MEASUREMENT, NOT INDEPENDENT VERIFICATION",
+ "axes": {
+  "dependency_memory": {
+   "checks": [
+    "meme_protocol_memory"
+   ],
+   "provenance": [
+    "real_protocol"
+   ],
+   "excluded_nonadmissible_checks": [],
+   "factor1_coverage": 1.0,
+   "factor2_found_in_budget": 1.0,
+   "factor3_soundness_point": 1.0,
+   "factor3_soundness_wilson95_lower": 0.9036,
+   "n": 36,
+   "product_point": 1.0,
+   "product_wilson95_lower": 0.9036,
+   "verdict": "MEASURED_INTERNAL"
+  },
+  "instant_learning": {
+   "checks": [
+    "instant_one_shot_learning",
+    "second_time_is_instant",
+    "instant_learning_new_environment"
+   ],
+   "provenance": [
+    "real_protocol"
+   ],
+   "excluded_nonadmissible_checks": [],
+   "factor1_coverage": 1.0,
+   "factor2_found_in_budget": 1.0,
+   "factor3_soundness_point": 1.0,
+   "factor3_soundness_wilson95_lower": 0.9197,
+   "n": 44,
+   "product_point": 1.0,
+   "product_wilson95_lower": 0.9197,
+   "verdict": "MEASURED_INTERNAL"
+  },
+  "jit_knowledge": {
+   "checks": [
+    "jit_knowledge_live"
+   ],
+   "provenance": [
+    "real_protocol"
+   ],
+   "excluded_nonadmissible_checks": [],
+   "factor1_coverage": 1.0,
+   "factor2_found_in_budget": 1.0,
+   "factor3_soundness_point": 1.0,
+   "factor3_soundness_wilson95_lower": 0.9162,
+   "n": 42,
+   "product_point": 1.0,
+   "product_wilson95_lower": 0.9162,
+   "verdict": "MEASURED_INTERNAL"
+  },
+  "swe_repair_internal_proxy": {
+   "checks": [
+    "fast_spine_self_check",
+    "historical_repair_transfer"
+   ],
+   "provenance": [
+    "authored_same_session",
+    "real_upstream_bugs"
+   ],
+   "excluded_nonadmissible_checks": [
+    "fast_spine_self_check"
+   ],
+   "factor1_coverage": 1.0,
+   "factor2_found_in_budget": 1.0,
+   "factor3_soundness_point": 1.0,
+   "factor3_soundness_wilson95_lower": 0.7719,
+   "n": 13,
+   "product_point": 1.0,
+   "product_wilson95_lower": 0.7719,
+   "verdict": "MEASURED_INTERNAL"
+  },
+  "verification_provenance": {
+   "checks": [
+    "unified_model_verifier"
+   ],
+   "provenance": [
+    "real_protocol"
+   ],
+   "excluded_nonadmissible_checks": [],
+   "factor1_coverage": 1.0,
+   "factor2_found_in_budget": 1.0,
+   "factor3_soundness_point": 1.0,
+   "factor3_soundness_wilson95_lower": 0.9082,
+   "n": 38,
+   "product_point": 1.0,
+   "product_wilson95_lower": 0.9082,
+   "verdict": "MEASURED_INTERNAL"
+  }
+ },
+ "forfeit_axes": {
+  "swe_pro_v2_642": {
+   "frontier_bar": 0.994,
+   "frontier_who": "Claude Opus 5 (Claude Code, xhigh)",
+   "source": "arXiv 2610.24206 / BenchmarkList, read 2026-12-03",
+   "product": 0.0,
+   "verdict": "FORFEIT_NO_DATA_ON_DISK",
+   "unforfeit_action": "Mine real bug-fix pairs from allowed GitHub repos (pure-Python: boltons, more-itertools, itsdangerous, django, requests, pytest, ...) -> pre-fix state = task, post-fix tests = grader. No Docker needed for pure-Python repos."
+  },
+  "terminal_bench_4_1": {
+   "frontier_bar": 0.712,
+   "frontier_who": "Copilot Fusion",
+   "source": "tbench.ai mirror, Dec 2 2026 snapshot",
+   "product": 0.0,
+   "verdict": "FORFEIT_NO_DATA_ON_DISK",
+   "unforfeit_action": "Needs a Linux container host with the TB 4.1 task images (github.com/tbench \u2014 cloneable) and Docker; not in this sandbox."
+  },
+  "osworld_2_1": {
+   "frontier_bar": 0.443,
+   "frontier_who": "Claude Opus 5 max (v2.1)",
+   "source": "official OSWorld2 board",
+   "product": 0.0,
+   "verdict": "FORFEIT_NO_DATA_ON_DISK",
+   "unforfeit_action": "Needs Ubuntu VM + official task environments (xlang-ai/OSWorld on GitHub); not in this sandbox."
+  },
+  "longmemeval": {
+   "frontier_bar": 0.956,
+   "frontier_who": "Agent Zero Memory (gpt-5.5)",
+   "source": "Zero Labs arXiv Aug 2026",
+   "product": 0.0,
+   "verdict": "FORFEIT_NO_DATA_ON_DISK",
+   "unforfeit_action": "Dataset on GitHub (xiaowuic/LongMemEval) but 277MB-2.7GB; judge model requirement makes a zero-model comparison impossible here. Our MEME axis is the dependency-correct memory bar, already measured."
+  },
+  "arc_agi_3": {
+   "frontier_bar": 0.627,
+   "frontier_who": "GPT-6 Astra (Standard harness)",
+   "source": "LLMLearner/arcprize, Oct-Nov 2026",
+   "product": 0.0,
+   "verdict": "FORFEIT_NO_DATA_ON_DISK",
+   "unforfeit_action": "Check github.com for the ARC-AGI-3 public environments/engine; semi-private sets are not downloadable. Kaggle final results due Dec 4 2026."
+  },
+  "math_science_hle": {
+   "frontier_bar": 0.732,
+   "frontier_who": "Fable 5.2",
+   "source": "benchmark tracker, Nov 2026",
+   "product": 0.0,
+   "verdict": "FORFEIT_NO_DATA_ON_DISK",
+   "unforfeit_action": "HLE/GPQA/FrontierMath items are not on disk; frontier scores are tool-using LLMs. Our axis is exact CAS + JIT retrieval; measure on CAS fixture distributions instead of forfeiting the whole axis."
+  }
+ },
+ "template_scan": {
+  "files_scanned": 7,
+  "hits": [],
+  "rule": "task-word string matching on a declared compositional hot path caps that axis's factor1 claim"
+ },
+ "parity_claim_available": false,
+ "parity_reason": "External-distribution axes are FORFEIT (no task data on disk). Internal axes are MEASURED on real upstream bugs / oracle-judged protocols with small n. Parity requires the miner + external hosts named in unforfeit_action fields."
+}

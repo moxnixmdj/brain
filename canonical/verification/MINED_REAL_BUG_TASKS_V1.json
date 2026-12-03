@@ -1,0 +1,544 @@
+{
+ "schema": "MINED_REAL_BUG_TASKS_V1",
+ "utc": "2026-12-03T16:38:57+00:00",
+ "construction": "task = repo@parent(fix); issue = commit subject; gold = source-only diff; grader = repo's own tests at fix commit",
+ "provenance": "mined_github",
+ "repos": [
+  {
+   "repo": "jmespath/jmespath",
+   "touched": false,
+   "mined_tasks": [
+    {
+     "commit": "a7be7d3bab75",
+     "parent": "c601451f7c58",
+     "subject": "Fix Python 3.8 warning for type comparison",
+     "source_files": [
+      "jmespath/visitor.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "c50175160605",
+     "parent": "1c0f538a82fb",
+     "subject": "Fix race condition in cache eviction",
+     "source_files": [
+      "jmespath/parser.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "5d1b2a44593a",
+     "parent": "577605065292",
+     "subject": "Fix typos:   * `evalutes` -> `evaluates`   * `contraints` -> `constraints`   * `interseting` -> `interesting`   * `precendent` -> `precedent`   * `evaluted` -> ",
+     "source_files": [
+      "extra/test_hypothesis.py",
+      "jmespath/visitor.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "eb7d3d6938db",
+     "parent": "71f44854a35c",
+     "subject": "Fix lexer error values",
+     "source_files": [
+      "extra/test_hypothesis.py",
+      "jmespath/lexer.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "a89505ba7e9a",
+     "parent": "7d86c36718c2",
+     "subject": "Handle scientific notation in to_number()",
+     "source_files": [
+      "jmespath/functions.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "23ed645b4b38",
+     "parent": "ef36ae7250c1",
+     "subject": "Added fix for long and Decimal numeric types",
+     "source_files": [
+      "jmespath/visitor.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "abdb6ec10a19",
+     "parent": "ed1179018c01",
+     "subject": "Properly handle non numerical ordering operators",
+     "source_files": [
+      "jmespath/visitor.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "9dc62079dce3",
+     "parent": "3a51a3f4a33e",
+     "subject": "Fix bugs from latest compliance tests",
+     "source_files": [
+      "jmespath/parser.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "360e742783f6",
+     "parent": "d3fe0ad2f750",
+     "subject": "Fix failing test",
+     "source_files": [
+      "jmespath/parser.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "bdda80ec1618",
+     "parent": "93024894f4bb",
+     "subject": "Fix multiselect list parsing",
+     "source_files": [
+      "jmespath/parser.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "1f0ad9f038d8",
+     "parent": "4c87771b8d3b",
+     "subject": "Lexer cleanup and test fixes",
+     "source_files": [
+      "jmespath/lexer.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "4c87771b8d3b",
+     "parent": "9db14086d677",
+     "subject": "Lexer bug fixes",
+     "source_files": [
+      "jmespath/lexer.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "79790279d763",
+     "parent": "80167db5f1d0",
+     "subject": "Fix regression when parsing filters",
+     "source_files": [
+      "jmespath/parser.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "f23b1965bbb9",
+     "parent": "57263557099d",
+     "subject": "Fix invalid-type error messages",
+     "source_files": [
+      "jmespath/functions.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "7d461164645b",
+     "parent": "c75413eea0cd",
+     "subject": "Fix filter projection parsing",
+     "source_files": [
+      "jmespath/parser.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "90210baa58bc",
+     "parent": "9257f4ee961b",
+     "subject": "Fix lexer bug when lexing an empty string",
+     "source_files": [
+      "jmespath/exceptions.py",
+      "jmespath/lexer.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "f67b92129dc3",
+     "parent": "32027e5c4879",
+     "subject": "Fix to_string to json dump without spaces",
+     "source_files": [
+      "jmespath/ast.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "e5b4476d0656",
+     "parent": "ed31fa1aed55",
+     "subject": "Fix bugs in sort_by",
+     "source_files": [
+      "jmespath/ast.py",
+      "jmespath/compat.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    }
+   ],
+   "counts": {
+    "commits_scanned": 400,
+    "candidates": 0,
+    "kept": 18
+   }
+  },
+  {
+   "repo": "jsvine/tabulate",
+   "touched": false,
+   "mined_tasks": [],
+   "counts": {
+    "commits_scanned": 0,
+    "candidates": 0,
+    "kept": 0
+   },
+   "error": "clone_failed"
+  },
+  {
+   "repo": "dateutil/dateutil",
+   "touched": false,
+   "mined_tasks": [
+    {
+     "commit": "2283058cc0a0",
+     "parent": "a78cbd81d5d0",
+     "subject": "Fix dst() for zones that end in permanent DST",
+     "source_files": [
+      "src/dateutil/tz/_tzfile.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "d23ff760f844",
+     "parent": "5391455e7c78",
+     "subject": "Fix yearday=366 resolving to Dec 30 in leap years",
+     "source_files": [
+      "src/dateutil/relativedelta.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "68994217fbe2",
+     "parent": "bc90ab444911",
+     "subject": "Fix dateutil/dateutil#1157",
+     "source_files": [
+      "src/dateutil/relativedelta.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "950abb6d1602",
+     "parent": "df91cdd2ed57",
+     "subject": "fix(rrule): don't die on experimental properties",
+     "source_files": [
+      "src/dateutil/rrule.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "99f6653c0152",
+     "parent": "208f5872937a",
+     "subject": "Fix the dates of day-of-year rules in TZ strings",
+     "source_files": [
+      "src/dateutil/tz/_tzfile.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "0e91aa699a81",
+     "parent": "cdfe3f17e8fb",
+     "subject": "Fix typo in the lazy import AttributeError message",
+     "source_files": [
+      "src/dateutil/__init__.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "393c770c4184",
+     "parent": "d7bf2e478ee5",
+     "subject": "Fix fold in tzfile.fromutc for zones with one transition",
+     "source_files": [
+      "src/dateutil/tz/_tzfile.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "650e3f4c79de",
+     "parent": "0dada5aea4f9",
+     "subject": "Add backport for a bug in os.path.isfile",
+     "source_files": [
+      "src/dateutil/tz/tz.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "7d2e7f639dc6",
+     "parent": "b3180d3aab29",
+     "subject": "Fix typo discovered by codespell",
+     "source_files": [
+      "dateutil/rrule.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "5cf3e3cbfa1b",
+     "parent": "66db2fa96de5",
+     "subject": "Decode input str when reporting an error in `parse_isodate`",
+     "source_files": [
+      "dateutil/parser/isoparser.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "bd69e8e964b6",
+     "parent": "4a50ff7c8ead",
+     "subject": "Fix tz.gettz() behavior with empty string",
+     "source_files": [
+      "dateutil/tz/tz.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "ab9e61021d6d",
+     "parent": "a02e8c036fb3",
+     "subject": "Fix simple typo: negilible -> negligible",
+     "source_files": [
+      "dateutil/utils.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "d68204425518",
+     "parent": "40c41c0fb34b",
+     "subject": "Fix numbered list formatting",
+     "source_files": [
+      "dateutil/easter.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "40c41c0fb34b",
+     "parent": "17456dd26695",
+     "subject": "Fix Easter typos",
+     "source_files": [
+      "dateutil/easter.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "ea7f441b455c",
+     "parent": "21fe6e966919",
+     "subject": "Fix custom repr for ParserError",
+     "source_files": [
+      "dateutil/parser/_parser.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "79d2e486a349",
+     "parent": "f6c6d5cb97ce",
+     "subject": "Fix TypeError in parser wrapper logic",
+     "source_files": [
+      "dateutil/parser/_parser.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "980e5aa634b3",
+     "parent": "22b43cbb5a24",
+     "subject": "Fix incorrect import in Python 3.7+",
+     "source_files": [
+      "dateutil/tz/tz.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "b7668eaf95bc",
+     "parent": "c45497893ed4",
+     "subject": "Fix typos in comments and documentation",
+     "source_files": [
+      "dateutil/parser/_parser.py",
+      "dateutil/relativedelta.py",
+      "dateutil/rrule.py",
+      "dateutil/tz/_common.py",
+      "dateutil/tz/tz.py",
+      "dateutil/utils.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "d0404c685dad",
+     "parent": "2dbf00aea19e",
+     "subject": "Fix error condition when invalid tzinfos is passed",
+     "source_files": [
+      "dateutil/parser/_parser.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    }
+   ],
+   "counts": {
+    "commits_scanned": 400,
+    "candidates": 0,
+    "kept": 19
+   }
+  },
+  {
+   "repo": "kjd/idna",
+   "touched": false,
+   "mined_tasks": [
+    {
+     "commit": "8010970a0877",
+     "parent": "d35772508224",
+     "subject": "Fix IncrementalEncoder upfront length bound and state mutation on error",
+     "source_files": [
+      "idna/codec.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "bb84f02a67de",
+     "parent": "9470c2f69353",
+     "subject": "Remove inaccurate error-code documentation claim",
+     "source_files": [
+      "idna/core.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "d9e16c523d7d",
+     "parent": "ef30feeed3a7",
+     "subject": "Consolidate test fixtures, prune stale gitignore entries, and fix doc typos",
+     "source_files": [
+      "idna/core.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "9067b803a554",
+     "parent": "62f30346a210",
+     "subject": "Fix CONTEXTJ violations being masked as generic IDNAError (#260)",
+     "source_files": [
+      "idna/core.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "78dfa437f433",
+     "parent": "a1d0a0fe3167",
+     "subject": "Extend ruff lint config and apply auto-fixes",
+     "source_files": [
+      "idna/core.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "9d86ba6448fe",
+     "parent": "ab7d46cbfd1e",
+     "subject": "Expand ruff lint set and apply surfaced fixes",
+     "source_files": [
+      "idna/codec.py",
+      "idna/core.py",
+      "idna/intranges.py",
+      "idna/uts46data.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "80915cfd4070",
+     "parent": "007bcb6836c1",
+     "subject": "Fix ruff format compliance in generated idnadata.py",
+     "source_files": [
+      "idna/idnadata.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "67ac5ac2f87f",
+     "parent": "dfe1beaa9363",
+     "subject": "Fix import time regression by lazy-loading joining_types",
+     "source_files": [
+      "idna/core.py",
+      "idna/idnadata.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "ee27cb4bb717",
+     "parent": "dfe1beaa9363",
+     "subject": "Optimize uts46data.py for better performance (fixes #203)",
+     "source_files": [
+      "idna/uts46data.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "fa34c71c4838",
+     "parent": "cde1d8a4d292",
+     "subject": "Fix type error in ulabel() by ensuring label_bytes is consistently bytes",
+     "source_files": [
+      "idna/core.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "d6c03a4ca1fd",
+     "parent": "55e98a52da69",
+     "subject": "Fix _buffer_encode() wrong return type.",
+     "source_files": [
+      "idna/codec.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "f040ad8dc359",
+     "parent": "ddf28d0510f6",
+     "subject": "Fix type hints for codec registration",
+     "source_files": [
+      "idna/codec.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "e00ed2854c52",
+     "parent": "522c0ebe02d8",
+     "subject": "Raise IDNAError on non-ASCII A-label (fixes #119)",
+     "source_files": [
+      "idna/core.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "4fdcc18d1eb2",
+     "parent": "c3383c97b3ff",
+     "subject": "Raise IDNAError exception on invalid A-label (fixes #109)",
+     "source_files": [
+      "idna/core.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    },
+    {
+     "commit": "f50df5120f35",
+     "parent": "b22480c50f09",
+     "subject": "Raise IDNAError on non-ASCII A-Label (fixes #108)",
+     "source_files": [
+      "idna/core.py"
+     ],
+     "grader": "python -m pytest tests -q  (at fix commit, unedited)"
+    }
+   ],
+   "counts": {
+    "commits_scanned": 400,
+    "candidates": 0,
+    "kept": 15
+   }
+  },
+  {
+   "repo": "alecthomas/units",
+   "touched": false,
+   "mined_tasks": [],
+   "counts": {
+    "commits_scanned": 0,
+    "candidates": 0,
+    "kept": 0
+   },
+   "error": "no_test_suite"
+  }
+ ]
+}

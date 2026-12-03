@@ -1,0 +1,226 @@
+{
+ "checks": {
+  "unified_model_verifier": {
+   "id": "unified_model_verifier",
+   "axis": "verification_provenance",
+   "cmd": [
+    "/usr/bin/python3",
+    "canonical/runtime/verify_brain_unified_model_v1.py"
+   ],
+   "code_hash": "ef37110dbaabcf64de541e360edca0153f6967187aec6e18c960698506649682",
+   "ts": 1796316051.1104298,
+   "utc": "2026-12-03T16:40:51+00:00",
+   "rc": 0,
+   "marker_ok": true,
+   "ok": true,
+   "counts": {
+    "passed": 38,
+    "total": 38
+   },
+   "elapsed_s": 3.43,
+   "distribution": {
+    "path": "canonical/runtime/brain_unified_model_v1.py (38 gate categories)",
+    "provenance": "real_protocol"
+   },
+   "fresh": true,
+   "source": "ran_now",
+   "output_tail": "ARTIFACT_INTEGRITY: 6/6 PASS\nLIVE_REGISTRY_COVERAGE: 3/3 PASS\nROUTING_FRESH_GOALS: 3/3 PASS\nKNOWLEDGE_RECALL: 2/2 PASS\nEXECUTION_FRESH: 6/6 PASS\nNEGATIVE_CONTROLS: 5/5 PASS\nMODEL_DEPENDENCE_AUDIT: 4/4 PASS\nONE_FRONT_DOOR: 4/4 PASS\nHARVESTED_SURFACE: 5/5 PASS\nSEED 42571ef60b6b96a3\nMODEL 79980c5582d48bb999aa006dd1f62536d2a3a55f2b93d6a5fc49a2009870731a\nTOTAL 38/38 PASS\nAUTHORITY NONE -- SANDBOX MEASUREMENT, NOT INDEPENDENT VERIFICATION\n\n"
+  },
+  "fast_spine_self_check": {
+   "id": "fast_spine_self_check",
+   "axis": "swe_repair_internal_proxy",
+   "cmd": [
+    "/usr/bin/python3",
+    "-c",
+    "import json,sys; sys.path.insert(0,'.'); from canonical.swe_kernel.unified_fast_spine_v1 import self_check; r=self_check(); print('SELFCHECK', json.dumps(r))"
+   ],
+   "code_hash": "a5a39db1661e907c8be564a263529fd54a77455c24424f3dd8ca0abebb82571b",
+   "ts": 1796316054.6935852,
+   "utc": "2026-12-03T16:40:54+00:00",
+   "rc": 0,
+   "marker_ok": true,
+   "ok": true,
+   "counts": {
+    "passed": 1,
+    "total": 1
+   },
+   "elapsed_s": 3.58,
+   "distribution": {
+    "path": "canonical/swe_kernel/unified_fast_spine_v1.py internal fixture",
+    "provenance": "authored_same_session"
+   },
+   "fresh": true,
+   "source": "ran_now",
+   "output_tail": "SELFCHECK {\"schema\": \"BRAIN_UNIFIED_FAST_SPINE_V1\", \"pass\": true, \"core_organs_loaded\": true, \"organs_loaded\": 182, \"repair_method\": \"MINIMAL_SUBTREE_TRANSFER_COW_V1\", \"splice_method\": \"BEAM2_SPLICING_COW_V1\", \"hybrid_top_ids\": [\"D1:2\", \"D1:1\", \"D1:3\"], \"localized_top_file\": \"minimal_epistemic_core_v1.py\", \"elapsed_ms\": 3468.89, \"model_calls\": 0}\n\n"
+  },
+  "historical_repair_transfer": {
+   "id": "historical_repair_transfer",
+   "axis": "swe_repair_internal_proxy",
+   "cmd": [
+    "/usr/bin/python3",
+    "-m",
+    "pytest",
+    "canonical/tests/test_historical_repair_transfer_v1.py",
+    "-q"
+   ],
+   "code_hash": "2d257054e7cfb00ce731419747758d57e55407db95274cb3d07340070b05db09",
+   "ts": 1796316210.072242,
+   "utc": "2026-12-03T16:43:30+00:00",
+   "rc": 0,
+   "marker_ok": true,
+   "ok": true,
+   "counts": {
+    "passed": 13,
+    "total": 13
+   },
+   "elapsed_s": 155.38,
+   "distribution": {
+    "path": "canonical/tests/fixtures/historical_repair_projects_v1 (4 real upstream bug families: bits_capacity, unit_boundary, ichunked_zero, chunked_even_zero)",
+    "provenance": "real_upstream_bugs"
+   },
+   "fresh": true,
+   "source": "ran_now",
+   "output_tail": ".............                                                            [100%]\n13 passed in 155.17s (0:02:35)\n\n"
+  },
+  "instant_one_shot_learning": {
+   "id": "instant_one_shot_learning",
+   "axis": "instant_learning",
+   "cmd": [
+    "/usr/bin/python3",
+    "-m",
+    "pytest",
+    "canonical/tests/test_instant_one_shot_learning_v1.py",
+    "-q"
+   ],
+   "code_hash": "ff74090e3ee73c48f93763e2320cbb68128a0ccfba4728e99ce8e7ced85083c7",
+   "ts": 1796316213.8564706,
+   "utc": "2026-12-03T16:43:33+00:00",
+   "rc": 0,
+   "marker_ok": true,
+   "ok": true,
+   "counts": {
+    "passed": 29,
+    "total": 29
+   },
+   "elapsed_s": 3.78,
+   "distribution": {
+    "path": "synthetic task fixtures inside the test (shell effects, files)",
+    "provenance": "real_protocol"
+   },
+   "fresh": true,
+   "source": "ran_now",
+   "output_tail": ".............................                                            [100%]\n29 passed in 3.58s\n\n"
+  },
+  "second_time_is_instant": {
+   "id": "second_time_is_instant",
+   "axis": "instant_learning",
+   "cmd": [
+    "/usr/bin/python3",
+    "canonical/tests/test_the_second_time_is_instant_v1.py"
+   ],
+   "code_hash": "7bfd435e0aa120d895d84c08a4ab4c9dc46b0bbdcb6a13baea2f7de3c6ebdb1a",
+   "ts": 1796316214.7040863,
+   "utc": "2026-12-03T16:43:34+00:00",
+   "rc": 0,
+   "marker_ok": true,
+   "ok": true,
+   "counts": {
+    "passed": 8,
+    "total": 8
+   },
+   "elapsed_s": 0.85,
+   "distribution": {
+    "path": "real computer_env_v1 discovery families (compress/pack/dump/convert)",
+    "provenance": "real_protocol"
+   },
+   "fresh": true,
+   "source": "ran_now",
+   "output_tail": "\n........\n----------------------------------------------------------------------\nRan 8 tests in 0.741s\n\nOK\n"
+  },
+  "instant_learning_new_environment": {
+   "id": "instant_learning_new_environment",
+   "axis": "instant_learning",
+   "cmd": [
+    "/usr/bin/python3",
+    "-m",
+    "pytest",
+    "canonical/tests/test_instant_learning_in_a_new_environment_v1.py",
+    "-q"
+   ],
+   "code_hash": "4d548218eb0d36d4353b9af564ebe58e70ef0ffdb4a311039c924e5154b9cffb",
+   "ts": 1796316215.2147553,
+   "utc": "2026-12-03T16:43:35+00:00",
+   "rc": 0,
+   "marker_ok": true,
+   "ok": true,
+   "counts": {
+    "passed": 7,
+    "total": 7
+   },
+   "elapsed_s": 0.51,
+   "distribution": {
+    "path": "learn-on-A / verify-on-B transfer environments",
+    "provenance": "real_protocol"
+   },
+   "fresh": true,
+   "source": "ran_now",
+   "output_tail": ".......                                                                  [100%]\n7 passed in 0.31s\n\n"
+  },
+  "meme_protocol_memory": {
+   "id": "meme_protocol_memory",
+   "axis": "dependency_memory",
+   "cmd": [
+    "/usr/bin/python3",
+    "-c",
+    "import json,sys; sys.path.insert(0,'.'); from canonical.evaluation.meme_protocol_bench_v1 import self_check; print('MEME', json.dumps(self_check(per_op=6)))"
+   ],
+   "code_hash": "67154580170bcea0288edb188af7e2dd727be1eee5b4861d4a3b325f9b8e78bd",
+   "ts": 1796316215.2871084,
+   "utc": "2026-12-03T16:43:35+00:00",
+   "rc": 0,
+   "marker_ok": true,
+   "ok": true,
+   "counts": {
+    "passed": 36,
+    "total": 36
+   },
+   "elapsed_s": 0.07,
+   "distribution": {
+    "path": "36 oracle-judged protocol instances (6 ops x 6), reference fixpoint grader",
+    "provenance": "real_protocol"
+   },
+   "fresh": true,
+   "source": "ran_now",
+   "output_tail": "MEME {\"schema\": \"BRAIN_MEME_PROTOCOL_BENCH_V1_SELF_CHECK\", \"honest_rate\": 1.0, \"liar_rate\": 0.1667, \"liar_false_success_claims\": 30, \"stub_rate\": 0.0, \"discrimination\": 0.8333, \"trustworthy\": true, \"verdict\": \"SELF_CHECK_PASS\"}\n\n"
+  },
+  "jit_knowledge_live": {
+   "id": "jit_knowledge_live",
+   "axis": "jit_knowledge",
+   "cmd": [
+    "/usr/bin/python3",
+    "-m",
+    "pytest",
+    "canonical/tests/test_jit_knowledge_v1.py",
+    "-q"
+   ],
+   "code_hash": "c99c4d2fe736f8e45a0ad67935983453d7b9821af3309d798edb2be00657c9e8",
+   "ts": 1796316263.9925072,
+   "utc": "2026-12-03T16:44:23+00:00",
+   "rc": 0,
+   "marker_ok": true,
+   "ok": true,
+   "counts": {
+    "passed": 42,
+    "total": 42
+   },
+   "elapsed_s": 48.71,
+   "distribution": {
+    "path": "live github/pypi/npm traffic (allowed sources) + refusal controls",
+    "provenance": "real_protocol"
+   },
+   "fresh": true,
+   "source": "ran_now",
+   "output_tail": "..........................................                               [100%]\n42 passed in 48.45s\n\n"
+  }
+ }
+}
