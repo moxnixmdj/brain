@@ -230,17 +230,37 @@ No protected path touched; no family flipped; no capability self-registered;
 
 ## 7. Next actions, each with its math slot pre-computed
 
-1. **A2** (§4 iteration 3): monoid-identity injection, 1 slot, stdlib-only,
-   moves `reachability` on the cold class; gate re-runs before/after.
-2. **A3 — close the compounding wire**: FM-index ingestion of every
-   crystallized repair (`SkillStoreV2.learn` success → `jit_knowledge`/FM
-   index update) so the *cold-start* door shows warm-arm behavior on
-   second-family tasks; acceptance = harness memory ablation delta becomes
-   measurable (seeded beats empty on a held-out same-family task), which is
-   the instant-learning breakthrough showing up as speed, not as a counter.
-3. **A4 — widen the real distribution**: pin more real upstream tasks on disk
-   (the `tree_sitter_swe` polyglot fixtures are the next candidate) so the
-   parity bound tightens from 0.646 toward the point estimate; every added
+1. **A2 (§4 iteration 3) — DONE, measured 2026-12-03, commit `8f6d915d`.**
+   `canonical/swe_kernel/identity_injection_lane_v1.py`: solves
+   `fold(return_expr, param := identity) == expected_literal` over pure
+   `BinOp`/`UnaryOp`/`Constant`/`Name` chains (`MONOID_IDENTITIES = {Add:
+   (0, ''), Mult: (1,)}`), emits a single-operand None-guard only when the
+   fold reproduces the expected literal, verifies through the zero-disk CoW
+   overlay, no task name in any branch. Measured: harness arm
+   `COLD_START_FROM_ISSUE` **4/4** (was 3/4), `CS_NONE_COALESCE` →
+   `PASS__IDENTITY_INJECTION_LANE` at 0.070 s, 0 model calls; overfit
+   admission still `REFUSED` (no false green). Gate re-run **GATE_PASS**;
+   cold class Wilson95 lower 0.5101 > 0.459 target but kept
+   `IN_SAMPLE__NO_PARITY_ALONE` — the iteration-3 cap held. Root-cause note:
+   the harness `CS_NONE_COALESCE` fixture itself was a corrupted one-line
+   literal (`UNMEASURED__INCOMPLETE_CASES` from the test surface, not a lane
+   verdict); fixture bytes fixed, lane verified against the real bytes.
+   Receipts: `HARNESS_POST_A2A3_20261203_V1.json`, updated gate inputs/receipt.
+2. **A3 (compounding wire) — DONE, measured 2026-12-03, commit `8f6d915d`.**
+   `cold_start_swe_adapter_v1`: `_jit_recall` (FM tree-gram soft match over our
+   own verified-repair index → ≤2 demos into the spine's
+   `prior_demonstrations`) → spine → A2 lane only if the spine fails →
+   `_jit_ingest` crystallizes runner-verified repairs only, gated by
+   `memory_policy.can_write_memory()` (default `READ_WRITE`). Probes: 4 tests
+   green (recall feeds the spine; a spine pass records no ingest; a lane pass
+   ingests; unseen case fails closed). Ablation status: the seeded-vs-empty
+   held-out delta is still `true`/`true` on this fixture set — the wire is in,
+   but the *measurable* compounding delta needs a second-family task where the
+   store actually changes the outcome; that is folded into A4's distribution
+   widening rather than claimed now.
+3. **A4 — widen the real distribution (next)**: pin more real upstream tasks
+   on disk (the `tree_sitter_swe` polyglot fixtures are the next candidate) so
+   the parity bound tightens from 0.646 toward the point estimate; every added
    task must be a real unmodified commit-pinned bug, never a design example.
 4. **Standing rule**: no wave ships without a gate receipt. The gate's exit
    code is the plan's verdict. If the math says below frontier, the plan is
