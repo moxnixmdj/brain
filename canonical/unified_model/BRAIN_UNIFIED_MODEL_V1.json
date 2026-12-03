@@ -33037,12 +33037,12 @@
   "bound_capabilities": 153,
   "capabilities": 462,
   "engines": 270,
-  "extended_source_index_modules": 712,
+  "extended_source_index_modules": 713,
   "federated_kernel_engines": 244,
   "harvested_admitted": 0,
-  "harvested_capabilities": 706,
+  "harvested_capabilities": 707,
   "harvested_contract_surfaces": 44,
-  "harvested_program_surfaces": 662,
+  "harvested_program_surfaces": 663,
   "knowledge_documents": 787,
   "promotion_callable": 31,
   "promotion_candidates": 849,
@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "a219c19f73e899fb07e6a5632b1bf35d4e0469b6a01a4f06996337e0792ac366"
+  "value": "8d3dd5b090b643f7300566cbc660765f975ac38e272e29b1b5aacc62ce10c282"
  },
  "engines": [
   {
@@ -47898,6 +47898,42 @@
     "program": 1,
     "run": 1,
     "tools": 1,
+    "v1": 1
+   },
+   "tree": "canonical/tools"
+  },
+  {
+   "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
+   "id": "ext_source:canonical/tools/fast_oracle_agreement_v1.py",
+   "imported_by_count": 0,
+   "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/tools/fast_oracle_agreement_v1.py",
+   "sha256": "f4179203dcd456aad1bd76959f071a1e31c3c0066407919bcfcdcbbf1ebd823c",
+   "summary": "Does the 1.5 ms oracle tell the truth? Measure agreement with pytest on real modules.",
+   "symbol_count": 4,
+   "symbols": [
+    "_fast",
+    "_real",
+    "main",
+    "measure"
+   ],
+   "terms": {
+    "agreement": 2,
+    "canonical": 1,
+    "does": 1,
+    "fast": 2,
+    "main": 1,
+    "measure": 2,
+    "modules": 1,
+    "ms": 1,
+    "oracle": 2,
+    "pytest": 1,
+    "real": 2,
+    "tell": 1,
+    "tools": 1,
+    "truth": 1,
     "v1": 1
    },
    "tree": "canonical/tools"
@@ -101402,6 +101438,28 @@
     "failure",
     "attribution",
     "benchmark"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": false,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
+   "id": "canonical.tools.fast_oracle_agreement_v1.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/tools/fast_oracle_agreement_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "f4179203dcd456aad1bd76959f071a1e31c3c0066407919bcfcdcbbf1ebd823c",
+   "summary": "Does the 1.5 ms oracle tell the truth? Measure agreement with pytest on real modules.",
+   "triggers": [
+    "fast",
+    "oracle",
+    "agreement"
    ]
   },
   {
@@ -171326,10 +171384,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2570,
+  "included_source_count": 2571,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "411fd27d10825c578307f3e0f11f83fafb64650f7f8d9fecc28bf423a2e0ff62"
+  "source_tree_digest": "6278066207c550a5b754b12796a7642dcc415fbc6d1478b9db79bc8c96b53d49"
  },
  "research_index": [
   {
@@ -443251,31 +443309,57 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/stdlib_cow_test_runner_v1.py",
-   "sha256": "4ad8a39da7015a394d3f3653d3f2362758d929fe06b835a6e1d94b03049db30b",
+   "sha256": "731fa5bd4f86a613a1ff283770456aacee978a22ea46a730bc4f724aa46fb160",
    "summary": "Zero-Dependency `os.fork()` CoW Test & Assertion-Value Runner (`stdlib_cow_test_runner_v1`).",
-   "symbol_count": 6,
+   "symbol_count": 19,
    "symbols": [
     "_AssertValueRewrite",
     "_InMemoryOverlayFinder",
+    "_NoRequest",
+    "_SelfLoader",
+    "_UnsupportedParameterization",
+    "_apply_usefixtures",
+    "_bound_arguments",
+    "_case_label",
+    "_class_parametrize_cases",
     "_discover_test_targets",
+    "_ensure_packages",
     "_execute_suite_in_current_process",
     "_format_failure_block",
+    "_marks_of",
+    "_parametrize_cases",
+    "_parametrize_cases_from_marks",
+    "_resolve_fixtures",
+    "_usefixtures_names",
     "run_targets_cow_fork"
    ],
    "terms": {
+    "apply_usefixtures": 1,
     "assertion-value": 1,
     "assertvaluerewrite": 1,
+    "bound_arguments": 1,
+    "case_label": 1,
+    "class_parametrize_cases": 1,
     "cow": 2,
     "discover_test_targets": 1,
+    "ensure_packages": 1,
     "execute_suite_in_current_process": 1,
     "format_failure_block": 1,
     "inmemoryoverlayfinder": 1,
+    "marks_of": 1,
+    "norequest": 1,
     "os.fork": 1,
+    "parametrize_cases": 1,
+    "parametrize_cases_from_marks": 1,
+    "resolve_fixtures": 1,
     "run_targets_cow_fork": 1,
     "runner": 2,
+    "selfloader": 1,
     "stdlib": 1,
     "stdlib_cow_test_runner_v1": 1,
     "test": 2,
+    "unsupportedparameterization": 1,
+    "usefixtures_names": 1,
     "v1": 1,
     "zero-dependency": 1
    }
