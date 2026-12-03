@@ -1,0 +1,474 @@
+{
+  "schema": "BRAIN_INSTANT_LEARNING_BOUNDARY_PROBE_V1",
+  "scope": "constructed Python boundary repairs and five constructed state machines; not arbitrary coding, not GUI, not unbounded computer use",
+  "authority": "NONE",
+  "bank_growth": [
+    {
+      "asked": 4,
+      "admitted": 3,
+      "lookup_ms": 0.809,
+      "apply_ms": 16.174,
+      "right_edit": true,
+      "wrong_edit": false,
+      "no_edit": false
+    },
+    {
+      "asked": 24,
+      "admitted": 18,
+      "lookup_ms": 2.352,
+      "apply_ms": 4.711,
+      "right_edit": true,
+      "wrong_edit": false,
+      "no_edit": false
+    },
+    {
+      "asked": 96,
+      "admitted": 72,
+      "lookup_ms": 4.526,
+      "apply_ms": 5.921,
+      "right_edit": true,
+      "wrong_edit": false,
+      "no_edit": false
+    },
+    {
+      "asked": 240,
+      "admitted": 180,
+      "lookup_ms": 1.846,
+      "apply_ms": 7.648,
+      "right_edit": true,
+      "wrong_edit": false,
+      "no_edit": false
+    },
+    {
+      "asked": 480,
+      "admitted": 360,
+      "lookup_ms": 2.137,
+      "apply_ms": 10.797,
+      "right_edit": true,
+      "wrong_edit": false,
+      "no_edit": false
+    }
+  ],
+  "restart_and_language": {
+    "teach": {
+      "admitted": true,
+      "reason": null
+    },
+    "apply": {
+      "same_function_new_process": {
+        "edited": true,
+        "patched": "def within(x, hi):\n    return x < hi\n"
+      },
+      "renamed_function": {
+        "edited": true,
+        "patched": "def guard(x, hi):\n    return x < hi\n"
+      },
+      "already_correct_control": {
+        "edited": false,
+        "patched": null
+      },
+      "unrelated_bug_control": {
+        "edited": false,
+        "patched": null
+      },
+      "_offered": {
+        "python": 1,
+        "go": 0,
+        "typescript": 0,
+        "rust": 0,
+        "javascript": 0,
+        "java": 0,
+        "cpp": 0
+      }
+    }
+  },
+  "state_names": {
+    "as-is": {
+      "cases": [
+        {
+          "family": "lock",
+          "case": 1,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 91,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 8,
+            "acts": 154,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "lock",
+          "case": 2,
+          "cold": {
+            "pass": true,
+            "trials": 24,
+            "acts": 195,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 24,
+            "acts": 256,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "toggles",
+          "case": 1,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 68,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 1,
+            "acts": 36,
+            "authority": "CARRIED_MODEL_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "toggles",
+          "case": 2,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 68,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 1,
+            "acts": 46,
+            "authority": "CARRIED_MODEL_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "accumulator",
+          "case": 1,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 85,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 1,
+            "acts": 32,
+            "authority": "CARRIED_MODEL_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "accumulator",
+          "case": 2,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 84,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 1,
+            "acts": 23,
+            "authority": "CARRIED_MODEL_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "grid",
+          "case": 1,
+          "cold": {
+            "pass": true,
+            "trials": 16,
+            "acts": 136,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 1,
+            "acts": 19,
+            "authority": "RECALLED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "grid",
+          "case": 2,
+          "cold": {
+            "pass": true,
+            "trials": 16,
+            "acts": 136,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 1,
+            "acts": 43,
+            "authority": "CARRIED_MODEL_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "modulo",
+          "case": 1,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 85,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 1,
+            "acts": 25,
+            "authority": "CARRIED_MODEL_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "modulo",
+          "case": 2,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 84,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 1,
+            "acts": 23,
+            "authority": "CARRIED_MODEL_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        }
+      ],
+      "cold_trials": 112,
+      "warm_trials": 40,
+      "cold_acts": 1032,
+      "warm_acts": 657,
+      "warm_authority": {
+        "CARRIED_MODEL_PLAN_EXECUTED_GOAL_OBSERVED": 7,
+        "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED": 2,
+        "RECALLED_PLAN_EXECUTED_GOAL_OBSERVED": 1
+      }
+    },
+    "renamed": {
+      "cases": [
+        {
+          "family": "lock",
+          "case": 1,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 91,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 8,
+            "acts": 100,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "lock",
+          "case": 2,
+          "cold": {
+            "pass": true,
+            "trials": 24,
+            "acts": 195,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 24,
+            "acts": 204,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "toggles",
+          "case": 1,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 68,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 8,
+            "acts": 72,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "toggles",
+          "case": 2,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 68,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 8,
+            "acts": 72,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "accumulator",
+          "case": 1,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 85,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 8,
+            "acts": 88,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "accumulator",
+          "case": 2,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 84,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 8,
+            "acts": 87,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "grid",
+          "case": 1,
+          "cold": {
+            "pass": true,
+            "trials": 16,
+            "acts": 136,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 1,
+            "acts": 19,
+            "authority": "RECALLED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "grid",
+          "case": 2,
+          "cold": {
+            "pass": true,
+            "trials": 16,
+            "acts": 136,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 16,
+            "acts": 141,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "modulo",
+          "case": 1,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 85,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 8,
+            "acts": 87,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        },
+        {
+          "family": "modulo",
+          "case": 2,
+          "cold": {
+            "pass": true,
+            "trials": 8,
+            "acts": 84,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          },
+          "warm": {
+            "pass": true,
+            "trials": 8,
+            "acts": 86,
+            "authority": "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED"
+          }
+        }
+      ],
+      "cold_trials": 112,
+      "warm_trials": 97,
+      "cold_acts": 1032,
+      "warm_acts": 956,
+      "warm_authority": {
+        "MODEL_LEARNED_PLAN_EXECUTED_GOAL_OBSERVED": 9,
+        "RECALLED_PLAN_EXECUTED_GOAL_OBSERVED": 1
+      }
+    }
+  },
+  "coverage": [
+    {
+      "family": "lock_3dial",
+      "states": 64,
+      "actions": 3,
+      "transitions_needed": 192,
+      "transitions_stored": 112,
+      "coverage": 0.583
+    },
+    {
+      "family": "toggles_4",
+      "states": 16,
+      "actions": 4,
+      "transitions_needed": 64,
+      "transitions_stored": 30,
+      "coverage": 0.469
+    },
+    {
+      "family": "accum_word",
+      "states": 8,
+      "actions": 3,
+      "transitions_needed": 24,
+      "transitions_stored": 183,
+      "coverage": 7.625
+    },
+    {
+      "family": "grid_reach",
+      "states": 9,
+      "actions": 4,
+      "transitions_needed": 36,
+      "transitions_stored": 36,
+      "coverage": 1.0
+    },
+    {
+      "family": "modulo_counter",
+      "states": 7,
+      "actions": 3,
+      "transitions_needed": 21,
+      "transitions_stored": 21,
+      "coverage": 1.0
+    }
+  ]
+}
