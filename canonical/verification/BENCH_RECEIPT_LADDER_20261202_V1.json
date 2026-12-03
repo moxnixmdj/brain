@@ -1450,8 +1450,11 @@
  },
  "retained_learning_defect_20261203": {
   "test": "test_retained_repair_also_works_when_source_root_is_the_repository",
-  "isolated": "passes",
-  "in_file": "fails after other tests in the same file; oracle_calls=3, recall order-dependent",
-  "evidence": "pytest -q -p no:randomly --tb=no => 1 failed, 27 passed"
+  "isolated": "passes (4/4)",
+  "in_process_under_spy": "passes (5/5)",
+  "from_shell_full_file": "fails 5/5 at line 330 (replay hit is True)",
+  "state_at_failing_lookup": "store has 0 rows and generation 0 -- recall correctly finds nothing",
+  "conclusion": "defect is on the WRITE side of teach-then-replay, order/timing dependent, not a recall/semantics failure; a lesson reported as crystallized can be absent for the next process",
+  "why_it_matters": "the whole plan (protocol operators + instant learning) rests on this store"
  }
 }

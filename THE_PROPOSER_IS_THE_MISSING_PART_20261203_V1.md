@@ -112,16 +112,21 @@ the first is what the design can reach after the operators are right.
 
 The repo's learned-rule store already works end to end (`VerifiedSkillStore` +
 `RetainedRepairSession`): a repair is taught once, replayed with **0 search invocations** and a
-verified oracle call. What it does *not* do is transfer. Measured today in
-`test_retained_repair_production_qualification_v1.py`:
+verified oracle call — measured 4/4 in a fresh process, and 4/4 in a dirtied one.
 
-- isolated: **28/28 green**;
-- full file: **27/28**, the losing test being *exactly* "teach once, recall in a fresh project";
-- and the passing tests in the same file demonstrate transfer in other fixtures.
+What does **not** hold is determinism. In `test_retained_repair_production_qualification_v1.py`:
 
-That is a nondeterministic **admission** failure in the one capability this plan depends on. It is
-found, reproducible with `--tb=no -p no:randomly`, and it is the first thing to fix, because a
-protocol proposer whose lessons do not reliably transfer degrades to A4 with extra steps.
+- isolated: **passes**; under an in-process spy: **passes** (5/5 runs);
+- full file from the shell: **fails 5/5**, at line 330 (`replay hit is True`).
+
+Instrumented at the failing lookup, the store file holds **0 rows and generation 0**, so recall is
+*correctly* returning nothing — the lesson was never written. Under any instrumentation that touches
+the write path, the same row is written and the test passes. **The defect is on the write side of
+teaching, not on the recall side**, and it is order/timing dependent rather than semantic.
+
+This is the one capability the whole plan depends on, and it is currently **nondeterministic in
+file order**. It is step 2 below, before any new operator is built on it: a lesson that is
+sometimes not written is indistinguishable from a lesson that does not transfer.
 
 The frontier evidence agrees on the mechanism and disagrees on the magic: JitRL (arXiv 2601.18510)
 reaches SOTA **without gradient updates** by keeping a memory of trajectories and re-weighting at
@@ -140,11 +145,14 @@ replacing the subprocess pytest calls. *Deletes:* the subprocess pool, the temp-
 `--rootdir` bookkeeping. *Moves:* 283 ms → ~90 ms per candidate (**3.1x**), and A2's
 probe-every-test-file stage becomes affordable.
 
-**Step 2 — Fix the transfer flake before building anything on it (defect, not feature).**
-`test_retained_repair_also_works_when_source_root_is_the_repository` fails only after other tests in
-the same file; the recall lookup returns multiple candidate lessons (`oracle_calls=3`) and the
-winner is order-dependent. Determinism law: one lookup, one order, recorded. *Moves:* the one
-capability the whole plan rests on from "probably works" to "green in place and in isolation".
+**Step 2 — Make the lesson write deterministic (defect, not feature).**
+`test_retained_repair_also_works_when_source_root_is_the_repository` fails only in file order, and
+at the failing lookup the store is empty (0 rows, generation 0). The write path is therefore
+order-dependent: `crystallize_code_fix` reports `crystallized=True` while the row is not visible to
+the next process. Fix = one commit-or-visibility invariant in the store's write path (and, if the
+row is written then lost, WAL checkpointing across fork), proven by running the file **twice in the
+same order** plus once with `-p no:randomly`. *Deletes:* the ability for "learned" to mean
+"not written". This is the gate on everything else.
 
 **Step 3 — Three protocol operators (the only new part).**
 PROTOCOL, CONSTANT-DELTA, GUARD as above, each ≤120 lines, each expanding a complexity class, each
