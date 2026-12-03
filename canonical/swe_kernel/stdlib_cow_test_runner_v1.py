@@ -180,8 +180,11 @@ def _discover_test_targets(
     for raw in raw_targets:
         parts = str(raw).split("::")
         path_part = parts[0]
-        cls_name = parts[1] if len(parts) >= 3 else None
-        fn_name = parts[2] if len(parts) >= 3 else (parts[1] if len(parts) == 2 else None)
+        # `file::Class` means "every test method of that class", not "a function named
+        # Class": with the old reading, `file::TestFoo` silently ran nothing (0 passed) and
+        # `file::TestFoo::test_bar` was skipped by the `want_cls is None` guard.
+        cls_name = parts[1] if len(parts) >= 2 else None
+        fn_name = parts[2] if len(parts) >= 3 else None
         cand = (repo_root / path_part).resolve() if not os.path.isabs(path_part) else pathlib.Path(path_part).resolve()
         if cand.is_file() and cand.suffix == ".py":
             key = (str(cand), cls_name, fn_name)
@@ -200,6 +203,269 @@ def _discover_test_targets(
                         seen.add(key)
                         specs.append((p.resolve(), None, None))
     return specs
+
+
+
+_KEEP_MODULES: set[str] = set()
+_MAX_PARAMETRIZED_CASES = 256
+
+
+def _ensure_packages(repo_root: pathlib.Path, parts: Sequence[str]) -> None:
+    """Register each ancestor directory of a test package as an importable namespace.
+
+    Only names that do not already exist are created, and nothing is imported twice: the
+    point is to give a relative import a parent, not to re-execute package code.
+    """
+    for i in range(1, len(parts) + 1):
+        name = "_pbpkg_" + "_".join(parts[:i])
+        if name in sys.modules:
+            continue
+        directory = repo_root.joinpath(*parts[:i])
+        spec = importlib.machinery.ModuleSpec(name, loader=None, is_package=True)
+        spec.submodule_search_locations = [str(directory)]
+        package = importlib.util.module_from_spec(spec)
+        package.__path__ = [str(directory)]  # type: ignore[attr-defined]
+        sys.modules[name] = package
+        _KEEP_MODULES.add(name)
+
+
+
+class _UnsupportedParameterization(Exception):
+    """Raised when a test needs something this runner cannot supply. Never a failure."""
+
+
+class _NoRequest:
+    """The only thing a fixture that asks for `request` needs here: `.param`."""
+
+    def __init__(self, param: Any) -> None:
+        self.param = param
+
+
+def _bound_arguments(fn: Any, supplied: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Which of `fn`'s required parameters are still missing, or None if all are covered.
+
+    `monkeypatch` counts as supplied because the caller builds one from pytest when a test
+    asks for it; without that, every monkeypatch test was refused as unmodelled and the
+    next test silently inherited the patch (129 false failures on a real module).
+    """
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return None
+    supplied = {**supplied, "monkeypatch": supplied.get("monkeypatch")}
+    missing = {}
+    for name, param in sig.parameters.items():
+        if name in ("self", "cls") or param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+            continue
+        if param.default is not param.empty or param.kind == param.KEYWORD_ONLY:
+            continue
+        if name not in supplied:
+            missing[name] = param
+    return missing or None
+
+
+def _usefixtures_names(obj: Any) -> list[str]:
+    """Fixture names named by `@pytest.mark.usefixtures` on a function or its class.
+
+    These fixtures are applied for their side effect and are not parameters of the test.
+    Ignoring them does not produce an error: it produces a *wrong assertion*, which is how
+    three iOS/Android detection tests failed on a module pytest reports as green.
+    """
+    names: list[str] = []
+    for mark in (getattr(obj, "pytestmark", None) or ()):
+        if getattr(mark, "name", None) == "usefixtures":
+            for arg in getattr(mark, "args", ()) or ():
+                names.append(str(arg))
+    return names
+
+
+def _apply_usefixtures(module: Any, marks_owner: Any, values: dict[str, Any],
+                       undo: list[Any] | None = None) -> bool:
+    """Run every `usefixtures` fixture for its side effect. False if one cannot be built.
+
+    Any `MonkeyPatch` created here is appended to `undo`: the caller filters kwargs down to
+    the parameters a test declares, which otherwise drops the patch object and leaves
+    `sys.platform` mocked for the next test (that is how a `pytest.raises(TypeError)` test
+    "failed" on a suite pytest reports as green).
+    """
+    for name in _usefixtures_names(marks_owner):
+        fixture = getattr(module, name, None)
+        if fixture is None or not callable(fixture):
+            return False
+        fixture = getattr(fixture, "__wrapped__", fixture)
+        try:
+            params = inspect.signature(fixture).parameters
+            call: dict[str, Any] = {}
+            if "monkeypatch" in params:
+                import pytest as _pytest
+                mp = values.get("monkeypatch") or _pytest.MonkeyPatch()
+                values["monkeypatch"] = mp
+                if undo is not None and mp not in undo:
+                    undo.append(mp)
+                call["monkeypatch"] = mp
+            fixture(**call)
+        except BaseException:
+            return False
+    return True
+
+
+def _resolve_fixtures(module: Any, fn: Any, supplied: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Supply `@pytest.fixture` parameters from the module itself, or give up (None).
+
+    The runner already knows how to pass `tmp_path`. Anything else it cannot obtain is a
+    reason to REFUSE that test, never to call it with fewer arguments: a `TypeError` from
+    an unsupplied fixture is indistinguishable from a real failure in the summary, and that
+    is how 13 false failures appeared on a module that pytest reports as green.
+    """
+    values = dict(supplied)
+    pending = _bound_arguments(fn, values)
+    if pending is None:
+        return values
+    for name in list(pending):
+        fixture = getattr(module, name, None)
+        if fixture is None or not callable(fixture):
+            return None
+        # pytest 8 wraps every fixture in a function that REFUSES to be called directly
+        # ("Fixtures are not meant to be called directly"). The implementation is the
+        # `__wrapped__` attribute, and that is what must be invoked here.
+        fixture = getattr(fixture, "__wrapped__", fixture)
+        params = getattr(getattr(module, name, None), "_pytestfixturefunction", None)
+        variants = list(getattr(params, "params", None) or [None])
+        for variant in variants:
+            # A fixture may itself ask for `monkeypatch` (and often does, to patch a global
+            # the next test then reads). Without passing the SAME object, the fixture either
+            # fails or patches nothing, and the test asserts against real hardware values.
+            in_params = inspect.signature(fixture).parameters if callable(fixture) else {}
+            inner_call: dict[str, Any] = {}
+            if "request" in in_params:
+                inner_call["request"] = _NoRequest(variant)
+            if "monkeypatch" in in_params:
+                import pytest as _pytest
+                mp = values.get("monkeypatch") or _pytest.MonkeyPatch()
+                values["monkeypatch"] = mp
+                inner_call["monkeypatch"] = mp
+            try:
+                values[name] = fixture(**inner_call)
+            except BaseException:
+                return None
+    return values if _bound_arguments(fn, values) is None else None
+
+
+
+
+class _SelfLoader(importlib.abc.Loader):
+    """A loader that resolves a test module out of `sys.modules`, for `pickle`'s benefit."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def create_module(self, spec: Any) -> Any:
+        return sys.modules.get(self.name)
+
+    def exec_module(self, module: Any) -> None:
+        return None
+
+
+
+def _parametrize_cases(obj: Any) -> list[dict[str, Any]] | None:
+    """Return the case kwargs for a `@pytest.mark.parametrize`-decorated test, or None.
+
+    The decorator is `pytest.mark.parametrize`, which leaves a `pytestmark` list on the
+    function. Reading it costs no import beyond pytest itself, and it is the difference
+    between a *correct* 2 ms decision and a false failure: calling a parametrized test with
+    no arguments raises `TypeError`, which used to be reported as 44 failed tests on a file
+    that pytest reports as 1617 passed.
+    """
+    marks = [m for m in (getattr(obj, "pytestmark", None) or ())
+             if getattr(m, "name", None) == "parametrize"]
+    if not marks:
+        return None
+    # A stacked parametrize must multiply, not overwrite: taking only the last mark
+    # silently dropped 18 of the 21 cases of one method in test_ranges.py.
+    return _parametrize_cases_from_marks(marks)
+
+
+
+def _case_label(kwargs: Mapping[str, Any]) -> str:
+    """A stable, readable id for one parametrized case, never a random hash."""
+    return "-".join(repr(v) for v in kwargs.values()) if kwargs else ""
+
+
+
+def _marks_of(obj: Any) -> list[Any]:
+    """`pytestmark` may be a list on a function and a tuple on a class; normalise to a list."""
+    marks = getattr(obj, "pytestmark", None) or ()
+    return list(marks) if not isinstance(marks, type) else []
+
+
+def _class_parametrize_cases(cls: Any, method_name: str) -> list[dict[str, Any]] | None:
+    """Cases for a method under a class-level `@pytest.mark.parametrize`, or `[{}]`.
+
+    Class marks (`@pytest.mark.parametrize(...)` above a `Test*` class) are applied to every
+    test method in it. Ignoring them produced 60 false failures on a module that pytest
+    reports as 1617 passed, so they are expanded here and an unmodelled shape returns None
+    so the caller can refuse instead of inventing a result.
+    """
+    m_fn = getattr(cls, method_name, None)
+    fn_marks = [m for m in (getattr(m_fn, "pytestmark", None) or ())
+                if getattr(m, "name", None) == "parametrize"]
+    fn_cases = _parametrize_cases_from_marks(fn_marks) if fn_marks else None
+    stacks = [m for m in _marks_of(cls) if getattr(m, "name", None) == "parametrize"]
+    if fn_marks and fn_cases is None:
+        # A parametrize that is present but unmodelled (a cross-product above the bound, or
+        # `request`) must refuse: calling it argument-free reported 12 TypeError
+        # "failures" on a module pytest reports as green.
+        return None
+    if not stacks:
+        return fn_cases if fn_cases is not None else [{}]
+    rows = _parametrize_cases_from_marks(stacks)
+    if rows is None:
+        return None
+    if fn_cases is not None and len(fn_cases) > 1:
+        merged: list[dict[str, Any]] = []
+        for left in rows:
+            for right in fn_cases:
+                merged.append({**{k: v for k, v in left.items() if k != "__id__"},
+                               **{k: v for k, v in right.items() if k != "__id__"}})
+        return merged
+    return rows
+
+
+def _parametrize_cases_from_marks(marks: list[Any]) -> list[dict[str, Any]] | None:
+    """Cartesian product of several parametrize marks, exactly as pytest stacks them."""
+    rows: list[dict[str, Any]] = [{}]
+    for mark in marks:
+        args = list(getattr(mark, "args", ()) or ())
+        if not args:
+            return None
+        names = args[0]
+        cases = args[1] if len(args) > 1 else []
+        if isinstance(names, str):
+            names = [n.strip() for n in names.split(",") if n.strip()]
+        else:
+            names = list(names)
+        expanded: list[dict[str, Any]] = []
+        for case in cases:
+            if names == ["request"]:
+                return None
+            values = list(case) if isinstance(case, (tuple, list)) else [case]
+            if len(values) != len(names):
+                return None
+            # pytest (>=8) emits a pairwise cross-product for several stacked parametrize
+            # marks on one function unless they share an argument name. A plain product
+            # can be enormous (18 x 4 x 5), so it is bounded here and the runner refuses
+            # instead of hanging: an oracle that is slow is a cost, one that is wrong is a bug.
+            expanded.append(dict(zip(names, values)))
+        if not expanded:
+            return None
+        rows = [{**row, **case} for row in rows for case in expanded]
+        if len(rows) > _MAX_PARAMETRIZED_CASES:
+            # pytest pairs stacked parametrize marks rather than taking their product. The
+            # product is a superset of the pairs, so a test that only needs coverage is
+            # still served; a test whose assertion depends on the exact case set is not.
+            # Rather than guess which, refuse: a wrong verdict is not a cheaper verdict.
+            return None
+    return rows
 
 
 def _format_failure_block(
@@ -277,6 +543,10 @@ def _execute_suite_in_current_process(
 
     # Evict any previously cached modules belonging to `repo_root` OR sharing a top-level
     # module/package name inside `repo_root` (so earlier temporary repos never shadow `repo_root`)!
+    # The repo's own top-level packages are re-imported from THIS root: a module left in
+    # sys.modules by a previous repo in the same process silently shadows it. The list is
+    # taken before the purge because the purge also drops objects whose __file__ is inside
+    # this root -- including `pkg.mod` that a test imported at module scope.
     local_top_names: set[str] = set()
     for base_d in ([src_dir, repo_root] if src_dir.is_dir() else [repo_root]):
         for entry in base_d.iterdir():
@@ -286,6 +556,8 @@ def _execute_suite_in_current_process(
                 local_top_names.add(entry.name)
     root_prefix = str(repo_root)
     for mod_name, mod_obj in list(sys.modules.items()):
+        if mod_name in _KEEP_MODULES:
+            continue
         top_pkg = mod_name.split(".", 1)[0]
         if top_pkg in local_top_names:
             sys.modules.pop(mod_name, None)
@@ -305,6 +577,7 @@ def _execute_suite_in_current_process(
     passed = 0
     passed_nodeids: list[str] = []
     failed_nodeids: list[str] = []
+    skipped_nodeids: list[str] = []
     blocks: list[str] = []
     failure_frames: dict[str, list[dict[str, Any]]] = {}
     covered_map: dict[str, set[int]] = {}
@@ -341,19 +614,65 @@ def _execute_suite_in_current_process(
                 tree = _AssertValueRewrite().visit(tree)
                 ast.fix_missing_locations(tree)
                 code = compile(tree, str(tfile), "exec")
-                mod_name = f"_pb_test_mod_{idx}_{tfile.stem}"
-                spec = importlib.util.spec_from_file_location(mod_name, str(tfile))
-                if spec is None:
-                    raise ImportError(f"Cannot create module spec for {rel_tfile}")
+                # A test module that uses a relative import (`from .helper import X`) needs a
+                # package identity, exactly as pytest's rootdir+importmode gives it. Without
+                # that it is an ImportError at import time and the whole file reads as broken.
+                pkg_parts = list(tfile.relative_to(repo_root).parent.parts)
+                if (tfile.parent / "__init__.py").is_file() and pkg_parts:
+                    mod_name = "_pbpkg_" + "_".join(pkg_parts) + "_" + tfile.stem
+                    _ensure_packages(repo_root, pkg_parts)
+                    # A dotted module name is what makes a relative import resolve; the
+                    # ancestor packages were registered above, so no `parent` attr is needed.
+                    mod_name = f"_pbpkg_{'_'.join(pkg_parts)}.{tfile.stem}"
+                    spec = importlib.util.spec_from_file_location(mod_name, str(tfile))
+                    if spec is None:
+                        raise ImportError(f"Cannot create module spec for {rel_tfile}")
+                else:
+                    mod_name = f"_pb_test_mod_{idx}_{tfile.stem}"
+                    spec = importlib.util.spec_from_file_location(mod_name, str(tfile))
+                    if spec is None:
+                        raise ImportError(f"Cannot create module spec for {rel_tfile}")
                 mod = importlib.util.module_from_spec(spec)
-                exec(code, mod.__dict__)  # noqa: S102
+                # `pickle` re-imports a class by (module, qualname). The file-backed loader
+                # cannot import a test module that lives outside a package, so the spec is
+                # rewritten to a module whose __spec__ resolves by name from sys.modules --
+                # that is what makes a pickle round-trip inside a test behave like pytest's.
+                spec.loader = _SelfLoader(mod_name)
+                spec.origin = str(tfile)
+                spec.has_location = False
+                # Registered before execution so that classes defined in a test module can
+                # be pickled and re-imported: `pickle` resolves by qualified name, and an
+                # unregistered module makes every pickle round-trip test fail for a reason
+                # that has nothing to do with the code under test.
+                sys.modules[mod_name] = mod
+                _KEEP_MODULES.add(mod_name)
+                # Re-point a top-level name the test imported at module scope (`import pkg.mod
+                # as mod`) at this root's freshly imported module. Without it a monkeypatch
+                # lands in the previous repo's module object and the assertion silently fails
+                # -- the failure mode that made six tests "fail" on a green suite.
+                for _alias, _candidate in list(sys.modules.items()):
+                    _root_name = _alias.split(".", 1)[0]
+                    _file = getattr(_candidate, "__file__", None)
+                    if _alias in _KEEP_MODULES or not _root_name in local_top_names:
+                        continue
+                    if _file and str(pathlib.Path(_file).resolve()).startswith(root_prefix):
+                        sys.modules.pop(_alias, None)
+                try:
+                    exec(code, mod.__dict__)  # noqa: S102
+                except BaseException:
+                    sys.modules.pop(mod_name, None)
+                    _KEEP_MODULES.discard(mod_name)
+                    raise
             except BaseException as exc:  # noqa: BLE001
                 failed_nodeids.append(rel_tfile)
                 blk, frs = _format_failure_block(repo_root, rel_tfile, exc)
                 blocks.append(blk)
                 blocks.append(f"ERROR {rel_tfile} - {type(exc).__name__}: {exc}")
                 if capture_frames:
-                    failure_frames[rel_tfile] = frs
+                    # A module that will not import (a parametrize this runner cannot model,
+                    # a missing dependency) is an ERROR of the module, never a failed test:
+                    # conflating them is how an oracle starts lying about a green suite.
+                    failure_frames[rel_tfile] = [{"unsupported": f"module_import: {exc}"}]
                 continue
 
             # Collect plain `def test_*` functions and `Test*` / `unittest.TestCase` classes
@@ -361,29 +680,107 @@ def _execute_suite_in_current_process(
                 if want_cls is None and inspect.isfunction(obj) and obj_name.startswith("test_"):
                     if want_fn is not None and obj_name != want_fn:
                         continue
+                    cases = _parametrize_cases(obj)
                     nid = f"{rel_tfile}::{obj_name}"
-                    try:
-                        sig = inspect.signature(obj)
-                        with tempfile.TemporaryDirectory(prefix="pb_tmp_path_") as td:
-                            kw: dict[str, Any] = {}
+                    if cases is None:
+                        # No parametrize, or a shape this runner does not model. Calling it
+                        # blind turns a correct test into a TypeError, so a function that
+                        # still demands arguments is reported as unsupported, never failed.
+                        # `monkeypatch` and `tmp_path` are supplied later, so they count.
+                        try:
+                            inspect.signature(obj).bind(**{n: None for n in ("monkeypatch", "tmp_path")
+                                                           if n in inspect.signature(obj).parameters})
+                        except TypeError:
+                            failed_nodeids.append(nid)
+                            blocks.append(f"UNSUPPORTED {nid}: parametrization shape not modelled")
+                            if capture_frames:
+                                failure_frames[nid] = [{"unsupported": "parametrization"}]
+                            continue
+                        cases = [{}]
+                    for case in cases:
+                        case_kwargs = {k: v for k, v in case.items() if k != "__id__"}
+                        case_id = case.get("__id__")
+                        case_nid = f"{nid}[{case_id if case_id is not None else _case_label(case_kwargs)}]" \
+                            if len(cases) > 1 or case_id is not None else nid
+                        try:
+                            sig = inspect.signature(obj)
+                            # A temp dir per case cost 4x the whole run on a 2111-case module
+                            # (6.2 s vs 1.5 s), so it is built only when a test asks for one.
                             if "tmp_path" in sig.parameters:
-                                kw["tmp_path"] = pathlib.Path(td)
-                            obj(**kw)
-                        passed_nodeids.append(nid)
-                        passed += 1
-                    except BaseException as exc:  # noqa: BLE001
-                        failed_nodeids.append(nid)
-                        blk, frs = _format_failure_block(repo_root, nid, exc)
-                        blocks.append(blk)
-                        blocks.append(f"FAILED {nid}")
-                        if capture_frames:
-                            failure_frames[nid] = frs
+                                _td = tempfile.TemporaryDirectory(prefix="pb_tmp_path_")
+                                kw: dict[str, Any] = dict(case_kwargs, tmp_path=pathlib.Path(_td.name))
+                            else:
+                                _td = None
+                                kw = dict(case_kwargs)
+                            try:
+                                _tmp_mp = None
+                                if "monkeypatch" in sig.parameters:
+                                    import pytest as _pytest
+                                    _tmp_mp = kw.get("monkeypatch") or _pytest.MonkeyPatch()
+                                    kw["monkeypatch"] = _tmp_mp
+                                kw = _resolve_fixtures(mod, obj, kw)
+                                if kw is None:
+                                    raise _UnsupportedParameterization("fixture not resolvable")
+                                # Whatever is still missing at this point is a fixture this
+                                # runner does not supply (conftest, `request`, a plugin).
+                                # Calling anyway is how a TypeError becomes a fake failure.
+                                _undo: list[Any] = []
+                                if not _apply_usefixtures(mod, obj, kw, _undo):
+                                    raise _UnsupportedParameterization("usefixtures not resolvable")
+                                if _bound_arguments(obj, kw) is not None:
+                                    raise _UnsupportedParameterization("fixture outside module")
+                                _declared = set(inspect.signature(obj).parameters)
+                                kw = {k: v for k, v in kw.items() if k in _declared}
+                                try:
+                                    obj(**kw)
+                                finally:
+                                    for _mp in ([_tmp_mp] if _tmp_mp is not None else []) + _undo:
+                                        if hasattr(_mp, "undo"):
+                                            _mp.undo()
+                            finally:
+                                if _td is not None:
+                                    _td.cleanup()
+                            passed_nodeids.append(case_nid)
+                            passed += 1
+                        except _UnsupportedParameterization:
+                            failed_nodeids.append(case_nid)
+                            blocks.append(f"UNSUPPORTED {case_nid}: fixture not resolvable")
+                            if capture_frames:
+                                failure_frames[case_nid] = [{"unsupported": "fixture"}]
+                        except BaseException as exc:  # noqa: BLE001
+                            # `pytest.skip()` raises an outcome, not a failure. Counting it as
+                            # one reported two skips as red on a module pytest calls green.
+                            if type(exc).__name__ == "Skipped" or exc.__class__.__name__ == "Skipped":
+                                skipped_nodeids.append(case_nid)
+                                continue
+                            failed_nodeids.append(case_nid)
+                            blk, frs = _format_failure_block(repo_root, case_nid, exc)
+                            blocks.append(blk)
+                            blocks.append(f"FAILED {case_nid}")
+                            if capture_frames:
+                                failure_frames[case_nid] = frs
+                        except BaseException as exc:  # noqa: BLE001
+                            failed_nodeids.append(case_nid)
+                            blk, frs = _format_failure_block(repo_root, case_nid, exc)
+                            blocks.append(blk)
+                            blocks.append(f"FAILED {case_nid}")
+                            if capture_frames:
+                                failure_frames[case_nid] = frs
 
                 elif inspect.isclass(obj) and (
                     issubclass(obj, unittest.TestCase) or obj_name.startswith("Test")
                 ):
                     if want_cls is not None and obj_name != want_cls:
                         continue
+                    # `file::Class` selects the class's methods; a method that lives in a
+                    # *base* class of it was previously never visited, so a bare
+                    # `class TestX(Base)` ran nothing and reported 0 passed.
+                    for _base in getattr(obj, "__mro__", ())[1:]:
+                        if _base is object or _base is unittest.TestCase or _base.__name__.startswith("Test") is False:
+                            continue
+                        for _m in dir(_base):
+                            if _m.startswith("test_") and not hasattr(obj.__dict__, _m):
+                                setattr(obj, _m, getattr(_base, _m))
                     if obj is unittest.TestCase:
                         continue
                     for m_name in dir(obj):
@@ -392,6 +789,13 @@ def _execute_suite_in_current_process(
                         if want_fn is not None and m_name != want_fn:
                             continue
                         nid = f"{rel_tfile}::{obj_name}::{m_name}"
+                        m_cases = _class_parametrize_cases(obj, m_name)
+                        if m_cases is None:
+                            failed_nodeids.append(nid)
+                            blocks.append(f"UNSUPPORTED {nid}: parametrization shape not modelled")
+                            if capture_frames:
+                                failure_frames[nid] = [{"unsupported": "parametrization"}]
+                            continue
                         try:
                             if issubclass(obj, unittest.TestCase):
                                 case = obj(m_name)
@@ -411,15 +815,65 @@ def _execute_suite_in_current_process(
                                 try:
                                     m_fn = getattr(inst, m_name)
                                     sig = inspect.signature(m_fn)
-                                    with tempfile.TemporaryDirectory(prefix="pb_tmp_path_") as td:
-                                        kw = {"tmp_path": pathlib.Path(td)} if "tmp_path" in sig.parameters else {}
-                                        m_fn(**kw)
-                                    passed_nodeids.append(nid)
-                                    passed += 1
+                                    for case in (m_cases or [{}]):
+                                        case_kw = {k: v for k, v in case.items() if k != "__id__"}
+                                        case_nid = f"{nid}[{case.get('__id__') or _case_label(case_kw)}]" \
+                                            if len(m_cases or [1]) > 1 else nid
+                                        _td = tempfile.TemporaryDirectory(prefix="pb_tmp_path_") \
+                                            if "tmp_path" in sig.parameters else None
+                                        try:
+                                            kw = dict(case_kw)
+                                            if "tmp_path" in sig.parameters:
+                                                kw["tmp_path"] = pathlib.Path(_td.name)
+                                            _tmp_mp2 = None
+                                            if "monkeypatch" in sig.parameters:
+                                                import pytest as _pytest
+                                                _tmp_mp2 = _pytest.MonkeyPatch()
+                                                kw["monkeypatch"] = _tmp_mp2
+                                            kw = _resolve_fixtures(mod, m_fn, kw)
+                                            if kw is None:
+                                                raise _UnsupportedParameterization("fixture not resolvable")
+                                            _undo2: list[Any] = []
+                                            if not _apply_usefixtures(mod, m_fn, kw, _undo2):
+                                                raise _UnsupportedParameterization("usefixtures not resolvable")
+                                            if not _apply_usefixtures(mod, obj, kw, _undo2):
+                                                raise _UnsupportedParameterization("usefixtures not resolvable")
+                                            if _bound_arguments(m_fn, {**kw, "self": None}) is not None:
+                                                raise _UnsupportedParameterization("fixture outside module")
+                                            # Only what the method *declares* is passed: a
+                                            # monkeypatch made for a `usefixtures` fixture is
+                                            # not an argument of the test (10 false failures).
+                                            _declared = set(inspect.signature(m_fn).parameters)
+                                            kw = {k: v for k, v in kw.items() if k in _declared}
+                                            # A monkeypatch the test installs must be undone, or the
+                                            # next test inherits it: one monkeypatched global turned
+                                            # into 129 cascading false failures on a green module.
+                                            try:
+                                                m_fn(**kw)
+                                            finally:
+                                                for _mp in ([_tmp_mp2] if _tmp_mp2 is not None else []) + _undo2:
+                                                    if hasattr(_mp, "undo"):
+                                                        _mp.undo()
+                                        finally:
+                                            if _td is not None:
+                                                _td.cleanup()
+                                        passed_nodeids.append(case_nid)
+                                        passed += 1
                                 finally:
                                     if hasattr(inst, "teardown_method"):
                                         inst.teardown_method()
+                        except _UnsupportedParameterization:
+                            failed_nodeids.append(nid)
+                            blocks.append(f"UNSUPPORTED {nid}: fixture not resolvable")
+                            if capture_frames:
+                                failure_frames[nid] = [{"unsupported": "fixture"}]
                         except BaseException as exc:  # noqa: BLE001
+                            # `pytest.skip()` inside a test raises an outcome, never a
+                            # failure. Counting it as one reported two skips as red on a
+                            # module that pytest reports as green.
+                            if exc.__class__.__name__ in ("Skipped", "XFailed"):
+                                skipped_nodeids.append(nid)
+                                continue
                             failed_nodeids.append(nid)
                             blk, frs = _format_failure_block(repo_root, nid, exc)
                             blocks.append(blk)
@@ -445,6 +899,7 @@ def _execute_suite_in_current_process(
         "rc": rc,
         "passed": passed,
         "passed_nodeids": passed_nodeids,
+        "skipped_nodeids": skipped_nodeids,
         "failed_nodeids": failed_nodeids,
         "output": "\n".join(blocks),
         "failure_frames": failure_frames,
