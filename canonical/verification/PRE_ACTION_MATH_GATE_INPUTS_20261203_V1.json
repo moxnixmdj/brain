@@ -74,7 +74,7 @@
     },
     "historical_expansion_repair": {
       "domain": "swe_uncontaminated_repair",
-      "evidence": "canonical/tools/measure_historical_expansion_v1.py -> canonical/verification/HISTORICAL_EXPANSION_MEASURE_20261203_V1.json (2026-12-03): cold apply-verified repair, identical machinery to the historical class. chunked_negative_n (more-itertools 0e6acdf9b6) REPAIRED+applied, corpus rc 0; singularize_ss (boltons 1e61524a79) and backoff_factor_one (boltons ead236e278) NOT repaired within the mutation budget (searches=1, applied=false, tests untouched). Witness tests prove each fixture fails-before/passes-after, so the two misses are capability gaps, not fixture bugs. Selection was non-random (small self-contained upstream fixes); not a benchmark score. 7/7 pytest contract tests green in test_historical_repair_expansion_v1.py.",
+      "evidence": "canonical/tools/measure_historical_expansion_v1.py -> canonical/verification/HISTORICAL_EXPANSION_MEASURE_20261203_V1.json (2026-12-03): cold apply-verified repair, identical machinery to the historical class. chunked_negative_n (more-itertools 0e6acdf9b6) REPAIRED+applied, corpus rc 0; singularize_ss (boltons 1e61524a79) and backoff_factor_one (boltons ead236e278) NOT repaired within the mutation budget (searches=1, applied=false, tests untouched). Witness tests prove each fixture fails-before/passes-after, so the two misses are capability gaps, not fixture bugs. Selection was non-random (small self-contained upstream fixes); not a benchmark score. 7/7 pytest contract tests green in test_historical_repair_expansion_v1.py. NOTE: this class measures the APPLY-PATH mutation-search engine and is deliberately NOT re-measured through the shipped front-door runtime (solve_from_issue + A5/A6 lanes, which reach 2/3 - see FRONT_DOOR_EXPANSION_MEASURE_20261203_V2.json); the front-door result is supplementary evidence of the unified runtime, never a rewrite of this parity class (A5/A6 discipline).",
       "factor_definitions": {
         "coverage": "oracle covers the bug: witness tests fail-before/pass-after on every case (3/3)",
         "reachability": "repair found within budget: 1 of 3 (chunked_negative_n composed the in-file \"n must be at least 0\" guard vocabulary; the two boltons fixes require a new branch the mutation search did not synthesize)",
@@ -145,6 +145,11 @@
     {
       "action": "FIXED",
       "what": "PRE_ACTION_MATH_GATE_INPUTS_20261203_V1.json first A2/A3 status update targeted non-existent action ids; class numbers were updated but action statuses lagged. Corrected in place before the receipt was relied upon.",
+      "when": "2026-12-03"
+    },
+    {
+      "action": "REVERTED parity-class re-measurement (kept apply-path 1/3)",
+      "what": "DECISION RECORD (honesty guard): the shipped front-door runtime (open_model().solve_swe_cold_start -> solve_from_issue with A5/A6 lanes) repairs 2/3 expansion fixtures (FRONT_DOOR_EXPANSION_MEASURE_20261203_V2.json), vs the apply-path parity class at 1/3. I briefly re-pointed the historical_expansion_repair parity class at the front door (combined 8/10 -> 9/10, lower 0.4902 -> 0.5958) and then REVERTED it: the parity class was fixed at A4 on the apply-path engine before the lanes existed, and the A5/A6 discipline states the class 'stays 1/3' and that lanes are 'coverage widening, never parity claims.' Re-measuring the parity class through a more capable engine after shipping those lanes is a post-hoc goalpost move. The parity claim stays on the conservative apply-path measurement (8/10, lower 0.4902); the front-door 2/3 is retained only as supplementary evidence of the unified runtime.",
       "when": "2026-12-03"
     }
   ]

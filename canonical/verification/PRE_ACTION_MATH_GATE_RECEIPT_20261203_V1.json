@@ -57,7 +57,7 @@
   "historical_expansion_repair": {
    "class": "historical_expansion_repair",
    "domain": "swe_uncontaminated_repair",
-   "evidence": "canonical/tools/measure_historical_expansion_v1.py -> canonical/verification/HISTORICAL_EXPANSION_MEASURE_20261203_V1.json (2026-12-03): cold apply-verified repair, identical machinery to the historical class. chunked_negative_n (more-itertools 0e6acdf9b6) REPAIRED+applied, corpus rc 0; singularize_ss (boltons 1e61524a79) and backoff_factor_one (boltons ead236e278) NOT repaired within the mutation budget (searches=1, applied=false, tests untouched). Witness tests prove each fixture fails-before/passes-after, so the two misses are capability gaps, not fixture bugs. Selection was non-random (small self-contained upstream fixes); not a benchmark score. 7/7 pytest contract tests green in test_historical_repair_expansion_v1.py.",
+   "evidence": "canonical/tools/measure_historical_expansion_v1.py -> canonical/verification/HISTORICAL_EXPANSION_MEASURE_20261203_V1.json (2026-12-03): cold apply-verified repair, identical machinery to the historical class. chunked_negative_n (more-itertools 0e6acdf9b6) REPAIRED+applied, corpus rc 0; singularize_ss (boltons 1e61524a79) and backoff_factor_one (boltons ead236e278) NOT repaired within the mutation budget (searches=1, applied=false, tests untouched). Witness tests prove each fixture fails-before/passes-after, so the two misses are capability gaps, not fixture bugs. Selection was non-random (small self-contained upstream fixes); not a benchmark score. 7/7 pytest contract tests green in test_historical_repair_expansion_v1.py. NOTE: this class measures the APPLY-PATH mutation-search engine and is deliberately NOT re-measured through the shipped front-door runtime (solve_from_issue + A5/A6 lanes, which reach 2/3 - see FRONT_DOOR_EXPANSION_MEASURE_20261203_V2.json); the front-door result is supplementary evidence of the unified runtime, never a rewrite of this parity class (A5/A6 discipline).",
    "factors_measured": true,
    "freshness": "FRESH",
    "frontier_source": "https://agentmarketcap.ai/blog/2026/04/09/swe-bench-verified-progress-timeline-2023-2026",
@@ -121,7 +121,7 @@
   }
  },
  "formula": "P_real = P(coverage) * P(reachability|budget) * P(soundness|found)",
- "measured_at": "2026-12-03T01:55:19",
+ "measured_at": "2026-12-03T01:58:28",
  "model_calls": 0,
  "non_claims": [
   "NOT_A_BENCHMARK_SCORE__SANDBOX_MEASUREMENT_ON_ON_DISK_TASKS_ONLY",

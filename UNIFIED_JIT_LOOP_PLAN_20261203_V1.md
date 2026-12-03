@@ -320,19 +320,46 @@ No protected path touched; no family flipped; no capability self-registered;
    rejects `n < 0` when it exercises `None`, and the None-safe variant is
    accepted instead. 50/50 contract tests green. Receipt:
    `FRONT_DOOR_EXPANSION_MEASURE_20261203_V2.json`.
-6. **A7 candidate (next) — compound-obligation class.** Target: the
-   `backoff_factor_one` shape where one parameter carries BOTH a raise demand
-   (start != stop) and a value demand (start == stop → `[5.0]`); synthesis
-   needs coordinated multi-edit structure, not a single guard. Pre-action math:
-   same cap as A2/A5/A6 — 1/1 gives Wilson95 lower 0.0615 < 0.459, so no lane
-   can ever carry parity alone; coverage widening only, ≤1 capability slot,
-   fail-closed, no task name in any branch. If compound synthesis cannot be
-   demonstrated sound, the miss stands and the gate re-fails the plan.
-   Alternative A7 direction if compound proves too narrow: widen the real
-   distribution further (more commit-pinned upstream tasks through the same
-   PROVENANCE + witness discipline) so the combined bound tightens on a larger
-   honest sample.
-7. **Standing rule**: no wave ships without a gate receipt. The gate's exit
+6. **A7 — compound-obligation class — INVESTIGATED, DECLARED OUT OF LANE
+   ARCHITECTURE 2026-12-03 (honest open gap, not forced).** Pre-action probe of
+   `backoff_factor_one` against the buggy source measured the true failure
+   structure: `backoff(5,5,factor=1.0)` raises `ZeroDivisionError` (wants
+   `[5.0]`, a VALUE obligation) and `backoff(1,10,factor=1.0)` /
+   `backoff(0,10,factor=1.0)` raise `ZeroDivisionError` (want `ValueError`, the
+   wrong exception type). The root cause is the count-inference branch
+   `count = 1 + math.ceil(math.log(stop/denom, factor))` — `math.log(x, 1.0)`
+   is log-base-1, a degenerate division. The fix must MODIFY that branch to
+   special-case `factor == 1.0` (start==stop → count 1; start!=stop → raise
+   ValueError). That is **branch-patch synthesis**, structurally different from
+   A5/A6's prepend-entry-guard architecture: an entry guard could correct the
+   two exception-type cases but CANNOT produce `[5.0]` for the start==stop value
+   case, because control falls through to the broken `math.log` inference.
+   Decision: do NOT force a task-specific template (forbidden) and do NOT build
+   a full APR/branch-patch engine for one task (uncertain generalization). The
+   miss stands as a measured complexity-class boundary. Pre-action math unchanged:
+   1/1 → Wilson95 lower 0.0615 < 0.459, so no lane carries parity alone anyway.
+   **Next capability direction (not yet slotted):** either (a) widen the real
+   distribution with more commit-pinned upstream tasks through the same
+   PROVENANCE + witness discipline so the combined bound tightens on a larger
+   honest sample (math: safe only if new tasks repair ≥ ~75%; N=4 at 2/4 would
+   drop the bound to 0.4535 < 0.459 — so widening must be measured, not assumed),
+   or (b) a genuine branch-patch/APR lane as a new capability class.
+7. **Parity-class integrity decision record (honesty guard).** The shipped
+   front-door runtime (`open_model().solve_swe_cold_start` →
+   `route_swe_cold_start` → `solve_from_issue` with A5/A6 lanes) repairs 2/3
+   expansion fixtures, surfaced at `payload.identity_lane` /
+   `payload.jit_ingest` (verified non-null through `open_model` — the earlier
+   "null" reading was reading top-level keys, not the envelope payload). I
+   briefly re-pointed the `historical_expansion_repair` parity class at the front
+   door (combined 8/10 → 9/10, lower 0.4902 → 0.5958) and then REVERTED it: the
+   parity class was fixed at A4 on the apply-path engine before the lanes
+   existed, and the A5/A6 discipline states the class "stays 1/3" and lanes are
+   "coverage widening, never parity claims." Re-measuring the parity class
+   through a more capable engine after shipping those lanes is a post-hoc
+   goalpost move. The parity claim stays on the conservative apply-path
+   measurement (8/10, lower 0.4902 ≥ 0.459); front-door 2/3 is retained only as
+   supplementary evidence of the unified runtime.
+8. **Standing rule**: no wave ships without a gate receipt. The gate's exit
    code is the plan's verdict. If the math says below frontier, the plan is
    redesigned before a single line of code — which is precisely what
    iterations 1→2 above demonstrate.
