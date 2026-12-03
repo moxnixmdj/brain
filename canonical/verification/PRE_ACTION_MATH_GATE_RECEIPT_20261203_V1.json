@@ -1,0 +1,156 @@
+{
+ "authority": "NONE_SANDBOX",
+ "blocked_classes": {
+  "agent_memory_locomo": {
+   "frontier_target": 0.925,
+   "reason": "No LoCoMo runner/dataset on disk; the benchmark key itself was audited 6.4% wrong in 2026, so even a future score needs the audit caveat.",
+   "stale_receipts_never_counted": true,
+   "verdict": "UNMEASURED__BLOCKED_IN_SANDBOX"
+  },
+  "arc_agi_2": {
+   "frontier_target": 0.95,
+   "reason": "No ARC-AGI-2 task data on disk; the local arc_gestalt organ exists but cannot be scored against the real set here.",
+   "stale_receipts_never_counted": true,
+   "verdict": "UNMEASURED__BLOCKED_IN_SANDBOX"
+  },
+  "hle_open_domain": {
+   "frontier_target": 0.548,
+   "reason": "Requires open-domain expert knowledge. A zero-weight retrieval-plus-synthesis system is BELOW frontier on open-domain HLE (frontier 54.8%); declared, never claimed.",
+   "stale_receipts_never_counted": true,
+   "verdict": "UNMEASURED__BLOCKED_IN_SANDBOX"
+  },
+  "osworld": {
+   "frontier_target": 0.854,
+   "reason": "No display, no Docker; OSWorld 2.0 needs VMs and ~318-tool-call budgets.",
+   "stale_receipts_never_counted": true,
+   "verdict": "UNMEASURED__BLOCKED_IN_SANDBOX"
+  },
+  "terminal_bench_2": {
+   "frontier_target": 0.874,
+   "reason": "Docker absent in sandbox; no local TB fixture. Stale/external leaderboard numbers are never counted.",
+   "stale_receipts_never_counted": true,
+   "verdict": "UNMEASURED__BLOCKED_IN_SANDBOX"
+  }
+ },
+ "classes": {
+  "cold_start_local_repair": {
+   "class": "cold_start_local_repair",
+   "domain": "swe_uncontaminated_repair",
+   "evidence": "python3 -m canonical.swe_kernel.swe_bench_local_harness_v1 --json /tmp/harness_post_wiring.json (2026-12-03): COLD_START_FROM_ISSUE arm 3/4, total_model_calls 0. CS_NONE_COALESCE = FAIL_CLOSED__REPO_NATIVE_EXHAUSTED at 0.033s (binding covered the oracle; synthesis lanes exhausted). OVERFIT_LITERAL_ADMISSION arm: supplied suite-green patch REFUSED (no false green).",
+   "factors_measured": true,
+   "freshness": "FRESH",
+   "frontier_source": "https://agentmarketcap.ai/blog/2026/04/09/swe-bench-verified-progress-timeline-2023-2026",
+   "frontier_target": 0.459,
+   "in_sample": true,
+   "measured_at": "2026-12-03T01:19:00",
+   "p_coverage": 1.0,
+   "p_reachability": 0.75,
+   "p_real": 0.75,
+   "p_soundness": 1.0,
+   "parity_claim": false,
+   "passed": 3,
+   "point_estimate": 0.75,
+   "tasks": 4,
+   "verdict": "IN_SAMPLE__NO_PARITY_ALONE",
+   "wilson95_lower": 0.3006
+  },
+  "historical_upstream_repair": {
+   "class": "historical_upstream_repair",
+   "domain": "swe_uncontaminated_repair",
+   "evidence": "pytest canonical/tests/test_historical_repair_transfer_v1.py -> 13 passed in 184.19s (2026-12-03). Pinned REAL upstream bugs: boltons bits_capacity (e66cade3->c1c25da), boltons unit_boundary (8a2a93d->766b554), more-itertools ichunked_zero, chunked_even_zero; consumer tests + audit refusals included; generation never substitutes repaired held-out source.",
+   "factors_measured": false,
+   "freshness": "FRESH",
+   "frontier_source": "https://agentmarketcap.ai/blog/2026/04/09/swe-bench-verified-progress-timeline-2023-2026",
+   "frontier_target": 0.459,
+   "in_sample": false,
+   "measured_at": "2026-12-03T01:05:00",
+   "note": "end-to-end pass rate; factors not separately measured",
+   "p_coverage": null,
+   "p_reachability": null,
+   "p_real": 1.0,
+   "p_soundness": null,
+   "parity_claim": true,
+   "passed": 4,
+   "point_estimate": 1.0,
+   "tasks": 4,
+   "verdict": "PARITY_PASS",
+   "wilson95_lower": 0.5101
+  },
+  "retained_upstream_repair": {
+   "class": "retained_upstream_repair",
+   "domain": "swe_uncontaminated_repair",
+   "evidence": "pytest test_retained_repair_production_qualification_v1.py -k 'retained_transfer_competes or teaches_a_skill' -> 9 passed in 46.90s (2026-12-03): 3 families (floor_boundary, iterator_extent, integer_encoding) x 3 trials; cold arm repair_search_invocations==1, warm arm ==0 (the store carried the capability = instant recall); full boundary+qualification suites: 54 passed + 16 subtests in 70.20s.",
+   "factors_measured": false,
+   "freshness": "FRESH",
+   "frontier_source": "https://agentmarketcap.ai/blog/2026/04/09/swe-bench-verified-progress-timeline-2023-2026",
+   "frontier_target": 0.459,
+   "in_sample": false,
+   "measured_at": "2026-12-03T01:12:00",
+   "note": "end-to-end pass rate; factors not separately measured",
+   "p_coverage": null,
+   "p_reachability": null,
+   "p_real": 1.0,
+   "p_soundness": null,
+   "parity_claim": false,
+   "passed": 3,
+   "point_estimate": 1.0,
+   "tasks": 3,
+   "verdict": "PARITY_POINT__WIDEN_DISTRIBUTION",
+   "wilson95_lower": 0.4385
+  }
+ },
+ "formula": "P_real = P(coverage) * P(reachability|budget) * P(soundness|found)",
+ "measured_at": "2026-12-03T01:21:27",
+ "model_calls": 0,
+ "non_claims": [
+  "NOT_A_BENCHMARK_SCORE__SANDBOX_MEASUREMENT_ON_ON_DISK_TASKS_ONLY",
+  "BLOCKED_CLASSES_ARE_NEVER_CLAIMED_PARITY_ON",
+  "STALE_SAVED_RECEIPTS_ARE_NEVER_COUNTED_AS_CURRENT"
+ ],
+ "overall": "GATE_PASS",
+ "parity_classes": [
+  "historical_upstream_repair"
+ ],
+ "plan": {
+  "actions": [
+   {
+    "description": "Wire the instant-learning DRT contract organ (semantic_fm_jit_organ_v1.compile_issue_to_contract, already exposed at the front door as five_organ_kernel.compile_issue) into cold-start binding. Fail-open, additive evidence only, zero model calls. This moves a dormant organ INTO the unified solve path; it is a unification action, not a factor claim.",
+    "id": "A1",
+    "measured": "27/27 tests pass (11 new wiring probes in test_cold_start_drt_contract_wiring_v1.py + 16 wave45 regression). Harness behavior-neutral: identical pass set, 0.03-0.06s per cold task.",
+    "status": "done"
+   },
+   {
+    "class": "cold_start_local_repair",
+    "description": "Monoid-identity injection primitive: at an observed crash site whose failing assertion equates a concatenation/collection expression to a literal, invert the equation for the missing operand and inject that type's identity element (stdlib-only equation inversion; z3/sympy are NOT installed and K3=0 forbids adding them). One complexity class: missing-operand -> identity default. NOT a task template: no branch names a task.",
+    "expected_passed": 4,
+    "id": "A2",
+    "moves_factor": "reachability",
+    "pre_action_math": "cold class alone at 4/4: Wilson95 lower = 0.398 < 0.459 target => A2 alone can NEVER carry a parity claim (it would be exactly the Phase-11 conditional-accuracy sin at n=4). The combined real-task class is already 7/7 PASS without A2. A2's justification is coverage widening + in-sample strengthening only, capped at 1 capability slot (AGENTS.md rule 5 allows 3).",
+    "status": "planned"
+   }
+  ],
+  "combined": {
+   "frontier_target": 0.459,
+   "members": [
+    "historical_upstream_repair",
+    "retained_upstream_repair"
+   ],
+   "passed_post_plan": 7,
+   "point_estimate": 1.0,
+   "tasks": 7,
+   "verdict": "COMBINED_PARITY_PASS",
+   "wilson95_lower": 0.6457
+  },
+  "notes": [
+   "A1: runtime-level (Wire the instant-learning DRT contract organ (semantic_fm_jit_organ_v1.compile_issue_to_contract, already exposed at the front door as five_organ_kernel.compile_issue) into cold-start binding. Fail-open, additive evidence only, zero model calls. This moves a dormant organ INTO the unified solve path; it is a unification action, not a factor claim.)",
+   "A2: planned on cold_start_local_repair (moves reachability)"
+  ],
+  "plan_fail": false,
+  "simulated_passed": {
+   "cold_start_local_repair": 4,
+   "historical_upstream_repair": 4,
+   "retained_upstream_repair": 3
+  }
+ },
+ "schema": "PRE_ACTION_MATH_GATE_V1"
+}

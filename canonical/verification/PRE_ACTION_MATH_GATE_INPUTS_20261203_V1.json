@@ -1,0 +1,82 @@
+{
+ "schema": "PRE_ACTION_MATH_GATE_INPUTS_V1",
+ "produced_by": "Fresh sandbox measurements, 2026-12-03, branch arena/e84d85ed-brain (commit d925f5bc base). Every number below was produced by a command recorded in its `evidence` field, run today. No stale receipt is counted.",
+ "classes": {
+  "cold_start_local_repair": {
+   "domain": "swe_uncontaminated_repair",
+   "tasks": 4,
+   "passed": 3,
+   "in_sample": true,
+   "measured_at": "2026-12-03T01:19:00",
+   "evidence": "python3 -m canonical.swe_kernel.swe_bench_local_harness_v1 --json /tmp/harness_post_wiring.json (2026-12-03): COLD_START_FROM_ISSUE arm 3/4, total_model_calls 0. CS_NONE_COALESCE = FAIL_CLOSED__REPO_NATIVE_EXHAUSTED at 0.033s (binding covered the oracle; synthesis lanes exhausted). OVERFIT_LITERAL_ADMISSION arm: supplied suite-green patch REFUSED (no false green).",
+   "source_files": [
+    "canonical/swe_kernel/swe_bench_local_harness_v1.py",
+    "canonical/swe_kernel/cold_start_swe_adapter_v1.py"
+   ],
+   "factors": { "coverage": 1.0, "reachability": 0.75, "soundness": 1.0 },
+   "factor_definitions": {
+    "coverage": "4/4: bound target set contained the oracle test file (every row recorded binding_steps; each pass proves target correctness)",
+    "reachability": "3/4 covered tasks produced a verified repair inside the 30s budget",
+    "soundness": "every reported pass was independently re-verified; the overfit patch arm was refused"
+   }
+  },
+  "historical_upstream_repair": {
+   "domain": "swe_uncontaminated_repair",
+   "tasks": 4,
+   "passed": 4,
+   "in_sample": false,
+   "measured_at": "2026-12-03T01:05:00",
+   "evidence": "pytest canonical/tests/test_historical_repair_transfer_v1.py -> 13 passed in 184.19s (2026-12-03). Pinned REAL upstream bugs: boltons bits_capacity (e66cade3->c1c25da), boltons unit_boundary (8a2a93d->766b554), more-itertools ichunked_zero, chunked_even_zero; consumer tests + audit refusals included; generation never substitutes repaired held-out source.",
+   "source_files": [
+    "canonical/tests/fixtures/historical_repair_projects_v1/PROVENANCE.json",
+    "canonical/tests/test_historical_repair_transfer_v1.py"
+   ]
+  },
+  "retained_upstream_repair": {
+   "domain": "swe_uncontaminated_repair",
+   "tasks": 3,
+   "passed": 3,
+   "in_sample": false,
+   "measured_at": "2026-12-03T01:12:00",
+   "evidence": "pytest test_retained_repair_production_qualification_v1.py -k 'retained_transfer_competes or teaches_a_skill' -> 9 passed in 46.90s (2026-12-03): 3 families (floor_boundary, iterator_extent, integer_encoding) x 3 trials; cold arm repair_search_invocations==1, warm arm ==0 (the store carried the capability = instant recall); full boundary+qualification suites: 54 passed + 16 subtests in 70.20s.",
+   "source_files": [
+    "canonical/tests/retained_repair_curriculum_v1.py",
+    "canonical/tests/test_retained_repair_production_qualification_v1.py"
+   ]
+  }
+ },
+ "combined": {
+  "domain": "swe_uncontaminated_repair",
+  "members": ["historical_upstream_repair", "retained_upstream_repair"],
+  "note": "The parity-bearing combined class is REAL UNMODIFIED upstream tasks only (7 tasks). The in-sample cold-start class is reported but never carries the claim (hard rule 2)."
+ },
+ "actions": [
+  {
+   "id": "A1",
+   "status": "done",
+   "description": "Wire the instant-learning DRT contract organ (semantic_fm_jit_organ_v1.compile_issue_to_contract, already exposed at the front door as five_organ_kernel.compile_issue) into cold-start binding. Fail-open, additive evidence only, zero model calls. This moves a dormant organ INTO the unified solve path; it is a unification action, not a factor claim.",
+   "measured": "27/27 tests pass (11 new wiring probes in test_cold_start_drt_contract_wiring_v1.py + 16 wave45 regression). Harness behavior-neutral: identical pass set, 0.03-0.06s per cold task."
+  },
+  {
+   "id": "A2",
+   "status": "planned",
+   "class": "cold_start_local_repair",
+   "moves_factor": "reachability",
+   "expected_passed": 4,
+   "description": "Monoid-identity injection primitive: at an observed crash site whose failing assertion equates a concatenation/collection expression to a literal, invert the equation for the missing operand and inject that type's identity element (stdlib-only equation inversion; z3/sympy are NOT installed and K3=0 forbids adding them). One complexity class: missing-operand -> identity default. NOT a task template: no branch names a task.",
+   "pre_action_math": "cold class alone at 4/4: Wilson95 lower = 0.398 < 0.459 target => A2 alone can NEVER carry a parity claim (it would be exactly the Phase-11 conditional-accuracy sin at n=4). The combined real-task class is already 7/7 PASS without A2. A2's justification is coverage widening + in-sample strengthening only, capped at 1 capability slot (AGENTS.md rule 5 allows 3)."
+  }
+ ],
+ "blocked_classes": {
+  "terminal_bench_2": "Docker absent in sandbox; no local TB fixture. Stale/external leaderboard numbers are never counted.",
+  "osworld": "No display, no Docker; OSWorld 2.0 needs VMs and ~318-tool-call budgets.",
+  "arc_agi_2": "No ARC-AGI-2 task data on disk; the local arc_gestalt organ exists but cannot be scored against the real set here.",
+  "hle_open_domain": "Requires open-domain expert knowledge. A zero-weight retrieval-plus-synthesis system is BELOW frontier on open-domain HLE (frontier 54.8%); declared, never claimed.",
+  "agent_memory_locomo": "No LoCoMo runner/dataset on disk; the benchmark key itself was audited 6.4% wrong in 2026, so even a future score needs the audit caveat."
+ },
+ "stale_artifacts_quarantined": [
+  "canonical/Immediate_Results/hard51_*_20261126_v1.json are prediction/grade artifacts of external models, NOT measurements of our solver; the 51 Docker repos are absent from this sandbox.",
+  "Any Nov 11-13 saved benchmark receipt (SWE-Pro hard51, Django, QuixBugs, MiniWoB) is stale by rule: quixbugs corpus verified ABSENT on disk (find returned nothing); Django/MiniWoB environments absent.",
+  "INSTANT_LEARNING_PROOF.md is already marked SUPERSEDED in-tree; its 8.13x recall speedup is not re-quoted as current."
+ ]
+}

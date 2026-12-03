@@ -16,8 +16,11 @@ What this does, in the §9.1 order (Goal -> Scan -> Recall -> Acquire -> Act -> 
    the newest/noisiest artifacts. This is the same information a person gets from `ls` and
    `git status`, obtained by reading, not by guessing.
 3. **Bind.** Choose `test_targets` and `candidate_files` by *evidence*:
-      * targets  <- files whose names match the issue's own nouns, then test files that import
-                    a symbol the issue names, then every test file (bounded);
+      * targets  <- files named by the issue's own DRT contract (the zero-model
+                    `ExecutableSpecContract` compiler the five-organ kernel exposes
+                    as `compile_issue`), then files whose names match the issue's own
+                    nouns, then test files that import a symbol the issue names, then
+                    every test file (bounded);
       * candidates <- files that define a symbol the tests import and the issue names,
                     then files the targets import, then every source file ranking by
                     issue-term overlap.
@@ -63,6 +66,45 @@ _STOPWORDS = frozenset(
 )
 
 _TEST_NAME_RE = re.compile(r"^(?:test_.*|.*_test)\.py$")
+
+
+def _issue_contract(issue_text: str) -> dict[str, Any]:
+    """Compile the issue with the instant-learning organ's DRT compiler.
+
+    This is the zero-model, zero-weight ``ExecutableSpecContract`` lane that
+    ``five_organ_kernel.compile_issue`` already exposes at the front door
+    (``semantic_fm_jit_organ_v1.CompositionalDRTCompiler.compile_issue_to_contract``):
+    named files, backticked symbols, fenced code, doctests, exception names,
+    RFC/PEP references and behavioral constraint clauses, all regex/AST-derived.
+    The cold-start path previously ignored it and rebound from raw stopword
+    overlap alone, which is why the JIT organ never touched a repair.
+
+    Fail-open by contract: any error yields an empty contract and binding falls
+    back to the legacy lexical path unchanged. Never raises, never calls a model.
+    """
+    try:
+        from canonical.runtime import semantic_fm_jit_organ_v1 as sem_organ
+
+        contract = sem_organ.CompositionalDRTCompiler().compile_issue_to_contract(issue_text or "")
+        return contract if isinstance(contract, dict) else {}
+    except Exception:
+        return {}
+
+
+def _contract_terms(contract: Mapping[str, Any]) -> list[str]:
+    """Extra salient terms a contract contributes beyond the raw issue words."""
+    out: dict[str, None] = {}
+    for sym in contract.get("target_symbols") or ():
+        for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", str(sym)):
+            lw = w.lower()
+            if lw not in _STOPWORDS:
+                out.setdefault(lw, None)
+    for clause in contract.get("constraints") or ():
+        for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", str(clause)):
+            lw = w.lower()
+            if lw not in _STOPWORDS:
+                out.setdefault(lw, None)
+    return sorted(out, key=lambda s: (-len(s), s))
 
 
 def _issue_terms(issue_text: str) -> list[str]:
@@ -162,15 +204,57 @@ def bind_inputs(
     root: pathlib.Path,
     scan: Mapping[str, Any],
     *,
+    contract: Mapping[str, Any] | None = None,
     max_targets: int = 6,
     max_candidates: int = 8,
 ) -> dict[str, Any]:
     """Bind `(test_targets, candidate_files)` from evidence, and say which evidence was used."""
     terms = _issue_terms(issue_text)
+    if contract:
+        # The DRT contract contributes explicit name evidence (backticked symbols,
+        # constraint clauses) on top of the raw issue words. Merged, never replaced.
+        _seen = set(terms)
+        terms = terms + [t for t in _contract_terms(contract) if t not in _seen]
     term_set = set(terms)
     tests: list[str] = list(scan.get("test_files") or ())
     sources: list[str] = list(scan.get("source_files") or ())
     evidence: dict[str, Any] = {"issue_terms": terms[:16], "steps": []}
+
+    # ---- DRT contract seeding: explicit names beat term overlap -----------------------
+    contract_targets: list[str] = []
+    if contract:
+        known = set(tests) | set(sources)
+        stems: set[str] = set()
+        for f in contract.get("target_files") or ():
+            f = str(f)
+            if f in known:
+                if _is_test_path(f):
+                    contract_targets.append(f)
+                stems.add(_module_stem(f))
+        # The organ's file regex captures path-qualified names; real issues also
+        # name bare files ("in lib.py"). Adapter-local evidence, same principle:
+        # any scanned file mentioned by its exact basename in the issue text is
+        # contract-grade naming evidence. Fail-open: no match, no seeding.
+        for rel in tests + sources:
+            base = rel.rsplit("/", 1)[-1]
+            if base and re.search(
+                r"(?<![A-Za-z0-9_.-])" + re.escape(base) + r"(?![A-Za-z0-9_])", issue_text or ""
+            ):
+                if _is_test_path(rel):
+                    contract_targets.append(rel)
+                stems.add(_module_stem(rel))
+        if stems:
+            for t in tests:
+                if t in contract_targets:
+                    continue
+                tstem = _module_stem(t)
+                if any(s == tstem or s in tstem or tstem in s for s in stems):
+                    contract_targets.append(t)
+        _dedup: set[str] = set()
+        contract_targets = [t for t in contract_targets if not (t in _dedup or _dedup.add(t))]
+    if contract_targets:
+        evidence["steps"].append("TARGETS_BY_DRT_CONTRACT")
+        evidence["contract_targets"] = contract_targets[:max_targets]
 
     # ---- target selection ---------------------------------------------------------------
     scored: list[tuple[int, str]] = []
@@ -185,7 +269,7 @@ def bind_inputs(
         if score:
             scored.append((score, rel))
     scored.sort(key=lambda x: (-x[0], x[1]))
-    targets = [rel for _, rel in scored[:max_targets]]
+    targets = list(dict.fromkeys([*contract_targets, *(rel for _, rel in scored)]))[:max_targets]
     if targets:
         evidence["steps"].append("TARGETS_BY_ISSUE_TERM_MATCH")
     else:
@@ -273,8 +357,22 @@ def solve_from_issue(
             "elapsed_s": round(time.perf_counter() - t0, 3),
         }
 
-    bound = bind_inputs(issue_text, root, scan)
+    # Instant-learning front end: the DRT contract compiler (same organ the
+    # five-organ kernel exposes as `compile_issue`) turns the issue sentence into
+    # an ExecutableSpecContract before any binding happens. Fail-open: an empty
+    # contract leaves the legacy lexical binding exactly as it was.
+    contract = _issue_contract(issue_text)
+    bound = bind_inputs(issue_text, root, scan, contract=contract)
     base["binding"] = bound
+    base["issue_contract"] = {
+        "target_files": [str(f) for f in (contract.get("target_files") or ())][:8],
+        "target_symbols": [str(s) for s in (contract.get("target_symbols") or ())][:12],
+        "exceptions": [str(e) for e in (contract.get("exceptions") or ())][:8],
+        "constraint_count": len(contract.get("constraints") or ()),
+        "doctest_count": len(contract.get("doctests") or ()),
+        "needs_jit_spec_fetch": bool(contract.get("needs_jit_spec_fetch")),
+        "model_calls": 0,
+    }
 
     from canonical.swe_kernel.canonical_swe_spine_v1 import solve_swe_repo_native_multifile
 
