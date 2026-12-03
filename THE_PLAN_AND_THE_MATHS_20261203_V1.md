@@ -137,11 +137,13 @@ parent and green at the child:
 
 | repository | commits scanned | candidates | child not green | parent already green | oracle error | **repairs** | time |
 |---|---|---|---|---|---|---|---|
-| `pypa/packaging` | 400 | 57 | 6 | 38 | 13 | **0** | 305 s |
+| `pypa/packaging` (all) | 1,159 | 172 | 22 | 113 | 37 | **0** | 935 s |
 | `hukkin/tomli` | 325 | 0 | — | — | — | **0** | 2 s |
 | `pallets/itsdangerous` | 436 | 0 | — | — | — | **0** | 3 s |
 
-The 13 oracle errors and the 6 child failures are the *environment* (missing `tomli_w`,
+The 113 "parent already green" are the finding, not noise: those commits changed behaviour
+their own tests already covered and passed — refactors, docs, performance work. The 37 oracle
+errors and 22 child failures are the *environment* (missing `tomli_w`,
 `hypothesis` under the wrong interpreter), not the repositories, and they are named rather
 than counted as evidence. The 38 parents are green because those commits are refactors,
 docs, and performance work on code their test module already covered and passed.

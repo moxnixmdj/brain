@@ -34,11 +34,14 @@ command emits `ORACLE_UNAVAILABLE__<reason>` and no number.
 
 WHAT IS ALREADY MEASURED (2026-12-03, sandbox)
 ----------------------------------------------
-    pypa/packaging, last 400 commits, no commit touches tests, <=40 changed lines:
-        candidates 57 -> child not green 6, parent already green 38, oracle error 13,
-        REPAIRS 0 (305 s)
+    pypa/packaging, ALL 1,159 commits, no commit touches tests, <=40 changed lines:
+        candidates 172 -> child not green 22, parent already green 113, oracle error 37,
+        REPAIRS 0 (935 s)
     hukkin/tomli, 325 commits        -> candidates 0, REPAIRS 0
     pallets/itsdangerous, 436 commits -> candidates 0, REPAIRS 0
+
+The 113 "parent already green" are the finding: those commits changed behaviour their own
+test module already covered and passed, i.e. refactors, docs and performance work.
 
 So "the 87-commit corpus proves P(generate|locus) = 4/4 or 2/4 first" overstates what is
 known: the only verified repair population in this tree is the four fixtures in
@@ -246,12 +249,12 @@ def census() -> dict[str, Any]:
         "schema": SCHEMA, "authority": AUTHORITY, "command": "census",
         "corpus_identification": _identify(json.loads(CORPUS.read_text(encoding="utf-8"))),
         "measured_20261203": {
-            "pypa_packaging_last_400_commits": {
+            "pypa_packaging_all_commits": {
                 "stage": "module", "interpreter": "venv with pytest+hypothesis+tomli_w",
-                "scanned": 400, "touches_tests": 181, "no_source": 90, "too_big": 26,
-                "no_preexisting_test_module": 46, "candidates": 57,
-                "child_not_green": 6, "parent_not_red": 38, "oracle_error": 13,
-                "REPAIRS": 0, "elapsed_s": 305.0,
+                "scanned": 1159, "touches_tests": 364, "no_source": 354, "too_big": 60,
+                "no_preexisting_test_module": 209, "candidates": 172,
+                "child_not_green": 22, "parent_not_red": 113, "oracle_error": 37,
+                "REPAIRS": 0, "elapsed_s": 935.0,
             },
             "hukkin_tomli_325_commits": {"stage": "module", "candidates": 0, "REPAIRS": 0},
             "pallets_itsdangerous_436_commits": {"stage": "module", "candidates": 0, "REPAIRS": 0},
