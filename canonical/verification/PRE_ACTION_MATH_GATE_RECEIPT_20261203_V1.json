@@ -121,7 +121,7 @@
   }
  },
  "formula": "P_real = P(coverage) * P(reachability|budget) * P(soundness|found)",
- "measured_at": "2026-12-03T01:41:51",
+ "measured_at": "2026-12-03T01:48:39",
  "model_calls": 0,
  "non_claims": [
   "NOT_A_BENCHMARK_SCORE__SANDBOX_MEASUREMENT_ON_ON_DISK_TASKS_ONLY",
@@ -162,6 +162,12 @@
     "measured": "3 new real commit-pinned tasks pinned and measured: 1/3 repaired (chunked_negative_n), 2/3 not repaired within budget (singularize_ss, backoff_factor_one). Witnesses prove fixture validity; misses are capability gaps. Combined real-task class 8/10, Wilson95 lower 0.4902 >= 0.459; point estimate honestly dropped 1.0 -> 0.8. bits_as_list disqualified during sourcing (upstream tests pass against pre-fix source). Receipt: HISTORICAL_EXPANSION_MEASURE_20261203_V1.json; 7/7 contract tests green. Budget probe (mutations_per_file 24->72, 3x, plus wider pair/guided/control budgets): both misses STILL fail (singularize_ss 38.1s, backoff_factor_one 54.4s, searches=1, applied=false). Conclusion: the cold-repair reachability boundary is a SYNTHESIS gap, not a budget gap - repairs composable from in-file vocabulary succeed (chunked borrowed the existing \"n must be at least 0\" guard), repairs requiring a brand-new branch do not. This is the measured complexity-class boundary for the next lane (A5 candidate).",
     "pre_action_math": "Combined real-task class is 7/7 (wilson95 lower 0.6457, target 0.459). Adding 3 real tasks: 10/10 -> lower 0.7225; 9/10 -> 0.5959; 8/10 -> 0.4902; 7/10 -> 0.3968 < 0.459. So A4 can LOWER the combined bound below target if fewer than 8/10 pass. That is the point: MISSION_STATUS records 0/2 on unseen commits, so the honest expectation is a real risk of failure, and the result is reported either way. No class/factor claim is attached (this is a distribution-widening measurement action, not a capability claim).",
     "status": "done"
+   },
+   {
+    "description": "Idempotence-guard lane (canonical/swe_kernel/idempotence_guard_lane_v1.py): oracle-driven identity-echo guard synthesis for the complexity class A4 measured as the cold-repair synthesis gap. Parses f(V)==V obligations from the bound suite, derives generic predicates over the observed literals (common suffix sensitive/insensitive, membership), inserts an entry guard, and accepts ONLY when the full bound suite is green under zero-disk CoW overlay verification. Wired into the cold-start adapter as a third fail-closed fallback (spine -> A2 -> A5). No task name in any branch; stdlib-only.",
+    "id": "A5",
+    "measured": "Lane-level on the real A4 fixtures: singularize_ss PASS with the GENERALIZED guard word.lower().endswith('ss') (converges on the upstream human fix pattern, derived independently from the oracle, not copied); backoff_factor_one and chunked_negative_n fail closed (0 identity obligations - out of class, honest gap). Front-door chain on all three expansion fixtures (FRONT_DOOR_EXPANSION_MEASURE_20261203_V1.json): singularize_ss PASS__IDENTITY_GUARD_LANE 7.8s 0 model calls, JIT index ingested, independent oracle re-run green; backoff_factor_one FAIL_CLOSED (degenerate-parameter class remains open); chunked_negative_n FAIL_CLOSED at the front door although the apply-path engine repairs it (engine complementarity documented, never conflated). 44/44 contract tests green (A5 probes 6 + A2/A3 probes 4 + DRT 11 + wave45 16 + expansion contract 7). Apply-path class historical_expansion_repair stays 1/3 - A5 does not retroactively rewrite another engine's measurement.",
+    "status": "done"
    }
   ],
   "combined": {
@@ -181,7 +187,8 @@
    "A1: runtime-level (Wire the instant-learning DRT contract organ (semantic_fm_jit_organ_v1.compile_issue_to_contract, already exposed at the front door as five_organ_kernel.compile_issue) into cold-start binding. Fail-open, additive evidence only, zero model calls. This moves a dormant organ INTO the unified solve path; it is a unification action, not a factor claim.)",
    "A2: done \u2014 measured delta in receipt inputs",
    "A3: runtime-level (Close the compounding wire: _jit_recall (FM tree-gram soft match over our own verified-repair index, <=2 demos into the spine's prior_demonstrations) -> spine -> A2 lane only if the spine fails -> _jit_ingest crystallizes runner-verified repairs only, gated by memory_policy.can_write_memory(). No task name in any branch; recall/ingest fail-open except ingest requires READ_WRITE.)",
-   "A4: runtime-level (Widen the real distribution: pin 3 NEW real, unmodified, commit-pinned upstream repair tasks (boltons / more-itertools, MIT licenses already retained in fixtures) into a new expansion fixture set with the same PROVENANCE schema; measure the identical apply-verified repair path on them. tree_sitter_swe was investigated and DISQUALIFIED: its fixtures are synthetic parser test files (designed examples), which the standing rule forbids as parity tasks.)"
+   "A4: runtime-level (Widen the real distribution: pin 3 NEW real, unmodified, commit-pinned upstream repair tasks (boltons / more-itertools, MIT licenses already retained in fixtures) into a new expansion fixture set with the same PROVENANCE schema; measure the identical apply-verified repair path on them. tree_sitter_swe was investigated and DISQUALIFIED: its fixtures are synthetic parser test files (designed examples), which the standing rule forbids as parity tasks.)",
+   "A5: runtime-level (Idempotence-guard lane (canonical/swe_kernel/idempotence_guard_lane_v1.py): oracle-driven identity-echo guard synthesis for the complexity class A4 measured as the cold-repair synthesis gap. Parses f(V)==V obligations from the bound suite, derives generic predicates over the observed literals (common suffix sensitive/insensitive, membership), inserts an entry guard, and accepts ONLY when the full bound suite is green under zero-disk CoW overlay verification. Wired into the cold-start adapter as a third fail-closed fallback (spine -> A2 -> A5). No task name in any branch; stdlib-only.)"
   ],
   "plan_fail": false,
   "simulated_passed": {

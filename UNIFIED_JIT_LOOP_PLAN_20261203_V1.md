@@ -286,16 +286,33 @@ No protected path touched; no family flipped; no capability self-registered;
    borrowed the existing "n must be at least 0" guard) but cannot yet
    synthesize a brand-new branch. That is the measured complexity-class boundary
    for the next lane.
-4. **A5 candidate (next) — new-branch synthesis lane, pre-action math.** Target
-   class: repairs whose fix requires control flow absent from the file
-   (oracle-observed non-idempotent stripping; degenerate-parameter guards). The
-   lane may NEVER carry parity alone: even 2/2 on the expansion misses gives
-   Wilson95 lower 0.342 < 0.459, so it is capped like A2 (coverage widening +
-   in-sample strengthening, ≤1 capability slot). If it cannot synthesize a sound
-   guard verified by the oracle, it stays fail-closed and the gate re-fails the
-   plan — the A4 misses stand as the honest distribution until then. No task
-   name in any branch; stdlib-only (z3/sympy absent, K3=0).
-5. **Standing rule**: no wave ships without a gate receipt. The gate's exit
+4. **A5 — identity-echo guard lane — DONE, measured 2026-12-03.**
+   `canonical/swe_kernel/idempotence_guard_lane_v1.py` synthesizes entry guards
+   for the class "the oracle itself exhibits identity behavior on concrete
+   inputs" (`f(V) == V` obligations): parse obligations → derive generic
+   predicates over the observed literals (common suffix, case-sensitive then
+   insensitive, then membership) → insert → accept only when the FULL bound
+   suite is green under zero-disk CoW overlay verification. Wired into the
+   cold-start adapter as a third fail-closed fallback (spine → A2 → A5).
+   Measured: on the real A4 fixture `singularize_ss` the lane synthesizes the
+   GENERALIZED guard `word.lower().endswith('ss')` — converging on the upstream
+   human fix pattern derived independently from the oracle, not copied — and
+   the front door returns `PASS__IDENTITY_GUARD_LANE` at 7.8 s, 0 model calls,
+   JIT index ingested, independent oracle re-run green. The other two misses
+   fail closed (zero identity obligations: list-equality and `pytest.raises`
+   classes are out of scope by construction). 44/44 contract tests green. The
+   apply-path class stays 1/3 — A5 does not rewrite another engine's
+   measurement. Receipt: `FRONT_DOOR_EXPANSION_MEASURE_20261203_V1.json`.
+5. **A6 candidate (next) — raise-guard class.** Target: repairs the oracle
+   states as `assertRaisesRegex(ValueError, msg)` / `pytest.raises` obligations
+   (the `backoff_factor_one` degenerate-parameter case; note `chunked_negative_n`
+   shows vocabulary composition already works when the guard message exists
+   in-file — the apply engine repaired it). Pre-action math: same cap as A2/A5 —
+   1/1 gives Wilson95 lower 0.0615, 2/2 gives 0.342, both < 0.459, so the lane
+   can never carry parity alone; it is coverage widening only, ≤1 capability
+   slot, fail-closed, no task name in any branch. If it cannot synthesize a
+   sound raise verified by the oracle, the misses stand and the gate re-fails.
+6. **Standing rule**: no wave ships without a gate receipt. The gate's exit
    code is the plan's verdict. If the math says below frontier, the plan is
    redesigned before a single line of code — which is precisely what
    iterations 1→2 above demonstrate.

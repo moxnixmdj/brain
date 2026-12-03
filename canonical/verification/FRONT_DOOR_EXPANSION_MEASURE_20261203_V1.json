@@ -1,0 +1,32 @@
+[
+ {
+  "id": "singularize_ss",
+  "pass": true,
+  "status": "PASS__IDENTITY_GUARD_LANE",
+  "tier": "IDENTITY_GUARD_LANE",
+  "model_calls": 0,
+  "ingest": "JIT_INDEX_UPDATED",
+  "oracle_rc": 0,
+  "elapsed_s": 7.77
+ },
+ {
+  "id": "backoff_factor_one",
+  "pass": false,
+  "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+  "tier": "REPO_NATIVE_EXHAUSTED_FAIL_CLOSED",
+  "model_calls": 0,
+  "ingest": "NO_VERIFIED_REPAIR",
+  "oracle_rc": 1,
+  "elapsed_s": 7.51
+ },
+ {
+  "id": "chunked_negative_n",
+  "pass": false,
+  "status": "FAIL_CLOSED__REPO_NATIVE_EXHAUSTED",
+  "tier": "REPO_NATIVE_EXHAUSTED_FAIL_CLOSED",
+  "model_calls": 0,
+  "ingest": "NO_VERIFIED_REPAIR",
+  "oracle_rc": 1,
+  "elapsed_s": 25.14
+ }
+]
