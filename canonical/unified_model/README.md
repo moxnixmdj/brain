@@ -5,7 +5,7 @@ compiled into a single model.
 
 ```
 canonical/unified_model/BRAIN_UNIFIED_MODEL_V1.json
-model digest: 298ee0f8fce2235a266f81f422fee528c9d89c7bb10916552df1b3edb54b3ebe
+model digest: a8e2fee264314381df04d933f116165accca35dc95a4c98994eb0b71b03f5b04
 ```
 
 This is a **compiled projection**, not a new authority. It is a deterministic

@@ -33037,12 +33037,12 @@
   "bound_capabilities": 153,
   "capabilities": 462,
   "engines": 270,
-  "extended_source_index_modules": 707,
+  "extended_source_index_modules": 708,
   "federated_kernel_engines": 244,
   "harvested_admitted": 0,
-  "harvested_capabilities": 702,
+  "harvested_capabilities": 703,
   "harvested_contract_surfaces": 44,
-  "harvested_program_surfaces": 658,
+  "harvested_program_surfaces": 659,
   "knowledge_documents": 786,
   "promotion_callable": 31,
   "promotion_candidates": 849,
@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "67d8edef6251e4629e48c7ba9a07b6310069ca5960a4b173008ef052357fc99b"
+  "value": "a8e2fee264314381df04d933f116165accca35dc95a4c98994eb0b71b03f5b04"
  },
  "engines": [
   {
@@ -37817,7 +37817,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "run_bench",
     "source_path": "canonical/evaluation/frontier_bench_v1.py",
-    "source_sha256": "e9680eb5fe33b796502ca8ae8508516aa080cb41aaaced278879810d07d5f5df"
+    "source_sha256": "b12a3159b9c2e22807ffaf2a2f4c8e118375eeda8da33ef5659705100d0f0e1c"
    },
    "summary": "Held-out, oracle-judged capability benchmark: six capability classes generated from a seed, each judged by an independent oracle (BFS, program interpretation, disk state, a subprocess running the repaired repo's own tests), scoring the engine's behaviour and separately counting claims of success the oracle refutes.",
    "triggers": [
@@ -48470,6 +48470,44 @@
     "uses": 1,
     "v1": 1,
     "vault": 1
+   },
+   "tree": "canonical/tools"
+  },
+  {
+   "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
+   "id": "ext_source:canonical/tools/fresh_truth_all_instruments_v1.py",
+   "imported_by_count": 0,
+   "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/tools/fresh_truth_all_instruments_v1.py",
+   "sha256": "27cac8eb0e76c67c192abe65c7fdf13b5ef320e5aa45c5895d74fcd3438769f9",
+   "summary": "FRESH TRUTH IN ONE COMMAND — runs every honest instrument in this repo, in order, and prints the numbers.",
+   "symbol_count": 2,
+   "symbols": [
+    "_run",
+    "main"
+   ],
+   "terms": {
+    "all": 1,
+    "canonical": 1,
+    "command": 1,
+    "every": 1,
+    "fresh": 2,
+    "honest": 1,
+    "instrument": 1,
+    "instruments": 1,
+    "main": 1,
+    "numbers": 1,
+    "one": 1,
+    "order": 1,
+    "prints": 1,
+    "repo": 1,
+    "run": 1,
+    "runs": 1,
+    "tools": 1,
+    "truth": 2,
+    "v1": 1
    },
    "tree": "canonical/tools"
   },
@@ -93613,7 +93651,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/evaluation/frontier_bench_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "e9680eb5fe33b796502ca8ae8508516aa080cb41aaaced278879810d07d5f5df",
+   "sha256": "b12a3159b9c2e22807ffaf2a2f4c8e118375eeda8da33ef5659705100d0f0e1c",
    "summary": "Wave 40 — `FRONTIER_BENCH_V1`: a held-out, oracle-judged capability benchmark.",
    "triggers": [
     "frontier",
@@ -101395,6 +101433,29 @@
     "frames",
     "cross",
     "machines"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": false,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
+   "id": "canonical.tools.fresh_truth_all_instruments_v1.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/tools/fresh_truth_all_instruments_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "27cac8eb0e76c67c192abe65c7fdf13b5ef320e5aa45c5895d74fcd3438769f9",
+   "summary": "FRESH TRUTH IN ONE COMMAND — runs every honest instrument in this repo, in order, and prints the numbers.",
+   "triggers": [
+    "fresh",
+    "truth",
+    "all",
+    "instruments"
    ]
   },
   {
@@ -170928,10 +170989,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2565,
+  "included_source_count": 2566,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "013b26e89dd794465c7eb439e624e162f53a7daaf9f698d0691fb8cdf95eadc2"
+  "source_tree_digest": "ea3c2816a91042fdbc14239644d4c8f6f11ac3d7361f8595794dfe9e9528810b"
  },
  "research_index": [
   {

@@ -1406,4 +1406,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover
+    # Running this file as a script (the documented usage) puts *this directory*
+    # on sys.path, not the repository root, so every `canonical.*` import inside
+    # the system under test fails with ModuleNotFoundError and the whole bench
+    # reports ERROR. Put the root back so the documented CLI measures the engine
+    # instead of measuring the interpreter's import path. Measured 2026-12-03:
+    # script invocation went 0/21 (21 ModuleNotFoundError) -> 21/21, identical
+    # to `python3 -m canonical.evaluation.frontier_bench_v1`. No scored value
+    # changes; only the import path does.
+    import sys as _sys
+
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     raise SystemExit(main())
