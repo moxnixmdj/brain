@@ -1455,6 +1455,7 @@
   "from_shell_full_file": "fails 5/5 at line 330 (replay hit is True)",
   "state_at_failing_lookup": "store has 0 rows and generation 0 -- recall correctly finds nothing",
   "conclusion": "defect is on the WRITE side of teach-then-replay, order/timing dependent, not a recall/semantics failure; a lesson reported as crystallized can be absent for the next process",
-  "why_it_matters": "the whole plan (protocol operators + instant learning) rests on this store"
+  "why_it_matters": "the whole plan (protocol operators + instant learning) rests on this store",
+  "failing_run_shape": "exactly one store open in the failing run (the teach); passing runs open twice (teach + replay). The replay never consults the store."
  }
 }
