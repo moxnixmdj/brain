@@ -279,7 +279,23 @@ No protected path touched; no family flipped; no capability self-registered;
    combined real-task class is now **8/10**, point estimate dropped 1.0 → 0.8,
    Wilson95 lower **0.4902 ≥ 0.459** — `COMBINED_PARITY_PASS` still holds,
    with less headroom, which is the point of widening. Gate re-run **GATE_PASS**.
-4. **Standing rule**: no wave ships without a gate receipt. The gate's exit
+   Budget probe (same day): tripling `mutations_per_file` (24→72) plus wider
+   pair/guided/control budgets leaves both misses failing (38.1 s / 54.4 s,
+   searches=1, applied=false) — the boundary is a **synthesis gap, not a budget
+   gap**: the cold repair composes fixes from in-file vocabulary (`chunked`
+   borrowed the existing "n must be at least 0" guard) but cannot yet
+   synthesize a brand-new branch. That is the measured complexity-class boundary
+   for the next lane.
+4. **A5 candidate (next) — new-branch synthesis lane, pre-action math.** Target
+   class: repairs whose fix requires control flow absent from the file
+   (oracle-observed non-idempotent stripping; degenerate-parameter guards). The
+   lane may NEVER carry parity alone: even 2/2 on the expansion misses gives
+   Wilson95 lower 0.342 < 0.459, so it is capped like A2 (coverage widening +
+   in-sample strengthening, ≤1 capability slot). If it cannot synthesize a sound
+   guard verified by the oracle, it stays fail-closed and the gate re-fails the
+   plan — the A4 misses stand as the honest distribution until then. No task
+   name in any branch; stdlib-only (z3/sympy absent, K3=0).
+5. **Standing rule**: no wave ships without a gate receipt. The gate's exit
    code is the plan's verdict. If the math says below frontier, the plan is
    redesigned before a single line of code — which is precisely what
    iterations 1→2 above demonstrate.
