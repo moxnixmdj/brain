@@ -1,0 +1,124 @@
+{
+ "authority": "NONE__PRODUCER_RUN_SANDBOX_MEASUREMENT",
+ "axes": {
+  "arc_agi_2": {
+   "frontier_source": "ARC Prize 2026 Kaggle medal zone ~33, winner 88.06; retrieved 2026-12-03",
+   "frontier_target": 33.0,
+   "rule": "unknown is not competitive; forfeited axes are never cited as wins",
+   "verdict": "FORFEIT_NO_RUNNER_ON_DISK"
+  },
+  "dependency_memory": {
+   "bench_verdict": "BENCH_COMPLETE__DEPENDENCY_MEMORY_AHEAD",
+   "elapsed_ms": 5.34,
+   "false_success_claims": 0,
+   "frontier_cas": 0.03,
+   "frontier_source": "arXiv 2605.12477, mean across six systems (repo CAPABILITY_VS_FRONTIER 2026-11-26)",
+   "instances": 36,
+   "model_calls": 0,
+   "note": "36 instances chosen in-repo; frontier numbers are error rates on their harness \u2014 not like-for-like, reported side by side",
+   "ours_pass_rate": 1.0,
+   "spend_usd": 0.0,
+   "verdict": "AHEAD__ON_A_SMALL_SAMPLE_WE_OWN_THE_MECHANISM"
+  },
+  "historical_real_repairs_design": {
+   "N": 4,
+   "note": "the gold upstream patches pass 4/4 on the same oracle, so the corpus is solvable; the gap is lesson-family coverage, reported as such",
+   "p_real_direct": 0.5,
+   "repaired": [
+    "bits_capacity",
+    "unit_boundary"
+   ],
+   "unverifiable": [],
+   "verdict": "MEASURED__DESIGN_ARM_NEVER_ALONE",
+   "verdicts": {
+    "bits_capacity": "REPAIRED",
+    "chunked_even_zero": "FIRED_AND_NOT_REPAIRED_WITHIN_BUDGET",
+    "ichunked_zero": "FIRED_AND_NOT_REPAIRED_WITHIN_BUDGET",
+    "unit_boundary": "REPAIRED"
+   }
+  },
+  "hle": {
+   "frontier_source": "benchmark tracker Nov 2026 (Fable 5.2)",
+   "frontier_target": 73.2,
+   "rule": "unknown is not competitive; forfeited axes are never cited as wins",
+   "verdict": "FORFEIT_NO_RUNNER_ON_DISK"
+  },
+  "longmemeval_conversational": {
+   "frontier_source": "Agent Zero Memory arXiv 2608.29606; Mem0 platform 94.4 self-reported; independent audits much lower \u2014 retrieved 2026-12-03",
+   "frontier_target": 95.6,
+   "rule": "unknown is not competitive; forfeited axes are never cited as wins",
+   "verdict": "FORFEIT_NO_RUNNER_ON_DISK"
+  },
+  "osworld_2_1_binary": {
+   "frontier_source": "Scholar Compass OSWorld 2.1 board (Opus 5.5 max), Oct-Nov 2026",
+   "frontier_target": 48.7,
+   "rule": "unknown is not competitive; forfeited axes are never cited as wins",
+   "verdict": "FORFEIT_NO_RUNNER_ON_DISK"
+  },
+  "swe_blind_quixbugs": {
+   "note": "the fresh full run was launched 2026-12-03 and writes this receipt on completion",
+   "path": "/home/user/brain/canonical/verification/QUIXBUGS_REPAIR_SOLVER_FRESH_20261203_V1.json",
+   "verdict": "FORFEIT__FORFEIT_NO_FRESH_RECEIPT"
+  },
+  "terminal_bench_4_0": {
+   "frontier_source": "mini-swe-agent board (Fable 5.2 / Opus 5.5), Nov 2026; repo CAPABILITY_VS_FRONTIER 2026-11-26",
+   "frontier_target": 65.15,
+   "rule": "unknown is not competitive; forfeited axes are never cited as wins",
+   "verdict": "FORFEIT_NO_RUNNER_ON_DISK"
+  }
+ },
+ "environment": {
+  "processors": 2,
+  "pytest_present": true,
+  "python": "3.11.2",
+  "sympy_present": false,
+  "z3_present": false
+ },
+ "generated_utc": "2026-12-03T20:22:23Z",
+ "inputs_sha256": {
+  "gate_tool": "6a2f3d2fdc0277c410a3745a183aa4b0b5ad54778bb5295785f3aa5d70a9b56d",
+  "quixbugs_receipt": null
+ },
+ "model_calls": 0,
+ "plan_verdict": "NO_BEHIND_AXIS_IN_THIS_RUN",
+ "rules_enforced": {
+  "rule_1_law_of_total_probability": "denominator = all real tasks; product vs direct consistency checked",
+  "rule_2_anti_template_lint": {
+   "hits": {},
+   "modules_scanned": 8,
+   "status": "CLEAN"
+  },
+  "rule_3_blind_split": "design examples reported separately; QuixBugs is the blind split",
+  "rule_4_outcomes_or_nothing": "import/wired counts contribute 0 to every factor",
+  "rule_5_freshness": "max age 24.0h; stale axes are FORFEIT_STALE",
+  "rule_6_aspiration_excluded": {
+   "counted": [],
+   "counted_actions": 0,
+   "excluded_as_aspirational": [
+    {
+     "action": "wire_retained_learning_into_unified_solve_path",
+     "why": "not marked measured \u2014 contribution 0"
+    },
+    {
+     "action": "zero_guard_lesson_family",
+     "why": "not marked measured \u2014 contribution 0"
+    },
+    {
+     "action": "jit_knowledge_at_task_time",
+     "why": "not marked measured \u2014 contribution 0"
+    },
+    {
+     "action": "escalation_minimal_neural_mutation_operator",
+     "why": "not marked measured \u2014 contribution 0"
+    },
+    {
+     "action": "regression_guard_neighbor_tests",
+     "why": "not marked measured \u2014 contribution 0"
+    }
+   ],
+   "status": "APPLIED"
+  }
+ },
+ "schema": "PROJECT_BRAIN_PRE_ACTION_MATH_GATE_PHASE13_V1",
+ "spend_usd": 0.0
+}

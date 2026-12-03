@@ -1,0 +1,58 @@
+{
+ "schema": "PROJECT_BRAIN_PHASE13_PLAN_EFFECTS_V1",
+ "authority": "NONE__PRE_ACTION_PLAN__ASPIRATION_CONTRIBUTES_ZERO",
+ "created_utc": "2026-12-03T00:00:00Z",
+ "rule": "An action counts in the gate math only when measured=true AND the evidence axis was freshly measured in the same gate run. Everything below contributes 0 until then. This is RULE 6 of canonical/tools/pre_action_math_gate_phase13_v1.py.",
+ "actions": [
+  {
+   "action": "wire_retained_learning_into_unified_solve_path",
+   "mechanism": "The production solver already asks RetainedRepairSession for a proposal before searching and crystallizes lessons after a verified repair (quixbugs harness proves both). The action is to make that the DEFAULT of the unified model's code-repair fast path and to crystallize EVERY verified repair, not only solver successes.",
+   "measured": false,
+   "evidence": {
+    "axis": "swe_blind_quixbugs",
+    "field": "instant_learning.marginal_points"
+   },
+   "measurement_that_would_count_it": "fresh QUIXBUGS_REPAIR_SOLVER_FRESH receipt: the other_fixes arm delta (what_the_lessons_added) and same_bug_again retention seconds"
+  },
+  {
+   "action": "zero_guard_lesson_family",
+   "mechanism": "The two unrepaired historical commits (ichunked_zero, chunked_even_zero) fail because the taught lesson family is operator-swap only while their defect class is a missing zero/empty guard. The crystallizer and scope-acquisition organs already exist; the family must be induced from search-VERIFIED repairs of that class and its applicability measured before it counts.",
+   "measured": false,
+   "evidence": {
+    "axis": "historical_real_repairs_design",
+    "field": "repaired"
+   },
+   "measurement_that_would_count_it": "historical arm re-run showing ichunked_zero/chunked_even_zero REPAIRED after being taught from a search-verified zero-guard repair, judged by their own upstream tests"
+  },
+  {
+   "action": "jit_knowledge_at_task_time",
+   "mechanism": "jit_knowledge_v1 already resolves github/pypi/npm with a >=2-independent-sources completeness gate. At task time it fetches upstream tests/docs and feeds them as ReFazer*-style disambiguating additional inputs (published recall 99.94% with 1 example + 1 additional input, ACM TOSEM 2020).",
+   "measured": false,
+   "evidence": {
+    "axis": "swe_blind_quixbugs",
+    "field": "cold.p_real_direct"
+   },
+   "measurement_that_would_count_it": "blind-split run with JIT-fetched upstream tests as additional inputs vs without, same budget"
+  },
+  {
+   "action": "escalation_minimal_neural_mutation_operator",
+   "mechanism": "For axes where the zero-model coverage ceiling is provably below the frontier, the smallest PROVEN acquisition, never a built model: a ~3.8-4B grammar-constrained local checkpoint (Phi-4-mini MIT / Qwen3-4B-2507 Apache / Gemma 4 E4B) or a $0.10-per-task API as the mutation operator inside the verified search loop (the AlphaEvolve/FunSearch pattern; TinyAgent showed a fine-tuned 1.1B matches GPT-4-Turbo on function-call plans 78.9 vs 79.1). This sandbox has no GPU: the axis stays FORFEIT here and the escalation is documented, not claimed.",
+   "measured": false,
+   "evidence": {
+    "axis": "swe_blind_quixbugs",
+    "field": "cold.coverage_P_x_in_G"
+   },
+   "measurement_that_would_count_it": "a substrate with the checkpoint (or API budget) plus a blind-split coverage delta; until then contribution 0 by RULE 6"
+  },
+  {
+   "action": "regression_guard_neighbor_tests",
+   "mechanism": "Soundness factor: a repair claim must also pass neighbor tests in the same project (72% of candidate patches break a neighboring test per WHERE_THE_SWE_BENCH_LOSS_IS). The quixbugs arm already re-checks with a fresh oracle; multi-file fixtures extend it.",
+   "measured": false,
+   "evidence": {
+    "axis": "swe_blind_quixbugs",
+    "field": "cold.soundness_P_sound_given_found"
+   },
+   "measurement_that_would_count_it": "soundness measured on a multi-file real fixture with a neighbor suite, not on single-file programs"
+  }
+ ]
+}
