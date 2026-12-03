@@ -1,0 +1,144 @@
+{
+  "cases": [
+    {
+      "before_commit": "55dfe5077bcb5fa76611b5f2a557ea6c442ad87c",
+      "commit_subject": "fix(strutils): stop singularize() mangling words ending in 'ss'",
+      "files": [
+        {
+          "commit": "1e61524a798ea73632029a013a7686036d5c126f",
+          "local_file": "singularize_ss/after.py",
+          "sha256": "73410b87fff239a59d0225d35d184b612bc12eb97e363fd0e452c088f62c4caa",
+          "source_url": "https://github.com/mahmoud/boltons/blob/1e61524a798ea73632029a013a7686036d5c126f/boltons/strutils.py"
+        },
+        {
+          "commit": "55dfe5077bcb5fa76611b5f2a557ea6c442ad87c",
+          "local_file": "singularize_ss/before.py",
+          "sha256": "750672889e90fbf924d874092202f9b56fb3693f08a446391feaa0d1faa62c08",
+          "source_url": "https://github.com/mahmoud/boltons/blob/55dfe5077bcb5fa76611b5f2a557ea6c442ad87c/boltons/strutils.py"
+        },
+        {
+          "commit": "1e61524a798ea73632029a013a7686036d5c126f",
+          "local_file": "singularize_ss/upstream_tests.txt",
+          "sha256": "4ed851bc5548465032d18b35032c680e97488c18430a5514ab3079076cbe2b97",
+          "source_url": "https://github.com/mahmoud/boltons/blob/1e61524a798ea73632029a013a7686036d5c126f/tests/test_strutils.py"
+        }
+      ],
+      "fixed_commit": "1e61524a798ea73632029a013a7686036d5c126f",
+      "id": "singularize_ss",
+      "imports": "from boltons import strutils\n",
+      "package": "boltons",
+      "repository": "https://github.com/mahmoud/boltons",
+      "selected_test": "test_singularize_double_s",
+      "selected_test_kind": "function",
+      "source_path": "boltons/strutils.py",
+      "upstream_test_path": "tests/test_strutils.py"
+    },
+    {
+      "before_commit": "57cb026b7f47cd2765a0d5acdc83849ed5f1f6a3",
+      "commit_subject": "fix: backoff_iter with factor=1.0 and no count raised ZeroDivisionError",
+      "files": [
+        {
+          "commit": "ead236e278ca0466bf468de746b5960fb12d7e5b",
+          "local_file": "backoff_factor_one/after.py",
+          "sha256": "77ec0e8d53b060f236d06f7c3c8ed107d34818dd8cf1b2a6b986bdea1167effe",
+          "source_url": "https://github.com/mahmoud/boltons/blob/ead236e278ca0466bf468de746b5960fb12d7e5b/boltons/iterutils.py"
+        },
+        {
+          "commit": "57cb026b7f47cd2765a0d5acdc83849ed5f1f6a3",
+          "local_file": "backoff_factor_one/before.py",
+          "sha256": "c5cf8da7231fcb72f14f7f5507ff7c0b8778e5c495d69c596c4eb2ef48e8cfda",
+          "source_url": "https://github.com/mahmoud/boltons/blob/57cb026b7f47cd2765a0d5acdc83849ed5f1f6a3/boltons/iterutils.py"
+        },
+        {
+          "commit": "ead236e278ca0466bf468de746b5960fb12d7e5b",
+          "local_file": "backoff_factor_one/upstream_tests.txt",
+          "sha256": "6c83252c6bbb40a2873c01bfdc928d88091650fe77a90d3774df5e4c64a7aea9",
+          "source_url": "https://github.com/mahmoud/boltons/blob/ead236e278ca0466bf468de746b5960fb12d7e5b/tests/test_iterutils.py"
+        }
+      ],
+      "fixed_commit": "ead236e278ca0466bf468de746b5960fb12d7e5b",
+      "id": "backoff_factor_one",
+      "imports": "import pytest\n",
+      "package": "boltons",
+      "repository": "https://github.com/mahmoud/boltons",
+      "selected_test": "test_backoff_constant_factor",
+      "selected_test_kind": "function",
+      "source_path": "boltons/iterutils.py",
+      "upstream_test_path": "tests/test_iterutils.py"
+    },
+    {
+      "before_commit": "516f0a80fb7c2c8562dbb5e318fc2a3d44f4171f",
+      "commit_subject": "Raise a clear ValueError for negative n in chunked()",
+      "files": [
+        {
+          "commit": "0e6acdf9b60765ecf9634d6f5c132ac1bebc616b",
+          "local_file": "chunked_negative_n/after.py",
+          "sha256": "f38c2e81f79e9c4ad8d39117f9482e651d616ea1af03b6bcf632208d646d7a95",
+          "source_url": "https://github.com/more-itertools/more-itertools/blob/0e6acdf9b60765ecf9634d6f5c132ac1bebc616b/more_itertools/more.py"
+        },
+        {
+          "commit": "516f0a80fb7c2c8562dbb5e318fc2a3d44f4171f",
+          "local_file": "chunked_negative_n/before.py",
+          "sha256": "827609e371810d962a4284ee25269d204f50e2b3d35f4c8133207bc45a7d83df",
+          "source_url": "https://github.com/more-itertools/more-itertools/blob/516f0a80fb7c2c8562dbb5e318fc2a3d44f4171f/more_itertools/more.py"
+        },
+        {
+          "commit": "516f0a80fb7c2c8562dbb5e318fc2a3d44f4171f",
+          "local_file": "chunked_negative_n/support/__init__.py",
+          "sha256": "19cb2d318e8d45eb7d56136a55f1452c9469d21597571c31d752aa8232a2c07b",
+          "source_url": "https://github.com/more-itertools/more-itertools/blob/516f0a80fb7c2c8562dbb5e318fc2a3d44f4171f/tests/test_more.py"
+        },
+        {
+          "commit": "516f0a80fb7c2c8562dbb5e318fc2a3d44f4171f",
+          "local_file": "chunked_negative_n/support/recipes.py",
+          "sha256": "758a5be1d80902b919e7f0c1425bddff1d1646619878a3a2e4994deb039917f8",
+          "source_url": "https://github.com/more-itertools/more-itertools/blob/516f0a80fb7c2c8562dbb5e318fc2a3d44f4171f/tests/test_more.py"
+        },
+        {
+          "commit": "0e6acdf9b60765ecf9634d6f5c132ac1bebc616b",
+          "local_file": "chunked_negative_n/upstream_tests.txt",
+          "sha256": "9f6f983edc05270656495964cab5031305a418008877f38e5ea7b9ca76a6b138",
+          "source_url": "https://github.com/more-itertools/more-itertools/blob/0e6acdf9b60765ecf9634d6f5c132ac1bebc616b/tests/test_more.py"
+        }
+      ],
+      "fixed_commit": "0e6acdf9b60765ecf9634d6f5c132ac1bebc616b",
+      "id": "chunked_negative_n",
+      "imports": "import more_itertools as mi\n",
+      "package": "more_itertools",
+      "repository": "https://github.com/more-itertools/more-itertools",
+      "selected_test": "ChunkedTests.test_negative",
+      "selected_test_kind": "method",
+      "source_path": "more_itertools/more.py",
+      "upstream_test_path": "tests/test_more.py"
+    }
+  ],
+  "disqualified_candidates": [
+    {
+      "commit": "40a7b47c6e",
+      "id": "bits_as_list",
+      "reason": "full upstream test file at the fix commit PASSES against the pre-fix source; the commit's test changes do not witness the bug (verified locally, rc=0 both arms)"
+    }
+  ],
+  "produced_at": "2026-12-03",
+  "produced_by": "A4 distribution widening; every task a real unmodified upstream bug-fix commit (no injected bugs, no designed examples)",
+  "qualification_rule": "selected upstream test body must FAIL against before.py at before_commit and PASS against after.py at fixed_commit; bodies extracted unchanged via AST; class methods re-indented into a unittest.TestCase wrapper (only dependency imports repackaged)",
+  "schema": "PINNED_HISTORICAL_REPAIR_EXPANSION_V1",
+  "witness_verification": {
+    "python": "3.11 (venv pytest)",
+    "recorded": {
+      "backoff_factor_one": {
+        "after_rc": 0,
+        "before_rc": 1
+      },
+      "chunked_negative_n": {
+        "after_rc": 0,
+        "before_rc": 1
+      },
+      "singularize_ss": {
+        "after_rc": 0,
+        "before_rc": 1
+      }
+    },
+    "verified_at": "2026-12-03"
+  }
+}

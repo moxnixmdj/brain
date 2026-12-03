@@ -258,10 +258,27 @@ No protected path touched; no family flipped; no capability self-registered;
    but the *measurable* compounding delta needs a second-family task where the
    store actually changes the outcome; that is folded into A4's distribution
    widening rather than claimed now.
-3. **A4 — widen the real distribution (next)**: pin more real upstream tasks
-   on disk (the `tree_sitter_swe` polyglot fixtures are the next candidate) so
-   the parity bound tightens from 0.646 toward the point estimate; every added
-   task must be a real unmodified commit-pinned bug, never a design example.
+3. **A4 — widen the real distribution — DONE, measured 2026-12-03.**
+   `tree_sitter_swe` was investigated first and **disqualified**: its fixtures
+   are synthetic parser-test files (designed examples), which the standing rule
+   forbids as parity tasks. A third boltons candidate (`bits_as_list`,
+   `40a7b47c6e`) was disqualified during sourcing: the full upstream test file
+   at the fix commit passes against the pre-fix source, so its test changes do
+   not witness the bug. Three NEW real commit-pinned tasks were pinned instead
+   (`canonical/tests/fixtures/historical_repair_expansion_v1/`, MIT licenses
+   retained, PROVENANCE schema mirrors the historical set): `singularize_ss`
+   (boltons `1e61524a79`), `backoff_factor_one` (boltons `ead236e278`),
+   `chunked_negative_n` (more-itertools `0e6acdf9b6`). Every fixture is
+   self-auditing: the selected unchanged upstream test body must fail against
+   `before.py` and pass against `after.py` (witness tests re-verify on every
+   run; 7/7 contract tests green). Measured cold with the identical
+   apply-verified machinery: **1/3 repaired** — `chunked_negative_n` composed
+   the in-file "n must be at least 0" guard vocabulary; the two boltons fixes
+   require a new branch the mutation search did not synthesize. Receipt:
+   `HISTORICAL_EXPANSION_MEASURE_20261203_V1.json`. Honest consequence: the
+   combined real-task class is now **8/10**, point estimate dropped 1.0 → 0.8,
+   Wilson95 lower **0.4902 ≥ 0.459** — `COMBINED_PARITY_PASS` still holds,
+   with less headroom, which is the point of widening. Gate re-run **GATE_PASS**.
 4. **Standing rule**: no wave ships without a gate receipt. The gate's exit
    code is the plan's verdict. If the math says below frontier, the plan is
    redesigned before a single line of code — which is precisely what

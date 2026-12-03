@@ -54,6 +54,27 @@
    "verdict": "IN_SAMPLE__NO_PARITY_ALONE",
    "wilson95_lower": 0.5101
   },
+  "historical_expansion_repair": {
+   "class": "historical_expansion_repair",
+   "domain": "swe_uncontaminated_repair",
+   "evidence": "canonical/tools/measure_historical_expansion_v1.py -> canonical/verification/HISTORICAL_EXPANSION_MEASURE_20261203_V1.json (2026-12-03): cold apply-verified repair, identical machinery to the historical class. chunked_negative_n (more-itertools 0e6acdf9b6) REPAIRED+applied, corpus rc 0; singularize_ss (boltons 1e61524a79) and backoff_factor_one (boltons ead236e278) NOT repaired within the mutation budget (searches=1, applied=false, tests untouched). Witness tests prove each fixture fails-before/passes-after, so the two misses are capability gaps, not fixture bugs. Selection was non-random (small self-contained upstream fixes); not a benchmark score. 7/7 pytest contract tests green in test_historical_repair_expansion_v1.py.",
+   "factors_measured": true,
+   "freshness": "FRESH",
+   "frontier_source": "https://agentmarketcap.ai/blog/2026/04/09/swe-bench-verified-progress-timeline-2023-2026",
+   "frontier_target": 0.459,
+   "in_sample": false,
+   "measured_at": "2026-12-03T02:40:00",
+   "p_coverage": 1.0,
+   "p_reachability": 0.3333,
+   "p_real": 0.3333,
+   "p_soundness": 1.0,
+   "parity_claim": false,
+   "passed": 1,
+   "point_estimate": 0.3333,
+   "tasks": 3,
+   "verdict": "BELOW_TARGET",
+   "wilson95_lower": 0.0615
+  },
   "historical_upstream_repair": {
    "class": "historical_upstream_repair",
    "domain": "swe_uncontaminated_repair",
@@ -100,7 +121,7 @@
   }
  },
  "formula": "P_real = P(coverage) * P(reachability|budget) * P(soundness|found)",
- "measured_at": "2026-12-03T01:32:12",
+ "measured_at": "2026-12-03T01:39:40",
  "model_calls": 0,
  "non_claims": [
   "NOT_A_BENCHMARK_SCORE__SANDBOX_MEASUREMENT_ON_ON_DISK_TASKS_ONLY",
@@ -134,28 +155,38 @@
     "id": "A3",
     "measured": "4/4 probes green in test_identity_injection_lane_and_jit_compounding_v1.py (recall feeds the spine; spine pass records no ingest; lane pass ingests; unseen case fails closed). 0 model calls. Honest note: the seeded-vs-empty held-out ablation delta is still true/true on this fixture set - the wire is in, but the measurable compounding delta needs a second-family task where the store changes the outcome; folded into A4 rather than claimed now.",
     "status": "done"
+   },
+   {
+    "description": "Widen the real distribution: pin 3 NEW real, unmodified, commit-pinned upstream repair tasks (boltons / more-itertools, MIT licenses already retained in fixtures) into a new expansion fixture set with the same PROVENANCE schema; measure the identical apply-verified repair path on them. tree_sitter_swe was investigated and DISQUALIFIED: its fixtures are synthetic parser test files (designed examples), which the standing rule forbids as parity tasks.",
+    "id": "A4",
+    "measured": "3 new real commit-pinned tasks pinned and measured: 1/3 repaired (chunked_negative_n), 2/3 not repaired within budget (singularize_ss, backoff_factor_one). Witnesses prove fixture validity; misses are capability gaps. Combined real-task class 8/10, Wilson95 lower 0.4902 >= 0.459; point estimate honestly dropped 1.0 -> 0.8. bits_as_list disqualified during sourcing (upstream tests pass against pre-fix source). Receipt: HISTORICAL_EXPANSION_MEASURE_20261203_V1.json; 7/7 contract tests green.",
+    "pre_action_math": "Combined real-task class is 7/7 (wilson95 lower 0.6457, target 0.459). Adding 3 real tasks: 10/10 -> lower 0.7225; 9/10 -> 0.5959; 8/10 -> 0.4902; 7/10 -> 0.3968 < 0.459. So A4 can LOWER the combined bound below target if fewer than 8/10 pass. That is the point: MISSION_STATUS records 0/2 on unseen commits, so the honest expectation is a real risk of failure, and the result is reported either way. No class/factor claim is attached (this is a distribution-widening measurement action, not a capability claim).",
+    "status": "done"
    }
   ],
   "combined": {
    "frontier_target": 0.459,
    "members": [
     "historical_upstream_repair",
-    "retained_upstream_repair"
+    "retained_upstream_repair",
+    "historical_expansion_repair"
    ],
-   "passed_post_plan": 7,
-   "point_estimate": 1.0,
-   "tasks": 7,
+   "passed_post_plan": 8,
+   "point_estimate": 0.8,
+   "tasks": 10,
    "verdict": "COMBINED_PARITY_PASS",
-   "wilson95_lower": 0.6457
+   "wilson95_lower": 0.4902
   },
   "notes": [
    "A1: runtime-level (Wire the instant-learning DRT contract organ (semantic_fm_jit_organ_v1.compile_issue_to_contract, already exposed at the front door as five_organ_kernel.compile_issue) into cold-start binding. Fail-open, additive evidence only, zero model calls. This moves a dormant organ INTO the unified solve path; it is a unification action, not a factor claim.)",
    "A2: done \u2014 measured delta in receipt inputs",
-   "A3: runtime-level (Close the compounding wire: _jit_recall (FM tree-gram soft match over our own verified-repair index, <=2 demos into the spine's prior_demonstrations) -> spine -> A2 lane only if the spine fails -> _jit_ingest crystallizes runner-verified repairs only, gated by memory_policy.can_write_memory(). No task name in any branch; recall/ingest fail-open except ingest requires READ_WRITE.)"
+   "A3: runtime-level (Close the compounding wire: _jit_recall (FM tree-gram soft match over our own verified-repair index, <=2 demos into the spine's prior_demonstrations) -> spine -> A2 lane only if the spine fails -> _jit_ingest crystallizes runner-verified repairs only, gated by memory_policy.can_write_memory(). No task name in any branch; recall/ingest fail-open except ingest requires READ_WRITE.)",
+   "A4: runtime-level (Widen the real distribution: pin 3 NEW real, unmodified, commit-pinned upstream repair tasks (boltons / more-itertools, MIT licenses already retained in fixtures) into a new expansion fixture set with the same PROVENANCE schema; measure the identical apply-verified repair path on them. tree_sitter_swe was investigated and DISQUALIFIED: its fixtures are synthetic parser test files (designed examples), which the standing rule forbids as parity tasks.)"
   ],
   "plan_fail": false,
   "simulated_passed": {
    "cold_start_local_repair": 4,
+   "historical_expansion_repair": 1,
    "historical_upstream_repair": 4,
    "retained_upstream_repair": 3
   }

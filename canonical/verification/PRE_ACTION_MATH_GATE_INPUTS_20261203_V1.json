@@ -21,6 +21,13 @@
       "id": "A3",
       "measured": "4/4 probes green in test_identity_injection_lane_and_jit_compounding_v1.py (recall feeds the spine; spine pass records no ingest; lane pass ingests; unseen case fails closed). 0 model calls. Honest note: the seeded-vs-empty held-out ablation delta is still true/true on this fixture set - the wire is in, but the measurable compounding delta needs a second-family task where the store changes the outcome; folded into A4 rather than claimed now.",
       "status": "done"
+    },
+    {
+      "description": "Widen the real distribution: pin 3 NEW real, unmodified, commit-pinned upstream repair tasks (boltons / more-itertools, MIT licenses already retained in fixtures) into a new expansion fixture set with the same PROVENANCE schema; measure the identical apply-verified repair path on them. tree_sitter_swe was investigated and DISQUALIFIED: its fixtures are synthetic parser test files (designed examples), which the standing rule forbids as parity tasks.",
+      "id": "A4",
+      "measured": "3 new real commit-pinned tasks pinned and measured: 1/3 repaired (chunked_negative_n), 2/3 not repaired within budget (singularize_ss, backoff_factor_one). Witnesses prove fixture validity; misses are capability gaps. Combined real-task class 8/10, Wilson95 lower 0.4902 >= 0.459; point estimate honestly dropped 1.0 -> 0.8. bits_as_list disqualified during sourcing (upstream tests pass against pre-fix source). Receipt: HISTORICAL_EXPANSION_MEASURE_20261203_V1.json; 7/7 contract tests green.",
+      "pre_action_math": "Combined real-task class is 7/7 (wilson95 lower 0.6457, target 0.459). Adding 3 real tasks: 10/10 -> lower 0.7225; 9/10 -> 0.5959; 8/10 -> 0.4902; 7/10 -> 0.3968 < 0.459. So A4 can LOWER the combined bound below target if fewer than 8/10 pass. That is the point: MISSION_STATUS records 0/2 on unseen commits, so the honest expectation is a real risk of failure, and the result is reported either way. No class/factor claim is attached (this is a distribution-widening measurement action, not a capability claim).",
+      "status": "done"
     }
   ],
   "blocked_classes": {
@@ -53,6 +60,31 @@
       ],
       "tasks": 4
     },
+    "historical_expansion_repair": {
+      "domain": "swe_uncontaminated_repair",
+      "evidence": "canonical/tools/measure_historical_expansion_v1.py -> canonical/verification/HISTORICAL_EXPANSION_MEASURE_20261203_V1.json (2026-12-03): cold apply-verified repair, identical machinery to the historical class. chunked_negative_n (more-itertools 0e6acdf9b6) REPAIRED+applied, corpus rc 0; singularize_ss (boltons 1e61524a79) and backoff_factor_one (boltons ead236e278) NOT repaired within the mutation budget (searches=1, applied=false, tests untouched). Witness tests prove each fixture fails-before/passes-after, so the two misses are capability gaps, not fixture bugs. Selection was non-random (small self-contained upstream fixes); not a benchmark score. 7/7 pytest contract tests green in test_historical_repair_expansion_v1.py.",
+      "factor_definitions": {
+        "coverage": "oracle covers the bug: witness tests fail-before/pass-after on every case (3/3)",
+        "reachability": "repair found within budget: 1 of 3 (chunked_negative_n composed the in-file \"n must be at least 0\" guard vocabulary; the two boltons fixes require a new branch the mutation search did not synthesize)",
+        "soundness": "applied only when oracle-verified: 1/1 applied repairs re-verified (corpus rc 0); no false greens"
+      },
+      "factors": {
+        "coverage": 1.0,
+        "reachability": 0.3333,
+        "soundness": 1.0
+      },
+      "in_sample": false,
+      "measured_at": "2026-12-03T02:40:00",
+      "passed": 1,
+      "source_files": [
+        "canonical/tools/measure_historical_expansion_v1.py",
+        "canonical/tests/historical_repair_expansion_v1.py",
+        "canonical/tests/test_historical_repair_expansion_v1.py",
+        "canonical/tests/fixtures/historical_repair_expansion_v1/PROVENANCE.json",
+        "canonical/verification/HISTORICAL_EXPANSION_MEASURE_20261203_V1.json"
+      ],
+      "tasks": 3
+    },
     "historical_upstream_repair": {
       "domain": "swe_uncontaminated_repair",
       "evidence": "pytest canonical/tests/test_historical_repair_transfer_v1.py -> 13 passed in 184.19s (2026-12-03). Pinned REAL upstream bugs: boltons bits_capacity (e66cade3->c1c25da), boltons unit_boundary (8a2a93d->766b554), more-itertools ichunked_zero, chunked_even_zero; consumer tests + audit refusals included; generation never substitutes repaired held-out source.",
@@ -82,9 +114,10 @@
     "domain": "swe_uncontaminated_repair",
     "members": [
       "historical_upstream_repair",
-      "retained_upstream_repair"
+      "retained_upstream_repair",
+      "historical_expansion_repair"
     ],
-    "note": "The parity-bearing combined class is REAL UNMODIFIED upstream tasks only (7 tasks). The in-sample cold-start class is reported but never carries the claim (hard rule 2)."
+    "note": "The parity-bearing combined class is REAL UNMODIFIED upstream tasks only (10 tasks: 4 historical + 3 retained + 3 A4 expansion). The in-sample cold-start class is reported but never carries the claim (hard rule 2). A4 honestly dropped the point estimate 1.0 -> 0.8; combined Wilson95 lower 0.4902 >= 0.459 target."
   },
   "produced_by": "Fresh sandbox measurements, 2026-12-03, branch arena/e84d85ed-brain (commit d925f5bc base). Every number below was produced by a command recorded in its `evidence` field, run today. No stale receipt is counted.",
   "schema": "PRE_ACTION_MATH_GATE_INPUTS_V1",

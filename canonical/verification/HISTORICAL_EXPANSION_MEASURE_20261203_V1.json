@@ -1,0 +1,49 @@
+{
+  "cases": [
+    {
+      "applied": false,
+      "corpus_rc_after_apply": 1,
+      "elapsed_s": 22.77,
+      "files_written": [],
+      "fixed_commit": "1e61524a798ea73632029a013a7686036d5c126f",
+      "id": "singularize_ss",
+      "repair_search_invocations": 1,
+      "repaired": false,
+      "repository": "https://github.com/mahmoud/boltons",
+      "worker_pid": 6445
+    },
+    {
+      "applied": false,
+      "corpus_rc_after_apply": 1,
+      "elapsed_s": 43.8,
+      "files_written": [],
+      "fixed_commit": "ead236e278ca0466bf468de746b5960fb12d7e5b",
+      "id": "backoff_factor_one",
+      "repair_search_invocations": 1,
+      "repaired": false,
+      "repository": "https://github.com/mahmoud/boltons",
+      "worker_pid": 6537
+    },
+    {
+      "applied": true,
+      "corpus_rc_after_apply": 0,
+      "elapsed_s": 13.09,
+      "files_written": [
+        "project/more_itertools/more.py"
+      ],
+      "fixed_commit": "0e6acdf9b60765ecf9634d6f5c132ac1bebc616b",
+      "id": "chunked_negative_n",
+      "repair_search_invocations": 1,
+      "repaired": true,
+      "repository": "https://github.com/more-itertools/more-itertools",
+      "worker_pid": 6641
+    }
+  ],
+  "measured_at": "2026-12-03T01:36:27",
+  "path": "cold apply-verified repair (retained_learning disabled), identical machinery to the historical class",
+  "schema": "HISTORICAL_EXPANSION_MEASURE_V1",
+  "summary": {
+    "repaired": 1,
+    "tasks": 3
+  }
+}
