@@ -1,0 +1,167 @@
+{
+ "schema": "FRESH_THREE_FACTOR_REMEASUREMENT_20261203_V1",
+ "generated_by": "fresh_three_factor_remeasurement_20261203.py",
+ "authority": "NONE__PRODUCER_RUN_SANDBOX_MEASUREMENT",
+ "git_commit": "d925f5bc9d892381557189fc7c07486ace4a8f04",
+ "git_branch": "arena/ed9316ce-brain",
+ "stale_data_policy": "every number below was measured in THIS run against code on THIS commit; a receipt whose git_commit differs from the code under test is STALE and may not be cited",
+ "engines": {
+  "engines_total": 174,
+  "engines_imported": 174,
+  "stdlib_verified": "165/165",
+  "probe_ms": 1068.58,
+  "failed": []
+ },
+ "instant_learning_replay": {
+  "per_case": {
+   "bits_capacity": {
+    "rules_learned_from_one_showing": 2,
+    "rewritable_expr_sites": 3,
+    "instant_replay_hits": 1,
+    "size_collapse_k_mean": 1.0
+   },
+   "unit_boundary": {
+    "rules_learned_from_one_showing": 1,
+    "rewritable_expr_sites": 8,
+    "instant_replay_hits": 1,
+    "size_collapse_k_mean": 1.0
+   },
+   "ichunked_zero": {
+    "rules_learned_from_one_showing": 0,
+    "rewritable_expr_sites": 89,
+    "instant_replay_hits": 6,
+    "size_collapse_k_mean": 1.0
+   },
+   "chunked_even_zero": {
+    "rules_learned_from_one_showing": 0,
+    "rewritable_expr_sites": 89,
+    "instant_replay_hits": 6,
+    "size_collapse_k_mean": 1.0
+   }
+  },
+  "rules_total_after_learning": 3,
+  "learn_total_ms": 270.09,
+  "estitch": {
+   "rules_before": 3,
+   "rules_after": 3,
+   "merged": 0,
+   "compression_ratio": 1.0
+  },
+  "estitch_ms": 0.7,
+  "cases_with_rules": 2,
+  "cases_with_instant_replay": 4
+ },
+ "futamura": {
+  "calls": [
+   {
+    "call": 1,
+    "tier": "INSTANT_LEARNED_AND_COMPILED_TO_RUNG0",
+    "solved": true,
+    "elapsed_ms": 0.085
+   },
+   {
+    "call": 2,
+    "tier": "RUNG0_COMPILED_WORKFLOW",
+    "solved": true,
+    "elapsed_ms": 0.015
+   },
+   {
+    "call": 3,
+    "tier": "RUNG0_COMPILED_WORKFLOW",
+    "solved": true,
+    "elapsed_ms": 0.015
+   }
+  ],
+  "first_call_tier": "INSTANT_LEARNED_AND_COMPILED_TO_RUNG0",
+  "rung0_replays": 2,
+  "rung0_max_ms": 0.015,
+  "search_call_ms": 0.085
+ },
+ "meme_bench": {
+  "elapsed_ms": 4.914,
+  "results": {
+   "dependency_memory": {
+    "passed": 36,
+    "instances": 36,
+    "rate": 1.0,
+    "false_success_claims": 0,
+    "unclaimed_successes": 0
+   },
+   "flat_retrieval": {
+    "passed": 12,
+    "instances": 36,
+    "rate": 0.3333,
+    "false_success_claims": 6,
+    "unclaimed_successes": 0
+   }
+  },
+  "self_check": {
+   "schema": "BRAIN_MEME_PROTOCOL_BENCH_V1_SELF_CHECK",
+   "honest_rate": 1.0,
+   "liar_rate": 0.1667,
+   "liar_false_success_claims": 20,
+   "stub_rate": 0.0,
+   "discrimination": 0.8333,
+   "trustworthy": true,
+   "verdict": "SELF_CHECK_PASS"
+  },
+  "verdict": "BENCH_COMPLETE__DEPENDENCY_MEMORY_AHEAD"
+ },
+ "real_history": {
+  "experiment": "real git history instant learning + rule replay latency",
+  "history_learning": {
+   "more-itertools": {
+    "commits_scanned": 165,
+    "pairs_learned": 31,
+    "rules_total": 52,
+    "estitch": {
+     "rules_before": 52,
+     "rules_after": 52,
+     "merged": 0,
+     "compression_ratio": 1.0
+    },
+    "wall_s": 13.98
+   },
+   "boltons": {
+    "commits_scanned": 163,
+    "pairs_learned": 38,
+    "rules_total": 151,
+    "estitch": {
+     "rules_before": 151,
+     "rules_after": 151,
+     "merged": 0,
+     "compression_ratio": 1.0
+    },
+    "wall_s": 3.03
+   }
+  },
+  "rules_total_after_both": 151,
+  "replay_latency_ms_per_site": 11.064,
+  "replay_sites": 120,
+  "profile_finding": "cProfile: _instantiate_template+deepcopy ~83% of apply_to_expr time; matching itself is cheap (head-type early exit)",
+  "memoization_ab": {
+   "pre_ms_per_site": 29.783,
+   "post_ms_per_site": 21.26,
+   "speedup": 1.4,
+   "cache_hit_rate": 0.2,
+   "byte_equivalence": "IDENTICAL (8880/8880 rewrites)",
+   "shipped": false,
+   "reason": "1.4x at 20% hit rate fails best-part-is-no-part; rejected and reverted; planned fix = caller-side lazy top-K"
+  }
+ },
+ "curriculum_fresh_run_20261203": {
+  "command": ".venv/bin/python -m pytest canonical/tests/test_historical_repair_transfer_v1.py canonical/tests/test_retained_repair_production_qualification_v1.py canonical/tests/test_retained_repair_boundary_v1.py -q",
+  "passed": 67,
+  "subtests_passed": 16,
+  "failed": 0,
+  "wall_s": 255.09,
+  "meaning": "teach-from-one-showing -> bounded search -> audit-separated repair of REAL upstream fixtures (boltons, more-itertools, itsdangerous) on THIS commit; hidden held-out audits included; 0 stale receipts used"
+ },
+ "three_factor": {
+  "F1_coverage_instant_grammar": 1.0,
+  "F2_note": "reachability measured by curriculum pytest runs (separate receipt); compile-away latency here bounds the replay path",
+  "F3_soundness_instrument": "MEME self-check separates honest/liar/stub; upstream tests held out",
+  "P_real_instant_path_lower_bound": 1.0
+ },
+ "total_elapsed_s": 21.07
+}
