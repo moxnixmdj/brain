@@ -118,8 +118,9 @@ What does **not** hold is determinism. In `test_retained_repair_production_quali
 
 - isolated: **passes**; under an in-process spy: **passes** (5/5 runs);
 - full file from the shell: **fails 5/5**, at line 330 (`replay hit is True`);
-- in the failing run the instrumented log shows **exactly one store open** — the replay never
-  consults the store at all, while in every passing run there are two.
+- the failing run constructs **one** `RetainedRepairSession`; every passing run constructs **two**.
+  The replay's session is never built. (Counted three ways: store `__init__`, session `__init__`,
+  and store opens — all agree.)
 
 Instrumented at the failing lookup, the store file holds **0 rows and generation 0**, so recall is
 *correctly* returning nothing — the lesson was never written. Under any instrumentation that touches
