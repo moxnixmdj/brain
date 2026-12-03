@@ -1,0 +1,39 @@
+{
+ "schema": "BRAIN_FRONT_DOOR_REACHABILITY_V1",
+ "authority": "NONE__SANDBOX_MEASUREMENT",
+ "entry_points": [
+  "canonical/runtime/brain_unified_model_v1.py",
+  "canonical/runtime/unified_hidden_capability_federation_v1.py",
+  "canonical/runtime/perfect_algorithm_v1.py",
+  "canonical/runtime/universal_epistemic_kernel_v1.py"
+ ],
+ "python_files": 6712,
+ "dynamic_engine_sources": 170,
+ "reachable_from_front_door": 1180,
+ "canonical_runtime": {
+  "total": 2503,
+  "reachable": 869,
+  "rate": 0.3472
+ },
+ "canonical_swe_kernel": {
+  "total": 243,
+  "reachable": 208,
+  "rate": 0.856
+ },
+ "canonical_tools": {
+  "total": 394,
+  "reachable": 88,
+  "rate": 0.2234
+ },
+ "vendored_library_code": {
+  "total": 124,
+  "reachable": 0,
+  "rate": 0.0
+ },
+ "note": "Reachability is static import reachability. A reachable module is not a working capability; the import check below is the separate question.",
+ "cost": {
+  "model_calls": 0,
+  "parameters_stored": 0,
+  "network_calls_at_run_time": 0
+ }
+}
