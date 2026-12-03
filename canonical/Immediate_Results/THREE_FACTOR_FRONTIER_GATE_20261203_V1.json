@@ -1,0 +1,604 @@
+{
+ "schema": "THREE_FACTOR_FRONTIER_GATE_20261203_V1",
+ "measured_utc": "2026-12-03T15:43:48",
+ "formula": "P_real = P(x in G) * P(found | x in G, T_max) * P(sound | found)",
+ "solver": "canonical.runtime.bound_capabilities.python_repair_apply_verified_v1 (live)",
+ "families_run": [
+  "H",
+  "RT",
+  "RC",
+  "B"
+ ],
+ "frontier_reference": {
+  "swe_bench_verified_bash_only_maintainer_run": 0.768,
+  "swe_bench_verified_vals_harness_saturated": 0.97,
+  "swe_bench_pro_top": 0.812,
+  "swe_bench_illusion_localization_out_of_distribution": 0.53,
+  "terminal_bench_2_1_top_verified": 0.847,
+  "osworld_verified_top": 0.861,
+  "arc_agi_2_top": 0.958
+ },
+ "blind_self_check": [
+  {
+   "id": "B1_clamp_upper_missing",
+   "file": "boltons_mathutils.py",
+   "pristine_visible_rc": 0,
+   "pristine_hidden_rc": 0,
+   "faulted_visible_rc": 1,
+   "valid": true
+  },
+  {
+   "id": "B2_ceil_bisect_side",
+   "file": "boltons_mathutils.py",
+   "pristine_visible_rc": 0,
+   "pristine_hidden_rc": 0,
+   "faulted_visible_rc": 1,
+   "valid": true
+  },
+  {
+   "id": "B3_nth_off_by_one",
+   "file": "more_itertools_recipes.py",
+   "pristine_visible_rc": 0,
+   "pristine_hidden_rc": 0,
+   "faulted_visible_rc": 1,
+   "valid": true
+  },
+  {
+   "id": "B4_quantify_counts_all",
+   "file": "more_itertools_recipes.py",
+   "pristine_visible_rc": 0,
+   "pristine_hidden_rc": 0,
+   "faulted_visible_rc": 1,
+   "valid": true
+  },
+  {
+   "id": "B5_grouper_fill_drops_tail",
+   "file": "more_itertools_recipes.py",
+   "pristine_visible_rc": 0,
+   "pristine_hidden_rc": 0,
+   "faulted_visible_rc": 1,
+   "valid": true
+  },
+  {
+   "id": "B6_all_equal_ignores_key",
+   "file": "more_itertools_recipes.py",
+   "pristine_visible_rc": 0,
+   "pristine_hidden_rc": 0,
+   "faulted_visible_rc": 1,
+   "valid": true
+  },
+  {
+   "id": "B7_base64_wrong_alphabet",
+   "file": "itsdangerous_encoding.py",
+   "pristine_visible_rc": 0,
+   "pristine_hidden_rc": 0,
+   "faulted_visible_rc": 1,
+   "valid": true
+  },
+  {
+   "id": "B8_bits_hex_width",
+   "file": "boltons_mathutils.py",
+   "pristine_visible_rc": 0,
+   "pristine_hidden_rc": 0,
+   "faulted_visible_rc": 1,
+   "valid": true
+  }
+ ],
+ "summary": {
+  "H": {
+   "n": 4,
+   "coverage": 1.0,
+   "reachability": 1.0,
+   "soundness": 1.0,
+   "p_real": 1.0,
+   "p_real_wilson95": [
+    0.5101,
+    1.0
+   ],
+   "solver_wall_s_median": 20.195,
+   "solver_wall_s_max": 24.99,
+   "tasks": [
+    {
+     "task": "bits_capacity",
+     "p_real": 1,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 22.71
+    },
+    {
+     "task": "unit_boundary",
+     "p_real": 1,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 17.25
+    },
+    {
+     "task": "ichunked_zero",
+     "p_real": 1,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 24.99
+    },
+    {
+     "task": "chunked_even_zero",
+     "p_real": 1,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 17.68
+    }
+   ]
+  },
+  "RT": {
+   "n": 3,
+   "coverage": 1.0,
+   "reachability": 1.0,
+   "soundness": 1.0,
+   "p_real": 1.0,
+   "p_real_wilson95": [
+    0.4385,
+    1.0
+   ],
+   "solver_wall_s_median": 0.59,
+   "solver_wall_s_max": 4.85,
+   "tasks": [
+    {
+     "task": "floor_boundary",
+     "p_real": 1,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 0.54
+    },
+    {
+     "task": "iterator_extent",
+     "p_real": 1,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 0.59
+    },
+    {
+     "task": "integer_encoding",
+     "p_real": 1,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 4.85
+    }
+   ]
+  },
+  "RC": {
+   "n": 3,
+   "coverage": 1.0,
+   "reachability": 1.0,
+   "soundness": 1.0,
+   "p_real": 1.0,
+   "p_real_wilson95": [
+    0.4385,
+    1.0
+   ],
+   "solver_wall_s_median": 1.73,
+   "solver_wall_s_max": 4.75,
+   "tasks": [
+    {
+     "task": "floor_boundary",
+     "p_real": 1,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 1.59
+    },
+    {
+     "task": "iterator_extent",
+     "p_real": 1,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 1.73
+    },
+    {
+     "task": "integer_encoding",
+     "p_real": 1,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 4.75
+    }
+   ]
+  },
+  "B": {
+   "n": 8,
+   "coverage": 0.5,
+   "reachability": 0.5,
+   "soundness": 0.125,
+   "p_real": 0.125,
+   "p_real_wilson95": [
+    0.0224,
+    0.4709
+   ],
+   "solver_wall_s_median": 5.335,
+   "solver_wall_s_max": 10.67,
+   "tasks": [
+    {
+     "task": "B1_clamp_upper_missing",
+     "p_real": 0,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 5.33
+    },
+    {
+     "task": "B2_ceil_bisect_side",
+     "p_real": 0,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 1.38
+    },
+    {
+     "task": "B3_nth_off_by_one",
+     "p_real": 1,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 6.14
+    },
+    {
+     "task": "B4_quantify_counts_all",
+     "p_real": 0,
+     "status": "OPEN__NO_VERIFIED_REPAIR_IN_BOUNDED_SEARCH",
+     "wall_s": 4.91
+    },
+    {
+     "task": "B5_grouper_fill_drops_tail",
+     "p_real": 0,
+     "status": "OPEN__NO_VERIFIED_REPAIR_IN_BOUNDED_SEARCH",
+     "wall_s": 9.47
+    },
+    {
+     "task": "B6_all_equal_ignores_key",
+     "p_real": 0,
+     "status": "OPEN__NO_VERIFIED_REPAIR_IN_BOUNDED_SEARCH",
+     "wall_s": 5.32
+    },
+    {
+     "task": "B7_base64_wrong_alphabet",
+     "p_real": 0,
+     "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+     "wall_s": 5.34
+    },
+    {
+     "task": "B8_bits_hex_width",
+     "p_real": 0,
+     "status": "OPEN__NO_VERIFIED_REPAIR_IN_BOUNDED_SEARCH",
+     "wall_s": 10.67
+    }
+   ]
+  },
+  "instant_learning_delta_pp": 0.0
+ },
+ "records": [
+  {
+   "family": "H",
+   "task": "bits_capacity",
+   "distribution": "real_upstream_bug",
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 22.71,
+   "audit_rc": 0,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 1,
+   "p_real": 1
+  },
+  {
+   "family": "H",
+   "task": "unit_boundary",
+   "distribution": "real_upstream_bug",
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 17.25,
+   "audit_rc": 0,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 1,
+   "p_real": 1
+  },
+  {
+   "family": "H",
+   "task": "ichunked_zero",
+   "distribution": "real_upstream_bug",
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 24.99,
+   "audit_rc": 0,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 1,
+   "p_real": 1
+  },
+  {
+   "family": "H",
+   "task": "chunked_even_zero",
+   "distribution": "real_upstream_bug",
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 17.68,
+   "audit_rc": 0,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 1,
+   "p_real": 1
+  },
+  {
+   "family": "RT",
+   "task": "floor_boundary",
+   "distribution": "upstream_derived_seeded_fault",
+   "taught_crystallized": true,
+   "teach_wall_s": 0.2,
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 0,
+   "solver_wall_s": 0.54,
+   "audit_rc": 0,
+   "audit_wall_s": 0.24323177200000146,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 1,
+   "p_real": 1
+  },
+  {
+   "family": "RT",
+   "task": "iterator_extent",
+   "distribution": "upstream_derived_seeded_fault",
+   "taught_crystallized": true,
+   "teach_wall_s": 0.34,
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 0,
+   "solver_wall_s": 0.59,
+   "audit_rc": 0,
+   "audit_wall_s": 0.1941882109999824,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 1,
+   "p_real": 1
+  },
+  {
+   "family": "RT",
+   "task": "integer_encoding",
+   "distribution": "upstream_derived_seeded_fault",
+   "taught_crystallized": false,
+   "teach_wall_s": 0.19,
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 4.85,
+   "audit_rc": 0,
+   "audit_wall_s": 0.2137077600000339,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 1,
+   "p_real": 1
+  },
+  {
+   "family": "RC",
+   "task": "floor_boundary",
+   "distribution": "upstream_derived_seeded_fault",
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 1.59,
+   "audit_rc": 0,
+   "audit_wall_s": 0.2018196149999767,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 1,
+   "p_real": 1
+  },
+  {
+   "family": "RC",
+   "task": "iterator_extent",
+   "distribution": "upstream_derived_seeded_fault",
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 1.73,
+   "audit_rc": 0,
+   "audit_wall_s": 0.19820204699999522,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 1,
+   "p_real": 1
+  },
+  {
+   "family": "RC",
+   "task": "integer_encoding",
+   "distribution": "upstream_derived_seeded_fault",
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 4.75,
+   "audit_rc": 0,
+   "audit_wall_s": 0.20465854299999364,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 1,
+   "p_real": 1
+  },
+  {
+   "family": "B",
+   "task": "B1_clamp_upper_missing",
+   "distribution": "authored_blind_split",
+   "self_check_valid": true,
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 5.33,
+   "audit_rc": 1,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 0,
+   "p_real": 0
+  },
+  {
+   "family": "B",
+   "task": "B2_ceil_bisect_side",
+   "distribution": "authored_blind_split",
+   "self_check_valid": true,
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 1.38,
+   "audit_rc": 1,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 0,
+   "p_real": 0
+  },
+  {
+   "family": "B",
+   "task": "B3_nth_off_by_one",
+   "distribution": "authored_blind_split",
+   "self_check_valid": true,
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 6.14,
+   "audit_rc": 0,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 1,
+   "p_real": 1
+  },
+  {
+   "family": "B",
+   "task": "B4_quantify_counts_all",
+   "distribution": "authored_blind_split",
+   "self_check_valid": true,
+   "status": "OPEN__NO_VERIFIED_REPAIR_IN_BOUNDED_SEARCH",
+   "passed": false,
+   "applied": false,
+   "pre_rc": 1,
+   "post_rc": null,
+   "files_written": 0,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 4.91,
+   "audit_rc": 1,
+   "coverage": 0,
+   "reach": 0,
+   "sound": 0,
+   "p_real": 0
+  },
+  {
+   "family": "B",
+   "task": "B5_grouper_fill_drops_tail",
+   "distribution": "authored_blind_split",
+   "self_check_valid": true,
+   "status": "OPEN__NO_VERIFIED_REPAIR_IN_BOUNDED_SEARCH",
+   "passed": false,
+   "applied": false,
+   "pre_rc": 1,
+   "post_rc": null,
+   "files_written": 0,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 9.47,
+   "audit_rc": 1,
+   "coverage": 0,
+   "reach": 0,
+   "sound": 0,
+   "p_real": 0
+  },
+  {
+   "family": "B",
+   "task": "B6_all_equal_ignores_key",
+   "distribution": "authored_blind_split",
+   "self_check_valid": true,
+   "status": "OPEN__NO_VERIFIED_REPAIR_IN_BOUNDED_SEARCH",
+   "passed": false,
+   "applied": false,
+   "pre_rc": 1,
+   "post_rc": null,
+   "files_written": 0,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 5.32,
+   "audit_rc": 1,
+   "coverage": 0,
+   "reach": 0,
+   "sound": 0,
+   "p_real": 0
+  },
+  {
+   "family": "B",
+   "task": "B7_base64_wrong_alphabet",
+   "distribution": "authored_blind_split",
+   "self_check_valid": true,
+   "status": "PASS__VERIFIED_REPAIR_APPLIED_AND_VERIFIED_IN_PLACE",
+   "passed": true,
+   "applied": true,
+   "pre_rc": 1,
+   "post_rc": 0,
+   "files_written": 1,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 5.34,
+   "audit_rc": 1,
+   "coverage": 1,
+   "reach": 1,
+   "sound": 0,
+   "p_real": 0
+  },
+  {
+   "family": "B",
+   "task": "B8_bits_hex_width",
+   "distribution": "authored_blind_split",
+   "self_check_valid": true,
+   "status": "OPEN__NO_VERIFIED_REPAIR_IN_BOUNDED_SEARCH",
+   "passed": false,
+   "applied": false,
+   "pre_rc": 1,
+   "post_rc": null,
+   "files_written": 0,
+   "repair_search_invocations": 1,
+   "solver_wall_s": 10.67,
+   "audit_rc": 1,
+   "coverage": 0,
+   "reach": 0,
+   "sound": 0,
+   "p_real": 0
+  }
+ ]
+}
