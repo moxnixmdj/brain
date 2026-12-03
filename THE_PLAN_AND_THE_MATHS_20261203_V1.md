@@ -185,6 +185,41 @@ repair instead of as unverified.
 
 ---
 
+### 3.5 The oracle was wrong, and that is the axis the whole plan rests on
+
+`P(bind) × P(generate|locus) × P(oracle)` has one term that is supposed to be a constant.
+It was not. The fast oracle (fork + copy-on-write) had never been compared to pytest on
+code it did not write, so it was checked: `pypa/packaging`, tests untouched, pytest GREEN.
+
+| module | what the fast oracle said | why |
+|---|---|---|
+| `test_ranges.py` | 44 failed tests | parametrized tests called with no arguments |
+| `test_tags.py` | 97 failed tests | class-level parametrize ignored (60), `usefixtures` side effects never applied (3), monkeypatch never undone (129 cascading), relative import of a sibling test module |
+| `test_specifiers.py` | module would not import | same relative-import cause |
+
+Not one was a defect in the repository. All were the oracle. Fixed — expanded parametrize
+(including stacked marks, multiplied), picklable test-module identity, module fixtures
+resolved from the module itself, `usefixtures` applied, every `MonkeyPatch` undone,
+`skip` in its own bucket, unmodelled parametrization *refused* rather than guessed.
+
+**The property that now holds, and is tested:** the fast oracle is never GREEN when pytest
+is not GREEN. Where it cannot model pytest's own features it emits an explicit refusal
+(`failure_frames[...]["unsupported"]`), and a refusal costs a search step instead of
+shipping a wrong patch. Measured on five real modules: **false_green = 0**.
+
+**Speed, measured rather than asserted:** 2,111 test cases in **0.88 s** without frame
+capture (subprocess pytest: **2.48 s**); per-case temp directories were costing 4× and are
+now built only when a test asks for one; frame capture is a 7× tax and stays opt-in.
+
+**Why this belongs in the plan and not in a changelog:** a pass rate is a product, and a
+product is only as honest as its weakest factor. A 3× faster oracle with fabricated
+failures would have made every `P(generate|locus)` measurement below it meaningless — the
+same way the wrong population did in §3.3, and the same way a conditional accuracy did in
+the earlier phase. `canonical/tools/fast_oracle_agreement_v1.py` prints `false_green`, so
+this is re-runnable instead of quoted.
+
+---
+
 ## 4. The plan, in Elon's five steps, with the number each step must move
 
 **1. Question every requirement.**
