@@ -3450,12 +3450,22 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
         missing = [name for name in required if name not in inputs]
         binding_provenance: dict[str, Any] | None = None
         declared = [str(p) for p in (context_paths or []) if str(p).strip()]
-        if missing and declared:
-            # Only a caller-declared resource is ever used to fill a slot. With
-            # no declaration this path is not taken at all, so the default
-            # behaviour is unchanged and an unstated input still fails closed:
-            # choosing a file the caller never named would be a choice about
-            # what to operate on, and an unverifiable one.
+        if missing:
+            # Bind from what the caller declared AND from what the goal sentence
+            # itself names. The old guard was `missing and declared`, so a goal
+            # that named its own file but declared no context got no binder at
+            # all: measured on 2026-12-03, `solve("write a python function that
+            # flattens a nested dict")` failed with nine missing slots, every one
+            # of them plumbing the runtime could have synthesized.
+            #
+            # The safety law is unchanged and lives where it always lived --
+            # inside `_bind_from_declared_context`, whose `allowed` set is
+            # exactly (goal-named paths + caller-declared paths). A resource the
+            # caller never named is still refused: `complete_inputs` is handed
+            # the goal's own paths verbatim, so an unstated `source_root` stays
+            # unbound. What changes is only that synthesized destinations, the
+            # caller's own words and the caller's own paths are now groundable
+            # when the caller forgot to pass `context_paths`.
             inputs, binding_provenance, missing = self._bind_from_declared_context(
                 goal, cid, required, inputs, missing, declared
             )
@@ -3654,6 +3664,19 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
         if not mode:
             return self._failure(goal, "ENGINE_MODE_MISSING", routing=routing, engine_id=eid)
         if row.get("kind") == "FEDERATED_KERNEL_ENGINE":
+            inputs = dict(inputs)
+            required = [str(x) for x in (row.get("required_inputs") or [])]
+            missing = [name for name in required if name not in inputs or inputs[name] is None]
+            if missing:
+                # Engines had no binder at all: the capability path could bind
+                # from the goal sentence and this path could not, so a goal that
+                # named its own file failed with
+                # `ENGINE_INPUTS_MISSING: target_path, function_name`. Same
+                # binder, same admissible set (goal-named and caller-declared
+                # paths only), same law -- no new part.
+                inputs, _engine_provenance, missing = self._bind_from_declared_context(
+                    goal, eid, required, inputs, missing, []
+                )
             try:
                 from canonical.runtime.unified_hidden_capability_federation_v1 import (
                     run_federated_engine,

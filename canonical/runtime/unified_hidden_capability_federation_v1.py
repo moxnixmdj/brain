@@ -140,8 +140,94 @@ def _fail(mode: str, reason: str, **extra: Any) -> dict[str, Any]:
     return out
 
 
+_REFUSING_VERDICTS = frozenset({"FAIL", "FAILED", "REFUSED", "DENIED", "REJECT", "REJECTED"})
+_FALSY_VERDICT_KEYS = ("pass", "ok", "verified", "success", "admitted", "passed")
+_GATE_VERDICT_KEYS = ("gate", "verdict")
+# A verdict nested under one of these parents is a statement about a candidate,
+# an attempt or a control, never about this engine's own result. Those are data.
+_DATA_PARENT_TOKENS = ("candidate", "attempt", "mutant", "control", "negative", "expected", "example", "rejected_item")
+
+
+def _verdict_witnesses(mapping: Mapping[str, Any]) -> list[tuple[str, bool]]:
+    """Every refusing signal this one mapping states about itself.
+
+    The second element says whether the witness is a computed BOOLEAN. A string
+    verdict can be the answer to a sub-question; a boolean the kernel calculated
+    cannot -- `pass: False` means the computation it was asked for did not hold.
+    """
+    out: list[tuple[str, bool]] = []
+    for key in sorted(mapping, key=str):
+        value = mapping[key]
+        low = str(key).lower()
+        if low in _GATE_VERDICT_KEYS and isinstance(value, str):
+            token = value.strip().upper()
+            if token.startswith("FAIL") or token in _REFUSING_VERDICTS:
+                out.append((f"{low}={value}", False))
+        elif low in _FALSY_VERDICT_KEYS and value is False:
+            out.append((f"{low}=False", True))
+    return out
+
+
+def _inner_refusal(payload: Any, path: str = "result", parent: str = "", depth: int = 0) -> tuple[str, str] | None:
+    """Return (path, observed) when a kernel's own verdict says it refused.
+
+    A wrapper's job is to name what it asked a kernel for. It is not a vote.
+    `_ok` used to delete the wrapped kernel's `pass`/`status` and stamp
+    `pass: True` unconditionally, so 253 call sites could turn a kernel's own
+    `{"verified": false, "gate": "FAIL"}` into `PASS__..._APPLIED`. Measured:
+    EGRAPH_DEDUCTIVE_SYNTHESIZER reported `PASS__EGRAPH_DEDUCTIVE_SYNTHESIS_APPLIED`
+    on a target function that does not exist (`TARGET_FUNCTION_NOT_FOUND`), and
+    2 of the 55 zero-input federated engines did the same over an inner refusal.
+
+    TWO WITNESSES, not one (`TWO_WITNESSES_IS_A_LAW_20261124_V3.md`). A nested
+    mapping may legitimately carry a single `verdict: REFUSED` as the *answer*
+    to the sub-question it was asked (`demonstration_is_not_a_victim` answers
+    REFUSED when nothing was victimised). So at depth 0 the payload is
+    authoritative and one witness suffices; below it, a refusal needs either a
+    second confirming field, or a computed boolean (`pass: False`) -- a string
+    can be an answer, a boolean cannot.
+
+    A payload that carries no verdict at all is unaffected: absence of a
+    verdict is not a refusal, it is the kernel simply not having spoken.
+    """
+    if depth > 4:
+        return None
+    parent_low = parent.lower()
+    if any(tok in parent_low for tok in _DATA_PARENT_TOKENS):
+        return None
+    if isinstance(payload, Mapping):
+        witnesses = _verdict_witnesses(payload)
+        if witnesses:
+            booleans = [w for w in witnesses if w[1]]
+            if depth == 0 or len(witnesses) >= 2 or booleans:
+                return f"{path}:" + ",".join(w[0] for w in witnesses), witnesses[0][0].split("=", 1)[1]
+        for key in sorted(payload, key=str):
+            found = _inner_refusal(payload[key], f"{path}.{key}", str(key).lower(), depth + 1)
+            if found is not None:
+                return found
+        return None
+    if isinstance(payload, (list, tuple)):
+        for index, item in enumerate(payload[:32]):
+            found = _inner_refusal(item, f"{path}[{index}]", parent, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
 def _ok(mode: str, status_suffix: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     body = dict(payload)
+    refusal = _inner_refusal(body)
+    if refusal is not None:
+        where, observed = refusal
+        reason = str(body.get("reason") or "")
+        out = _fail(
+            mode,
+            "INNER_KERNEL_REFUSED" + (":" + reason if reason else "") + f"@{where}={observed}",
+            details=dict(payload),
+        )
+        out["refused_by"] = "INNER_KERNEL_VERDICT"
+        out["attempted_status"] = "PASS__" + status_suffix
+        return out
     inner_status = body.pop("status", None)
     body.pop("pass", None)
     body.pop("schema", None)
