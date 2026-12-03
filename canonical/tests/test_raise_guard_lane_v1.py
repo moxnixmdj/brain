@@ -77,6 +77,24 @@ def test_degenerate_raises():
         run(1, 10, factor=1.0)
 '''
 
+LIB_DOUBLE = '''\
+def double(n):
+    return n * 2
+'''
+
+TEST_LOOP = '''\
+import unittest
+
+from lib import double
+
+
+class LoopTests(unittest.TestCase):
+    def test_negative_raises(self):
+        for n in (-1, -2):
+            with self.assertRaisesRegex(ValueError, "n must be negative"):
+                double(n)
+'''
+
 
 def _repo(tmp_path: pathlib.Path, name: str, files: dict[str, str]) -> pathlib.Path:
     root = tmp_path / name
@@ -96,6 +114,31 @@ def test_const_number_folds_unary_minus():
     assert lane._const_number(pos) == 2
     assert lane._const_number(bare) == 3
     assert lane._const_number(truth) is None  # bools never fold into numbers
+
+
+def test_loop_variable_obligations_unroll_and_repair(tmp_path):
+    """`for n in (-1, -2): assertRaisesRegex(...)` hides the obligation behind a
+    loop variable; constant-loop unrolling exposes per-constant obligations and
+    the lane repairs the whole class with the oracle's own message. Unrolling is
+    fail-closed: else / range / non-constant loops are left as parsed."""
+    import ast
+    for shape in ("for v in (1, 2):\n    f(v)\nelse:\n    g()",
+                  "for v in range(3):\n    f(v)",
+                  "for v in xs:\n    f(v)"):
+        preserved = [n for n in ast.walk(lane._unroll_constant_loops(ast.parse(shape)))
+                     if isinstance(n, ast.For)]
+        assert len(preserved) == 1, shape  # not unrolled
+    obligations = lane.parse_raise_obligations({"test_lib.py": TEST_LOOP})
+    assert len(obligations) == 2  # n=-1 and n=-2
+    assert {ob["args"][0][1] for ob in obligations} == {-1, -2}
+    root = _repo(tmp_path, "loopvar", {"lib.py": LIB_DOUBLE, "test_lib.py": TEST_LOOP})
+    before = {p: p.read_bytes() for p in root.rglob("*.py")}
+    out = lane.attempt(root, ["test_lib.py"], ["lib.py"], timeout_s=10.0)
+    assert out is not None and out["pass"] is True
+    assert out["edit"]["kind"] in ("neg", "neg_nonNone")
+    assert out["edit"]["msg"] == "n must be negative"  # the oracle's own message
+    assert out["model_calls"] == 0
+    assert all(p.read_bytes() == d for p, d in before.items())
 
 
 def test_lane_repairs_raise_class_and_never_touches_disk(tmp_path):

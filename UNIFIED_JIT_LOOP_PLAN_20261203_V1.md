@@ -359,7 +359,40 @@ No protected path touched; no family flipped; no capability self-registered;
    goalpost move. The parity claim stays on the conservative apply-path
    measurement (8/10, lower 0.4902 ≥ 0.459); front-door 2/3 is retained only as
    supplementary evidence of the unified runtime.
-8. **Standing rule**: no wave ships without a gate receipt. The gate's exit
+8. **Distribution-widening sourcing — investigated 2026-12-03, DEFERRED (no
+   clean candidate pinned; the blocker moved).** Searched boltons +
+   more-itertools for new commit-pinned raise/identity-class bugs to validate
+   A5/A6 on unseen tasks. Constraints found: (a) boltons' recent history is
+   multi-issue SWEEP commits (e.g. the #482–#608 October bundles) whose
+   before/after carry many fixes at once — a single fix's witness cannot be
+   isolated cleanly without violating the "unmodified commit-pinned bug" rule;
+   (b) more-itertools `random_product` negative-repeat
+   (`e3f79f4fde` → `50c9b147c9`) IS a genuine raise-class bug — source-inspected
+   witness: no validation before, `ValueError('repeat argument cannot be
+   negative')` after — but it is entangled across two commits (`7807902599`
+   adds over-broad validation, `50c9b147c9` narrows to negative-only) AND its
+   test feeds the value as a LOOP VARIABLE (`for repeat in (-1, -2): ...
+   random_product(..., repeat=repeat)`), which A6's constant-argument parser
+   does not extract (zero obligations). The binding constraint on widening is
+   therefore no longer fixture availability but A6's ARGUMENT-RESOLUTION
+   boundary (constants only; loops/parametrize are out of class). Next
+   capability direction is consequently either (i) argument-constant resolution
+   for the raise lane — a genuine generalization covering the common
+   loop/parametrize raise-test pattern — or (ii) branch-patch/APR synthesis for
+   the backoff compound class. Both are substantial; neither carries parity
+   alone (pre-action math: 1/1 → 0.0615 < 0.459). No fixture was pinned this
+   wave; the honest state is unchanged (front door 2/3 supplementary, parity
+   class apply-path 1/3). RESOLUTION PURSUED: direction (i) is now partly
+   implemented — constant-loop unrolling in the raise lane (`for X in (c1, c2):`
+   rewritten to per-constant body copies, fail-closed on else / range() /
+   non-constant iterables) exposes loop-variable raise obligations that were
+   previously invisible; validated by a dedicated probe (extraction + end-to-end
+   repair + fail-closed shapes) with 51/51 contract tests green. The change is
+   additive (loops of other shapes are untouched) and soundness-inheriting
+   (overlay verification still gates every guard). `random_product` remains
+   blocked by commit entanglement + mixed-message handling, distinct from the
+   loop issue; direction (ii) (branch-patch/APR) remains open.
+9. **Standing rule**: no wave ships without a gate receipt. The gate's exit
    code is the plan's verdict. If the math says below frontier, the plan is
    redesigned before a single line of code — which is precisely what
    iterations 1→2 above demonstrate.

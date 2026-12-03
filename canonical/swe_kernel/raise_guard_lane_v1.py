@@ -55,6 +55,7 @@ Authority: NONE_SANDBOX. Model calls: 0. Network: none. Stored parameters: 0.
 from __future__ import annotations
 
 import ast
+import copy
 import pathlib
 from typing import Any, Mapping, Sequence
 
@@ -93,6 +94,74 @@ def _const_number(node: ast.AST) -> float | int | None:
             and not isinstance(node.value, bool):
         return node.value
     return None
+
+
+def _const_tuple_values(iter_node: ast.AST) -> list[float | int] | None:
+    """Numeric constants of a tuple/list literal iterator, else ``None``."""
+    if isinstance(iter_node, (ast.Tuple, ast.List)):
+        vals: list[float | int] = []
+        for elt in iter_node.elts:
+            v = _const_number(elt)
+            if v is None:
+                return None
+            vals.append(v)
+        return vals or None
+    return None
+
+
+def _unroll_constant_loops(tree: ast.AST) -> ast.AST:
+    """Unroll ``for X in (c1, c2, ...):`` loops into per-constant body copies.
+
+    Oracle suites routinely state a raise obligation over a loop of invalid
+    values::
+
+        for v in (-1, -2):
+            with self.assertRaisesRegex(ValueError, "must be negative"):
+                f(v)
+
+    The obligation parser only records CONSTANT arguments, so without unrolling
+    such a loop yields zero obligations and an entire raise class hides behind
+    the loop variable. Unrolling rewrites the loop into the body duplicated once
+    per constant with ``X`` substituted by that constant, so the existing parser
+    sees ``f(-1)`` / ``f(-2)`` directly.
+
+    Purely additive and fail-closed: a tree with no such loop is returned
+    unchanged; a loop is unrolled only when the target is a plain ``Name``, the
+    iterable is a tuple/list of numeric constants, and there is no ``else``
+    clause. Anything else (range() calls, reassigned targets, ``else``, async)
+    is left exactly as parsed. Soundness is still inherited from overlay
+    verification: an unrolled obligation can only ever propose a guard that the
+    FULL bound suite must then accept.
+    """
+
+    class _Sub(ast.NodeTransformer):
+        def __init__(self, name: str, value: float | int) -> None:
+            self._name = name
+            self._value = value
+
+        def visit_Name(self, node: ast.Name) -> ast.AST:
+            self.generic_visit(node)
+            if node.id == self._name and isinstance(node.ctx, ast.Load):
+                return ast.copy_location(ast.Constant(value=self._value), node)
+            return node
+
+    class _Unroller(ast.NodeTransformer):
+        def visit_For(self, node: ast.For) -> ast.AST:
+            self.generic_visit(node)  # unroll nested loops first
+            if node.orelse or not isinstance(node.target, ast.Name):
+                return node
+            vals = _const_tuple_values(node.iter)
+            if vals is None:
+                return node
+            out: list[ast.AST] = []
+            for v in vals:
+                body = copy.deepcopy(node.body)
+                for stmt in body:
+                    new = _Sub(node.target.id, v).visit(stmt)
+                    out.extend(new if isinstance(new, list) else [new])
+            return out
+
+    return _Unroller().visit(tree)
 
 
 def parse_raise_obligations(test_sources: Mapping[str, str]) -> list[dict[str, Any]]:
@@ -138,6 +207,7 @@ def parse_raise_obligations(test_sources: Mapping[str, str]) -> list[dict[str, A
             tree = ast.parse(src)
         except SyntaxError:
             continue
+        tree = _unroll_constant_loops(tree)  # expose loop-variable obligations
         for node in ast.walk(tree):
             # with pytest.raises(T) / with self.assertRaises(T) [as ...]:
             if isinstance(node, ast.With):
