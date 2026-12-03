@@ -11,9 +11,16 @@
       "description": "Monoid-identity injection primitive: at an observed crash site whose failing assertion equates a concatenation/collection expression to a literal, invert the equation for the missing operand and inject that type's identity element (stdlib-only equation inversion; z3/sympy are NOT installed and K3=0 forbids adding them). One complexity class: missing-operand -> identity default. NOT a task template: no branch names a task.",
       "expected_passed": 4,
       "id": "A2",
+      "measured": "Harness arm COLD_START_FROM_ISSUE 4/4 independently verified (was 3/4), 0 model calls; CS_NONE_COALESCE repaired by identity_injection_lane_v1 -> PASS__IDENTITY_INJECTION_LANE at 0.070s; overfit admission still REFUSED (no false green). Receipt: canonical/verification/HARNESS_POST_A2A3_20261203_V1.json. Root cause of the earlier 3/4: the CS_NONE_COALESCE fixture itself was a corrupted one-line literal (unterminated string) -> UNMEASURED__INCOMPLETE_CASES from the test surface, not a lane verdict; fixture bytes fixed, lane verified against the real bytes.",
       "moves_factor": "reachability",
       "pre_action_math": "cold class alone at 4/4: Wilson95 lower = 0.398 < 0.459 target => A2 alone can NEVER carry a parity claim (it would be exactly the Phase-11 conditional-accuracy sin at n=4). The combined real-task class is already 7/7 PASS without A2. A2's justification is coverage widening + in-sample strengthening only, capped at 1 capability slot (AGENTS.md rule 5 allows 3).",
-      "status": "planned"
+      "status": "done"
+    },
+    {
+      "description": "Close the compounding wire: _jit_recall (FM tree-gram soft match over our own verified-repair index, <=2 demos into the spine's prior_demonstrations) -> spine -> A2 lane only if the spine fails -> _jit_ingest crystallizes runner-verified repairs only, gated by memory_policy.can_write_memory(). No task name in any branch; recall/ingest fail-open except ingest requires READ_WRITE.",
+      "id": "A3",
+      "measured": "4/4 probes green in test_identity_injection_lane_and_jit_compounding_v1.py (recall feeds the spine; spine pass records no ingest; lane pass ingests; unseen case fails closed). 0 model calls. Honest note: the seeded-vs-empty held-out ablation delta is still true/true on this fixture set - the wire is in, but the measurable compounding delta needs a second-family task where the store changes the outcome; folded into A4 rather than claimed now.",
+      "status": "done"
     }
   ],
   "blocked_classes": {
@@ -88,6 +95,11 @@
     {
       "action": "FIXED",
       "what": "swe_bench_local_harness_v1 COLD_START_TASKS CS_NONE_COALESCE fixture had a corrupted one-line test_lib.py (unterminated string literal); the spine returned UNMEASURED__INCOMPLETE_CASES and the lane never saw valid source. Fixed the fixture bytes; lane verified on the real bytes.",
+      "when": "2026-12-03"
+    },
+    {
+      "action": "FIXED",
+      "what": "PRE_ACTION_MATH_GATE_INPUTS_20261203_V1.json first A2/A3 status update targeted non-existent action ids; class numbers were updated but action statuses lagged. Corrected in place before the receipt was relied upon.",
       "when": "2026-12-03"
     }
   ]
