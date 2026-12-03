@@ -25,8 +25,12 @@ What this does, in the §9.1 order (Goal -> Scan -> Recall -> Acquire -> Act -> 
                     then files the targets import, then every source file ranking by
                     issue-term overlap.
    No model. Term overlap and import graphs only.
-4. **Act & verify.** Hand the bound inputs to `solve_swe_repo_native`, which is honest about
-   failure (`FAIL_CLOSED` with a named missing fact) and never guesses green.
+4. **Act & verify.** Recall the nearest own-verified repairs from the JIT index
+   (A3, instant learning at the door), hand the bound inputs plus those recalled
+   demonstrations to `solve_swe_repo_native`, and — only after its lanes are
+   exhausted — give the computed monoid-identity-injection lane (A2) one
+   runner-verified chance. Everything stays honest about failure (`FAIL_CLOSED`
+   with a named missing fact); nothing guesses green.
 5. **Refuse honestly.** With no test file, there is no oracle, so there is no verification,
    so there is no repair. That returns `FAIL_CLOSED: NO_ORACLE_TARGET` rather than a patch
    nobody can check. This is the largest single honesty constraint in the module.
@@ -37,6 +41,8 @@ inspectable rather than mysterious (§11: separate verified / unverified / faile
 from __future__ import annotations
 
 import ast
+import hashlib
+import json
 import pathlib
 import re
 from typing import Any, Iterable, Mapping, Sequence
@@ -170,6 +176,147 @@ def _defined_names(src: str) -> set[str]:
 
 def _module_stem(rel: str) -> str:
     return rel.rsplit("/", 1)[-1][:-3] if rel.endswith(".py") else rel
+
+
+# --------------------------------------------------------------------------------------
+# A3 — JIT compounding wire: recall our own verified repairs, crystallize new ones.
+#
+# The instant-learning organs (semantic_fm_jit_organ_v1.InfiniGramFMIndex) were already
+# built and already exposed at the front door; they were simply outside the solve path.
+# Every verified repair at this door is indexed under the issue that demanded it, and
+# every cold start first recalls the nearest verified repairs and feeds them to the
+# spine as prior demonstrations (the same (name, defective, repaired) triples the
+# spine's own crystallization path folds into its edit vocabulary). Retrieval is a
+# suffix-array/tree-gram computation over our own verified history — zero model calls,
+# zero network, zero stored parameters.
+# --------------------------------------------------------------------------------------
+
+def _jit_index_path(skill_store_path: str | pathlib.Path | None) -> pathlib.Path | None:
+    if not skill_store_path:
+        return None
+    try:
+        from canonical.runtime.memory_policy_v1 import can_read_memory
+
+        if not can_read_memory():
+            return None
+        return pathlib.Path(str(skill_store_path) + ".jit_index.json")
+    except Exception:
+        return None
+
+
+def _jit_recall(
+    index_path: pathlib.Path | None, issue_text: str
+) -> tuple[tuple[tuple[str, str, str], ...], dict[str, Any]]:
+    """Nearest verified repairs to this issue, as prior-demonstration triples."""
+    if index_path is None or not index_path.is_file():
+        return (), {"documents": 0, "recalled": 0, "top_score": 0.0, "note": "NO_INDEX"}
+    try:
+        docs = json.loads(index_path.read_text(encoding="utf-8"))
+        if not isinstance(docs, dict) or not docs:
+            return (), {"documents": 0, "recalled": 0, "top_score": 0.0, "note": "EMPTY_INDEX"}
+        from canonical.runtime import semantic_fm_jit_organ_v1 as sem_organ
+
+        fm = sem_organ.InfiniGramFMIndex()
+        for did, row in docs.items():
+            fm.add_document(str(did), str((row or {}).get("text") or ""))
+        fm.build()
+        hits = [(did, float(sc)) for did, sc in fm.soft_match(issue_text, top_k=3) if float(sc) > 0.0]
+        demos: list[tuple[str, str, str]] = []
+        for did, _sc in hits[:2]:
+            payload = (docs.get(did) or {}).get("payload") or {}
+            if payload.get("defective") is not None and payload.get("repaired") is not None:
+                demos.append((str(payload.get("name") or did), str(payload["defective"]), str(payload["repaired"])))
+        return tuple(demos), {
+            "documents": len(docs),
+            "recalled": len(demos),
+            "top_score": hits[0][1] if hits else 0.0,
+            "note": "FM_TREEGRAM_SOFT_MATCH",
+        }
+    except Exception as exc:  # fail-open: recall never breaks the door
+        return (), {"documents": 0, "recalled": 0, "top_score": 0.0,
+                    "note": f"RECALL_ERROR:{type(exc).__name__}"}
+
+
+def _jit_ingest(
+    index_path: pathlib.Path | None,
+    issue_text: str,
+    snapshot: Mapping[str, str],
+    root: pathlib.Path,
+    lane_out: Mapping[str, Any] | None,
+    keep_patch_applied: bool,
+) -> dict[str, Any]:
+    """Crystallize verified repairs into the JIT index. Only observed, verified pairs."""
+    if index_path is None:
+        return {"ingested": 0, "note": "NO_STORE_PATH"}
+    try:
+        from canonical.runtime.memory_policy_v1 import can_write_memory
+
+        if not can_write_memory():
+            return {"ingested": 0, "note": "MEMORY_POLICY_NO_WRITE"}
+    except Exception:
+        return {"ingested": 0, "note": "MEMORY_POLICY_UNKNOWN"}
+    pairs: list[tuple[str, str, str]] = []
+    if lane_out is not None:
+        rel = str((lane_out.get("edit") or {}).get("file") or "")
+        before = snapshot.get(rel)
+        if before is not None and lane_out.get("patched_source"):
+            pairs.append((_module_stem(rel), before, str(lane_out["patched_source"])))
+    elif keep_patch_applied:
+        for rel, before in sorted(snapshot.items()):
+            fp = root / rel
+            if not fp.is_file():
+                continue
+            try:
+                after = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if after != before:
+                pairs.append((_module_stem(rel), before, after))
+    if not pairs:
+        return {"ingested": 0, "note": "NO_PATCHED_SOURCE_OBSERVED"}
+    try:
+        docs: dict[str, Any] = {}
+        if index_path.is_file():
+            loaded = json.loads(index_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                docs = loaded
+        added = 0
+        for name, defective, repaired in pairs:
+            did = hashlib.sha256(
+                (issue_text + "\x00" + name + "\x00" + defective).encode("utf-8")
+            ).hexdigest()[:16]
+            if did in docs:
+                continue
+            docs[did] = {
+                "text": f"{issue_text}\n{name}\n{defective[:400]}",
+                "payload": {"name": name, "defective": defective, "repaired": repaired,
+                            "issue": issue_text},
+            }
+            added += 1
+        tmp = index_path.with_name(index_path.name + ".tmp")
+        tmp.write_text(json.dumps(docs, sort_keys=True), encoding="utf-8")
+        tmp.replace(index_path)
+        return {"ingested": added, "note": "JIT_INDEX_UPDATED" if added else "ALREADY_KNOWN"}
+    except Exception as exc:
+        return {"ingested": 0, "note": f"INGEST_ERROR:{type(exc).__name__}"}
+
+
+def _identity_lane(
+    root: pathlib.Path, bound: Mapping[str, Any], timeout_s: float
+) -> dict[str, Any] | None:
+    """A2 last-resort computed lane: monoid-identity injection, verified by the
+    project's own runner. Returns the accepted edit or None (fail-closed)."""
+    try:
+        from canonical.swe_kernel import identity_injection_lane_v1 as lane
+
+        return lane.attempt(
+            root,
+            list(bound.get("test_targets") or ()),
+            list(bound.get("candidate_files") or ()),
+            timeout_s=min(10.0, max(2.0, float(timeout_s) / 3.0)),
+        )
+    except Exception:
+        return None
 
 
 def scan_repository(root: pathlib.Path) -> dict[str, Any]:
@@ -374,6 +521,16 @@ def solve_from_issue(
         "model_calls": 0,
     }
 
+    # A3: recall our own verified repairs for this family before searching.
+    index_path = _jit_index_path(skill_store_path)
+    snapshot = {
+        rel: (root / rel).read_text(encoding="utf-8", errors="replace")
+        for rel in bound["candidate_files"]
+        if (root / rel).is_file()
+    }
+    demos, recall_evidence = _jit_recall(index_path, issue_text)
+    base["jit_recall"] = recall_evidence
+
     from canonical.swe_kernel.canonical_swe_spine_v1 import solve_swe_repo_native_multifile
 
     res = solve_swe_repo_native_multifile(
@@ -383,13 +540,46 @@ def solve_from_issue(
         keep_patch_applied=keep_patch_applied,
         timeout_s=timeout_s,
         skill_store_path=skill_store_path,
+        prior_demonstrations=demos,
     )
+
+    lane_out: dict[str, Any] | None = None
+    if not res.get("pass"):
+        # A2: the computed identity-injection lane runs only after the spine's
+        # own lanes are exhausted, and only its runner-verified edits count.
+        lane_out = _identity_lane(root, bound, timeout_s)
+        if lane_out is not None and keep_patch_applied:
+            try:
+                (root / str(lane_out["edit"]["file"])).write_text(
+                    lane_out["patched_source"], encoding="utf-8"
+                )
+            except OSError:
+                lane_out = None  # could not persist the patch; do not claim it
+
+    passed = bool(res.get("pass")) or lane_out is not None
+    if passed:
+        base["jit_ingest"] = _jit_ingest(
+            index_path, issue_text, snapshot, root, lane_out, keep_patch_applied
+        )
+    else:
+        base["jit_ingest"] = {"ingested": 0, "note": "NO_VERIFIED_REPAIR"}
+    if lane_out is not None:
+        base["identity_lane"] = {
+            k: lane_out.get(k)
+            for k in ("status", "edit", "verified_by", "passed_count", "model_calls")
+        }
+
     return {
         **base,
-        "pass": bool(res.get("pass")),
-        "status": str(res.get("status") or "UNKNOWN"),
-        "tier": res.get("tier"),
-        "reason": res.get("reason") or res.get("missing_fact") or res.get("status"),
+        "pass": passed,
+        "status": str(
+            (res.get("status") if res.get("pass") else None)
+            or (lane_out or {}).get("status")
+            or res.get("status")
+            or "UNKNOWN"
+        ),
+        "tier": res.get("tier") if res.get("pass") else ("IDENTITY_INJECTION_LANE" if lane_out else res.get("tier")),
+        "reason": res.get("reason") or res.get("missing_fact") or (lane_out or {}).get("status") or res.get("status"),
         "swe_result": res,
         "elapsed_s": round(time.perf_counter() - t0, 3),
     }

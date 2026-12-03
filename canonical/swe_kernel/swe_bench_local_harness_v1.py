@@ -113,8 +113,8 @@ COLD_START_TASKS: tuple[dict[str, Any], ...] = (
         "id": "CS_NONE_COALESCE",
         "issue": "label crashes when the tag is missing and should print empty brackets",
         "files": {
-            "lib.py": 'def label(tag):\n    return "[" + tag + "]\n',
-            "test_lib.py": 'from lib import label\n\n\ndef test_none():\n    assert label(None) == "[]"\n\n\ndef test_ok():\n    assert label("x") == "[x]"\n',
+            "lib.py": "def label(tag):\n    return \"[\" + tag + \"]\"\n",
+            "test_lib.py": "from lib import label\n\n\ndef test_none():\n    assert label(None) == \"[]\"\n\n\ndef test_ok():\n    assert label(\"x\") == \"[x]\"\n",
         },
         "expect_file_contains": None,
     },
