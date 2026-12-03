@@ -1,0 +1,1379 @@
+{
+  "authority": "NONE",
+  "declared_before_the_run": {
+    "Q1_every_task_is_a_real_commit": "each row carries a real sha, its parent, and both a source and a test change",
+    "Q2_the_grammar_is_task_independent": "the operator vocabulary is a module constant; no repository name, identifier or task appears in the analysis path",
+    "Q3_coverage_is_measured_not_assumed": "P(x in G) is counted over mined tasks and reported with a CI",
+    "Q4_the_rank_is_a_lower_bound_on_difficulty": "the gold patch's rank is never better than the best test-passing patch's rank, so every P(found) here is a floor",
+    "Q5_no_test_is_run": "factor 3 (soundness) is not measured by this tool and is not claimed",
+    "falsifier_1": "if P(x in G_closed) >= 0.5 the zero-parameter enumerative path is viable and this round's prior is wrong",
+    "falsifier_2": "if the median k is 1, depth-1 enumeration reaches most real fixes and the proposer is not the bottleneck"
+  },
+  "elapsed_s": 39.7,
+  "generated_at_utc": "2026-12-03T16:19:03Z",
+  "grammar": {
+    "atoms": "identifiers, attributes, definition names, parameters, imports and constants of the changed source file, plus the changed test files, plus Python builtins",
+    "guard_bodies": 6,
+    "kinds": [
+      "attribute-substitution",
+      "call-target-substitution",
+      "definition-rename",
+      "delete-expression",
+      "delete-statement",
+      "detail-substitution",
+      "guard-insertion",
+      "identifier-substitution",
+      "import-rename",
+      "insert-expression",
+      "insert-statement",
+      "keyword-rename",
+      "literal-substitution",
+      "operator-swap",
+      "parameter-rename",
+      "structural-substitution"
+    ],
+    "pair_ops": 17,
+    "site_operators": [
+      "SUB",
+      "OP",
+      "WRAP",
+      "CALLARG",
+      "PAIR",
+      "DEL",
+      "GUARD",
+      "INSERT"
+    ],
+    "stmt_templates": 11,
+    "wrappers": 24
+  },
+  "instrument_selfcheck": {
+    "all_passed": true,
+    "checks": {
+      "cheap_is_linear_in_atoms": true,
+      "deletion_is_one_edit": true,
+      "docstring_change_is_not_an_edit": true,
+      "expressive_is_quadratic_in_atoms": true,
+      "guard_is_one_edit": true,
+      "invention_is_detected": true,
+      "leaf_size_is_one": true,
+      "operator_swap_class_is_OP": true,
+      "operator_swap_is_one_edit": true,
+      "root_subtree_is_whole_tree": true,
+      "subtree_is_contiguous": true,
+      "swap_is_two_cheap_edits": true,
+      "two_sites_are_two_edits": true
+    }
+  },
+  "model_calls": 0,
+  "network": "one shallow clone per repository at mining time; none during analysis",
+  "repos_requested": [
+    "mahmoud/boltons",
+    "more-itertools/more-itertools",
+    "pallets/click",
+    "pallets/itsdangerous",
+    "pypa/packaging",
+    "tqdm/tqdm",
+    "jd/tenacity",
+    "marshmallow-code/marshmallow",
+    "jazzband/prettytable",
+    "python-attrs/attrs"
+  ],
+  "schema": "BRAIN_THE_BENCHMARK_IS_A_QUERY_V1",
+  "stored_parameters": 0,
+  "summary": {
+    "P_k_eq_1": {
+      "ci95": [
+        0.0734,
+        0.3356
+      ],
+      "count": 5,
+      "of": 30,
+      "p": 0.1667
+    },
+    "P_k_eq_1_and_closed": {
+      "ci95": [
+        0.0185,
+        0.2132
+      ],
+      "count": 2,
+      "of": 30,
+      "p": 0.0667
+    },
+    "P_k_eq_1_and_closed_and_cheap": {
+      "ci95": [
+        0.0,
+        0.1135
+      ],
+      "count": 0,
+      "of": 30,
+      "p": 0.0
+    },
+    "P_k_le_2": {
+      "ci95": [
+        0.2738,
+        0.608
+      ],
+      "count": 13,
+      "of": 30,
+      "p": 0.4333
+    },
+    "P_k_le_2_and_closed": {
+      "ci95": [
+        0.1666,
+        0.4788
+      ],
+      "count": 9,
+      "of": 30,
+      "p": 0.3
+    },
+    "P_needs_invention": {
+      "ci95": [
+        0.2459,
+        0.5768
+      ],
+      "count": 12,
+      "of": 30,
+      "p": 0.4
+    },
+    "P_x_in_G_closed": {
+      "ci95": [
+        0.4232,
+        0.7541
+      ],
+      "count": 18,
+      "of": 30,
+      "p": 0.6
+    },
+    "P_x_in_G_closed_cheap_operators_only": {
+      "ci95": [
+        0.0734,
+        0.3356
+      ],
+      "count": 5,
+      "of": 30,
+      "p": 0.1667
+    },
+    "edit_kinds": {
+      "attribute-substitution": 2,
+      "call-target-substitution": 1,
+      "delete-expression": 12,
+      "delete-statement": 13,
+      "guard-insertion": 8,
+      "identifier-substitution": 7,
+      "insert-expression": 17,
+      "insert-statement": 13,
+      "keyword-rename": 1,
+      "literal-substitution": 4,
+      "operator-swap": 2,
+      "parameter-rename": 1,
+      "structural-substitution": 3
+    },
+    "k_distribution": {
+      "1": 5,
+      "2": 8,
+      "4": 4,
+      "5": 3,
+      "6": 10
+    },
+    "median_file_candidates_cheap": 1306475.0,
+    "median_file_candidates_expressive": 39638753762.0,
+    "median_k": 4.0,
+    "median_site_candidates_cheap": 283.0,
+    "median_site_candidates_expressive": 14011452.0,
+    "operator_classes": {
+      "CALLNEW": 3,
+      "DEL": 19,
+      "EXPRESSIVE": 10,
+      "GUARD": 8,
+      "INSERT": 13,
+      "OP": 2,
+      "PAIR": 3,
+      "SUB": 11,
+      "WRAP": 2
+    },
+    "p90_site_candidates_cheap": 1186,
+    "repos": [
+      "jazzband/prettytable",
+      "jd/tenacity",
+      "mahmoud/boltons",
+      "marshmallow-code/marshmallow",
+      "more-itertools/more-itertools",
+      "pallets/click",
+      "pallets/itsdangerous",
+      "pypa/packaging",
+      "python-attrs/attrs",
+      "tqdm/tqdm"
+    ],
+    "tasks": 30,
+    "tasks_with_site_cheap_le_1e3": 26,
+    "tasks_with_site_cheap_le_1e5": 30,
+    "tasks_with_site_expressive_le_1e7": 13
+  },
+  "tasks": [
+    {
+      "classes": [
+        "GUARD"
+      ],
+      "file_candidates_cheap": 396632,
+      "file_candidates_expressive": 8134484373,
+      "in_grammar": true,
+      "k": 1,
+      "kinds": [
+        "guard-insertion"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "8a49b74eb9854f781f64d3a5d55f82482fe49685",
+      "rank_file_low": 5737218926,
+      "rank_function_low": 0,
+      "repo": "mahmoud/boltons",
+      "sha": "73838fc27f1ee99f84fce7ab5ad52fb07cc4524c",
+      "site_cheap_max": 1,
+      "site_expressive_max": 5211783,
+      "source_files": [
+        "boltons/ioutils.py"
+      ],
+      "subject": "ioutils: return '' from SpooledStringIO.readline(0) (#607)",
+      "test_files": [
+        "tests/test_ioutils.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "EXPRESSIVE"
+      ],
+      "file_candidates_cheap": 3248211,
+      "file_candidates_expressive": 112770745746,
+      "in_grammar": true,
+      "k": 2,
+      "kinds": [
+        "insert-expression"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "1c2db4664d24cea0f3f466772c730a5f78919b36",
+      "rank_file_low": 69285982669,
+      "rank_function_low": 402949740,
+      "repo": "mahmoud/boltons",
+      "sha": "8a49b74eb9854f781f64d3a5d55f82482fe49685",
+      "site_cheap_max": 1378,
+      "site_expressive_max": 7791593,
+      "source_files": [
+        "boltons/dictutils.py",
+        "boltons/urlutils.py"
+      ],
+      "subject": "dictutils: keep every value when extending an OMD with itself (#605)",
+      "test_files": [
+        "tests/test_dictutils.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "GUARD"
+      ],
+      "file_candidates_cheap": 638005,
+      "file_candidates_expressive": 18415686933,
+      "in_grammar": true,
+      "k": 2,
+      "kinds": [
+        "delete-statement",
+        "guard-insertion"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "fe1ce8bcc4df6f76cba8fbcd1559fa774c34b334",
+      "rank_file_low": 35182081283,
+      "rank_function_low": 1245470149,
+      "repo": "mahmoud/boltons",
+      "sha": "1c2db4664d24cea0f3f466772c730a5f78919b36",
+      "site_cheap_max": 1,
+      "site_expressive_max": 10426527,
+      "source_files": [
+        "boltons/fileutils.py"
+      ],
+      "subject": "fileutils: keep the requested number of rotate_file generations (#483)",
+      "test_files": [
+        "tests/test_fileutils.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "GUARD",
+        "INSERT"
+      ],
+      "file_candidates_cheap": 8251562,
+      "file_candidates_expressive": 506786829375,
+      "in_grammar": true,
+      "k": 2,
+      "kinds": [
+        "guard-insertion",
+        "insert-statement"
+      ],
+      "needs_expressive": true,
+      "needs_invention": true,
+      "novel_atoms": [
+        "_target_type"
+      ],
+      "novel_identifiers": [
+        "_target_type"
+      ],
+      "parent": "b891e1ff2f13d33dad577a6c99f17044712e6db3",
+      "rank_file_low": 246867326751,
+      "rank_function_low": 0,
+      "repo": "more-itertools/more-itertools",
+      "sha": "9b2f584333716a1e3b6b545e82f76ab1568b3094",
+      "site_cheap_max": 1,
+      "site_expressive_max": 49379375,
+      "source_files": [
+        "more_itertools/more.py"
+      ],
+      "subject": "Issue 1374: Support slicing for more types",
+      "test_files": [
+        "tests/test_more.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL"
+      ],
+      "file_candidates_cheap": 1306475,
+      "file_candidates_expressive": 39638753762,
+      "in_grammar": true,
+      "k": 4,
+      "kinds": [
+        "delete-expression",
+        "delete-statement"
+      ],
+      "needs_expressive": false,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "7807902599b947c941f748a7e3ad624e6bcafc7b",
+      "rank_file_low": 28395739060,
+      "rank_function_low": 1428764740,
+      "repo": "more-itertools/more-itertools",
+      "sha": "50c9b147c9e69f3b27b6ab43306f3639da6a681e",
+      "site_cheap_max": 1,
+      "site_expressive_max": 14269247,
+      "source_files": [
+        "more_itertools/recipes.py"
+      ],
+      "subject": "fix: limit random_product changes to negative repeat validation",
+      "test_files": [
+        "tests/test_recipes.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "EXPRESSIVE",
+        "GUARD",
+        "INSERT"
+      ],
+      "file_candidates_cheap": 1281373,
+      "file_candidates_expressive": 38572528235,
+      "in_grammar": true,
+      "k": 5,
+      "kinds": [
+        "guard-insertion",
+        "insert-expression",
+        "insert-statement"
+      ],
+      "needs_expressive": true,
+      "needs_invention": true,
+      "novel_atoms": [
+        "'repeat argument cannot be negative'",
+        "'repeat argument does not fit in a platform index'"
+      ],
+      "novel_identifiers": [],
+      "parent": "e3f79f4fde5f7c107f70a20730b17240a05ba99b",
+      "rank_file_low": 36167089104,
+      "rank_function_low": 787518144,
+      "repo": "more-itertools/more-itertools",
+      "sha": "7807902599b947c941f748a7e3ad624e6bcafc7b",
+      "site_cheap_max": 1,
+      "site_expressive_max": 14062823,
+      "source_files": [
+        "more_itertools/recipes.py"
+      ],
+      "subject": "Validate platform range before random_product consumes inputs",
+      "test_files": [
+        "tests/test_recipes.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL"
+      ],
+      "file_candidates_cheap": 18135,
+      "file_candidates_expressive": 251638268,
+      "in_grammar": true,
+      "k": 2,
+      "kinds": [
+        "delete-statement"
+      ],
+      "needs_expressive": false,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "884772088134d701385458a99bb6da0a5bb80d42",
+      "rank_file_low": 137600542,
+      "rank_function_low": 0,
+      "repo": "pallets/click",
+      "sha": "34e513b402804d0ab489b586ab3d7eb90a261bda",
+      "site_cheap_max": 1,
+      "site_expressive_max": 1917788,
+      "source_files": [
+        "src/click/_utils.py"
+      ],
+      "subject": "Drop `Sentinel.__copy__` and `__deepcopy__`, test its `object()` values",
+      "test_files": [
+        "tests/test_utils/test_sentinel.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "SUB"
+      ],
+      "file_candidates_cheap": 8890508,
+      "file_candidates_expressive": 412917213664,
+      "in_grammar": true,
+      "k": 11,
+      "kinds": [
+        "delete-expression",
+        "identifier-substitution",
+        "insert-expression"
+      ],
+      "needs_expressive": false,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "e38188e9e205005d5af5f9e59df51904c984586a",
+      "rank_file_low": 178994870209,
+      "rank_function_low": 1088983713,
+      "repo": "pallets/click",
+      "sha": "884772088134d701385458a99bb6da0a5bb80d42",
+      "site_cheap_max": 874,
+      "site_expressive_max": 33957500,
+      "source_files": [
+        "src/click/_compat.py",
+        "src/click/_termui_impl.py",
+        "src/click/core.py",
+        "src/click/utils.py"
+      ],
+      "subject": "Use `t.Self` and `catch_warnings()` filter arguments",
+      "test_files": [
+        "tests/test_arguments.py",
+        "tests/test_deprecations.py",
+        "tests/test_options.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "SUB"
+      ],
+      "file_candidates_cheap": 9224091,
+      "file_candidates_expressive": 427022707983,
+      "in_grammar": true,
+      "k": 22,
+      "kinds": [
+        "call-target-substitution",
+        "delete-expression",
+        "delete-statement",
+        "identifier-substitution",
+        "insert-expression"
+      ],
+      "needs_expressive": false,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "8abb77a8432e03ed14a95f972b44f905279415a7",
+      "rank_file_low": 259622521254,
+      "rank_function_low": 171372026756,
+      "repo": "pallets/click",
+      "sha": "a2b9b2f29580aa253fdbc210718f047a1e98b916",
+      "site_cheap_max": 874,
+      "site_expressive_max": 33957500,
+      "source_files": [
+        "src/click/core.py",
+        "src/click/decorators.py",
+        "src/click/types.py",
+        "src/click/utils.py"
+      ],
+      "subject": "Drop support for Python 3.10",
+      "test_files": [
+        "tests/test_basic.py",
+        "tests/test_options.py",
+        "tests/typing/typing_aliased_group.py",
+        "tests/typing/typing_confirmation_option.py",
+        "tests/typing/typing_edit.py",
+        "tests/typing/typing_group_kw_options.py",
+        "tests/typing/typing_help_option.py",
+        "tests/typing/typing_options.py",
+        "tests/typing/typing_password_option.py",
+        "tests/typing/typing_path.py",
+        "tests/typing/typing_progressbar.py",
+        "tests/typing/typing_prompt.py",
+        "tests/typing/typing_simple_example.py",
+        "tests/typing/typing_version_option.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "PAIR"
+      ],
+      "file_candidates_cheap": 306276,
+      "file_candidates_expressive": 4746383236,
+      "in_grammar": true,
+      "k": 6,
+      "kinds": [
+        "delete-expression",
+        "insert-expression"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "117218e006641644a038772e557a3ae6cb1448a1",
+      "rank_file_low": 786551644,
+      "rank_function_low": 786551644,
+      "repo": "pallets/itsdangerous",
+      "sha": "7edfa12ed562c5d5e9d6faa06812e42f02efb0e0",
+      "site_cheap_max": 283,
+      "site_expressive_max": 3152807,
+      "source_files": [
+        "src/itsdangerous/serializer.py"
+      ],
+      "subject": "drop end of life python versions",
+      "test_files": [
+        "tests/test_itsdangerous/test_serializer.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "INSERT",
+        "SUB"
+      ],
+      "file_candidates_cheap": 126877,
+      "file_candidates_expressive": 1910560815,
+      "in_grammar": true,
+      "k": 5,
+      "kinds": [
+        "delete-expression",
+        "identifier-substitution",
+        "insert-statement"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "93ae366874bbd4f69d90495c45b2cd336387496c",
+      "rank_file_low": 1542041198,
+      "rank_function_low": 1542041198,
+      "repo": "pallets/itsdangerous",
+      "sha": "7f4dcf83a07bb3d53f4e0e65ef1b43327b4cca90",
+      "site_cheap_max": 273,
+      "site_expressive_max": 2914047,
+      "source_files": [
+        "src/itsdangerous/signer.py"
+      ],
+      "subject": "access sha1 lazily",
+      "test_files": [
+        "tests/test_itsdangerous/test_serializer.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "INSERT",
+        "SUB"
+      ],
+      "file_candidates_cheap": 31398,
+      "file_candidates_expressive": 294743232,
+      "in_grammar": true,
+      "k": 13,
+      "kinds": [
+        "delete-expression",
+        "delete-statement",
+        "identifier-substitution",
+        "insert-expression",
+        "insert-statement",
+        "literal-substitution"
+      ],
+      "needs_expressive": true,
+      "needs_invention": true,
+      "novel_atoms": [
+        "'#%s'",
+        "'bysource'",
+        "'code'",
+        "'https://github.com/pallets/itsdangerous/issues/%s'",
+        "'https://github.com/pallets/itsdangerous/pull/%s'",
+        "'issue'",
+        "'pr'",
+        "'sphinx.ext.extlinks'",
+        "autodoc_member_order",
+        "autodoc_preserve_defaults",
+        "default_role",
+        "extlinks"
+      ],
+      "novel_identifiers": [
+        "autodoc_member_order",
+        "autodoc_preserve_defaults",
+        "default_role",
+        "extlinks"
+      ],
+      "parent": "7c6286ed2125c87662eeb102b32fb3d68611a5d6",
+      "rank_file_low": 907528937,
+      "rank_function_low": 907528937,
+      "repo": "pallets/itsdangerous",
+      "sha": "9a25d989cd65c4991c2c8ac46ef55e0e8dfe49ab",
+      "site_cheap_max": 260,
+      "site_expressive_max": 2617712,
+      "source_files": [
+        "docs/conf.py"
+      ],
+      "subject": "update project files",
+      "test_files": [
+        "tests/test_itsdangerous/test_serializer.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "GUARD",
+        "INSERT",
+        "OP"
+      ],
+      "file_candidates_cheap": 478656,
+      "file_candidates_expressive": 9967536272,
+      "in_grammar": true,
+      "k": 4,
+      "kinds": [
+        "delete-expression",
+        "guard-insertion",
+        "insert-statement",
+        "operator-swap"
+      ],
+      "needs_expressive": true,
+      "needs_invention": true,
+      "novel_atoms": [
+        "'Backslashes are not allowed in marker values'"
+      ],
+      "novel_identifiers": [],
+      "parent": "04270c6e246d430d1241afc5eec9b78b011b2fc7",
+      "rank_file_low": 37173896909,
+      "rank_function_low": 111036121,
+      "repo": "pypa/packaging",
+      "sha": "1eb66ee0a5259a2f6ffb23735bf9a6757abc1e7b",
+      "site_cheap_max": 412,
+      "site_expressive_max": 6751127,
+      "source_files": [
+        "src/packaging/_parser.py"
+      ],
+      "subject": "Reject backslashes in marker values (#1403)",
+      "test_files": [
+        "tests/test_markers.py",
+        "tests/test_metadata.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "CALLNEW",
+        "DEL",
+        "EXPRESSIVE",
+        "GUARD",
+        "INSERT",
+        "OP",
+        "PAIR",
+        "SUB",
+        "WRAP"
+      ],
+      "file_candidates_cheap": 5057815,
+      "file_candidates_expressive": 152884144392,
+      "in_grammar": true,
+      "k": 234,
+      "kinds": [
+        "attribute-substitution",
+        "delete-expression",
+        "delete-statement",
+        "guard-insertion",
+        "identifier-substitution",
+        "insert-expression",
+        "insert-statement",
+        "literal-substitution",
+        "operator-swap",
+        "structural-substitution"
+      ],
+      "needs_expressive": true,
+      "needs_invention": true,
+      "novel_atoms": [
+        "'_edges'",
+        "'_estimated_probes'",
+        "'_filter_key'",
+        "'_key'",
+        "'_search_bounds'",
+        "'index_intervals'",
+        "'intervals'",
+        "SearchBounds",
+        "_AFTER_LOCALS",
+        "_Bound",
+        "_estimated_probes",
+        "_filter_key",
+        "_interval_start",
+        "_to_intervals",
+        "_version_key",
+        "after_version",
+        "bisect_right",
+        "bit_length",
+        "ceiling",
+        "filter_key",
+        "index_intervals",
+        "indexed"
+      ],
+      "novel_identifiers": [
+        "SearchBounds",
+        "_AFTER_LOCALS",
+        "_Bound",
+        "_estimated_probes",
+        "_filter_key",
+        "_interval_start",
+        "_to_intervals",
+        "_version_key",
+        "after_version",
+        "bisect_right",
+        "bit_length",
+        "ceiling",
+        "filter_key",
+        "index_intervals",
+        "indexed"
+      ],
+      "parent": "a6308d48ab469499d9cb617501876132255dc7be",
+      "rank_file_low": 4937323666241,
+      "rank_function_low": 121626285706,
+      "repo": "pypa/packaging",
+      "sha": "efc0071b27d206d1b41f5a490ddaa60ea1c4001f",
+      "site_cheap_max": 1189,
+      "site_expressive_max": 15920028,
+      "source_files": [
+        "src/packaging/_ranges.py",
+        "src/packaging/ranges.py",
+        "src/packaging/specifiers.py"
+      ],
+      "subject": "perf(ranges): use binary search for version filtering and membership checks (#1568)",
+      "test_files": [
+        "tests/test_ranges.py",
+        "tests/test_specifiers.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "INSERT",
+        "SUB"
+      ],
+      "file_candidates_cheap": 3058206,
+      "file_candidates_expressive": 104503484624,
+      "in_grammar": true,
+      "k": 18,
+      "kinds": [
+        "attribute-substitution",
+        "delete-expression",
+        "delete-statement",
+        "insert-expression",
+        "insert-statement"
+      ],
+      "needs_expressive": true,
+      "needs_invention": true,
+      "novel_atoms": [
+        "'_plain'",
+        "_plain"
+      ],
+      "novel_identifiers": [
+        "_plain"
+      ],
+      "parent": "126bc239ab46477f18f2344f03300a0aa20867c1",
+      "rank_file_low": 1273168132808,
+      "rank_function_low": 113085234972,
+      "repo": "pypa/packaging",
+      "sha": "a6308d48ab469499d9cb617501876132255dc7be",
+      "site_cheap_max": 1186,
+      "site_expressive_max": 15865367,
+      "source_files": [
+        "src/packaging/ranges.py"
+      ],
+      "subject": "perf(ranges): store the plain flag on VersionRange (#1564)",
+      "test_files": [
+        "tests/property/test_ranges_set_relations.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "EXPRESSIVE",
+        "SUB"
+      ],
+      "file_candidates_cheap": 157522,
+      "file_candidates_expressive": 2959497350,
+      "in_grammar": true,
+      "k": 2,
+      "kinds": [
+        "insert-expression"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "8d6ff8de5a9066de77d0a9df3e80a022a3dcf146",
+      "rank_file_low": 2750804168,
+      "rank_function_low": 66329118,
+      "repo": "tqdm/tqdm",
+      "sha": "2a9e4e82ddba07c5dd6d126e23a4745b76ea49c8",
+      "site_cheap_max": 635,
+      "site_expressive_max": 1581425,
+      "source_files": [
+        "tqdm/contrib/concurrent.py"
+      ],
+      "subject": "contrib.concurrent: fix no-len iterables",
+      "test_files": [
+        "tests/tests_concurrent.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "EXPRESSIVE",
+        "INSERT"
+      ],
+      "file_candidates_cheap": 156201,
+      "file_candidates_expressive": 2931310775,
+      "in_grammar": true,
+      "k": 11,
+      "kinds": [
+        "delete-statement",
+        "insert-statement",
+        "structural-substitution"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "061c6236d56f8c1ed0934606c3b4ee5c59cf122e",
+      "rank_file_low": 2811426638,
+      "rank_function_low": 1207980293,
+      "repo": "tqdm/tqdm",
+      "sha": "c27393ec3a0a91d83dd53f04b80ee61f9c0cd5e4",
+      "site_cheap_max": 634,
+      "site_expressive_max": 4372175,
+      "source_files": [
+        "tqdm/contrib/concurrent.py"
+      ],
+      "subject": "misc tidy",
+      "test_files": [
+        "tests/tests_concurrent.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "SUB"
+      ],
+      "file_candidates_cheap": 156201,
+      "file_candidates_expressive": 2931310775,
+      "in_grammar": true,
+      "k": 1,
+      "kinds": [
+        "literal-substitution"
+      ],
+      "needs_expressive": false,
+      "needs_invention": true,
+      "novel_atoms": [
+        "':\\n    tqdm_class = getattr(tqdm_class, name)\\ntqdm_class.monitor_interval = 0\\ntqdm_class.set_lock(_InterpreterLock(interpreters.Queue('"
+      ],
+      "novel_identifiers": [],
+      "parent": "9fc160ba7f959f955058985b0d1122fc9f0b2729",
+      "rank_file_low": 1275162541,
+      "rank_function_low": 83728412,
+      "repo": "tqdm/tqdm",
+      "sha": "061c6236d56f8c1ed0934606c3b4ee5c59cf122e",
+      "site_cheap_max": 329,
+      "site_expressive_max": 1581425,
+      "source_files": [
+        "tqdm/contrib/concurrent.py"
+      ],
+      "subject": "Disable `tqdm.monitor_interval` for subinterpreters because they do not have daemon-thread support",
+      "test_files": [
+        "tests/tests_concurrent.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "EXPRESSIVE",
+        "INSERT"
+      ],
+      "file_candidates_cheap": 1384432,
+      "file_candidates_expressive": 42831369323,
+      "in_grammar": true,
+      "k": 4,
+      "kinds": [
+        "delete-statement",
+        "insert-expression",
+        "insert-statement"
+      ],
+      "needs_expressive": true,
+      "needs_invention": true,
+      "novel_atoms": [
+        "_is_no_wait"
+      ],
+      "novel_identifiers": [
+        "_is_no_wait"
+      ],
+      "parent": "4a74682e0186b5f2d25906aa190cd639c705a958",
+      "rank_file_low": 19663481957,
+      "rank_function_low": 81198340,
+      "repo": "jd/tenacity",
+      "sha": "b6201eceedfc719e996dcbc3f6c17f21011fb236",
+      "site_cheap_max": 1,
+      "site_expressive_max": 14011452,
+      "source_files": [
+        "tenacity/__init__.py",
+        "tenacity/asyncio/__init__.py"
+      ],
+      "subject": "fix: only treat None and 0 as \"no wait\" (#741)",
+      "test_files": [
+        "tests/test_tenacity.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "GUARD",
+        "INSERT"
+      ],
+      "file_candidates_cheap": 1373608,
+      "file_candidates_expressive": 42542847158,
+      "in_grammar": true,
+      "k": 4,
+      "kinds": [
+        "delete-statement",
+        "guard-insertion",
+        "insert-statement"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "949dcfa6c0a4f0109dbbd019ff58208a580d185b",
+      "rank_file_low": 27917397199,
+      "rank_function_low": 140101376,
+      "repo": "jd/tenacity",
+      "sha": "26f719dc73d3c5612b9c1b8d18a7883837790ad8",
+      "site_cheap_max": 1,
+      "site_expressive_max": 14011452,
+      "source_files": [
+        "tenacity/__init__.py",
+        "tenacity/asyncio/__init__.py"
+      ],
+      "subject": "Respect enabled=False on the direct-call path (#645)",
+      "test_files": [
+        "tests/test_asyncio.py",
+        "tests/test_tenacity.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "CALLNEW",
+        "DEL",
+        "INSERT",
+        "SUB"
+      ],
+      "file_candidates_cheap": 1176033,
+      "file_candidates_expressive": 38841235524,
+      "in_grammar": true,
+      "k": 6,
+      "kinds": [
+        "delete-statement",
+        "identifier-substitution",
+        "insert-expression",
+        "insert-statement"
+      ],
+      "needs_expressive": true,
+      "needs_invention": true,
+      "novel_atoms": [
+        "_has_tornado"
+      ],
+      "novel_identifiers": [
+        "_has_tornado"
+      ],
+      "parent": "389aab8b2688f7a1df41c2dd7797eeb18c8baff9",
+      "rank_file_low": 77341008299,
+      "rank_function_low": 40555686487,
+      "repo": "jd/tenacity",
+      "sha": "949dcfa6c0a4f0109dbbd019ff58208a580d185b",
+      "site_cheap_max": 570,
+      "site_expressive_max": 14011452,
+      "source_files": [
+        "tenacity/__init__.py"
+      ],
+      "subject": "fix: read the tornado global live instead of an import-time snapshot (#696)",
+      "test_files": [
+        "tests/test_tornado.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "EXPRESSIVE",
+        "GUARD",
+        "SUB"
+      ],
+      "file_candidates_cheap": 3128618,
+      "file_candidates_expressive": 135875845624,
+      "in_grammar": true,
+      "k": 5,
+      "kinds": [
+        "guard-insertion",
+        "insert-expression"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "8dd74114b3fce353bf19a6a6ec24e969b5771964",
+      "rank_file_low": 283343531742,
+      "rank_function_low": 187455363674,
+      "repo": "marshmallow-code/marshmallow",
+      "sha": "b4bdecd4749ed20cf5cdc70f157dfa781fe27bde",
+      "site_cheap_max": 727,
+      "site_expressive_max": 23227823,
+      "source_files": [
+        "src/marshmallow/fields.py"
+      ],
+      "subject": "Improve TimeDelta error handling (overflow, boolean)",
+      "test_files": [
+        "tests/test_deserialization.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "EXPRESSIVE"
+      ],
+      "file_candidates_cheap": 3142973,
+      "file_candidates_expressive": 137327591412,
+      "in_grammar": true,
+      "k": 2,
+      "kinds": [
+        "delete-expression",
+        "insert-expression"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "d08471b17880c62b789971ada638707a11d3f8d4",
+      "rank_file_low": 84971823005,
+      "rank_function_low": 657447327,
+      "repo": "marshmallow-code/marshmallow",
+      "sha": "5761beab3985d654d712f9326e08bfb2e2ec9c4c",
+      "site_cheap_max": 731,
+      "site_expressive_max": 23426492,
+      "source_files": [
+        "src/marshmallow/fields.py"
+      ],
+      "subject": "Fix Pluck handling of empty data_key",
+      "test_files": [
+        "tests/test_fields.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "EXPRESSIVE"
+      ],
+      "file_candidates_cheap": 3141511,
+      "file_candidates_expressive": 137263791604,
+      "in_grammar": true,
+      "k": 1,
+      "kinds": [
+        "insert-expression"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "2d30a962a0a104f340e1c69d62b8bba0558027a0",
+      "rank_file_low": 98116899746,
+      "rank_function_low": 1119011396,
+      "repo": "marshmallow-code/marshmallow",
+      "sha": "7dff08fcb7fb40d2772728bb8d8a76b5beff3200",
+      "site_cheap_max": 1,
+      "site_expressive_max": 23426492,
+      "source_files": [
+        "src/marshmallow/fields.py"
+      ],
+      "subject": "Raise ValidationError (not ValueError) for NaN in TimeDelta (#3004)",
+      "test_files": [
+        "tests/test_deserialization.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "INSERT"
+      ],
+      "file_candidates_cheap": 8280249,
+      "file_candidates_expressive": 454000111460,
+      "in_grammar": true,
+      "k": 1,
+      "kinds": [
+        "insert-statement"
+      ],
+      "needs_expressive": true,
+      "needs_invention": true,
+      "novel_atoms": [
+        "__deepcopy__",
+        "memo"
+      ],
+      "novel_identifiers": [
+        "__deepcopy__",
+        "memo"
+      ],
+      "parent": "d473aac8746befb61166f1c6b2a7a784c30d066a",
+      "rank_file_low": 19916073234,
+      "rank_function_low": 19916073234,
+      "repo": "jazzband/prettytable",
+      "sha": "bb5107c66e7dd535ea8f0de2180df2d7dd453435",
+      "site_cheap_max": 1,
+      "site_expressive_max": 39953948,
+      "source_files": [
+        "src/prettytable/prettytable.py"
+      ],
+      "subject": "Fix `copy()` failing when a format option is set (#549)",
+      "test_files": [
+        "tests/test_prettytable.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "EXPRESSIVE"
+      ],
+      "file_candidates_cheap": 8283054,
+      "file_candidates_expressive": 454068968264,
+      "in_grammar": true,
+      "k": 2,
+      "kinds": [
+        "delete-statement",
+        "structural-substitution"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "5fec60c0fd85530e5299d8c6e39dc030bfd7ce9f",
+      "rank_file_low": 873198381903,
+      "rank_function_low": 4291299673,
+      "repo": "jazzband/prettytable",
+      "sha": "6f87f05d0b8128b880bf96fc7b06eef15338347f",
+      "site_cheap_max": 1869,
+      "site_expressive_max": 39953948,
+      "source_files": [
+        "src/prettytable/prettytable.py"
+      ],
+      "subject": "Handle rows with fewer cells than header in `from_html()` (#475)",
+      "test_files": [
+        "tests/test_html.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "CALLNEW"
+      ],
+      "file_candidates_cheap": 8276189,
+      "file_candidates_expressive": 453272846688,
+      "in_grammar": true,
+      "k": 1,
+      "kinds": [
+        "insert-expression"
+      ],
+      "needs_expressive": true,
+      "needs_invention": true,
+      "novel_atoms": [
+        "expandtabs"
+      ],
+      "novel_identifiers": [
+        "expandtabs"
+      ],
+      "parent": "e4c9c69d8350f84d0b8e61540c3daa17610518e9",
+      "rank_file_low": 250177695695,
+      "rank_function_low": 2714422235,
+      "repo": "jazzband/prettytable",
+      "sha": "d02b2160411352203a4d3a76fd12e4b11f8d6056",
+      "site_cheap_max": 1,
+      "site_expressive_max": 39867327,
+      "source_files": [
+        "src/prettytable/prettytable.py"
+      ],
+      "subject": "Expand tabs in cell values so columns stay aligned (#468)",
+      "test_files": [
+        "tests/test_prettytable.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL"
+      ],
+      "file_candidates_cheap": 16501,
+      "file_candidates_expressive": 198758934,
+      "in_grammar": true,
+      "k": 8,
+      "kinds": [
+        "delete-expression"
+      ],
+      "needs_expressive": false,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "f5e1e68893daa4186f2a099979c23527347f6998",
+      "rank_file_low": 855292688,
+      "rank_function_low": 855292688,
+      "repo": "python-attrs/attrs",
+      "sha": "c9efbf15a44d364989286658100390849db5aa72",
+      "site_cheap_max": 267,
+      "site_expressive_max": 1003833,
+      "source_files": [
+        "src/attrs/__init__.py"
+      ],
+      "subject": "Remove nonexistent symbols from __all__ (#1671)",
+      "test_files": [
+        "tests/test_packaging.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "DEL",
+        "INSERT",
+        "SUB",
+        "WRAP"
+      ],
+      "file_candidates_cheap": 815243,
+      "file_candidates_expressive": 14390812947,
+      "in_grammar": true,
+      "k": 21,
+      "kinds": [
+        "delete-expression",
+        "delete-statement",
+        "identifier-substitution",
+        "insert-expression",
+        "insert-statement",
+        "keyword-rename",
+        "literal-substitution",
+        "parameter-rename"
+      ],
+      "needs_expressive": true,
+      "needs_invention": true,
+      "novel_atoms": [
+        "Base1",
+        "Base2"
+      ],
+      "novel_identifiers": [
+        "Base1",
+        "Base2"
+      ],
+      "parent": "36484c6fb5cf4d6f3436a17f0d81c67776f811c8",
+      "rank_file_low": 96503113506,
+      "rank_function_low": 48322474506,
+      "repo": "python-attrs/attrs",
+      "sha": "e32316162a57d19f6ad84034f5eea31a5c853624",
+      "site_cheap_max": 694,
+      "site_expressive_max": 5369468,
+      "source_files": [
+        "typing_tests/mypy.py",
+        "typing_tests/pyrefly.py"
+      ],
+      "subject": "Update & fix typing tests (#1669)",
+      "test_files": [
+        "tests/dataclass_transform_example.py"
+      ],
+      "whole_repo_atoms": true
+    },
+    {
+      "classes": [
+        "PAIR"
+      ],
+      "file_candidates_cheap": 186295,
+      "file_candidates_expressive": 2654123724,
+      "in_grammar": true,
+      "k": 2,
+      "kinds": [
+        "insert-expression"
+      ],
+      "needs_expressive": true,
+      "needs_invention": false,
+      "novel_atoms": [],
+      "novel_identifiers": [],
+      "parent": "f830e60f9c6485aa7037a52f03fdd28428dfbfc4",
+      "rank_file_low": 1943226304,
+      "rank_function_low": 567395984,
+      "repo": "python-attrs/attrs",
+      "sha": "319c53cc178afe980362c1bd59d8109019e344bd",
+      "site_cheap_max": 278,
+      "site_expressive_max": 1096772,
+      "source_files": [
+        "src/attr/_funcs.py"
+      ],
+      "subject": "Improve astuple performance for atomic dictionary keys and values (#1646)",
+      "test_files": [
+        "tests/test_funcs.py"
+      ],
+      "whole_repo_atoms": true
+    }
+  ],
+  "tasks_per_repo": {
+    "jazzband/prettytable": 3,
+    "jd/tenacity": 3,
+    "mahmoud/boltons": 3,
+    "marshmallow-code/marshmallow": 3,
+    "more-itertools/more-itertools": 3,
+    "pallets/click": 3,
+    "pallets/itsdangerous": 3,
+    "pypa/packaging": 3,
+    "python-attrs/attrs": 3,
+    "tqdm/tqdm": 3
+  },
+  "tests_run": 0
+}
