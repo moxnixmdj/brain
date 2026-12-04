@@ -1413,6 +1413,31 @@ def solve_math_prose(text: str) -> Any:
                         last_end = e_i
                 return cnt_iv
 
+    # 0t. Exact zero-weight sequence optimization (O(N log N) Longest Increasing Subsequence & O(N) Kadane max subarray):
+    low_seq = text.lower()
+    if "longest increasing subsequence" in low_seq or "maximum subarray" in low_seq or "max subarray" in low_seq:
+        m_arr = re.search(r"\[([^\[\]]+)\]", text)
+        if m_arr:
+            arr = [int(x.strip()) for x in m_arr.group(1).split(",") if x.strip()]
+            if arr:
+                if "longest increasing subsequence" in low_seq:
+                    import bisect
+
+                    tails: List[int] = []
+                    for x in arr:
+                        idx = bisect.bisect_left(tails, x)
+                        if idx == len(tails):
+                            tails.append(x)
+                        else:
+                            tails[idx] = x
+                    return len(tails)
+                else:
+                    best_s = cur_s = arr[0]
+                    for x in arr[1:]:
+                        cur_s = max(x, cur_s + x)
+                        best_s = max(best_s, cur_s)
+                    return best_s
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
