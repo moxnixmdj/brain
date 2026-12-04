@@ -441,6 +441,21 @@ def test_cli_external_harness_adapter(tmp_path: Path) -> None:
     )
     assert main(["harness", "--suite", "osworld", "--task-json", str(osw_file)]) == 0
 
+    swe_file = tmp_path / "swe_task.json"
+    swe_file.write_text(
+        json.dumps({"source": "def f(x):\n    return x < 5\n", "test_cases": ["assert f(5) is True"]}),
+        encoding="utf-8",
+    )
+    assert main(["harness", "--suite", "swe", "--task-json", str(swe_file)]) == 0
+
+    tb4_file = tmp_path / "tb4_task.json"
+    tb4_file.write_text(json.dumps({"stderr": "ModuleNotFoundError: No module named 'yaml'"}), encoding="utf-8")
+    assert main(["harness", "--suite", "tb4", "--task-json", str(tb4_file)]) == 0
+
+    arc_file = tmp_path / "arc3_task.json"
+    arc_file.write_text(json.dumps({"rgb_frame": [[[0, 0, 0], [255, 0, 0]], [[0, 0, 0], [0, 0, 0]]]}), encoding="utf-8")
+    assert main(["harness", "--suite", "arc3", "--task-json", str(arc_file)]) == 0
+
 
 def test_ccg_semantic_parser_and_futamura_bridge() -> None:
     core = UnifiedZeroWeightCoreV1()
