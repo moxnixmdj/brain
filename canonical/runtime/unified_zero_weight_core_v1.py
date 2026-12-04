@@ -1130,6 +1130,25 @@ def solve_math_prose(text: str) -> Any:
                 out_d.append(digits[rem])
             return "".join(reversed(out_d))
 
+    # 0k. Exact zero-weight set theory engine (union, intersection, difference, symmetric difference, subset):
+    sets_raw = re.findall(r"\{([^}]*)\}", text)
+    if len(sets_raw) >= 2 and any(k in text.lower() for k in ("union", "intersection", "difference", "subset")):
+        def _parse_set(s: str) -> set[Any]:
+            return {ast.literal_eval(tok.strip()) for tok in s.split(",") if tok.strip()}
+
+        s1, s2 = _parse_set(sets_raw[0]), _parse_set(sets_raw[1])
+        low_s = text.lower()
+        if "symmetric difference" in low_s:
+            return sorted(s1 ^ s2)
+        if "difference" in low_s:
+            return sorted(s1 - s2)
+        if "intersection" in low_s:
+            return sorted(s1 & s2)
+        if "union" in low_s:
+            return sorted(s1 | s2)
+        if "subset" in low_s:
+            return s1 <= s2
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

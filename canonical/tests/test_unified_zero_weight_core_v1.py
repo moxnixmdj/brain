@@ -131,6 +131,12 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("convert 255 from base 10 to base 16") == "FF"
     assert core.solve_math("convert 101101 from base 2 to base 10") == 45
     assert core.solve_math("convert FF from base 16 to base 2") == "11111111"
+    # Unseen exact set theory
+    assert core.solve_math("union of {1, 2, 3} and {3, 4, 5}") == [1, 2, 3, 4, 5]
+    assert core.solve_math("intersection of {1, 2, 3} and {2, 3, 4}") == [2, 3]
+    assert core.solve_math("difference of {1, 2, 3, 4} and {2, 4}") == [1, 3]
+    assert core.solve_math("symmetric difference of {1, 2, 3} and {3, 4}") == [1, 2, 4]
+    assert core.solve_math("is {1, 2} a subset of {1, 2, 3}") is True
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
