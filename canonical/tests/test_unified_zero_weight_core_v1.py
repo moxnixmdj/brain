@@ -203,6 +203,9 @@ def test_zero_shot_math_prose_cas() -> None:
         "B": {"A": 0, "B": 0, "C": -2},
         "C": {"A": 2, "B": 5, "C": 0},
     }
+    # Unseen exact Maximum Bipartite Matching
+    bm = core.solve_math("max bipartite matching of A-1, A-2, B-2, C-2, C-3")
+    assert bm["size"] == 3 and bm["matching"] == {"A": "1", "B": "2", "C": "3"}
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
