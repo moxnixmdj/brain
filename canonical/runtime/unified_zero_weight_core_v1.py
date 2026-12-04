@@ -942,6 +942,32 @@ def solve_math_prose(text: str) -> Any:
                         return env
                 return "UNSAT"
 
+    # 0e. Exact zero-weight Dijkstra shortest-path solver on arbitrary weighted graphs:
+    # e.g. "shortest path from A to D in A->B:4, A->C:2, C->B:1, B->D:5, C->D:10"
+    m_sp = re.search(r"shortest\s+path\s+from\s+([A-Za-z0-9_]+)\s+to\s+([A-Za-z0-9_]+)", text, re.IGNORECASE)
+    if m_sp:
+        import heapq
+
+        src, dst = m_sp.group(1), m_sp.group(2)
+        edges = re.findall(r"([A-Za-z0-9_]+)\s*->\s*([A-Za-z0-9_]+)\s*[:=]\s*(\d+(?:\.\d+)?)", text)
+        if edges:
+            adj: Dict[str, List[Tuple[str, Fraction]]] = {}
+            for u, v, w in edges:
+                adj.setdefault(u, []).append((v, Fraction(w)))
+            pq: List[Tuple[Fraction, str, List[str]]] = [(Fraction(0), src, [src])]
+            best: Dict[str, Fraction] = {}
+            while pq:
+                d, u, path = heapq.heappop(pq)
+                if u == dst:
+                    return {"distance": int(d) if d.denominator == 1 else d, "path": path}
+                if u in best:
+                    continue
+                best[u] = d
+                for v, w in adj.get(u, []):
+                    if v not in best:
+                        heapq.heappush(pq, (d + w, v, path + [v]))
+            return None
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
