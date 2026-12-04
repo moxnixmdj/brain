@@ -173,3 +173,17 @@ def test_jit_hypothesis_probe_ambiguous_prose() -> None:
 
     r2 = core.jit_hypothesis_probe("How does gradient free law consolidation prevent false refutations?")
     assert r2["mode"] == "jit_grounded_hypotheses" and len(r2["hits"]) >= 1
+
+
+def test_rule_bank_save_and_reload(tmp_path: Path) -> None:
+    l1 = BidirectionalSpecLearner()
+    l1.learn("click the submit button", ("Click", "submit"))
+    l1.learn("click the big red cancel button", ("Click", "big red cancel"))
+    bank = tmp_path / "rule_bank.json"
+    meta = l1.save_rule_bank(bank)
+    assert meta["varlen_rules"] >= 1
+
+    l2 = BidirectionalSpecLearner()
+    loaded = l2.load_rule_bank(bank)
+    assert loaded >= 1
+    assert l2.parse("click the primary green save button") == ("Click", "primary green save")

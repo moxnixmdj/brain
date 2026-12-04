@@ -719,6 +719,36 @@ class BidirectionalSpecLearner:
         self.varlen_rules.sort(key=lambda r: r[2], reverse=True)
         return new_rules
 
+    def save_rule_bank(self, path: str | Path) -> Dict[str, Any]:
+        """Persist induced zero-weight fixed & variable-length rules to a compact JSON artifact."""
+        import json
+
+        payload = {
+            "schema": "UNIFIED_ZERO_WEIGHT_RULE_BANK_V1",
+            "weights": 0,
+            "examples_count": len(self.examples),
+            "rules_count": len(self.rules),
+            "varlen_rules_count": len(self.varlen_rules),
+            "rules": [[list(sp), list(fp) if isinstance(fp, tuple) else fp, spec] for sp, fp, spec in self.rules],
+            "varlen_rules": [[list(vp), list(fp) if isinstance(fp, tuple) else fp, anc] for vp, fp, anc in self.varlen_rules],
+        }
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(payload), encoding="utf-8")
+        return {"path": str(p), "bytes": p.stat().st_size, "rules": len(self.rules), "varlen_rules": len(self.varlen_rules)}
+
+    def load_rule_bank(self, path: str | Path) -> int:
+        """Load persisted zero-weight rules in sub-millisecond time."""
+        import json
+
+        def _to_tuple(x: Any) -> Any:
+            return tuple(_to_tuple(i) for i in x) if isinstance(x, list) else x
+
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        self.rules = [(_to_tuple(sp), _to_tuple(fp), int(spec)) for sp, fp, spec in data.get("rules", [])]
+        self.varlen_rules = [(tuple(vp), _to_tuple(fp), int(anc)) for vp, fp, anc in data.get("varlen_rules", [])]
+        return len(self.rules) + len(self.varlen_rules)
+
     def parse(self, surface_text: str) -> Optional[Term]:
         """Parse an unseen string (fixed or variable length) into a formal term."""
         s_term = tokenize_surface(surface_text)
