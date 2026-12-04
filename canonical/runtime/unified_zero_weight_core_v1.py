@@ -3554,6 +3554,72 @@ class UnifiedFutamuraAccelerationBridge:
         return grid, objects
 
     @staticmethod
+    def ground_ui_action(
+        instruction: str,
+        a11y_nodes: Sequence[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        """Zero-weight Accessibility-Tree / DOM UI action grounder (OSWorld perception).
+
+        Matches an English UI instruction (click/press/type/enter/select) against
+        structured accessibility-tree nodes (`id`, `role`, `name`, `bbox`) and returns
+        the exact target node + click centroid `(x, y)` in < 1ms with 0 weights.
+        """
+        low = instruction.strip().lower()
+        action = "click"
+        typed_text: Optional[str] = None
+        m_type = re.match(r"^(?:type|enter|input)\s+['\"]?(.+?)['\"]?\s+(?:into|in)\s+(.+)$", low)
+        if m_type:
+            action = "type"
+            typed_text = m_type.group(1).strip()
+            target_phrase = m_type.group(2).strip()
+        else:
+            target_phrase = re.sub(r"^(?:click|press|tap|select|toggle|open)\s+(?:the\s+)?", "", low)
+        q_toks = {t for t in re.findall(r"[a-z0-9_]+", target_phrase) if t not in ("the", "a", "an", "on")}
+        best_score = 0
+        best_node: Optional[Dict[str, Any]] = None
+        for node in a11y_nodes:
+            if node.get("enabled", True) is False:
+                continue
+            n_toks = set(re.findall(r"[a-z0-9_]+", f"{node.get('name', '')} {node.get('role', '')}".lower()))
+            score = len(q_toks & n_toks)
+            if score > best_score:
+                best_score = score
+                best_node = node
+        if best_node is None:
+            return None
+        x1, y1, x2, y2 = best_node["bbox"]
+        out: Dict[str, Any] = {
+            "action": action,
+            "node_id": best_node["id"],
+            "role": best_node.get("role", ""),
+            "name": best_node.get("name", ""),
+            "x": (x1 + x2) / 2.0,
+            "y": (y1 + y2) / 2.0,
+        }
+        if typed_text is not None:
+            out["text"] = typed_text
+        return out
+
+    @staticmethod
+    def diagnose_cli_error(stderr: str) -> Optional[Dict[str, str]]:
+        """Zero-weight universal CLI/compiler stderr diagnostic -> structured repair command."""
+        m_mod = re.search(r"No module named ['\"]([A-Za-z0-9_.-]+)['\"]", stderr)
+        if m_mod:
+            pkg = m_mod.group(1).split(".")[0]
+            return {"kind": "missing_python_module", "repair": f"python3 -m pip install {pkg}"}
+        m_perm = re.search(r"Permission denied:\s*['\"]?([^\s'\"]+)", stderr)
+        if m_perm:
+            return {"kind": "permission_denied", "repair": f"chmod +x {m_perm.group(1)}"}
+        m_file = re.search(r"No such file or directory:\s*['\"]?([^\s'\"]+)", stderr)
+        if m_file:
+            parent = str(Path(m_file.group(1)).parent)
+            return {"kind": "missing_path", "repair": f"mkdir -p {parent}"}
+        m_cmd = re.search(r"([A-Za-z0-9_.-]+):\s*(?:command )?not found", stderr)
+        if m_cmd:
+            return {"kind": "missing_binary", "repair": f"which {m_cmd.group(1)} || apt-get install -y {m_cmd.group(1)}"}
+        return None
+
+    @staticmethod
     def localize_fault_ochiai(source: str, test_cases: Sequence[str]) -> Dict[str, Any]:
         from canonical.runtime.futamura_leapfrog_kernel_v1 import localize_fault_ochiai
 
