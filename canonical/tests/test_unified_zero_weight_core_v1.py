@@ -82,6 +82,10 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("Find x such that x ≡ 5 (mod 11) and x ≡ 6 (mod 13)") == 71
     # Unseen linear equation
     assert core.solve_math("Solve 3*x + 7 = 22 for x") == 5
+    # Unseen quadratic equation
+    assert core.solve_math("Solve x^2 - 5x + 6 = 0") == [2, 3]
+    # Unseen 2x2 linear system
+    assert core.solve_math("Solve 2x + 3y = 13 and x - y = -1") == {"x": 2, "y": 3}
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

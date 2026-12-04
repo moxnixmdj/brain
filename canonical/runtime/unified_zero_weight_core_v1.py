@@ -802,7 +802,52 @@ def solve_math_prose(text: str) -> Any:
         pairs = tuple((int(r), int(m)) for r, m in congs)
         return eval_formal_term(("CRT", *pairs))
 
-    # 2. Single-variable linear equation: e.g. "3*x + 7 = 22" or "5x - 10 = 15"
+    # 2. Quadratic equation: a*x^2 + b*x + c = d
+    quad = re.search(
+        r"(-?\d*)\s*\*?\s*x(?:\^2|\*\*2)\s*([+-]\s*\d*)\s*\*?\s*x\s*([+-]\s*\d+)?\s*=\s*(-?\d+)",
+        text.replace(" ", ""),
+    )
+    if quad:
+        def _coef(s: Optional[str]) -> int:
+            if not s or s == "+":
+                return 1
+            if s == "-":
+                return -1
+            return int(s)
+
+        a = _coef(quad.group(1))
+        b = _coef(quad.group(2))
+        c = int(quad.group(3) or "0") - int(quad.group(4))
+        disc = b * b - 4 * a * c
+        if a != 0 and disc >= 0:
+            root = math.isqrt(disc)
+            if root * root == disc:
+                r1 = Fraction(-b - root, 2 * a)
+                r2 = Fraction(-b + root, 2 * a)
+                vals = sorted({int(r) if r.denominator == 1 else r for r in (r1, r2)})
+                return vals[0] if len(vals) == 1 else vals
+
+    # 3. 2x2 Linear system: e.g. "2x + 3y = 13 and x - y = -1"
+    sys2 = re.findall(
+        r"(-?\d*)\s*\*?\s*x\s*([+-]\s*\d*)\s*\*?\s*y\s*=\s*(-?\d+)",
+        text.replace(" ", ""),
+    )
+    if len(sys2) == 2:
+        def _c(s: str) -> int:
+            return 1 if s in ("", "+") else (-1 if s == "-" else int(s))
+
+        a1, b1, c1 = _c(sys2[0][0]), _c(sys2[0][1]), int(sys2[0][2])
+        a2, b2, c2 = _c(sys2[1][0]), _c(sys2[1][1]), int(sys2[1][2])
+        det = a1 * b2 - a2 * b1
+        if det != 0:
+            x = Fraction(c1 * b2 - c2 * b1, det)
+            y = Fraction(a1 * c2 - a2 * c1, det)
+            return {
+                "x": int(x) if x.denominator == 1 else x,
+                "y": int(y) if y.denominator == 1 else y,
+            }
+
+    # 4. Single-variable linear equation: e.g. "3*x + 7 = 22" or "5x - 10 = 15"
     lin = re.search(r"(-?\d*)\s*\*?\s*x\s*([+-]\s*\d+)?\s*=\s*(-?\d+)", text.replace(" ", ""))
     if lin:
         a_str, b_str, c_str = lin.group(1), lin.group(2) or "0", lin.group(3)
