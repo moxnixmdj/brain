@@ -2322,6 +2322,65 @@ def solve_math_prose(text: str) -> Any:
                             sub[r][c] -= fac * sub[col][c]
             return int(det_st)
 
+    # 0ax. Exact zero-weight Minimum-Weight Assignment (Hungarian algorithm, O(n^3) over Fraction):
+    if ("minimum assignment" in text.lower() or "min assignment" in text.lower() or "hungarian" in text.lower()) and "[[" in text:
+        m_as = re.search(r"(\[\s*\[.*\]\s*\])", text)
+        if m_as:
+            try:
+                C_as = [[Fraction(str(x)) for x in r] for r in ast.literal_eval(m_as.group(1))]
+                n_as = len(C_as)
+                if n_as >= 1 and all(len(r) == n_as for r in C_as):
+                    u_h = [Fraction(0)] * (n_as + 1)
+                    v_h = [Fraction(0)] * (n_as + 1)
+                    p_h = [0] * (n_as + 1)
+                    way_h = [0] * (n_as + 1)
+                    inf_h = Fraction(10**18)
+                    for i_h in range(1, n_as + 1):
+                        p_h[0] = i_h
+                        j0 = 0
+                        minv = [inf_h] * (n_as + 1)
+                        used = [False] * (n_as + 1)
+                        while True:
+                            used[j0] = True
+                            i0 = p_h[j0]
+                            delta = inf_h
+                            j1 = 0
+                            for j_h in range(1, n_as + 1):
+                                if not used[j_h]:
+                                    cur = C_as[i0 - 1][j_h - 1] - u_h[i0] - v_h[j_h]
+                                    if cur < minv[j_h]:
+                                        minv[j_h] = cur
+                                        way_h[j_h] = j0
+                                    if minv[j_h] < delta:
+                                        delta = minv[j_h]
+                                        j1 = j_h
+                            for j_h in range(n_as + 1):
+                                if used[j_h]:
+                                    u_h[p_h[j_h]] += delta
+                                    v_h[j_h] -= delta
+                                else:
+                                    minv[j_h] -= delta
+                            j0 = j1
+                            if p_h[j0] == 0:
+                                break
+                        while True:
+                            j1 = way_h[j0]
+                            p_h[j0] = p_h[j1]
+                            j0 = j1
+                            if j0 == 0:
+                                break
+                    assign = [0] * n_as
+                    for j_h in range(1, n_as + 1):
+                        if p_h[j_h] > 0:
+                            assign[p_h[j_h] - 1] = j_h - 1
+                    total_c = sum((C_as[i][assign[i]] for i in range(n_as)), Fraction(0))
+                    return {
+                        "cost": int(total_c) if total_c.denominator == 1 else total_c,
+                        "assignment": assign,
+                    }
+            except Exception:
+                pass
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
