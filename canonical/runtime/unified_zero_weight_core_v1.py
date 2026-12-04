@@ -1263,6 +1263,36 @@ def solve_math_prose(text: str) -> Any:
                         dp_i[i][j] = min(dp_i[i - 1][j] + 1, dp_i[i][j - 1] + 1, dp_i[i - 1][j - 1] + cost)
                 return dp_i[m_dp][n_dp]
 
+    # 0o. Exact zero-weight combinatorial DP optimizer (0/1 Knapsack & minimum coin change):
+    low_opt = text.lower()
+    if "knapsack" in low_opt:
+        m_cap = re.search(r"capacity\s+(\d+)", low_opt)
+        lists_k = re.findall(r"\[([^\[\]]+)\]", text)
+        if m_cap and len(lists_k) >= 2:
+            cap = int(m_cap.group(1))
+            wts = [int(x.strip()) for x in lists_k[0].split(",") if x.strip()]
+            vals = [int(x.strip()) for x in lists_k[1].split(",") if x.strip()]
+            if len(wts) == len(vals):
+                dp_k = [0] * (cap + 1)
+                for w_i, v_i in zip(wts, vals):
+                    for c_i in range(cap, w_i - 1, -1):
+                        if dp_k[c_i - w_i] + v_i > dp_k[c_i]:
+                            dp_k[c_i] = dp_k[c_i - w_i] + v_i
+                return dp_k[cap]
+    if "min coins" in low_opt or "minimum coins" in low_opt:
+        m_tgt = re.search(r"(?:for|amount)\s+(\d+)", low_opt)
+        lists_c = re.findall(r"\[([^\[\]]+)\]", text)
+        if m_tgt and lists_c:
+            amt = int(m_tgt.group(1))
+            coins = [int(x.strip()) for x in lists_c[0].split(",") if x.strip() and int(x.strip()) > 0]
+            inf = amt + 1
+            dp_c = [0] + [inf] * amt
+            for a_i in range(1, amt + 1):
+                for cn in coins:
+                    if cn <= a_i and dp_c[a_i - cn] + 1 < dp_c[a_i]:
+                        dp_c[a_i] = dp_c[a_i - cn] + 1
+            return -1 if dp_c[amt] == inf else dp_c[amt]
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

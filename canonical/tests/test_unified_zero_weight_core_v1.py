@@ -147,6 +147,9 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact 2D DP string engine (edit distance & LCS)
     assert core.solve_math("edit distance between 'kitten' and 'sitting'") == 3
     assert core.solve_math("longest common subsequence of 'AGGTAB' and 'GXTXAYB'") == "GTAB"
+    # Unseen exact combinatorial DP optimizer (0/1 Knapsack & min coin change)
+    assert core.solve_math("knapsack capacity 7 with weights [1, 3, 4, 5] and values [1, 4, 5, 7]") == 9
+    assert core.solve_math("min coins for 11 using [1, 5, 6]") == 2
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
