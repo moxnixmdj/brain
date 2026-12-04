@@ -180,6 +180,12 @@ def test_jit_hypothesis_probe_ambiguous_prose() -> None:
     r2 = core.jit_hypothesis_probe("How does gradient free law consolidation prevent false refutations?")
     assert r2["mode"] == "jit_grounded_hypotheses" and len(r2["hits"]) >= 1
 
+    # Pure English with NO inline examples and NO equations:
+    r3 = core.jit_hypothesis_probe("Write a function that returns the double of x plus 1")
+    assert r3["mode"] == "property_prose_synthesis" and r3["result"] is not None
+    r4 = core.jit_hypothesis_probe("Write a function that returns the maximum of a and b")
+    assert r4["mode"] == "property_prose_synthesis" and r4["result"] is not None
+
 
 def test_rule_bank_save_and_reload(tmp_path: Path) -> None:
     l1 = BidirectionalSpecLearner()
