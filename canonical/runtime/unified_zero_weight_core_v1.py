@@ -1448,6 +1448,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_math = sub.add_parser("math", help="Zero-shot math/LaTeX CAS solver")
     p_math.add_argument("prose")
 
+    p_boot = sub.add_parser("bootstrap", help="Harvest repo docstrings into a zero-weight rule bank")
+    p_boot.add_argument("paths", nargs="+")
+    p_boot.add_argument("--out", required=True)
+
     args = parser.parse_args(argv)
     core = UnifiedZeroWeightCoreV1()
     if args.cmd == "recall":
@@ -1466,6 +1470,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps({"status": res.get("status")}, indent=2))
     elif args.cmd == "math":
         print(json.dumps({"answer": str(core.solve_math(args.prose))}, indent=2))
+    elif args.cmd == "bootstrap":
+        stats = core.bootstrap_from_python_docstrings(args.paths)
+        saved = core.spec_learner.save_rule_bank(args.out)
+        print(json.dumps({**stats, **saved}, indent=2))
     return 0
 
 
