@@ -968,6 +968,42 @@ def solve_math_prose(text: str) -> Any:
                         heapq.heappush(pq, (d + w, v, path + [v]))
             return None
 
+    # 0f. Exact zero-weight number-theory engine (modular inverse, modular exponentiation, prime factorization, totient):
+    m_inv = re.search(r"modular\s+inverse\s+of\s+(-?\d+)\s+mod(?:ulo)?\s+(\d+)", text, re.IGNORECASE)
+    if m_inv:
+        return pow(int(m_inv.group(1)), -1, int(m_inv.group(2)))
+    m_pow = re.search(r"(\d+)\s*(?:\^|\*\*)\s*(\d+)\s*mod(?:ulo)?\s*(\d+)", text, re.IGNORECASE)
+    if m_pow:
+        return pow(int(m_pow.group(1)), int(m_pow.group(2)), int(m_pow.group(3)))
+    m_pf = re.search(r"prime\s+factor(?:s|ization)\s+of\s+(\d+)", text, re.IGNORECASE)
+    if m_pf:
+        n = int(m_pf.group(1))
+        facs: List[int] = []
+        d = 2
+        while d * d <= n:
+            while n % d == 0:
+                facs.append(d)
+                n //= d
+            d += 1 if d == 2 else 2
+        if n > 1:
+            facs.append(n)
+        return facs
+    m_phi = re.search(r"(?:euler(?:'s)?\s+totient|phi)\s*(?:of|\()\s*(\d+)", text, re.IGNORECASE)
+    if m_phi:
+        n = int(m_phi.group(1))
+        res_phi = n
+        d = 2
+        tmp = n
+        while d * d <= tmp:
+            if tmp % d == 0:
+                while tmp % d == 0:
+                    tmp //= d
+                res_phi -= res_phi // d
+            d += 1 if d == 2 else 2
+        if tmp > 1:
+            res_phi -= res_phi // tmp
+        return res_phi
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
