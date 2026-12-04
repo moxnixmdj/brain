@@ -1,0 +1,61 @@
+"""Live unit tests for UnifiedZeroWeightCoreV1 (0 weights, 0 hardcoded templates)."""
+
+from __future__ import annotations
+
+import glob
+from pathlib import Path
+
+from canonical.runtime.unified_zero_weight_core_v1 import (
+    BidirectionalSpecLearner,
+    RefusalLoop,
+    UnifiedZeroWeightCoreV1,
+    anti_unify,
+    estitch_compress_corpus,
+    python_ast_to_term,
+)
+
+
+def test_bidirectional_spec_learner_cross_domain() -> None:
+    learner = BidirectionalSpecLearner()
+    learner.learn("solve x = 2 mod 3 and x = 4 mod 5", ("CRT", (2, 3), (4, 5)))
+    learner.learn("solve x = 1 mod 4 and x = 2 mod 7", ("CRT", (1, 4), (2, 7)))
+    assert learner.parse("solve x = 5 mod 11 and x = 6 mod 13") == ("CRT", (5, 11), (6, 13))
+
+    learner.learn("click the submit button", ("Click", "submit"))
+    learner.learn("click the cancel button", ("Click", "cancel"))
+    assert learner.parse("click the delete button") == ("Click", "delete")
+
+
+def test_refusal_loop_multistep_shell(tmp_path: Path) -> None:
+    loop = RefusalLoop()
+    loop.learn_refusal_law("/bin/sh: 1: ./alpha.sh: Permission denied", ("ChmodX", "alpha.sh"))
+    loop.learn_refusal_law("/bin/sh: 1: ./beta.sh: Permission denied", ("ChmodX", "beta.sh"))
+    loop.learn_refusal_law("ERROR: missing env var FOO_KEY", ("SetEnv", "FOO_KEY", "ok"))
+    loop.learn_refusal_law("ERROR: missing env var BAR_VAL", ("SetEnv", "BAR_VAL", "ok"))
+
+    script = tmp_path / "deploy_app.sh"
+    script.write_text(
+        '#!/bin/sh\nif [ -z "$MY_TOKEN" ]; then echo "ERROR: missing env var MY_TOKEN" >&2; exit 1; fi\n'
+        'echo "DEPLOY_OK:$MY_TOKEN"\n',
+        encoding="utf-8",
+    )
+    res = loop.run_shell("./deploy_app.sh", cwd=tmp_path, max_steps=6)
+    assert res["pass"] is True
+    assert res["steps"] == 3
+    assert res["stdout"] == "DEPLOY_OK:ok"
+
+
+def test_lossless_cons_tree_estitch_real_production_code() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    paths = sorted(glob.glob("canonical/tests/fixtures/retained_repair_projects_v1/*.py"))
+    assert len(paths) >= 4
+    rep = core.compress_python_files(paths, max_macros=64)
+    assert rep.corpus_size == 83
+    assert rep.node_compression_ratio >= 2.0
+    assert rep.depth_collapse_k >= 1.75
+
+
+def test_obsequiv_synthesis_unseen_specs() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    assert core.synthesize_function(["x"], [((-5,), 0), ((0,), 0), ((7,), 7)]) is not None
+    assert core.synthesize_function(["a", "b"], [((1, 5), 5), ((9, 2), 9)]) is not None
