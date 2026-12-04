@@ -108,6 +108,11 @@ def test_zero_shot_math_prose_cas() -> None:
         "distance": 8,
         "path": ["A", "C", "B", "D"],
     }
+    # Unseen exact number theory (modular inverse, modpow, prime factorization, Euler's totient)
+    assert core.solve_math("modular inverse of 3 mod 11") == 4
+    assert core.solve_math("2^100 mod 13") == 3
+    assert core.solve_math("prime factorization of 360") == [2, 2, 2, 3, 3, 5]
+    assert core.solve_math("Euler's totient of 36") == 12
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
