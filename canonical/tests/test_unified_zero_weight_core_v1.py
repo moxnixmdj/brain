@@ -242,6 +242,8 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact Maximum Clique & Maximum Independent Set (Bron-Kerbosch)
     assert core.solve_math("maximum clique of A-B, B-C, C-A, A-D") == ["A", "B", "C"]
     assert core.solve_math("maximum independent set of A-B, B-C, C-D, D-E") == ["A", "C", "E"]
+    # Unseen exact Traveling Salesman Problem (Held-Karp DP)
+    assert core.solve_math("tsp of A-B:10, A-C:15, A-D:20, B-C:35, B-D:25, C-D:30") == 80
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
