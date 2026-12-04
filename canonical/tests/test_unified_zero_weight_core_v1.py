@@ -260,6 +260,9 @@ def test_zero_shot_math_prose_cas() -> None:
         "path": ["A", "C", "B", "D"],
     }
     assert core.solve_math("bellman ford from A to B in A->B:1, B->C:-3, C->A:1") == "NEGATIVE_CYCLE"
+    # Unseen exact Polynomial Euclidean Division over Fraction
+    assert core.solve_math("divide polynomial [1, -3, 2] by [1, -1]") == {"quotient": [1, -2], "remainder": [0]}
+    assert core.solve_math("divide polynomial [1, 0, -1] by [1, -1]") == {"quotient": [1, 1], "remainder": [0]}
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
