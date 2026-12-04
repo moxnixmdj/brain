@@ -11,6 +11,7 @@ from canonical.runtime.unified_zero_weight_core_v1 import (
     UnifiedZeroWeightCoreV1,
     anti_unify,
     estitch_compress_corpus,
+    eval_formal_term,
     python_ast_to_term,
 )
 
@@ -19,7 +20,10 @@ def test_bidirectional_spec_learner_cross_domain() -> None:
     learner = BidirectionalSpecLearner()
     learner.learn("solve x = 2 mod 3 and x = 4 mod 5", ("CRT", (2, 3), (4, 5)))
     learner.learn("solve x = 1 mod 4 and x = 2 mod 7", ("CRT", (1, 4), (2, 7)))
-    assert learner.parse("solve x = 5 mod 11 and x = 6 mod 13") == ("CRT", (5, 11), (6, 13))
+    parsed_math = learner.parse("solve x = 5 mod 11 and x = 6 mod 13")
+    assert parsed_math == ("CRT", (5, 11), (6, 13))
+    # End-to-end exact symbolic evaluation: 71 % 11 == 5 and 71 % 13 == 6
+    assert eval_formal_term(parsed_math) == 71
 
     learner.learn("click the submit button", ("Click", "submit"))
     learner.learn("click the cancel button", ("Click", "cancel"))

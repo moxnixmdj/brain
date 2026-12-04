@@ -761,6 +761,32 @@ class BidirectionalSpecLearner:
 # ---------------------------------------------------------------------------
 
 
+def eval_formal_term(term: Term) -> Any:
+    """Exact zero-weight symbolic evaluator for formal terms induced by BidirectionalSpecLearner."""
+    if not isinstance(term, tuple) or not term:
+        return term
+    op = term[0]
+    if op == "CRT":
+        # Chinese Remainder Theorem over arbitrary number of (rem, mod) pairs
+        rem, mod = 0, 1
+        for pair in term[1:]:
+            r2, m2 = int(pair[0]), int(pair[1])
+            # Solve rem + mod * k == r2 (mod m2)
+            inv = pow(mod, -1, m2)
+            k = ((r2 - rem) * inv) % m2
+            rem = rem + mod * k
+            mod *= m2
+        return rem % mod
+    if op == "Add":
+        return sum(eval_formal_term(c) for c in term[1:])
+    if op == "Mul":
+        acc = 1
+        for c in term[1:]:
+            acc *= eval_formal_term(c)
+        return acc
+    return term
+
+
 class UnifiedZeroWeightCoreV1:
     """Single entry point fusing JIT Knowledge, Angelic/ObsEquiv Synthesis, and E-Stitch."""
 
