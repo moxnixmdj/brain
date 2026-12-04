@@ -1293,6 +1293,34 @@ def solve_math_prose(text: str) -> Any:
                         dp_c[a_i] = dp_c[a_i - cn] + 1
             return -1 if dp_c[amt] == inf else dp_c[amt]
 
+    # 0p. Exact zero-weight DAG topological sort & cycle detection (Kahn's algorithm, lexicographical):
+    if "topological sort" in text.lower():
+        import heapq
+
+        dag_edges = re.findall(r"([A-Za-z0-9_]+)\s*->\s*([A-Za-z0-9_]+)", text)
+        if dag_edges:
+            nodes_dag: set[str] = set()
+            adj_dag: Dict[str, List[str]] = {}
+            indeg: Dict[str, int] = {}
+            for u, v in dag_edges:
+                nodes_dag.add(u)
+                nodes_dag.add(v)
+                adj_dag.setdefault(u, []).append(v)
+                indeg[v] = indeg.get(v, 0) + 1
+            for n_d in nodes_dag:
+                indeg.setdefault(n_d, 0)
+            q_dag = [n_d for n_d in nodes_dag if indeg[n_d] == 0]
+            heapq.heapify(q_dag)
+            order: List[str] = []
+            while q_dag:
+                u = heapq.heappop(q_dag)
+                order.append(u)
+                for v in adj_dag.get(u, []):
+                    indeg[v] -= 1
+                    if indeg[v] == 0:
+                        heapq.heappush(q_dag, v)
+            return order if len(order) == len(nodes_dag) else "CYCLE"
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
