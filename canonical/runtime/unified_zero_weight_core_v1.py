@@ -888,6 +888,32 @@ def solve_math_prose(text: str) -> Any:
                 parts.append(f"{sign}{c_str}x" if e == 1 else f"{sign}{c_str}x^{e}")
             return "".join(parts)
 
+    # 0c. Exact zero-weight dimensional / unit conversion over Fraction:
+    # e.g. "convert 90 km/h to m/s", "convert 5 km to m", "convert 2 hours to seconds"
+    m_unit = re.search(
+        r"(?:convert\s+)?(-?\d+(?:\.\d+)?)\s*([a-zA-Z/]+)\s+(?:to|in)\s+([a-zA-Z/]+)",
+        text.strip(),
+        re.IGNORECASE,
+    )
+    if m_unit:
+        val_f = Fraction(m_unit.group(1))
+        u_from = m_unit.group(2).lower().rstrip("s") if m_unit.group(2).lower() not in ("m/s", "ms", "s") else m_unit.group(2).lower()
+        u_to = m_unit.group(3).lower().rstrip("s") if m_unit.group(3).lower() not in ("m/s", "ms", "s") else m_unit.group(3).lower()
+        unit_scales: Dict[str, Tuple[str, Fraction]] = {
+            "m": ("len", Fraction(1)), "meter": ("len", Fraction(1)),
+            "km": ("len", Fraction(1000)), "kilometer": ("len", Fraction(1000)),
+            "cm": ("len", Fraction(1, 100)), "mm": ("len", Fraction(1, 1000)),
+            "mile": ("len", Fraction(1609344, 1000)), "ft": ("len", Fraction(3048, 10000)),
+            "s": ("time", Fraction(1)), "sec": ("time", Fraction(1)), "second": ("time", Fraction(1)),
+            "min": ("time", Fraction(60)), "minute": ("time", Fraction(60)),
+            "h": ("time", Fraction(3600)), "hr": ("time", Fraction(3600)), "hour": ("time", Fraction(3600)),
+            "m/s": ("vel", Fraction(1)), "km/h": ("vel", Fraction(1000, 3600)), "kph": ("vel", Fraction(1000, 3600)),
+            "g": ("mass", Fraction(1)), "kg": ("mass", Fraction(1000)), "mg": ("mass", Fraction(1, 1000)),
+        }
+        if u_from in unit_scales and u_to in unit_scales and unit_scales[u_from][0] == unit_scales[u_to][0]:
+            res_u = val_f * unit_scales[u_from][1] / unit_scales[u_to][1]
+            return int(res_u) if res_u.denominator == 1 else res_u
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
