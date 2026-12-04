@@ -2247,6 +2247,44 @@ def solve_math_prose(text: str) -> Any:
             except Exception:
                 pass
 
+    # 0av. Exact zero-weight Arithmetic Functions (sigma_1 sum of divisors, tau divisor count, Mobius mu(n)):
+    m_sdiv = re.search(r"sum\s+of\s+divisors\s+of\s+(\d+)", text, re.IGNORECASE)
+    if m_sdiv:
+        n_sd = int(m_sdiv.group(1))
+        total_sd = 0
+        for d_i in range(1, int(n_sd ** 0.5) + 1):
+            if n_sd % d_i == 0:
+                total_sd += d_i
+                if d_i * d_i != n_sd:
+                    total_sd += n_sd // d_i
+        return total_sd
+    m_ndiv = re.search(r"(?:number|count)\s+of\s+divisors\s+of\s+(\d+)", text, re.IGNORECASE)
+    if m_ndiv:
+        n_nd = int(m_ndiv.group(1))
+        cnt_nd = 0
+        for d_i in range(1, int(n_nd ** 0.5) + 1):
+            if n_nd % d_i == 0:
+                cnt_nd += 1 if d_i * d_i == n_nd else 2
+        return cnt_nd
+    m_mob = re.search(r"m[oö]bius\s+(?:of\s+)?(\d+)", text, re.IGNORECASE)
+    if m_mob:
+        n_mb = int(m_mob.group(1))
+        if n_mb == 1:
+            return 1
+        p_cnt = 0
+        d_m = 2
+        tmp_m = n_mb
+        while d_m * d_m <= tmp_m:
+            if tmp_m % d_m == 0:
+                p_cnt += 1
+                tmp_m //= d_m
+                if tmp_m % d_m == 0:
+                    return 0
+            d_m += 1
+        if tmp_m > 1:
+            p_cnt += 1
+        return -1 if p_cnt % 2 == 1 else 1
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
