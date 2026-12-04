@@ -430,3 +430,39 @@ def test_cli_external_harness_adapter(tmp_path: Path) -> None:
     task_file = tmp_path / "math_task.json"
     task_file.write_text(json.dumps({"prompt": "Solve x^2 - 5x + 6 = 0"}), encoding="utf-8")
     assert main(["harness", "--suite", "math", "--task-json", str(task_file)]) == 0
+
+
+def test_ccg_semantic_parser_and_futamura_bridge() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    mem = FirstOrderAGMMemory()
+    mem.assert_fact("alice", "member_of", "berlin")
+    mem.assert_fact("bob", "member_of", "berlin")
+    mem.assert_fact("carol", "member_of", "paris")
+    mem.assert_fact("alice", "has", "admin")
+    mem.assert_fact("bob", "has", "admin")
+    mem.assert_fact("carol", "has", "admin")
+
+    # 1. 4-Combinator Zero-Weight CCG: English -> FOL -> FirstOrderAGMMemory universal retraction
+    res = core.execute_nl_memory("no engineer on berlin has admin", mem)
+    assert res["status"] == "retracted_for_group"
+    assert res["removed"] == 2
+    assert mem.query(pred="has", obj="admin") == [("carol", "has", "admin")]
+
+    # 2. Instant JIT Lexicon Acquisition: learn an unseen verb in <1ms and compose with quantifiers
+    core.learn_ccg_word("approves", "(S\\NP)/NP", lambda o: lambda s: ("approves", s, o))
+    parses = core.parse_ccg("every reviewer approves patch")
+    assert parses and parses[0][0] == "S"
+    assert parses[0][1] == ("forall", "x", ("implies", ("reviewer", "x"), ("approves", "x", "patch")))
+
+    # 3. Unified Futamura + Wave41 Acceleration Bridge (Ochiai + DBSP + Operator Delta)
+    buggy_src = "def f(x):\n    if x < 0:\n        return -x + 1\n    return x\n"
+    ochiai = core.futamura.localize_fault_ochiai(buggy_src, ["assert f(3) == 3", "assert f(-2) == 2"])
+    assert ochiai["total_pass"] == 1 and ochiai["total_fail"] == 1
+    assert ochiai["ranked_lines"] and ochiai["ranked_lines"][0]["line"] == 3
+    assert core.futamura.create_dbsp_belief_bus() is not None
+    assert core.futamura.extract_operator_delta(
+        "def f(a, b):\n    return a + b\n",
+        "def f(a, b):\n    return a - b\n",
+        "f",
+    ) is not None
+
