@@ -2430,6 +2430,28 @@ def solve_math_prose(text: str) -> Any:
             except Exception:
                 pass
 
+    # 0ba. Exact zero-weight Pell's Equation fundamental solution (x^2 - D*y^2 = 1 via continued fraction of sqrt(D)):
+    m_pell = re.search(r"pell(?:'s)?\s+equation\s+(?:for\s+)?(?:D\s*=\s*)?(\d+)", text, re.IGNORECASE)
+    if m_pell:
+        D_p = int(m_pell.group(1))
+        a0 = math.isqrt(D_p)
+        if a0 * a0 == D_p:
+            return None
+        m_k, d_k, a_k = 0, 1, a0
+        num_m2, num_m1 = 0, 1
+        den_m2, den_m1 = 1, 0
+        num_cur = a_k * num_m1 + num_m2
+        den_cur = a_k * den_m1 + den_m2
+        while num_cur * num_cur - D_p * den_cur * den_cur != 1:
+            m_k = d_k * a_k - m_k
+            d_k = (D_p - m_k * m_k) // d_k
+            a_k = (a0 + m_k) // d_k
+            num_m2, num_m1 = num_m1, num_cur
+            den_m2, den_m1 = den_m1, den_cur
+            num_cur = a_k * num_m1 + num_m2
+            den_cur = a_k * den_m1 + den_m2
+        return {"x": num_cur, "y": den_cur}
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
