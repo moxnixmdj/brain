@@ -1994,6 +1994,40 @@ def solve_math_prose(text: str) -> Any:
             _bk(set(), set(nodes_bk), set())
             return best_clq
 
+    # 0an. Exact zero-weight Traveling Salesman Problem (Held-Karp exact bitmask DP, O(n^2 2^n)):
+    if "tsp" in text.lower() or "traveling salesman" in text.lower():
+        tsp_edges = re.findall(r"([A-Za-z0-9_]+)\s*[-–]\s*([A-Za-z0-9_]+)\s*[:=]\s*(\d+(?:\.\d+)?)", text)
+        if tsp_edges:
+            nodes_t = sorted({u for u, _, _ in tsp_edges} | {v for _, v, _ in tsp_edges})
+            n_t = len(nodes_t)
+            idx_t = {u: i for i, u in enumerate(nodes_t)}
+            inf_t = Fraction(10**18)
+            w_t = [[inf_t] * n_t for _ in range(n_t)]
+            for u, v, c_s in tsp_edges:
+                cf = Fraction(c_s)
+                iu, iv = idx_t[u], idx_t[v]
+                if cf < w_t[iu][iv]:
+                    w_t[iu][iv] = cf
+                    w_t[iv][iu] = cf
+            full_mask = (1 << n_t) - 1
+            dp_t = [[inf_t] * n_t for _ in range(1 << n_t)]
+            dp_t[1][0] = Fraction(0)
+            for mask in range(1, 1 << n_t):
+                if not (mask & 1):
+                    continue
+                for u_i in range(n_t):
+                    if not (mask & (1 << u_i)) or dp_t[mask][u_i] == inf_t:
+                        continue
+                    for v_i in range(n_t):
+                        if not (mask & (1 << v_i)) and w_t[u_i][v_i] < inf_t:
+                            nmask = mask | (1 << v_i)
+                            cand = dp_t[mask][u_i] + w_t[u_i][v_i]
+                            if cand < dp_t[nmask][v_i]:
+                                dp_t[nmask][v_i] = cand
+            best_tsp = min((dp_t[full_mask][u_i] + w_t[u_i][0] for u_i in range(1, n_t) if dp_t[full_mask][u_i] < inf_t and w_t[u_i][0] < inf_t), default=None)
+            if best_tsp is not None:
+                return int(best_tsp) if best_tsp.denominator == 1 else best_tsp
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
