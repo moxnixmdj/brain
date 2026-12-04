@@ -99,6 +99,10 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact dimensional / unit conversion
     assert core.solve_math("convert 90 km/h to m/s") == 25
     assert core.solve_math("convert 2 hours to seconds") == 7200
+    # Unseen exact Boolean SAT solver
+    sat_model = core.solve_math("satisfy (A or B) and (not A or C) and (not B or not C)")
+    assert isinstance(sat_model, dict) and (sat_model["A"] or sat_model["B"]) and (not sat_model["A"] or sat_model["C"]) and (not sat_model["B"] or not sat_model["C"])
+    assert core.solve_math("satisfy (P -> Q) and P and not Q") == "UNSAT"
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
