@@ -431,6 +431,16 @@ def test_cli_external_harness_adapter(tmp_path: Path) -> None:
     task_file.write_text(json.dumps({"prompt": "Solve x^2 - 5x + 6 = 0"}), encoding="utf-8")
     assert main(["harness", "--suite", "math", "--task-json", str(task_file)]) == 0
 
+    osw_file = tmp_path / "osworld_task.json"
+    osw_file.write_text(
+        json.dumps({
+            "instruction": "click the save button",
+            "a11y_nodes": [{"id": "b1", "role": "button", "name": "Save", "bbox": [0, 0, 100, 40]}],
+        }),
+        encoding="utf-8",
+    )
+    assert main(["harness", "--suite", "osworld", "--task-json", str(osw_file)]) == 0
+
 
 def test_ccg_semantic_parser_and_futamura_bridge() -> None:
     core = UnifiedZeroWeightCoreV1()
