@@ -1610,6 +1610,29 @@ def solve_math_prose(text: str) -> Any:
                 gamma = (gamma * factor) % m_dl
             return None
 
+    # 0aa. Exact zero-weight Extended Euclidean Algorithm (Bezout) & linear congruence a*x ≡ b (mod m):
+    m_egcd = re.search(r"extended\s+gcd\s+of\s+(-?\d+)\s+(?:and|,)\s+(-?\d+)", text, re.IGNORECASE)
+    if m_egcd:
+        a0, b0 = int(m_egcd.group(1)), int(m_egcd.group(2))
+        old_r, r = a0, b0
+        old_s, s = 1, 0
+        old_t, t = 0, 1
+        while r != 0:
+            q = old_r // r
+            old_r, r = r, old_r - q * r
+            old_s, s = s, old_s - q * s
+            old_t, t = t, old_t - q * t
+        return {"gcd": old_r, "x": old_s, "y": old_t}
+    m_lcong = re.search(r"(-?\d+)\s*\*?\s*[a-zA-Z]\s*(?:=|≡|==)\s*(-?\d+)\s*mod(?:ulo)?\s*(\d+)", text, re.IGNORECASE)
+    if m_lcong and len(re.findall(r"mod(?:ulo)?\s*\d+", text, re.IGNORECASE)) == 1:
+        a_lc, b_lc, m_lc = int(m_lcong.group(1)), int(m_lcong.group(2)), int(m_lcong.group(3))
+        g_lc = math.gcd(a_lc, m_lc)
+        if b_lc % g_lc != 0:
+            return []
+        a1, b1, m1 = a_lc // g_lc, b_lc // g_lc, m_lc // g_lc
+        x0 = (b1 * pow(a1, -1, m1)) % m1
+        return sorted((x0 + k * m1) % m_lc for k in range(g_lc))
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
