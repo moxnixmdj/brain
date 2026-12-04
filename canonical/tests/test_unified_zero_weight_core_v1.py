@@ -466,3 +466,19 @@ def test_ccg_semantic_parser_and_futamura_bridge() -> None:
         "f",
     ) is not None
 
+    # 4. 1-Shot Higher-Order Lexical Induction + Multi-Hop English Scientific Deduction (0 weights)
+    induced = core.ccg.induce_binary_verb_from_pair("alice mentors bob", ("mentors", "alice", "bob"))
+    assert induced == "mentors"
+    p2 = core.parse_ccg("every senior mentors intern")
+    assert p2 and p2[0][1] == ("forall", "x", ("implies", ("senior", "x"), ("mentors", "x", "intern")))
+
+    sci_mem = FirstOrderAGMMemory()
+    assert core.execute_nl_memory("orca is whale", sci_mem)["status"] == "asserted"
+    assert core.execute_nl_memory("every whale is mammal", sci_mem)["status"] == "rule_asserted"
+    assert core.execute_nl_memory("every mammal has lungs", sci_mem)["status"] == "rule_asserted"
+    derived = core.ccg.deduce_fol(sci_mem)
+    assert derived >= 2
+    assert ("orca", "is", "mammal") in sci_mem.facts
+    assert ("orca", "has", "lungs") in sci_mem.facts
+
+
