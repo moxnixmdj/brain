@@ -212,6 +212,10 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact KMP pattern search & longest palindromic substring
     assert core.solve_math("find all occurrences of 'aba' in 'ababa'") == [0, 2]
     assert core.solve_math("longest palindrome in 'babad'") == "bab"
+    # Unseen exact Sieve of Eratosthenes & integer partition count p(n)
+    assert core.solve_math("primes up to 30") == [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+    assert core.solve_math("10th prime") == 29
+    assert core.solve_math("integer partitions of 10") == 42
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

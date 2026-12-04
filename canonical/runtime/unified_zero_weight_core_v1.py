@@ -1761,6 +1761,40 @@ def solve_math_prose(text: str) -> Any:
                     r_i += 1
         return s_pal[best_l : best_r + 1] if s_pal else ""
 
+    # 0af. Exact zero-weight Sieve of Eratosthenes (primes up to N / k-th prime) & integer partition count p(n):
+    m_primes = re.search(r"primes\s+(?:up\s+to|<=|below)\s+(\d+)", text, re.IGNORECASE)
+    if m_primes:
+        lim_p = int(m_primes.group(1))
+        if lim_p < 2:
+            return []
+        sieve = [True] * (lim_p + 1)
+        sieve[0] = sieve[1] = False
+        for i_p in range(2, int(lim_p ** 0.5) + 1):
+            if sieve[i_p]:
+                sieve[i_p * i_p : lim_p + 1 : i_p] = [False] * len(range(i_p * i_p, lim_p + 1, i_p))
+        return [i_p for i_p, is_p in enumerate(sieve) if is_p]
+    m_kth_p = re.search(r"(\d+)(?:st|nd|rd|th)\s+prime", text, re.IGNORECASE)
+    if m_kth_p:
+        k_p = int(m_kth_p.group(1))
+        if k_p <= 0:
+            return None
+        found_p: List[int] = []
+        cand = 2
+        while len(found_p) < k_p:
+            if all(cand % p != 0 for p in found_p if p * p <= cand):
+                found_p.append(cand)
+            cand += 1
+        return found_p[-1]
+    m_part = re.search(r"(?:integer\s+)?partitions\s+of\s+(\d+)", text, re.IGNORECASE)
+    if m_part:
+        n_part = int(m_part.group(1))
+        dp_p = [0] * (n_part + 1)
+        dp_p[0] = 1
+        for k_i in range(1, n_part + 1):
+            for s_i in range(k_i, n_part + 1):
+                dp_p[s_i] += dp_p[s_i - k_i]
+        return dp_p[n_part]
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
