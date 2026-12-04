@@ -233,6 +233,9 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact Lagrange polynomial interpolation over Fraction
     assert core.solve_math("interpolate [(0, 1), (1, 3), (2, 7)] at x=4") == 21
     assert core.solve_math("interpolate [(1, 2), (2, 5), (3, 10)] at x=5") == 26
+    # Unseen exact rational continued fraction expansion
+    assert core.solve_math("continued fraction of 415/93") == [4, 2, 6, 7]
+    assert core.solve_math("continued fraction of 649/200") == [3, 4, 12, 4]
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

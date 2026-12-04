@@ -1923,6 +1923,18 @@ def solve_math_prose(text: str) -> Any:
             except Exception:
                 pass
 
+    # 0ak. Exact zero-weight Rational Continued Fraction expansion:
+    m_cf = re.search(r"continued\s+fraction\s+of\s+(-?\d+(?:/\d+|\.\d+)?)", text, re.IGNORECASE)
+    if m_cf:
+        val_cf = Fraction(m_cf.group(1))
+        terms_cf: List[int] = []
+        num_cf, den_cf = val_cf.numerator, val_cf.denominator
+        while den_cf != 0:
+            q_cf, r_cf = divmod(num_cf, den_cf)
+            terms_cf.append(q_cf)
+            num_cf, den_cf = den_cf, r_cf
+        return terms_cf
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
