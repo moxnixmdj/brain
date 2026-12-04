@@ -1107,6 +1107,29 @@ def solve_math_prose(text: str) -> Any:
         s_g = a0 * n0 if r0 == 1 else a0 * (r0**n0 - 1) / (r0 - 1)
         return int(s_g) if s_g.denominator == 1 else s_g
 
+    # 0j. Exact zero-weight arbitrary-radix base conversion (bases 2..36):
+    # e.g. "convert 255 from base 10 to base 16" -> "FF", "convert 101101 from base 2 to base 10" -> 45
+    m_base = re.search(
+        r"convert\s+([0-9A-Za-z]+)\s+from\s+base\s+(\d+)\s+to\s+base\s+(\d+)",
+        text,
+        re.IGNORECASE,
+    )
+    if m_base:
+        digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        raw_num, b_from, b_to = m_base.group(1).upper(), int(m_base.group(2)), int(m_base.group(3))
+        if 2 <= b_from <= 36 and 2 <= b_to <= 36:
+            val_int = int(raw_num, b_from)
+            if b_to == 10:
+                return val_int
+            if val_int == 0:
+                return "0"
+            out_d: List[str] = []
+            tmp_v = val_int
+            while tmp_v > 0:
+                tmp_v, rem = divmod(tmp_v, b_to)
+                out_d.append(digits[rem])
+            return "".join(reversed(out_d))
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
