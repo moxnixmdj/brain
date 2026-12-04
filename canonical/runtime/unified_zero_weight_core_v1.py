@@ -1080,6 +1080,33 @@ def solve_math_prose(text: str) -> Any:
                 mu = sum(nums) / len(nums)
                 return _f(sum((x - mu) ** 2 for x in nums) / len(nums))
 
+    # 0i. Exact zero-weight sequences, series & combinatorics (Fibonacci, arithmetic/geometric series, P(n,k), C(n,k)):
+    m_fib = re.search(r"\bfib(?:onacci)?\s*\(?\s*(\d+)\s*\)?", text, re.IGNORECASE)
+    if m_fib:
+        n_f = int(m_fib.group(1))
+        a_f, b_f = 0, 1
+        for _ in range(n_f):
+            a_f, b_f = b_f, a_f + b_f
+        return a_f
+    m_perm = re.search(r"\bP\(\s*(\d+)\s*,\s*(\d+)\s*\)", text)
+    if m_perm:
+        return math.perm(int(m_perm.group(1)), int(m_perm.group(2)))
+    m_comb = re.search(r"\b(?:C\(\s*(\d+)\s*,\s*(\d+)\s*\)|(\d+)\s+choose\s+(\d+))", text, re.IGNORECASE)
+    if m_comb:
+        n_c = int(m_comb.group(1) or m_comb.group(3))
+        k_c = int(m_comb.group(2) or m_comb.group(4))
+        return math.comb(n_c, k_c)
+    m_arith = re.search(r"arithmetic\s+series.*a\s*=\s*(-?\d+).*d\s*=\s*(-?\d+).*n\s*=\s*(\d+)", text, re.IGNORECASE)
+    if m_arith:
+        a0, d0, n0 = Fraction(int(m_arith.group(1))), Fraction(int(m_arith.group(2))), int(m_arith.group(3))
+        s_a = n0 * (2 * a0 + (n0 - 1) * d0) / 2
+        return int(s_a) if s_a.denominator == 1 else s_a
+    m_geom = re.search(r"geometric\s+series.*a\s*=\s*(-?\d+).*r\s*=\s*(-?\d+).*n\s*=\s*(\d+)", text, re.IGNORECASE)
+    if m_geom:
+        a0, r0, n0 = Fraction(int(m_geom.group(1))), Fraction(int(m_geom.group(2))), int(m_geom.group(3))
+        s_g = a0 * n0 if r0 == 1 else a0 * (r0**n0 - 1) / (r0 - 1)
+        return int(s_g) if s_g.denominator == 1 else s_g
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

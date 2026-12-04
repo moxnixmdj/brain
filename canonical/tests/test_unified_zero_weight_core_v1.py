@@ -121,6 +121,12 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("mean of [2, 4, 6, 8]") == 5
     assert core.solve_math("median of [10, 2, 8, 4]") == 6
     assert core.solve_math("variance of [2, 4, 6, 8]") == 5
+    # Unseen exact sequences, series & combinatorics
+    assert core.solve_math("fibonacci 10") == 55
+    assert core.solve_math("P(10, 3)") == 720
+    assert core.solve_math("10 choose 3") == 120
+    assert core.solve_math("sum of arithmetic series a=3 d=4 n=10") == 210
+    assert core.solve_math("sum of geometric series a=2 r=3 n=5") == 242
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
