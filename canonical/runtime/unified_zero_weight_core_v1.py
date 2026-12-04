@@ -3450,11 +3450,19 @@ class ZeroWeightCCGParser:
         return added
 
     def ingest_paragraph(self, text: str, memory: FirstOrderAGMMemory) -> Dict[str, Any]:
-        """Ingest multi-sentence English prose into `FirstOrderAGMMemory` and run fixpoint FOL deduction."""
+        """Ingest multi-sentence English prose into `FirstOrderAGMMemory` with coreference + fixpoint FOL deduction."""
         sentences = [s.strip() for s in re.split(r"[.!;\n]+", text) if s.strip()]
         events: List[Dict[str, Any]] = []
+        last_subject: Optional[str] = None
         for s in sentences:
-            events.append(self.execute_on_memory(s, memory))
+            resolved = s
+            if last_subject is not None:
+                resolved = re.sub(r"^(?:it|he|she|they)\b", last_subject, resolved, flags=re.IGNORECASE)
+            ev = self.execute_on_memory(resolved, memory)
+            events.append(ev)
+            form = ev.get("form")
+            if isinstance(form, tuple) and len(form) == 3 and isinstance(form[1], str) and form[1] != "x":
+                last_subject = form[1]
         derived = self.deduce_fol(memory)
         return {"sentences": len(sentences), "events": events, "derived_facts": derived}
 
@@ -3489,6 +3497,61 @@ class ZeroWeightCCGParser:
 
 class UnifiedFutamuraAccelerationBridge:
     """Lazy zero-weight bridge unifying Futamura Leapfrog & Wave41 Trace Abduction into the core."""
+
+    @staticmethod
+    def segment_rgb_frame(
+        rgb_frame: Sequence[Sequence[Tuple[int, int, int]]],
+    ) -> Tuple[List[List[str]], List[Dict[str, Any]]]:
+        """Zero-weight raw-pixel RGB -> symbolic grid + connected-component object graph."""
+        H = len(rgb_frame)
+        W = len(rgb_frame[0]) if H else 0
+        if H == 0 or W == 0:
+            return [], []
+        counts: Dict[Tuple[int, int, int], int] = {}
+        for r in range(H):
+            for c in range(W):
+                px = tuple(rgb_frame[r][c])
+                counts[px] = counts.get(px, 0) + 1
+        bg = max(counts.items(), key=lambda kv: kv[1])[0]
+        color_to_tok: Dict[Tuple[int, int, int], str] = {bg: "."}
+        next_ord = ord("A")
+        grid = [["." for _ in range(W)] for _ in range(H)]
+        for r in range(H):
+            for c in range(W):
+                px = tuple(rgb_frame[r][c])
+                if px not in color_to_tok:
+                    color_to_tok[px] = chr(next_ord)
+                    next_ord += 1
+                grid[r][c] = color_to_tok[px]
+        visited = [[False] * W for _ in range(H)]
+        from collections import deque
+        objects: List[Dict[str, Any]] = []
+        for r in range(H):
+            for c in range(W):
+                if visited[r][c] or grid[r][c] == ".":
+                    continue
+                tok = grid[r][c]
+                q: deque[Tuple[int, int]] = deque([(r, c)])
+                visited[r][c] = True
+                cells: List[Tuple[int, int]] = []
+                while q:
+                    cr, cc = q.popleft()
+                    cells.append((cr, cc))
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < H and 0 <= nc < W and not visited[nr][nc] and grid[nr][nc] == tok:
+                            visited[nr][nc] = True
+                            q.append((nr, nc))
+                rs = [x[0] for x in cells]
+                cs = [x[1] for x in cells]
+                objects.append({
+                    "token": tok,
+                    "color": tuple(rgb_frame[r][c]),
+                    "area": len(cells),
+                    "bbox": (min(rs), min(cs), max(rs), max(cs)),
+                    "centroid": (sum(rs) / len(cells), sum(cs) / len(cells)),
+                })
+        return grid, objects
 
     @staticmethod
     def localize_fault_ochiai(source: str, test_cases: Sequence[str]) -> Dict[str, Any]:

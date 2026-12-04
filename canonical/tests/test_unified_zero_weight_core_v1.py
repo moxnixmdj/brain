@@ -492,5 +492,24 @@ def test_ccg_semantic_parser_and_futamura_bridge() -> None:
     assert core.reason_english(bio_ctx, "who has lungs?") == ["orca"]
     assert core.reason_english(bio_ctx, "what is orca?") == ["mammal", "whale"]
 
+    # 6. Zero-Weight Pronoun Coreference Resolution across sentences
+    coref_ctx = "orca is whale. it has fins. every whale is mammal."
+    assert core.reason_english(coref_ctx, "does orca have fins?") is True
+    assert core.reason_english(coref_ctx, "is orca a mammal?") is True
+
+    # 7. Zero-Weight Raw-Pixel RGB Frame -> Symbolic Grid + Connected-Component Object Graph
+    BG = (0, 0, 0)
+    RED = (255, 0, 0)
+    BLU = (0, 0, 255)
+    rgb = [
+        [BG, BG, BG, BG],
+        [BG, RED, BLU, BG],
+        [BG, BG, BG, BG],
+    ]
+    grid, objs = core.futamura.segment_rgb_frame(rgb)
+    assert grid[1][1] == "A" and grid[1][2] == "B" and grid[0][0] == "."
+    assert len(objs) == 2 and objs[0]["color"] == RED and objs[1]["color"] == BLU
+
+
 
 
