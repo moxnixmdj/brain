@@ -2147,6 +2147,42 @@ def solve_math_prose(text: str) -> Any:
             d_val = dist_bf[dst_bf]
             return {"distance": int(d_val) if d_val.denominator == 1 else d_val, "path": path_bf}
 
+    # 0as. Exact zero-weight Polynomial Euclidean Division over Fraction (high-to-low coeff lists):
+    if "divide polynomial" in text.lower():
+        p_lists = re.findall(r"(\[[^\[\]]+\])", text)
+        if len(p_lists) >= 2:
+            try:
+                num_p = [Fraction(str(x)) for x in ast.literal_eval(p_lists[0])]
+                den_p = [Fraction(str(x)) for x in ast.literal_eval(p_lists[1])]
+                while len(den_p) > 1 and den_p[0] == 0:
+                    den_p.pop(0)
+                if den_p and den_p[0] != 0:
+                    rem_p = list(num_p)
+                    quot_p: List[Fraction] = []
+                    deg_d = len(den_p) - 1
+                    while len(rem_p) >= len(den_p):
+                        if rem_p[0] == 0:
+                            quot_p.append(Fraction(0))
+                            rem_p.pop(0)
+                            continue
+                        coef = rem_p[0] / den_p[0]
+                        quot_p.append(coef)
+                        for i_d in range(len(den_p)):
+                            rem_p[i_d] -= coef * den_p[i_d]
+                        rem_p.pop(0)
+                    while len(rem_p) > 1 and rem_p[0] == 0:
+                        rem_p.pop(0)
+                    if not quot_p:
+                        quot_p = [Fraction(0)]
+                    if not rem_p:
+                        rem_p = [Fraction(0)]
+                    return {
+                        "quotient": [int(c) if c.denominator == 1 else c for c in quot_p],
+                        "remainder": [int(c) if c.denominator == 1 else c for c in rem_p],
+                    }
+            except Exception:
+                pass
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
