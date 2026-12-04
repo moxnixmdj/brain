@@ -171,6 +171,12 @@ def test_zero_shot_math_prose_cas() -> None:
         [0, 0], [2, 0], [2, 2], [0, 2]
     ]
     assert core.solve_math("area of polygon [(0, 0), (4, 0), (4, 3), (0, 3)]") == 12
+    # Unseen exact Tarjan SCC & bipartite 2-coloring
+    assert core.solve_math("strongly connected components of A->B, B->C, C->A, C->D, D->E, E->D") == [
+        ["A", "B", "C"], ["D", "E"]
+    ]
+    assert core.solve_math("is graph bipartite A-B, B-C, C-D, D-A") is True
+    assert core.solve_math("is graph bipartite A-B, B-C, C-A") is False
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

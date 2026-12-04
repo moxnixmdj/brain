@@ -1469,6 +1469,75 @@ def solve_math_prose(text: str) -> Any:
                 area2 = sum(pts[i][0] * pts[(i + 1) % n_p][1] - pts[(i + 1) % n_p][0] * pts[i][1] for i in range(n_p))
                 return _fg(abs(area2) / 2)
 
+    # 0v. Exact zero-weight Tarjan Strongly Connected Components (SCC) & Bipartite 2-Coloring:
+    low_g2 = text.lower()
+    if "strongly connected" in low_g2 or re.search(r"\bscc\b", low_g2):
+        scc_edges = re.findall(r"([A-Za-z0-9_]+)\s*->\s*([A-Za-z0-9_]+)", text)
+        if scc_edges:
+            adj_s: Dict[str, List[str]] = {}
+            nodes_s: set[str] = set()
+            for u, v in scc_edges:
+                nodes_s.add(u)
+                nodes_s.add(v)
+                adj_s.setdefault(u, []).append(v)
+            idx_cnt = 0
+            indices: Dict[str, int] = {}
+            lowlink: Dict[str, int] = {}
+            stack_s: List[str] = []
+            on_stack: set[str] = set()
+            sccs: List[List[str]] = []
+
+            def _strongconnect(v: str) -> None:
+                nonlocal idx_cnt
+                indices[v] = lowlink[v] = idx_cnt
+                idx_cnt += 1
+                stack_s.append(v)
+                on_stack.add(v)
+                for w in adj_s.get(v, []):
+                    if w not in indices:
+                        _strongconnect(w)
+                        lowlink[v] = min(lowlink[v], lowlink[w])
+                    elif w in on_stack:
+                        lowlink[v] = min(lowlink[v], indices[w])
+                if lowlink[v] == indices[v]:
+                    comp: List[str] = []
+                    while True:
+                        w = stack_s.pop()
+                        on_stack.remove(w)
+                        comp.append(w)
+                        if w == v:
+                            break
+                    sccs.append(sorted(comp))
+
+            for n_s in sorted(nodes_s):
+                if n_s not in indices:
+                    _strongconnect(n_s)
+            return sorted(sccs)
+    if "bipartite" in low_g2:
+        from collections import deque
+
+        bp_edges = re.findall(r"([A-Za-z0-9_]+)\s*[-–]\s*([A-Za-z0-9_]+)", text)
+        if bp_edges:
+            adj_b: Dict[str, List[str]] = {}
+            for u, v in bp_edges:
+                adj_b.setdefault(u, []).append(v)
+                adj_b.setdefault(v, []).append(u)
+            color: Dict[str, int] = {}
+            for start_b in adj_b:
+                if start_b in color:
+                    continue
+                color[start_b] = 0
+                q_b = deque([start_b])
+                while q_b:
+                    u = q_b.popleft()
+                    for v in adj_b[u]:
+                        if v not in color:
+                            color[v] = 1 - color[u]
+                            q_b.append(v)
+                        elif color[v] == color[u]:
+                            return False
+            return True
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
