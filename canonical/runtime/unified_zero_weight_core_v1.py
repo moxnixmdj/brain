@@ -857,25 +857,54 @@ def solve_math_prose(text: str) -> Any:
                 vals = sorted({int(r) if r.denominator == 1 else r for r in (r1, r2)})
                 return vals[0] if len(vals) == 1 else vals
 
-    # 3. 2x2 Linear system: e.g. "2x + 3y = 13 and x - y = -1"
-    sys2 = re.findall(
-        r"(-?\d*)\s*\*?\s*x\s*([+-]\s*\d*)\s*\*?\s*y\s*=\s*(-?\d+)",
-        text.replace(" ", ""),
-    )
-    if len(sys2) == 2:
-        def _c(s: str) -> int:
-            return 1 if s in ("", "+") else (-1 if s == "-" else int(s))
-
-        a1, b1, c1 = _c(sys2[0][0]), _c(sys2[0][1]), int(sys2[0][2])
-        a2, b2, c2 = _c(sys2[1][0]), _c(sys2[1][1]), int(sys2[1][2])
-        det = a1 * b2 - a2 * b1
-        if det != 0:
-            x = Fraction(c1 * b2 - c2 * b1, det)
-            y = Fraction(a1 * c2 - a2 * c1, det)
-            return {
-                "x": int(x) if x.denominator == 1 else x,
-                "y": int(y) if y.denominator == 1 else y,
-            }
+    # 3. General N x N exact linear system over Fraction (e.g. "x + y + z = 6; 2x - y + z = 3; x + 2y - z = 2")
+    eq_parts = [p.strip() for p in re.split(r"[;\n]|\band\b", text) if "=" in p]
+    if len(eq_parts) >= 2:
+        parsed_eqs: List[Tuple[Dict[str, Fraction], Fraction]] = []
+        all_vars: set[str] = set()
+        for eq in eq_parts:
+            if eq.count("=") != 1:
+                continue
+            lhs_s, rhs_s = eq.split("=")
+            lhs_s = re.sub(r"\b[A-Za-z]{2,}\b", "", lhs_s).replace(" ", "")
+            rhs_s = rhs_s.replace(" ", "")
+            if not re.fullmatch(r"-?\d+", rhs_s):
+                continue
+            # Ensure no higher powers like x^2
+            if "^" in lhs_s or "**" in lhs_s:
+                continue
+            terms = re.findall(r"([+-]?\d*)\*?([a-zA-Z])", lhs_s)
+            if not terms:
+                continue
+            row: Dict[str, Fraction] = {}
+            for c_s, var in terms:
+                val = Fraction(1 if c_s in ("", "+") else (-1 if c_s == "-" else int(c_s)))
+                row[var] = row.get(var, Fraction(0)) + val
+                all_vars.add(var)
+            parsed_eqs.append((row, Fraction(int(rhs_s))))
+        var_list = sorted(all_vars)
+        n = len(var_list)
+        if n >= 2 and len(parsed_eqs) == n:
+            mat = [[row.get(v, Fraction(0)) for v in var_list] + [rhs] for row, rhs in parsed_eqs]
+            # Exact Gaussian elimination with partial pivoting
+            ok = True
+            for col in range(n):
+                piv = next((r for r in range(col, n) if mat[r][col] != 0), None)
+                if piv is None:
+                    ok = False
+                    break
+                mat[col], mat[piv] = mat[piv], mat[col]
+                pv = mat[col][col]
+                mat[col] = [x / pv for x in mat[col]]
+                for r in range(n):
+                    if r != col and mat[r][col] != 0:
+                        f = mat[r][col]
+                        mat[r] = [mat[r][c] - f * mat[col][c] for c in range(n + 1)]
+            if ok:
+                return {
+                    var_list[i]: (int(mat[i][n]) if mat[i][n].denominator == 1 else mat[i][n])
+                    for i in range(n)
+                }
 
     # 4. Single-variable linear equation: e.g. "3*x + 7 = 22" or "5x - 10 = 15"
     lin = re.search(r"(-?\d*)\s*\*?\s*x\s*([+-]\s*\d+)?\s*=\s*(-?\d+)", text.replace(" ", ""))

@@ -86,6 +86,12 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("Solve x^2 - 5x + 6 = 0") == [2, 3]
     # Unseen 2x2 linear system
     assert core.solve_math("Solve 2x + 3y = 13 and x - y = -1") == {"x": 2, "y": 3}
+    # Unseen 3x3 linear system (general N x N Gaussian elimination)
+    assert core.solve_math("x + y + z = 6; 2x - y + z = 3; x + 2y - z = 2") == {
+        "x": 1,
+        "y": 2,
+        "z": 3,
+    }
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
