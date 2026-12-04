@@ -1567,6 +1567,25 @@ def solve_math_prose(text: str) -> Any:
                 val_h = -sum(p * math.log2(p) for p in p_it if p > 0)
                 return round(val_h, 12)
 
+    # 0y. Exact zero-weight Ordinary Least Squares linear regression over Fraction:
+    # e.g. "linear regression of [(1, 3), (2, 5), (3, 7), (4, 9)]" -> {"slope": 2, "intercept": 1}
+    if "linear regression" in text.lower():
+        lr_pts = re.findall(r"\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)", text)
+        if len(lr_pts) >= 2:
+            xs = [Fraction(x) for x, _ in lr_pts]
+            ys = [Fraction(y) for _, y in lr_pts]
+            n_lr = len(xs)
+            mx = sum(xs) / n_lr
+            my = sum(ys) / n_lr
+            denom_lr = sum((x - mx) ** 2 for x in xs)
+            if denom_lr != 0:
+                slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / denom_lr
+                intercept = my - slope * mx
+                return {
+                    "slope": int(slope) if slope.denominator == 1 else slope,
+                    "intercept": int(intercept) if intercept.denominator == 1 else intercept,
+                }
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
