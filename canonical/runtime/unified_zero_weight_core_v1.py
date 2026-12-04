@@ -2381,6 +2381,39 @@ def solve_math_prose(text: str) -> Any:
             except Exception:
                 pass
 
+    # 0ay. Exact zero-weight Matrix Chain Multiplication (O(n^3) DP) & Rod Cutting (O(n^2) DP):
+    if "matrix chain" in text.lower():
+        m_mc_d = re.search(r"(\[[^\[\]]+\])", text)
+        if m_mc_d:
+            try:
+                dims = [int(x) for x in ast.literal_eval(m_mc_d.group(1))]
+                n_m = len(dims) - 1
+                if n_m >= 1:
+                    dp_m = [[0] * n_m for _ in range(n_m)]
+                    for length in range(2, n_m + 1):
+                        for i_m in range(n_m - length + 1):
+                            j_m = i_m + length - 1
+                            dp_m[i_m][j_m] = min(
+                                dp_m[i_m][k_m] + dp_m[k_m + 1][j_m] + dims[i_m] * dims[k_m + 1] * dims[j_m + 1]
+                                for k_m in range(i_m, j_m)
+                            )
+                    return dp_m[0][n_m - 1]
+            except Exception:
+                pass
+    if "rod cutting" in text.lower():
+        m_rc_l = re.search(r"length\s+(\d+)", text, re.IGNORECASE)
+        m_rc_p = re.search(r"(\[[^\[\]]+\])", text)
+        if m_rc_l and m_rc_p:
+            try:
+                L_rc = int(m_rc_l.group(1))
+                prices = [int(x) for x in ast.literal_eval(m_rc_p.group(1))]
+                dp_rc = [0] * (L_rc + 1)
+                for l_i in range(1, L_rc + 1):
+                    dp_rc[l_i] = max(prices[k_i - 1] + dp_rc[l_i - k_i] for k_i in range(1, min(l_i, len(prices)) + 1))
+                return dp_rc[L_rc]
+            except Exception:
+                pass
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
