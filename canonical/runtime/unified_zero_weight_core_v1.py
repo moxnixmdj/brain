@@ -1553,6 +1553,20 @@ def solve_math_prose(text: str) -> Any:
                 post = (pba * pa) / denom
                 return int(post) if post.denominator == 1 else post
 
+    # 0x. Exact zero-weight information theory engine (Shannon entropy & KL divergence in bits):
+    low_it = text.lower()
+    if "entropy" in low_it or "kl divergence" in low_it:
+        lists_it = re.findall(r"\[([^\[\]]+)\]", text)
+        if lists_it:
+            p_it = [float(Fraction(x.strip())) for x in lists_it[0].split(",") if x.strip()]
+            if "kl divergence" in low_it and len(lists_it) >= 2:
+                q_it = [float(Fraction(x.strip())) for x in lists_it[1].split(",") if x.strip()]
+                if len(p_it) == len(q_it) and all(q > 0 for p, q in zip(p_it, q_it) if p > 0):
+                    return round(sum(p * math.log2(p / q) for p, q in zip(p_it, q_it) if p > 0), 12)
+            elif "entropy" in low_it and p_it:
+                val_h = -sum(p * math.log2(p) for p in p_it if p > 0)
+                return round(val_h, 12)
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
