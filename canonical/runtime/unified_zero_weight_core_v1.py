@@ -882,6 +882,48 @@ class UnifiedZeroWeightCoreV1:
         parsed = self.spec_learner.parse(prose)
         return eval_formal_term(parsed) if parsed is not None else None
 
+    def synthesize_from_prose_spec(self, prose: str) -> Optional[Dict[str, Any]]:
+        """Extract inline `fn(args) == expected` / `fn(args) -> expected` examples from raw English prose
+        and synthesize a verified Python function via `synthesize_with_memory` (0 weights, 0 templates).
+        """
+        # 1. Extract inline I/O examples: fn(a, b) == out  OR  fn(a, b) -> out
+        matches = re.findall(
+            r"([A-Za-z_][A-Za-z0-9_]*)\(([^()]*)\)\s*(?:==|->|=>|=)\s*([^\s,;]+)",
+            prose,
+        )
+        if not matches:
+            return None
+
+        func_name = matches[0][0]
+        examples: List[Tuple[Tuple[Any, ...], Any]] = []
+        for fn, args_str, out_str in matches:
+            if fn != func_name:
+                continue
+            try:
+                raw_args = ast.literal_eval(f"({args_str},)") if args_str.strip() else ()
+                expected = ast.literal_eval(out_str.rstrip("."))
+                examples.append((tuple(raw_args), expected))
+            except Exception:
+                continue
+
+        if not examples:
+            return None
+
+        arity = len(examples[0][0])
+        # Try to extract parameter names from `def func_name(x, y)` or `func_name(x, y)`
+        sig = re.search(rf"\b{re.escape(func_name)}\(([A-Za-z_][A-Za-z0-9_,\s]*)\)", prose)
+        if sig:
+            cand = [p.strip() for p in sig.group(1).split(",") if p.strip().isidentifier()]
+            param_names = cand if len(cand) == arity else [f"x{i}" for i in range(arity)]
+        else:
+            param_names = [f"x{i}" for i in range(arity)]
+
+        body = self.synthesize_with_memory(param_names, examples)
+        if not body:
+            return None
+        code = f"def {func_name}({', '.join(param_names)}):\n    {body}\n"
+        return {"func_name": func_name, "params": param_names, "body": body, "code": code}
+
     def bootstrap_from_python_docstrings(self, paths: Sequence[str | Path]) -> Dict[str, int]:
         """Harvest `(docstring_summary -> AST term)` pairs from real Python files into BidirectionalSpecLearner."""
         harvested = 0

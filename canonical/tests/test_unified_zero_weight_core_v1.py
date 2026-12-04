@@ -145,3 +145,18 @@ def test_bootstrap_docstrings_and_macro_reuse() -> None:
     b1 = core.synthesize_with_memory(["x"], [((-5,), 0), ((0,), 0), ((7,), 7)])
     b2 = core.synthesize_with_memory(["x"], [((-99,), 0), ((42,), 42)])
     assert b1 is not None and b2 == b1
+
+
+def test_synthesize_from_prose_spec_zero_shot() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    prose = (
+        "Write a function clamp_zero(x) such that "
+        "clamp_zero(-5) == 0, clamp_zero(0) == 0, and clamp_zero(7) == 7."
+    )
+    res = core.synthesize_from_prose_spec(prose)
+    assert res is not None
+    assert res["func_name"] == "clamp_zero"
+    ns: dict = {}
+    exec(res["code"], ns)
+    assert ns["clamp_zero"](-10) == 0
+    assert ns["clamp_zero"](42) == 42
