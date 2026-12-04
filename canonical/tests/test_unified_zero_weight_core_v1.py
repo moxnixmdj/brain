@@ -481,4 +481,16 @@ def test_ccg_semantic_parser_and_futamura_bridge() -> None:
     assert ("orca", "is", "mammal") in sci_mem.facts
     assert ("orca", "has", "lungs") in sci_mem.facts
 
+    # 5. End-to-End Multi-Sentence English Paragraph -> CCG -> FOL Deduction -> Polar & Wh- QA
+    bio_ctx = (
+        "orca is whale. every whale is mammal. every mammal has lungs. "
+        "salmon is fish. every fish has gills."
+    )
+    assert core.reason_english(bio_ctx, "does orca have lungs?") is True
+    assert core.reason_english(bio_ctx, "does orca have gills?") is False
+    assert core.reason_english(bio_ctx, "is orca a mammal?") is True
+    assert core.reason_english(bio_ctx, "who has lungs?") == ["orca"]
+    assert core.reason_english(bio_ctx, "what is orca?") == ["mammal", "whale"]
+
+
 

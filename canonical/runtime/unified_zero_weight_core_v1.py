@@ -2661,6 +2661,12 @@ class UnifiedZeroWeightCoreV1:
         """Parse English via CCG and execute assertions/universal retractions on AGM memory."""
         return self.ccg.execute_on_memory(sentence, memory)
 
+    def reason_english(self, context: str, question: str) -> Any:
+        """Zero-weight end-to-end English paragraph -> CCG -> FOL deduction -> QA."""
+        mem = FirstOrderAGMMemory()
+        self.ccg.ingest_paragraph(context, mem)
+        return self.ccg.answer_question(question, mem)
+
     def solve_math(self, prose: str) -> Any:
         """Zero-shot math/LaTeX CAS with automatic fallback to BidirectionalSpecLearner."""
         ans = solve_math_prose(prose)
@@ -3442,6 +3448,38 @@ class ZeroWeightCCGParser:
             memory.facts |= new_facts
             added += len(new_facts)
         return added
+
+    def ingest_paragraph(self, text: str, memory: FirstOrderAGMMemory) -> Dict[str, Any]:
+        """Ingest multi-sentence English prose into `FirstOrderAGMMemory` and run fixpoint FOL deduction."""
+        sentences = [s.strip() for s in re.split(r"[.!;\n]+", text) if s.strip()]
+        events: List[Dict[str, Any]] = []
+        for s in sentences:
+            events.append(self.execute_on_memory(s, memory))
+        derived = self.deduce_fol(memory)
+        return {"sentences": len(sentences), "events": events, "derived_facts": derived}
+
+    def answer_question(self, question: str, memory: FirstOrderAGMMemory) -> Any:
+        """Answer polar (Yes/No) and Wh- (who/what) English questions over deduced `FirstOrderAGMMemory`."""
+        q = re.sub(r"[?!.,]+$", "", question.strip().lower())
+        toks = [t for t in re.findall(r"[a-z0-9_]+", q) if t not in ("a", "an", "the")]
+        if not toks:
+            return None
+        # Polar: "is <subj> <obj>"
+        if toks[0] == "is" and len(toks) == 3:
+            return (toks[1], "is", toks[2]) in memory.facts
+        # Polar: "does <subj> <verb> <obj>" (normalize "have" -> "has")
+        if toks[0] in ("does", "do") and len(toks) == 4:
+            pred = "has" if toks[2] == "have" else toks[2]
+            return (toks[1], pred, toks[3]) in memory.facts
+        # Wh-subject: "who <verb> <obj>" / "what <verb> <obj>" / "what is <subj>"
+        if toks[0] in ("who", "what") and len(toks) == 3:
+            if toks[1] == "is":
+                objs = sorted(o for (s, p, o) in memory.facts if s == toks[2] and p == "is")
+                if objs:
+                    return objs
+            pred = "has" if toks[1] == "have" else toks[1]
+            return sorted(s for (s, p, o) in memory.facts if p == pred and o == toks[2])
+        return None
 
 
 # ---------------------------------------------------------------------------
