@@ -277,6 +277,9 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("sum of divisors of 12") == 28
     assert core.solve_math("number of divisors of 36") == 9
     assert core.solve_math("mobius of 30") == -1
+    # Unseen exact Kirchhoff's Matrix-Tree Theorem (number of spanning trees)
+    assert core.solve_math("number of spanning trees of A-B, B-C, C-A") == 3
+    assert core.solve_math("number of spanning trees of A-B, B-C, C-D, D-A, A-C") == 8
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

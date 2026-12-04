@@ -2285,6 +2285,43 @@ def solve_math_prose(text: str) -> Any:
             p_cnt += 1
         return -1 if p_cnt % 2 == 1 else 1
 
+    # 0aw. Exact zero-weight Kirchhoff's Matrix-Tree Theorem (exact number of spanning trees via Laplacian cofactor det):
+    if "spanning trees" in text.lower():
+        st_edges = re.findall(r"([A-Za-z0-9_]+)\s*[-–]\s*([A-Za-z0-9_]+)", text.split("of", 1)[-1] if " of " in text.lower() else text)
+        if st_edges:
+            nodes_st = sorted({u for u, _ in st_edges} | {v for _, v in st_edges})
+            n_st = len(nodes_st)
+            if n_st <= 1:
+                return 1
+            idx_st = {u: i for i, u in enumerate(nodes_st)}
+            L_st = [[Fraction(0)] * n_st for _ in range(n_st)]
+            for u, v in st_edges:
+                iu, iv = idx_st[u], idx_st[v]
+                if iu != iv:
+                    L_st[iu][iu] += 1
+                    L_st[iv][iv] += 1
+                    L_st[iu][iv] -= 1
+                    L_st[iv][iu] -= 1
+            # Cofactor (n-1)x(n-1) determinant via exact Gaussian elimination
+            sub = [row[:-1] for row in L_st[:-1]]
+            m_sub = len(sub)
+            det_st = Fraction(1)
+            for col in range(m_sub):
+                piv = next((r for r in range(col, m_sub) if sub[r][col] != 0), None)
+                if piv is None:
+                    return 0
+                if piv != col:
+                    sub[col], sub[piv] = sub[piv], sub[col]
+                    det_st = -det_st
+                pv = sub[col][col]
+                det_st *= pv
+                for r in range(col + 1, m_sub):
+                    if sub[r][col] != 0:
+                        fac = sub[r][col] / pv
+                        for c in range(col, m_sub):
+                            sub[r][c] -= fac * sub[col][c]
+            return int(det_st)
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
