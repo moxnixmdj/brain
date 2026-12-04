@@ -236,6 +236,9 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact rational continued fraction expansion
     assert core.solve_math("continued fraction of 415/93") == [4, 2, 6, 7]
     assert core.solve_math("continued fraction of 649/200") == [3, 4, 12, 4]
+    # Unseen exact Graph Chromatic Number
+    assert core.solve_math("chromatic number of A-B, B-C, C-A, A-D") == 3
+    assert core.solve_math("chromatic number of A-B, B-C, C-D, D-A") == 2
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

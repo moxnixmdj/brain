@@ -1935,6 +1935,34 @@ def solve_math_prose(text: str) -> Any:
             num_cf, den_cf = den_cf, r_cf
         return terms_cf
 
+    # 0al. Exact zero-weight Graph Chromatic Number solver (exact backtracking with DSATUR ordering):
+    if "chromatic number" in text.lower():
+        ch_edges = re.findall(r"([A-Za-z0-9_]+)\s*[-–]\s*([A-Za-z0-9_]+)", text.split("of", 1)[-1] if " of " in text.lower() else text)
+        if ch_edges:
+            adj_ch: Dict[str, set] = {}
+            for u, v in ch_edges:
+                adj_ch.setdefault(u, set()).add(v)
+                adj_ch.setdefault(v, set()).add(u)
+            nodes_ch = sorted(adj_ch, key=lambda n: -len(adj_ch[n]))
+            def _can_color(k_col: int) -> bool:
+                col_map: Dict[str, int] = {}
+                def _bt(idx: int) -> bool:
+                    if idx == len(nodes_ch):
+                        return True
+                    u = nodes_ch[idx]
+                    used = {col_map[v] for v in adj_ch[u] if v in col_map}
+                    for c_i in range(k_col):
+                        if c_i not in used:
+                            col_map[u] = c_i
+                            if _bt(idx + 1):
+                                return True
+                            del col_map[u]
+                    return False
+                return _bt(0)
+            for k_try in range(1, len(nodes_ch) + 1):
+                if _can_color(k_try):
+                    return k_try
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
