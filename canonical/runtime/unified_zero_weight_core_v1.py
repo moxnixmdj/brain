@@ -2217,6 +2217,36 @@ def solve_math_prose(text: str) -> Any:
             except Exception:
                 pass
 
+    # 0au. Exact zero-weight Markov Chain Stationary Distribution (pi * P = pi, sum(pi) = 1 over Fraction):
+    if "stationary distribution" in text.lower() and "[[" in text:
+        m_mc = re.search(r"(\[\s*\[.*\]\s*\])", text)
+        if m_mc:
+            try:
+                P_mc = [[Fraction(str(x)) for x in r] for r in ast.literal_eval(m_mc.group(1))]
+                n_mc = len(P_mc)
+                if n_mc >= 1 and all(len(r) == n_mc for r in P_mc):
+                    # Solve (P^T - I) * pi = 0 with last row replaced by sum(pi) = 1
+                    aug = []
+                    for i_r in range(n_mc - 1):
+                        row = [P_mc[j_c][i_r] - (Fraction(1) if i_r == j_c else Fraction(0)) for j_c in range(n_mc)]
+                        row.append(Fraction(0))
+                        aug.append(row)
+                    aug.append([Fraction(1)] * n_mc + [Fraction(1)])
+                    for col in range(n_mc):
+                        piv = next((r for r in range(col, n_mc) if aug[r][col] != 0), None)
+                        if piv is None:
+                            break
+                        aug[col], aug[piv] = aug[piv], aug[col]
+                        pv = aug[col][col]
+                        aug[col] = [v / pv for v in aug[col]]
+                        for r in range(n_mc):
+                            if r != col and aug[r][col] != 0:
+                                fac = aug[r][col]
+                                aug[r] = [aug[r][c] - fac * aug[col][c] for c in range(n_mc + 1)]
+                    return [int(aug[i][n_mc]) if aug[i][n_mc].denominator == 1 else aug[i][n_mc] for i in range(n_mc)]
+            except Exception:
+                pass
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

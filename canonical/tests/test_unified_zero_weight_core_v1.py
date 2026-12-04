@@ -270,6 +270,9 @@ def test_zero_shot_math_prose_cas() -> None:
         "col": [Fraction(1, 2), Fraction(1, 2)],
         "value": Fraction(3, 2),
     }
+    # Unseen exact Markov Chain Stationary Distribution over Fraction
+    assert core.solve_math("stationary distribution of [[0.7, 0.3], [0.4, 0.6]]") == [Fraction(4, 7), Fraction(3, 7)]
+    assert core.solve_math("stationary distribution of [[0.5, 0.5], [0.25, 0.75]]") == [Fraction(1, 3), Fraction(2, 3)]
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
