@@ -3626,6 +3626,67 @@ class UnifiedFutamuraAccelerationBridge:
         return localize_fault_ochiai(source, test_cases)
 
     @staticmethod
+    def closed_loop_swe_repair(source: str, test_cases: Sequence[str], top_k_lines: int = 3) -> Dict[str, Any]:
+        """Closed-loop zero-weight SWE repair: Ochiai localization -> AST mutation at faulty lines -> full test verification."""
+        t0 = time.perf_counter()
+        loc = UnifiedFutamuraAccelerationBridge.localize_fault_ochiai(source, test_cases)
+        if loc.get("total_fail", 0) == 0:
+            return {"status": "already_passing", "patched_source": source, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+        ranked = [entry["line"] for entry in loc.get("ranked_lines", [])[:top_k_lines]]
+        if not ranked:
+            return {"status": "unlocalized", "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+
+        lines = source.splitlines(keepends=True)
+        # Universal local token-level AST/operator/boundary rewrites (0 task templates)
+        swap_rules: List[Tuple[str, str]] = [
+            (" + 1", ""),
+            (" - 1", ""),
+            (" <= ", " < "),
+            (" < ", " <= "),
+            (" >= ", " > "),
+            (" > ", " >= "),
+            (" == ", " != "),
+            (" != ", " == "),
+            (" + ", " - "),
+            (" - ", " + "),
+            (" * ", " + "),
+        ]
+        tried = 0
+        for ln in ranked:
+            idx = ln - 1
+            if not (0 <= idx < len(lines)):
+                continue
+            orig_line = lines[idx]
+            for old_tok, new_tok in swap_rules:
+                if old_tok not in orig_line:
+                    continue
+                cand_lines = list(lines)
+                cand_lines[idx] = orig_line.replace(old_tok, new_tok, 1)
+                cand_src = "".join(cand_lines)
+                try:
+                    ast.parse(cand_src)
+                except SyntaxError:
+                    continue
+                tried += 1
+                ns: Dict[str, Any] = {}
+                try:
+                    exec(compile(cand_src, "<cand>", "exec"), ns, ns)
+                    ok = True
+                    for tc in test_cases:
+                        exec(compile(tc, "<test>", "exec"), ns, ns)
+                except Exception:
+                    ok = False
+                if ok:
+                    return {
+                        "status": "repaired",
+                        "fault_line": ln,
+                        "candidates_tried": tried,
+                        "patched_source": cand_src,
+                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                    }
+        return {"status": "no_patch_found", "candidates_tried": tried, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+
+    @staticmethod
     def create_dbsp_belief_bus() -> Any:
         from canonical.runtime.futamura_leapfrog_kernel_v1 import DBSPBeliefRevisionBus
 
