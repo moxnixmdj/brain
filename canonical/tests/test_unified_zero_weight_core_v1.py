@@ -153,6 +153,11 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact DAG topological sort & cycle detection
     assert core.solve_math("topological sort of A->B, A->C, B->D, C->D") == ["A", "B", "C", "D"]
     assert core.solve_math("topological sort of A->B, B->C, C->A") == "CYCLE"
+    # Unseen exact Minimum Spanning Tree (Kruskal)
+    assert core.solve_math("minimum spanning tree of A-B:4, A-C:2, B-C:1, B-D:5, C-D:8") == {
+        "weight": 8,
+        "edges": [["B", "C"], ["A", "C"], ["B", "D"]],
+    }
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

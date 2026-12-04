@@ -1321,6 +1321,31 @@ def solve_math_prose(text: str) -> Any:
                         heapq.heappush(q_dag, v)
             return order if len(order) == len(nodes_dag) else "CYCLE"
 
+    # 0q. Exact zero-weight Minimum Spanning Tree (Kruskal's algorithm + Union-Find) over Fraction weights:
+    if "minimum spanning tree" in text.lower() or re.search(r"\bmst\b", text.lower()):
+        mst_edges_raw = re.findall(r"([A-Za-z0-9_]+)\s*[-–]\s*([A-Za-z0-9_]+)\s*[:=]\s*(\d+(?:\.\d+)?)", text)
+        if mst_edges_raw:
+            parent: Dict[str, str] = {}
+            def _find(x: str) -> str:
+                while parent.setdefault(x, x) != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+
+            weighted = sorted((Fraction(w), u, v) for u, v, w in mst_edges_raw)
+            total_w = Fraction(0)
+            chosen: List[List[str]] = []
+            for w, u, v in weighted:
+                ru, rv = _find(u), _find(v)
+                if ru != rv:
+                    parent[ru] = rv
+                    total_w += w
+                    chosen.append([u, v])
+            return {
+                "weight": int(total_w) if total_w.denominator == 1 else total_w,
+                "edges": chosen,
+            }
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
