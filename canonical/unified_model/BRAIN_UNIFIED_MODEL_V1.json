@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "43c759f6c8054e77ea19be42ad9e4043c3415567933aec628ed51465332bf0f2"
+  "value": "15c3e9839323b2402d27ddeffa6dbfda3da12856bdd385b7c4b76d914c6f1bad"
  },
  "engines": [
   {
@@ -96246,7 +96246,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "4c135079921dcab5ae123432b475588ae718aecb645d87e66d36b4a2f112400d",
+   "sha256": "894e64aa960a7df0ebb1ff64051c73e21037749b3f2098e37097c2047b24f1a3",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171039,7 +171039,7 @@
   "included_source_count": 2567,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "fd0f89ded273d2d28af619841538b5772c8c05217e3e7a63e8a5cd82f48f75f5"
+  "source_tree_digest": "ce372e47eea0d8ae479fe80cc1fd55e9db6cd6a07d5e0450c5ac560dbc00d887"
  },
  "research_index": [
   {
@@ -428077,18 +428077,21 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "4c135079921dcab5ae123432b475588ae718aecb645d87e66d36b4a2f112400d",
+   "sha256": "894e64aa960a7df0ebb1ff64051c73e21037749b3f2098e37097c2047b24f1a3",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
-   "symbol_count": 30,
+   "symbol_count": 33,
    "symbols": [
     "BidirectionalSpecLearner",
+    "CCGCategory",
     "CompressionReport",
     "FirstOrderAGMMemory",
     "LearnedMacro",
     "RefusalLoop",
     "RefusalStep",
     "RelationalWorldLearner",
+    "UnifiedFutamuraAccelerationBridge",
     "UnifiedZeroWeightCoreV1",
+    "ZeroWeightCCGParser",
     "_collapse_flat_sequences",
     "_iter_subterms",
     "_lcs_anchors",
@@ -428101,10 +428104,7 @@
     "estitch_compress_corpus",
     "eval_formal_term",
     "expand_term",
-    "is_var",
-    "main",
-    "match_pattern",
-    "python_ast_to_term"
+    "is_var"
    ],
    "terms": {
     "anti_unify": 1,
