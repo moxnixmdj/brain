@@ -1346,6 +1346,49 @@ def solve_math_prose(text: str) -> Any:
                 "edges": chosen,
             }
 
+    # 0r. Exact zero-weight Maximum Flow solver (Edmonds-Karp BFS augmenting paths) over Fraction capacities:
+    m_mf = re.search(r"max(?:imum)?\s+flow\s+from\s+([A-Za-z0-9_]+)\s+to\s+([A-Za-z0-9_]+)", text, re.IGNORECASE)
+    if m_mf:
+        from collections import deque
+
+        src_f, dst_f = m_mf.group(1), m_mf.group(2)
+        f_edges = re.findall(r"([A-Za-z0-9_]+)\s*->\s*([A-Za-z0-9_]+)\s*[:=]\s*(\d+(?:\.\d+)?)", text)
+        if f_edges:
+            cap_f: Dict[str, Dict[str, Fraction]] = {}
+            for u, v, w in f_edges:
+                cap_f.setdefault(u, {})[v] = cap_f.get(u, {}).get(v, Fraction(0)) + Fraction(w)
+                cap_f.setdefault(v, {}).setdefault(u, Fraction(0))
+            total_flow = Fraction(0)
+            while True:
+                parent_f: Dict[str, Optional[str]] = {src_f: None}
+                q_f = deque([src_f])
+                while q_f and dst_f not in parent_f:
+                    u = q_f.popleft()
+                    for v, c_rem in cap_f.get(u, {}).items():
+                        if v not in parent_f and c_rem > 0:
+                            parent_f[v] = u
+                            q_f.append(v)
+                if dst_f not in parent_f:
+                    break
+                bottleneck = None
+                cur = dst_f
+                while cur != src_f:
+                    prev = parent_f[cur]
+                    assert prev is not None
+                    rem = cap_f[prev][cur]
+                    bottleneck = rem if bottleneck is None else min(bottleneck, rem)
+                    cur = prev
+                assert bottleneck is not None
+                cur = dst_f
+                while cur != src_f:
+                    prev = parent_f[cur]
+                    assert prev is not None
+                    cap_f[prev][cur] -= bottleneck
+                    cap_f[cur][prev] += bottleneck
+                    cur = prev
+                total_flow += bottleneck
+            return int(total_flow) if total_flow.denominator == 1 else total_flow
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

@@ -158,6 +158,8 @@ def test_zero_shot_math_prose_cas() -> None:
         "weight": 8,
         "edges": [["B", "C"], ["A", "C"], ["B", "D"]],
     }
+    # Unseen exact Maximum Flow (Edmonds-Karp)
+    assert core.solve_math("max flow from S to T in S->A:10, S->B:5, A->B:15, A->T:5, B->T:10") == 15
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
