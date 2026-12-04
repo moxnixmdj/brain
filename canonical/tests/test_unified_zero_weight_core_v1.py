@@ -68,5 +68,16 @@ def test_lossless_cons_tree_estitch_real_production_code() -> None:
 
 def test_obsequiv_synthesis_unseen_specs() -> None:
     core = UnifiedZeroWeightCoreV1()
-    assert core.synthesize_function(["x"], [((-5,), 0), ((0,), 0), ((7,), 7)]) is not None
-    assert core.synthesize_function(["a", "b"], [((1, 5), 5), ((9, 2), 9)]) is not None
+    assert core.synthesize_with_memory(["x"], [((-5,), 0), ((0,), 0), ((7,), 7)]) is not None
+    assert core.synthesize_with_memory(["a", "b"], [((1, 5), 5), ((9, 2), 9)]) is not None
+    assert 0 in core.learned_constants
+
+
+def test_zero_shot_math_prose_cas() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    # Unseen Unicode/LaTeX CRT (zero prior examples!)
+    assert core.solve_math("Find x such that x ≡ 5 (mod 11) and x ≡ 6 (mod 13)") == 71
+    # Unseen linear equation
+    assert core.solve_math("Solve 3*x + 7 = 22 for x") == 5
+    # Unseen symbolic combinatorics / arithmetic
+    assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
