@@ -197,6 +197,12 @@ def test_zero_shot_math_prose_cas() -> None:
     eg = core.solve_math("extended gcd of 240 and 46")
     assert eg["gcd"] == 2 and 240 * eg["x"] + 46 * eg["y"] == 2
     assert core.solve_math("solve 6x = 8 mod 14") == [6, 13]
+    # Unseen exact All-Pairs Shortest Paths (Floyd-Warshall with negative edges)
+    assert core.solve_math("all pairs shortest paths of A->B:3, B->C:-2, A->C:4, C->A:2") == {
+        "A": {"A": 0, "B": 3, "C": 1},
+        "B": {"A": 0, "B": 0, "C": -2},
+        "C": {"A": 2, "B": 5, "C": 0},
+    }
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

@@ -1633,6 +1633,40 @@ def solve_math_prose(text: str) -> Any:
         x0 = (b1 * pow(a1, -1, m1)) % m1
         return sorted((x0 + k * m1) % m_lc for k in range(g_lc))
 
+    # 0ab. Exact zero-weight All-Pairs Shortest Paths (Floyd-Warshall with negative edge weights & negative-cycle detection):
+    if "all pairs shortest" in text.lower() or "floyd" in text.lower():
+        fw_edges = re.findall(r"([A-Za-z0-9_]+)\s*->\s*([A-Za-z0-9_]+)\s*[:=]\s*(-?\d+(?:\.\d+)?)", text)
+        if fw_edges:
+            nodes_fw = sorted({u for u, _, _ in fw_edges} | {v for _, v, _ in fw_edges})
+            dist_fw: Dict[str, Dict[str, Optional[Fraction]]] = {
+                u: {v: (Fraction(0) if u == v else None) for v in nodes_fw} for u in nodes_fw
+            }
+            for u, v, w in fw_edges:
+                wf = Fraction(w)
+                if dist_fw[u][v] is None or wf < dist_fw[u][v]:
+                    dist_fw[u][v] = wf
+            for k in nodes_fw:
+                for i in nodes_fw:
+                    dik = dist_fw[i][k]
+                    if dik is None:
+                        continue
+                    for j in nodes_fw:
+                        dkj = dist_fw[k][j]
+                        if dkj is None:
+                            continue
+                        nd = dik + dkj
+                        if dist_fw[i][j] is None or nd < dist_fw[i][j]:
+                            dist_fw[i][j] = nd
+            if any(dist_fw[u][u] is not None and dist_fw[u][u] < 0 for u in nodes_fw):
+                return "NEGATIVE_CYCLE"
+            return {
+                u: {
+                    v: (None if dist_fw[u][v] is None else (int(dist_fw[u][v]) if dist_fw[u][v].denominator == 1 else dist_fw[u][v]))
+                    for v in nodes_fw
+                }
+                for u in nodes_fw
+            }
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
