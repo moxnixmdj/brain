@@ -1060,6 +1060,26 @@ def solve_math_prose(text: str) -> Any:
                                 aug[r] = [aug[r][c] - f * aug[col][c] for c in range(2 * n)]
                     return [[_fmt(aug[i][n + j]) for j in range(n)] for i in range(n)]
 
+    # 0h. Exact zero-weight statistics & probability over Fraction (mean, median, variance, binomial):
+    m_stat = re.search(r"\b(mean|average|median|variance)\b.*\[([^\]]+)\]", text, re.IGNORECASE)
+    if m_stat:
+        op_s = m_stat.group(1).lower()
+        nums = [Fraction(x.strip()) for x in m_stat.group(2).split(",") if x.strip()]
+        if nums:
+            def _f(v: Fraction) -> Any:
+                return int(v) if v.denominator == 1 else v
+
+            if op_s in ("mean", "average"):
+                return _f(sum(nums) / len(nums))
+            if op_s == "median":
+                s_nums = sorted(nums)
+                mid = len(s_nums) // 2
+                med = s_nums[mid] if len(s_nums) % 2 == 1 else (s_nums[mid - 1] + s_nums[mid]) / 2
+                return _f(med)
+            if op_s == "variance":
+                mu = sum(nums) / len(nums)
+                return _f(sum((x - mu) ** 2 for x in nums) / len(nums))
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

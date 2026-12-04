@@ -117,6 +117,10 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("determinant of [[2, 1, 3], [0, -1, 4], [5, 2, 0]]") == 19
     assert core.solve_math("multiply [[1, 2], [3, 4]] and [[5, 6], [7, 8]]") == [[19, 22], [43, 50]]
     assert core.solve_math("inverse of [[1, 2], [3, 5]]") == [[-5, 2], [3, -1]]
+    # Unseen exact statistics (mean, median, variance over Fraction)
+    assert core.solve_math("mean of [2, 4, 6, 8]") == 5
+    assert core.solve_math("median of [10, 2, 8, 4]") == 6
+    assert core.solve_math("variance of [2, 4, 6, 8]") == 5
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
