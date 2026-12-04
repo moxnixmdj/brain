@@ -142,6 +142,8 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("cross product of [1, 0, 0] and [0, 1, 0]") == [0, 0, 1]
     assert core.solve_math("manhattan distance between [1, 2, 3] and [4, 6, 3]") == 7
     assert core.solve_math("euclidean distance between [0, 0] and [3, 4]") == 5
+    # Unseen exact higher-degree polynomial rational roots
+    assert core.solve_math("Solve x^3 - 6x^2 + 11x - 6 = 0") == [1, 2, 3]
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

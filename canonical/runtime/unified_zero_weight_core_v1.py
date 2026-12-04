@@ -1178,6 +1178,63 @@ def solve_math_prose(text: str) -> Any:
                         return _fv(Fraction(num_r, den_r))
                     return math.sqrt(float(sq))
 
+    # 0m. Exact zero-weight arbitrary-degree polynomial rational root solver (Rational Root Theorem + synthetic division):
+    # e.g. "Solve x^3 - 6x^2 + 11x - 6 = 0" -> [1, 2, 3]
+    if "=" in text and re.search(r"x\s*(?:\^|\*\*)\s*[3-9]", text):
+        eq_p = text.strip().rstrip("?.")
+        eq_p = re.sub(r"^(?:solve|find\s+roots?\s+of|roots?\s+of)\s+", "", eq_p, flags=re.IGNORECASE)
+        if eq_p.count("=") == 1:
+            lhs_p, rhs_p = [s.replace(" ", "").replace("**", "^") for s in eq_p.split("=")]
+            if re.fullmatch(r"-?\d+", rhs_p):
+                poly_terms = re.findall(r"([+-]?\d*)\*?(x(?:\^(\d+))?)?", lhs_p)
+                coeffs_map: Dict[int, int] = {}
+                for c_s, vp, e_s in poly_terms:
+                    if not c_s and not vp:
+                        continue
+                    c_i = 1 if c_s in ("", "+") else (-1 if c_s == "-" else int(c_s))
+                    e_i = (int(e_s) if e_s else 1) if vp else 0
+                    coeffs_map[e_i] = coeffs_map.get(e_i, 0) + c_i
+                coeffs_map[0] = coeffs_map.get(0, 0) - int(rhs_p)
+                deg = max((e for e, v in coeffs_map.items() if v != 0), default=0)
+                if deg >= 3:
+                    poly = [Fraction(coeffs_map.get(deg - i, 0)) for i in range(deg + 1)]
+                    roots_found: List[Any] = []
+                    def _divisors(n: int) -> List[int]:
+                        n = abs(n)
+                        if n == 0:
+                            return [1]
+                        ds = []
+                        for d in range(1, math.isqrt(n) + 1):
+                            if n % d == 0:
+                                ds.append(d)
+                                if d != n // d:
+                                    ds.append(n // d)
+                        return ds
+
+                    while len(poly) > 1 and poly[-1] == 0:
+                        roots_found.append(0)
+                        poly.pop()
+                    changed = True
+                    while changed and len(poly) > 1:
+                        changed = False
+                        p_divs = _divisors(int(poly[-1].numerator))
+                        q_divs = _divisors(int(poly[0].numerator))
+                        cands = sorted({Fraction(s * p, q) for p in p_divs for q in q_divs for s in (1, -1)})
+                        for r in cands:
+                            val = Fraction(0)
+                            for c_val in poly:
+                                val = val * r + c_val
+                            if val == 0:
+                                roots_found.append(int(r) if r.denominator == 1 else r)
+                                new_poly = [poly[0]]
+                                for c_val in poly[1:-1]:
+                                    new_poly.append(new_poly[-1] * r + c_val)
+                                poly = new_poly
+                                changed = True
+                                break
+                    if roots_found:
+                        return sorted(roots_found)
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
