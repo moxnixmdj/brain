@@ -285,6 +285,9 @@ def test_zero_shot_math_prose_cas() -> None:
         "cost": 5,
         "assignment": [1, 0, 2],
     }
+    # Unseen exact Matrix Chain Multiplication & Rod Cutting DP
+    assert core.solve_math("matrix chain multiplication of [10, 30, 5, 60]") == 4500
+    assert core.solve_math("rod cutting length 8 with prices [1, 5, 8, 9, 10, 17, 17, 20]") == 22
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
