@@ -914,6 +914,34 @@ def solve_math_prose(text: str) -> Any:
             res_u = val_f * unit_scales[u_from][1] / unit_scales[u_to][1]
             return int(res_u) if res_u.denominator == 1 else res_u
 
+    # 0d. Exact zero-weight Boolean SAT solver (arbitrary propositional formulas):
+    # e.g. "satisfy (A or B) and (not A or C) and (not B or not C)"
+    m_sat = re.search(r"\b(?:satisfy|sat|satisfiable)\b[:\s]*(.+)", text.strip(), re.IGNORECASE)
+    if m_sat:
+        formula = m_sat.group(1).strip().rstrip("?.").replace("&&", " and ").replace("||", " or ").replace("!", " not ")
+        # Replace implication A -> B with (not A or B) for single-token atoms
+        formula = re.sub(r"\b([A-Za-z_]\w*)\s*->\s*([A-Za-z_]\w*)\b", r"(not \1 or \2)", formula)
+        # Extract propositional variables (exclude boolean keywords)
+        kw = {"and", "or", "not", "True", "False", "true", "false"}
+        vars_sat = sorted({tok for tok in re.findall(r"\b[A-Za-z_]\w*\b", formula) if tok not in kw})
+        if 1 <= len(vars_sat) <= 12:
+            # Verify formula only uses safe boolean AST nodes
+            try:
+                tree = ast.parse(formula, mode="eval")
+                safe = all(
+                    isinstance(n, (ast.Expression, ast.BoolOp, ast.UnaryOp, ast.And, ast.Or, ast.Not, ast.Name, ast.Load, ast.Constant))
+                    for n in ast.walk(tree)
+                )
+            except SyntaxError:
+                safe = False
+            if safe:
+                code_obj = compile(tree, "<sat>", "eval")
+                for mask in range(1 << len(vars_sat)):
+                    env = {v: bool((mask >> i) & 1) for i, v in enumerate(vars_sat)}
+                    if eval(code_obj, {"__builtins__": {}}, env):
+                        return env
+                return "UNSAT"
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
