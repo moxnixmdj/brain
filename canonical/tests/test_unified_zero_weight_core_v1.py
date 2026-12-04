@@ -203,3 +203,12 @@ def test_cli_bootstrap_end_to_end(tmp_path: Path) -> None:
     rc = main(["bootstrap", *paths, "--out", str(out_bank)])
     assert rc == 0
     assert out_bank.exists() and out_bank.stat().st_size > 50
+
+
+def test_cli_external_harness_adapter(tmp_path: Path) -> None:
+    import json
+    from canonical.runtime.unified_zero_weight_core_v1 import main
+
+    task_file = tmp_path / "math_task.json"
+    task_file.write_text(json.dumps({"prompt": "Solve x^2 - 5x + 6 = 0"}), encoding="utf-8")
+    assert main(["harness", "--suite", "math", "--task-json", str(task_file)]) == 0
