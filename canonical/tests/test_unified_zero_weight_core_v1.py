@@ -226,6 +226,10 @@ def test_zero_shot_math_prose_cas() -> None:
         [0, 1, 0, 1],
         [0, 0, 1, -2],
     ]
+    # Unseen exact Tonelli-Shanks modular square root
+    assert core.solve_math("sqrt of 2 mod 7") == [3, 4]
+    assert core.solve_math("sqrt of 5 mod 11") == [4, 7]
+    assert core.solve_math("sqrt of 3 mod 7") == []
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
