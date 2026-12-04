@@ -1513,7 +1513,7 @@ def solve_math_prose(text: str) -> Any:
                 if n_s not in indices:
                     _strongconnect(n_s)
             return sorted(sccs)
-    if "bipartite" in low_g2:
+    if "bipartite" in low_g2 and "matching" not in low_g2:
         from collections import deque
 
         bp_edges = re.findall(r"([A-Za-z0-9_]+)\s*[-–]\s*([A-Za-z0-9_]+)", text)
@@ -1666,6 +1666,28 @@ def solve_math_prose(text: str) -> Any:
                 }
                 for u in nodes_fw
             }
+
+    # 0ac. Exact zero-weight Maximum Bipartite Matching (Kuhn augmenting paths):
+    if "bipartite matching" in text.lower():
+        bm_edges = re.findall(r"([A-Za-z0-9_]+)\s*[-:]\s*([A-Za-z0-9_]+)", text.split("of", 1)[-1] if " of " in text.lower() else text)
+        if bm_edges:
+            adj_bm: Dict[str, List[str]] = {}
+            for u, v in bm_edges:
+                adj_bm.setdefault(u, []).append(v)
+            match_r: Dict[str, str] = {}
+            def _bm_dfs(u: str, seen: set) -> bool:
+                for v in adj_bm.get(u, []):
+                    if v in seen:
+                        continue
+                    seen.add(v)
+                    if v not in match_r or _bm_dfs(match_r[v], seen):
+                        match_r[v] = u
+                        return True
+                return False
+            for u in sorted(adj_bm):
+                _bm_dfs(u, set())
+            matching = {u: v for v, u in match_r.items()}
+            return {"size": len(matching), "matching": dict(sorted(matching.items()))}
 
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
