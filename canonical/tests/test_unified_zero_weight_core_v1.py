@@ -291,6 +291,10 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact Discrete Convolution / Polynomial Multiplication
     assert core.solve_math("convolve [1, 2, 3] and [4, 5]") == [4, 13, 22, 15]
     assert core.solve_math("convolve [1, -1] and [1, 1]") == [1, 0, -1]
+    # Unseen exact Pell's Equation fundamental solution (including Fermat's D=61 challenge)
+    assert core.solve_math("pell equation D=2") == {"x": 3, "y": 2}
+    assert core.solve_math("pell equation D=7") == {"x": 8, "y": 3}
+    assert core.solve_math("pell equation D=61") == {"x": 1766319049, "y": 226153980}
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
