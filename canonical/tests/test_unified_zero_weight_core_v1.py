@@ -166,6 +166,11 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact sequence optimization (LIS & Kadane max subarray)
     assert core.solve_math("longest increasing subsequence of [10, 9, 2, 5, 3, 7, 101, 18]") == 4
     assert core.solve_math("maximum subarray sum of [-2, 1, -3, 4, -1, 2, 1, -5, 4]") == 6
+    # Unseen exact 2D computational geometry (convex hull & Shoelace polygon area)
+    assert core.solve_math("convex hull of [(0, 0), (1, 1), (2, 2), (2, 0), (0, 2), (1, 0.5)]") == [
+        [0, 0], [2, 0], [2, 2], [0, 2]
+    ]
+    assert core.solve_math("area of polygon [(0, 0), (4, 0), (4, 3), (0, 3)]") == 12
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
