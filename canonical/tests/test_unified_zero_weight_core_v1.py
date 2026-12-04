@@ -7,6 +7,7 @@ from pathlib import Path
 
 from canonical.runtime.unified_zero_weight_core_v1 import (
     BidirectionalSpecLearner,
+    FirstOrderAGMMemory,
     RefusalLoop,
     RelationalWorldLearner,
     UnifiedZeroWeightCoreV1,
@@ -14,6 +15,7 @@ from canonical.runtime.unified_zero_weight_core_v1 import (
     estitch_compress_corpus,
     eval_formal_term,
     python_ast_to_term,
+    slice_neighbor_tests,
 )
 
 
@@ -108,3 +110,26 @@ def test_relational_world_learner_sokoban_no_oracle() -> None:
     # Plan pushing box B to (1, 4) on an unseen grid
     plan = world.plan_push(g0, "B", (1, 4))
     assert plan == ["R", "R"]
+
+
+def test_first_order_agm_universal_quantifier_memory() -> None:
+    mem = FirstOrderAGMMemory()
+    mem.assert_fact("alice", "member_of", "berlin_team")
+    mem.assert_fact("bob", "member_of", "berlin_team")
+    mem.assert_fact("carol", "member_of", "tokyo_team")
+    mem.assert_fact("alice", "has_role", "admin")
+    mem.assert_fact("bob", "has_role", "admin")
+    mem.assert_fact("carol", "has_role", "admin")
+
+    # Universal quantifier: "nobody on the Berlin team has admin"
+    removed = mem.retract_for_group("berlin_team", "has_role", "admin")
+    assert removed == 2
+    assert mem.query(pred="has_role", obj="admin") == [("carol", "has_role", "admin")]
+
+
+def test_neighbor_test_regression_slicer(tmp_path: Path) -> None:
+    (tmp_path / "test_alpha.py").write_text("import alpha.core\n", encoding="utf-8")
+    (tmp_path / "test_beta.py").write_text("from beta import util\n", encoding="utf-8")
+    (tmp_path / "test_both.py").write_text("from alpha.sub import x\n", encoding="utf-8")
+    sliced = slice_neighbor_tests(tmp_path, ["alpha"])
+    assert sliced == ["test_alpha.py", "test_both.py"]
