@@ -2183,6 +2183,40 @@ def solve_math_prose(text: str) -> Any:
             except Exception:
                 pass
 
+    # 0at. Exact zero-weight Game Theory (Nim-Sum / Sprague-Grundy XOR & 2x2 Zero-Sum Nash Equilibrium over Fraction):
+    if "nim sum" in text.lower() or "nim-sum" in text.lower():
+        m_nim = re.search(r"(\[[^\[\]]+\])", text)
+        if m_nim:
+            try:
+                piles = [int(x) for x in ast.literal_eval(m_nim.group(1))]
+                res_nim = 0
+                for p_n in piles:
+                    res_nim ^= p_n
+                return res_nim
+            except Exception:
+                pass
+    if "nash equilibrium" in text.lower() and "[[" in text:
+        m_ne = re.search(r"(\[\s*\[.*\]\s*\])", text)
+        if m_ne:
+            try:
+                M_ne = [[Fraction(str(x)) for x in r] for r in ast.literal_eval(m_ne.group(1))]
+                if len(M_ne) == 2 and len(M_ne[0]) == 2 and len(M_ne[1]) == 2:
+                    a_n, b_n = M_ne[0]
+                    c_n, d_n = M_ne[1]
+                    denom_n = (a_n - b_n - c_n + d_n)
+                    if denom_n != 0:
+                        p_row = (d_n - c_n) / denom_n
+                        q_col = (d_n - b_n) / denom_n
+                        if 0 <= p_row <= 1 and 0 <= q_col <= 1:
+                            val_n = (a_n * d_n - b_n * c_n) / denom_n
+                            return {
+                                "row": [p_row, 1 - p_row],
+                                "col": [q_col, 1 - q_col],
+                                "value": int(val_n) if val_n.denominator == 1 else val_n,
+                            }
+            except Exception:
+                pass
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

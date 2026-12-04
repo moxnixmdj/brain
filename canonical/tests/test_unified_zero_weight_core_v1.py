@@ -263,6 +263,13 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact Polynomial Euclidean Division over Fraction
     assert core.solve_math("divide polynomial [1, -3, 2] by [1, -1]") == {"quotient": [1, -2], "remainder": [0]}
     assert core.solve_math("divide polynomial [1, 0, -1] by [1, -1]") == {"quotient": [1, 1], "remainder": [0]}
+    # Unseen exact Game Theory (Nim-Sum & 2x2 Zero-Sum Nash Equilibrium)
+    assert core.solve_math("nim sum of [3, 4, 5]") == 2
+    assert core.solve_math("nash equilibrium of [[3, 0], [1, 2]]") == {
+        "row": [Fraction(1, 4), Fraction(3, 4)],
+        "col": [Fraction(1, 2), Fraction(1, 2)],
+        "value": Fraction(3, 2),
+    }
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
