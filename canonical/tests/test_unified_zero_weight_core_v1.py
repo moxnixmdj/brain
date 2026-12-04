@@ -295,6 +295,11 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("pell equation D=2") == {"x": 3, "y": 2}
     assert core.solve_math("pell equation D=7") == {"x": 8, "y": 3}
     assert core.solve_math("pell equation D=61") == {"x": 1766319049, "y": 226153980}
+    # Unseen exact Sum of Two Squares & Lagrange Four-Square Decomposition
+    assert core.solve_math("sum of two squares for 65") == [1, 8]
+    assert core.solve_math("sum of two squares for 7") is None
+    fs = core.solve_math("four squares for 31")
+    assert fs is not None and len(fs) == 4 and sum(x * x for x in fs) == 31
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

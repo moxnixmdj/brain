@@ -2452,6 +2452,29 @@ def solve_math_prose(text: str) -> Any:
             den_cur = a_k * den_m1 + den_m2
         return {"x": num_cur, "y": den_cur}
 
+    # 0bb. Exact zero-weight Sum of Two Squares & Lagrange Four-Square Decomposition:
+    m_sq2 = re.search(r"sum\s+of\s+two\s+squares\s+(?:for|of)\s+(\d+)", text, re.IGNORECASE)
+    if m_sq2:
+        n_s2 = int(m_sq2.group(1))
+        for a_s in range(0, math.isqrt(n_s2 // 2) + 1):
+            rem_s = n_s2 - a_s * a_s
+            b_s = math.isqrt(rem_s)
+            if b_s * b_s == rem_s:
+                return [a_s, b_s]
+        return None
+    m_sq4 = re.search(r"four\s+squares\s+(?:for|of)\s+(\d+)", text, re.IGNORECASE)
+    if m_sq4:
+        n_s4 = int(m_sq4.group(1))
+        lim4 = math.isqrt(n_s4)
+        for a_s in range(0, lim4 + 1):
+            for b_s in range(a_s, math.isqrt(n_s4 - a_s * a_s) + 1):
+                for c_s in range(b_s, math.isqrt(n_s4 - a_s * a_s - b_s * b_s) + 1):
+                    rem4 = n_s4 - a_s * a_s - b_s * b_s - c_s * c_s
+                    d_s = math.isqrt(rem4)
+                    if d_s >= c_s and d_s * d_s == rem4:
+                        return [a_s, b_s, c_s, d_s]
+        return None
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
