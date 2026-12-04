@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "1a510d1e0d81f4101246d1c1717f4023b515a07184cdc6cae1f33cc6d4facc3c"
+  "value": "43c759f6c8054e77ea19be42ad9e4043c3415567933aec628ed51465332bf0f2"
  },
  "engines": [
   {
@@ -96246,7 +96246,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "74e3528df0dbbd8d7ed52a0463588ea6c9909cc73a54e5b11e32913ddeeb8afd",
+   "sha256": "4c135079921dcab5ae123432b475588ae718aecb645d87e66d36b4a2f112400d",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171039,7 +171039,7 @@
   "included_source_count": 2567,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "147c5a748ab86200e4a63583d3f787508bbbbbdd1afc6590c8706ad8fb6558b0"
+  "source_tree_digest": "fd0f89ded273d2d28af619841538b5772c8c05217e3e7a63e8a5cd82f48f75f5"
  },
  "research_index": [
   {
@@ -428077,7 +428077,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "74e3528df0dbbd8d7ed52a0463588ea6c9909cc73a54e5b11e32913ddeeb8afd",
+   "sha256": "4c135079921dcab5ae123432b475588ae718aecb645d87e66d36b4a2f112400d",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 30,
    "symbols": [
