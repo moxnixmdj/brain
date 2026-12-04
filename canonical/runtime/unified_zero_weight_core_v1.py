@@ -1049,6 +1049,120 @@ class RefusalLoop:
         return {"pass": False, "steps": max_steps, "trace": trace}
 
 
+# ---------------------------------------------------------------------------
+# Part 5: No-Oracle Multi-Object Relational World Learner (ARC-AGI-3 / Sokoban)
+# ---------------------------------------------------------------------------
+
+
+class RelationalWorldLearner:
+    """Discovers multi-object relational physics (ego, walls, pushable objects)
+    purely from raw `(grid_before, action, grid_after)` frame deltas, then plans
+    shortest action sequences via BFS over the induced transition model.
+    """
+
+    def __init__(self) -> None:
+        self.action_deltas: Dict[str, Tuple[int, int]] = {}
+        self.ego_token: Optional[str] = None
+        self.pushable_tokens: set[str] = set()
+        self.wall_tokens: set[str] = set()
+
+    @staticmethod
+    def _find_positions(grid: Sequence[Sequence[str]]) -> Dict[str, List[Tuple[int, int]]]:
+        pos: Dict[str, List[Tuple[int, int]]] = {}
+        for r, row in enumerate(grid):
+            for c, val in enumerate(row):
+                pos.setdefault(val, []).append((r, c))
+        return pos
+
+    def observe(
+        self,
+        before: Sequence[Sequence[str]],
+        action: str,
+        after: Sequence[Sequence[str]],
+        bg: str = ".",
+    ) -> None:
+        """Induce action vectors, pushable objects, and walls from a single raw frame delta."""
+        p1 = self._find_positions(before)
+        p2 = self._find_positions(after)
+        moved: List[Tuple[str, Tuple[int, int], Tuple[int, int]]] = []
+        for tok, locs1 in p1.items():
+            if tok == bg:
+                continue
+            locs2 = p2.get(tok, [])
+            if locs1 != locs2 and len(locs1) == 1 and len(locs2) == 1:
+                moved.append((tok, locs1[0], locs2[0]))
+
+        if len(moved) == 1:
+            tok, (r1, c1), (r2, c2) = moved[0]
+            self.ego_token = tok
+            self.action_deltas[action] = (r2 - r1, c2 - c1)
+        elif len(moved) == 2:
+            # One object moved into the other's old cell -> pushable relation!
+            (t1, s1, e1), (t2, s2, e2) = moved
+            if e1 == s2:
+                self.ego_token = t1
+                self.pushable_tokens.add(t2)
+                self.action_deltas[action] = (e1[0] - s1[0], e1[1] - s1[1])
+            elif e2 == s1:
+                self.ego_token = t2
+                self.pushable_tokens.add(t1)
+                self.action_deltas[action] = (e2[0] - s2[0], e2[1] - s2[1])
+        elif len(moved) == 0 and self.ego_token and action in self.action_deltas:
+            # Blocked move reveals a wall token at target cell
+            locs = p1.get(self.ego_token, [])
+            if len(locs) == 1:
+                dr, dc = self.action_deltas[action]
+                nr, nc = locs[0][0] + dr, locs[0][1] + dc
+                if 0 <= nr < len(before) and 0 <= nc < len(before[0]):
+                    blk = before[nr][nc]
+                    if blk != bg and blk not in self.pushable_tokens:
+                        self.wall_tokens.add(blk)
+
+    def plan_push(
+        self,
+        grid: Sequence[Sequence[str]],
+        target_token: str,
+        goal_pos: Tuple[int, int],
+        bg: str = ".",
+        max_expansions: int = 2000,
+    ) -> Optional[List[str]]:
+        """BFS over the induced multi-object relational model to move `target_token` to `goal_pos`."""
+        from collections import deque
+
+        if not self.ego_token or not self.action_deltas:
+            return None
+        H, W = len(grid), len(grid[0])
+        pos = self._find_positions(grid)
+        ego0 = pos[self.ego_token][0]
+        box0 = pos[target_token][0]
+        walls = {(r, c) for r in range(H) for c in range(W) if grid[r][c] in self.wall_tokens}
+
+        q: deque[Tuple[Tuple[int, int], Tuple[int, int], List[str]]] = deque([(ego0, box0, [])])
+        seen = {(ego0, box0)}
+        steps = 0
+        while q and steps < max_expansions:
+            ego, box, path = q.popleft()
+            if box == goal_pos:
+                return path
+            steps += 1
+            for act, (dr, dc) in self.action_deltas.items():
+                ne = (ego[0] + dr, ego[1] + dc)
+                if not (0 <= ne[0] < H and 0 <= ne[1] < W) or ne in walls:
+                    continue
+                nb = box
+                if ne == box:
+                    if target_token not in self.pushable_tokens:
+                        continue
+                    nb = (box[0] + dr, box[1] + dc)
+                    if not (0 <= nb[0] < H and 0 <= nb[1] < W) or nb in walls:
+                        continue
+                state = (ne, nb)
+                if state not in seen:
+                    seen.add(state)
+                    q.append((ne, nb, path + [act]))
+        return None
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     import argparse
     import json

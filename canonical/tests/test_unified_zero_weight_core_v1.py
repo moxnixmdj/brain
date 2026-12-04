@@ -8,6 +8,7 @@ from pathlib import Path
 from canonical.runtime.unified_zero_weight_core_v1 import (
     BidirectionalSpecLearner,
     RefusalLoop,
+    RelationalWorldLearner,
     UnifiedZeroWeightCoreV1,
     anti_unify,
     estitch_compress_corpus,
@@ -81,3 +82,29 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("Solve 3*x + 7 = 22 for x") == 5
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
+
+
+def test_relational_world_learner_sokoban_no_oracle() -> None:
+    world = RelationalWorldLearner()
+    # Observe raw frame transitions (no rules given!)
+    g0 = [list("....."), list(".@B.."), list("..#.."), list(".....")]
+    g1 = [list("....."), list("..@B."), list("..#.."), list(".....")]
+    world.observe(g0, "R", g1)
+    g2 = [list("....."), list("....."), list("..#.."), list(".....")]
+    g_u0 = [list("....."), list(".@..."), list("....."), list(".....")]
+    g_u1 = [list(".@..."), list("....."), list("....."), list(".....")]
+    world.observe(g_u0, "U", g_u1)
+    world.observe(g_u1, "D", g_u0)
+    g_l1 = [list("....."), list("@...."), list("....."), list(".....")]
+    world.observe(g_u0, "L", g_l1)
+    # Blocked by wall '#'
+    g_w = [list("....."), list("..@.."), list("..#.."), list(".....")]
+    world.observe(g_w, "D", g_w)
+
+    assert world.ego_token == "@"
+    assert "B" in world.pushable_tokens
+    assert "#" in world.wall_tokens
+
+    # Plan pushing box B to (1, 4) on an unseen grid
+    plan = world.plan_push(g0, "B", (1, 4))
+    assert plan == ["R", "R"]
