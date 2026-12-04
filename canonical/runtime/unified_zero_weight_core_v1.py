@@ -2085,6 +2085,34 @@ def solve_math_prose(text: str) -> Any:
             if all(pow(g_pr, phi_pr // q_pr, p_pr) != 1 for q_pr in pf_pr):
                 return g_pr
 
+    # 0aq. Exact zero-weight Enumerative Combinatorics (Catalan C_n, Stirling S(n,k), Derangements !n):
+    m_cat = re.search(r"catalan\s+(?:number\s+)?(\d+)", text, re.IGNORECASE)
+    if m_cat:
+        n_c = int(m_cat.group(1))
+        return math.comb(2 * n_c, n_c) // (n_c + 1)
+    m_st = re.search(r"stirling\s+(?:\(\s*)?(\d+)\s*[,\s]\s*(\d+)\s*\)?", text, re.IGNORECASE)
+    if m_st:
+        n_s, k_s = int(m_st.group(1)), int(m_st.group(2))
+        if k_s > n_s or k_s < 0:
+            return 0
+        dp_s = [[0] * (k_s + 1) for _ in range(n_s + 1)]
+        dp_s[0][0] = 1
+        for i_s in range(1, n_s + 1):
+            for j_s in range(1, min(i_s, k_s) + 1):
+                dp_s[i_s][j_s] = j_s * dp_s[i_s - 1][j_s] + dp_s[i_s - 1][j_s - 1]
+        return dp_s[n_s][k_s]
+    m_der = re.search(r"derangements?\s+(?:of\s+)?(\d+)", text, re.IGNORECASE)
+    if m_der:
+        n_d = int(m_der.group(1))
+        if n_d == 0:
+            return 1
+        if n_d == 1:
+            return 0
+        a_d, b_d = 1, 0
+        for i_d in range(2, n_d + 1):
+            a_d, b_d = b_d, (i_d - 1) * (a_d + b_d)
+        return b_d
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

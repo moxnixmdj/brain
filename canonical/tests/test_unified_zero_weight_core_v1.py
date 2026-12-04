@@ -250,6 +250,10 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact Multiplicative Order & Primitive Root
     assert core.solve_math("multiplicative order of 2 mod 7") == 3
     assert core.solve_math("primitive root mod 7") == 3
+    # Unseen exact Enumerative Combinatorics (Catalan, Stirling 2nd kind, Derangements)
+    assert core.solve_math("catalan 5") == 42
+    assert core.solve_math("stirling 5 2") == 15
+    assert core.solve_math("derangements of 5") == 44
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
