@@ -103,6 +103,11 @@ def test_zero_shot_math_prose_cas() -> None:
     sat_model = core.solve_math("satisfy (A or B) and (not A or C) and (not B or not C)")
     assert isinstance(sat_model, dict) and (sat_model["A"] or sat_model["B"]) and (not sat_model["A"] or sat_model["C"]) and (not sat_model["B"] or not sat_model["C"])
     assert core.solve_math("satisfy (P -> Q) and P and not Q") == "UNSAT"
+    # Unseen exact weighted graph shortest path (Dijkstra)
+    assert core.solve_math("shortest path from A to D in A->B:4, A->C:2, C->B:1, B->D:5, C->D:10") == {
+        "distance": 8,
+        "path": ["A", "C", "B", "D"],
+    }
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
