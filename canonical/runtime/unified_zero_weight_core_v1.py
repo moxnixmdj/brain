@@ -1235,6 +1235,34 @@ def solve_math_prose(text: str) -> Any:
                     if roots_found:
                         return sorted(roots_found)
 
+    # 0n. Exact zero-weight 2D Dynamic Programming string engine (Levenshtein edit distance & LCS):
+    low_dp = text.lower()
+    if any(k in low_dp for k in ("edit distance", "levenshtein", "longest common subsequence")):
+        qs = re.findall(r"['\"]([^'\"]+)['\"]", text)
+        if len(qs) >= 2:
+            a_s, b_s = qs[0], qs[1]
+            m_dp, n_dp = len(a_s), len(b_s)
+            if "longest common subsequence" in low_dp:
+                dp = [[""] * (n_dp + 1) for _ in range(m_dp + 1)]
+                for i in range(m_dp - 1, -1, -1):
+                    for j in range(n_dp - 1, -1, -1):
+                        if a_s[i] == b_s[j]:
+                            dp[i][j] = a_s[i] + dp[i + 1][j + 1]
+                        else:
+                            dp[i][j] = dp[i + 1][j] if len(dp[i + 1][j]) >= len(dp[i][j + 1]) else dp[i][j + 1]
+                return dp[0][0]
+            else:
+                dp_i = [[0] * (n_dp + 1) for _ in range(m_dp + 1)]
+                for i in range(m_dp + 1):
+                    dp_i[i][0] = i
+                for j in range(n_dp + 1):
+                    dp_i[0][j] = j
+                for i in range(1, m_dp + 1):
+                    for j in range(1, n_dp + 1):
+                        cost = 0 if a_s[i - 1] == b_s[j - 1] else 1
+                        dp_i[i][j] = min(dp_i[i - 1][j] + 1, dp_i[i][j - 1] + 1, dp_i[i - 1][j - 1] + cost)
+                return dp_i[m_dp][n_dp]
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
