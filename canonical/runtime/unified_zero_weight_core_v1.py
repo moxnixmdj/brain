@@ -1389,6 +1389,30 @@ def solve_math_prose(text: str) -> Any:
                 total_flow += bottleneck
             return int(total_flow) if total_flow.denominator == 1 else total_flow
 
+    # 0s. Exact zero-weight interval algebra (merge intervals & maximum non-overlapping interval scheduling):
+    low_iv = text.lower()
+    if "interval" in low_iv and ("merge" in low_iv or "non-overlapping" in low_iv):
+        iv_raw = re.search(r"\[\s*\[[^\]]+\](?:\s*,\s*\[[^\]]+\])*\s*\]", text)
+        if iv_raw:
+            ivs = [list(pair) for pair in ast.literal_eval(iv_raw.group(0))]
+            if "merge" in low_iv:
+                ivs.sort(key=lambda x: (x[0], x[1]))
+                merged: List[List[Any]] = []
+                for s_i, e_i in ivs:
+                    if not merged or s_i > merged[-1][1]:
+                        merged.append([s_i, e_i])
+                    else:
+                        merged[-1][1] = max(merged[-1][1], e_i)
+                return merged
+            else:
+                ivs.sort(key=lambda x: (x[1], x[0]))
+                cnt_iv, last_end = 0, None
+                for s_i, e_i in ivs:
+                    if last_end is None or s_i >= last_end:
+                        cnt_iv += 1
+                        last_end = e_i
+                return cnt_iv
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
