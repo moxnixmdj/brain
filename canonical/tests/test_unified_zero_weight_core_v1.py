@@ -280,6 +280,11 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact Kirchhoff's Matrix-Tree Theorem (number of spanning trees)
     assert core.solve_math("number of spanning trees of A-B, B-C, C-A") == 3
     assert core.solve_math("number of spanning trees of A-B, B-C, C-D, D-A, A-C") == 8
+    # Unseen exact Minimum-Weight Assignment (Hungarian algorithm)
+    assert core.solve_math("minimum assignment of [[4, 1, 3], [2, 0, 5], [3, 2, 2]]") == {
+        "cost": 5,
+        "assignment": [1, 0, 2],
+    }
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
