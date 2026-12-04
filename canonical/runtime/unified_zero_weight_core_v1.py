@@ -2113,6 +2113,40 @@ def solve_math_prose(text: str) -> Any:
             a_d, b_d = b_d, (i_d - 1) * (a_d + b_d)
         return b_d
 
+    # 0ar. Exact zero-weight Bellman-Ford Single-Source Shortest Path (negative weights & negative-cycle detection):
+    if "bellman" in text.lower():
+        m_bf_se = re.search(r"from\s+([A-Za-z0-9_]+)\s+to\s+([A-Za-z0-9_]+)", text, re.IGNORECASE)
+        bf_edges = re.findall(r"([A-Za-z0-9_]+)\s*->\s*([A-Za-z0-9_]+)\s*[:=]\s*(-?\d+(?:\.\d+)?)", text)
+        if m_bf_se and bf_edges:
+            src_bf, dst_bf = m_bf_se.group(1), m_bf_se.group(2)
+            nodes_bf = sorted({u for u, _, _ in bf_edges} | {v for _, v, _ in bf_edges} | {src_bf, dst_bf})
+            dist_bf: Dict[str, Optional[Fraction]] = {n: None for n in nodes_bf}
+            prev_bf: Dict[str, Optional[str]] = {n: None for n in nodes_bf}
+            dist_bf[src_bf] = Fraction(0)
+            parsed_bf = [(u, v, Fraction(w)) for u, v, w in bf_edges]
+            for _ in range(len(nodes_bf) - 1):
+                changed = False
+                for u, v, w in parsed_bf:
+                    if dist_bf[u] is not None and (dist_bf[v] is None or dist_bf[u] + w < dist_bf[v]):
+                        dist_bf[v] = dist_bf[u] + w
+                        prev_bf[v] = u
+                        changed = True
+                if not changed:
+                    break
+            for u, v, w in parsed_bf:
+                if dist_bf[u] is not None and (dist_bf[v] is None or dist_bf[u] + w < dist_bf[v]):
+                    return "NEGATIVE_CYCLE"
+            if dist_bf[dst_bf] is None:
+                return None
+            path_bf: List[str] = []
+            cur_bf: Optional[str] = dst_bf
+            while cur_bf is not None:
+                path_bf.append(cur_bf)
+                cur_bf = prev_bf[cur_bf]
+            path_bf.reverse()
+            d_val = dist_bf[dst_bf]
+            return {"distance": int(d_val) if d_val.denominator == 1 else d_val, "path": path_bf}
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

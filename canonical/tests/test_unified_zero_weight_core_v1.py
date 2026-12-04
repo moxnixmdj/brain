@@ -254,6 +254,12 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("catalan 5") == 42
     assert core.solve_math("stirling 5 2") == 15
     assert core.solve_math("derangements of 5") == 44
+    # Unseen exact Bellman-Ford shortest path with negative weights & negative cycle
+    assert core.solve_math("bellman ford from A to D in A->B:4, A->C:5, C->B:-3, B->D:2") == {
+        "distance": 4,
+        "path": ["A", "C", "B", "D"],
+    }
+    assert core.solve_math("bellman ford from A to B in A->B:1, B->C:-3, C->A:1") == "NEGATIVE_CYCLE"
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
