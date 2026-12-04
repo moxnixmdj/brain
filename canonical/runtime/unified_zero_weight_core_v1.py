@@ -2028,6 +2028,32 @@ def solve_math_prose(text: str) -> Any:
             if best_tsp is not None:
                 return int(best_tsp) if best_tsp.denominator == 1 else best_tsp
 
+    # 0ao. Exact zero-weight Matrix Trace & 2x2 Rational Eigenvalues:
+    if ("trace of" in text.lower() or "eigenvalues of" in text.lower()) and "[[" in text:
+        m_mat2 = re.search(r"(\[\s*\[.*\]\s*\])", text)
+        if m_mat2:
+            try:
+                raw_m2 = ast.literal_eval(m_mat2.group(1))
+                if isinstance(raw_m2, list) and raw_m2 and all(isinstance(r, list) and len(r) == len(raw_m2) for r in raw_m2):
+                    M2 = [[Fraction(x) for x in r] for r in raw_m2]
+                    tr = sum((M2[i][i] for i in range(len(M2))), Fraction(0))
+                    if "trace of" in text.lower():
+                        return int(tr) if tr.denominator == 1 else tr
+                    if len(M2) == 2:
+                        det2 = M2[0][0] * M2[1][1] - M2[0][1] * M2[1][0]
+                        disc = tr * tr - 4 * det2
+                        if disc >= 0:
+                            num_sq = math.isqrt(disc.numerator)
+                            den_sq = math.isqrt(disc.denominator)
+                            if num_sq * num_sq == disc.numerator and den_sq * den_sq == disc.denominator:
+                                s_d = Fraction(num_sq, den_sq)
+                                e1, e2 = sorted([(tr - s_d) / 2, (tr + s_d) / 2])
+                                return [int(e) if e.denominator == 1 else e for e in (e1, e2)]
+                            s_f = math.sqrt(float(disc))
+                            return sorted([round((float(tr) - s_f) / 2, 6), round((float(tr) + s_f) / 2, 6)])
+            except Exception:
+                pass
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

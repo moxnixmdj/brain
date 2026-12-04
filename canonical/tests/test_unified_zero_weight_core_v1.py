@@ -244,6 +244,9 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("maximum independent set of A-B, B-C, C-D, D-E") == ["A", "C", "E"]
     # Unseen exact Traveling Salesman Problem (Held-Karp DP)
     assert core.solve_math("tsp of A-B:10, A-C:15, A-D:20, B-C:35, B-D:25, C-D:30") == 80
+    # Unseen exact Matrix Trace & 2x2 Eigenvalues
+    assert core.solve_math("trace of [[3, 1, 2], [0, 5, 4], [1, 2, 7]]") == 15
+    assert core.solve_math("eigenvalues of [[4, 1], [2, 3]]") == [2, 5]
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
