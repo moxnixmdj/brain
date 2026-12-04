@@ -1871,6 +1871,37 @@ def solve_math_prose(text: str) -> Any:
             except Exception:
                 pass
 
+    # 0ai. Exact zero-weight Modular Square Root (Tonelli-Shanks, x^2 ≡ a mod p):
+    m_msqrt = re.search(r"(?:modular\s+)?sqrt\s+(?:of\s+)?(-?\d+)\s+mod(?:ulo)?\s+(\d+)", text, re.IGNORECASE)
+    if m_msqrt:
+        n_ms, p_ms = int(m_msqrt.group(1)) % int(m_msqrt.group(2)), int(m_msqrt.group(2))
+        if p_ms == 2:
+            return [n_ms]
+        if n_ms == 0:
+            return [0]
+        if pow(n_ms, (p_ms - 1) // 2, p_ms) != 1:
+            return []
+        if p_ms % 4 == 3:
+            r_ms = pow(n_ms, (p_ms + 1) // 4, p_ms)
+            return sorted({r_ms, p_ms - r_ms})
+        q_ms, s_ms = p_ms - 1, 0
+        while q_ms % 2 == 0:
+            q_ms //= 2
+            s_ms += 1
+        z_ms = 2
+        while pow(z_ms, (p_ms - 1) // 2, p_ms) != p_ms - 1:
+            z_ms += 1
+        m_ts, c_ts, t_ts, r_ts = s_ms, pow(z_ms, q_ms, p_ms), pow(n_ms, q_ms, p_ms), pow(n_ms, (q_ms + 1) // 2, p_ms)
+        while t_ts != 1:
+            i_ts, tmp_ts = 1, (t_ts * t_ts) % p_ms
+            while tmp_ts != 1:
+                tmp_ts = (tmp_ts * tmp_ts) % p_ms
+                i_ts += 1
+            b_ts = pow(c_ts, 1 << (m_ts - i_ts - 1), p_ms)
+            m_ts, c_ts = i_ts, (b_ts * b_ts) % p_ms
+            t_ts, r_ts = (t_ts * c_ts) % p_ms, (r_ts * b_ts) % p_ms
+        return sorted({r_ts, p_ms - r_ts})
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
