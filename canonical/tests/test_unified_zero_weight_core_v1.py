@@ -160,3 +160,12 @@ def test_synthesize_from_prose_spec_zero_shot() -> None:
     exec(res["code"], ns)
     assert ns["clamp_zero"](-10) == 0
     assert ns["clamp_zero"](42) == 42
+
+
+def test_jit_hypothesis_probe_ambiguous_prose() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    r1 = core.jit_hypothesis_probe("Solve 4*x - 8 = 12")
+    assert r1["mode"] == "exact_cas" and r1["answer"] == 5
+
+    r2 = core.jit_hypothesis_probe("How does gradient free law consolidation prevent false refutations?")
+    assert r2["mode"] == "jit_grounded_hypotheses" and len(r2["hits"]) >= 1

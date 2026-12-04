@@ -882,6 +882,25 @@ class UnifiedZeroWeightCoreV1:
         parsed = self.spec_learner.parse(prose)
         return eval_formal_term(parsed) if parsed is not None else None
 
+    def jit_hypothesis_probe(self, ambiguous_prose: str) -> Dict[str, Any]:
+        """Zero-weight JIT Hypothesis-as-Test resolver for ambiguous prose with no inline examples.
+
+        1. Attempts zero-shot math/CAS (`solve_math`) and inline-example synthesis (`synthesize_from_prose_spec`).
+        2. Otherwise grounds the prompt against our 0-weight JIT Knowledge index (`recall_jit`),
+           returning the top verified formal candidates so `RefusalLoop` can disambiguate via execution.
+        """
+        math_ans = self.solve_math(ambiguous_prose)
+        if math_ans is not None:
+            return {"mode": "exact_cas", "answer": math_ans, "weights": 0}
+
+        synth = self.synthesize_from_prose_spec(ambiguous_prose)
+        if synth is not None:
+            return {"mode": "synthesized_code", "result": synth, "weights": 0}
+
+        jit = self.recall_jit(ambiguous_prose, limit=3)
+        hits = [h.get("id") or h.get("path") for h in jit.get("hits", [])[:3]]
+        return {"mode": "jit_grounded_hypotheses", "hits": hits, "weights": 0}
+
     def synthesize_from_prose_spec(self, prose: str) -> Optional[Dict[str, Any]]:
         """Extract inline `fn(args) == expected` / `fn(args) -> expected` examples from raw English prose
         and synthesize a verified Python function via `synthesize_with_memory` (0 weights, 0 templates).
