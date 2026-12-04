@@ -510,6 +510,22 @@ def test_ccg_semantic_parser_and_futamura_bridge() -> None:
     assert grid[1][1] == "A" and grid[1][2] == "B" and grid[0][0] == "."
     assert len(objs) == 2 and objs[0]["color"] == RED and objs[1]["color"] == BLU
 
+    # 8. Zero-Weight OSWorld Accessibility-Tree UI Grounder + Universal CLI Stderr Diagnostic
+    a11y = [
+        {"id": "btn_1", "role": "button", "name": "Submit Order", "bbox": (100, 200, 200, 240)},
+        {"id": "inp_1", "role": "textbox", "name": "Search Box", "bbox": (10, 20, 310, 50)},
+    ]
+    g_click = core.futamura.ground_ui_action("click the submit button", a11y)
+    assert g_click and g_click["node_id"] == "btn_1" and g_click["x"] == 150.0 and g_click["y"] == 220.0
+    g_type = core.futamura.ground_ui_action("type hello world into search box", a11y)
+    assert g_type and g_type["action"] == "type" and g_type["node_id"] == "inp_1" and g_type["text"] == "hello world"
+
+    d1 = core.futamura.diagnose_cli_error("ModuleNotFoundError: No module named 'requests'")
+    assert d1 == {"kind": "missing_python_module", "repair": "python3 -m pip install requests"}
+    d2 = core.futamura.diagnose_cli_error("bash: jq: command not found")
+    assert d2 and d2["kind"] == "missing_binary" and "jq" in d2["repair"]
+
+
 
 
 
