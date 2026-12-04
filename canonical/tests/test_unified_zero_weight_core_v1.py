@@ -525,6 +525,19 @@ def test_ccg_semantic_parser_and_futamura_bridge() -> None:
     d2 = core.futamura.diagnose_cli_error("bash: jq: command not found")
     assert d2 and d2["kind"] == "missing_binary" and "jq" in d2["repair"]
 
+    # 9. Closed-Loop Zero-Weight SWE Repair (Ochiai -> Targeted Mutation -> Full Test Verification)
+    rep1 = core.futamura.closed_loop_swe_repair(
+        "def abs_val(x):\n    if x < 0:\n        return -x + 1\n    return x\n",
+        ["assert abs_val(3) == 3", "assert abs_val(-2) == 2", "assert abs_val(0) == 0"],
+    )
+    assert rep1["status"] == "repaired" and rep1["fault_line"] == 3
+    rep2 = core.futamura.closed_loop_swe_repair(
+        "def in_range(x, hi):\n    return x < hi\n",
+        ["assert in_range(2, 5) is True", "assert in_range(5, 5) is True", "assert in_range(6, 5) is False"],
+    )
+    assert rep2["status"] == "repaired" and "<=" in rep2["patched_source"]
+
+
 
 
 
