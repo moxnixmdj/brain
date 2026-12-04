@@ -300,6 +300,10 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("sum of two squares for 7") is None
     fs = core.solve_math("four squares for 31")
     assert fs is not None and len(fs) == 4 and sum(x * x for x in fs) == 31
+    # Unseen exact Subset Sum with subset reconstruction
+    ss_hit = core.solve_math("subset sum target 9 from [3, 34, 4, 12, 5, 2]")
+    assert ss_hit is not None and sum(ss_hit) == 9
+    assert core.solve_math("subset sum target 30 from [3, 34, 4, 12, 5, 2]") is None
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

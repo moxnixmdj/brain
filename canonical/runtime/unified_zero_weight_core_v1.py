@@ -2475,6 +2475,26 @@ def solve_math_prose(text: str) -> Any:
                         return [a_s, b_s, c_s, d_s]
         return None
 
+    # 0bc. Exact zero-weight Subset Sum with exact subset reconstruction (DP):
+    if "subset sum" in text.lower():
+        m_ss_t = re.search(r"target\s+(-?\d+)", text, re.IGNORECASE)
+        m_ss_l = re.search(r"(\[[^\[\]]+\])", text)
+        if m_ss_t and m_ss_l:
+            try:
+                tgt = int(m_ss_t.group(1))
+                nums_ss = [int(x) for x in ast.literal_eval(m_ss_l.group(1))]
+                dp_ss: Dict[int, List[int]] = {0: []}
+                for v_s in nums_ss:
+                    for s_cur, path_s in list(dp_ss.items()):
+                        ns = s_cur + v_s
+                        if ns not in dp_ss:
+                            dp_ss[ns] = path_s + [v_s]
+                    if tgt in dp_ss:
+                        return dp_ss[tgt]
+                return dp_ss.get(tgt, None)
+            except Exception:
+                pass
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
