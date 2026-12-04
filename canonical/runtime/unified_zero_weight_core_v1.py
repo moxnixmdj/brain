@@ -1309,6 +1309,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_rep.add_argument("repo_path")
     p_rep.add_argument("test_targets", nargs="+")
 
+    p_math = sub.add_parser("math", help="Zero-shot math/LaTeX CAS solver")
+    p_math.add_argument("prose")
+
     args = parser.parse_args(argv)
     core = UnifiedZeroWeightCoreV1()
     if args.cmd == "recall":
@@ -1325,6 +1328,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     elif args.cmd == "repair":
         res = core.repair_repository(args.repo_path, args.test_targets)
         print(json.dumps({"status": res.get("status")}, indent=2))
+    elif args.cmd == "math":
+        print(json.dumps({"answer": str(core.solve_math(args.prose))}, indent=2))
     return 0
 
 
