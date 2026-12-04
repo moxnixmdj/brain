@@ -826,6 +826,36 @@ def solve_math_prose(text: str) -> Any:
     import math
     from fractions import Fraction
 
+    # 0. Exact symbolic differentiation of polynomials/monomials: e.g. "derivative of 3x^3 - 2x^2 + 5x - 7"
+    m_diff = re.search(
+        r"(?:derivative\s+of|differentiate|d/dx\s*\(?)\s*([0-9xX\^\*\+\-\s]+)",
+        text,
+        re.IGNORECASE,
+    )
+    if m_diff:
+        expr_raw = m_diff.group(1).replace(" ", "").replace("X", "x").replace("**", "^").rstrip(")?.,")
+        terms = re.findall(r"([+-]?\d*)\*?(x(?:\^(\d+))?)?", expr_raw)
+        deriv_terms: List[str] = []
+        for coeff_s, var_part, exp_s in terms:
+            if not coeff_s and not var_part:
+                continue
+            if not var_part:
+                continue
+            c = 1 if coeff_s in ("", "+") else (-1 if coeff_s == "-" else int(coeff_s))
+            e = int(exp_s) if exp_s else 1
+            nc, ne = c * e, e - 1
+            if nc == 0:
+                continue
+            sign = "+" if (nc > 0 and deriv_terms) else ""
+            if ne == 0:
+                deriv_terms.append(f"{sign}{nc}")
+            elif ne == 1:
+                deriv_terms.append(f"{sign}{nc}x")
+            else:
+                deriv_terms.append(f"{sign}{nc}x^{ne}")
+        if deriv_terms:
+            return "".join(deriv_terms)
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

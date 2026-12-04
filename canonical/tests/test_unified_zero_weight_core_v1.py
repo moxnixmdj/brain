@@ -92,6 +92,8 @@ def test_zero_shot_math_prose_cas() -> None:
         "y": 2,
         "z": 3,
     }
+    # Unseen exact symbolic differentiation
+    assert core.solve_math("Find the derivative of 3x^3 - 2x^2 + 5x - 7") == "9x^2-4x+5"
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
