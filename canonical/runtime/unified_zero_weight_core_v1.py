@@ -856,6 +856,38 @@ def solve_math_prose(text: str) -> Any:
         if deriv_terms:
             return "".join(deriv_terms)
 
+    # 0b. Exact symbolic polynomial integration (indefinite & definite over Fraction):
+    # e.g. "integrate 3x^2 + 2x from 0 to 2" -> 12, or "integral of 3x^2 + 2x" -> "x^3+x^2"
+    m_int = re.search(
+        r"(?:integral\s+of|integrate)\s+([0-9xX\^\*\+\-\s]+?)(?:\s+from\s+(-?\d+)\s+to\s+(-?\d+))?(?:\s+dx)?$",
+        text.strip().rstrip("?."),
+        re.IGNORECASE,
+    )
+    if m_int:
+        expr_raw = m_int.group(1).replace(" ", "").replace("X", "x").replace("**", "^")
+        lo_s, hi_s = m_int.group(2), m_int.group(3)
+        terms = re.findall(r"([+-]?\d*)\*?(x(?:\^(\d+))?)?", expr_raw)
+        anti: List[Tuple[Fraction, int]] = []
+        for coeff_s, var_part, exp_s in terms:
+            if not coeff_s and not var_part:
+                continue
+            c = Fraction(1 if coeff_s in ("", "+") else (-1 if coeff_s == "-" else int(coeff_s)))
+            e = (int(exp_s) if exp_s else 1) if var_part else 0
+            anti.append((c / (e + 1), e + 1))
+        if anti:
+            if lo_s is not None and hi_s is not None:
+                lo, hi = Fraction(int(lo_s)), Fraction(int(hi_s))
+                val = sum(c * (hi**e - lo**e) for c, e in anti)
+                return int(val) if val.denominator == 1 else val
+            parts: List[str] = []
+            for c, e in anti:
+                if c == 0:
+                    continue
+                sign = "+" if (c > 0 and parts) else ""
+                c_str = "" if c == 1 else ("-" if c == -1 else str(c))
+                parts.append(f"{sign}{c_str}x" if e == 1 else f"{sign}{c_str}x^{e}")
+            return "".join(parts)
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
