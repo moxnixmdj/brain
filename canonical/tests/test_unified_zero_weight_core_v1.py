@@ -537,6 +537,17 @@ def test_ccg_semantic_parser_and_futamura_bridge() -> None:
     )
     assert rep2["status"] == "repaired" and "<=" in rep2["patched_source"]
 
+    # 10. Universal Zero-Weight STRIPS Multi-Step Planner (DevOps & OSWorld workflows)
+    devops_actions = [
+        {"name": "cmake_configure", "pre": ["src_ready"], "add": ["configured"]},
+        {"name": "cmake_build", "pre": ["configured"], "add": ["binary_built"]},
+        {"name": "start_nginx", "pre": ["binary_built"], "add": ["server_up"]},
+        {"name": "curl_verify", "pre": ["server_up"], "add": ["verified"]},
+    ]
+    plan = core.futamura.plan_strips(["src_ready"], ["verified"], devops_actions)
+    assert plan == ["cmake_configure", "cmake_build", "start_nginx", "curl_verify"]
+
+
 
 
 

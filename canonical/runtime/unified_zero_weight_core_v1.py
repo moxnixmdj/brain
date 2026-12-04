@@ -3620,6 +3620,49 @@ class UnifiedFutamuraAccelerationBridge:
         return None
 
     @staticmethod
+    def plan_strips(
+        init_state: Iterable[str],
+        goal_state: Iterable[str],
+        actions: Sequence[Dict[str, Any]],
+        max_expansions: int = 10000,
+    ) -> Optional[List[str]]:
+        """Zero-weight universal STRIPS shortest-plan solver (DevOps, OSWorld, & world planning).
+
+        Each action is `{"name": str, "pre": set/list[str], "add": set/list[str], "del": set/list[str]}`.
+        Returns the guaranteed shortest sequence of action names reaching `goal_state`, or `None`.
+        """
+        from collections import deque
+
+        start = frozenset(init_state)
+        goal = frozenset(goal_state)
+        if goal <= start:
+            return []
+        compiled = [
+            (
+                str(a["name"]),
+                frozenset(a.get("pre", ())),
+                frozenset(a.get("add", ())),
+                frozenset(a.get("del", ())),
+            )
+            for a in actions
+        ]
+        q: deque[Tuple[frozenset[str], List[str]]] = deque([(start, [])])
+        seen: set[frozenset[str]] = {start}
+        steps = 0
+        while q and steps < max_expansions:
+            state, plan = q.popleft()
+            steps += 1
+            for name, pre, add, dele in compiled:
+                if pre <= state:
+                    nxt = (state - dele) | add
+                    if goal <= nxt:
+                        return plan + [name]
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        q.append((nxt, plan + [name]))
+        return None
+
+    @staticmethod
     def localize_fault_ochiai(source: str, test_cases: Sequence[str]) -> Dict[str, Any]:
         from canonical.runtime.futamura_leapfrog_kernel_v1 import localize_fault_ochiai
 
