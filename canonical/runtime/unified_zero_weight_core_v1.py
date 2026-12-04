@@ -3815,8 +3815,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             plan = world.plan_push(task["grid"], task["target_token"], tuple(task["goal_pos"]))
             print(json.dumps({"suite": "arc3", "plan": plan, "weights": 0}, indent=2))
         elif args.suite == "osworld":
-            ans = core.jit_hypothesis_probe(task["instruction"])
-            print(json.dumps({"suite": "osworld", **ans}, indent=2))
+            if "a11y_nodes" in task:
+                ans = core.futamura.ground_ui_action(task["instruction"], task["a11y_nodes"])
+            elif "init_state" in task and "actions" in task:
+                ans = {"plan": core.futamura.plan_strips(task["init_state"], task["goal_state"], task["actions"])}
+            else:
+                ans = core.jit_hypothesis_probe(task["instruction"])
+            print(json.dumps({"suite": "osworld", "result": ans, "weights": 0}, indent=2))
     return 0
 
 
