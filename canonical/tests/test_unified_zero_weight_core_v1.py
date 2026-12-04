@@ -127,6 +127,10 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("10 choose 3") == 120
     assert core.solve_math("sum of arithmetic series a=3 d=4 n=10") == 210
     assert core.solve_math("sum of geometric series a=2 r=3 n=5") == 242
+    # Unseen exact arbitrary-radix base conversion
+    assert core.solve_math("convert 255 from base 10 to base 16") == "FF"
+    assert core.solve_math("convert 101101 from base 2 to base 10") == 45
+    assert core.solve_math("convert FF from base 16 to base 2") == "11111111"
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
