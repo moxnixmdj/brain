@@ -181,6 +181,10 @@ def test_zero_shot_math_prose_cas() -> None:
     from fractions import Fraction
     assert core.solve_math("Bayes P(A)=0.01, P(B|A)=0.9, P(B|~A)=0.05") == Fraction(2, 13)
     assert core.solve_math("Bayes P(A)=1/10, P(B|A)=4/5, P(B|~A)=1/5") == Fraction(4, 13)
+    # Unseen exact information theory (Shannon entropy & KL divergence in bits)
+    assert core.solve_math("shannon entropy of [0.5, 0.5]") == 1.0
+    assert core.solve_math("shannon entropy of [0.25, 0.25, 0.25, 0.25]") == 2.0
+    assert core.solve_math("kl divergence of [0.5, 0.5] from [0.5, 0.5]") == 0.0
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
