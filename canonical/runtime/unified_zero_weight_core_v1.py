@@ -1902,6 +1902,27 @@ def solve_math_prose(text: str) -> Any:
             t_ts, r_ts = (t_ts * c_ts) % p_ms, (r_ts * b_ts) % p_ms
         return sorted({r_ts, p_ms - r_ts})
 
+    # 0aj. Exact zero-weight Lagrange Polynomial Interpolation over Fraction:
+    if "interpolat" in text.lower():
+        m_pts = re.search(r"(\[\s*\(.*\)\s*\])", text)
+        m_at = re.search(r"at\s+(?:x\s*=\s*)?(-?\d+(?:/\d+|\.\d+)?)", text, re.IGNORECASE)
+        if m_pts and m_at:
+            try:
+                pts_in = ast.literal_eval(m_pts.group(1))
+                x_eval = Fraction(m_at.group(1))
+                if isinstance(pts_in, list) and len(pts_in) >= 1:
+                    pts_f = [(Fraction(str(p[0])), Fraction(str(p[1]))) for p in pts_in]
+                    total_y = Fraction(0)
+                    for i_p, (xi, yi) in enumerate(pts_f):
+                        term = yi
+                        for j_p, (xj, _) in enumerate(pts_f):
+                            if i_p != j_p:
+                                term *= (x_eval - xj) / (xi - xj)
+                        total_y += term
+                    return int(total_y) if total_y.denominator == 1 else total_y
+            except Exception:
+                pass
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
