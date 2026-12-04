@@ -3797,23 +3797,38 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     elif args.cmd == "harness":
         task = json.loads(Path(args.task_json).read_text(encoding="utf-8"))
         if args.suite == "swe":
-            res = core.repair_repository(task["repo_path"], task["test_targets"])
-            print(json.dumps({"suite": "swe", "status": res.get("status"), "weights": 0}, indent=2))
+            if "source" in task and "test_cases" in task:
+                res = core.futamura.closed_loop_swe_repair(task["source"], task["test_cases"])
+                print(json.dumps({"suite": "swe", **res, "weights": 0}, indent=2))
+            else:
+                res = core.repair_repository(task["repo_path"], task["test_targets"])
+                print(json.dumps({"suite": "swe", "status": res.get("status"), "weights": 0}, indent=2))
         elif args.suite == "tb4":
-            loop = RefusalLoop()
-            for r_txt, r_term in task.get("prior_laws", []):
-                loop.learn_refusal_law(r_txt, tuple(r_term))
-            res = loop.run_shell(task["command"], cwd=task.get("cwd", "."), max_steps=int(task.get("max_steps", 8)))
-            print(json.dumps({"suite": "tb4", **res, "weights": 0}, indent=2))
+            if "stderr" in task:
+                diag = core.futamura.diagnose_cli_error(task["stderr"])
+                print(json.dumps({"suite": "tb4", "diagnosis": diag, "weights": 0}, indent=2))
+            elif "init_state" in task and "actions" in task:
+                plan = core.futamura.plan_strips(task["init_state"], task["goal_state"], task["actions"])
+                print(json.dumps({"suite": "tb4", "plan": plan, "weights": 0}, indent=2))
+            else:
+                loop = RefusalLoop()
+                for r_txt, r_term in task.get("prior_laws", []):
+                    loop.learn_refusal_law(r_txt, tuple(r_term))
+                res = loop.run_shell(task["command"], cwd=task.get("cwd", "."), max_steps=int(task.get("max_steps", 8)))
+                print(json.dumps({"suite": "tb4", **res, "weights": 0}, indent=2))
         elif args.suite == "math":
             ans = core.jit_hypothesis_probe(task["prompt"])
             print(json.dumps({"suite": "math", **ans}, indent=2))
         elif args.suite == "arc3":
-            world = RelationalWorldLearner()
-            for tr in task.get("transitions", []):
-                world.observe(tr["before"], tr["action"], tr["after"])
-            plan = world.plan_push(task["grid"], task["target_token"], tuple(task["goal_pos"]))
-            print(json.dumps({"suite": "arc3", "plan": plan, "weights": 0}, indent=2))
+            if "rgb_frame" in task:
+                grid, objs = core.futamura.segment_rgb_frame(task["rgb_frame"])
+                print(json.dumps({"suite": "arc3", "grid": grid, "objects": objs, "weights": 0}, indent=2))
+            else:
+                world = RelationalWorldLearner()
+                for tr in task.get("transitions", []):
+                    world.observe(tr["before"], tr["action"], tr["after"])
+                plan = world.plan_push(task["grid"], task["target_token"], tuple(task["goal_pos"]))
+                print(json.dumps({"suite": "arc3", "plan": plan, "weights": 0}, indent=2))
         elif args.suite == "osworld":
             if "a11y_nodes" in task:
                 ans = core.futamura.ground_ui_action(task["instruction"], task["a11y_nodes"])
