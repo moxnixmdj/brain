@@ -1481,6 +1481,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_boot.add_argument("paths", nargs="+")
     p_boot.add_argument("--out", required=True)
 
+    p_har = sub.add_parser("harness", help="Unified JSON I/O adapter for external SWE-Pro/TB-4/OSWorld/ARC-3 harnesses")
+    p_har.add_argument("--suite", choices=["swe", "tb4", "osworld", "arc3", "math"], required=True)
+    p_har.add_argument("--task-json", required=True)
+
     args = parser.parse_args(argv)
     core = UnifiedZeroWeightCoreV1()
     if args.cmd == "recall":
@@ -1503,6 +1507,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         stats = core.bootstrap_from_python_docstrings(args.paths)
         saved = core.spec_learner.save_rule_bank(args.out)
         print(json.dumps({**stats, **saved}, indent=2))
+    elif args.cmd == "harness":
+        task = json.loads(Path(args.task_json).read_text(encoding="utf-8"))
+        if args.suite == "swe":
+            res = core.repair_repository(task["repo_path"], task["test_targets"])
+            print(json.dumps({"suite": "swe", "status": res.get("status"), "weights": 0}, indent=2))
+        elif args.suite == "tb4":
+            loop = RefusalLoop()
+            for r_txt, r_term in task.get("prior_laws", []):
+                loop.learn_refusal_law(r_txt, tuple(r_term))
+            res = loop.run_shell(task["command"], cwd=task.get("cwd", "."), max_steps=int(task.get("max_steps", 8)))
+            print(json.dumps({"suite": "tb4", **res, "weights": 0}, indent=2))
+        elif args.suite == "math":
+            ans = core.jit_hypothesis_probe(task["prompt"])
+            print(json.dumps({"suite": "math", **ans}, indent=2))
+        elif args.suite == "arc3":
+            world = RelationalWorldLearner()
+            for tr in task.get("transitions", []):
+                world.observe(tr["before"], tr["action"], tr["after"])
+            plan = world.plan_push(task["grid"], task["target_token"], tuple(task["goal_pos"]))
+            print(json.dumps({"suite": "arc3", "plan": plan, "weights": 0}, indent=2))
+        elif args.suite == "osworld":
+            ans = core.jit_hypothesis_probe(task["instruction"])
+            print(json.dumps({"suite": "osworld", **ans}, indent=2))
     return 0
 
 
