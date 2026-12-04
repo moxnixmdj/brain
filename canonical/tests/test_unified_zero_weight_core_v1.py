@@ -163,6 +163,9 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact interval algebra (merge intervals & max non-overlapping scheduling)
     assert core.solve_math("merge intervals [[1, 3], [2, 6], [8, 10], [15, 18]]") == [[1, 6], [8, 10], [15, 18]]
     assert core.solve_math("max non-overlapping intervals [[1, 4], [2, 3], [3, 5], [5, 7]]") == 3
+    # Unseen exact sequence optimization (LIS & Kadane max subarray)
+    assert core.solve_math("longest increasing subsequence of [10, 9, 2, 5, 3, 7, 101, 18]") == 4
+    assert core.solve_math("maximum subarray sum of [-2, 1, -3, 4, -1, 2, 1, -5, 4]") == 6
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
