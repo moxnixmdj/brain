@@ -206,6 +206,9 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact Maximum Bipartite Matching
     bm = core.solve_math("max bipartite matching of A-1, A-2, B-2, C-2, C-3")
     assert bm["size"] == 3 and bm["matching"] == {"A": "1", "B": "2", "C": "3"}
+    # Unseen exact Eulerian Path / Circuit (Hierholzer's algorithm)
+    assert core.solve_math("eulerian path of A->B, B->C, C->A, A->D") == ["A", "B", "C", "A", "D"]
+    assert core.solve_math("eulerian circuit of A->B, B->C, C->A") == ["A", "B", "C", "A"]
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

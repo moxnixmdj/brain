@@ -1689,6 +1689,40 @@ def solve_math_prose(text: str) -> Any:
             matching = {u: v for v, u in match_r.items()}
             return {"size": len(matching), "matching": dict(sorted(matching.items()))}
 
+    # 0ad. Exact zero-weight Eulerian Path / Circuit solver (Hierholzer's algorithm, O(V + E)):
+    if "eulerian" in text.lower():
+        eu_edges = re.findall(r"([A-Za-z0-9_]+)\s*->\s*([A-Za-z0-9_]+)", text)
+        if eu_edges:
+            adj_eu: Dict[str, List[str]] = {}
+            indeg_eu: Dict[str, int] = {}
+            outdeg_eu: Dict[str, int] = {}
+            nodes_eu = set()
+            for u, v in eu_edges:
+                adj_eu.setdefault(u, []).append(v)
+                outdeg_eu[u] = outdeg_eu.get(u, 0) + 1
+                indeg_eu[v] = indeg_eu.get(v, 0) + 1
+                nodes_eu.add(u)
+                nodes_eu.add(v)
+            for u in adj_eu:
+                adj_eu[u].sort(reverse=True)
+            starts = [n for n in sorted(nodes_eu) if outdeg_eu.get(n, 0) - indeg_eu.get(n, 0) == 1]
+            ends = [n for n in sorted(nodes_eu) if indeg_eu.get(n, 0) - outdeg_eu.get(n, 0) == 1]
+            balanced = all(abs(outdeg_eu.get(n, 0) - indeg_eu.get(n, 0)) <= 1 for n in nodes_eu)
+            want_circuit = "circuit" in text.lower() or "cycle" in text.lower()
+            if not balanced or len(starts) > 1 or len(ends) > 1 or len(starts) != len(ends) or (want_circuit and len(starts) > 0):
+                return "NONE"
+            start_node = starts[0] if starts else sorted(u for u in nodes_eu if outdeg_eu.get(u, 0) > 0)[0]
+            stack_eu = [start_node]
+            path_eu: List[str] = []
+            while stack_eu:
+                cur = stack_eu[-1]
+                if adj_eu.get(cur):
+                    stack_eu.append(adj_eu[cur].pop())
+                else:
+                    path_eu.append(stack_eu.pop())
+            path_eu.reverse()
+            return path_eu if len(path_eu) == len(eu_edges) + 1 else "NONE"
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
