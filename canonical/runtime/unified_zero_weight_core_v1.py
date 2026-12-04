@@ -1538,6 +1538,21 @@ def solve_math_prose(text: str) -> Any:
                             return False
             return True
 
+    # 0w. Exact zero-weight Bayesian inference over Fraction:
+    # e.g. "Bayes P(A)=0.01, P(B|A)=0.9, P(B|~A)=0.05" -> Fraction(9, 58)
+    if "bayes" in text.lower():
+        m_pa = re.search(r"P\(\s*A\s*\)\s*=\s*([0-9./]+)", text, re.IGNORECASE)
+        m_pba = re.search(r"P\(\s*B\s*\|\s*A\s*\)\s*=\s*([0-9./]+)", text, re.IGNORECASE)
+        m_pbna = re.search(r"P\(\s*B\s*\|\s*(?:~|not\s*|!)A\s*\)\s*=\s*([0-9./]+)", text, re.IGNORECASE)
+        if m_pa and m_pba and m_pbna:
+            pa = Fraction(m_pa.group(1))
+            pba = Fraction(m_pba.group(1))
+            pbna = Fraction(m_pbna.group(1))
+            denom = pba * pa + pbna * (1 - pa)
+            if denom != 0:
+                post = (pba * pa) / denom
+                return int(post) if post.denominator == 1 else post
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
