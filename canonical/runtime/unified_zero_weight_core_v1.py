@@ -871,6 +871,7 @@ class UnifiedZeroWeightCoreV1:
     def __init__(self) -> None:
         self.learned_macros: List[LearnedMacro] = []
         self.learned_constants: List[Any] = []
+        self.learned_bodies: List[Tuple[Tuple[str, ...], str]] = []
         self.spec_learner = BidirectionalSpecLearner()
 
     def solve_math(self, prose: str) -> Any:
@@ -881,17 +882,52 @@ class UnifiedZeroWeightCoreV1:
         parsed = self.spec_learner.parse(prose)
         return eval_formal_term(parsed) if parsed is not None else None
 
+    def bootstrap_from_python_docstrings(self, paths: Sequence[str | Path]) -> Dict[str, int]:
+        """Harvest `(docstring_summary -> AST term)` pairs from real Python files into BidirectionalSpecLearner."""
+        harvested = 0
+        rules_induced = 0
+        for p in paths:
+            try:
+                tree = ast.parse(Path(p).read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef):
+                    doc = ast.get_docstring(node)
+                    if not doc:
+                        continue
+                    first_line = doc.strip().splitlines()[0].strip()
+                    if len(first_line.split()) >= 3:
+                        rules_induced += self.spec_learner.learn(
+                            first_line, ("FuncRef", node.name, len(node.args.args))
+                        )
+                        harvested += 1
+        return {"pairs_harvested": harvested, "rules_induced": rules_induced}
+
     def synthesize_with_memory(
         self,
         param_names: Sequence[str],
         io_examples: Sequence[Tuple[Tuple[Any, ...], Any]],
         **kwargs: Any,
     ) -> Optional[str]:
-        """Closed continual synthesis loop: injects learned constants/macros into synthesis."""
+        """Closed continual synthesis loop: injects learned constants & macros into synthesis."""
+        for cached_params, cached_body in self.learned_bodies:
+            if len(cached_params) != len(param_names):
+                continue
+            try:
+                ns: Dict[str, Any] = {}
+                exec(f"def _fn({', '.join(param_names)}):\n    {cached_body}\n", ns)
+                fn = ns["_fn"]
+                if all(fn(*args) == expected for args, expected in io_examples):
+                    return cached_body
+            except Exception:
+                continue
+
         extra = list(kwargs.pop("extra_constants", ())) + list(self.learned_constants)
         body = self.synthesize_function(param_names, io_examples, extra_constants=extra, **kwargs)
         if body:
-            # Extract numeric constants from verified solution to accelerate future unseen tasks
+            if (tuple(param_names), body) not in self.learned_bodies:
+                self.learned_bodies.append((tuple(param_names), body))
             try:
                 tree = ast.parse(f"def _f():\n    {body}\n")
                 for n in ast.walk(tree):

@@ -133,3 +133,15 @@ def test_neighbor_test_regression_slicer(tmp_path: Path) -> None:
     (tmp_path / "test_both.py").write_text("from alpha.sub import x\n", encoding="utf-8")
     sliced = slice_neighbor_tests(tmp_path, ["alpha"])
     assert sliced == ["test_alpha.py", "test_both.py"]
+
+
+def test_bootstrap_docstrings_and_macro_reuse() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    paths = sorted(glob.glob("canonical/tests/fixtures/retained_repair_projects_v1/*.py"))
+    stats = core.bootstrap_from_python_docstrings(paths)
+    assert stats["pairs_harvested"] >= 20
+
+    # Verify O(1) macro body reuse on a second call with new I/O examples of same semantics
+    b1 = core.synthesize_with_memory(["x"], [((-5,), 0), ((0,), 0), ((7,), 7)])
+    b2 = core.synthesize_with_memory(["x"], [((-99,), 0), ((42,), 42)])
+    assert b1 is not None and b2 == b1
