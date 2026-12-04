@@ -2054,6 +2054,37 @@ def solve_math_prose(text: str) -> Any:
             except Exception:
                 pass
 
+    # 0ap. Exact zero-weight Multiplicative Order ord_m(a) & smallest Primitive Root mod p:
+    m_ord = re.search(r"multiplicative\s+order\s+of\s+(\d+)\s+mod(?:ulo)?\s+(\d+)", text, re.IGNORECASE)
+    if m_ord:
+        a_o, m_o = int(m_ord.group(1)), int(m_ord.group(2))
+        if math.gcd(a_o, m_o) != 1:
+            return None
+        cur_o, k_o = a_o % m_o, 1
+        while cur_o != 1:
+            cur_o = (cur_o * a_o) % m_o
+            k_o += 1
+        return k_o
+    m_pr = re.search(r"primitive\s+root\s+(?:of\s+|mod(?:ulo)?\s+)(\d+)", text, re.IGNORECASE)
+    if m_pr:
+        p_pr = int(m_pr.group(1))
+        if p_pr == 2:
+            return 1
+        phi_pr = p_pr - 1
+        pf_pr: set = set()
+        tmp_pr = phi_pr
+        d_pr = 2
+        while d_pr * d_pr <= tmp_pr:
+            while tmp_pr % d_pr == 0:
+                pf_pr.add(d_pr)
+                tmp_pr //= d_pr
+            d_pr += 1
+        if tmp_pr > 1:
+            pf_pr.add(tmp_pr)
+        for g_pr in range(2, p_pr):
+            if all(pow(g_pr, phi_pr // q_pr, p_pr) != 1 for q_pr in pf_pr):
+                return g_pr
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

@@ -247,6 +247,9 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact Matrix Trace & 2x2 Eigenvalues
     assert core.solve_math("trace of [[3, 1, 2], [0, 5, 4], [1, 2, 7]]") == 15
     assert core.solve_math("eigenvalues of [[4, 1], [2, 3]]") == [2, 5]
+    # Unseen exact Multiplicative Order & Primitive Root
+    assert core.solve_math("multiplicative order of 2 mod 7") == 3
+    assert core.solve_math("primitive root mod 7") == 3
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
