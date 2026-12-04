@@ -96,6 +96,9 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("Find the derivative of 3x^3 - 2x^2 + 5x - 7") == "9x^2-4x+5"
     assert core.solve_math("integrate 3x^2 + 2x from 0 to 2") == 12
     assert core.solve_math("integral of 3x^2 + 2x") == "x^3+x^2"
+    # Unseen exact dimensional / unit conversion
+    assert core.solve_math("convert 90 km/h to m/s") == 25
+    assert core.solve_math("convert 2 hours to seconds") == 7200
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
