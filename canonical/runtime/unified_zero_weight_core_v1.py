@@ -2414,6 +2414,22 @@ def solve_math_prose(text: str) -> Any:
             except Exception:
                 pass
 
+    # 0az. Exact zero-weight Discrete Linear Convolution / Polynomial Multiplication over Fraction:
+    if "convolve" in text.lower() or "convolution" in text.lower():
+        c_lists = re.findall(r"(\[[^\[\]]+\])", text)
+        if len(c_lists) >= 2:
+            try:
+                a_cv = [Fraction(str(x)) for x in ast.literal_eval(c_lists[0])]
+                b_cv = [Fraction(str(x)) for x in ast.literal_eval(c_lists[1])]
+                if a_cv and b_cv:
+                    out_cv = [Fraction(0)] * (len(a_cv) + len(b_cv) - 1)
+                    for i_c, va in enumerate(a_cv):
+                        for j_c, vb in enumerate(b_cv):
+                            out_cv[i_c + j_c] += va * vb
+                    return [int(v) if v.denominator == 1 else v for v in out_cv]
+            except Exception:
+                pass
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
