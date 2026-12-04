@@ -1438,6 +1438,37 @@ def solve_math_prose(text: str) -> Any:
                         best_s = max(best_s, cur_s)
                     return best_s
 
+    # 0u. Exact zero-weight 2D computational geometry (Andrew's Monotone Chain convex hull & Shoelace polygon area):
+    low_geo = text.lower()
+    if "convex hull" in low_geo or "polygon" in low_geo:
+        pts_raw = re.findall(r"\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)", text)
+        if len(pts_raw) >= 3:
+            pts = [(Fraction(x), Fraction(y)) for x, y in pts_raw]
+            def _fg(v: Fraction) -> Any:
+                return int(v) if v.denominator == 1 else v
+
+            if "convex hull" in low_geo:
+                pts_s = sorted(set(pts))
+                def _cross(o: Tuple[Fraction, Fraction], a: Tuple[Fraction, Fraction], b: Tuple[Fraction, Fraction]) -> Fraction:
+                    return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+                lower: List[Tuple[Fraction, Fraction]] = []
+                for p in pts_s:
+                    while len(lower) >= 2 and _cross(lower[-2], lower[-1], p) <= 0:
+                        lower.pop()
+                    lower.append(p)
+                upper: List[Tuple[Fraction, Fraction]] = []
+                for p in reversed(pts_s):
+                    while len(upper) >= 2 and _cross(upper[-2], upper[-1], p) <= 0:
+                        upper.pop()
+                    upper.append(p)
+                hull = lower[:-1] + upper[:-1]
+                return [[_fg(x), _fg(y)] for x, y in hull]
+            elif "area" in low_geo:
+                n_p = len(pts)
+                area2 = sum(pts[i][0] * pts[(i + 1) % n_p][1] - pts[(i + 1) % n_p][0] * pts[i][1] for i in range(n_p))
+                return _fg(abs(area2) / 2)
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
