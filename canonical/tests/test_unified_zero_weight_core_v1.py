@@ -216,6 +216,9 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("primes up to 30") == [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
     assert core.solve_math("10th prime") == 29
     assert core.solve_math("integer partitions of 10") == 42
+    # Unseen exact Tarjan Articulation Points & Bridges
+    assert core.solve_math("articulation points of A-B, B-C, C-D, B-D") == ["B"]
+    assert core.solve_math("bridges of A-B, B-C, C-D, B-D") == [["A", "B"]]
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

@@ -1795,6 +1795,45 @@ def solve_math_prose(text: str) -> Any:
                 dp_p[s_i] += dp_p[s_i - k_i]
         return dp_p[n_part]
 
+    # 0ag. Exact zero-weight Tarjan Articulation Points (Cut Vertices) & Bridges (O(V + E)):
+    if "articulation point" in text.lower() or "cut vert" in text.lower() or "bridges of" in text.lower():
+        tb_edges = re.findall(r"([A-Za-z0-9_]+)\s*[-–]\s*([A-Za-z0-9_]+)", text.split("of", 1)[-1] if " of " in text.lower() else text)
+        if tb_edges:
+            adj_tb: Dict[str, List[str]] = {}
+            for u, v in tb_edges:
+                adj_tb.setdefault(u, []).append(v)
+                adj_tb.setdefault(v, []).append(u)
+            disc: Dict[str, int] = {}
+            low_t: Dict[str, int] = {}
+            timer_t = [0]
+            arts: set = set()
+            bridges: List[List[str]] = []
+            def _tb_dfs(u: str, parent: Optional[str]) -> None:
+                disc[u] = low_t[u] = timer_t[0]
+                timer_t[0] += 1
+                children = 0
+                for v in sorted(set(adj_tb.get(u, []))):
+                    if v == parent:
+                        continue
+                    if v not in disc:
+                        children += 1
+                        _tb_dfs(v, u)
+                        low_t[u] = min(low_t[u], low_t[v])
+                        if parent is not None and low_t[v] >= disc[u]:
+                            arts.add(u)
+                        if low_t[v] > disc[u]:
+                            bridges.append(sorted([u, v]))
+                    else:
+                        low_t[u] = min(low_t[u], disc[v])
+                if parent is None and children > 1:
+                    arts.add(u)
+            for node in sorted(adj_tb):
+                if node not in disc:
+                    _tb_dfs(node, None)
+            if "bridge" in text.lower():
+                return sorted(bridges)
+            return sorted(arts)
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
