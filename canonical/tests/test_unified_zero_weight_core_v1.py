@@ -25,6 +25,13 @@ def test_bidirectional_spec_learner_cross_domain() -> None:
     learner.learn("click the cancel button", ("Click", "cancel"))
     assert learner.parse("click the delete button") == ("Click", "delete")
 
+    # Variable-length LCS span generalization (different sentence lengths!)
+    learner.learn("click the big red submit button", ("Click", "big red submit"))
+    assert learner.parse("click the primary blue confirm order button") == (
+        "Click",
+        "primary blue confirm order",
+    )
+
 
 def test_refusal_loop_multistep_shell(tmp_path: Path) -> None:
     loop = RefusalLoop()

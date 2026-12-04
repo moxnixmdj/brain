@@ -556,64 +556,171 @@ def tokenize_surface(text: str) -> Term:
     return ("Tok", *tokens)
 
 
+def _lcs_anchors(a: Sequence[str], b: Sequence[str]) -> List[Tuple[int, int]]:
+    """Compute Longest Common Subsequence anchor index pairs (i, j) for two token lists."""
+    m, n = len(a), len(b)
+    dp = [[0] * (n + 1) for _ in range(m + 1)]
+    for i in range(m - 1, -1, -1):
+        for j in range(n - 1, -1, -1):
+            if a[i] == b[j]:
+                dp[i][j] = 1 + dp[i + 1][j + 1]
+            else:
+                dp[i][j] = dp[i + 1][j] if dp[i + 1][j] >= dp[i][j + 1] else dp[i][j + 1]
+    anchors: List[Tuple[int, int]] = []
+    i = j = 0
+    while i < m and j < n:
+        if a[i] == b[j]:
+            anchors.append((i, j))
+            i += 1
+            j += 1
+        elif dp[i + 1][j] >= dp[i][j + 1]:
+            i += 1
+        else:
+            j += 1
+    return anchors
+
+
+def _varlen_anti_unify_tokens(
+    a: Sequence[str], b: Sequence[str]
+) -> Tuple[Tuple[str, ...], Dict[str, Tuple[str, str]]]:
+    """Induce a variable-length token pattern with `$*k` span holes via LCS anchors."""
+    anchors = _lcs_anchors(a, b)
+    pat: List[str] = []
+    subst: Dict[str, Tuple[str, str]] = {}
+    ai = bi = 0
+    for i, j in anchors:
+        if i > ai or j > bi:
+            var = f"$*{len(subst)}"
+            pat.append(var)
+            subst[var] = (" ".join(a[ai:i]), " ".join(b[bi:j]))
+        pat.append(a[i])
+        ai, bi = i + 1, j + 1
+    if ai < len(a) or bi < len(b):
+        var = f"$*{len(subst)}"
+        pat.append(var)
+        subst[var] = (" ".join(a[ai:]), " ".join(b[bi:]))
+    return tuple(pat), subst
+
+
+def _match_varlen_tokens(
+    pat: Tuple[str, ...], tokens: Sequence[str]
+) -> Optional[Dict[str, str]]:
+    """Backtracking matcher for variable-length `$*k` span patterns over token sequences."""
+    env: Dict[str, str] = {}
+
+    def _bt(pi: int, ti: int) -> bool:
+        if pi == len(pat) and ti == len(tokens):
+            return True
+        if pi == len(pat):
+            return False
+        tok = pat[pi]
+        if tok.startswith("$*"):
+            # Match 1..remaining tokens
+            for end in range(ti + 1, len(tokens) + 1):
+                span = " ".join(tokens[ti:end])
+                if tok in env and env[tok] != span:
+                    continue
+                prev = env.get(tok)
+                env[tok] = span
+                if _bt(pi + 1, end):
+                    return True
+                if prev is None:
+                    env.pop(tok, None)
+                else:
+                    env[tok] = prev
+            return False
+        if ti < len(tokens) and tokens[ti] == tok:
+            return _bt(pi + 1, ti + 1)
+        return False
+
+    return env if _bt(0, 0) else None
+
+
 class BidirectionalSpecLearner:
     """Zero-weight, template-free surface-to-formal parser via paired anti-unification.
 
-    Learns compositional `(surface_pattern -> formal_pattern)` rewrite rules online
-    from as few as 2 grounded `(text, formal_term)` pairs — works identically across
-    math prose, UI instructions, CLI commands, and code specs with zero domain `if`s.
+    Supports BOTH fixed-length token anti-unification AND variable-length LCS span
+    anti-unification (`$*k` holes) — works identically across math prose, UI
+    instructions, CLI commands, and code specs with zero domain `if`s.
     """
 
     def __init__(self) -> None:
         self.examples: List[Tuple[Term, Term]] = []
         self.rules: List[Tuple[Term, Term, int]] = []  # (surf_pat, form_pat, specificity)
+        self.varlen_rules: List[Tuple[Tuple[str, ...], Term, int]] = []
 
     def learn(self, surface_text: str, formal_term: Term) -> int:
         """Ingest one grounded `(surface_text, formal_term)` pair and induce general rules."""
         s_term = tokenize_surface(surface_text)
+        s_toks = tuple(str(x) for x in s_term[1:])
         new_rules = 0
         for prev_s, prev_f in self.examples:
-            if len(prev_s) != len(s_term):
-                continue
-            s_pat, s_subst = anti_unify(prev_s, s_term)
-            f_pat, f_subst = anti_unify(prev_f, formal_term)
-            # Align variables: every hole in f_subst must correspond to a hole in s_subst
-            s_pair_to_var = {pair: var for var, pair in s_subst.items()}
-            remap: Dict[str, str] = {}
-            valid = True
-            for f_var, f_pair in f_subst.items():
-                # Match exact pair or int-string equivalent (e.g. ('2','3') <-> (2,3))
-                str_pair = (str(f_pair[0]).lower(), str(f_pair[1]).lower())
-                if f_pair in s_pair_to_var:
-                    remap[f_var] = s_pair_to_var[f_pair]
-                elif str_pair in s_pair_to_var:
-                    remap[f_var] = s_pair_to_var[str_pair]
-                else:
-                    valid = False
-                    break
-            if not valid:
-                continue
+            prev_toks = tuple(str(x) for x in prev_s[1:])
+            if len(prev_s) == len(s_term):
+                s_pat, s_subst = anti_unify(prev_s, s_term)
+                f_pat, f_subst = anti_unify(prev_f, formal_term)
+                s_pair_to_var = {pair: var for var, pair in s_subst.items()}
+                remap: Dict[str, str] = {}
+                valid = True
+                for f_var, f_pair in f_subst.items():
+                    str_pair = (str(f_pair[0]).lower(), str(f_pair[1]).lower())
+                    if f_pair in s_pair_to_var:
+                        remap[f_var] = s_pair_to_var[f_pair]
+                    elif str_pair in s_pair_to_var:
+                        remap[f_var] = s_pair_to_var[str_pair]
+                    else:
+                        valid = False
+                        break
+                if valid:
+                    def _rename(t: Term) -> Term:
+                        if is_var(t):
+                            assert isinstance(t, str)
+                            return remap[t]
+                        if isinstance(t, tuple):
+                            return tuple(_rename(c) for c in t)
+                        return t
 
-            def _rename(t: Term) -> Term:
-                if is_var(t):
-                    assert isinstance(t, str)
-                    return remap[t]
-                if isinstance(t, tuple):
-                    return tuple(_rename(c) for c in t)
-                return t
+                    aligned_f = _rename(f_pat)
+                    specificity = term_size(s_pat) - len(s_subst)
+                    if specificity >= 2 and (s_pat, aligned_f, specificity) not in self.rules:
+                        self.rules.append((s_pat, aligned_f, specificity))
+                        new_rules += 1
+            else:
+                # Variable-length LCS span anti-unification
+                v_pat, v_subst = _varlen_anti_unify_tokens(prev_toks, s_toks)
+                f_pat, f_subst = anti_unify(prev_f, formal_term)
+                v_pair_to_var = {pair: var for var, pair in v_subst.items()}
+                v_remap: Dict[str, str] = {}
+                valid = True
+                for f_var, f_pair in f_subst.items():
+                    str_pair = (str(f_pair[0]), str(f_pair[1]))
+                    if str_pair in v_pair_to_var:
+                        v_remap[f_var] = v_pair_to_var[str_pair]
+                    else:
+                        valid = False
+                        break
+                if valid:
+                    def _vrename(t: Term) -> Term:
+                        if is_var(t):
+                            assert isinstance(t, str)
+                            return v_remap[t]
+                        if isinstance(t, tuple):
+                            return tuple(_vrename(c) for c in t)
+                        return t
 
-            aligned_f = _rename(f_pat)
-            specificity = term_size(s_pat) - len(s_subst)
-            if specificity >= 2 and (s_pat, aligned_f, specificity) not in self.rules:
-                self.rules.append((s_pat, aligned_f, specificity))
-                new_rules += 1
+                    aligned_f = _vrename(f_pat)
+                    anchors = sum(1 for tok in v_pat if not tok.startswith("$*"))
+                    if anchors >= 2 and (v_pat, aligned_f, anchors) not in self.varlen_rules:
+                        self.varlen_rules.append((v_pat, aligned_f, anchors))
+                        new_rules += 1
 
         self.examples.append((s_term, formal_term))
         self.rules.sort(key=lambda r: r[2], reverse=True)
+        self.varlen_rules.sort(key=lambda r: r[2], reverse=True)
         return new_rules
 
     def parse(self, surface_text: str) -> Optional[Term]:
-        """Parse an unseen string into a formal term using learned compositional rules."""
+        """Parse an unseen string (fixed or variable length) into a formal term."""
         s_term = tokenize_surface(surface_text)
         for ex_s, ex_f in self.examples:
             if ex_s == s_term:
@@ -633,6 +740,19 @@ class BidirectionalSpecLearner:
                     return t
 
                 return _inst(f_pat)
+        s_toks = tuple(str(x) for x in s_term[1:])
+        for v_pat, f_pat, _ in self.varlen_rules:
+            venv = _match_varlen_tokens(v_pat, s_toks)
+            if venv is not None:
+                def _vinst(t: Term) -> Term:
+                    if isinstance(t, str) and t.startswith("$*"):
+                        val = venv[t]
+                        return int(val) if val.isdigit() else val
+                    if isinstance(t, tuple):
+                        return tuple(_vinst(c) for c in t)
+                    return t
+
+                return _vinst(f_pat)
         return None
 
 
