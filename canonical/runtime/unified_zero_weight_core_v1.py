@@ -1834,6 +1834,43 @@ def solve_math_prose(text: str) -> Any:
                 return sorted(bridges)
             return sorted(arts)
 
+    # 0ah. Exact zero-weight Matrix Rank & Reduced Row Echelon Form (RREF) over Fraction:
+    if ("rank of" in text.lower() or "rref of" in text.lower()) and "[[" in text:
+        m_mat = re.search(r"(\[\s*\[.*\]\s*\])", text)
+        if m_mat:
+            try:
+                raw_m = ast.literal_eval(m_mat.group(1))
+                if isinstance(raw_m, list) and raw_m and all(isinstance(r, list) for r in raw_m):
+                    M = [[Fraction(x) for x in r] for r in raw_m]
+                    rows_m, cols_m = len(M), len(M[0])
+                    piv_row = 0
+                    for col in range(cols_m):
+                        if piv_row >= rows_m:
+                            break
+                        found = None
+                        for r_i in range(piv_row, rows_m):
+                            if M[r_i][col] != 0:
+                                found = r_i
+                                break
+                        if found is None:
+                            continue
+                        M[piv_row], M[found] = M[found], M[piv_row]
+                        pv = M[piv_row][col]
+                        M[piv_row] = [v / pv for v in M[piv_row]]
+                        for r_i in range(rows_m):
+                            if r_i != piv_row and M[r_i][col] != 0:
+                                fac = M[r_i][col]
+                                M[r_i] = [M[r_i][c] - fac * M[piv_row][c] for c in range(cols_m)]
+                        piv_row += 1
+                    if "rank of" in text.lower():
+                        return piv_row
+                    return [
+                        [int(v) if v.denominator == 1 else v for v in r]
+                        for r in M
+                    ]
+            except Exception:
+                pass
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

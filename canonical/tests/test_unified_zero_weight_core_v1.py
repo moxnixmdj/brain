@@ -219,6 +219,13 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact Tarjan Articulation Points & Bridges
     assert core.solve_math("articulation points of A-B, B-C, C-D, B-D") == ["B"]
     assert core.solve_math("bridges of A-B, B-C, C-D, B-D") == [["A", "B"]]
+    # Unseen exact Matrix Rank & RREF over Fraction
+    assert core.solve_math("rank of [[1, 2, 3], [2, 4, 6], [1, 1, 1]]") == 2
+    assert core.solve_math("rref of [[1, 2, -1, -4], [2, 3, -1, -11], [-2, 0, -3, 22]]") == [
+        [1, 0, 0, -8],
+        [0, 1, 0, 1],
+        [0, 0, 1, -2],
+    ]
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
