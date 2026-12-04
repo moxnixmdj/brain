@@ -1004,6 +1004,62 @@ def solve_math_prose(text: str) -> Any:
             res_phi -= res_phi // tmp
         return res_phi
 
+    # 0g. Exact zero-weight arbitrary N x N matrix algebra (determinant, inverse, matmul) over Fraction:
+    if any(k in text.lower() for k in ("determinant", "inverse of [[", "multiply [[")):
+        mats_raw = re.findall(r"\[\s*\[[^\]]+\](?:\s*,\s*\[[^\]]+\])*\s*\]", text)
+        if mats_raw:
+            def _parse_mat(s: str) -> List[List[Fraction]]:
+                raw = ast.literal_eval(s)
+                return [[Fraction(x) for x in row] for row in raw]
+
+            def _fmt(v: Fraction) -> Any:
+                return int(v) if v.denominator == 1 else v
+
+            if "determinant" in text.lower():
+                M = _parse_mat(mats_raw[0])
+                n = len(M)
+                if n > 0 and all(len(r) == n for r in M):
+                    A = [row[:] for row in M]
+                    det = Fraction(1)
+                    for col in range(n):
+                        piv = next((r for r in range(col, n) if A[r][col] != 0), None)
+                        if piv is None:
+                            return 0
+                        if piv != col:
+                            A[col], A[piv] = A[piv], A[col]
+                            det = -det
+                        det *= A[col][col]
+                        for r in range(col + 1, n):
+                            if A[r][col] != 0:
+                                f = A[r][col] / A[col][col]
+                                A[r] = [A[r][c] - f * A[col][c] for c in range(n)]
+                    return _fmt(det)
+            elif "multiply" in text.lower() and len(mats_raw) >= 2:
+                A, B = _parse_mat(mats_raw[0]), _parse_mat(mats_raw[1])
+                if A and B and len(A[0]) == len(B):
+                    m, k, p = len(A), len(B), len(B[0])
+                    return [
+                        [_fmt(sum(A[i][t] * B[t][j] for t in range(k))) for j in range(p)]
+                        for i in range(m)
+                    ]
+            elif "inverse" in text.lower():
+                M = _parse_mat(mats_raw[0])
+                n = len(M)
+                if n > 0 and all(len(r) == n for r in M):
+                    aug = [M[i][:] + [Fraction(1 if i == j else 0) for j in range(n)] for i in range(n)]
+                    for col in range(n):
+                        piv = next((r for r in range(col, n) if aug[r][col] != 0), None)
+                        if piv is None:
+                            return None
+                        aug[col], aug[piv] = aug[piv], aug[col]
+                        pv = aug[col][col]
+                        aug[col] = [x / pv for x in aug[col]]
+                        for r in range(n):
+                            if r != col and aug[r][col] != 0:
+                                f = aug[r][col]
+                                aug[r] = [aug[r][c] - f * aug[col][c] for c in range(2 * n)]
+                    return [[_fmt(aug[i][n + j]) for j in range(n)] for i in range(n)]
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:

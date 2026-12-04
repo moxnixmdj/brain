@@ -113,6 +113,10 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("2^100 mod 13") == 3
     assert core.solve_math("prime factorization of 360") == [2, 2, 2, 3, 3, 5]
     assert core.solve_math("Euler's totient of 36") == 12
+    # Unseen exact N x N matrix algebra (determinant, matmul, inverse)
+    assert core.solve_math("determinant of [[2, 1, 3], [0, -1, 4], [5, 2, 0]]") == 19
+    assert core.solve_math("multiply [[1, 2], [3, 4]] and [[5, 6], [7, 8]]") == [[19, 22], [43, 50]]
+    assert core.solve_math("inverse of [[1, 2], [3, 5]]") == [[-5, 2], [3, -1]]
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
