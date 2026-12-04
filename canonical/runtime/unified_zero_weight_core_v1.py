@@ -1586,6 +1586,30 @@ def solve_math_prose(text: str) -> Any:
                     "intercept": int(intercept) if intercept.denominator == 1 else intercept,
                 }
 
+    # 0z. Exact zero-weight Baby-Step Giant-Step discrete logarithm (a^x ≡ b (mod m)):
+    # e.g. "discrete log 3^x = 13 mod 17" -> 4
+    m_dlog = re.search(
+        r"discrete\s+log\s+(\d+)\s*\^\s*[a-zA-Z]\s*(?:=|≡|==)\s*(\d+)\s*mod(?:ulo)?\s*(\d+)",
+        text,
+        re.IGNORECASE,
+    )
+    if m_dlog:
+        a_dl, b_dl, m_dl = int(m_dlog.group(1)) % int(m_dlog.group(3)), int(m_dlog.group(2)) % int(m_dlog.group(3)), int(m_dlog.group(3))
+        if m_dl > 1 and math.gcd(a_dl, m_dl) == 1:
+            n_bs = math.isqrt(m_dl) + 1
+            baby: Dict[int, int] = {}
+            cur_b = 1
+            for j in range(n_bs):
+                baby.setdefault(cur_b, j)
+                cur_b = (cur_b * a_dl) % m_dl
+            factor = pow(a_dl, -n_bs, m_dl)
+            gamma = b_dl
+            for i in range(n_bs + 1):
+                if gamma in baby:
+                    return i * n_bs + baby[gamma]
+                gamma = (gamma * factor) % m_dl
+            return None
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
