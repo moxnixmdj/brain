@@ -185,6 +185,11 @@ def test_zero_shot_math_prose_cas() -> None:
     assert core.solve_math("shannon entropy of [0.5, 0.5]") == 1.0
     assert core.solve_math("shannon entropy of [0.25, 0.25, 0.25, 0.25]") == 2.0
     assert core.solve_math("kl divergence of [0.5, 0.5] from [0.5, 0.5]") == 0.0
+    # Unseen exact Ordinary Least Squares linear regression over Fraction
+    assert core.solve_math("linear regression of [(1, 3), (2, 5), (3, 7), (4, 9)]") == {
+        "slope": 2,
+        "intercept": 1,
+    }
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
