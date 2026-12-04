@@ -193,6 +193,10 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact Baby-Step Giant-Step discrete logarithm
     assert core.solve_math("discrete log 3^x = 13 mod 17") == 4
     assert core.solve_math("discrete log 2^x = 8 mod 11") == 3
+    # Unseen exact Extended Euclidean Algorithm & linear congruence
+    eg = core.solve_math("extended gcd of 240 and 46")
+    assert eg["gcd"] == 2 and 240 * eg["x"] + 46 * eg["y"] == 2
+    assert core.solve_math("solve 6x = 8 mod 14") == [6, 13]
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
