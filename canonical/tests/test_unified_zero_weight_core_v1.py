@@ -160,6 +160,9 @@ def test_zero_shot_math_prose_cas() -> None:
     }
     # Unseen exact Maximum Flow (Edmonds-Karp)
     assert core.solve_math("max flow from S to T in S->A:10, S->B:5, A->B:15, A->T:5, B->T:10") == 15
+    # Unseen exact interval algebra (merge intervals & max non-overlapping scheduling)
+    assert core.solve_math("merge intervals [[1, 3], [2, 6], [8, 10], [15, 18]]") == [[1, 6], [8, 10], [15, 18]]
+    assert core.solve_math("max non-overlapping intervals [[1, 4], [2, 3], [3, 5], [5, 7]]") == 3
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
