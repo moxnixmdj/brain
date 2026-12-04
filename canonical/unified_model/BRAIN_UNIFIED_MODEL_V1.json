@@ -33040,9 +33040,9 @@
   "extended_source_index_modules": 707,
   "federated_kernel_engines": 244,
   "harvested_admitted": 0,
-  "harvested_capabilities": 702,
+  "harvested_capabilities": 703,
   "harvested_contract_surfaces": 44,
-  "harvested_program_surfaces": 658,
+  "harvested_program_surfaces": 659,
   "knowledge_documents": 786,
   "promotion_callable": 31,
   "promotion_candidates": 849,
@@ -33050,13 +33050,13 @@
   "research_index_records": 7471,
   "routing_tokens": 4116,
   "skills": 18,
-  "source_index_entry_points": 577,
-  "source_index_modules": 2342
+  "source_index_entry_points": 578,
+  "source_index_modules": 2343
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "67d8edef6251e4629e48c7ba9a07b6310069ca5960a4b173008ef052357fc99b"
+  "value": "1215ffd0b673b680971aac24f0c192e29969e7fdb4a6d6267b69fe47f4f2f8de"
  },
  "engines": [
   {
@@ -96230,6 +96230,29 @@
     "hidden",
     "capability",
     "federation"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": true,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
+   "id": "canonical.runtime.unified_zero_weight_core_v1.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/runtime/unified_zero_weight_core_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "7d6c5851bd6148fe5bf8fcc1df84ce9855ce3e9ba91eb5c2493241d34a3ca186",
+   "summary": "Unified Zero-Weight Intelligence Core (V1).",
+   "triggers": [
+    "unified",
+    "zero",
+    "weight",
+    "core"
    ]
   },
   {
@@ -170928,10 +170951,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2565,
+  "included_source_count": 2566,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "013b26e89dd794465c7eb439e624e162f53a7daaf9f698d0691fb8cdf95eadc2"
+  "source_tree_digest": "e92c1c9d5461d9d6b93478c7415b5614039d07ac8ef095516d311ebf9ba9a45d"
  },
  "research_index": [
   {
@@ -427959,6 +427982,77 @@
     "tokenize": 1,
     "unified": 2,
     "v1": 2
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
+   "id": "source:canonical/runtime/unified_zero_weight_core_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/unified_zero_weight_core_v1.py",
+   "sha256": "7d6c5851bd6148fe5bf8fcc1df84ce9855ce3e9ba91eb5c2493241d34a3ca186",
+   "summary": "Unified Zero-Weight Intelligence Core (V1).",
+   "symbol_count": 30,
+   "symbols": [
+    "BidirectionalSpecLearner",
+    "CompressionReport",
+    "FirstOrderAGMMemory",
+    "LearnedMacro",
+    "RefusalLoop",
+    "RefusalStep",
+    "RelationalWorldLearner",
+    "UnifiedZeroWeightCoreV1",
+    "_collapse_flat_sequences",
+    "_iter_subterms",
+    "_lcs_anchors",
+    "_match_varlen_tokens",
+    "_rewrite_with_macro",
+    "_structural_skeleton",
+    "_varlen_anti_unify_tokens",
+    "_vertical_spine_anti_unify",
+    "anti_unify",
+    "estitch_compress_corpus",
+    "eval_formal_term",
+    "expand_term",
+    "is_var",
+    "main",
+    "match_pattern",
+    "python_ast_to_term"
+   ],
+   "terms": {
+    "anti_unify": 1,
+    "bidirectionalspeclearner": 1,
+    "collapse_flat_sequences": 1,
+    "compressionreport": 1,
+    "core": 2,
+    "estitch_compress_corpus": 1,
+    "eval_formal_term": 1,
+    "expand_term": 1,
+    "intelligence": 1,
+    "is_var": 1,
+    "iter_subterms": 1,
+    "lcs_anchors": 1,
+    "learnedmacro": 1,
+    "match_pattern": 1,
+    "match_varlen_tokens": 1,
+    "python_ast_to_term": 1,
+    "rewrite_with_macro": 1,
+    "solve_math_prose": 1,
+    "structural_skeleton": 1,
+    "term_depth": 1,
+    "term_size": 1,
+    "to_cons_tree": 1,
+    "tokenize_surface": 1,
+    "unified": 2,
+    "unifiedzeroweightcorev1": 1,
+    "v1": 2,
+    "varlen_anti_unify_tokens": 1,
+    "vertical_spine_anti_unify": 1,
+    "weight": 1,
+    "zero": 1,
+    "zero-weight": 1
    }
   },
   {

@@ -1,0 +1,171 @@
+"""Live unit tests for UnifiedZeroWeightCoreV1 (0 weights, 0 hardcoded templates)."""
+
+from __future__ import annotations
+
+import glob
+from pathlib import Path
+
+from canonical.runtime.unified_zero_weight_core_v1 import (
+    BidirectionalSpecLearner,
+    FirstOrderAGMMemory,
+    RefusalLoop,
+    RelationalWorldLearner,
+    UnifiedZeroWeightCoreV1,
+    anti_unify,
+    estitch_compress_corpus,
+    eval_formal_term,
+    python_ast_to_term,
+    slice_neighbor_tests,
+)
+
+
+def test_bidirectional_spec_learner_cross_domain() -> None:
+    learner = BidirectionalSpecLearner()
+    learner.learn("solve x = 2 mod 3 and x = 4 mod 5", ("CRT", (2, 3), (4, 5)))
+    learner.learn("solve x = 1 mod 4 and x = 2 mod 7", ("CRT", (1, 4), (2, 7)))
+    parsed_math = learner.parse("solve x = 5 mod 11 and x = 6 mod 13")
+    assert parsed_math == ("CRT", (5, 11), (6, 13))
+    # End-to-end exact symbolic evaluation: 71 % 11 == 5 and 71 % 13 == 6
+    assert eval_formal_term(parsed_math) == 71
+
+    learner.learn("click the submit button", ("Click", "submit"))
+    learner.learn("click the cancel button", ("Click", "cancel"))
+    assert learner.parse("click the delete button") == ("Click", "delete")
+
+    # Variable-length LCS span generalization (different sentence lengths!)
+    learner.learn("click the big red submit button", ("Click", "big red submit"))
+    assert learner.parse("click the primary blue confirm order button") == (
+        "Click",
+        "primary blue confirm order",
+    )
+
+
+def test_refusal_loop_multistep_shell(tmp_path: Path) -> None:
+    loop = RefusalLoop()
+    loop.learn_refusal_law("/bin/sh: 1: ./alpha.sh: Permission denied", ("ChmodX", "alpha.sh"))
+    loop.learn_refusal_law("/bin/sh: 1: ./beta.sh: Permission denied", ("ChmodX", "beta.sh"))
+    loop.learn_refusal_law("ERROR: missing env var FOO_KEY", ("SetEnv", "FOO_KEY", "ok"))
+    loop.learn_refusal_law("ERROR: missing env var BAR_VAL", ("SetEnv", "BAR_VAL", "ok"))
+
+    script = tmp_path / "deploy_app.sh"
+    script.write_text(
+        '#!/bin/sh\nif [ -z "$MY_TOKEN" ]; then echo "ERROR: missing env var MY_TOKEN" >&2; exit 1; fi\n'
+        'echo "DEPLOY_OK:$MY_TOKEN"\n',
+        encoding="utf-8",
+    )
+    res = loop.run_shell("./deploy_app.sh", cwd=tmp_path, max_steps=6)
+    assert res["pass"] is True
+    assert res["steps"] == 3
+    assert res["stdout"] == "DEPLOY_OK:ok"
+
+
+def test_lossless_cons_tree_estitch_real_production_code() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    paths = sorted(glob.glob("canonical/tests/fixtures/retained_repair_projects_v1/*.py"))
+    assert len(paths) >= 4
+    rep = core.compress_python_files(paths, max_macros=64)
+    assert rep.corpus_size == 83
+    assert rep.node_compression_ratio >= 2.0
+    assert rep.depth_collapse_k >= 1.75
+
+
+def test_obsequiv_synthesis_unseen_specs() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    assert core.synthesize_with_memory(["x"], [((-5,), 0), ((0,), 0), ((7,), 7)]) is not None
+    assert core.synthesize_with_memory(["a", "b"], [((1, 5), 5), ((9, 2), 9)]) is not None
+    assert 0 in core.learned_constants
+
+
+def test_zero_shot_math_prose_cas() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    # Unseen Unicode/LaTeX CRT (zero prior examples!)
+    assert core.solve_math("Find x such that x ≡ 5 (mod 11) and x ≡ 6 (mod 13)") == 71
+    # Unseen linear equation
+    assert core.solve_math("Solve 3*x + 7 = 22 for x") == 5
+    # Unseen symbolic combinatorics / arithmetic
+    assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
+
+
+def test_relational_world_learner_sokoban_no_oracle() -> None:
+    world = RelationalWorldLearner()
+    # Observe raw frame transitions (no rules given!)
+    g0 = [list("....."), list(".@B.."), list("..#.."), list(".....")]
+    g1 = [list("....."), list("..@B."), list("..#.."), list(".....")]
+    world.observe(g0, "R", g1)
+    g2 = [list("....."), list("....."), list("..#.."), list(".....")]
+    g_u0 = [list("....."), list(".@..."), list("....."), list(".....")]
+    g_u1 = [list(".@..."), list("....."), list("....."), list(".....")]
+    world.observe(g_u0, "U", g_u1)
+    world.observe(g_u1, "D", g_u0)
+    g_l1 = [list("....."), list("@...."), list("....."), list(".....")]
+    world.observe(g_u0, "L", g_l1)
+    # Blocked by wall '#'
+    g_w = [list("....."), list("..@.."), list("..#.."), list(".....")]
+    world.observe(g_w, "D", g_w)
+
+    assert world.ego_token == "@"
+    assert "B" in world.pushable_tokens
+    assert "#" in world.wall_tokens
+
+    # Plan pushing box B to (1, 4) on an unseen grid
+    plan = world.plan_push(g0, "B", (1, 4))
+    assert plan == ["R", "R"]
+
+
+def test_first_order_agm_universal_quantifier_memory() -> None:
+    mem = FirstOrderAGMMemory()
+    mem.assert_fact("alice", "member_of", "berlin_team")
+    mem.assert_fact("bob", "member_of", "berlin_team")
+    mem.assert_fact("carol", "member_of", "tokyo_team")
+    mem.assert_fact("alice", "has_role", "admin")
+    mem.assert_fact("bob", "has_role", "admin")
+    mem.assert_fact("carol", "has_role", "admin")
+
+    # Universal quantifier: "nobody on the Berlin team has admin"
+    removed = mem.retract_for_group("berlin_team", "has_role", "admin")
+    assert removed == 2
+    assert mem.query(pred="has_role", obj="admin") == [("carol", "has_role", "admin")]
+
+
+def test_neighbor_test_regression_slicer(tmp_path: Path) -> None:
+    (tmp_path / "test_alpha.py").write_text("import alpha.core\n", encoding="utf-8")
+    (tmp_path / "test_beta.py").write_text("from beta import util\n", encoding="utf-8")
+    (tmp_path / "test_both.py").write_text("from alpha.sub import x\n", encoding="utf-8")
+    sliced = slice_neighbor_tests(tmp_path, ["alpha"])
+    assert sliced == ["test_alpha.py", "test_both.py"]
+
+
+def test_bootstrap_docstrings_and_macro_reuse() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    paths = sorted(glob.glob("canonical/tests/fixtures/retained_repair_projects_v1/*.py"))
+    stats = core.bootstrap_from_python_docstrings(paths)
+    assert stats["pairs_harvested"] >= 20
+
+    # Verify O(1) macro body reuse on a second call with new I/O examples of same semantics
+    b1 = core.synthesize_with_memory(["x"], [((-5,), 0), ((0,), 0), ((7,), 7)])
+    b2 = core.synthesize_with_memory(["x"], [((-99,), 0), ((42,), 42)])
+    assert b1 is not None and b2 == b1
+
+
+def test_synthesize_from_prose_spec_zero_shot() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    prose = (
+        "Write a function clamp_zero(x) such that "
+        "clamp_zero(-5) == 0, clamp_zero(0) == 0, and clamp_zero(7) == 7."
+    )
+    res = core.synthesize_from_prose_spec(prose)
+    assert res is not None
+    assert res["func_name"] == "clamp_zero"
+    ns: dict = {}
+    exec(res["code"], ns)
+    assert ns["clamp_zero"](-10) == 0
+    assert ns["clamp_zero"](42) == 42
+
+
+def test_jit_hypothesis_probe_ambiguous_prose() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    r1 = core.jit_hypothesis_probe("Solve 4*x - 8 = 12")
+    assert r1["mode"] == "exact_cas" and r1["answer"] == 5
+
+    r2 = core.jit_hypothesis_probe("How does gradient free law consolidation prevent false refutations?")
+    assert r2["mode"] == "jit_grounded_hypotheses" and len(r2["hits"]) >= 1
