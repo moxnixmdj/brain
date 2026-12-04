@@ -187,3 +187,13 @@ def test_rule_bank_save_and_reload(tmp_path: Path) -> None:
     loaded = l2.load_rule_bank(bank)
     assert loaded >= 1
     assert l2.parse("click the primary green save button") == ("Click", "primary green save")
+
+
+def test_cli_bootstrap_end_to_end(tmp_path: Path) -> None:
+    from canonical.runtime.unified_zero_weight_core_v1 import main
+
+    out_bank = tmp_path / "bootstrapped.json"
+    paths = sorted(glob.glob("canonical/tests/fixtures/retained_repair_projects_v1/*.py"))
+    rc = main(["bootstrap", *paths, "--out", str(out_bank)])
+    assert rc == 0
+    assert out_bank.exists() and out_bank.stat().st_size > 50
