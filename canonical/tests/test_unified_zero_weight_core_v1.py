@@ -177,6 +177,10 @@ def test_zero_shot_math_prose_cas() -> None:
     ]
     assert core.solve_math("is graph bipartite A-B, B-C, C-D, D-A") is True
     assert core.solve_math("is graph bipartite A-B, B-C, C-A") is False
+    # Unseen exact Bayesian inference over Fraction
+    from fractions import Fraction
+    assert core.solve_math("Bayes P(A)=0.01, P(B|A)=0.9, P(B|~A)=0.05") == Fraction(2, 13)
+    assert core.solve_math("Bayes P(A)=1/10, P(B|A)=4/5, P(B|~A)=1/5") == Fraction(4, 13)
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 
