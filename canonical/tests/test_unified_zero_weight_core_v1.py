@@ -209,6 +209,9 @@ def test_zero_shot_math_prose_cas() -> None:
     # Unseen exact Eulerian Path / Circuit (Hierholzer's algorithm)
     assert core.solve_math("eulerian path of A->B, B->C, C->A, A->D") == ["A", "B", "C", "A", "D"]
     assert core.solve_math("eulerian circuit of A->B, B->C, C->A") == ["A", "B", "C", "A"]
+    # Unseen exact KMP pattern search & longest palindromic substring
+    assert core.solve_math("find all occurrences of 'aba' in 'ababa'") == [0, 2]
+    assert core.solve_math("longest palindrome in 'babad'") == "bab"
     # Unseen symbolic combinatorics / arithmetic
     assert core.solve_math("comb(10, 3) + gcd(48, 18)") == 126
 

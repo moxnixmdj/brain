@@ -1723,6 +1723,44 @@ def solve_math_prose(text: str) -> Any:
             path_eu.reverse()
             return path_eu if len(path_eu) == len(eu_edges) + 1 else "NONE"
 
+    # 0ae. Exact zero-weight KMP all-occurrence pattern search & longest palindromic substring:
+    m_occ = re.search(r"occurrences\s+of\s+['\"]([^'\"]+)['\"]\s+in\s+['\"]([^'\"]+)['\"]", text, re.IGNORECASE)
+    if m_occ:
+        pat, hay = m_occ.group(1), m_occ.group(2)
+        if not pat:
+            return []
+        lps = [0] * len(pat)
+        j_k = 0
+        for i_k in range(1, len(pat)):
+            while j_k > 0 and pat[i_k] != pat[j_k]:
+                j_k = lps[j_k - 1]
+            if pat[i_k] == pat[j_k]:
+                j_k += 1
+                lps[i_k] = j_k
+        hits: List[int] = []
+        j_k = 0
+        for i_k, ch in enumerate(hay):
+            while j_k > 0 and ch != pat[j_k]:
+                j_k = lps[j_k - 1]
+            if ch == pat[j_k]:
+                j_k += 1
+                if j_k == len(pat):
+                    hits.append(i_k - len(pat) + 1)
+                    j_k = lps[j_k - 1]
+        return hits
+    m_pal = re.search(r"longest\s+palindrom(?:e|ic\s+substring)\s+(?:in|of)\s+['\"]([^'\"]+)['\"]", text, re.IGNORECASE)
+    if m_pal:
+        s_pal = m_pal.group(1)
+        best_l, best_r = 0, 0
+        for center in range(len(s_pal)):
+            for l_i, r_i in ((center, center), (center, center + 1)):
+                while l_i >= 0 and r_i < len(s_pal) and s_pal[l_i] == s_pal[r_i]:
+                    if r_i - l_i > best_r - best_l:
+                        best_l, best_r = l_i, r_i
+                    l_i -= 1
+                    r_i += 1
+        return s_pal[best_l : best_r + 1] if s_pal else ""
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
