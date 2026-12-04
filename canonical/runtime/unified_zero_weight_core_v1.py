@@ -1963,6 +1963,37 @@ def solve_math_prose(text: str) -> Any:
                 if _can_color(k_try):
                     return k_try
 
+    # 0am. Exact zero-weight Maximum Clique & Maximum Independent Set (Bron-Kerbosch with pivoting):
+    if "maximum clique" in text.lower() or "max clique" in text.lower() or "independent set" in text.lower():
+        bk_edges = re.findall(r"([A-Za-z0-9_]+)\s*[-–]\s*([A-Za-z0-9_]+)", text.split("of", 1)[-1] if " of " in text.lower() else text)
+        if bk_edges:
+            adj_bk: Dict[str, set] = {}
+            for u, v in bk_edges:
+                adj_bk.setdefault(u, set()).add(v)
+                adj_bk.setdefault(v, set()).add(u)
+            nodes_bk = set(adj_bk)
+            if "independent set" in text.lower():
+                adj_work = {u: (nodes_bk - {u} - adj_bk[u]) for u in nodes_bk}
+            else:
+                adj_work = adj_bk
+            best_clq: List[str] = []
+            def _bk(r_s: set, p_s: set, x_s: set) -> None:
+                nonlocal best_clq
+                if not p_s and not x_s:
+                    cand = sorted(r_s)
+                    if len(cand) > len(best_clq) or (len(cand) == len(best_clq) and cand < best_clq):
+                        best_clq = cand
+                    return
+                if len(r_s) + len(p_s) < len(best_clq):
+                    return
+                pivot = max(p_s | x_s, key=lambda n: len(adj_work[n] & p_s))
+                for v in sorted(p_s - adj_work[pivot]):
+                    _bk(r_s | {v}, p_s & adj_work[v], x_s & adj_work[v])
+                    p_s = p_s - {v}
+                    x_s = x_s | {v}
+            _bk(set(), set(nodes_bk), set())
+            return best_clq
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
