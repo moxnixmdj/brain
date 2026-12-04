@@ -1149,6 +1149,35 @@ def solve_math_prose(text: str) -> Any:
         if "subset" in low_s:
             return s1 <= s2
 
+    # 0l. Exact zero-weight vector & geometry engine (dot product, cross product, manhattan/euclidean distance):
+    low_v = text.lower()
+    if any(k in low_v for k in ("dot product", "cross product", "manhattan distance", "euclidean distance")):
+        vecs_raw = re.findall(r"\[([^\[\]]+)\]", text)
+        if len(vecs_raw) >= 2:
+            v1 = [Fraction(x.strip()) for x in vecs_raw[0].split(",") if x.strip()]
+            v2 = [Fraction(x.strip()) for x in vecs_raw[1].split(",") if x.strip()]
+            def _fv(v: Fraction) -> Any:
+                return int(v) if v.denominator == 1 else v
+
+            if len(v1) == len(v2) and v1:
+                if "dot product" in low_v:
+                    return _fv(sum(a * b for a, b in zip(v1, v2)))
+                if "cross product" in low_v and len(v1) == 3:
+                    return [
+                        _fv(v1[1] * v2[2] - v1[2] * v2[1]),
+                        _fv(v1[2] * v2[0] - v1[0] * v2[2]),
+                        _fv(v1[0] * v2[1] - v1[1] * v2[0]),
+                    ]
+                if "manhattan distance" in low_v:
+                    return _fv(sum(abs(a - b) for a, b in zip(v1, v2)))
+                if "euclidean distance" in low_v:
+                    sq = sum((a - b) ** 2 for a, b in zip(v1, v2))
+                    num_r = math.isqrt(sq.numerator)
+                    den_r = math.isqrt(sq.denominator)
+                    if num_r * num_r == sq.numerator and den_r * den_r == sq.denominator:
+                        return _fv(Fraction(num_r, den_r))
+                    return math.sqrt(float(sq))
+
     # 1. System of modular congruences: e.g. "x ≡ 5 (mod 11), x ≡ 6 (mod 13)" or "x = 5 mod 11 and x = 6 mod 13"
     congs = re.findall(r"[A-Za-z]\s*(?:≡|==|=|\\equiv)\s*(-?\d+)\s*\(?\s*(?:mod|\\bmod|\\pmod)\s*(\d+)\s*\)?", text)
     if len(congs) >= 2:
