@@ -575,6 +575,18 @@ def test_ccg_semantic_parser_and_futamura_bridge() -> None:
     )
     assert rep2["status"] == "repaired" and "<=" in rep2["patched_source"]
 
+    # 9b. Phase B: Multi-File Closed-Loop SWE Repair across cross-importing modules
+    mf_rep = core.futamura.closed_loop_multifile_swe_repair(
+        files={
+            "mf_math_ops.py": "def clamp_hi(x, hi):\n    return x if x < hi else hi - 1\n",
+            "mf_pipeline.py": "from mf_math_ops import clamp_hi\ndef run(xs, hi):\n    return [clamp_hi(v, hi) for v in xs]\n",
+        },
+        test_cases=[
+            "from mf_pipeline import run\nassert run([1, 5, 8], 5) == [1, 5, 5]",
+        ],
+    )
+    assert mf_rep["status"] == "repaired" and mf_rep["patched_file"] == "mf_math_ops.py"
+
     # 10. Universal Zero-Weight STRIPS Multi-Step Planner (DevOps & OSWorld workflows)
     devops_actions = [
         {"name": "cmake_configure", "pre": ["src_ready"], "add": ["configured"]},
