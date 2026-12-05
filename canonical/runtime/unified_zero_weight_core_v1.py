@@ -3458,6 +3458,18 @@ class ZeroWeightCCGParser:
             resolved = s
             if last_subject is not None:
                 resolved = re.sub(r"^(?:it|he|she|they)\b", last_subject, resolved, flags=re.IGNORECASE)
+            # Universal zero-weight passive-voice -> active-voice normalization ("X is/was <v>ed by Y" -> "Y <v>s X")
+            m_pass = re.match(
+                r"^(?:the\s+|a\s+|an\s+)?([A-Za-z0-9_]+)\s+(?:is|was)\s+([A-Za-z]+)(?:ed|en)\s+by\s+(?:the\s+|a\s+|an\s+)?([A-Za-z0-9_]+)$",
+                resolved.strip(),
+                flags=re.IGNORECASE,
+            )
+            if m_pass:
+                obj_tok, stem, subj_tok = m_pass.group(1).lower(), m_pass.group(2).lower(), m_pass.group(3).lower()
+                verb_tok = stem + ("s" if not stem.endswith("s") else "")
+                if verb_tok not in self.lexicon:
+                    self.learn_entry(verb_tok, "(S\\NP)/NP", lambda o, p=verb_tok: lambda sub: (p, sub, o))
+                resolved = f"{subj_tok} {verb_tok} {obj_tok}"
             ev = self.execute_on_memory(resolved, memory)
             events.append(ev)
             form = ev.get("form")
