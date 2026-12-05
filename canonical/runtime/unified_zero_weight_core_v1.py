@@ -3450,8 +3450,18 @@ class ZeroWeightCCGParser:
         return added
 
     def ingest_paragraph(self, text: str, memory: FirstOrderAGMMemory) -> Dict[str, Any]:
-        """Ingest multi-sentence English prose into `FirstOrderAGMMemory` with coreference + fixpoint FOL deduction."""
-        sentences = [s.strip() for s in re.split(r"[.!;\n]+", text) if s.strip()]
+        """Ingest multi-sentence English prose into `FirstOrderAGMMemory` with clause splitting, coreference, passive voice & FOL deduction."""
+        raw_sentences = [s.strip() for s in re.split(r"[.!;\n]+", text) if s.strip()]
+        sentences: List[str] = []
+        for s in raw_sentences:
+            parts = re.split(r"\s+(?:and|because)\s+|,\s*(?:which|that)\s+", s, flags=re.IGNORECASE)
+            for idx_p, part in enumerate(parts):
+                p = part.strip()
+                if not p:
+                    continue
+                if idx_p > 0 and re.match(r"^(?:is|has|have|owns|[a-z]+s)\b", p, flags=re.IGNORECASE):
+                    p = "it " + p
+                sentences.append(p)
         events: List[Dict[str, Any]] = []
         last_subject: Optional[str] = None
         for s in sentences:
@@ -3500,6 +3510,25 @@ class ZeroWeightCCGParser:
             pred = "has" if toks[1] == "have" else toks[1]
             return sorted(s for (s, p, o) in memory.facts if p == pred and o == toks[2])
         return None
+
+    @staticmethod
+    def ingest_structured_kb(
+        records: Sequence[Tuple[str, ...]],
+        memory: FirstOrderAGMMemory,
+    ) -> int:
+        """Compile external structured KB triples `(s, p, o)` or universal rules `('forall', cls, p, o)` into AGM memory + deduce."""
+        for rec in records:
+            if len(rec) == 3:
+                memory.assert_fact(str(rec[0]).lower(), str(rec[1]).lower(), str(rec[2]).lower())
+            elif len(rec) == 4 and str(rec[0]).lower() == "forall":
+                memory.assert_fact(str(rec[1]).lower(), f"forall_implies:{str(rec[2]).lower()}", str(rec[3]).lower())
+        return ZeroWeightCCGParser.deduce_fol(memory)
+
+    @staticmethod
+    def realize_fact_english(fact: Tuple[str, str, str]) -> str:
+        """Bidirectional NL realizer: convert a deduced FOL triple `(s, p, o)` into clean English."""
+        s, p, o = fact
+        return f"{s} {p} {o}."
 
 
 # ---------------------------------------------------------------------------
