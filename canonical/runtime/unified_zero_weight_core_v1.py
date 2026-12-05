@@ -3704,6 +3704,25 @@ class UnifiedFutamuraAccelerationBridge:
         return None
 
     @staticmethod
+    def compile_goal_to_strips_plan(
+        english_goal: str,
+        init_state: Iterable[str],
+        actions: Sequence[Dict[str, Any]],
+    ) -> Optional[List[str]]:
+        """Phase C: Compile an English DevOps/OS goal into target STRIPS predicates and solve shortest plan (0 weights)."""
+        g_toks = set(re.findall(r"[a-z0-9_]+", english_goal.lower()))
+        target_preds: List[str] = []
+        for a in actions:
+            for eff in a.get("add", ()):
+                eff_toks = set(re.findall(r"[a-z0-9_]+", str(eff).lower()))
+                if eff_toks and (eff_toks & g_toks):
+                    if str(eff) not in target_preds:
+                        target_preds.append(str(eff))
+        if not target_preds:
+            return None
+        return UnifiedFutamuraAccelerationBridge.plan_strips(init_state, target_preds, actions)
+
+    @staticmethod
     def localize_fault_ochiai(source: str, test_cases: Sequence[str]) -> Dict[str, Any]:
         from canonical.runtime.futamura_leapfrog_kernel_v1 import localize_fault_ochiai
 

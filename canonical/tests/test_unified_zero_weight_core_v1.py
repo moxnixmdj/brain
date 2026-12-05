@@ -597,6 +597,14 @@ def test_ccg_semantic_parser_and_futamura_bridge() -> None:
     plan = core.futamura.plan_strips(["src_ready"], ["verified"], devops_actions)
     assert plan == ["cmake_configure", "cmake_build", "start_nginx", "curl_verify"]
 
+    # 10b. Phase C: English Goal -> STRIPS Target Predicate Compilation -> Shortest Plan
+    nl_plan = core.futamura.compile_goal_to_strips_plan(
+        "build the project and make sure it is verified",
+        ["src_ready"],
+        devops_actions,
+    )
+    assert nl_plan == ["cmake_configure", "cmake_build", "start_nginx", "curl_verify"]
+
 
 
 
