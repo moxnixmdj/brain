@@ -3723,6 +3723,58 @@ class UnifiedFutamuraAccelerationBridge:
         return UnifiedFutamuraAccelerationBridge.plan_strips(init_state, target_preds, actions)
 
     @staticmethod
+    def plan_rgb_world_transitions(
+        rgb_transitions: Sequence[Tuple[Sequence[Sequence[Tuple[int, int, int]]], str, Sequence[Sequence[Tuple[int, int, int]]]]],
+        rgb_grid: Sequence[Sequence[Tuple[int, int, int]]],
+        target_rgb: Tuple[int, int, int],
+        goal_pos: Tuple[int, int],
+    ) -> Optional[List[str]]:
+        """Phase D: Closed raw-pixel RGB -> consistent symbolic grid -> RelationalWorldLearner -> shortest push plan (0 weights)."""
+        # Build a single consistent RGB -> token palette across all frames
+        counts: Dict[Tuple[int, int, int], int] = {}
+        for row in rgb_grid:
+            for px in row:
+                tpx = tuple(px)
+                counts[tpx] = counts.get(tpx, 0) + 1
+        bg = max(counts.items(), key=lambda kv: kv[1])[0]
+        palette: Dict[Tuple[int, int, int], str] = {bg: "."}
+        next_ord = ord("A")
+
+        def _to_grid(frame: Sequence[Sequence[Tuple[int, int, int]]]) -> List[List[str]]:
+            nonlocal next_ord
+            out: List[List[str]] = []
+            for row in frame:
+                r_out: List[str] = []
+                for px in row:
+                    tpx = tuple(px)
+                    if tpx not in palette:
+                        palette[tpx] = chr(next_ord)
+                        next_ord += 1
+                    r_out.append(palette[tpx])
+                out.append(r_out)
+            return out
+
+        world = RelationalWorldLearner()
+        for before_rgb, act, after_rgb in rgb_transitions:
+            world.observe(_to_grid(before_rgb), act, _to_grid(after_rgb))
+        sym_grid = _to_grid(rgb_grid)
+        target_tok = palette.get(tuple(target_rgb))
+        if target_tok is None:
+            return None
+        return world.plan_push(sym_grid, target_tok, goal_pos)
+
+    @staticmethod
+    def plan_and_ground_ui_workflow(
+        instructions: Sequence[str],
+        a11y_nodes: Sequence[Dict[str, Any]],
+    ) -> List[Optional[Dict[str, Any]]]:
+        """Phase D: Ground a multi-step English UI workflow onto OSWorld accessibility-tree coordinates (0 weights)."""
+        return [
+            UnifiedFutamuraAccelerationBridge.ground_ui_action(instr, a11y_nodes)
+            for instr in instructions
+        ]
+
+    @staticmethod
     def localize_fault_ochiai(source: str, test_cases: Sequence[str]) -> Dict[str, Any]:
         from canonical.runtime.futamura_leapfrog_kernel_v1 import localize_fault_ochiai
 
