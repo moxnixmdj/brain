@@ -523,6 +523,18 @@ def test_ccg_semantic_parser_and_futamura_bridge() -> None:
     assert core.reason_english(coref_ctx, "is orca a mammal?") is True
     assert core.reason_english(coref_ctx, "who audits release?") == ["alice"]
 
+    # 6b. Phase A: Conjunction/Relative-Clause Decomposition + External Structured KB + Bidirectional Realizer
+    comp_ctx = "orca is whale, which has fins and every whale is mammal."
+    assert core.reason_english(comp_ctx, "does orca have fins?") is True
+    assert core.reason_english(comp_ctx, "is orca a mammal?") is True
+    kb_mem = FirstOrderAGMMemory()
+    core.ccg.ingest_structured_kb(
+        [("electron", "is", "lepton"), ("forall", "lepton", "is", "fermion"), ("forall", "fermion", "has", "half_spin")],
+        kb_mem,
+    )
+    assert core.ccg.answer_question("does electron have half_spin?", kb_mem) is True
+    assert core.ccg.realize_fact_english(("electron", "has", "half_spin")) == "electron has half_spin."
+
     # 7. Zero-Weight Raw-Pixel RGB Frame -> Symbolic Grid + Connected-Component Object Graph
     BG = (0, 0, 0)
     RED = (255, 0, 0)
