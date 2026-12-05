@@ -3771,6 +3771,86 @@ class UnifiedFutamuraAccelerationBridge:
         return {"status": "no_patch_found", "candidates_tried": tried, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
 
     @staticmethod
+    def closed_loop_multifile_swe_repair(
+        files: Dict[str, str],
+        test_cases: Sequence[str],
+    ) -> Dict[str, Any]:
+        """Phase B: Zero-weight multi-file closed-loop SWE repair across cross-importing Python modules."""
+        import importlib
+        import sys
+        import tempfile
+
+        t0 = time.perf_counter()
+        swap_rules: List[Tuple[str, str]] = [
+            (" + 1", ""),
+            (" - 1", ""),
+            (" <= ", " < "),
+            (" < ", " <= "),
+            (" >= ", " > "),
+            (" > ", " >= "),
+            (" == ", " != "),
+            (" != ", " == "),
+            (" + ", " - "),
+            (" - ", " + "),
+            (" * ", " + "),
+        ]
+
+        def _run_suite(work_dir: Path) -> bool:
+            sys.path.insert(0, str(work_dir))
+            loaded = [Path(fn).stem for fn in files]
+            try:
+                for mod in loaded:
+                    sys.modules.pop(mod, None)
+                importlib.invalidate_caches()
+                ns: Dict[str, Any] = {}
+                for tc in test_cases:
+                    exec(compile(tc, "<multifile_test>", "exec"), ns, ns)
+                return True
+            except Exception:
+                return False
+            finally:
+                if str(work_dir) in sys.path:
+                    sys.path.remove(str(work_dir))
+                for mod in loaded:
+                    sys.modules.pop(mod, None)
+
+        tried = 0
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for fn, src in files.items():
+                p = root / fn
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(src, encoding="utf-8")
+            if _run_suite(root):
+                return {"status": "already_passing", "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+            for fn, orig_src in files.items():
+                lines = orig_src.splitlines(keepends=True)
+                for idx, orig_line in enumerate(lines):
+                    for old_tok, new_tok in swap_rules:
+                        if old_tok not in orig_line:
+                            continue
+                        cand_lines = list(lines)
+                        cand_lines[idx] = orig_line.replace(old_tok, new_tok, 1)
+                        cand_src = "".join(cand_lines)
+                        try:
+                            ast.parse(cand_src)
+                        except SyntaxError:
+                            continue
+                        tried += 1
+                        (root / fn).write_text(cand_src, encoding="utf-8")
+                        if _run_suite(root):
+                            return {
+                                "status": "repaired",
+                                "patched_file": fn,
+                                "fault_line": idx + 1,
+                                "candidates_tried": tried,
+                                "patched_source": cand_src,
+                                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                            }
+                (root / fn).write_text(orig_src, encoding="utf-8")
+        return {"status": "no_patch_found", "candidates_tried": tried, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
+
+    @staticmethod
     def create_dbsp_belief_bus() -> Any:
         from canonical.runtime.futamura_leapfrog_kernel_v1 import DBSPBeliefRevisionBus
 
