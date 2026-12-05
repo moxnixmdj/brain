@@ -605,6 +605,20 @@ def test_ccg_semantic_parser_and_futamura_bridge() -> None:
     )
     assert nl_plan == ["cmake_configure", "cmake_build", "start_nginx", "curl_verify"]
 
+    # 11. Phase D: Closed Raw-Pixel RGB -> RelationalWorldLearner Plan + Multi-Step OSWorld UI Workflow
+    EGO = (0, 255, 0)
+    BOX = (255, 165, 0)
+    rgb0 = [[BG, BG, BG, BG], [EGO, BOX, BG, BG], [BG, BG, BG, BG]]
+    rgb1 = [[BG, BG, BG, BG], [BG, EGO, BOX, BG], [BG, BG, BG, BG]]
+    rgb_plan = core.futamura.plan_rgb_world_transitions([(rgb0, "R", rgb1)], rgb0, BOX, (1, 3))
+    assert rgb_plan == ["R", "R"]
+
+    wf = core.futamura.plan_and_ground_ui_workflow(
+        ["type hello world into search box", "click the submit button"],
+        a11y,
+    )
+    assert len(wf) == 2 and wf[0] and wf[0]["action"] == "type" and wf[1] and wf[1]["node_id"] == "btn_1"
+
 
 
 
