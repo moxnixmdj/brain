@@ -457,7 +457,7 @@ def test_cli_external_harness_adapter(tmp_path: Path) -> None:
     assert main(["harness", "--suite", "arc3", "--task-json", str(arc_file)]) == 0
 
 
-def test_ccg_semantic_parser_and_futamura_bridge() -> None:
+def test_ccg_semantic_parser_and_futamura_bridge(tmp_path: Path) -> None:
     core = UnifiedZeroWeightCoreV1()
     mem = FirstOrderAGMMemory()
     mem.assert_fact("alice", "member_of", "berlin")
@@ -618,6 +618,18 @@ def test_ccg_semantic_parser_and_futamura_bridge() -> None:
         a11y,
     )
     assert len(wf) == 2 and wf[0] and wf[0]["action"] == "type" and wf[1] and wf[1]["node_id"] == "btn_1"
+
+    # 12. Upgrade 1: Auto-Compile Raw English Corpus -> Persistent Zero-Weight World Law Bank JSON -> Reload & QA
+    kb_path = tmp_path / "world_law_bank.json"
+    meta = core.ccg.compile_corpus_to_kb_file(
+        ["proton is baryon. every baryon is hadron.", "every hadron has quarks."],
+        kb_path,
+    )
+    assert meta["facts_saved"] >= 4
+    reloaded = FirstOrderAGMMemory()
+    assert reloaded.load_kb(kb_path) >= 4
+    assert core.ccg.answer_question("does proton have quarks?", reloaded) is True
+
 
 
 

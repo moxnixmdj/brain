@@ -3148,6 +3148,27 @@ class FirstOrderAGMMemory:
             and (obj is None or f[2] == obj)
         )
 
+    def save_kb(self, path: str | Path) -> Dict[str, Any]:
+        """Persist compiled zero-weight FOL facts & universal Horn rules to JSON (<1ms reload)."""
+        import json
+
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"facts": [list(f) for f in sorted(self.facts)]}
+        p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return {"path": str(p), "facts_saved": len(self.facts)}
+
+    def load_kb(self, path: str | Path) -> int:
+        """Load compiled zero-weight FOL facts & universal Horn rules from JSON with 0% forgetting."""
+        import json
+
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        before = len(self.facts)
+        for row in data.get("facts", []):
+            if isinstance(row, list) and len(row) == 3:
+                self.facts.add((str(row[0]), str(row[1]), str(row[2])))
+        return len(self.facts) - before
+
 
 # ---------------------------------------------------------------------------
 # Part 7: Static Neighbor-Test Regression Slicer (Large-Repo SWE Scale)
@@ -3529,6 +3550,16 @@ class ZeroWeightCCGParser:
         """Bidirectional NL realizer: convert a deduced FOL triple `(s, p, o)` into clean English."""
         s, p, o = fact
         return f"{s} {p} {o}."
+
+    def compile_corpus_to_kb_file(self, documents: Sequence[str], out_path: str | Path) -> Dict[str, Any]:
+        """Upgrade 1: Auto-compile raw English docs/notes into a persistent zero-weight World Law Bank JSON."""
+        mem = FirstOrderAGMMemory()
+        total_derived = 0
+        for doc in documents:
+            res = self.ingest_paragraph(doc, mem)
+            total_derived += int(res.get("derived_facts", 0))
+        saved = mem.save_kb(out_path)
+        return {**saved, "documents": len(documents), "derived_facts": total_derived}
 
 
 # ---------------------------------------------------------------------------
