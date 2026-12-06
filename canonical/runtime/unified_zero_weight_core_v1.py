@@ -3950,6 +3950,94 @@ class UnifiedFutamuraAccelerationBridge:
                                 "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                             }
                 (root / fn).write_text(orig_src, encoding="utf-8")
+
+            # Upgrade 2: whole-function re-synthesis from observed test I/O (0 weights, 0 task templates).
+            # Expands repair beyond line-local token swaps: replaces an entire buggy function body with a
+            # synthesized one verified by the exact same cross-module test suite in the COW temp dir.
+            try:
+                from canonical.runtime.swe_observational_program_synthesizer_v1 import (
+                    synthesize_python_function_body,
+                )
+            except Exception:
+                synthesize_python_function_body = None
+
+            if synthesize_python_function_body is not None:
+                int_constants = set()
+                for src in list(files.values()) + list(test_cases):
+                    for tok in re.findall(r"\d+", src):
+                        try:
+                            v = int(tok)
+                            if abs(v) < 10**6:
+                                int_constants.add(v)
+                        except ValueError:
+                            pass
+                extra_constants = sorted(int_constants)[:48]
+                for fn in list(files):
+                    orig_src = files[fn]
+                    try:
+                        tree = ast.parse(orig_src)
+                    except SyntaxError:
+                        continue
+                    lines = orig_src.splitlines(keepends=True)
+                    for node in tree.body:
+                        if not isinstance(node, ast.FunctionDef):
+                            continue
+                        param_names = [a.arg for a in node.args.args]
+                        if not param_names:
+                            continue
+                        examples: List[Tuple[Tuple[Any, ...], Any]] = []
+                        seen_ex: set[Any] = set()
+                        pat = re.escape(node.name) + r"\((.*?)\)\s*(?:==|is)\s*([^\n;]+)"
+                        for tc in test_cases:
+                            for m in re.finditer(pat, tc):
+                                args_str = m.group(1).strip()
+                                out_str = m.group(2).strip()
+                                try:
+                                    args = ast.literal_eval(f"({args_str},)") if args_str else ()
+                                    expected = ast.literal_eval(out_str)
+                                except Exception:
+                                    continue
+                                if len(args) != len(param_names):
+                                    continue
+                                key = (repr(args), repr(expected))
+                                if key in seen_ex:
+                                    continue
+                                seen_ex.add(key)
+                                examples.append((tuple(args), expected))
+                        if len(examples) < 2:
+                            continue
+                        tried += 1
+                        body = synthesize_python_function_body(
+                            param_names,
+                            examples,
+                            extra_constants=extra_constants,
+                        )
+                        if not body:
+                            continue
+                        sig_line = lines[node.lineno - 1]
+                        cand_lines = (
+                            lines[:node.lineno - 1]
+                            + [sig_line if sig_line.endswith("\n") else sig_line + "\n"]
+                            + ["    " + bl + "\n" for bl in body.splitlines()]
+                            + lines[node.end_lineno:]
+                        )
+                        cand_src = "".join(cand_lines)
+                        try:
+                            ast.parse(cand_src)
+                        except SyntaxError:
+                            continue
+                        (root / fn).write_text(cand_src, encoding="utf-8")
+                        if _run_suite(root):
+                            return {
+                                "status": "repaired",
+                                "patched_file": fn,
+                                "fault_line": node.lineno,
+                                "repair_mode": "whole_body_resynthesis",
+                                "candidates_tried": tried,
+                                "patched_source": cand_src,
+                                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                            }
+                    (root / fn).write_text(orig_src, encoding="utf-8")
         return {"status": "no_patch_found", "candidates_tried": tried, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
 
     @staticmethod

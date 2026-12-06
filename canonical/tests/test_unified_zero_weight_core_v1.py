@@ -587,6 +587,20 @@ def test_ccg_semantic_parser_and_futamura_bridge(tmp_path: Path) -> None:
     )
     assert mf_rep["status"] == "repaired" and mf_rep["patched_file"] == "mf_math_ops.py"
 
+    # 9c. Upgrade 2: Multi-line whole-body re-synthesis (a bug NO single-token swap can fix)
+    mf_rep2 = core.futamura.closed_loop_multifile_swe_repair(
+        files={
+            "mf2_calc.py": "def quad(x):\n    return x * 2\n",
+            "mf2_use.py": "from mf2_calc import quad\ndef go(x):\n    return quad(x)\n",
+        },
+        test_cases=[
+            "from mf2_calc import quad\nassert quad(3) == 9\nassert quad(0) == 0\nassert quad(-2) == 4",
+        ],
+    )
+    assert mf_rep2["status"] == "repaired" and mf_rep2["patched_file"] == "mf2_calc.py"
+    assert mf_rep2.get("repair_mode") == "whole_body_resynthesis"
+    assert mf_rep2["candidates_tried"] >= 1 and "def quad" in mf_rep2["patched_source"]
+
     # 10. Universal Zero-Weight STRIPS Multi-Step Planner (DevOps & OSWorld workflows)
     devops_actions = [
         {"name": "cmake_configure", "pre": ["src_ready"], "add": ["configured"]},
