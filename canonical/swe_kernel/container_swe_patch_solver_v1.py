@@ -24,7 +24,7 @@ from canonical.swe_kernel import minimal_subtree_transfer_v1 as _mst
 _CACHED_TRANSFER_STORE: _mst.MinimalSubtreeTransferStore | None = None
 
 _STDLIB_TEST_RUNNER = (
-    "import importlib.util, inspect, pathlib, sys, traceback\n"
+    "import ast, importlib.util, inspect, linecache, pathlib, sys, traceback\n"
     "failed = 0\n"
     "for p in sys.argv[1:]:\n"
     "  spec = importlib.util.spec_from_file_location('_t', p)\n"
@@ -33,6 +33,21 @@ _STDLIB_TEST_RUNNER = (
     "  for n, f in inspect.getmembers(mod, inspect.isfunction):\n"
     "    if n.startswith('test_'):\n"
     "      try: f()\n"
+    "      except AssertionError as _ae:\n"
+    "        failed += 1; traceback.print_exc()\n"
+    "        tb = _ae.__traceback__\n"
+    "        while tb and tb.tb_next: tb = tb.tb_next\n"
+    "        if tb:\n"
+    "          ln = linecache.getline(tb.tb_frame.f_code.co_filename, tb.tb_lineno).strip()\n"
+    "          try:\n"
+    "            st = ast.parse(ln).body[0]\n"
+    "            if isinstance(st, ast.Assert) and isinstance(st.test, ast.Compare) and len(st.test.comparators) == 1:\n"
+    "              ns = dict(tb.tb_frame.f_globals); ns.update(tb.tb_frame.f_locals)\n"
+    "              gv = eval(compile(ast.Expression(st.test.left), '<e>', 'eval'), ns)\n"
+    "              wv = eval(compile(ast.Expression(st.test.comparators[0]), '<e>', 'eval'), ns)\n"
+    "              if isinstance(st.test.ops[0], ast.Eq): print(f'E       assert {gv!r} == {wv!r}')\n"
+    "              elif isinstance(st.test.ops[0], ast.Is): print(f'E       assert {gv!r} is {wv!r}')\n"
+    "          except Exception: pass\n"
     "      except Exception: failed += 1; traceback.print_exc()\n"
     "sys.exit(1 if failed else 0)\n"
 )
@@ -504,9 +519,9 @@ def solve_python_with_container_bridge(
     pp_expr = f"{bridge.workdir}/{python_src_root}:{bridge.workdir}" if python_src_root else bridge.workdir
     tf_args = " ".join(shlex.quote(t) for t in test_targets)
     if bridge.toolchain.has_pytest:
-        test_cmd = f"PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 {shlex.quote(py_c)} -m pytest -q --tb=short {tf_args}"
+        test_cmd = f"PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 {shlex.quote(py_c)} -B -m pytest -q --tb=short {tf_args}"
     else:
-        test_cmd = f"PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} {shlex.quote(py_c)} -c {shlex.quote(_STDLIB_TEST_RUNNER)} {tf_args}"
+        test_cmd = f"PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} {shlex.quote(py_c)} -B -c {shlex.quote(_STDLIB_TEST_RUNNER)} {tf_args}"
 
     # Base overlays include the temporary reproducer file(s) written into `ws`
     base_overlays = bridge.collect_modified_overlays(ws)
@@ -514,14 +529,19 @@ def solve_python_with_container_bridge(
     # Step 1: Run inside the real container to get the real traceback & fault sites!
     rc0, out0, err0 = bridge.run_cmd(test_cmd, overlays=base_overlays, timeout_s=min(20.0, timeout_s / 3.0))
     tb_text = (out0 or "") + "\n" + (err0 or "")
+    # Pure-stdlib runner fallback when pytest is not installed in the container/sandbox
+    if bridge.toolchain.has_pytest and "No module named pytest" in tb_text:
+        test_cmd = f"PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} {shlex.quote(py_c)} -B -c {shlex.quote(_STDLIB_TEST_RUNNER)} {tf_args}"
+        rc0, out0, err0 = bridge.run_cmd(test_cmd, overlays=base_overlays, timeout_s=min(20.0, timeout_s / 3.0))
+        tb_text = (out0 or "") + "\n" + (err0 or "")
     # Bypass broken repo-root conftest.py hooks when the target test file doesn't need them!
     if bridge.toolchain.has_pytest and rc0 == 4 and "ImportError while loading conftest" in tb_text:
-        test_cmd = f"PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 {shlex.quote(py_c)} -m pytest --noconftest -q --tb=short {tf_args}"
+        test_cmd = f"PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 {shlex.quote(py_c)} -B -m pytest --noconftest -q --tb=short {tf_args}"
         rc0, out0, err0 = bridge.run_cmd(test_cmd, overlays=base_overlays, timeout_s=min(20.0, timeout_s / 3.0))
         tb_text = (out0 or "") + "\n" + (err0 or "")
     if rc0 == 0:
         return {"status": "ALREADY_PASSING", "verified": False, "via_container_bridge": True}
-    if bridge.toolchain.has_pytest and rc0 in (2, 3, 4, 5) and "FAILED " not in tb_text:
+    if bridge.toolchain.has_pytest and "No module named pytest" not in tb_text and rc0 in (2, 3, 4, 5) and "FAILED " not in tb_text:
         return {"status": "COLLECTION_OR_ENV_ERROR", "verified": False, "pre_rc": rc0, "via_container_bridge": True}
 
     sites, exc_type = _parse_traceback_sites(tb_text, ws, bridge.workdir, test_targets)

@@ -1829,17 +1829,10 @@ DARK_ENGINE_CATALOG: dict[str, dict[str, str]] = {
         "entrypoint": "capture_multilayer_state",
         "domain": "world_model",
     },
-    "causal_twin_solvers": {
-        "module": "canonical.swe_kernel.causal_twin_solvers_v1",
-        "entrypoint": "try_permutation_group_twin_solve",
-        "domain": "arc_world_model",
-        "optional_dep": "numpy",
-    },
     "minimal_arc3_agent": {
         "module": "canonical.swe_kernel.minimal_arc3_agent_v1",
         "entrypoint": "MinimalArc3Agent",
         "domain": "arc_world_model",
-        "optional_dep": "numpy",
     },
     # --- Sprint 1 Awakened Compositional SWE Gems (+3 -> 174; 165 stdlib) ---
     "the_assertion_is_the_demand": {
@@ -8113,6 +8106,42 @@ class UnifiedFastSpine:
         import os as _os
         import sys as _sys
 
+        _PYTEST_FALLBACK = (
+            "import importlib.util, inspect, pathlib, sys, tempfile, traceback, unittest\n"
+            "failed = 0\n"
+            "for p in sys.argv[1:]:\n"
+            "  spec = importlib.util.spec_from_file_location('_t_' + pathlib.Path(p).stem, p)\n"
+            "  mod = importlib.util.module_from_spec(spec)\n"
+            "  spec.loader.exec_module(mod)\n"
+            "  for n, f in inspect.getmembers(mod, inspect.isfunction):\n"
+            "    if n.startswith('test_'):\n"
+            "      try:\n"
+            "        sig = inspect.signature(f)\n"
+            "        if 'tmp_path' in sig.parameters:\n"
+            "          with tempfile.TemporaryDirectory() as _td: f(pathlib.Path(_td))\n"
+            "        else: f()\n"
+            "      except Exception: failed += 1; traceback.print_exc()\n"
+            "  suite = unittest.defaultTestLoader.loadTestsFromModule(mod)\n"
+            "  if suite.countTestCases():\n"
+            "    res = unittest.TextTestRunner(verbosity=0).run(suite)\n"
+            "    if not res.wasSuccessful(): failed += 1\n"
+            "sys.exit(1 if failed else 0)\n"
+        )
+
+        def _run_test_cmd(cmd_seq: list[str], extra_target: str | None = None) -> bool:
+            r = _sp.run(cmd_seq, cwd=str(root), env=sub_env, capture_output=True, text=True, timeout=timeout_s)
+            if r.returncode != 0 and "No module named pytest" in (r.stderr + r.stdout):
+                py_targets = [str(a) for a in cmd_seq if str(a).endswith(".py") or "::" in str(a)]
+                if not py_targets and extra_target:
+                    py_targets = [extra_target]
+                py_targets = [t.split("::", 1)[0] for t in py_targets]
+                if py_targets:
+                    r = _sp.run(
+                        [_sys.executable, "-c", _PYTEST_FALLBACK, *py_targets],
+                        cwd=str(root), env=sub_env, capture_output=True, text=True, timeout=timeout_s,
+                    )
+            return r.returncode == 0
+
         evaluated: list[dict[str, Any]] = []
         best: dict[str, Any] | None = None
         sub_env = dict(_os.environ)
@@ -8125,15 +8154,7 @@ class UnifiedFastSpine:
             for ci, c_src in enumerate(candidate_sources):
                 tgt.write_text(c_src, encoding="utf-8")
                 try:
-                    p_res = _sp.run(
-                        list(primary_test_cmd),
-                        cwd=str(root),
-                        env=sub_env,
-                        capture_output=True,
-                        text=True,
-                        timeout=timeout_s,
-                    )
-                    primary_ok = p_res.returncode == 0
+                    primary_ok = _run_test_cmd(list(primary_test_cmd))
                 except Exception:
                     primary_ok = False
                 nb_pass = 0
@@ -8142,15 +8163,7 @@ class UnifiedFastSpine:
                     for nt in neighbor_tests:
                         try:
                             rel_nt = str(nt.relative_to(root))
-                            n_res = _sp.run(
-                                [_sys.executable, "-m", "pytest", "-q", rel_nt],
-                                cwd=str(root),
-                                env=sub_env,
-                                capture_output=True,
-                                text=True,
-                                timeout=timeout_s,
-                            )
-                            if n_res.returncode == 0:
+                            if _run_test_cmd([_sys.executable, "-m", "pytest", "-q", rel_nt], extra_target=rel_nt):
                                 nb_pass += 1
                             else:
                                 nb_failed.append(nt.name)
@@ -8777,7 +8790,6 @@ class UnifiedFastSpine:
             "four_levers_of_learning": "canonical.tools.the_four_levers_of_learning_from_experience_v1",
             "global_extrapolation_chase": "canonical.swe_kernel.global_extrapolation_chase_spine_v1",
             "minimal_arc3_agent": "canonical.swe_kernel.minimal_arc3_agent_v1",
-            "causal_twin_solvers": "canonical.swe_kernel.causal_twin_solvers_v1",
             "e_stitch_semantic_generalizer": "canonical.swe_kernel.e_stitch_semantic_generalizer_v1",
             "play_b_call_frame_bridge": "canonical.runtime.play_b_call_frame_bridge_v1",
         }

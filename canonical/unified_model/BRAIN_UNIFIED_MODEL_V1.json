@@ -33051,12 +33051,12 @@
   "routing_tokens": 4116,
   "skills": 18,
   "source_index_entry_points": 577,
-  "source_index_modules": 2342
+  "source_index_modules": 2341
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "67d8edef6251e4629e48c7ba9a07b6310069ca5960a4b173008ef052357fc99b"
+  "value": "e5ebffdcc58804450b4bb8f8def8ff201717db0aea6aa173e01fe088c89ed43f"
  },
  "engines": [
   {
@@ -35503,7 +35503,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "egraph_canonicalize",
     "source_path": "canonical/swe_kernel/first_principles_mental_cegis_v1.py",
-    "source_sha256": "fc412f6d52fc191377a2ac7d58203948d51c8dbde1dc6e28783392ae470149ad"
+    "source_sha256": "044ea3a3d362313c6267636767170725f974a791d77ef3f387928317ec4e6261"
    },
    "summary": "First-principles mental simulation CEGIS with AST e-graph canonicalization and bottom-up expression synthesis.",
    "triggers": [
@@ -36919,7 +36919,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "read_refusal",
     "source_path": "canonical/runtime/a_refusal_is_a_specification_v1.py",
-    "source_sha256": "afa95f56173565ac4b3f0346a01a01a3ba26b64e399c5b308dc76da9f1cd8009"
+    "source_sha256": "f6075f65e131f3e8e857456070d8c892f9eed6c82a2e9b526da915be45f444fa"
    },
    "summary": "Refusal-as-specification interface compiler (Agent-S4 + a_refusal_is_a_specification): parses CLI/app refusals into typed non-guessed flag/option repairs and compiles verified interfaces.",
    "triggers": [
@@ -39993,7 +39993,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "parse_a11y_nodes",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "01019e573b53494086a6139407a9a5334d43f5619a023f5d55982beb003b946f"
+    "source_sha256": "9c8a4ed9626665cfacd735c17f8ed6284f3774a16b734db2dbef46e1589c8fa5"
    },
    "summary": "Zero-model desktop GUI and accessibility-tree policy driving unfamiliar desktop applications through structured GUI nodes, reading screen elements, deciding actions, and verifying effects.",
    "triggers": [
@@ -40732,7 +40732,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "read_refusal",
     "source_path": "canonical/runtime/a_refusal_is_a_specification_v1.py",
-    "source_sha256": "afa95f56173565ac4b3f0346a01a01a3ba26b64e399c5b308dc76da9f1cd8009"
+    "source_sha256": "f6075f65e131f3e8e857456070d8c892f9eed6c82a2e9b526da915be45f444fa"
    },
    "summary": "Refusal-to-specification parser extracting missing capability, missing flag, or missing prerequisite artifacts directly from environment stderr refusals.",
    "triggers": [
@@ -41179,7 +41179,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "synthesize_value_expressions",
     "source_path": "canonical/runtime/oe_sygus_synthesizer_v1.py",
-    "source_sha256": "31727e1dfefc207cd405c3970aa9084468d5f2876d9c1ae2be68618989254df0"
+    "source_sha256": "487e0eaad6f38fc02aaa3cb547226202ba479f752c67328291e3b83dc340fa07"
    },
    "summary": "SpaceTime causal do-intervention bug localization (site_by_intervention_v1) + 3-language Python/JS/C observational-equivalence SyGuS & EUSolver separating guard synthesis with Plotkin anti-unification.",
    "triggers": [
@@ -93702,7 +93702,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/a_refusal_is_a_specification_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "afa95f56173565ac4b3f0346a01a01a3ba26b64e399c5b308dc76da9f1cd8009",
+   "sha256": "f6075f65e131f3e8e857456070d8c892f9eed6c82a2e9b526da915be45f444fa",
    "summary": "A refusal is a specification, and the program writes it for us.",
    "triggers": [
     "refusal",
@@ -94682,7 +94682,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/bound_capabilities/yq_yaml_json.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "be91f4397dbfafb66a976bc72fbdbc6beba723e63bbd11eb665754d70909ba7c",
+   "sha256": "b51e24185bd006fec8f6f17c6f462f5550670ce45e662fefe3fb262297d7cf98",
    "summary": "Convert repository-local YAML to canonical JSON using verified Ubuntu yq.",
    "triggers": [
     "yaml",
@@ -94703,7 +94703,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "671bc0d1138e4586faa347ca9c1e3fc7014d092f82b61765ac6f18fe29bb3f4e",
+   "sha256": "ef7a05548ec2b50ec0e6687d887b4cb779cec10edbbb8cbc2223661a03e541db",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "triggers": [
     "brain",
@@ -95690,7 +95690,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/hle_exact_cas_solver_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "0b20cc1db2bbffb8916042754baeccb7ace43eba4e883c1608734e42d21f4d41",
+   "sha256": "0188aa2eb4a4f2a2211d0a6f44e7e1e1a1027efd69097d80587288a34989cf2a",
    "summary": "Zero-Dependency Exact Symbolic & Algebraic CAS Lane for HLE (`SYMBOLIC_EXACT_CAS_V1`).",
    "triggers": [
     "hle",
@@ -98483,7 +98483,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/unified_fast_spine_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "b0787c6a1b5b7f81d41c9f1924be464e2095057d9a2a44597e26bbcc5b1b687d",
+   "sha256": "a39690ec13669e50d1d4d28ce8b6690f4f30b72e6afd92acd28d2f13d4a39aa2",
    "summary": "Unified Fast Spine v1 — Elon's Law Unification of Brain's Verified Zero-Model Fast Organs.",
    "triggers": [
     "unified",
@@ -170931,7 +170931,7 @@
   "included_source_count": 2565,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "013b26e89dd794465c7eb439e624e162f53a7daaf9f698d0691fb8cdf95eadc2"
+  "source_tree_digest": "ef9d5f5cc141323cd91901fbf9f196743e144e1e899868b0d2a7acea816a1443"
  },
  "research_index": [
   {
@@ -352088,9 +352088,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/a_refusal_is_a_specification_v1.py",
-   "sha256": "afa95f56173565ac4b3f0346a01a01a3ba26b64e399c5b308dc76da9f1cd8009",
+   "sha256": "f6075f65e131f3e8e857456070d8c892f9eed6c82a2e9b526da915be45f444fa",
    "summary": "A refusal is a specification, and the program writes it for us.",
-   "symbol_count": 22,
+   "symbol_count": 23,
    "symbols": [
     "Clause",
     "Repair",
@@ -352111,6 +352111,7 @@
     "repair",
     "repair_in_world",
     "repair_many",
+    "solve_terminal_goal_live",
     "wants_flag",
     "witness_files",
     "world_for"
@@ -352134,6 +352135,7 @@
     "repair_in_world": 1,
     "repair_many": 1,
     "run": 1,
+    "solve_terminal_goal_live": 1,
     "specification": 2,
     "substantive": 1,
     "substitute_operand": 1,
@@ -359460,11 +359462,12 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/bound_capabilities/yq_yaml_json.py",
-   "sha256": "be91f4397dbfafb66a976bc72fbdbc6beba723e63bbd11eb665754d70909ba7c",
+   "sha256": "b51e24185bd006fec8f6f17c6f462f5550670ce45e662fefe3fb262297d7cf98",
    "summary": "Convert repository-local YAML to canonical JSON using verified Ubuntu yq.",
-   "symbol_count": 2,
+   "symbol_count": 3,
    "symbols": [
     "_safe",
+    "_stdlib_yaml_load",
     "run"
    ],
    "terms": {
@@ -359474,6 +359477,7 @@
     "repository-local": 1,
     "run": 1,
     "safe": 1,
+    "stdlib_yaml_load": 1,
     "ubuntu": 1,
     "verified": 1,
     "yaml": 2,
@@ -360634,7 +360638,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
-   "sha256": "671bc0d1138e4586faa347ca9c1e3fc7014d092f82b61765ac6f18fe29bb3f4e",
+   "sha256": "ef7a05548ec2b50ec0e6687d887b4cb779cec10edbbb8cbc2223661a03e541db",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "symbol_count": 31,
    "symbols": [
@@ -386520,7 +386524,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/hle_exact_cas_solver_v1.py",
-   "sha256": "0b20cc1db2bbffb8916042754baeccb7ace43eba4e883c1608734e42d21f4d41",
+   "sha256": "0188aa2eb4a4f2a2211d0a6f44e7e1e1a1027efd69097d80587288a34989cf2a",
    "summary": "Zero-Dependency Exact Symbolic & Algebraic CAS Lane for HLE (`SYMBOLIC_EXACT_CAS_V1`).",
    "symbol_count": 23,
    "symbols": [
@@ -388922,9 +388926,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/instant_swe_skill_store_v1.py",
-   "sha256": "cee193ff64dccaafb63997fe105fd37742fea738798608825258d756c8d53e37",
+   "sha256": "2e0ea4e9435e6d76e88a99fa1f2354f2417a0e40411ff0abb7d8374866fb1502",
    "summary": "External, inspectable, editable, deletable structural SWE repair-skill store.",
-   "symbol_count": 29,
+   "symbol_count": 31,
    "symbols": [
     "SkillStoreError",
     "_abstract_pair",
@@ -388949,7 +388953,7 @@
     "_unify_ast",
     "delete_skill",
     "induce_skill_from_verified_fix",
-    "load_store"
+    "jitrl_advantage"
    ],
    "terms": {
     "abstract_pair": 1,
@@ -388997,7 +389001,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/instant_world_skill_organ_v1.py",
-   "sha256": "06a91ab98b66be0eca1ba921529e45e2215a4bfd3f590df82c78fef75bc61256",
+   "sha256": "8a0cdfdebf84dd806153dac599f05a29d31851c72095f281fa83733fde2e12ee",
    "summary": "Organ 3 + Organ 5: Instant Learning & Continual Skill Compilation Engine.",
    "symbol_count": 8,
    "symbols": [
@@ -395536,25 +395540,29 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/oe_sygus_synthesizer_v1.py",
-   "sha256": "31727e1dfefc207cd405c3970aa9084468d5f2876d9c1ae2be68618989254df0",
+   "sha256": "487e0eaad6f38fc02aaa3cb547226202ba479f752c67328291e3b83dc340fa07",
    "summary": "Unified Multi-Language Observational-Equivalence SyGuS + EUSolver Synthesizer v1.",
-   "symbol_count": 11,
+   "symbol_count": 14,
    "symbols": [
     "Expr",
     "_abstract_expr_template",
+    "_canon_val",
     "_eval_expr",
     "_is_num",
     "_normalize_envs",
     "_sig_atom",
     "_sig_vec",
+    "_synthesize_recursive_catamorphism",
     "abstract_synthesized_repair",
     "emit_expr",
+    "synthesize_compositional_program",
     "synthesize_separating_predicates",
     "synthesize_value_expressions"
    ],
    "terms": {
     "abstract_expr_template": 1,
     "abstract_synthesized_repair": 1,
+    "canon_val": 1,
     "emit_expr": 1,
     "eusolver": 1,
     "eval_expr": 1,
@@ -395567,6 +395575,8 @@
     "sig_atom": 1,
     "sig_vec": 1,
     "sygus": 2,
+    "synthesize_compositional_program": 1,
+    "synthesize_recursive_catamorphism": 1,
     "synthesize_separating_predicates": 1,
     "synthesize_value_expressions": 1,
     "synthesizer": 2,
@@ -400041,7 +400051,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-   "sha256": "01019e573b53494086a6139407a9a5334d43f5619a023f5d55982beb003b946f",
+   "sha256": "9c8a4ed9626665cfacd735c17f8ed6284f3774a16b734db2dbef46e1589c8fa5",
    "summary": "Zero-Model OSWorld 2.1 Policy Provider for BrainOSWorldAgentV8 (0 Neural Weights, 0 VLMs).",
    "symbol_count": 5,
    "symbols": [
@@ -419125,9 +419135,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/semantic_fm_jit_organ_v1.py",
-   "sha256": "a7c3bf3fab9b8ec4871609364c425c3134b351d4946b7697f976d481ff47afbe",
+   "sha256": "1f4273c3697ebaf3979b1a214c231281f25484b90be59c3d92432b9782ddaa5c",
    "summary": "Organ 1 + Organ 2: Zero-Weight Compositional Semantic Compiler (DRT + GraphTM)",
-   "symbol_count": 14,
+   "symbol_count": 15,
    "symbols": [
     "CompositionalDRTCompiler",
     "DiscourseBox",
@@ -419140,6 +419150,7 @@
     "get_or_compile_dialogue_drs",
     "lemma_set",
     "lemmatize_word",
+    "reason_english_passage",
     "refine_qa_with_compositional_drt",
     "taxonomy_categories",
     "tokenize_clean"
@@ -419163,6 +419174,7 @@
     "lemmatize_word": 1,
     "organ": 3,
     "questiondrs": 1,
+    "reason_english_passage": 1,
     "refine_qa_with_compositional_drt": 1,
     "semantic": 2,
     "taxonomy_categories": 1,
@@ -434279,80 +434291,6 @@
    "capability": false,
    "classification": "ORPHAN",
    "executable_entry_point": false,
-   "id": "source:canonical/swe_kernel/causal_twin_solvers_v1.py",
-   "imported_by_count": 0,
-   "kind": "SOURCE_ADDRESSABLE_MODULE",
-   "path": "canonical/swe_kernel/causal_twin_solvers_v1.py",
-   "sha256": "0fc07e8044ccf84e315be9bc187a4be58c5d05c66d436937266fec8b7d5ff7c9",
-   "summary": "Quarantined Public-Suite Symbolic Twin Solvers (`T1`-`T24`) for ARC-AGI-3.",
-   "symbol_count": 83,
-   "symbols": [
-    "_arm_detect_grid_step",
-    "_arm_precheck_and_components",
-    "_arm_rot_vec",
-    "_coupled_find_congruent_pair",
-    "_d4_equiv",
-    "_d4_variants",
-    "_detect_rigid_stencils_and_targets",
-    "_find_dividing_axes",
-    "_find_dividing_axis",
-    "_is_hollow_region",
-    "_make_click_spec",
-    "_make_dir_spec",
-    "_parse_visual_dictionary_layout",
-    "_perm_detect_stride",
-    "_perm_find_all_sxs_tiles",
-    "_perm_find_changed_sxs_squares",
-    "_perm_precheck",
-    "_perm_reconstruct_cycles_cegar",
-    "_solve_macro_palette_slot_layout",
-    "_stencil_8cc_pts",
-    "_t17_detect_magnetic_sig",
-    "_t18_compute_gdist_and_islands",
-    "_t18_detect_origin",
-    "_t18_detect_peg_ferry_sig"
-   ],
-   "terms": {
-    "arc-agi-3": 1,
-    "arm_detect_grid_step": 1,
-    "arm_precheck_and_components": 1,
-    "arm_rot_vec": 1,
-    "causal": 1,
-    "coupled_find_congruent_pair": 1,
-    "d4_equiv": 1,
-    "d4_variants": 1,
-    "find_dividing_axes": 1,
-    "find_dividing_axis": 1,
-    "is_hollow_region": 1,
-    "make_click_spec": 1,
-    "make_dir_spec": 1,
-    "perm_detect_stride": 1,
-    "perm_find_all_sxs_tiles": 1,
-    "perm_find_changed_sxs_squares": 1,
-    "perm_precheck": 1,
-    "perm_reconstruct_cycles_cegar": 1,
-    "public-suite": 1,
-    "quarantined": 1,
-    "solve_macro_palette_slot_layout": 1,
-    "solvers": 2,
-    "symbolic": 1,
-    "t1": 1,
-    "t24": 1,
-    "tank_precheck": 1,
-    "try_articulated_kinematic_arm_twin_solve": 1,
-    "try_bounded_fluid_tank_twin_solve": 1,
-    "try_coupled_sprite_rendezvous_twin_solve": 1,
-    "try_hierarchical_palette_slot_twin_solve": 1,
-    "try_mirror_shape_alignment_twin_solve": 1,
-    "try_permutation_group_twin_solve": 1,
-    "twin": 2,
-    "v1": 1
-   }
-  },
-  {
-   "capability": false,
-   "classification": "ORPHAN",
-   "executable_entry_point": false,
    "id": "source:canonical/swe_kernel/cegis_semantic_synthesizer_v1.py",
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
@@ -435104,7 +435042,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/container_swe_patch_solver_v1.py",
-   "sha256": "9c2e9035d600a9f9e539b3d16f3daeb4886b8a1cc15d119b2cb7a2633e4aed43",
+   "sha256": "e5f1070ad483732edfb789aaada0389dadf1bd5d9d62ddcb39f1cb59ff675174",
    "summary": "Container-native zero-LLM Python SWE patch solver backed by ContainerExecBridge.",
    "symbol_count": 10,
    "symbols": [
@@ -435271,7 +435209,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/cow_angelic_zygote_v1.py",
-   "sha256": "307946e6ab0321d3cfc327d4901c272b31cd7454f2e2b6c9415b4af5471b6bdb",
+   "sha256": "a366597a311a6ccfe883749b8a5bfe0f466d1e480c5ea6aba58dae5897729257",
    "summary": "Copy-on-Write Prewarmed Pytest Zygote Server, Angelic Branch Inversion,",
    "symbol_count": 23,
    "symbols": [
@@ -436004,9 +435942,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/e_stitch_semantic_generalizer_v1.py",
-   "sha256": "48a36bb0796b4435f66f22f3e38d89641d965db97ac5981996ac56ed9e19a106",
+   "sha256": "e4861d9723eba63bb5638a5f56ae4b5e5c838e3be30d63423b619aac9c95b6b7",
    "summary": "Variable-Arity Semantic-IR Plotkin LGG, E-Stitch Library Compression,",
-   "symbol_count": 41,
+   "symbol_count": 46,
    "symbols": [
     "IRNode",
     "SemanticEditRule",
@@ -436018,10 +435956,12 @@
     "_compute_copy_alias_map",
     "_diff_stmt_blocks",
     "_egraph_canonicalize_stmt_seq",
+    "_extract_minimal_subtree_deltas",
     "_git_cmd",
     "_infer_hole_type",
     "_instantiate_seq",
     "_ir_free_names",
+    "_ir_structural_sig",
     "_is_ancestor",
     "_is_pure_copy_assign",
     "_iter_stmt_block_paths",
@@ -436029,9 +435969,7 @@
     "_op_name",
     "_resolve_stmt_block_path",
     "_rewrite_ir_names",
-    "_run_python_witness",
-    "anti_unify_semantic_witnesses",
-    "apply_semantic_edit_rule_to_source"
+    "_run_python_witness"
    ],
    "terms": {
     "align_ir_sequences": 1,
@@ -436686,7 +436624,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/first_principles_mental_cegis_v1.py",
-   "sha256": "fc412f6d52fc191377a2ac7d58203948d51c8dbde1dc6e28783392ae470149ad",
+   "sha256": "044ea3a3d362313c6267636767170725f974a791d77ef3f387928317ec4e6261",
    "summary": "First-Principles Program & Environment Understanding Engine (V1).",
    "symbol_count": 31,
    "symbols": [
@@ -438707,10 +438645,11 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/minimal_arc3_agent_v1.py",
-   "sha256": "6c0c4540a42a846a7471db8ecff37c1da017c1ff4f15963037f7b7080db829c3",
+   "sha256": "2bd8eafb741628546f129ba9ab45fb44c7f4757a7c60b18aecd714e5c496ef6f",
    "summary": "Minimal Epistemic Core ARC-AGI-3 Agent v3 — Object-Centric Active Moore-Machine World Model.",
-   "symbol_count": 10,
+   "symbol_count": 11,
    "symbols": [
+    "ErrorAwareActiveMealyLearner",
     "GamePrior",
     "MinimalArc3Agent",
     "ObjectWorldModel",
@@ -438733,6 +438672,7 @@
     "detect_broken_symmetry_mask": 1,
     "detect_grid_stride": 1,
     "epistemic": 1,
+    "errorawareactivemealylearner": 1,
     "extract_diff_components": 1,
     "extract_regions": 1,
     "gameprior": 1,
@@ -438756,7 +438696,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/minimal_epistemic_core_v1.py",
-   "sha256": "346628edced68b63eed2162b08ffd6b32dba39861f014c1e6fd22e35d1cb7106",
+   "sha256": "1458d540ac1bb7ea9a680facbc11c78cbf7ef8b449758b5fa104db5aa7f4dc65",
    "summary": "Minimal Epistemic Core v1 — Zero-Neural Jobs 1 + 2 + 3 + 4a + 5a in one lean engine.",
    "symbol_count": 13,
    "symbols": [
@@ -444332,7 +444272,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/unified_epistemic_portfolio_v1.py",
-   "sha256": "81bb83f933b8123d3bf0f5e435d811e0706875f9b28a84884c2783e6e45b93e2",
+   "sha256": "6f9f8c83dba6b97a3c2b29a8ecce9ceb47e4051d2152d6c23df2c52d839e40c2",
    "summary": "Unified Epistemic Portfolio & Multi-Organ Runtime Spine (`K3 = 0`) — v1.",
    "symbol_count": 47,
    "symbols": [
@@ -444404,7 +444344,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/unified_fast_spine_v1.py",
-   "sha256": "b0787c6a1b5b7f81d41c9f1924be464e2095057d9a2a44597e26bbcc5b1b687d",
+   "sha256": "a39690ec13669e50d1d4d28ce8b6690f4f30b72e6afd92acd28d2f13d4a39aa2",
    "summary": "Unified Fast Spine v1 — Elon's Law Unification of Brain's Verified Zero-Model Fast Organs.",
    "symbol_count": 20,
    "symbols": [

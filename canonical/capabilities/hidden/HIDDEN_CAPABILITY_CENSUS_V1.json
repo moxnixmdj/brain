@@ -16,20 +16,28 @@
    "cli": 1,
    "contract": 0
   },
+  "canonical/eval": {
+   "cli": 1,
+   "contract": 0
+  },
+  "canonical/evaluation": {
+   "cli": 2,
+   "contract": 0
+  },
   "canonical/experiments": {
    "cli": 2,
    "contract": 0
   },
   "canonical/runtime": {
-   "cli": 76,
-   "contract": 37
+   "cli": 82,
+   "contract": 48
   },
   "canonical/swe_kernel": {
-   "cli": 94,
+   "cli": 101,
    "contract": 0
   },
   "canonical/tools": {
-   "cli": 331,
+   "cli": 382,
    "contract": 0
   },
   "execution_guard": {
@@ -58,19 +66,19 @@
   }
  },
  "counts": {
-  "cli": 1197,
-  "contract": 313,
-  "declared": 863,
+  "cli": 1264,
+  "contract": 335,
+  "declared": 874,
   "declared_by_capability_id": 19,
-  "files": 3485,
-  "hidden_executable": 628,
-  "library": 1924,
+  "files": 3646,
+  "hidden_executable": 706,
+  "library": 1997,
   "self_described": 6,
   "tests": 45,
-  "unparseable": 6
+  "unparseable": 5
  },
- "declared_ids_seen": 2479,
- "digest": "a772c960e7866a4a1c0ec4c1483663564567e22328d34e4791b860d53fec4903",
+ "declared_ids_seen": 2490,
+ "digest": "4657dc20a222da681bf3b9090e506edf8f4c217f7f4a5f7c996c703649406e8b",
  "hidden": [
   {
    "bytes": 31118,
@@ -168,7 +176,7 @@
    ]
   },
   {
-   "bytes": 10613,
+   "bytes": 11262,
    "declared_capability_id": "software_repair_crossfile_choreograph_v1.py",
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -186,7 +194,7 @@
    ],
    "kind": "cli",
    "path": "canonical/tools/invalidation_enforcement_v1.py",
-   "sha256": "ee9c76ef4e7c22e6387879c50601759abee34c102158a817d6a07e986b3a37ba",
+   "sha256": "92d7a3f13dc82865d69dcf54e4555ac7dd0701d1d7a5b38831f7d4675ad7434c",
    "signals": [
     "evidence",
     "json_stdout",
@@ -332,7 +340,60 @@
    ]
   },
   {
-   "bytes": 43372,
+   "bytes": 64628,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Wave 40 \u2014 `FRONTIER_BENCH_V1`: a held-out, oracle-judged capability benchmark.",
+   "entrypoint": "main",
+   "id": "canonical.evaluation.frontier_bench_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "canonical",
+    "dataclasses",
+    "hashlib",
+    "json",
+    "pathlib",
+    "random",
+    "re",
+    "shutil",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "textwrap",
+    "time",
+    "typing",
+    "zipfile"
+   ],
+   "kind": "cli",
+   "path": "canonical/evaluation/frontier_bench_v1.py",
+   "sha256": "e9680eb5fe33b796502ca8ae8508516aa080cb41aaaced278879810d07d5f5df",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "frontier",
+    "bench",
+    "wave",
+    "held",
+    "out",
+    "oracle",
+    "judged",
+    "capability",
+    "benchmark"
+   ]
+  },
+  {
+   "bytes": 57138,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -347,7 +408,9 @@
     "hashlib",
     "json",
     "os",
+    "pathlib",
     "re",
+    "shlex",
     "shutil",
     "subprocess",
     "sys",
@@ -357,7 +420,7 @@
    ],
    "kind": "cli",
    "path": "canonical/runtime/a_refusal_is_a_specification_v1.py",
-   "sha256": "afa95f56173565ac4b3f0346a01a01a3ba26b64e399c5b308dc76da9f1cd8009",
+   "sha256": "f6075f65e131f3e8e857456070d8c892f9eed6c82a2e9b526da915be45f444fa",
    "signals": [
     "evidence",
     "json_stdout",
@@ -422,7 +485,7 @@
    ]
   },
   {
-   "bytes": 148071,
+   "bytes": 358947,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -439,16 +502,20 @@
     "json",
     "marshal",
     "math",
+    "mmap",
     "os",
     "pathlib",
     "re",
     "shutil",
+    "sqlite3",
+    "subprocess",
     "sys",
+    "time",
     "typing"
    ],
    "kind": "cli",
    "path": "canonical/runtime/brain_unified_model_v1.py",
-   "sha256": "96138a1a2e45b7ffc06e3f2c6d42d6ca37bf0770591f3670964c9dd00b855097",
+   "sha256": "ef7a05548ec2b50ec0e6687d887b4cb779cec10edbbb8cbc2223661a03e541db",
    "signals": [
     "evidence",
     "json_stdout",
@@ -567,7 +634,7 @@
    ]
   },
   {
-   "bytes": 131246,
+   "bytes": 199936,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -585,6 +652,7 @@
     "hashlib",
     "importlib",
     "json",
+    "math",
     "os",
     "pathlib",
     "re",
@@ -595,7 +663,7 @@
    ],
    "kind": "cli",
    "path": "canonical/runtime/creature_runtime_v1.py",
-   "sha256": "71b0fd1f044f2f7dcf0d0a507804c443f5f5c67ed6fec2ea6550a764c01b0378",
+   "sha256": "f41f8a6a38555d2421d4913429f3d97cdf42259f839798bad8eea49ff7f0823c",
    "signals": [
     "evidence",
     "json_stdout",
@@ -656,6 +724,116 @@
     "decide",
     "sentence",
     "binds"
+   ]
+  },
+  {
+   "bytes": 168947,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Frontier Seven-Move Unified Runtime Substrate (`K3 = 0`, `$0` spend, Elon-Law Minimalism).",
+   "entrypoint": "run",
+   "id": "canonical.runtime.frontier_seven_moves_runtime_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "canonical",
+    "collections",
+    "copy",
+    "dataclasses",
+    "hashlib",
+    "heapq",
+    "importlib",
+    "intake",
+    "json",
+    "marshal",
+    "math",
+    "os",
+    "pathlib",
+    "pickle",
+    "re",
+    "shutil",
+    "signal",
+    "sqlite3",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time"
+   ],
+   "kind": "contract",
+   "path": "canonical/runtime/frontier_seven_moves_runtime_v1.py",
+   "sha256": "6985aa189eb0432051f2697a2c30189913eb5c31d35eb0f1cf5f4604d7d436d3",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "frontier",
+    "seven",
+    "moves",
+    "runtime",
+    "move",
+    "unified",
+    "substrate",
+    "spend",
+    "elon",
+    "law",
+    "minimalism"
+   ]
+  },
+  {
+   "bytes": 170840,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Futamura \"Compile Away the Frontier\" Unified Leapfrog Kernel (`K3 = 0`).",
+   "entrypoint": "run",
+   "id": "canonical.runtime.futamura_leapfrog_kernel_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "canonical",
+    "collections",
+    "copy",
+    "dataclasses",
+    "hashlib",
+    "json",
+    "math",
+    "os",
+    "pathlib",
+    "random",
+    "re",
+    "sys",
+    "time",
+    "typing"
+   ],
+   "kind": "contract",
+   "path": "canonical/runtime/futamura_leapfrog_kernel_v1.py",
+   "sha256": "ce593e90204393a242b84c315cb35d5cdc3951fb929931ded683904af1f794d8",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "futamura",
+    "leapfrog",
+    "kernel",
+    "compile",
+    "away",
+    "frontier",
+    "unified"
    ]
   },
   {
@@ -759,7 +937,7 @@
    ]
   },
   {
-   "bytes": 76764,
+   "bytes": 76656,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -794,7 +972,7 @@
    ],
    "kind": "cli",
    "path": "canonical/runtime/verifier_falsification_v1.py",
-   "sha256": "eb08b91ba9fd3b88bae0acb63071ee1a8cf0a6d32ff0df46c4fb17bc276fcaa1",
+   "sha256": "7d3cd26270df4c9be034f2ba6db26bfbd947408f8cc1429f0f23b2a716555cf7",
    "signals": [
     "evidence",
     "json_stdout",
@@ -915,7 +1093,66 @@
    ]
   },
   {
-   "bytes": 109640,
+   "bytes": 269593,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Wave 53 & Wave 54: Unified Capability Bus, Safe-Transfer E-Stitch + STRATA,",
+   "entrypoint": "main",
+   "id": "canonical.runtime.wave53_54_unified_capability_bus_and_leapfrog_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "asyncio",
+    "builtins",
+    "canonical",
+    "collections",
+    "copy",
+    "dataclasses",
+    "hashlib",
+    "importlib",
+    "inspect",
+    "json",
+    "math",
+    "os",
+    "pathlib",
+    "re",
+    "shutil",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "textwrap",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/runtime/wave53_54_unified_capability_bus_and_leapfrog_v1.py",
+   "sha256": "60561b596b9c6f8a2951fee406133727090ec4f3cf2bef0583ee912e1ca499e2",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "wave53",
+    "unified",
+    "capability",
+    "bus",
+    "leapfrog",
+    "wave",
+    "safe",
+    "transfer",
+    "stitch",
+    "strata"
+   ]
+  },
+  {
+   "bytes": 110709,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -943,7 +1180,7 @@
    ],
    "kind": "cli",
    "path": "canonical/swe_kernel/autonomous_awake_loop_v1.py",
-   "sha256": "5a580f290e473d5ceb7f93d7ea8b06733a7506011eca4e43826a35794ad7e40b",
+   "sha256": "cc738d10f3f21aad20f762d4fa8b4a5bc2b5928728ae2c15427ea50e6670c2c6",
    "signals": [
     "evidence",
     "json_stdout",
@@ -1148,6 +1385,65 @@
    ]
   },
   {
+   "bytes": 441016,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Unified Fast Spine v1 \u2014 Elon's Law Unification of Brain's Verified Zero-Model Fast Organs.",
+   "entrypoint": "main",
+   "id": "canonical.swe_kernel.unified_fast_spine_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "canonical",
+    "collections",
+    "copy",
+    "datetime",
+    "difflib",
+    "hashlib",
+    "importlib",
+    "json",
+    "math",
+    "os",
+    "pathlib",
+    "re",
+    "shutil",
+    "signal",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time",
+    "typing",
+    "zlib"
+   ],
+   "kind": "cli",
+   "path": "canonical/swe_kernel/unified_fast_spine_v1.py",
+   "sha256": "a39690ec13669e50d1d4d28ce8b6690f4f30b72e6afd92acd28d2f13d4a39aa2",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "unified",
+    "fast",
+    "spine",
+    "elon",
+    "law",
+    "unification",
+    "brain",
+    "verified",
+    "zero",
+    "model",
+    "organs"
+   ]
+  },
+  {
    "bytes": 37300,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -1303,7 +1599,148 @@
    ]
   },
   {
-   "bytes": 24438,
+   "bytes": 34257,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Enroll every measured capability into the one registry the brain dispatches from, and *prove the",
+   "entrypoint": "main",
+   "id": "canonical.tools.capability_enroll_certified_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "hashlib",
+    "importlib",
+    "json",
+    "pathlib",
+    "random",
+    "re",
+    "subprocess",
+    "sys",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/capability_enroll_certified_v1.py",
+   "sha256": "71449eb8286d1d042a01dc27b9d129f94df0e1a80709d9ebfcfb6a9fb90db114",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "capability",
+    "enroll",
+    "certified",
+    "every",
+    "measured",
+    "one",
+    "registry",
+    "brain",
+    "dispatches",
+    "prove"
+   ]
+  },
+  {
+   "bytes": 25711,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "The enrollment gate: why 146 dispatch rows and 9 certified capabilities are not yet one system.",
+   "entrypoint": "main",
+   "id": "canonical.tools.capability_enrollment_gate_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "json",
+    "pathlib",
+    "sys",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/capability_enrollment_gate_v1.py",
+   "sha256": "25985df41eb150ad78b80443344792f973982ff919371d62f8f73c32eae87ca6",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "capability",
+    "enrollment",
+    "gate",
+    "dispatch",
+    "rows",
+    "certified",
+    "capabilities",
+    "not",
+    "yet",
+    "one",
+    "system"
+   ]
+  },
+  {
+   "bytes": 22161,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "What this repository can actually claim about its own capabilities \u2014 read from the tree, not from memory.",
+   "entrypoint": "main",
+   "id": "canonical.tools.capability_inventory_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "datetime",
+    "hashlib",
+    "json",
+    "pathlib",
+    "re",
+    "subprocess",
+    "sys",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/capability_inventory_v1.py",
+   "sha256": "7fd4ef15e78069cc9ffc966d6d0e99da40ce38f0332758d9c2b0a43ac3bbca28",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "capability",
+    "inventory",
+    "repository",
+    "actually",
+    "claim",
+    "about",
+    "own",
+    "capabilities",
+    "read",
+    "tree",
+    "not",
+    "memory"
+   ]
+  },
+  {
+   "bytes": 26007,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -1325,7 +1762,7 @@
    ],
    "kind": "cli",
    "path": "canonical/tools/domain_atlas_v1.py",
-   "sha256": "70e3acfe107964a41230f15f5c37b6ec4cbe81c0becab093f3c888a0ce6cda4b",
+   "sha256": "bb89a87641cb959d0a8db56b5d1dff5ee8be91ce52204dea9814fea14044564a",
    "signals": [
     "evidence",
     "json_stdout",
@@ -1441,6 +1878,56 @@
     "row",
     "currently",
     "reach"
+   ]
+  },
+  {
+   "bytes": 42089,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Re-runnable producer for the instant-learning claim: same engine, three store arms.",
+   "entrypoint": "main",
+   "id": "canonical.tools.instant_learning_seeded_store_ablation_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "contextlib",
+    "hashlib",
+    "json",
+    "pathlib",
+    "shutil",
+    "subprocess",
+    "sys",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/instant_learning_seeded_store_ablation_v1.py",
+   "sha256": "0b1254a78358d5c37d7516b00b41fdbb86b0c65dc0ad0c789dea19357702387f",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "instant",
+    "learning",
+    "seeded",
+    "store",
+    "ablation",
+    "runnable",
+    "producer",
+    "claim",
+    "same",
+    "engine",
+    "three",
+    "arms"
    ]
   },
   {
@@ -2406,7 +2893,7 @@
    ]
   },
   {
-   "bytes": 68227,
+   "bytes": 123658,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -2419,15 +2906,18 @@
     "canonical",
     "hashlib",
     "json",
+    "marshal",
+    "os",
     "pathlib",
     "re",
     "sys",
+    "time",
     "typing",
     "warnings"
    ],
    "kind": "cli",
    "path": "canonical/runtime/compile_brain_unified_model_v1.py",
-   "sha256": "71fe16e153e8cae47f4d6caa60afe858cf30974d3cd885ca05e74b5264b2e046",
+   "sha256": "809cf25cb8beaec6077a79a9ce675421dd27d0e0928d21b0eeb04321cb26e4ff",
    "signals": [
     "evidence",
     "json_stdout",
@@ -2630,7 +3120,49 @@
    ]
   },
   {
-   "bytes": 84014,
+   "bytes": 26851,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "A real kernel isolation boundary, and the probes that measure it.",
+   "entrypoint": "main",
+   "id": "canonical.runtime.os_isolation_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "canonical",
+    "json",
+    "os",
+    "pathlib",
+    "shutil",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/runtime/os_isolation_v1.py",
+   "sha256": "a5b11fa5a5aae0cef49d11ea0373b050845fd2f82a3098e98062d3f898a86db7",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "isolation",
+    "real",
+    "kernel",
+    "boundary",
+    "probes",
+    "measure"
+   ]
+  },
+  {
+   "bytes": 393977,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -2644,16 +3176,19 @@
     "dataclasses",
     "hashlib",
     "importlib",
+    "intake",
     "json",
     "math",
+    "os",
     "pathlib",
     "re",
+    "tempfile",
     "typing",
     "warnings"
    ],
    "kind": "cli",
    "path": "canonical/runtime/unified_hidden_capability_federation_v1.py",
-   "sha256": "706658ca4dd0853bca78d6678b4fab7c82a4f6995d0482390f13f1a499a40083",
+   "sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
    "signals": [
     "evidence",
     "measured",
@@ -2798,6 +3333,66 @@
     "bootstrap",
     "path",
     "item"
+   ]
+  },
+  {
+   "bytes": 173095,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "E-graph equality-saturation optimizer, systems concurrency transformer, deductive code/test synthesizer, and structural refactor/git writer.",
+   "entrypoint": "main",
+   "id": "canonical.swe_kernel.egraph_and_deductive_synthesizer_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "canonical",
+    "copy",
+    "dataclasses",
+    "hashlib",
+    "hypothesis",
+    "importlib",
+    "json",
+    "os",
+    "pathlib",
+    "re",
+    "shutil",
+    "sys",
+    "tempfile",
+    "textwrap",
+    "time",
+    "types",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/swe_kernel/egraph_and_deductive_synthesizer_v1.py",
+   "sha256": "6834c024cf4a05ba6f62c1070fdecee48247808c5052a760c37c6cda45d36415",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "egraph",
+    "deductive",
+    "synthesizer",
+    "graph",
+    "equality",
+    "saturation",
+    "optimizer",
+    "systems",
+    "concurrency",
+    "transformer",
+    "code",
+    "test",
+    "structural",
+    "refactor",
+    "git",
+    "writer"
    ]
   },
   {
@@ -3039,7 +3634,7 @@
    ]
   },
   {
-   "bytes": 114714,
+   "bytes": 115749,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -3065,7 +3660,7 @@
    ],
    "kind": "cli",
    "path": "canonical/swe_kernel/residual_wall_closers_v1.py",
-   "sha256": "bcdcf8536c558b5083e78ea2305fbfb6c67c1c9aa571cdaf43e2522eb9935ea3",
+   "sha256": "2bf5145e459dea7b4ac6104f64f3e6113ed6e13cef5d1a9733f95ba6718e5947",
    "signals": [
     "evidence",
     "json_stdout",
@@ -3135,7 +3730,7 @@
    ]
   },
   {
-   "bytes": 87524,
+   "bytes": 88596,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -3165,7 +3760,7 @@
    ],
    "kind": "cli",
    "path": "canonical/swe_kernel/the_environment_broker_v1.py",
-   "sha256": "372dc0904dfe304cf4ab414a1eee530caea80815e3d7c701b4fe9478dcbbdb4b",
+   "sha256": "e81082a5360247dbfa540b0cf66c11b792f577863897058c966f97e61b446211",
    "signals": [
     "evidence",
     "json_stdout",
@@ -3608,6 +4203,51 @@
     "invariance",
     "tested",
     "lever"
+   ]
+  },
+  {
+   "bytes": 15613,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "The composition fabric of this repository: what is actually connected to what, derived on every run.",
+   "entrypoint": "main",
+   "id": "canonical.tools.capability_fabric_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "collections",
+    "hashlib",
+    "json",
+    "pathlib",
+    "re",
+    "subprocess",
+    "sys",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/capability_fabric_v1.py",
+   "sha256": "3c48febbeeb7643db3e57eb4ba9c59fd0c099e221a3d677588dc1ed38c08c359",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "capability",
+    "fabric",
+    "composition",
+    "repository",
+    "actually",
+    "connected",
+    "derived",
+    "every",
+    "run"
    ]
   },
   {
@@ -4666,6 +5306,46 @@
    ]
   },
   {
+   "bytes": 9591,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Selective-risk evaluator: report coverage AND error, or report nothing.",
+   "entrypoint": "main",
+   "id": "canonical.tools.selective_risk_eval_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "json",
+    "pathlib",
+    "sys",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/selective_risk_eval_v1.py",
+   "sha256": "c1d50cf74ec1bf46d88b1699d731c9669f4b7c4025e5ff1607dc63719b8397ea",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "selective",
+    "risk",
+    "eval",
+    "evaluator",
+    "report",
+    "coverage",
+    "error",
+    "nothing"
+   ]
+  },
+  {
    "bytes": 27358,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -4724,7 +5404,48 @@
    ]
   },
   {
-   "bytes": 120608,
+   "bytes": 12540,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Turn a committed benchmark report into a receipt that cannot overstate itself.",
+   "entrypoint": "main",
+   "id": "canonical.tools.swe_pro_v2_run_receipt_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "json",
+    "pathlib",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/swe_pro_v2_run_receipt_v1.py",
+   "sha256": "6c957a32381c627f8f1545891f1e5bc6f1d59c02f1e8a7da211a1d324cd1b67e",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "swe",
+    "pro",
+    "run",
+    "receipt",
+    "turn",
+    "committed",
+    "benchmark",
+    "report",
+    "cannot",
+    "overstate",
+    "itself"
+   ]
+  },
+  {
+   "bytes": 121492,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -4755,7 +5476,7 @@
    ],
    "kind": "cli",
    "path": "canonical/tools/the_assertion_is_the_demand_v1.py",
-   "sha256": "b10b311d690103c1ae546484961ca661e9896b7db378de728d5299fa2027ad12",
+   "sha256": "8898314e5493ea6f1ee8671b17f5b8270deb01b1b47c1f881905d48f0ba0ee12",
    "signals": [
     "evidence",
     "json_stdout",
@@ -4926,7 +5647,7 @@
    ]
   },
   {
-   "bytes": 141611,
+   "bytes": 142485,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -4954,7 +5675,7 @@
    ],
    "kind": "cli",
    "path": "canonical/tools/the_guide_is_an_action_grammar_v1.py",
-   "sha256": "44037b4ac708f6f52cefddba1707472a8b2a765aa3684403862f355668475512",
+   "sha256": "dcd14d0e0bb8e1cbdad557cea7ecc18c911f5b14ee42589f101663430d4d1e16",
    "signals": [
     "json_stdout",
     "measured",
@@ -5019,7 +5740,7 @@
    ]
   },
   {
-   "bytes": 145557,
+   "bytes": 146417,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -5045,7 +5766,7 @@
    ],
    "kind": "cli",
    "path": "canonical/tools/the_relation_is_read_from_the_failing_run_v1.py",
-   "sha256": "657d7966d445e653a0db15f568e30c12e7758d5a3e0f2f5b312b637d3784b90c",
+   "sha256": "01f352910916ac31a0b1e4757cc6d5f6e1d4a07ec5dd9af75899302670a456a8",
    "signals": [
     "evidence",
     "json_stdout",
@@ -5118,7 +5839,7 @@
    ]
   },
   {
-   "bytes": 151422,
+   "bytes": 153882,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -5151,7 +5872,7 @@
    ],
    "kind": "cli",
    "path": "canonical/tools/the_right_question_is_an_experiment_v1.py",
-   "sha256": "dddee8a20f5bccc4f6798cf48f44ee642da94cc182435682eb370becc1213413",
+   "sha256": "e3f3e320e18d90e691c9e296efd7959e3a55c16e8e6837254db3c5c15a21d125",
    "signals": [
     "json_stdout",
     "measured",
@@ -5172,7 +5893,7 @@
    ]
   },
   {
-   "bytes": 14395,
+   "bytes": 14800,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -5191,7 +5912,7 @@
    ],
    "kind": "cli",
    "path": "canonical/tools/weight_space_fuel_v1.py",
-   "sha256": "393f802075b2436352356e80605f5feb538c7171002e2b324b4b62b89a6e5aad",
+   "sha256": "14476aedcf47809406e0150640bf8ee71705a7fe6b590b0ed42ec22a463c0303",
    "signals": [
     "evidence",
     "json_stdout",
@@ -5582,6 +6303,52 @@
    ]
   },
   {
+   "bytes": 17826,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Move 6 / Play 6 v2 \u2014 Apartness-Guided Distinguishing Tuple Mutation Gate (`adversarial_mutation_admission_gate_v2`).",
+   "entrypoint": "run",
+   "id": "canonical.runtime.adversarial_mutation_admission_gate_v2.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "canonical",
+    "glob",
+    "hashlib",
+    "importlib",
+    "json",
+    "os",
+    "pathlib",
+    "signal",
+    "sys",
+    "typing"
+   ],
+   "kind": "contract",
+   "path": "canonical/runtime/adversarial_mutation_admission_gate_v2.py",
+   "sha256": "b3250a8582cf720cc09b30210591b529198c59211def77e4b3a22d20bb3134b2",
+   "signals": [
+    "json_stdout",
+    "receipt",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "adversarial",
+    "mutation",
+    "admission",
+    "gate",
+    "move",
+    "play",
+    "apartness",
+    "guided",
+    "distinguishing",
+    "tuple"
+   ]
+  },
+  {
    "bytes": 38274,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -5876,6 +6643,53 @@
     "life",
     "makes",
     "prefer"
+   ]
+  },
+  {
+   "bytes": 36734,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Play A \u2014 Witness-Conditioned `AstDiscrTree` & Rubin Counterfactual Utility Router (`K3 = 0`).",
+   "entrypoint": "run",
+   "id": "canonical.runtime.counterfactual_discr_tree_skill_router_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "canonical",
+    "collections",
+    "dataclasses",
+    "hashlib",
+    "json",
+    "pathlib",
+    "statistics",
+    "sys",
+    "time",
+    "typing"
+   ],
+   "kind": "contract",
+   "path": "canonical/runtime/counterfactual_discr_tree_skill_router_v1.py",
+   "sha256": "652e3b974a026ca74646f5810687392ec3b141da908bf61d035c03cfe109dc42",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "receipt",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "counterfactual",
+    "discr",
+    "tree",
+    "skill",
+    "router",
+    "play",
+    "witness",
+    "conditioned",
+    "astdiscrtree",
+    "rubin",
+    "utility"
    ]
   },
   {
@@ -6333,6 +7147,115 @@
    ]
   },
   {
+   "bytes": 272552,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Universal Epistemic Kernel v1 \u2014 ONE minimal, zero-LLM, zero-weight algorithm",
+   "entrypoint": "main",
+   "id": "canonical.runtime.universal_epistemic_kernel_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "canonical",
+    "concurrent",
+    "copy",
+    "csv",
+    "dataclasses",
+    "difflib",
+    "hashlib",
+    "http",
+    "json",
+    "os",
+    "pathlib",
+    "re",
+    "shlex",
+    "shutil",
+    "sqlite3",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "textwrap",
+    "time",
+    "typing",
+    "urllib"
+   ],
+   "kind": "cli",
+   "path": "canonical/runtime/universal_epistemic_kernel_v1.py",
+   "sha256": "6c57afaab9895fc4a102188f6e54bcca7330950d8f561939465c45f9fdb6539d",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "universal",
+    "epistemic",
+    "kernel",
+    "one",
+    "minimal",
+    "zero",
+    "llm",
+    "weight",
+    "algorithm"
+   ]
+  },
+  {
+   "bytes": 24483,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Play B \u2014 Zero-Screenshot 3-Tier Causal Ladder & Pre-Verified CDP/A11y Action Cache (`K3 = 0`).",
+   "entrypoint": "run",
+   "id": "canonical.runtime.verified_zero_screenshot_action_cache_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "base64",
+    "canonical",
+    "dataclasses",
+    "hashlib",
+    "io",
+    "json",
+    "pathlib",
+    "re",
+    "sqlite3",
+    "statistics",
+    "sys",
+    "tempfile",
+    "time",
+    "typing",
+    "zipfile"
+   ],
+   "kind": "contract",
+   "path": "canonical/runtime/verified_zero_screenshot_action_cache_v1.py",
+   "sha256": "6bd5c9a473162d14f689aa3007177eebf8d1c88b15cf5a5aafe8bd352475007c",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "verified",
+    "zero",
+    "screenshot",
+    "action",
+    "cache",
+    "play",
+    "tier",
+    "causal",
+    "ladder",
+    "pre",
+    "cdp",
+    "a11y"
+   ]
+  },
+  {
    "bytes": 20576,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -6776,65 +7699,6 @@
    ]
   },
   {
-   "bytes": 170572,
-   "declared_capability_id": null,
-   "declared_inputs": [],
-   "declared_result_fields": [],
-   "doc": "E-graph equality-saturation optimizer, systems concurrency transformer, deductive code/test synthesizer, and structural refactor/git writer.",
-   "entrypoint": "main",
-   "id": "canonical.swe_kernel.egraph_and_deductive_synthesizer_v1.hidden.v1",
-   "imports": [
-    "__future__",
-    "ast",
-    "canonical",
-    "copy",
-    "dataclasses",
-    "hashlib",
-    "hypothesis",
-    "importlib",
-    "json",
-    "os",
-    "pathlib",
-    "re",
-    "shutil",
-    "sys",
-    "tempfile",
-    "textwrap",
-    "time",
-    "types",
-    "typing"
-   ],
-   "kind": "cli",
-   "path": "canonical/swe_kernel/egraph_and_deductive_synthesizer_v1.py",
-   "sha256": "7ba8749974c49bb7b4012ebf391ab5ffda6faa924c14a95b58de03ab1ef81c88",
-   "signals": [
-    "evidence",
-    "json_stdout",
-    "measured",
-    "refusal",
-    "sha256",
-    "verification"
-   ],
-   "triggers": [
-    "egraph",
-    "deductive",
-    "synthesizer",
-    "graph",
-    "equality",
-    "saturation",
-    "optimizer",
-    "systems",
-    "concurrency",
-    "transformer",
-    "code",
-    "test",
-    "structural",
-    "refactor",
-    "git",
-    "writer"
-   ]
-  },
-  {
    "bytes": 15674,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -7273,6 +8137,57 @@
    ]
   },
   {
+   "bytes": 37908,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Does one experience help on the *next* repair? Measured on real commits, with an empty-store arm.",
+   "entrypoint": "main",
+   "id": "canonical.swe_kernel.single_experience_transfer_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "canonical",
+    "copy",
+    "dataclasses",
+    "hashlib",
+    "json",
+    "pathlib",
+    "subprocess",
+    "sys",
+    "textwrap",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/swe_kernel/single_experience_transfer_v1.py",
+   "sha256": "ae355990b735863ace1d253780fc0343eb270e7d232ab1e0a597068723477ca9",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "receipt",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "single",
+    "experience",
+    "transfer",
+    "one",
+    "help",
+    "next",
+    "repair",
+    "measured",
+    "real",
+    "commits",
+    "empty",
+    "store",
+    "arm"
+   ]
+  },
+  {
    "bytes": 21115,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -7312,7 +8227,7 @@
    ]
   },
   {
-   "bytes": 24400,
+   "bytes": 25267,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -7331,7 +8246,7 @@
    ],
    "kind": "cli",
    "path": "canonical/swe_kernel/skill_recheck_v1.py",
-   "sha256": "aa6540e2fa2c506a2a9cf14a3cd14ecb55efbcadeecbc3dd0bfb4ad6d69d23d7",
+   "sha256": "5ef1af35d42f8b24d6df2aa669416ce4cf8a4543d0422a810df95629284a46bb",
    "signals": [
     "evidence",
     "json_stdout",
@@ -7612,6 +8527,85 @@
     "whether",
     "they",
     "compose"
+   ]
+  },
+  {
+   "bytes": 23795,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Structured morphism abstraction: the smallest change that makes a learned repair transfer.",
+   "entrypoint": "main",
+   "id": "canonical.swe_kernel.structured_morphism_abstraction_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "dataclasses",
+    "json",
+    "pathlib",
+    "sys",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/swe_kernel/structured_morphism_abstraction_v1.py",
+   "sha256": "e6643df3f5a06ae41ef8480726be514ea66257c37103f3ceb1e0df5957c7e638",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "structured",
+    "morphism",
+    "abstraction",
+    "smallest",
+    "change",
+    "makes",
+    "learned",
+    "repair",
+    "transfer"
+   ]
+  },
+  {
+   "bytes": 14045,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Honest Local SWE Harness (`swe_bench_local_harness_v1`).",
+   "entrypoint": "main",
+   "id": "canonical.swe_kernel.swe_bench_local_harness_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "json",
+    "pathlib",
+    "shutil",
+    "tempfile",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/swe_kernel/swe_bench_local_harness_v1.py",
+   "sha256": "ef4860121d7641809dcc529eea0e611433886b7aadcaac8b6eccf473b1573087",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "refusal",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "swe",
+    "bench",
+    "local",
+    "harness",
+    "honest"
    ]
   },
   {
@@ -8006,6 +9000,54 @@
     "know",
     "never",
     "asked"
+   ]
+  },
+  {
+   "bytes": 11677,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Play 1, step 1: derive adapters from a module's own AST and its own test, and keep only",
+   "entrypoint": "main",
+   "id": "canonical.tools.ast_adapter_derivation_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "hashlib",
+    "json",
+    "pathlib",
+    "re",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/ast_adapter_derivation_v1.py",
+   "sha256": "a2c249091b765585d518bfb96f23690acc9e577d9188e60efa605f3394c7bd28",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "receipt",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "ast",
+    "adapter",
+    "derivation",
+    "play",
+    "step",
+    "derive",
+    "adapters",
+    "module",
+    "own",
+    "test",
+    "keep",
+    "only"
    ]
   },
   {
@@ -8580,6 +9622,54 @@
    ]
   },
   {
+   "bytes": 20071,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Dark-matter adjudicator: turn \"we already have it somewhere\" into an executable verdict.",
+   "entrypoint": "main",
+   "id": "canonical.tools.dark_matter_adjudicator_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "concurrent",
+    "dataclasses",
+    "hashlib",
+    "importlib",
+    "json",
+    "os",
+    "pathlib",
+    "re",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/dark_matter_adjudicator_v1.py",
+   "sha256": "5eaf48a2f01390c6c8bb14d36a3b437c8874b02bf2a775d80a2afac43df7e592",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "refusal",
+    "schema",
+    "sha256"
+   ],
+   "triggers": [
+    "dark",
+    "matter",
+    "adjudicator",
+    "turn",
+    "already",
+    "somewhere",
+    "executable",
+    "verdict"
+   ]
+  },
+  {
    "bytes": 12859,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -8771,7 +9861,7 @@
    ]
   },
   {
-   "bytes": 15924,
+   "bytes": 16497,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -8788,7 +9878,7 @@
    ],
    "kind": "cli",
    "path": "canonical/tools/experience_corpus_training_readiness_v1.py",
-   "sha256": "f8b6e5a9a5f10ab8a4d32e8bf1fe1d6ef01c0377ce9f692759ca76d571151e64",
+   "sha256": "a64edbdb8b40ac6139ef2bd24e32a581f513bece58cbe3cae6d4e055598b494e",
    "signals": [
     "evidence",
     "json_stdout",
@@ -10171,6 +11261,371 @@
     "difference",
     "bought",
     "makes"
+   ]
+  },
+  {
+   "bytes": 16225,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Stamp the recursive-OBS receipt for the cost-of-asking intent.",
+   "entrypoint": "main",
+   "id": "canonical.tools.stamp_answer_receipt_intent_20261127.hidden.v1",
+   "imports": [
+    "__future__",
+    "datetime",
+    "json",
+    "pathlib",
+    "subprocess"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/stamp_answer_receipt_intent_20261127.py",
+   "sha256": "cf6b76cfbf693d0b07496f2c4f5e3044d9084ce78259fea43dad28f895d49fdc",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "verification"
+   ],
+   "triggers": [
+    "stamp",
+    "answer",
+    "receipt",
+    "intent",
+    "recursive",
+    "obs",
+    "cost",
+    "asking"
+   ]
+  },
+  {
+   "bytes": 14538,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Stamp the recursive-OBS record and live route frontier for wave 47's capability bus.",
+   "entrypoint": "main",
+   "id": "canonical.tools.stamp_capability_bus_intent_20261124.hidden.v1",
+   "imports": [
+    "__future__",
+    "datetime",
+    "json",
+    "pathlib",
+    "subprocess"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/stamp_capability_bus_intent_20261124.py",
+   "sha256": "7fa5f5ccbd1926a52c7026014c1ac6674da82f23d5c178acfa912e5e6e86e5a4",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "verification"
+   ],
+   "triggers": [
+    "stamp",
+    "capability",
+    "bus",
+    "intent",
+    "recursive",
+    "obs",
+    "record",
+    "live",
+    "route",
+    "frontier",
+    "wave"
+   ]
+  },
+  {
+   "bytes": 16356,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Stamp the recursive-OBS receipt for the cost-of-asking intent.",
+   "entrypoint": "main",
+   "id": "canonical.tools.stamp_deletion_intent_20261127.hidden.v1",
+   "imports": [
+    "__future__",
+    "datetime",
+    "json",
+    "pathlib",
+    "subprocess"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/stamp_deletion_intent_20261127.py",
+   "sha256": "0b958ec818af7c5204c32b9b0cf6b85f23d6bff6d3adf17a029d0b4ce4713f2c",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "verification"
+   ],
+   "triggers": [
+    "stamp",
+    "deletion",
+    "intent",
+    "recursive",
+    "obs",
+    "receipt",
+    "cost",
+    "asking"
+   ]
+  },
+  {
+   "bytes": 16309,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Stamp the recursive-OBS record and live route frontier for wave 46's transfer measurement.",
+   "entrypoint": "main",
+   "id": "canonical.tools.stamp_one_experience_intent_20261124.hidden.v1",
+   "imports": [
+    "__future__",
+    "datetime",
+    "json",
+    "pathlib",
+    "subprocess"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/stamp_one_experience_intent_20261124.py",
+   "sha256": "b2ab47806a9016e7e1c9614f11b94a43fda99d539f558536c85d1e37234fd76e",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "verification"
+   ],
+   "triggers": [
+    "stamp",
+    "one",
+    "experience",
+    "intent",
+    "recursive",
+    "obs",
+    "record",
+    "live",
+    "route",
+    "frontier",
+    "wave",
+    "transfer",
+    "measurement"
+   ]
+  },
+  {
+   "bytes": 17907,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Stamp the recursive-OBS receipt and live route frontier for Play 1's action intent.",
+   "entrypoint": "main",
+   "id": "canonical.tools.stamp_play1_intent_20261126.hidden.v1",
+   "imports": [
+    "__future__",
+    "datetime",
+    "json",
+    "pathlib",
+    "subprocess"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/stamp_play1_intent_20261126.py",
+   "sha256": "21f7b3ba68f0f7c5c40115a4f4a68472fa1137bb43d5fc96f7df44defb62a3da",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "verification"
+   ],
+   "triggers": [
+    "stamp",
+    "play1",
+    "intent",
+    "recursive",
+    "obs",
+    "receipt",
+    "live",
+    "route",
+    "frontier",
+    "play",
+    "action"
+   ]
+  },
+  {
+   "bytes": 17940,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Stamp the recursive-OBS receipt and live route frontier for the promotion-ledger intent.",
+   "entrypoint": "main",
+   "id": "canonical.tools.stamp_promotion_intent_20261127.hidden.v1",
+   "imports": [
+    "__future__",
+    "datetime",
+    "json",
+    "pathlib",
+    "subprocess"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/stamp_promotion_intent_20261127.py",
+   "sha256": "45940e2c4586fb91bf9ee9128c4b15a6eaa5c7823222f4e97a6c5c8cb95dc901",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "verification"
+   ],
+   "triggers": [
+    "stamp",
+    "promotion",
+    "intent",
+    "recursive",
+    "obs",
+    "receipt",
+    "live",
+    "route",
+    "frontier",
+    "ledger"
+   ]
+  },
+  {
+   "bytes": 18644,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Stamp the recursive-OBS record and live route frontier for wave 45's abstraction intent.",
+   "entrypoint": "main",
+   "id": "canonical.tools.stamp_rule_must_survive_intent_20261124.hidden.v1",
+   "imports": [
+    "__future__",
+    "datetime",
+    "json",
+    "pathlib",
+    "subprocess"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/stamp_rule_must_survive_intent_20261124.py",
+   "sha256": "002b570646def811f6d16d08d4fbe0b5089a083fceeae306ae1bd2c0dfd6bc72",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "verification"
+   ],
+   "triggers": [
+    "stamp",
+    "rule",
+    "must",
+    "survive",
+    "intent",
+    "recursive",
+    "obs",
+    "record",
+    "live",
+    "route",
+    "frontier",
+    "wave",
+    "abstraction"
+   ]
+  },
+  {
+   "bytes": 17233,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Stamp the recursive-OBS receipt and live route frontier for the exact-target scoreboard intent.",
+   "entrypoint": "main",
+   "id": "canonical.tools.stamp_scoreboard_intent_20261127.hidden.v1",
+   "imports": [
+    "__future__",
+    "datetime",
+    "json",
+    "pathlib",
+    "subprocess"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/stamp_scoreboard_intent_20261127.py",
+   "sha256": "49818b6201b386b7a7af4879c27c3b41260e978b46ec5113ec29b663fe72f690",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "receipt",
+    "refusal",
+    "verification"
+   ],
+   "triggers": [
+    "stamp",
+    "scoreboard",
+    "intent",
+    "recursive",
+    "obs",
+    "receipt",
+    "live",
+    "route",
+    "frontier",
+    "exact",
+    "target"
+   ]
+  },
+  {
+   "bytes": 6091,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Offline, source-only memory ablation. Never runs target code or reads a gold edit.",
+   "entrypoint": "main",
+   "id": "canonical.tools.subtree_transfer_probe_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "canonical",
+    "hashlib",
+    "json",
+    "pathlib",
+    "time",
+    "tokenize"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/subtree_transfer_probe_v1.py",
+   "sha256": "d1d70c54f6de6f2892cefde6f16a9e4720bb9ff0be657e89b21321bbbad1189e",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "receipt",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "subtree",
+    "transfer",
+    "probe",
+    "offline",
+    "source",
+    "only",
+    "memory",
+    "ablation",
+    "never",
+    "runs",
+    "target",
+    "code",
+    "reads",
+    "gold",
+    "edit"
    ]
   },
   {
@@ -11980,6 +13435,46 @@
    ]
   },
   {
+   "bytes": 34357,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "CI driver for the official SWE-bench Pro V2 (Harbor) eval.",
+   "entrypoint": "main",
+   "id": "canonical.eval.harbor.swe_pro_v2_ci.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "datetime",
+    "hashlib",
+    "json",
+    "pathlib",
+    "shutil",
+    "sys",
+    "typing",
+    "yaml"
+   ],
+   "kind": "cli",
+   "path": "canonical/eval/harbor/swe_pro_v2_ci.py",
+   "sha256": "34c513319868fcf76905d0ac25e998e590124a4bd858afd0bb0cf60df00719f1",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "refusal",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "swe",
+    "pro",
+    "driver",
+    "official",
+    "bench",
+    "harbor",
+    "eval"
+   ]
+  },
+  {
    "bytes": 5169,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -12327,7 +13822,48 @@
    ]
   },
   {
-   "bytes": 15021,
+   "bytes": 10082,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "A capability bus that admits a plugin only when the plugin can prove itself by running.",
+   "entrypoint": "main",
+   "id": "canonical.runtime.capability_bus_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "dataclasses",
+    "importlib",
+    "json",
+    "pathlib",
+    "signal",
+    "sys",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/runtime/capability_bus_v1.py",
+   "sha256": "bc7878218474d4f75e8ac795980e44414e3f6a5be91f5ee07bca022793d08bcd",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "receipt",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "capability",
+    "bus",
+    "admits",
+    "plugin",
+    "only",
+    "prove",
+    "itself",
+    "running"
+   ]
+  },
+  {
+   "bytes": 16469,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -12343,7 +13879,7 @@
    ],
    "kind": "cli",
    "path": "canonical/runtime/capability_composer_v1.py",
-   "sha256": "5fd31419400bd6e123eb18eac6dff5b382f4bae592561e2a79b5925bee0cd6b7",
+   "sha256": "8520fdaeacebcbfde0ce2584afd89e87f94d588fee3ce3ef359c5bf3684a6174",
    "signals": [
     "evidence",
     "receipt",
@@ -12399,6 +13935,189 @@
     "continuous",
     "self",
     "missing"
+   ]
+  },
+  {
+   "bytes": 12173,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Did it actually improve? Decided by arithmetic, never by assertion.",
+   "entrypoint": "main",
+   "id": "canonical.runtime.credit_gates_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "math"
+   ],
+   "kind": "cli",
+   "path": "canonical/runtime/credit_gates_v1.py",
+   "sha256": "1338b0e1b1c9c103eb33d62f0cb20fa09c94870380ea5a36cd3ecbf717bfeff4",
+   "signals": [
+    "evidence",
+    "measured",
+    "refusal",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "credit",
+    "gates",
+    "did",
+    "actually",
+    "improve",
+    "decided",
+    "arithmetic",
+    "never",
+    "assertion"
+   ]
+  },
+  {
+   "bytes": 381956,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Epistemic Greenfield Specification Synthesizer v1 \u2014 Zero-LLM, Zero-Weight",
+   "entrypoint": "main",
+   "id": "canonical.runtime.epistemic_spec_synthesizer_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "csv",
+    "gzip",
+    "hashlib",
+    "importlib",
+    "json",
+    "math",
+    "os",
+    "pathlib",
+    "re",
+    "shutil",
+    "socket",
+    "struct",
+    "subprocess",
+    "sys",
+    "tarfile",
+    "tempfile",
+    "textwrap",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/runtime/epistemic_spec_synthesizer_v1.py",
+   "sha256": "ed325b04dd31ce88d2179dedc84b540838370e1475bf358aea05b59a8bbc9caa",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "epistemic",
+    "spec",
+    "synthesizer",
+    "greenfield",
+    "specification",
+    "zero",
+    "llm",
+    "weight"
+   ]
+  },
+  {
+   "bytes": 37923,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Execution-Traced Mass Adapter & Capsule Compiler (`K3 = 0`).",
+   "entrypoint": "run",
+   "id": "canonical.runtime.execution_traced_callable_compiler_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "canonical",
+    "collections",
+    "concurrent",
+    "contextlib",
+    "copy",
+    "dataclasses",
+    "hashlib",
+    "importlib",
+    "inspect",
+    "io",
+    "json",
+    "os",
+    "pathlib",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time",
+    "typing",
+    "unittest"
+   ],
+   "kind": "contract",
+   "path": "canonical/runtime/execution_traced_callable_compiler_v1.py",
+   "sha256": "bfac79c7aa2278c4287caf080ac8b04f90125bace0c06257e123824298168ba1",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "execution",
+    "traced",
+    "callable",
+    "compiler",
+    "mass",
+    "adapter",
+    "capsule"
+   ]
+  },
+  {
+   "bytes": 33339,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Four-Rung Zero-LLM Fast-Cascade Orchestrator & State-Alias Guard (`K3 = 0`).",
+   "entrypoint": "run",
+   "id": "canonical.runtime.fast_cascade_orchestrator_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "canonical",
+    "collections",
+    "hashlib",
+    "json",
+    "os",
+    "pathlib",
+    "shutil",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time",
+    "typing"
+   ],
+   "kind": "contract",
+   "path": "canonical/runtime/fast_cascade_orchestrator_v1.py",
+   "sha256": "5d913df7183acbe3a5171c577a64c37ed96d783b027c76958bbc5af1ac2ce440",
+   "signals": [
+    "evidence",
+    "refusal",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "fast",
+    "cascade",
+    "orchestrator",
+    "four",
+    "rung",
+    "zero",
+    "llm",
+    "state",
+    "alias",
+    "guard"
    ]
   },
   {
@@ -12866,6 +14585,45 @@
     "parametrized",
     "test",
     "model"
+   ]
+  },
+  {
+   "bytes": 21855,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "MEME protocol memory: the six operations a dependency memory has to answer, not three.",
+   "entrypoint": "main",
+   "id": "canonical.swe_kernel.meme_protocol_memory_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "canonical",
+    "dataclasses",
+    "hashlib",
+    "json",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/swe_kernel/meme_protocol_memory_v1.py",
+   "sha256": "f0070993f3d4d5fbbe706ca4a1d089895231596a3ae4e180485963abfc711903",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "refusal",
+    "schema",
+    "sha256"
+   ],
+   "triggers": [
+    "meme",
+    "protocol",
+    "memory",
+    "six",
+    "operations",
+    "dependency",
+    "answer",
+    "not",
+    "three"
    ]
   },
   {
@@ -15705,6 +17463,58 @@
    ]
   },
   {
+   "bytes": 7536,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Blind producer. Input JSON is {suite:[user prompt or null,...]} only. Use under",
+   "entrypoint": "main",
+   "id": "canonical.tools.live_interface_trial_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "concurrent",
+    "contextlib",
+    "functools",
+    "http",
+    "json",
+    "pathlib",
+    "socket",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "threading",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/live_interface_trial_v1.py",
+   "sha256": "9f9fc905e1e2b45c53c02c8aea208dd00df5dd42b651642f250d9cb6c42d8586",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "refusal",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "live",
+    "interface",
+    "trial",
+    "blind",
+    "producer",
+    "input",
+    "json",
+    "suite",
+    "user",
+    "prompt",
+    "null",
+    "only",
+    "use",
+    "under"
+   ]
+  },
+  {
    "bytes": 87450,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -16285,6 +18095,46 @@
    ]
   },
   {
+   "bytes": 9128,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "What stands between a module in this tree and a call from the runtime.",
+   "entrypoint": "main",
+   "id": "canonical.tools.promotion_ledger_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "collections",
+    "datetime",
+    "json",
+    "pathlib",
+    "sys",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/promotion_ledger_v1.py",
+   "sha256": "837421c75e47401c3d7d0ba2602333ae53a6c35fd0550c8128e76147d8bcba00",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "receipt",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "promotion",
+    "ledger",
+    "stands",
+    "between",
+    "module",
+    "tree",
+    "call",
+    "runtime"
+   ]
+  },
+  {
    "bytes": 18465,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -16559,6 +18409,62 @@
    ]
   },
   {
+   "bytes": 21391,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Pre-grader diagnostic for the pinned CLI-library study, not a general shell agent.",
+   "entrypoint": "main",
+   "id": "canonical.tools.receiver_cli_contrast_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "base64",
+    "canonical",
+    "configparser",
+    "contextlib",
+    "hashlib",
+    "importlib",
+    "json",
+    "os",
+    "pathlib",
+    "re",
+    "runpy",
+    "shutil",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time",
+    "tomllib"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/receiver_cli_contrast_v1.py",
+   "sha256": "c3a0d1f9d820cec3d39b6a11287e348524d6a395a51c9891340a33ec80a785ea",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "measured",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "receiver",
+    "cli",
+    "contrast",
+    "pre",
+    "grader",
+    "diagnostic",
+    "pinned",
+    "library",
+    "study",
+    "not",
+    "general",
+    "shell",
+    "agent"
+   ]
+  },
+  {
    "bytes": 28187,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -16743,6 +18649,46 @@
     "already",
     "test",
     "execute"
+   ]
+  },
+  {
+   "bytes": 6794,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Runtime answer receipt: how long does the unified model take to answer, with zero model calls?",
+   "entrypoint": "main",
+   "id": "canonical.tools.runtime_answer_receipt_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "brain_unified_model_v1",
+    "json",
+    "pathlib",
+    "statistics",
+    "sys",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/runtime_answer_receipt_v1.py",
+   "sha256": "ea969b95ddcc603224ac3f681f702c0554fd370f32422e7cba3f6d2b5e431e19",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "receipt",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "runtime",
+    "answer",
+    "receipt",
+    "long",
+    "unified",
+    "model",
+    "take",
+    "zero",
+    "calls"
    ]
   },
   {
@@ -17987,7 +19933,7 @@
    ]
   },
   {
-   "bytes": 23134,
+   "bytes": 23909,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -18009,7 +19955,7 @@
    ],
    "kind": "cli",
    "path": "canonical/tools/what_the_operand_names_cost_v1.py",
-   "sha256": "ff009d01f8e0c2eb6328eba16a1d31a59e4401d9b82730e2a2e6ed110a4521e6",
+   "sha256": "8e50e455865e0f5b161d2b96f96012e37f735aef3fda62ea6a78b2f71e51018a",
    "signals": [
     "json_stdout",
     "measured",
@@ -18860,6 +20806,47 @@
    ]
   },
   {
+   "bytes": 26252,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "MEME protocol bench: score a memory on the six operations, against an oracle that recomputes.",
+   "entrypoint": "main",
+   "id": "canonical.evaluation.meme_protocol_bench_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "dataclasses",
+    "json",
+    "pathlib",
+    "random",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/evaluation/meme_protocol_bench_v1.py",
+   "sha256": "2e3023b8192111c18b2b90f2551df91f0edd07a443d142da45380499faf1f8af",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "refusal",
+    "schema"
+   ],
+   "triggers": [
+    "meme",
+    "protocol",
+    "bench",
+    "score",
+    "memory",
+    "six",
+    "operations",
+    "against",
+    "oracle",
+    "recomputes"
+   ]
+  },
+  {
    "bytes": 3020,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -19210,36 +21197,99 @@
    ]
   },
   {
-   "bytes": 11508,
+   "bytes": 26925,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
-   "doc": "Did it actually improve? Decided by arithmetic, never by assertion.",
-   "entrypoint": "main",
-   "id": "canonical.runtime.credit_gates_v1.hidden.v1",
+   "doc": "Ring-0 Byte-Level Effect Oracle, DRA Delta-Debugging Hunk Minimizer & Mutation Gate (`K3 = 0`).",
+   "entrypoint": "run",
+   "id": "canonical.runtime.byte_effect_oracle_v1.hidden.v1",
    "imports": [
     "__future__",
-    "math"
+    "ast",
+    "bz2",
+    "collections",
+    "copy",
+    "difflib",
+    "gzip",
+    "hashlib",
+    "io",
+    "json",
+    "lzma",
+    "os",
+    "pathlib",
+    "sqlite3",
+    "tarfile",
+    "time",
+    "typing",
+    "zipfile"
    ],
-   "kind": "cli",
-   "path": "canonical/runtime/credit_gates_v1.py",
-   "sha256": "cccad2b39f877907c87bd26f5575104786d190f98ed0117eb0d58157690e576b",
+   "kind": "contract",
+   "path": "canonical/runtime/byte_effect_oracle_v1.py",
+   "sha256": "7fd8fdc00c19cf0b867934d5c89e34a26c2658e29ff0d014560eff6253a6389a",
    "signals": [
-    "evidence",
     "measured",
-    "refusal",
-    "schema"
+    "schema",
+    "sha256",
+    "verification"
    ],
    "triggers": [
-    "credit",
-    "gates",
-    "did",
-    "actually",
-    "improve",
-    "decided",
-    "arithmetic",
-    "never",
-    "assertion"
+    "byte",
+    "effect",
+    "oracle",
+    "ring",
+    "level",
+    "dra",
+    "delta",
+    "debugging",
+    "hunk",
+    "minimizer",
+    "mutation",
+    "gate"
+   ]
+  },
+  {
+   "bytes": 16544,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Play D \u2014 Sub-5ms POSIX `os.fork()` CoW Zygote Speculative Repair Verifier (`K3 = 0`).",
+   "entrypoint": "run",
+   "id": "canonical.runtime.cow_zygote_speculative_verifier_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "canonical",
+    "json",
+    "os",
+    "pathlib",
+    "statistics",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time",
+    "typing"
+   ],
+   "kind": "contract",
+   "path": "canonical/runtime/cow_zygote_speculative_verifier_v1.py",
+   "sha256": "6146247550b0a4fc797ab73c1caa6ef7e52c5e72d6f4c0b1659808362c4f29cb",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "cow",
+    "zygote",
+    "speculative",
+    "verifier",
+    "play",
+    "sub",
+    "5ms",
+    "posix",
+    "fork",
+    "repair"
    ]
   },
   {
@@ -19396,6 +21446,51 @@
    ]
   },
   {
+   "bytes": 31954,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Move 4 / Play 2 v2 \u2014 Popper Negative-Witness Specialization + E-Graph Anti-Unification (`gradient_free_law_consolidation_v2`).",
+   "entrypoint": "run",
+   "id": "canonical.runtime.gradient_free_law_consolidation_v2.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "canonical",
+    "dataclasses",
+    "hashlib",
+    "json",
+    "pathlib",
+    "re",
+    "sys",
+    "typing"
+   ],
+   "kind": "contract",
+   "path": "canonical/runtime/gradient_free_law_consolidation_v2.py",
+   "sha256": "96bf2a8028efa600f1a899d600c0d3d52b963a85d1252b14d2e25d382fbaeaa4",
+   "signals": [
+    "json_stdout",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "gradient",
+    "free",
+    "law",
+    "consolidation",
+    "move",
+    "play",
+    "popper",
+    "negative",
+    "witness",
+    "specialization",
+    "graph",
+    "anti",
+    "unification"
+   ]
+  },
+  {
    "bytes": 9698,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -19549,6 +21644,49 @@
     "hypothesis",
     "not",
     "rule"
+   ]
+  },
+  {
+   "bytes": 33919,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Play C \u2014 Relational AST Guard/Addition Synthesizer & Symbolic Witness Mutation Gate (`K3 = 0`).",
+   "entrypoint": "run",
+   "id": "canonical.runtime.relational_guard_addition_symbolic_repair_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "canonical",
+    "copy",
+    "dataclasses",
+    "json",
+    "pathlib",
+    "sys",
+    "time",
+    "typing"
+   ],
+   "kind": "contract",
+   "path": "canonical/runtime/relational_guard_addition_symbolic_repair_v1.py",
+   "sha256": "1c135097c7ea1c2a7ec007a23fe61c1676a9761b28c4c9148e2e05e6dc434e70",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "relational",
+    "guard",
+    "addition",
+    "symbolic",
+    "repair",
+    "play",
+    "ast",
+    "synthesizer",
+    "witness",
+    "mutation",
+    "gate"
    ]
   },
   {
@@ -20601,6 +22739,50 @@
    ]
   },
   {
+   "bytes": 12972,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "The scoreboard two rounds asked for: one module per query, chance 1/849.",
+   "entrypoint": "main",
+   "id": "canonical.tools.exact_target_scoreboard_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "canonical",
+    "collections",
+    "json",
+    "math",
+    "pathlib",
+    "re",
+    "sys",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/exact_target_scoreboard_v1.py",
+   "sha256": "dcafbf54c70aadfa92e521a66a3a24caf6cdbdec4cf8cb758bdc08deb6ab9bc7",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "exact",
+    "target",
+    "scoreboard",
+    "two",
+    "rounds",
+    "asked",
+    "one",
+    "module",
+    "per",
+    "query",
+    "chance"
+   ]
+  },
+  {
    "bytes": 21552,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -20690,6 +22872,61 @@
    ]
   },
   {
+   "bytes": 13796,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Evaluator-side only: play a fixed public ARC-AGI-3 protocol, no dynamics inspection.",
+   "entrypoint": "main",
+   "id": "canonical.tools.frame_program_trial_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "arc_agi",
+    "arcengine",
+    "argparse",
+    "base64",
+    "canonical",
+    "hashlib",
+    "importlib",
+    "json",
+    "logging",
+    "numpy",
+    "pathlib",
+    "platform",
+    "selectors",
+    "shutil",
+    "subprocess",
+    "tempfile",
+    "time",
+    "zlib"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/frame_program_trial_v1.py",
+   "sha256": "974f2640bc188fc1466ffd2b15f69058d725d9021b0c3521aeedb96dcf41c430",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "receipt",
+    "sha256"
+   ],
+   "triggers": [
+    "frame",
+    "program",
+    "trial",
+    "evaluator",
+    "side",
+    "only",
+    "play",
+    "fixed",
+    "public",
+    "arc",
+    "agi",
+    "protocol",
+    "dynamics",
+    "inspection"
+   ]
+  },
+  {
    "bytes": 10991,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -20768,6 +23005,103 @@
     "only",
     "page",
     "judge"
+   ]
+  },
+  {
+   "bytes": 10217,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Host-side paired route diagnostic, NOT a Harbor runner or a benchmark grade.",
+   "entrypoint": "main",
+   "id": "canonical.tools.harbor_source_route_control_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "base64",
+    "canonical",
+    "hashlib",
+    "json",
+    "os",
+    "pathlib",
+    "shlex",
+    "shutil",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/harbor_source_route_control_v1.py",
+   "sha256": "aade07be4d8a06b740cfa038222a08dff58ce4eec7c9ab11fe2c5c2a506363af",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "harbor",
+    "source",
+    "route",
+    "control",
+    "host",
+    "side",
+    "paired",
+    "diagnostic",
+    "not",
+    "runner",
+    "benchmark",
+    "grade"
+   ]
+  },
+  {
+   "bytes": 23615,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "If weights may hold no world knowledge, where does the CONTENT of an added line come from?",
+   "entrypoint": "main",
+   "id": "canonical.tools.history_template_repair_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "canonical",
+    "io",
+    "json",
+    "os",
+    "pathlib",
+    "re",
+    "subprocess",
+    "sys",
+    "time",
+    "tokenize",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/history_template_repair_v1.py",
+   "sha256": "a077a3811a7b358cb8239a570dcd303994d8f2edc721d859cd070242e124e416",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "refusal",
+    "schema"
+   ],
+   "triggers": [
+    "history",
+    "template",
+    "repair",
+    "weights",
+    "may",
+    "hold",
+    "world",
+    "knowledge",
+    "content",
+    "added",
+    "line",
+    "come"
    ]
   },
   {
@@ -21293,6 +23627,49 @@
    ]
   },
   {
+   "bytes": 7210,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "micro_evolve_bench_v1 \u2014 priced reach of the zero-LLM repair loop (plan v6 \u00a76).",
+   "entrypoint": "main",
+   "id": "canonical.tools.micro_evolve_bench_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "json",
+    "os",
+    "pathlib",
+    "random",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/micro_evolve_bench_v1.py",
+   "sha256": "c5ca107655e0b41ea99c54503eb4cccc93c80bf268c39f47f2aca8c7f2057e43",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "micro",
+    "evolve",
+    "bench",
+    "priced",
+    "reach",
+    "zero",
+    "llm",
+    "repair",
+    "loop",
+    "plan"
+   ]
+  },
+  {
    "bytes": 20504,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -21390,6 +23767,45 @@
    ]
   },
   {
+   "bytes": 8873,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "One exposure or two? A probe of the generalizer, not of the benchmark.",
+   "entrypoint": "main",
+   "id": "canonical.tools.one_or_two_witness_generalization_probe_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "json",
+    "pathlib",
+    "subprocess",
+    "sys",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/one_or_two_witness_generalization_probe_v1.py",
+   "sha256": "22b55e2d15078621ad0123defd9009588ede9c9eb41cc0a9be0dda1539015d75",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "refusal",
+    "schema"
+   ],
+   "triggers": [
+    "one",
+    "two",
+    "witness",
+    "generalization",
+    "probe",
+    "exposure",
+    "generalizer",
+    "not",
+    "benchmark"
+   ]
+  },
+  {
    "bytes": 8454,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -21427,6 +23843,43 @@
     "tell",
     "about",
     "fix"
+   ]
+  },
+  {
+   "bytes": 8549,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Orphan-organ census: rank repository modules that no goal can reach.",
+   "entrypoint": "main",
+   "id": "canonical.tools.orphan_organ_census_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "json",
+    "math",
+    "pathlib",
+    "sys",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/orphan_organ_census_v1.py",
+   "sha256": "9cbf961e8185e5fcd67bae717eaaf9afc75e87aec6c43d9711b3eb673af5e3a4",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "receipt",
+    "schema"
+   ],
+   "triggers": [
+    "orphan",
+    "organ",
+    "census",
+    "rank",
+    "repository",
+    "modules",
+    "goal",
+    "reach"
    ]
   },
   {
@@ -21550,6 +24003,43 @@
     "gated",
     "pattern",
     "narrowing"
+   ]
+  },
+  {
+   "bytes": 2866,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Evaluator on an exported #7144 head, not a producer, not a benchmark.",
+   "entrypoint": "main",
+   "id": "canonical.tools.pr_head_claim_controls_v1.hidden.v1",
+   "imports": [
+    "canonical",
+    "collections",
+    "hashlib",
+    "importlib",
+    "json",
+    "pathlib",
+    "sys"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/pr_head_claim_controls_v1.py",
+   "sha256": "ffb10cac4a90d6985ea5313d2c36677c1686aa7c4d5c2358c293a3d4bd652216",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "head",
+    "claim",
+    "controls",
+    "evaluator",
+    "exported",
+    "not",
+    "producer",
+    "benchmark"
    ]
   },
   {
@@ -21719,6 +24209,134 @@
    ]
   },
   {
+   "bytes": 6755,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Grade frozen source-room captures using an unchanged upstream V2 verifier.",
+   "entrypoint": "main",
+   "id": "canonical.tools.replay_source_verifier_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "base64",
+    "collections",
+    "concurrent",
+    "hashlib",
+    "json",
+    "os",
+    "pathlib",
+    "shutil",
+    "signal",
+    "subprocess",
+    "tempfile",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/replay_source_verifier_v1.py",
+   "sha256": "2d5fcbb61ab0585a5357c40db2ea61422589ce53c844befce70db7327ed70cda",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "replay",
+    "source",
+    "verifier",
+    "grade",
+    "frozen",
+    "room",
+    "captures",
+    "unchanged",
+    "upstream"
+   ]
+  },
+  {
+   "bytes": 4080,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Local source-room Terminal-Bench replay with the released rewardkit verifier.",
+   "entrypoint": "main",
+   "id": "canonical.tools.replay_tb_source_v1.hidden.v1",
+   "imports": [
+    "base64",
+    "hashlib",
+    "json",
+    "os",
+    "pathlib",
+    "shutil",
+    "signal",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/replay_tb_source_v1.py",
+   "sha256": "f765fd5471d02bd3841cad5be858a12fc01b3eacd0f76744dbe0f7b95dec5920",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "replay",
+    "source",
+    "local",
+    "room",
+    "terminal",
+    "bench",
+    "released",
+    "rewardkit",
+    "verifier"
+   ]
+  },
+  {
+   "bytes": 5689,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Fingerprint every runtime answer, so a deletion can be proved to have changed none of them.",
+   "entrypoint": "main",
+   "id": "canonical.tools.runtime_answer_fingerprint_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "canonical",
+    "hashlib",
+    "json",
+    "pathlib",
+    "re",
+    "sys",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/runtime_answer_fingerprint_v1.py",
+   "sha256": "cb00aa525e29ec647253d11b1f400a1dbe5711216c96595136ba8068dbcc1503",
+   "signals": [
+    "json_stdout",
+    "schema",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "runtime",
+    "answer",
+    "fingerprint",
+    "every",
+    "deletion",
+    "proved",
+    "changed",
+    "none"
+   ]
+  },
+  {
    "bytes": 9294,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -21849,6 +24467,51 @@
    ]
   },
   {
+   "bytes": 15728,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Is the generator's problem its BUDGET or its VOCABULARY? Measure the shape of the fix.",
+   "entrypoint": "main",
+   "id": "canonical.tools.site_edit_space_measurement_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "difflib",
+    "json",
+    "os",
+    "pathlib",
+    "re",
+    "subprocess",
+    "sys",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/site_edit_space_measurement_v1.py",
+   "sha256": "ae93f7b6b99e83034f1ceb53da81f048346111d92da5e43ab04ba8317ebde145",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "receipt",
+    "schema"
+   ],
+   "triggers": [
+    "site",
+    "edit",
+    "space",
+    "measurement",
+    "generator",
+    "problem",
+    "budget",
+    "vocabulary",
+    "measure",
+    "shape",
+    "fix"
+   ]
+  },
+  {
    "bytes": 17785,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -21885,6 +24548,45 @@
     "alone",
     "reject",
     "repository"
+   ]
+  },
+  {
+   "bytes": 3424,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Build the cold Harbor producer mount, not an archive of the research repo.",
+   "entrypoint": "main",
+   "id": "canonical.tools.stage_harbor_runtime_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "hashlib",
+    "json",
+    "pathlib"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/stage_harbor_runtime_v1.py",
+   "sha256": "2ef1e4d1426c61d50bfa00fc208a076aef1eb03de6a7e879d05aea5280ef6b40",
+   "signals": [
+    "json_stdout",
+    "receipt",
+    "schema",
+    "sha256"
+   ],
+   "triggers": [
+    "stage",
+    "harbor",
+    "runtime",
+    "build",
+    "cold",
+    "producer",
+    "mount",
+    "not",
+    "archive",
+    "research",
+    "repo"
    ]
   },
   {
@@ -23579,7 +26281,7 @@
    ]
   },
   {
-   "bytes": 1973,
+   "bytes": 5041,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -23596,7 +26298,7 @@
    ],
    "kind": "contract",
    "path": "canonical/runtime/bound_capabilities/yq_yaml_json.py",
-   "sha256": "be91f4397dbfafb66a976bc72fbdbc6beba723e63bbd11eb665754d70909ba7c",
+   "sha256": "b51e24185bd006fec8f6f17c6f462f5550670ce45e662fefe3fb262297d7cf98",
    "signals": [
     "json_stdout",
     "sha256",
@@ -23644,6 +26346,47 @@
    ]
   },
   {
+   "bytes": 6865,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Container-side Brain solve worker. Never grants authority or verifies isolation.",
+   "entrypoint": "main",
+   "id": "canonical.runtime.harbor_container_solver_worker_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "base64",
+    "canonical",
+    "json",
+    "os",
+    "pathlib",
+    "shutil",
+    "sys"
+   ],
+   "kind": "cli",
+   "path": "canonical/runtime/harbor_container_solver_worker_v1.py",
+   "sha256": "2aff4dee0819f19d12fc0695787ca15a2824973c7589a81d90430a6e44e6e1cc",
+   "signals": [
+    "json_stdout",
+    "refusal",
+    "verification"
+   ],
+   "triggers": [
+    "harbor",
+    "container",
+    "solver",
+    "worker",
+    "side",
+    "brain",
+    "solve",
+    "never",
+    "grants",
+    "authority",
+    "verifies",
+    "isolation"
+   ]
+  },
+  {
    "bytes": 4109,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -23681,6 +26424,45 @@
     "explicit",
     "disposable",
     "runs"
+   ]
+  },
+  {
+   "bytes": 46191,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Zero-Dependency Exact Symbolic & Algebraic CAS Lane for HLE (`SYMBOLIC_EXACT_CAS_V1`).",
+   "entrypoint": "main",
+   "id": "canonical.runtime.hle_exact_cas_solver_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "ast",
+    "fractions",
+    "json",
+    "math",
+    "operator",
+    "re",
+    "sympy",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/runtime/hle_exact_cas_solver_v1.py",
+   "sha256": "0188aa2eb4a4f2a2211d0a6f44e7e1e1a1027efd69097d80587288a34989cf2a",
+   "signals": [
+    "json_stdout",
+    "schema",
+    "verification"
+   ],
+   "triggers": [
+    "hle",
+    "exact",
+    "cas",
+    "solver",
+    "zero",
+    "dependency",
+    "symbolic",
+    "algebraic",
+    "lane"
    ]
   },
   {
@@ -23759,7 +26541,51 @@
    ]
   },
   {
-   "bytes": 41122,
+   "bytes": 60601,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Generalized Live-Frame Differential Witness Inversion (Zero Model Calls, Zero Weights).",
+   "entrypoint": "main",
+   "id": "canonical.swe_kernel.differential_witness_inversion_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "importlib",
+    "json",
+    "os",
+    "pathlib",
+    "pytest",
+    "select",
+    "signal",
+    "subprocess",
+    "sys",
+    "threading",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/swe_kernel/differential_witness_inversion_v1.py",
+   "sha256": "9bc3d0f889cecc6c6671232fca37910cca1d0c98fda385d2016345d83901b446",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "schema"
+   ],
+   "triggers": [
+    "differential",
+    "witness",
+    "inversion",
+    "generalized",
+    "live",
+    "frame",
+    "zero",
+    "model",
+    "calls",
+    "weights"
+   ]
+  },
+  {
+   "bytes": 42131,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -23783,11 +26609,12 @@
     "sys",
     "textwrap",
     "time",
-    "typing"
+    "typing",
+    "zlib"
    ],
    "kind": "cli",
    "path": "canonical/swe_kernel/harbor_in_container_runner_v1.py",
-   "sha256": "0e1ad09a6cd404ca070de3ae67f2ef14f7b3df5d79d86a4506bc5c53bc7ac65a",
+   "sha256": "ad7ca71356da6eafd26f8bf173ec17a4959cfe67b44de70c559f05681b99745b",
    "signals": [
     "json_stdout",
     "schema",
@@ -24128,6 +26955,48 @@
    ]
   },
   {
+   "bytes": 2844,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Evaluator only: a #6933 bounded proposer, the branch's existing finite DP, and a tiny callable oracle.",
+   "entrypoint": "main",
+   "id": "canonical.tools.compare_site_and_query_v1.hidden.v1",
+   "imports": [
+    "canonical",
+    "collections",
+    "hashlib",
+    "json",
+    "pathlib",
+    "site_general_expression_synthesis_v1",
+    "sys",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/compare_site_and_query_v1.py",
+   "sha256": "4c8d464337f51d2c380203ddc6ff54fd8c52de44bc38840facc7466b1faf2a25",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "sha256"
+   ],
+   "triggers": [
+    "compare",
+    "site",
+    "query",
+    "evaluator",
+    "only",
+    "bounded",
+    "proposer",
+    "branch",
+    "existing",
+    "finite",
+    "tiny",
+    "callable",
+    "oracle"
+   ]
+  },
+  {
    "bytes": 7828,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -24174,6 +27043,93 @@
    ]
   },
   {
+   "bytes": 13437,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Coverage narrows 28 files to 6% of their lines and keeps a fix line on 22 tasks.",
+   "entrypoint": "main",
+   "id": "canonical.tools.coverage_seeded_generation_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "canonical",
+    "itertools",
+    "json",
+    "os",
+    "pathlib",
+    "re",
+    "subprocess",
+    "sys",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/coverage_seeded_generation_v1.py",
+   "sha256": "c47d43fe59ff04e7c823335bc9084e1069897448853c0a1de631ac47e403db48",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "schema"
+   ],
+   "triggers": [
+    "coverage",
+    "seeded",
+    "generation",
+    "narrows",
+    "files",
+    "lines",
+    "keeps",
+    "fix",
+    "line",
+    "tasks"
+   ]
+  },
+  {
+   "bytes": 13291,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "When the traceback names no line, can executing the failing test narrow the file?",
+   "entrypoint": "main",
+   "id": "canonical.tools.coverage_selector_measurement_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "json",
+    "os",
+    "pathlib",
+    "subprocess",
+    "sys",
+    "textwrap",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/coverage_selector_measurement_v1.py",
+   "sha256": "fa152e80e40a1c4da3c1ff428eed2ba2d5d165eecd8dcd1369cc989d7e5dc619",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "schema"
+   ],
+   "triggers": [
+    "coverage",
+    "selector",
+    "measurement",
+    "traceback",
+    "names",
+    "line",
+    "executing",
+    "failing",
+    "test",
+    "narrow",
+    "file"
+   ]
+  },
+  {
    "bytes": 15108,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -24212,6 +27168,89 @@
     "make",
     "next",
     "cheaper"
+   ]
+  },
+  {
+   "bytes": 4770,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Evaluator host: separate projection, producer capture (pinned code), and post-freeze cue-ID grading.",
+   "entrypoint": "main",
+   "id": "canonical.tools.cue_contrast_v1.hidden.v1",
+   "imports": [
+    "argparse",
+    "canonical",
+    "collections",
+    "hashlib",
+    "json",
+    "pathlib",
+    "subprocess",
+    "tempfile"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/cue_contrast_v1.py",
+   "sha256": "06e3ed7f4d9986577843ede46d91e46798db1c00df0aed31631ed1cff32326ce",
+   "signals": [
+    "json_stdout",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "cue",
+    "contrast",
+    "evaluator",
+    "host",
+    "separate",
+    "projection",
+    "producer",
+    "capture",
+    "pinned",
+    "code",
+    "post",
+    "freeze",
+    "grading"
+   ]
+  },
+  {
+   "bytes": 2171,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Only the two independently ordered text banks enter. No gold, categories or judge.",
+   "entrypoint": "main",
+   "id": "canonical.tools.cue_port_worker_v1.hidden.v1",
+   "imports": [
+    "canonical",
+    "collections",
+    "hashlib",
+    "json",
+    "pathlib",
+    "sys",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/cue_port_worker_v1.py",
+   "sha256": "3e6d6447c9b844661dcb21272495b20ed0a1148fb943722b895172cb6873ca22",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "sha256"
+   ],
+   "triggers": [
+    "cue",
+    "port",
+    "worker",
+    "only",
+    "two",
+    "independently",
+    "ordered",
+    "text",
+    "banks",
+    "enter",
+    "gold",
+    "categories",
+    "judge"
    ]
   },
   {
@@ -24341,6 +27380,49 @@
    ]
   },
   {
+   "bytes": 8517,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "On the 24 tasks with no source frame, is the assertion itself a usable edit pointer?",
+   "entrypoint": "main",
+   "id": "canonical.tools.expected_value_channel_census_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "json",
+    "os",
+    "pathlib",
+    "re",
+    "sys",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/expected_value_channel_census_v1.py",
+   "sha256": "65e6f071941d864198c66454db0dc33c417623e9c3da6c4101539757e172ce9b",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "schema"
+   ],
+   "triggers": [
+    "expected",
+    "value",
+    "channel",
+    "census",
+    "tasks",
+    "source",
+    "frame",
+    "assertion",
+    "itself",
+    "usable",
+    "edit",
+    "pointer"
+   ]
+  },
+  {
    "bytes": 6039,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -24421,6 +27503,169 @@
     "actually",
     "say",
     "version"
+   ]
+  },
+  {
+   "bytes": 12040,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "The fixes are inside coverage. So is the failure ordering, vocabulary, or something else?",
+   "entrypoint": "main",
+   "id": "canonical.tools.fix_vocabulary_taxonomy_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "json",
+    "os",
+    "pathlib",
+    "re",
+    "sys",
+    "time",
+    "typing"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/fix_vocabulary_taxonomy_v1.py",
+   "sha256": "64c620ea4aaccd8e1a1bdead905424753bb0d5ce8039ec460dd1d59db2074637",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "schema"
+   ],
+   "triggers": [
+    "fix",
+    "vocabulary",
+    "taxonomy",
+    "fixes",
+    "inside",
+    "coverage",
+    "failure",
+    "ordering",
+    "something",
+    "else"
+   ]
+  },
+  {
+   "bytes": 6084,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Evaluate a *frozen* proposal on the historical Click-version control.",
+   "entrypoint": "main",
+   "id": "canonical.tools.grade_frozen_click_transfer_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "collections",
+    "hashlib",
+    "json",
+    "os",
+    "pathlib",
+    "shutil",
+    "signal",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time",
+    "xml"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/grade_frozen_click_transfer_v1.py",
+   "sha256": "6d1e09391e33c0d8555fafb56a7e0950efba1dec6716f63ee4d53adf76c68f9b",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "sha256"
+   ],
+   "triggers": [
+    "grade",
+    "frozen",
+    "click",
+    "transfer",
+    "evaluate",
+    "proposal",
+    "historical",
+    "version",
+    "control"
+   ]
+  },
+  {
+   "bytes": 6050,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Grader ONLY: visible-state checks for every Doors prompt in the follow-up.",
+   "entrypoint": "main",
+   "id": "canonical.tools.grade_frozen_door_effects_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "hashlib",
+    "json",
+    "pathlib",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/grade_frozen_door_effects_v1.py",
+   "sha256": "983c3c127c98307f8da8e3dc6398a64d96abc14f0cb24b597de9e3a0d893d047",
+   "signals": [
+    "json_stdout",
+    "schema",
+    "sha256"
+   ],
+   "triggers": [
+    "grade",
+    "frozen",
+    "door",
+    "effects",
+    "grader",
+    "only",
+    "visible",
+    "state",
+    "checks",
+    "every",
+    "doors",
+    "prompt",
+    "follow"
+   ]
+  },
+  {
+   "bytes": 6229,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Account for every preselected Harbor trial, including missing trials.",
+   "entrypoint": "main",
+   "id": "canonical.tools.harbor_smoke_audit_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "datetime",
+    "hashlib",
+    "json",
+    "pathlib"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/harbor_smoke_audit_v1.py",
+   "sha256": "d8598c5e0420160740ff3c397c3638e89b0543624527e0020d3089f5c27f69c2",
+   "signals": [
+    "json_stdout",
+    "sha256",
+    "verification"
+   ],
+   "triggers": [
+    "harbor",
+    "smoke",
+    "audit",
+    "account",
+    "every",
+    "preselected",
+    "trial",
+    "including",
+    "missing",
+    "trials"
    ]
   },
   {
@@ -24654,6 +27899,90 @@
     "strengthening",
     "weak",
     "harness"
+   ]
+  },
+  {
+   "bytes": 3776,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Engineering positive control: can the actual source-only Harbor worker emit a composed edit?",
+   "entrypoint": "main",
+   "id": "canonical.tools.probe_staged_composition_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "base64",
+    "canonical",
+    "hashlib",
+    "json",
+    "os",
+    "pathlib",
+    "shutil",
+    "subprocess",
+    "sys",
+    "tempfile"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/probe_staged_composition_v1.py",
+   "sha256": "7cc5e33866d8361e66085ec7e70d0ef301d0801c5dad90847d9909f1ddde144a",
+   "signals": [
+    "json_stdout",
+    "measured",
+    "sha256"
+   ],
+   "triggers": [
+    "probe",
+    "staged",
+    "composition",
+    "engineering",
+    "positive",
+    "control",
+    "actual",
+    "source",
+    "only",
+    "harbor",
+    "worker",
+    "emit",
+    "composed",
+    "edit"
+   ]
+  },
+  {
+   "bytes": 3888,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "A reproducible source reachability *proxy*, not a census of executing capabilities.",
+   "entrypoint": "main",
+   "id": "canonical.tools.producer_source_census_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "ast",
+    "collections",
+    "hashlib",
+    "json",
+    "pathlib",
+    "warnings"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/producer_source_census_v1.py",
+   "sha256": "1157d17dd2e1f916d59d7e18333b02ba7ab8fc454463ad90bf7ec75d6ce8d1fd",
+   "signals": [
+    "evidence",
+    "json_stdout",
+    "sha256"
+   ],
+   "triggers": [
+    "producer",
+    "source",
+    "census",
+    "reproducible",
+    "reachability",
+    "proxy",
+    "not",
+    "executing",
+    "capabilities"
    ]
   },
   {
@@ -25713,46 +29042,6 @@
    ]
   },
   {
-   "bytes": 6656,
-   "declared_capability_id": null,
-   "declared_inputs": [],
-   "declared_result_fields": [],
-   "doc": "Container-side Brain solve worker. Never grants authority or verifies isolation.",
-   "entrypoint": "main",
-   "id": "canonical.runtime.harbor_container_solver_worker_v1.hidden.v1",
-   "imports": [
-    "__future__",
-    "base64",
-    "canonical",
-    "json",
-    "os",
-    "pathlib",
-    "shutil",
-    "sys"
-   ],
-   "kind": "cli",
-   "path": "canonical/runtime/harbor_container_solver_worker_v1.py",
-   "sha256": "c8a8e4d765e007ee6e81e9115f9ba8063121d2c5161f9b8c50b523b6b398ab86",
-   "signals": [
-    "json_stdout",
-    "verification"
-   ],
-   "triggers": [
-    "harbor",
-    "container",
-    "solver",
-    "worker",
-    "side",
-    "brain",
-    "solve",
-    "never",
-    "grants",
-    "authority",
-    "verifies",
-    "isolation"
-   ]
-  },
-  {
    "bytes": 5577,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -25836,6 +29125,47 @@
     "coupled",
     "multi",
     "file"
+   ]
+  },
+  {
+   "bytes": 3925,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Select a bounded set of native tests and observe calls to explicitly named product symbols.",
+   "entrypoint": "main",
+   "id": "canonical.swe_kernel.goal_native_probe_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "collections",
+    "json",
+    "pathlib",
+    "pytest",
+    "re",
+    "sys",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/swe_kernel/goal_native_probe_v1.py",
+   "sha256": "b62c3b0f96520829bc7f8073761c2f1aed2ac95acea5d6b8b805546fe4935990",
+   "signals": [
+    "evidence",
+    "json_stdout"
+   ],
+   "triggers": [
+    "goal",
+    "native",
+    "probe",
+    "select",
+    "bounded",
+    "set",
+    "tests",
+    "observe",
+    "calls",
+    "explicitly",
+    "named",
+    "product",
+    "symbols"
    ]
   },
   {
@@ -26045,6 +29375,89 @@
    ]
   },
   {
+   "bytes": 3965,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "MEME format split, blind online producer, and *local* exact-string grader.",
+   "entrypoint": "main",
+   "id": "canonical.tools.dialogue_slice_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "hashlib",
+    "json",
+    "pathlib",
+    "sys",
+    "time",
+    "unicodedata"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/dialogue_slice_v1.py",
+   "sha256": "557c9de35f7f842d33d04f59671468ee691ec949cebcc1eda19e51b16c073505",
+   "signals": [
+    "json_stdout",
+    "sha256"
+   ],
+   "triggers": [
+    "dialogue",
+    "slice",
+    "meme",
+    "format",
+    "split",
+    "blind",
+    "online",
+    "producer",
+    "local",
+    "exact",
+    "string",
+    "grader"
+   ]
+  },
+  {
+   "bytes": 1795,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Same harness, separate processes/checkouts. Input: original file indices and prompts only.",
+   "entrypoint": "main",
+   "id": "canonical.tools.live_interface_followup_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "concurrent",
+    "json",
+    "pathlib",
+    "sys",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/live_interface_followup_v1.py",
+   "sha256": "767473a383184cb4b55abd6ee747c82ff9220e03e76cb88d26fc3e3a7b331c03",
+   "signals": [
+    "json_stdout",
+    "measured"
+   ],
+   "triggers": [
+    "live",
+    "interface",
+    "followup",
+    "same",
+    "harness",
+    "separate",
+    "processes",
+    "checkouts",
+    "input",
+    "original",
+    "file",
+    "indices",
+    "prompts",
+    "only"
+   ]
+  },
+  {
    "bytes": 3501,
    "declared_capability_id": null,
    "declared_inputs": [],
@@ -26120,6 +29533,53 @@
     "repair",
     "reproduces",
     "numbers"
+   ]
+  },
+  {
+   "bytes": 4902,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Compare selective vs broad native-test acquisition, without any benchmark grader.",
+   "entrypoint": "main",
+   "id": "canonical.tools.measure_native_probe_acquisition_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "argparse",
+    "canonical",
+    "collections",
+    "goal_native_probe_v1",
+    "hashlib",
+    "json",
+    "os",
+    "pathlib",
+    "ranker",
+    "re",
+    "shutil",
+    "subprocess",
+    "sys",
+    "tempfile",
+    "time"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/measure_native_probe_acquisition_v1.py",
+   "sha256": "208bfd457555fc7d34020b3ef01329a655613d40eba6d2df79d0f777e2462c3b",
+   "signals": [
+    "json_stdout",
+    "sha256"
+   ],
+   "triggers": [
+    "measure",
+    "native",
+    "probe",
+    "acquisition",
+    "compare",
+    "selective",
+    "broad",
+    "test",
+    "any",
+    "benchmark",
+    "grader"
    ]
   },
   {
@@ -26692,6 +30152,41 @@
     "copyable",
     "reproduces",
     "numbers"
+   ]
+  },
+  {
+   "bytes": 1239,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "doc": "Producer side of a synchronous screen port. No toolkit, game ids or game files.",
+   "entrypoint": "main",
+   "id": "canonical.tools.screen_port_worker_v1.hidden.v1",
+   "imports": [
+    "__future__",
+    "base64",
+    "canonical",
+    "json",
+    "pathlib",
+    "sys"
+   ],
+   "kind": "cli",
+   "path": "canonical/tools/screen_port_worker_v1.py",
+   "sha256": "eabe7b044a1cb25309952cdc0b67bc1db85b601e51988c93c707d80ee2334331",
+   "signals": [
+    "json_stdout"
+   ],
+   "triggers": [
+    "screen",
+    "port",
+    "worker",
+    "producer",
+    "side",
+    "synchronous",
+    "toolkit",
+    "game",
+    "ids",
+    "files"
    ]
   },
   {

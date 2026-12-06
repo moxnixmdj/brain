@@ -854,5 +854,224 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def solve_terminal_goal_live(
+    goal: str,
+    work_dir: Any,
+    *,
+    inputs: dict[str, Any] | None = None,
+    mem: Any = None,
+) -> dict[str, Any]:
+    """Unified TB-4.1 multi-step Terminal / DevOps autonomy loop (0 model calls).
+
+    Combines NL-to-shell/YAML/CLI-contract planning with closed-loop OS repair,
+    `read_refusal` (`ENUMERAL`/`OFFERED`/`WITNESS`/`RANGE`/`WORLD`/`UNLOADABLE`/`SUBTRACTIVE`),
+    `tool_census_v1` `--help` flag discovery, and `manufacture_what_the_refusal_asks_for_v1`.
+    """
+    import pathlib, shlex, shutil, sys
+
+    inp = dict(inputs or {})
+    wd = pathlib.Path(str(inp.get("cwd") or work_dir)).resolve()
+    cmds = [str(c) for c in (inp.get("shell_commands") or ([inp["terminal_cmd"]] if inp.get("terminal_cmd") else []))]
+
+    # Step 1: NL-to-Action / CLI-Contract / YAML-JSON Planning when no explicit commands given
+    if not cmds:
+        g_s = str(goal or "")
+        g_lo = g_s.lower()
+        m_yml = re.search(r"([A-Za-z0-9_./-]+\.ya?ml)\b", g_s, re.I)
+        m_json = re.search(r"([A-Za-z0-9_./-]+\.json)\b", g_s, re.I)
+        if m_yml and m_json and (wd / m_yml.group(1)).is_file():
+            from canonical.runtime.bound_capabilities import yq_yaml_json
+
+            res_y = yq_yaml_json.run({"yaml_path": m_yml.group(1), "output_path": m_json.group(1)}, wd)
+            return {
+                "ok": True,
+                "pass": True,
+                "status": "SOLVED",
+                "kind": "TERMINAL_YAML_JSON",
+                "answer": str(res_y.get("output_path") or ""),
+                "history": [{"cmd": f"yq_yaml_json({m_yml.group(1)} -> {m_json.group(1)})", "rc": 0, "out": str(res_y)}],
+                "model_calls": 0,
+            }
+        m_pat = re.search(r"(?:count|find|grep)\s+(?:all\s+)?(?:occurrences\s+of\s+|lines\s+with\s+)?['\"]?([A-Za-z0-9_.\-]+)['\"]?", g_s, re.I)
+        m_out = re.search(r"(?:write|save|output)\s+(?:to|into)\s+([^\s,;]+)", g_s, re.I)
+        if m_pat and ("count" in g_lo or "grep" in g_lo or "find" in g_lo):
+            cmds = [f"grep -rn {shlex.quote(m_pat.group(1))} . | wc -l" + (f" > {shlex.quote(m_out.group(1))}" if m_out else "")]
+        elif any(k in g_lo for k in ("run test", "unittest", "pytest", "check test")):
+            cmds = ["python3 -B -m unittest discover -s ."]
+        else:
+            # Step 1b: Compositional multi-clause NL-to-shell planner (mkdir, gcc/clang, run bin/py, chmod)
+            plan_cmds: list[str] = []
+            clauses_nl = [c.strip() for c in re.split(r"\s*(?:,\s*then\s+|\bthen\b|;\s*|,\s*and\s+|\band\s+|\s*,\s*)", g_s, flags=re.I) if c.strip()]
+            for cl in clauses_nl:
+                cl_lo = cl.lower()
+                m_mk = re.match(r"^(?:create|make|mkdir)\s+(?:a\s+|the\s+)?([A-Za-z0-9_./-]+)\s+dir(?:ectory)?$", cl, re.I)
+                if m_mk:
+                    plan_cmds.append(f"mkdir -p {shlex.quote(m_mk.group(1))}")
+                    continue
+                m_cc = re.search(r"(?:compile|build)\s+([A-Za-z0-9_./-]+\.(?:c|cc|cpp))(?:\s+with\s+(gcc|clang|g\+\+|cc))?(?:\s+(?:to|into|-o)\s+([A-Za-z0-9_./-]+))?", cl, re.I)
+                if m_cc:
+                    src_c = m_cc.group(1)
+                    comp = m_cc.group(2) or ("g++" if src_c.endswith((".cc", ".cpp")) else "gcc")
+                    out_b = m_cc.group(3) or "a.out"
+                    plan_cmds.append(f"{comp} {shlex.quote(src_c)} -o {shlex.quote(out_b)}")
+                    continue
+                m_run = re.match(r"^(?:run|execute|invoke)\s+(?:the\s+)?([A-Za-z0-9_./-]+)$", cl, re.I)
+                if m_run:
+                    tgt_r = m_run.group(1)
+                    if tgt_r.endswith(".py"):
+                        plan_cmds.append(f"{shlex.quote(sys.executable)} {shlex.quote(tgt_r)}")
+                    else:
+                        run_p = tgt_r if tgt_r.startswith(("./", "/")) else f"./{tgt_r}"
+                        plan_cmds.append(shlex.quote(run_p))
+                    continue
+                if "convert" in cl_lo:
+                    mc_y = re.search(r"([A-Za-z0-9_./-]+\.ya?ml)\s+(?:to|into)\s+([A-Za-z0-9_./-]+\.json)", cl, re.I)
+                    if mc_y and (wd / mc_y.group(1)).is_file():
+                        plan_cmds.append(f"{shlex.quote(sys.executable)} -c \"import pathlib; from canonical.runtime.bound_capabilities import yq_yaml_json; yq_yaml_json.run({{'yaml_path': {mc_y.group(1)!r}, 'output_path': {mc_y.group(2)!r}}}, '.')\"")
+                        continue
+            if plan_cmds:
+                cmds = plan_cmds
+            else:
+                # Try inferring a CLI contract from `--help` of any mentioned executable in goal
+                cand_bins = [tok for tok in re.findall(r"\b([a-zA-Z0-9_.-]{2,32})\b", g_s) if shutil.which(tok) or (wd / tok).is_file()]
+                for bin_name in cand_bins[:3]:
+                    try:
+                        from canonical.runtime import cli_contract_inference as cci, tool_census_v1 as tc
+
+                        exe_path = str(wd / bin_name) if (wd / bin_name).is_file() else bin_name
+                        htext = tc._own_text(exe_path)
+                        if htext:
+                            contract = cci.infer_contract({"executables": [{"executable": exe_path, "help_attempts": [{"text": htext}]}]}, g_s)
+                            if contract.get("argv_template"):
+                                argv_c = [str(t) for t in contract["argv_template"]]
+                                out_p = contract.get("output_path") or (m_out.group(1) if m_out else "out.txt")
+                                argv_c = [a.replace("${input.output_path}", str(out_p)).replace("${input.text}", g_s).replace("${input.data}", g_s) for a in argv_c]
+                                cmds = [" ".join(shlex.quote(a) for a in argv_c)]
+                                break
+                    except Exception:
+                        continue
+        if not cmds:
+            return {"ok": False, "pass": False, "status": "NO_TERMINAL_COMMAND", "answer": "NO_TERMINAL_COMMAND", "model_calls": 0}
+
+    env = {**os.environ, **{str(k): str(v) for k, v in (inp.get("env") or {}).items()}}
+    timeout_s = float(inp.get("timeout_s") or 15.0)
+    history: list[dict[str, Any]] = []
+    seen_states: set[tuple[str, tuple[tuple[str, str], ...], str]] = set()
+
+    for cmd in cmds:
+        cur_cmd = str(cmd)
+        last_rc = 1
+        for _step in range(8):
+            state_key = (cur_cmd, tuple(sorted((k, v) for k, v in env.items() if k in ("PYTHONPATH", "PATH") or k in (inp.get("available_env") or {}))), _digest(str(wd)))
+            if state_key in seen_states:
+                break
+            seen_states.add(state_key)
+            proc = subprocess.run(cur_cmd, shell=True, cwd=str(wd), env=env, capture_output=True, text=True, timeout=timeout_s)
+            out_all = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
+            last_rc = proc.returncode
+            history.append({"cmd": cur_cmd, "rc": proc.returncode, "out": out_all[-400:]})
+            if proc.returncode == 0:
+                break
+            fixed = False
+            if "Permission denied" in out_all:
+                toks_p = shlex.split(cur_cmd) if cur_cmd.strip() else []
+                cand_p = (wd / toks_p[0]) if toks_p else None
+                if cand_p and cand_p.is_file():
+                    cand_p.chmod(cand_p.stat().st_mode | 0o111)
+                    if mem is not None:
+                        mem.assert_fact(f"refusal:{toks_p[0]}", "repair", "chmod +x", t_valid=1)
+                    fixed = True
+            if not fixed and "No module named" in out_all:
+                py_add = [str(wd)] + ([str(wd / "src")] if (wd / "src").is_dir() else [])
+                cur_pp = env.get("PYTHONPATH", "")
+                add_s = os.pathsep.join(x for x in py_add if x not in cur_pp.split(os.pathsep))
+                if add_s:
+                    env["PYTHONPATH"] = f"{add_s}{os.pathsep}{cur_pp}".strip(os.pathsep)
+                    fixed = True
+            if not fixed and (proc.returncode == 127 or "command not found" in out_all or ": not found" in out_all):
+                toks_c = shlex.split(cur_cmd)
+                if toks_c and not shutil.which(toks_c[0]):
+                    vbin = wd / ".venv" / "bin" / toks_c[0]
+                    lbin = wd / toks_c[0]
+                    repl = str(vbin) if vbin.is_file() else (f"./{toks_c[0]}" if lbin.is_file() else f"{sys.executable} -m {toks_c[0]}")
+                    cur_cmd = " ".join([repl, *toks_c[1:]])
+                    fixed = True
+            if not fixed:
+                m_env = re.search(r"(?:KeyError:\s*['\"]|missing(?:\s+env(?:ironment)?\s+var(?:iable)?)?\s*:?\s*|unset\s+)([A-Z_][A-Z0-9_]*)", out_all)
+                if m_env and m_env.group(1) in (inp.get("available_env") or {}):
+                    ev = m_env.group(1)
+                    env[ev] = str(inp["available_env"][ev])
+                    if mem is not None:
+                        mem.assert_fact(f"refusal:env:{ev}", "repair", f"set {ev}", t_valid=1)
+                    fixed = True
+            if not fixed:
+                m_nf = re.search(r"(?:No such file or directory:\s*|can't open file\s+|cannot create\s+)['\"]?([^\s'\"]+?)['\"]?(?::|\s|$)", out_all)
+                if m_nf:
+                    miss = m_nf.group(1)
+                    if ">" in cur_cmd:
+                        tgt = pathlib.Path(miss) if pathlib.Path(miss).is_absolute() else (wd / miss)
+                        tgt.parent.mkdir(parents=True, exist_ok=True)
+                        fixed = True
+                    else:
+                        mname = pathlib.Path(miss).name
+                        hits = [h for h in wd.rglob(mname) if h.is_file()]
+                        if hits:
+                            rel_hit = str(hits[0].relative_to(wd))
+                            cur_cmd = cur_cmd.replace(miss, rel_hit, 1) if miss in cur_cmd else cur_cmd.replace(mname, rel_hit, 1)
+                            fixed = True
+            # Layer 2: `read_refusal` + `tool_census_v1` + `manufacture_what_the_refusal_asks_for_v1`
+            if not fixed:
+                clause = read_refusal(out_all)
+                if clause is not None:
+                    toks_r = shlex.split(cur_cmd)
+                    prog = toks_r[0] if toks_r else ""
+                    if clause.form == WORLD and "git" in (prog + out_all).lower():
+                        subprocess.run(["git", "init"], cwd=str(wd), capture_output=True, timeout=10.0)
+                        fixed = True
+                    elif prog and shutil.which(prog):
+                        try:
+                            from canonical.runtime import tool_census_v1 as tc
+
+                            contract = tc.parse_contract(tc._own_text(prog), prog)
+                            dflags = [sp for fl in (contract.get("flags") or ()) for sp in (fl.get("flags") or ()) if not sp.startswith("-no")]
+                            nflags = [sp for fl in (contract.get("flags") or ()) if fl.get("placeholder") and _NUMERIC_OR_LIKE.match(str(fl["placeholder"])) for sp in (fl.get("flags") or ())]
+                            if clause.form == UNLOADABLE:
+                                from canonical.runtime import manufacture_what_the_refusal_asks_for_v1 as mfg
+
+                                prod = mfg.producer_for(clause.token.strip().lower(), program=prog, flags=dflags)
+                                if prod:
+                                    subprocess.run(prod, cwd=str(wd), capture_output=True, timeout=15.0)
+                                    fixed = True
+                            if not fixed:
+                                wd_files = tuple(sorted(n for n in os.listdir(wd) if (wd / n).is_file()))
+                                nxt_argv = apply_clause(toks_r, clause, files=wd_files, declared_flags=dflags, numeric_flags=nflags, paths={n: str(wd / n) for n in wd_files})
+                                if nxt_argv and nxt_argv != toks_r:
+                                    cur_cmd = " ".join(shlex.quote(a) for a in nxt_argv)
+                                    fixed = True
+                        except Exception:
+                            pass
+            # Layer 3: C/C++ compiler diagnostics (-I<inc_dir>, -lm)
+            if not fixed and ("gcc" in cur_cmd or "clang" in cur_cmd or "cc " in cur_cmd):
+                if "No such file or directory" in out_all:
+                    m_h = re.search(r"([A-Za-z0-9_./-]+\.h)", out_all)
+                    if m_h:
+                        hhits = list(wd.rglob(pathlib.Path(m_h.group(1)).name))
+                        if hhits:
+                            cur_cmd = f"{cur_cmd} -I{shlex.quote(str(hhits[0].parent))}"
+                            fixed = True
+                if not fixed and "undefined reference to" in out_all and "-lm" not in cur_cmd:
+                    cur_cmd = f"{cur_cmd} -lm"
+                    fixed = True
+            if not fixed:
+                return {"ok": False, "pass": False, "status": "REFUSAL_UNREPAIRED", "answer": out_all, "history": history, "model_calls": 0}
+        if last_rc != 0:
+            return {"ok": False, "pass": False, "status": "REFUSAL_MAX_STEPS", "answer": history[-1]["out"] if history else "", "history": history, "model_calls": 0}
+
+    post_fn = inp.get("postcondition_fn")
+    if callable(post_fn) and not bool(post_fn(wd)):
+        return {"ok": False, "pass": False, "status": "POSTCONDITION_FAILED", "answer": history[-1]["out"] if history else "", "history": history, "model_calls": 0}
+    return {"ok": True, "pass": True, "status": "SOLVED", "kind": "TERMINAL_REFUSAL_LOOP", "answer": history[-1]["out"] if history else "", "history": history, "model_calls": 0}
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

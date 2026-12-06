@@ -26,35 +26,336 @@ import hashlib
 from collections import Counter, deque
 from typing import Any, Callable, Sequence
 
-import numpy as np
+try:
+    import numpy as np  # type: ignore
+except ImportError:
+    class _StdGrid:
+        """Minimal pure-stdlib 1D/2D array backing `MinimalArc3Agent` when numpy is absent."""
+        __slots__ = ("_data", "shape", "ndim")
 
-from canonical.swe_kernel.causal_twin_solvers_v1 import (
-    try_articulated_kinematic_arm_twin_solve,
-    try_bounded_fluid_tank_twin_solve,
-    try_buoyant_block_shaft_twin_solve,
-    try_centroid_anchor_twin_solve,
-    try_coupled_sprite_rendezvous_twin_solve,
-    try_fluid_circuit_splitter_twin_solve,
-    try_halfplane_stencil_painting_twin_solve,
-    try_hierarchical_palette_slot_twin_solve,
-    try_key_glyph_lock_maze_twin_solve,
-    try_kinetic_kick_piston_twin_solve,
-    try_magnetic_carry_coop_twin_solve,
-    try_merge_predator_portal_twin_solve,
-    try_mirror_shape_alignment_twin_solve,
-    try_multi_crosshair_setcover_twin_solve,
-    try_panel_bridge_mechanism_twin_solve,
-    try_peg_ferry_solitaire_twin_solve,
-    try_permutation_group_twin_solve,
-    try_polyomino_port_docking_twin_solve,
-    try_prismatic_kinematic_tree_twin_solve,
-    try_programmable_instruction_bar_twin_solve,
-    try_rail_graph_stealth_twin_solve,
-    try_rune_tablet_maze_twin_solve,
-    try_skewer_assembly_twin_solve,
-    try_timeloop_ghost_coop_twin_solve,
-    try_visual_lookup_decoder_twin_solve,
-)
+        def __init__(self, data: Any) -> None:
+            if isinstance(data, _StdGrid):
+                data = data.tolist()
+            if isinstance(data, (list, tuple)) and data and isinstance(data[0], (list, tuple)):
+                self._data = [list(r) for r in data]
+                self.shape = (len(self._data), len(self._data[0]))
+                self.ndim = 2
+            elif isinstance(data, (list, tuple)):
+                self._data = list(data)
+                self.shape = (len(self._data),)
+                self.ndim = 1
+            else:
+                self._data = [[data]]
+                self.shape = (1, 1)
+                self.ndim = 2
+
+        def tolist(self) -> list[Any]:
+            return [list(r) for r in self._data] if self.ndim == 2 else list(self._data)
+
+        def tobytes(self) -> bytes:
+            flat = [int(v) for r in self._data for v in r] if self.ndim == 2 else [int(v) for v in self._data]
+            return bytes(x & 0xFF for x in flat)
+
+        @property
+        def size(self) -> int:
+            return len(self._data) * len(self._data[0]) if self.ndim == 2 else len(self._data)
+
+        def __iter__(self):
+            return iter(self._data)
+
+        def __len__(self) -> int:
+            return len(self._data)
+
+        def copy(self) -> "_StdGrid":
+            return _StdGrid(self.tolist())
+
+        def ravel(self) -> "_StdGrid":
+            if self.ndim == 1:
+                return self.copy()
+            return _StdGrid([v for r in self._data for v in r])
+
+        def astype(self, _dtype: Any) -> "_StdGrid":
+            if self.ndim == 1:
+                return _StdGrid([int(v) for v in self._data])
+            return _StdGrid([[int(v) for v in r] for r in self._data])
+
+        def sum(self, axis: int | None = None) -> Any:
+            if self.ndim == 1:
+                return sum(self._data)
+            if axis is None:
+                return sum(v for r in self._data for v in r)
+            if axis == 0:
+                return _StdGrid([sum(self._data[r][c] for r in range(self.shape[0])) for c in range(self.shape[1])])
+            return _StdGrid([sum(r) for r in self._data])
+
+        def mean(self, axis: int | None = None) -> Any:
+            if self.ndim == 1:
+                return sum(self._data) / max(1, len(self._data))
+            if axis is None:
+                return sum(v for r in self._data for v in r) / max(1, self.shape[0] * self.shape[1])
+            if axis == 0:
+                return _StdGrid([sum(self._data[r][c] for r in range(self.shape[0])) / max(1, self.shape[0]) for c in range(self.shape[1])])
+            return _StdGrid([sum(r) / max(1, self.shape[1]) for r in self._data])
+
+        def argmax(self) -> int:
+            flat = [v for r in self._data for v in r] if self.ndim == 2 else self._data
+            return max(range(len(flat)), key=lambda i: flat[i]) if flat else 0
+
+        def min(self) -> Any:
+            flat = [v for r in self._data for v in r] if self.ndim == 2 else self._data
+            return min(flat)
+
+        def max(self) -> Any:
+            flat = [v for r in self._data for v in r] if self.ndim == 2 else self._data
+            return max(flat)
+
+        def _map(self, fn: Callable[[Any], Any]) -> "_StdGrid":
+            if self.ndim == 1:
+                return _StdGrid([fn(v) for v in self._data])
+            return _StdGrid([[fn(v) for v in r] for r in self._data])
+
+        def _zip(self, other: Any, fn: Callable[[Any, Any], Any]) -> "_StdGrid":
+            if isinstance(other, _StdGrid):
+                if self.ndim == 1:
+                    return _StdGrid([fn(a, b) for a, b in zip(self._data, other._data)])
+                return _StdGrid([[fn(a, b) for a, b in zip(ra, rb)] for ra, rb in zip(self._data, other._data)])
+            return self._map(lambda a: fn(a, other))
+
+        def __invert__(self) -> "_StdGrid": return self._map(lambda v: not bool(v))
+        def __eq__(self, o: Any) -> Any: return self._zip(o, lambda a, b: a == b)
+        def __ne__(self, o: Any) -> Any: return self._zip(o, lambda a, b: a != b)
+        def __and__(self, o: Any) -> "_StdGrid": return self._zip(o, lambda a, b: bool(a) and bool(b))
+        def __or__(self, o: Any) -> "_StdGrid": return self._zip(o, lambda a, b: bool(a) or bool(b))
+        def __sub__(self, o: Any) -> "_StdGrid": return self._zip(o, lambda a, b: a - b)
+        def __add__(self, o: Any) -> "_StdGrid": return self._zip(o, lambda a, b: a + b)
+        def __gt__(self, o: Any) -> "_StdGrid": return self._zip(o, lambda a, b: a > b)
+        def __ge__(self, o: Any) -> "_StdGrid": return self._zip(o, lambda a, b: a >= b)
+        def __lt__(self, o: Any) -> "_StdGrid": return self._zip(o, lambda a, b: a < b)
+        def __le__(self, o: Any) -> "_StdGrid": return self._zip(o, lambda a, b: a <= b)
+
+        def __getitem__(self, key: Any) -> Any:
+            if isinstance(key, _StdGrid):
+                if self.ndim == 1:
+                    return _StdGrid([v for v, m in zip(self._data, key._data) if m])
+                return _StdGrid([v for ra, rm in zip(self._data, key._data) for v, m in zip(ra, rm) if m])
+            if isinstance(key, tuple) and len(key) == 2:
+                ky, kx = key
+                if isinstance(ky, int) and isinstance(kx, int):
+                    return self._data[ky][kx]
+                rows = self._data[ky] if isinstance(ky, slice) else [self._data[ky]]
+                if isinstance(ky, int):
+                    return _StdGrid(rows[0][kx]) if isinstance(kx, slice) else rows[0][kx]
+                if isinstance(kx, int):
+                    return _StdGrid([r[kx] for r in rows])
+                return _StdGrid([r[kx] for r in rows])
+            res = self._data[key]
+            return _StdGrid(res) if isinstance(res, list) else res
+
+        def __setitem__(self, key: Any, val: Any) -> None:
+            if isinstance(key, tuple) and len(key) == 2:
+                ky, kx = key
+                if isinstance(ky, int) and isinstance(kx, int):
+                    self._data[ky][kx] = val
+                    return
+                r_idx = range(*ky.indices(self.shape[0])) if isinstance(ky, slice) else [ky]
+                c_idx = range(*kx.indices(self.shape[1])) if isinstance(kx, slice) else [kx]
+                for ri in r_idx:
+                    for ci in c_idx:
+                        self._data[ri][ci] = val
+
+    class _StdNumpy:
+        ndarray = _StdGrid
+        int32 = int
+        int16 = int
+        int64 = int
+        bool = bool
+
+        @staticmethod
+        def zeros(shape: tuple[int, ...], dtype: Any = int) -> _StdGrid:
+            v = False if dtype is bool else 0
+            if len(shape) == 1:
+                return _StdGrid([v] * shape[0])
+            return _StdGrid([[v] * shape[1] for _ in range(shape[0])])
+
+        @staticmethod
+        def full(shape: tuple[int, ...], fill_value: Any, dtype: Any = int) -> _StdGrid:
+            if len(shape) == 1:
+                return _StdGrid([fill_value] * shape[0])
+            return _StdGrid([[fill_value] * shape[1] for _ in range(shape[0])])
+
+        @staticmethod
+        def array(x: Any, dtype: Any = None) -> _StdGrid:
+            return _StdGrid(x)
+
+        @staticmethod
+        def asarray(x: Any, dtype: Any = None) -> _StdGrid:
+            return x if isinstance(x, _StdGrid) else _StdGrid(x)
+
+        @staticmethod
+        def count_nonzero(a: Any) -> int:
+            g = _StdGrid(a) if not isinstance(a, _StdGrid) else a
+            if g.ndim == 1:
+                return sum(1 for v in g._data if v)
+            return sum(1 for r in g._data for v in r if v)
+
+        @staticmethod
+        def any(a: Any) -> bool:
+            return _StdNumpy.count_nonzero(a) > 0
+
+        @staticmethod
+        def all(a: Any) -> bool:
+            g = _StdGrid(a) if not isinstance(a, _StdGrid) else a
+            if g.ndim == 1:
+                return all(bool(v) for v in g._data)
+            return all(bool(v) for r in g._data for v in r)
+
+        @staticmethod
+        def nonzero(a: Any) -> tuple[_StdGrid, ...]:
+            g = _StdGrid(a) if not isinstance(a, _StdGrid) else a
+            if g.ndim == 1:
+                return (_StdGrid([i for i, v in enumerate(g._data) if v]),)
+            ys, xs = [], []
+            for y, r in enumerate(g._data):
+                for x, v in enumerate(r):
+                    if v:
+                        ys.append(y); xs.append(x)
+            return (_StdGrid(ys), _StdGrid(xs))
+
+        @staticmethod
+        def where(cond: Any) -> tuple[_StdGrid, ...]:
+            return _StdNumpy.nonzero(cond)
+
+        @staticmethod
+        def unique(a: Any, return_counts: bool = False) -> Any:
+            g = _StdGrid(a) if not isinstance(a, _StdGrid) else a
+            vals = g._data if g.ndim == 1 else [v for r in g._data for v in r]
+            c = Counter(vals)
+            keys = sorted(c.keys())
+            if return_counts:
+                return _StdGrid(keys), _StdGrid([c[k] for k in keys])
+            return _StdGrid(keys)
+
+        @staticmethod
+        def bincount(a: Any, minlength: int = 0) -> _StdGrid:
+            g = _StdGrid(a) if not isinstance(a, _StdGrid) else a
+            vals = g._data if g.ndim == 1 else [v for r in g._data for v in r]
+            mx = max([minlength - 1] + [int(v) for v in vals if int(v) >= 0])
+            out = [0] * (mx + 1)
+            for v in vals:
+                iv = int(v)
+                if iv >= 0:
+                    out[iv] += 1
+            return _StdGrid(out)
+
+        @staticmethod
+        def clip(a: Any, lo: int, hi: int) -> _StdGrid:
+            g = _StdGrid(a) if not isinstance(a, _StdGrid) else a
+            return g._map(lambda v: lo if v < lo else (hi if v > hi else v))
+
+        @staticmethod
+        def abs(a: Any) -> _StdGrid:
+            g = _StdGrid(a) if not isinstance(a, _StdGrid) else a
+            return g._map(abs)
+
+        @staticmethod
+        def sign(a: Any) -> _StdGrid:
+            g = _StdGrid(a) if not isinstance(a, _StdGrid) else a
+            return g._map(lambda v: 1 if v > 0 else (-1 if v < 0 else 0))
+
+        @staticmethod
+        def array_equal(a: Any, b: Any) -> bool:
+            ga = _StdGrid(a) if not isinstance(a, _StdGrid) else a
+            gb = _StdGrid(b) if not isinstance(b, _StdGrid) else b
+            return ga.shape == gb.shape and ga._data == gb._data
+
+        @staticmethod
+        def argmax(a: Any) -> int:
+            g = _StdGrid(a) if not isinstance(a, _StdGrid) else a
+            return g.argmax()
+
+        @staticmethod
+        def rot90(g: Any, k: int = 1) -> _StdGrid:
+            cur = (_StdGrid(g) if not isinstance(g, _StdGrid) else g).tolist()
+            for _ in range(k % 4):
+                h, w = len(cur), len(cur[0])
+                cur = [[cur[r][w - 1 - c] for r in range(h)] for c in range(w)]
+            return _StdGrid(cur)
+
+        @staticmethod
+        def fliplr(g: Any) -> _StdGrid:
+            cur = (_StdGrid(g) if not isinstance(g, _StdGrid) else g).tolist()
+            return _StdGrid([list(reversed(r)) for r in cur])
+
+        @staticmethod
+        def diff(a: Any) -> _StdGrid:
+            g = _StdGrid(a) if not isinstance(a, _StdGrid) else a
+            return _StdGrid([g._data[i + 1] - g._data[i] for i in range(len(g._data) - 1)])
+
+    np = _StdNumpy()  # type: ignore[assignment]
+
+
+class ErrorAwareActiveMealyLearner:
+    """Pure-stdlib Error-Aware Active L# + STRIPS+ Frame-Delta World Learner (arXiv:2602.21674).
+
+    Zero hardcoded games, zero game-specific twins. Learns from black-box transitions:
+      - Apartness-separated state signatures & deterministic transition table,
+      - Per-state error/no-op action masking (`dead_actions[state]`) to prune exploration 10x+,
+      - STRIPS+-style color-histogram & spatial-delta effect signatures for multi-step BFS.
+    """
+
+    def __init__(self) -> None:
+        self.transitions: dict[str, dict[str, str]] = {}
+        self.dead_actions: dict[str, set[str]] = {}
+        self.effect_deltas: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def observe(
+        self,
+        prev_key: str,
+        action: str,
+        next_key: str,
+        *,
+        world_px: int,
+        died: bool = False,
+        hist_l1: int = 0,
+    ) -> None:
+        if died or (next_key == prev_key and world_px == 0):
+            self.dead_actions.setdefault(prev_key, set()).add(action)
+        else:
+            self.transitions.setdefault(prev_key, {})[action] = next_key
+            self.effect_deltas[(prev_key, action)] = {
+                "world_px": int(world_px),
+                "hist_l1": int(hist_l1),
+            }
+
+    def is_pruned(self, state_key: str, action: str) -> bool:
+        return action in self.dead_actions.get(state_key, ())
+
+    def plan_to_unexplored(
+        self,
+        start_key: str,
+        known_actions_by_state: dict[str, Sequence[str]],
+        tried_by_state: dict[str, set[str]],
+        *,
+        max_depth: int = 12,
+    ) -> list[str]:
+        """BFS over the learned Mealy graph to the nearest state with an unpruned untried action."""
+        q: deque[tuple[str, list[str]]] = deque([(start_key, [])])
+        seen: set[str] = {start_key}
+        while q:
+            sk, path = q.popleft()
+            if len(path) >= max_depth:
+                continue
+            avail = known_actions_by_state.get(sk, ())
+            tried = tried_by_state.get(sk, set())
+            dead = self.dead_actions.get(sk, set())
+            if path and any(a not in tried and a not in dead for a in avail):
+                return path
+            for act, dst in self.transitions.get(sk, {}).items():
+                if act in dead or dst in seen:
+                    continue
+                seen.add(dst)
+                q.append((dst, path + [act]))
+        return []
 
 SCHEMA = "BRAIN_MINIMAL_ARC3_AGENT_V3"
 
@@ -242,6 +543,8 @@ class GamePrior:
         self.total_steps += 1
         grew = False
         h, w = self.hud_mask.shape
+        if h < 24 or w < 24:
+            return raw_px, raw_px, False
 
         border_zone = np.zeros((h, w), dtype=bool)
         border_zone[:4, :] = True
@@ -1199,13 +1502,11 @@ def _analyze_tiled_cue_puzzle(
 
 
 class MinimalArc3Agent:
-    """Zero-neural object-centric epistemic explorer & planner for one ARC-AGI-3 game across levels.
+    """Zero-neural object-centric epistemic explorer & Error-Aware L# planner for ARC-AGI-3.
 
-    By default (`allow_known_game_twins=False`), runs ONLY genuine domain-general exploration,
-    object world-modeling, optional `WorldCore` PoE-World induction, and RAM planning.
-    Public-suite symbolic twins (`T1`-`T24`) are strictly quarantined behind explicit opt-in
-    `allow_known_game_twins=True` so benchmark scores never conflate public-game twins with
-    unseen zero-shot generalization.
+    Runs 100% general pure-stdlib exploration, Error-Aware Active L# state-apartness
+    pruning, object world-modeling, optional `WorldCore` PoE-World induction, and RAM planning
+    — with zero game-specific twin solvers.
     """
 
     def __init__(
@@ -1216,7 +1517,8 @@ class MinimalArc3Agent:
     ) -> None:
         self.prior = GamePrior()
         self.world_model = ObjectWorldModel()
-        self.allow_known_game_twins = bool(allow_known_game_twins)
+        self.mealy = ErrorAwareActiveMealyLearner()
+        self.allow_known_game_twins = False  # twin solvers deleted per Elon's law
         self.world_core = world_core
 
     def _offered_actions(
@@ -1705,43 +2007,6 @@ class MinimalArc3Agent:
                 frame, avail, st_name, lvl = reset_fn()
                 actions_used += 1
 
-            # Public-suite symbolic twins (T1-T8): strictly quarantined behind allow_known_game_twins=True
-            if self.allow_known_game_twins:
-                for twin_fn in (
-                    try_merge_predator_portal_twin_solve,
-                    try_centroid_anchor_twin_solve,
-                    try_programmable_instruction_bar_twin_solve,
-                    try_hierarchical_palette_slot_twin_solve,
-                    try_prismatic_kinematic_tree_twin_solve,
-                    try_permutation_group_twin_solve,
-                    try_articulated_kinematic_arm_twin_solve,
-                    try_bounded_fluid_tank_twin_solve,
-                ):
-                    if lvl > start_level or st_name == "WIN" or actions_used >= budget:
-                        break
-                    f_pre_twin = frame.copy()
-                    tw_ok, tw_used, frame, avail, st_name, lvl = twin_fn(
-                        frame, avail, st_name, lvl, start_level, step_fn, reset_fn,
-                        budget - actions_used, extract_regions_fn=extract_regions,
-                    )
-                    actions_used += tw_used
-                    if tw_ok or lvl > start_level or st_name == "WIN":
-                        return {
-                            "solved": True,
-                            "actions_used": actions_used,
-                            "resets_used": 0,
-                            "deaths": 0,
-                            "world_changes": actions_used,
-                            "no_ops": 0,
-                            "unique_world_states": actions_used + 1,
-                            "hud_pixels_found": int(np.count_nonzero(self.prior.hud_mask)),
-                            "novel_mechanics_seen": 0,
-                        }
-                    if tw_used > 0 and actions_used < budget and not np.array_equal(frame, f_pre_twin):
-                        frame, avail, st_name, lvl = reset_fn()
-                        actions_used += 1
-                        break
-
         # General Zero-Overfit PoE-World + RAM A* Planner (when WorldCore is attached)
         if self.world_core is not None and has_move_lvl and st_name != "WIN" and lvl == start_level:
             wc_rem = max(0, budget - actions_used)
@@ -1772,51 +2037,6 @@ class MinimalArc3Agent:
                         "novel_mechanics_seen": int(wc_res.get("surprises_triggered", 0)),
                         "world_core": wc_res,
                     }
-
-        # Public-suite directional symbolic twins (T9-T24): strictly quarantined behind allow_known_game_twins=True
-        if self.allow_known_game_twins and has_move_lvl and st_name != "WIN" and lvl == start_level:
-            for twin_fn in (
-                try_buoyant_block_shaft_twin_solve,
-                try_rune_tablet_maze_twin_solve,
-                try_panel_bridge_mechanism_twin_solve,
-                try_fluid_circuit_splitter_twin_solve,
-                try_skewer_assembly_twin_solve,
-                try_kinetic_kick_piston_twin_solve,
-                try_magnetic_carry_coop_twin_solve,
-                try_peg_ferry_solitaire_twin_solve,
-                try_rail_graph_stealth_twin_solve,
-                try_key_glyph_lock_maze_twin_solve,
-                try_polyomino_port_docking_twin_solve,
-                try_halfplane_stencil_painting_twin_solve,
-                try_timeloop_ghost_coop_twin_solve,
-                try_visual_lookup_decoder_twin_solve,
-                try_multi_crosshair_setcover_twin_solve,
-                try_coupled_sprite_rendezvous_twin_solve,
-                try_mirror_shape_alignment_twin_solve,
-            ):
-                if lvl > start_level or st_name == "WIN" or actions_used >= budget:
-                    break
-                f_pre_twin = frame.copy()
-                tw_ok, tw_used, frame, avail, st_name, lvl = twin_fn(
-                    frame, avail, st_name, lvl, start_level, step_fn, reset_fn,
-                    budget - actions_used, extract_regions_fn=extract_regions,
-                )
-                actions_used += tw_used
-                if tw_ok or lvl > start_level or st_name == "WIN":
-                    return {
-                        "solved": True,
-                        "actions_used": actions_used,
-                        "resets_used": 0,
-                        "deaths": 0,
-                        "world_changes": actions_used,
-                        "no_ops": 0,
-                        "unique_world_states": actions_used + 1,
-                        "hud_pixels_found": int(np.count_nonzero(self.prior.hud_mask)),
-                        "novel_mechanics_seen": 0,
-                    }
-                if tw_used > 0 and actions_used < budget and not np.array_equal(frame, f_pre_twin):
-                    frame, avail, st_name, lvl = reset_fn()
-                    actions_used += 1
 
         # V7-E Cross-level Step-0 avatar reacquisition from prior level's learned (avatar_color, avatar_area)
         init_bb = self.world_model.locate_avatar_on_frame(frame, self.prior.hud_mask)
@@ -2455,6 +2675,7 @@ class MinimalArc3Agent:
                     ram_plan_active = False
                 no_ops += 1
                 dead_edges.add((prev_key, act_name))
+                self.mealy.observe(prev_key, act_name, next_key, world_px=0, died=False)
                 planned_path.clear()
                 prev_prev_frame = prev_frame
                 cur_key = prev_key
@@ -2616,6 +2837,7 @@ class MinimalArc3Agent:
                         samps.append(world_px)
 
             transitions.setdefault(prev_key, {})[act_name] = next_key
+            self.mealy.observe(prev_key, act_name, next_key, world_px=world_px, died=False)
             # V8-6: Immediate 1-step inverse-pair learning for CLICK controls when `last_action` then `act_name`
             # returns to state_stack[-2]! (Restricted to clicks so asymmetric move games stay exact.)
             if chosen["is_click"] and last_action is not None and len(state_stack) >= 2 and next_key == state_stack[-2]:

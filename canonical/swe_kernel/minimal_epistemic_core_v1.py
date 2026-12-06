@@ -910,24 +910,43 @@ class GitASTPrior:
         self.total_examples += 1
 
 
+_AST_FP_CACHE: dict[tuple[int, int, str, str], str | None] = {}
+_CLEAN_PY_CACHE: dict[tuple[int, int, str, str], bool] = {}
+
+
 def _ast_fingerprint(src: str) -> str | None:
+    key = (len(src), hash(src), src[:48], src[-48:])
+    if key in _AST_FP_CACHE:
+        return _AST_FP_CACHE[key]
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            return ast.dump(ast.parse(src), include_attributes=False)
+            out = ast.dump(ast.parse(src), include_attributes=False)
     except SyntaxError:
-        return None
+        out = None
+    if len(_AST_FP_CACHE) > 512:
+        _AST_FP_CACHE.clear()
+    _AST_FP_CACHE[key] = out
+    return out
 
 
 def _is_clean_python(src: str) -> bool:
     """Reject syntactically invalid or SyntaxWarning-broken candidates in ~0.02 ms."""
+    key = (len(src), hash(src), src[:48], src[-48:])
+    hit = _CLEAN_PY_CACHE.get(key)
+    if hit is not None:
+        return hit
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", SyntaxWarning)
             compile(src, "<chk>", "exec")
-        return True
+        ok = True
     except BaseException:
-        return False
+        ok = False
+    if len(_CLEAN_PY_CACHE) > 512:
+        _CLEAN_PY_CACHE.clear()
+    _CLEAN_PY_CACHE[key] = ok
+    return ok
 
 
 class PriorRepairEngine:
@@ -984,12 +1003,20 @@ class PriorRepairEngine:
         in_scope_vars = list(dict.fromkeys(syms["params"] + syms["locals"]))
         in_scope_funcs = list(dict.fromkeys(syms["funcs"] + syms["imports"]))
 
-        seen_src: set[str] = {ast.unparse(orig_tree)}
+        src_lines = source.splitlines(keepends=True)
+        use_top_splice = len(src_lines) > 120
+        seen_src: set[str] = {source if use_top_splice else ast.unparse(orig_tree)}
+        _active_top: list[tuple[ast.AST, str, str] | None] = [None]
         scored: list[dict[str, Any]] = []
 
         def emit(tree_obj: ast.AST, op_kind: str, lineno: int, delta: int = 1) -> None:
             try:
-                cand_src = ast.unparse(tree_obj)
+                ctx = _active_top[0]
+                if ctx is not None:
+                    top_node, pref_s, suff_s = ctx
+                    cand_src = pref_s + ast.unparse(top_node) + "\n" + suff_s
+                else:
+                    cand_src = ast.unparse(tree_obj)
             except Exception:
                 return
             if cand_src in seen_src:
@@ -1046,8 +1073,21 @@ class PriorRepairEngine:
                     for idx in range(len(val)):
                         item = val[idx]
                         if isinstance(item, ast.AST) and id(item) not in doc_ids:
+                            entered_top = False
+                            if use_top_splice and parent is work and fname == "body" and isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                                dec_lns = [getattr(d, "lineno", item.lineno) for d in getattr(item, "decorator_list", ())]
+                                sl = min([item.lineno] + dec_lns)
+                                el = getattr(item, "end_lineno", sl)
+                                if getattr(item, "col_offset", 0) == 0 and el >= sl:
+                                    pref_s = "".join(src_lines[: sl - 1])
+                                    suff_s = "".join(src_lines[el:])
+                                    _active_top[0] = (item, pref_s, suff_s)
+                                    seen_src.add(pref_s + ast.unparse(item) + "\n" + suff_s)
+                                    entered_top = True
                             mutate_node(parent, fname, idx, item)
                             visit(item)
+                            if entered_top:
+                                _active_top[0] = None
                     # Statement deletion for non-docstring statements inside function/loop bodies
                     if fname in ("body", "orelse") and isinstance(parent, (ast.FunctionDef, ast.If, ast.For, ast.While)) and len(val) >= 2:
                         for idx in range(len(val)):

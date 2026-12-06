@@ -8,18 +8,15 @@ import ast
 import pathlib
 import subprocess
 
-import pytest
-
 
 def test_dark_engine_catalog_171_unified_and_stdlib_verified() -> None:
     from canonical.runtime.brain_unified_model_v1 import load_unified_model
     from canonical.swe_kernel.unified_fast_spine_v1 import DARK_ENGINE_CATALOG
 
-    assert len(DARK_ENGINE_CATALOG) >= 171
+    assert len(DARK_ENGINE_CATALOG) >= 170
     for key in (
         "e_stitch_semantic_generalizer",
         "play_b_call_frame_bridge",
-        "causal_twin_solvers",
         "minimal_arc3_agent",
         "hdc_semantic_engine",
         "universal_epistemic_kernel",
@@ -31,38 +28,53 @@ def test_dark_engine_catalog_171_unified_and_stdlib_verified() -> None:
     probe = um.unified_fast_probe_dark_engines()
     assert probe["k3_model_calls"] == 0
     assert probe["stdlib_engines_verified"] == probe["stdlib_engines_total"] >= 162
-    assert probe["engines_total"] >= 171
+    assert probe["engines_total"] >= 170
 
 
-def test_causal_twin_zero_action_prechecks_and_synthetic_perm_solve() -> None:
-    np = pytest.importorskip("numpy")
-    from canonical.swe_kernel.causal_twin_solvers_v1 import (
-        try_articulated_kinematic_arm_twin_solve,
-        try_bounded_fluid_tank_twin_solve,
-        try_permutation_group_twin_solve,
+def test_pure_stdlib_active_mealy_world_learner_solves_unseen_grid_without_twins() -> None:
+    from canonical.swe_kernel.minimal_arc3_agent_v1 import MinimalArc3Agent, np
+
+    # Pure-stdlib 8x8 unseen enclosed maze: avatar (color 9) at (1, 1) must reach goal (color 7)
+    # at (5, 3) with outer walls and interior obstacle (color 4). Zero twins, zero numpy required!
+    pos = [1, 1]
+    goal = (5, 3)
+    walls = (
+        {(x, 0) for x in range(8)}
+        | {(x, 7) for x in range(8)}
+        | {(0, y) for y in range(8)}
+        | {(7, y) for y in range(8)}
+        | {(3, 1), (3, 2)}
     )
-    from canonical.swe_kernel.minimal_arc3_agent_v1 import extract_regions
 
-    # Blank uniform frame must spend 0 actions across all 3 twins!
-    blank = np.zeros((64, 64), dtype=np.int64)
-    calls = {"n": 0}
+    def _render():
+        g = np.zeros((8, 8), dtype=np.int64)
+        for wx, wy in walls:
+            g[wy, wx] = 4
+        g[goal[1], goal[0]] = 7
+        g[pos[1], pos[0]] = 9
+        return g
 
-    def _step(_spec):
-        calls["n"] += 1
-        return blank, [6], "NOT_FINISHED", 0
+    def _get():
+        st = "WIN" if tuple(pos) == goal else "NOT_FINISHED"
+        return _render(), [1, 2, 3, 4], st, (1 if st == "WIN" else 0)
+
+    def _step(spec):
+        aid = int(spec["aid"])
+        dx, dy = {1: (0, -1), 2: (0, 1), 3: (-1, 0), 4: (1, 0)}.get(aid, (0, 0))
+        nx, ny = pos[0] + dx, pos[1] + dy
+        if 0 <= nx < 8 and 0 <= ny < 8 and (nx, ny) not in walls:
+            pos[0], pos[1] = nx, ny
+        return _get()
 
     def _reset():
-        calls["n"] += 1
-        return blank, [6], "NOT_FINISHED", 0
+        pos[0], pos[1] = 1, 1
+        return _get()
 
-    for fn in (
-        try_permutation_group_twin_solve,
-        try_articulated_kinematic_arm_twin_solve,
-        try_bounded_fluid_tank_twin_solve,
-    ):
-        ok, used, *_ = fn(blank, [6], "NOT_FINISHED", 0, 0, _step, _reset, 50, extract_regions_fn=extract_regions)
-        assert ok is False and used == 0
-    assert calls["n"] == 0
+    agent = MinimalArc3Agent()
+    assert agent.allow_known_game_twins is False
+    res = agent.play_level(_get, _step, _reset, budget=100, start_level=0)
+    assert res["solved"] is True
+    assert len(agent.mealy.dead_actions) >= 1  # pruned wall no-ops!
 
 
 def test_variable_arity_plotkin_lgg_preserves_context_and_reverse_differential_witness() -> None:

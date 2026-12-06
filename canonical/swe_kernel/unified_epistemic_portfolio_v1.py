@@ -1178,7 +1178,13 @@ def _fork_wait_and_drain(pid: int, r_fd: int, timeout_s: float) -> tuple[bytes, 
                     else:
                         eof = True
             else:
-                time.sleep(0.001)
+                # The pipe is closed, so the child has finished writing and is exiting: block on it
+                # instead of spending a millisecond per poll re-discovering that it is done.
+                try:
+                    os.waitpid(pid, 0)
+                except ChildProcessError:
+                    pass
+                reaped = True
             if not reaped:
                 try:
                     done_pid, _ = os.waitpid(pid, os.WNOHANG)
@@ -2479,13 +2485,25 @@ class CodePlanObligationZipper:
 # ---------------------------------------------------------------------------
 
 
+_MDL_BYTES_CACHE: dict[str, int] = {}
+
+
 def _mdl_bytes(source: str) -> int:
+    """MDL description length per source text, memoised: the same sources are measured once per
+    candidate family and re-parsing them dominates the warm path (`730` `ast.parse` calls per case)."""
+    cached = _MDL_BYTES_CACHE.get(source)
+    if cached is not None:
+        return cached
     try:
         from canonical.swe_kernel import compression_gain_v1 as cg
 
-        return int(cg.description_bytes(ast.parse(source)))
+        value = int(cg.description_bytes(ast.parse(source)))
     except Exception:
-        return len(source.encode("utf-8"))
+        value = len(source.encode("utf-8"))
+    if len(_MDL_BYTES_CACHE) > 4096:
+        _MDL_BYTES_CACHE.clear()
+    _MDL_BYTES_CACHE[source] = value
+    return value
 
 
 def _replace_node_segment(source: str, node: ast.AST, replacement: str) -> str | None:
@@ -6270,6 +6288,66 @@ def run_unified_epistemic_portfolio(
     #     + Algebraic Differential Lenses (`cow_angelic_zygote_v1`)
     _enqueue_unique(InMemoryRelationAndHabitationAbducer.synthesize(ws, spectrum, zipper, max_candidates=36))
 
+    # 3C-bis. Cross-file schema alignment: the consumer asks for a name the producer never stores
+    #     (`KeyError: 'username'`, `'dict' object has no attribute 'nama'`). The repair is the name
+    #     the repository actually has, chosen by near-miss similarity -- never an invented one.
+    try:
+        import difflib as _difflib
+
+        _raw_out = spectrum.raw_output or ""
+        _repo_keys: list[str] = []
+        _repo_attrs: list[str] = []
+        for _src_k in localized_repo_sources.values():
+            try:
+                for _nd_k in ast.walk(ast.parse(_src_k)):
+                    if isinstance(_nd_k, ast.Dict):
+                        for _dk in _nd_k.keys:
+                            if isinstance(_dk, ast.Constant) and isinstance(_dk.value, str) and _dk.value not in _repo_keys:
+                                _repo_keys.append(_dk.value)
+                    elif isinstance(_nd_k, (ast.FunctionDef, ast.AsyncFunctionDef)) and not _nd_k.name.startswith("__"):
+                        if _nd_k.name not in _repo_attrs:
+                            _repo_attrs.append(_nd_k.name)
+            except SyntaxError:
+                pass
+        _m_ke = re.search(r"KeyError:\s*['\"]([A-Za-z0-9_.\-]+)['\"]", _raw_out)
+        _m_dae = re.search(r"'dict' object has no attribute\s+['\"]([A-Za-z0-9_]+)['\"]", _raw_out)
+        _m_ae = re.search(r"has no attribute\s+['\"]([A-Za-z0-9_]+)['\"]", _raw_out)
+        _schema_cands: list[CandidatePatch] = []
+        for _rel_s, _orig_s in list(localized_repo_sources.items())[:4]:
+            if _m_ke is not None:
+                _bad_k = _m_ke.group(1)
+                if re.search(rf"['\"]{re.escape(_bad_k)}['\"]", _orig_s):
+                    for _ck in sorted(
+                        (k for k in _repo_keys if k != _bad_k),
+                        key=lambda cand: (
+                            -(_bad_k in cand or cand in _bad_k),
+                            -_difflib.SequenceMatcher(None, _bad_k, cand).ratio(),
+                            len(cand),
+                        ),
+                    )[:8]:
+                        _ps = re.sub(rf"['\"]{re.escape(_bad_k)}['\"]", f"'{_ck}'", _orig_s)
+                        _dig = hashlib.sha256(f"{_rel_s}\0{_ps}".encode("utf-8")).hexdigest()[:14]
+                        _schema_cands.append(CandidatePatch(patch_id=f"key_align:{_dig}", family="angelic_oe:key_align", patched_files={_rel_s: _ps}, description=f"align dict key {_bad_k!r} -> {_ck!r}", mdl_delta_bytes=_mdl_bytes(_ps) - _mdl_bytes(_orig_s)))
+            if _m_dae is not None and f".{_m_dae.group(1)}" in _orig_s:
+                _bad_d = _m_dae.group(1)
+                for _cd in sorted(_repo_keys, key=lambda c2: -_difflib.SequenceMatcher(None, _bad_d, c2).ratio())[:6]:
+                    if _difflib.SequenceMatcher(None, _bad_d, _cd).ratio() < 0.55:
+                        continue
+                    _ps = re.sub(rf"\.{re.escape(_bad_d)}\b", f"['{_cd}']", _orig_s)
+                    _dig = hashlib.sha256(f"{_rel_s}\0{_ps}".encode("utf-8")).hexdigest()[:14]
+                    _schema_cands.append(CandidatePatch(patch_id=f"dict_attr_align:{_dig}", family="angelic_oe:dict_attr_align", patched_files={_rel_s: _ps}, description=f"dict attribute .{_bad_d} -> ['{_cd}']", mdl_delta_bytes=_mdl_bytes(_ps) - _mdl_bytes(_orig_s)))
+            elif _m_ae is not None and f".{_m_ae.group(1)}" in _orig_s:
+                _bad_a = _m_ae.group(1)
+                for _ca in sorted((a for a in _repo_attrs if a != _bad_a), key=lambda c3: (-(_bad_a in c3 or c3 in _bad_a), len(c3)))[:6]:
+                    _ps = re.sub(rf"\.{re.escape(_bad_a)}\b", f".{_ca}", _orig_s)
+                    _dig = hashlib.sha256(f"{_rel_s}\0{_ps}".encode("utf-8")).hexdigest()[:14]
+                    _schema_cands.append(CandidatePatch(patch_id=f"attr_align:{_dig}", family="angelic_oe:attr_align", patched_files={_rel_s: _ps}, description=f"align attribute .{_bad_a} -> .{_ca}", mdl_delta_bytes=_mdl_bytes(_ps) - _mdl_bytes(_orig_s)))
+        if _schema_cands:
+            organ_trace.append(f"schema_align:{len(_schema_cands)}")
+            _enqueue_unique(_schema_cands)
+    except Exception:
+        pass
+
     # 3D. Pure In-Memory `reverse_tomography_algebra_v1` & FULL `residual_wall_closers_v1` (`repo_sources` + `test_sources`!)
     try:
         from canonical.swe_kernel import residual_wall_closers_v1 as rwc
@@ -6662,6 +6740,57 @@ def run_unified_epistemic_portfolio(
                         timeout_per_check_s=14.0,
                         budget_s=max(6.0, rem()),
                     )
+        except Exception:
+            pass
+
+    # Stage P4b: First-Principles Mental CEGIS (`collect_causal_dataflow_graph` +
+    # `AngelicCEGISSynthesizer`). Runs whenever no other organ has produced a verified winner and
+    # works with pytest OR stdlib unittest, so a coupled multi-file repair is still reachable when
+    # the test runner is plain `unittest` (the zygote screener needs pytest).
+    if winner is None and rem() > 2.5 and spectrum.failing_nodes:
+        try:
+            from canonical.swe_kernel import first_principles_mental_cegis_v1 as fpmc
+
+            _def_tf = targets[0] if targets else ""
+            cdfg = fpmc.collect_causal_dataflow_graph(
+                ws,
+                spectrum.failing_nodes[:4],
+                spectrum.passing_nodes[:8],
+                default_test_file=_def_tf,
+                pytest_output=spectrum.raw_output,
+                timeout_s=min(2.5, rem() * 0.3),
+            )
+            ranked_sites: list[dict[str, Any]] = []
+            for idx_c, rf_c in enumerate(spectrum.ranked_files[:4]):
+                lns_c = sorted(spectrum.suspect_lines.get(rf_c) or ())[:5]
+                if not lns_c:
+                    src_c = localized_repo_sources.get(rf_c, "")
+                    if src_c:
+                        try:
+                            for nd_c in ast.walk(ast.parse(src_c)):
+                                if isinstance(nd_c, (ast.FunctionDef, ast.AsyncFunctionDef)) and nd_c.body:
+                                    lns_c.append(int(nd_c.body[0].lineno))
+                                    if len(lns_c) >= 6:
+                                        break
+                        except SyntaxError:
+                            pass
+                for ln_c in (lns_c or [1]):
+                    ranked_sites.append({"file": rf_c, "line": int(ln_c), "lineno": int(ln_c), "func": "", "score": float(len(spectrum.ranked_files) - idx_c)})
+            if ranked_sites:
+                sim = fpmc.CoWProgramSimulator(ws, spectrum.failing_nodes[:4], spectrum.passing_nodes[:8], default_test_file=_def_tf)
+                sim.start(timeout_s=min(3.5, rem() * 0.35))
+                try:
+                    cegis_cands_raw = fpmc.AngelicCEGISSynthesizer(ws, cdfg, sim).run_cegis(ranked_sites, deadline_monotonic=time.monotonic() + min(2.2, rem() * 0.4))
+                finally:
+                    sim.close()
+                cegis_cands: list[CandidatePatch] = []
+                for cp_c in cegis_cands_raw[:12]:
+                    if cp_c.file_patches:
+                        dig_c = hashlib.sha256("\0".join(f"{k}:{v}" for k, v in sorted(cp_c.file_patches.items())).encode("utf-8")).hexdigest()[:14]
+                        cegis_cands.append(CandidatePatch(patch_id=f"fpmc_cegis:{dig_c}", family=f"fpmc_cegis:{cp_c.mechanism}", patched_files=dict(cp_c.file_patches), description=cp_c.description, mdl_delta_bytes=int(cp_c.mdl_cost)))
+                organ_trace.append(f"fpmc_cegis:{len(cegis_cands)}")
+                if cegis_cands:
+                    winner, gate_meta = WholeSliceMutantKillingGate.select_verified_winner(ws, targets, None, cegis_cands, timeout_per_check_s=14.0, budget_s=max(4.0, rem()))
         except Exception:
             pass
 

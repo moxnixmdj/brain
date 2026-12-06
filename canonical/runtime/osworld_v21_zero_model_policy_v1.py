@@ -146,24 +146,40 @@ def parse_a11y_nodes(a11y_tree: Any) -> list[dict[str, Any]]:
     nodes: list[dict[str, Any]] = []
     if not a11y_tree:
         return nodes
-    if isinstance(a11y_tree, Mapping):
-        raw_list = list(a11y_tree.get("nodes") or [])
-        if not raw_list and any(k in a11y_tree for k in ("name", "text", "bbox")):
+    if isinstance(a11y_tree, (Mapping, list, tuple)):
+        raw_list = list(a11y_tree) if isinstance(a11y_tree, (list, tuple)) else list(a11y_tree.get("nodes") or [])
+        if isinstance(a11y_tree, Mapping) and not raw_list and any(k in a11y_tree for k in ("name", "text", "bbox", "bounds", "rect")):
             raw_list = [a11y_tree]
         for nd in raw_list:
             if not isinstance(nd, Mapping):
                 continue
-            bbox = nd.get("bbox")
+            bbox = nd.get("bbox") or nd.get("bounds") or nd.get("rect")
+            if isinstance(bbox, Mapping) and all(k in bbox for k in ("x", "y", "width", "height")):
+                x0, y0 = int(bbox["x"]), int(bbox["y"])
+                x1, y1 = x0 + int(bbox["width"]), y0 + int(bbox["height"])
+                bbox = (x0, y0, x1, y1)
             if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
                 x0, y0, x1, y1 = (int(v) for v in bbox)
                 nodes.append(
                     {
-                        "name": str(nd.get("name") or ""),
-                        "role": str(nd.get("role") or ""),
-                        "text": str(nd.get("text") or ""),
+                        "name": str(nd.get("name") or nd.get("label") or nd.get("ariaLabel") or ""),
+                        "role": str(nd.get("role") or nd.get("tag") or ""),
+                        "text": str(nd.get("text") or nd.get("value") or ""),
                         "bbox": (x0, y0, x1, y1),
                         "cx": (x0 + x1) // 2,
                         "cy": (y0 + y1) // 2,
+                    }
+                )
+            elif "cx" in nd and "cy" in nd:
+                cx, cy = int(nd["cx"]), int(nd["cy"])
+                nodes.append(
+                    {
+                        "name": str(nd.get("name") or nd.get("label") or ""),
+                        "role": str(nd.get("role") or nd.get("tag") or ""),
+                        "text": str(nd.get("text") or nd.get("value") or ""),
+                        "bbox": (cx - 4, cy - 4, cx + 4, cy + 4),
+                        "cx": cx,
+                        "cy": cy,
                     }
                 )
         return nodes
@@ -392,6 +408,12 @@ class ZeroModelOSWorldPolicy:
         rgb_grid, orig_w, orig_h, scale_x, scale_y = decode_png_to_rgb(shot_bytes)
         frame_hash = uca.hash_framebuffer(rgb_grid) if rgb_grid else shot_sha[:16]
         a11y_nodes = parse_a11y_nodes(state.get("a11y_tree"))
+        if state.get("dom_nodes"):
+            a11y_nodes.extend(parse_a11y_nodes(state.get("dom_nodes")))
+        if isinstance(state.get("cdp_snapshot"), Mapping):
+            for pg in (state["cdp_snapshot"].get("pages") or ()):
+                if isinstance(pg, Mapping) and pg.get("elements"):
+                    a11y_nodes.extend(parse_a11y_nodes(pg["elements"]))
 
         # 1. Explicit Current-State Deterministic Goal Verification
         goal_pass = False
@@ -528,6 +550,61 @@ class ZeroModelOSWorldPolicy:
                         {"schema": SCHEMA, "source": "MULTI_STEP_PRESS_INTENT", "model_calls": 0},
                     )
 
+        # 4d-pre. OSWorld-G / Jedi Decoupled Spatial-Layout Grounding (`below`, `above`, `left of`, `right of`, `next to`, `near`)
+        m_sp = re.search(
+            r"\b(?:click|select|press|toggle|check)\s+(?:the\s+)?([a-z0-9_ -]{2,28}?)\s+"
+            r"(below|under|above|left of|to the left of|right of|to the right of|next to|near)\s+"
+            r"(?:the\s+)?['\"]?([A-Za-z0-9_ .-]{2,32})['\"]?",
+            instruction,
+            re.I,
+        )
+        if m_sp and a11y_nodes:
+            tgt_hint, rel_dir, anc_hint = m_sp.group(1).lower(), m_sp.group(2).lower(), m_sp.group(3).lower()
+            anc_toks = {t for t in re.findall(r"[a-z0-9]+", anc_hint) if len(t) >= 2}
+            tgt_toks = {t for t in re.findall(r"[a-z0-9]+", tgt_hint) if t not in {"the", "a", "an", "element", "widget"}}
+            anc_nodes = [
+                nd for nd in a11y_nodes
+                if anc_toks and anc_toks <= set(re.findall(r"[a-z0-9]+", f"{nd['name']} {nd['text']}".lower()))
+            ]
+            if not anc_nodes:
+                anc_nodes = sorted(
+                    [nd for nd in a11y_nodes if anc_toks & set(re.findall(r"[a-z0-9]+", f"{nd['name']} {nd['text']}".lower()))],
+                    key=lambda nd: -len(anc_toks & set(re.findall(r"[a-z0-9]+", f"{nd['name']} {nd['text']}".lower()))),
+                )[:1]
+            if anc_nodes:
+                anc = anc_nodes[0]
+                ax, ay = int(anc["cx"]), int(anc["cy"])
+                best_sp: tuple[float, dict[str, Any]] | None = None
+                for nd in a11y_nodes:
+                    if nd is anc:
+                        continue
+                    nx, ny = int(nd["cx"]), int(nd["cy"])
+                    dx, dy = nx - ax, ny - ay
+                    if ("below" in rel_dir or "under" in rel_dir) and dy <= 0:
+                        continue
+                    if "above" in rel_dir and dy >= 0:
+                        continue
+                    if "left" in rel_dir and dx >= 0:
+                        continue
+                    if "right" in rel_dir and dx <= 0:
+                        continue
+                    nd_words = set(re.findall(r"[a-z0-9]+", f"{nd['role']} {nd['name']} {nd['text']}".lower()))
+                    role_bonus = -500.0 if (tgt_toks & nd_words) else 0.0
+                    dist = (dx * dx + dy * dy) ** 0.5 + role_bonus
+                    act_c = {"type": "CLICK", "x": nx, "y": ny}
+                    if self._action_key(act_c) in tried or self._action_key(act_c) in noops:
+                        continue
+                    if best_sp is None or dist < best_sp[0]:
+                        best_sp = (dist, nd)
+                if best_sp is not None:
+                    nd = best_sp[1]
+                    cx, cy = int(nd["cx"]), int(nd["cy"])
+                    return _commit(
+                        {"type": "CLICK", "x": cx, "y": cy},
+                        f"OSWorld-G spatial click '{nd['role'] or nd['name']}' {rel_dir} '{anc['name'] or anc['text']}' at ({cx}, {cy}).",
+                        {"schema": SCHEMA, "source": "OSWORLD_G_SPATIAL_MATCH", "relation": rel_dir, "model_calls": 0},
+                    )
+
         # 4d. General Accessibility-Tree deterministic node matching (buttons, menus, tabs, checkboxes)
         best_a11y: tuple[int, dict[str, Any]] | None = None
         for nd in a11y_nodes:
@@ -548,7 +625,80 @@ class ZeroModelOSWorldPolicy:
                 {"schema": SCHEMA, "source": "A11Y_TREE_MATCH", "model_calls": 0},
             )
 
-        # 5. Channel 2: Pure-Canvas RGB Framebuffer Widget Segmentation (`extract_canvas_regions`)
+        # 4e. OSWorld-G Negative Refusal: if instruction names an explicit quoted target absent from A11y/DOM & no visual shot, refuse!
+        quoted_tgts = re.findall(r"['\"]([^'\"]{2,40})['\"]", instruction)
+        if quoted_tgts and a11y_nodes and not pending_texts and not shot_bytes:
+            return {
+                "response": f"OSWorld-G negative refusal: requested target {quoted_tgts[0]!r} not present in A11y/DOM.",
+                "actions": [{"type": "WAIT"}],
+                "_policy_receipt": {"schema": SCHEMA, "source": "OSWORLD_G_NEGATIVE_REFUSAL", "missing_target": quoted_tgts[0], "model_calls": 0},
+            }
+
+        # 5a. Visual Color / Shape / Comparative Relational Grounding on raw screenshots
+        if shot_bytes:
+            try:
+                from canonical.runtime.osworld_v21_visual_relational_grounding_v1 import route_relational_visual
+                rel_out = route_relational_visual({"instruction": instruction, "screenshot_bytes": shot_bytes})
+                if isinstance(rel_out, Mapping) and rel_out.get("actions"):
+                    act0 = dict(rel_out["actions"][0])
+                    if act0.get("type") == "CLICK" and self._action_key(act0) not in tried and self._action_key(act0) not in noops:
+                        return _commit(act0, str(rel_out.get("response") or "Relational visual click."), dict(rel_out.get("_policy_receipt") or {"schema": SCHEMA, "source": "VISUAL_RELATIONAL_V1", "model_calls": 0}))
+            except Exception:
+                pass
+            if rgb_grid:
+                # Pure-stdlib color+relational visual fallback (zero PIL needed)
+                low_i = instruction.lower()
+                _STD_COLORS = {"red": (220, 45, 45), "green": (45, 170, 75), "blue": (50, 100, 220), "yellow": (225, 200, 45), "orange": (230, 130, 40), "purple": (145, 75, 190)}
+                tgt_col = next((cn for cn in _STD_COLORS if re.search(rf"\b{cn}\b", low_i)), None)
+                if tgt_col is not None:
+                    anc = _STD_COLORS[tgt_col]
+                    # Extract connected components of matching color so "largest/smallest/leftmost" work even without PIL!
+                    h_g, w_g = len(rgb_grid), len(rgb_grid[0])
+                    seen_g = [[False] * w_g for _ in range(h_g)]
+                    comps: list[tuple[int, float, float]] = []
+                    for yy in range(h_g):
+                        for xx in range(w_g):
+                            if seen_g[yy][xx]:
+                                continue
+                            rgb = rgb_grid[yy][xx]
+                            if sum((rgb[i] - anc[i]) ** 2 for i in range(3)) > 105 ** 2 or (max(rgb) - min(rgb)) < 45:
+                                continue
+                            stack = [(xx, yy)]
+                            seen_g[yy][xx] = True
+                            pts_c: list[tuple[int, int]] = []
+                            while stack:
+                                px, py = stack.pop()
+                                pts_c.append((px, py))
+                                for nx, ny in ((px - 1, py), (px + 1, py), (px, py - 1), (px, py + 1)):
+                                    if 0 <= nx < w_g and 0 <= ny < h_g and not seen_g[ny][nx]:
+                                        nrgb = rgb_grid[ny][nx]
+                                        if sum((nrgb[i] - anc[i]) ** 2 for i in range(3)) <= 105 ** 2 and (max(nrgb) - min(nrgb)) >= 45:
+                                            seen_g[ny][nx] = True
+                                            stack.append((nx, ny))
+                            if pts_c:
+                                comps.append((len(pts_c), sum(p[0] for p in pts_c) / len(pts_c), sum(p[1] for p in pts_c) / len(pts_c)))
+                    if comps:
+                        if "largest" in low_i:
+                            picked = max(comps, key=lambda c: c[0])
+                        elif "smallest" in low_i:
+                            picked = min(comps, key=lambda c: c[0])
+                        elif "leftmost" in low_i:
+                            picked = min(comps, key=lambda c: c[1])
+                        elif "rightmost" in low_i:
+                            picked = max(comps, key=lambda c: c[1])
+                        elif "topmost" in low_i:
+                            picked = min(comps, key=lambda c: c[2])
+                        elif "bottommost" in low_i:
+                            picked = max(comps, key=lambda c: c[2])
+                        else:
+                            picked = max(comps, key=lambda c: c[0])
+                        cx = int(round(picked[1] * scale_x))
+                        cy = int(round(picked[2] * scale_y))
+                        act_vc = {"type": "CLICK", "x": cx, "y": cy}
+                        if self._action_key(act_vc) not in tried and self._action_key(act_vc) not in noops:
+                            return _commit(act_vc, f"Pure-stdlib visual color/relational grounding '{tgt_col}' at ({cx}, {cy}).", {"schema": SCHEMA, "source": "STDLIB_VISUAL_COLOR", "color": tgt_col, "components": len(comps), "model_calls": 0})
+
+        # 5b. Channel 2: Pure-Canvas RGB Framebuffer Widget Segmentation (`extract_canvas_regions`)
         if rgb_grid:
             regions = uca.extract_canvas_regions(rgb_grid, min_area=4)
             for reg in regions:

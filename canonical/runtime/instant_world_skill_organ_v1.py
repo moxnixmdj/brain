@@ -525,7 +525,7 @@ class InducedGridWorldModel:
             g2[r][c] = underlying_color
             g2[nr][nc] = avatar_state
             g2[br][bc] = target_c
-            won = bool(self.goal_box_targets and (br, bc) in self.goal_box_targets)
+            won = bool((self.goal_box_targets and (br, bc) in self.goal_box_targets) or (behind_c in self.goal_colors))
             return (tuple(tuple(row) for row in g2), (nr, nc), avatar_state, self.bg_color, won)
 
         # Check door unlock rule
@@ -575,8 +575,69 @@ class ActiveProgrammaticWorldModel:
         self.max_plan_nodes = max_plan_nodes
 
     @staticmethod
-    def _grid_tuple(g: Sequence[Sequence[int]]) -> tuple[tuple[int, ...], ...]:
-        return tuple(tuple(int(v) for v in row) for row in g)
+    def _grid_tuple(g: Sequence[Sequence[Any]] | bytes | bytearray) -> tuple[tuple[int, ...], ...]:
+        if isinstance(g, (bytes, bytearray)):
+            from canonical.runtime.osworld_v21_zero_model_policy_v1 import decode_png_to_rgb
+            g, _, _, _, _ = decode_png_to_rgb(bytes(g), max_dim=24)
+        if not g:
+            return ()
+        first_cell = g[0][0] if g[0] else 0
+        if isinstance(first_cell, (tuple, list)):
+            # Raw RGB frame -> quantize 3-tuples to compact deterministic palette IDs + stride-downsample >24x24
+            h, w = len(g), len(g[0])
+            sy = max(1, (h + 23) // 24) if h > 24 else 1
+            sx = max(1, (w + 23) // 24) if w > 24 else 1
+            out_rows: list[tuple[int, ...]] = []
+            for r in range(0, h, sy):
+                row_vals: list[int] = []
+                for c in range(0, w, sx):
+                    rgb = g[r][c]
+                    q = ((int(rgb[0]) >> 5) << 6) | ((int(rgb[1]) >> 5) << 3) | (int(rgb[2]) >> 5)
+                    row_vals.append(q)
+                out_rows.append(tuple(row_vals))
+            raw_t = tuple(out_rows)
+        else:
+            raw_t = tuple(tuple(int(v) for v in row) for row in g)
+        # Auto-compress k x k uniform OR k x k patterned sprite tiles (e.g. 2x2 / 3x3 icons on raw ARC-3 grids)
+        ht, wt = len(raw_t), len(raw_t[0]) if raw_t else 0
+        for k in (4, 3, 2):
+            if ht >= k * 3 and wt >= k * 3 and ht % k == 0 and wt % k == 0:
+                bg_est = Counter(v for row in raw_t for v in row).most_common(1)[0][0]
+                blocks = [
+                    tuple(raw_t[br + dr][bc + dc] for dr in range(k) for dc in range(k))
+                    for br in range(0, ht, k)
+                    for bc in range(0, wt, k)
+                ]
+                uniform = all(len(set(b)) == 1 for b in blocks)
+                non_bg_blocks = [b for b in blocks if any(v != bg_est for v in b)]
+                patterned_sprite = (
+                    not uniform
+                    and len(non_bg_blocks) >= 2
+                    and all(sum(1 for v in b if v != bg_est) >= 2 for b in non_bg_blocks)
+                    and len(set(blocks)) <= max(8, (ht // k) * (wt // k) // 2)
+                )
+                if uniform:
+                    return tuple(tuple(raw_t[br][bc] for bc in range(0, wt, k)) for br in range(0, ht, k))
+                if patterned_sprite:
+                    # Stateless content-addressed ID per k x k sprite pattern so IDs never permute as objects move!
+                    bg_blk = (bg_est,) * (k * k)
+                    cols_out = wt // k
+                    rows_out = ht // k
+                    out_sym: list[tuple[int, ...]] = []
+                    for r_idx in range(rows_out):
+                        r_vals: list[int] = []
+                        for c_idx in range(cols_out):
+                            blk = blocks[r_idx * cols_out + c_idx]
+                            if blk == bg_blk:
+                                r_vals.append(int(bg_est))
+                            else:
+                                h_id = int.from_bytes(hashlib.blake2b(repr(blk).encode("ascii"), digest_size=3).digest(), "big")
+                                if h_id == int(bg_est):
+                                    h_id += 1
+                                r_vals.append(h_id)
+                        out_sym.append(tuple(r_vals))
+                    return tuple(out_sym)
+        return raw_t
 
     @staticmethod
     def _diff_cells(
@@ -741,6 +802,27 @@ class ActiveProgrammaticWorldModel:
                                 model.goal_box_targets.add((br, bc))
                             return ((r2, c2), n2, model.bg_color)
 
+        # Case 3 (OPINE-World / Tycho): multi-pixel sprite displacement (`len(diffs) > 3`)
+        if len(diffs) > 3:
+            vacated = [(r, c) for r, c, _o, n in diffs if n == model.bg_color]
+            entered = [(r, c) for r, c, o, n in diffs if n != model.bg_color]
+            if vacated and entered:
+                sr_m = sum(r for r, _ in vacated) / len(vacated)
+                sc_m = sum(c for _, c in vacated) / len(vacated)
+                dr_m = sum(r for r, _ in entered) / len(entered)
+                dc_m = sum(c for _, c in entered) / len(entered)
+                step_r, step_c = int(round(dr_m - sr_m)), int(round(dc_m - sc_m))
+                if step_r != 0 or step_c != 0:
+                    model.action_deltas[action] = (step_r, step_c)
+                if model.avatar_color is None:
+                    ent_cols = Counter(n for _r, _c, _o, n in diffs if n != model.bg_color)
+                    if ent_cols:
+                        model.avatar_color = ent_cols.most_common(1)[0][0]
+                nr_i, nc_i = int(round(dr_m)), int(round(dc_m))
+                if done and reward > 0:
+                    model.goal_cells.add((nr_i, nc_i))
+                return ((nr_i, nc_i), model.avatar_color, model.bg_color)
+
         # Fallback: locate avatar color if still unique
         if avatar_state is not None:
             for r, c, _o, n in diffs:
@@ -798,6 +880,13 @@ class ActiveProgrammaticWorldModel:
         act_list = [str(a) for a in actions]
 
         g = self._grid_tuple(reset_fn())
+        bg0 = Counter(v for row in g for v in row).most_common(1)[0][0]
+        initial_special_cells = {
+            (r, c): g[r][c]
+            for r in range(len(g))
+            for c in range(len(g[0]))
+            if g[r][c] != bg0
+        }
         avatar_pos: tuple[int, int] | None = None
         avatar_state: int | None = None
         underlying: int = model.bg_color
@@ -816,9 +905,11 @@ class ActiveProgrammaticWorldModel:
                 avatar_state = found[2]
 
         steps_taken = 0
+        resets_used = 0
         trajectory: list[tuple[str, tuple[int, int] | None, int | None]] = []
         visited_pos_state: set[tuple[tuple[int, int], int]] = set()
         tested_interactions: set[tuple[tuple[int, int], int, str]] = set()
+        tested_pushes: set[tuple[tuple[int, int], str]] = set()
         won_env = False
 
         def _exec_and_learn(a: str) -> bool:
@@ -912,6 +1003,7 @@ class ActiveProgrammaticWorldModel:
                     for c in range(len(g[0]))
                     if g[r][c] != model.bg_color
                     and g[r][c] not in model.blocking_colors
+                    and g[r][c] not in model.pushable_colors
                     and (r, c) != avatar_pos
                     and ((r, c), avatar_state) not in visited_pos_state
                 }
@@ -948,6 +1040,118 @@ class ActiveProgrammaticWorldModel:
                             if p_nav is not None:
                                 # Append the bump action against the candidate door
                                 plan = p_nav
+
+            if plan is None and model.pushable_colors:
+                # Joint (avatar, box) exact BFS planning to candidate target cells!
+                h_g, w_g = len(g), len(g[0])
+                box_cells = [
+                    (r, c) for r in range(h_g) for c in range(w_g)
+                    if g[r][c] in model.pushable_colors
+                ]
+                target_cells = [
+                    (r, c) for (r, c), col0 in initial_special_cells.items()
+                    if col0 != model.bg_color
+                    and col0 not in model.blocking_colors
+                    and col0 not in model.pushable_colors
+                    and col0 != model.avatar_color
+                    and (r, c) != avatar_pos
+                ] or [
+                    (r, c) for r in range(h_g) for c in range(w_g)
+                    if g[r][c] != model.bg_color
+                    and g[r][c] not in model.blocking_colors
+                    and g[r][c] not in model.pushable_colors
+                    and (r, c) != avatar_pos
+                ]
+                if box_cells and target_cells:
+                    def _bfs_box_to_target(b_start: tuple[int, int], tgt: tuple[int, int]) -> list[str] | None:
+                        q_b: deque[tuple[tuple[int, int], tuple[int, int], list[str]]] = deque([(avatar_pos, b_start, [])])
+                        vis_b: set[tuple[tuple[int, int], tuple[int, int]]] = {(avatar_pos, b_start)}
+                        box_set = set(box_cells) - {b_start}
+                        exp_b = 0
+                        while q_b and exp_b < 4000:
+                            ap, bp, pl = q_b.popleft()
+                            exp_b += 1
+                            for a_m, (dr_m, dc_m) in model.action_deltas.items():
+                                nr, nc = ap[0] + dr_m, ap[1] + dc_m
+                                if not (0 <= nr < h_g and 0 <= nc < w_g):
+                                    continue
+                                if g[nr][nc] in model.blocking_colors or (nr, nc) in box_set:
+                                    continue
+                                n_bp = bp
+                                if (nr, nc) == bp:
+                                    br2, bc2 = bp[0] + dr_m, bp[1] + dc_m
+                                    if not (0 <= br2 < h_g and 0 <= bc2 < w_g):
+                                        continue
+                                    if g[br2][bc2] in model.blocking_colors or (br2, bc2) in box_set:
+                                        continue
+                                    n_bp = (br2, bc2)
+                                n_pl = pl + [a_m]
+                                if n_bp == tgt:
+                                    return n_pl
+                                st_k = ((nr, nc), n_bp)
+                                if st_k not in vis_b:
+                                    vis_b.add(st_k)
+                                    q_b.append(((nr, nc), n_bp, n_pl))
+                        return None
+
+                    for bc_cell in box_cells:
+                        for tc_cell in target_cells:
+                            if (bc_cell, f"tgt:{tc_cell}") in tested_pushes:
+                                continue
+                            b_plan = _bfs_box_to_target(bc_cell, tc_cell)
+                            if b_plan is not None:
+                                tested_pushes.add((bc_cell, f"tgt:{tc_cell}"))
+                                plan = b_plan
+                                break
+                        if plan is not None:
+                            break
+
+                if plan is None:
+                    push_goals: dict[tuple[int, int], tuple[tuple[int, int, int], str]] = {}
+                    for br, bc in box_cells:
+                        for a_p, (dr, dc) in model.action_deltas.items():
+                            pr, pc = br - dr, bc - dc
+                            nr, nc = br + dr, bc + dc
+                            if not (0 <= pr < h_g and 0 <= pc < w_g and 0 <= nr < h_g and 0 <= nc < w_g):
+                                continue
+                            if g[nr][nc] in model.blocking_colors or g[nr][nc] in model.pushable_colors:
+                                continue
+                            if ((br, bc), a_p) in tested_pushes:
+                                continue
+                            dist_t = min((abs(nr - tr) + abs(nc - tc) for tr, tc in target_cells), default=0)
+                            prev_d = min((abs(br - tr) + abs(bc - tc) for tr, tc in target_cells), default=0)
+                            score_p = (0 if (nr, nc) in target_cells else 1, dist_t - prev_d, dist_t)
+                            if (pr, pc) not in push_goals or score_p < push_goals[(pr, pc)][0]:
+                                push_goals[(pr, pc)] = (score_p, a_p)
+                    if push_goals:
+                        if avatar_pos in push_goals:
+                            a_push = push_goals[avatar_pos][1]
+                            dr_p, dc_p = model.action_deltas[a_push]
+                            tested_pushes.add(((avatar_pos[0] + dr_p, avatar_pos[1] + dc_p), a_push))
+                            plan = [a_push]
+                        else:
+                            best_entry = min(push_goals.items(), key=lambda kv: kv[1][0])[0]
+                            nav_p = self._plan_bfs(
+                                model, g, avatar_pos, avatar_state, underlying, act_list,
+                                target_fn=lambda _g2, p2, _s2, _won, tgt=best_entry: p2 == tgt,
+                            )
+                            if nav_p is None:
+                                nav_p = self._plan_bfs(
+                                    model, g, avatar_pos, avatar_state, underlying, act_list,
+                                    target_fn=lambda _g2, p2, _s2, _won, pg=push_goals: p2 in pg,
+                                )
+                            if nav_p is not None:
+                                plan = nav_p
+                    elif resets_used < 2:
+                        resets_used += 1
+                        g = self._grid_tuple(reset_fn())
+                        tested_pushes.clear()
+                        visited_pos_state.clear()
+                        if model.avatar_color is not None:
+                            fnd = model.find_avatar(g, {model.avatar_color} | set(model.pickup_colors))
+                            if fnd:
+                                avatar_pos, avatar_state, underlying = (fnd[0], fnd[1]), fnd[2], model.bg_color
+                        continue
 
             if plan is None:
                 # Explore nearest unvisited (pos, state)

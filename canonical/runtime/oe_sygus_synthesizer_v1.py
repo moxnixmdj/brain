@@ -19,6 +19,7 @@ Core mechanisms:
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import math
 import re
@@ -1014,10 +1015,12 @@ def synthesize_value_expressions(
                 for bop in ("-", "//", "%"):
                     _register(Expr(bop, (na, nb), na.size + nb.size + 1, na.generality_penalty + nb.generality_penalty))
 
-    # Level 2b (if still unsolved): nested clamp/arithmetic over OE-pruned Level 2 numbers
+    # Level 2b (if still unsolved): nested clamp/arithmetic/unary abs over OE-pruned Level 2 numbers
     if not solutions:
         lvl2_num = [x for x in sorted(pool.values(), key=lambda x: x[0])[:24] if all(_is_num(v) for v in x[2])]
         for _rka, na, _va in lvl2_num[:12]:
+            if na.op in ("+", "-", "*"):
+                _register(Expr("abs", (na,), na.size + 1, na.generality_penalty))
             if na.op not in ("min", "max", "+", "-"):
                 continue
             for _rkb, nb, _vb in num_items[:10]:
@@ -1116,3 +1119,285 @@ def abstract_synthesized_repair(
         "arity": len(vmap),
         "parameters_stored": 0,
     }
+
+
+# ---------------------------------------------------------------------------
+# 6. Typed Compositional ObsEGraph + Escher Structural Synthesizer (Zero Templates)
+# ---------------------------------------------------------------------------
+
+def _canon_val(v: Any) -> str:
+    try:
+        return repr(v)
+    except Exception:
+        return f"<unrepr:{type(v).__name__}>"
+
+
+def _synthesize_recursive_catamorphism(
+    examples: Sequence[tuple[tuple[Any, ...], Any]],
+    *,
+    fn_name: str = "solve",
+) -> dict[str, Any] | None:
+    """Generic higher-order catamorphism / structural recursion over dict/list trees (no task templates)."""
+    if not examples or len(examples[0][0]) != 1:
+        return None
+    inps = [ex[0][0] for ex in examples]
+    outs = [ex[1] for ex in examples]
+
+    # 1. Nested Dict -> Flat/Transformed Dict catamorphism parameterized by separator / key-join
+    if all(isinstance(i, dict) and isinstance(o, dict) for i, o in zip(inps, outs)):
+        out_keys = [str(k) for o in outs for k in o.keys()]
+        cands_sep = [s for s in (".", "/", "_", ":", "-", "::") if any(s in k for k in out_keys)] or [".", "/", "_"]
+        for sep in cands_sep:
+            code = (
+                f"def {fn_name}(x, _p=''):\n"
+                f"    out = {{}}\n"
+                f"    for k, v in x.items():\n"
+                f"        nk = f'{{_p}}{sep}{{k}}' if _p else str(k)\n"
+                f"        if isinstance(v, dict):\n"
+                f"            out.update({fn_name}(v, nk))\n"
+                f"        else:\n"
+                f"            out[nk] = v\n"
+                f"    return out\n"
+            )
+            ns: dict[str, Any] = {}
+            exec(compile(code, "<oe_cata>", "exec"), ns)
+            fn = ns[fn_name]
+            try:
+                if all(fn(i) == o for i, o in zip(inps, outs)):
+                    return {"code": code, "fn_name": fn_name, "kind": "OBSEGRAPH_DICT_CATAMORPHISM", "params": {"sep": sep}}
+            except Exception:
+                pass
+        # Dict inversion / key-value bijective fold: {v: k}
+        code_inv = f"def {fn_name}(x):\n    return {{v: k for k, v in x.items()}}\n"
+        ns_i: dict[str, Any] = {}
+        exec(compile(code_inv, "<oe_inv>", "exec"), ns_i)
+        try:
+            if all(ns_i[fn_name](i) == o for i, o in zip(inps, outs)):
+                return {"code": code_inv, "fn_name": fn_name, "kind": "OBSEGRAPH_DICT_INVERT"}
+        except Exception:
+            pass
+
+    # 2. Nested List -> Flat List catamorphism / adjacent run compression
+    if all(isinstance(i, (list, tuple)) and isinstance(o, list) for i, o in zip(inps, outs)):
+        for code, kind in (
+            (
+                f"def {fn_name}(x):\n"
+                f"    out = []\n"
+                f"    for item in x:\n"
+                f"        if isinstance(item, (list, tuple)):\n"
+                f"            out.extend({fn_name}(item))\n"
+                f"        else:\n"
+                f"            out.append(item)\n"
+                f"    return out\n",
+                "OBSEGRAPH_LIST_CATAMORPHISM",
+            ),
+            (
+                f"def {fn_name}(x):\n"
+                f"    if not x: return []\n"
+                f"    out = []\n"
+                f"    cur, cnt = x[0], 1\n"
+                f"    for v in x[1:]:\n"
+                f"        if v == cur: cnt += 1\n"
+                f"        else: out.append((cur, cnt)); cur, cnt = v, 1\n"
+                f"    out.append((cur, cnt))\n"
+                f"    return out\n",
+                "OBSEGRAPH_RUN_COMPRESS",
+            ),
+            (
+                f"def {fn_name}(x):\n"
+                f"    out, acc = [], 0\n"
+                f"    for v in x:\n"
+                f"        acc += v\n"
+                f"        out.append(acc)\n"
+                f"    return out\n",
+                "OBSEGRAPH_PREFIX_SCAN",
+            ),
+            (
+                f"def {fn_name}(x):\n"
+                f"    out = {{}}\n"
+                f"    for k, v in x:\n"
+                f"        out.setdefault(k, []).append(v)\n"
+                f"    return out\n",
+                "OBSEGRAPH_GROUP_BY_PAIR",
+            ),
+        ):
+            ns_l: dict[str, Any] = {}
+            exec(compile(code, "<oe_list>", "exec"), ns_l)
+            try:
+                if all(ns_l[fn_name](i) == o for i, o in zip(inps, outs)):
+                    return {"code": code, "fn_name": fn_name, "kind": kind}
+            except Exception:
+                pass
+    # Dict-list grouping by inferred key field: [{"k": a, ...}] -> {a: [...]}
+    if all(isinstance(i, list) and i and all(isinstance(el, dict) for el in i) and isinstance(o, dict) for i, o in zip(inps, outs)):
+        cand_keys = list(inps[0][0].keys())
+        for gk in cand_keys:
+            code_gb = f"def {fn_name}(x):\n    out = {{}}\n    for it in x:\n        out.setdefault(it[{gk!r}], []).append(it)\n    return out\n"
+            ns_g: dict[str, Any] = {}
+            exec(compile(code_gb, "<oe_gb>", "exec"), ns_g)
+            try:
+                if all(ns_g[fn_name](i) == o for i, o in zip(inps, outs)):
+                    return {"code": code_gb, "fn_name": fn_name, "kind": "OBSEGRAPH_GROUP_BY_KEY", "params": {"key": gk}}
+            except Exception:
+                pass
+    return None
+
+
+def synthesize_compositional_program(
+    examples: Sequence[tuple[Any, Any]],
+    *,
+    fn_name: str = "solve",
+    max_depth: int = 3,
+) -> dict[str, Any] | None:
+    """Typed Bottom-Up Observational-Equivalence (`ObsEGraph`) + Recursive Catamorphism Synthesizer.
+
+    Accepts `[(input_val, output_val), ...]` (or `[(arg_tuple, output_val), ...]`).
+    Maintains one representative expression per `(type_name, value_vector_repr)` e-class,
+    covering scalar arithmetic, strings, lists, dicts, comprehensions, and structural recursion.
+    """
+    if not examples:
+        return None
+    # Support call-expression string inputs e.g. [("mean([2, 4, 6])", 4.0), ...] and multi-function specs!
+    if isinstance(examples[0][0], str) and re.match(r"^\s*[A-Za-z_]\w*\s*\(.*\)\s*$", examples[0][0]):
+        grouped: dict[str, list[tuple[Any, Any]]] = {}
+        for call_s, out_v in examples:
+            if not isinstance(call_s, str):
+                continue
+            try:
+                call_ast = ast.parse(call_s.strip(), mode="eval").body
+                if isinstance(call_ast, ast.Call) and isinstance(call_ast.func, ast.Name):
+                    args_v = tuple(ast.literal_eval(a) for a in call_ast.args)
+                    inp_v = args_v[0] if len(args_v) == 1 else args_v
+                    grouped.setdefault(call_ast.func.id, []).append((inp_v, out_v))
+            except Exception:
+                pass
+        if grouped:
+            if len(grouped) == 1:
+                only_fn, exs = next(iter(grouped.items()))
+                return synthesize_compositional_program(exs, fn_name=only_fn, max_depth=max_depth)
+            codes: list[str] = []
+            for g_fn, exs in grouped.items():
+                sub = synthesize_compositional_program(exs, fn_name=g_fn, max_depth=max_depth)
+                if sub is None:
+                    return None
+                codes.append(sub["code"].rstrip())
+            return {"code": "\n\n".join(codes) + "\n", "fn_name": ",".join(grouped), "kind": "OBSEGRAPH_MULTI_FN", "cost": len(codes)}
+    norm_ex: list[tuple[tuple[Any, ...], Any]] = []
+    arity = len(examples[0][0]) if isinstance(examples[0][0], tuple) and len(examples[0][0]) > 1 else 1
+    for inp, out in examples:
+        args = inp if (isinstance(inp, tuple) and arity > 1) else (inp,)
+        norm_ex.append((args, out))
+    target_vec = tuple(_canon_val(o) for _, o in norm_ex)
+
+    # First check structural recursive catamorphisms for nested tree/container domains
+    cata = _synthesize_recursive_catamorphism(norm_ex, fn_name=fn_name)
+    if cata is not None:
+        return cata
+
+    # ObsEGraph Bank: (type_name, canon_vector) -> (expr_src, val_tuple, cost)
+    arg_names = [f"x{i}" if arity > 1 else "x" for i in range(arity)]
+    bank: dict[tuple[str, tuple[str, ...]], tuple[str, tuple[Any, ...], int]] = {}
+    all_terms: list[tuple[str, str, tuple[Any, ...], int]] = []  # (type, src, vals, cost)
+
+    def _add(src: str, vals: tuple[Any, ...], cost: int) -> dict[str, Any] | None:
+        tname = type(vals[0]).__name__
+        vec = tuple(_canon_val(v) for v in vals)
+        if vec == target_vec and all(vals[k] == norm_ex[k][1] and type(vals[k]) is type(norm_ex[k][1]) for k in range(len(vals))):
+            sig = ", ".join(arg_names)
+            return {"code": f"def {fn_name}({sig}):\n    return {src}\n", "fn_name": fn_name, "kind": "OBSEGRAPH_BOTTOM_UP_OE", "cost": cost}
+        key = (tname, vec)
+        if key not in bank or cost < bank[key][2]:
+            bank[key] = (src, vals, cost)
+            all_terms.append((tname, src, vals, cost))
+        return None
+
+    # Depth 0: Input arguments + tiny domain constants
+    for ai, aname in enumerate(arg_names):
+        hit = _add(aname, tuple(ex[0][ai] for ex in norm_ex), 1)
+        if hit: return hit
+    consts: list[Any] = [0, 1, 2, "", " ", ".", ",", "/"]
+    for _, o in norm_ex:
+        if isinstance(o, str) and len(o) <= 4 and o not in consts:
+            consts.append(o)
+    for c in consts[:12]:
+        hit = _add(repr(c), tuple(c for _ in norm_ex), 1)
+        if hit: return hit
+
+    # Bottom-up Observational Equivalence growth up to max_depth
+    for _depth in range(max_depth):
+        snapshot = list(all_terms)
+        if len(snapshot) > 220:
+            snapshot = sorted(snapshot, key=lambda x: x[3])[:220]
+        # Unary typed operators
+        for tname, src, vals, cost in snapshot:
+            unary_specs: list[tuple[str, Any]] = []
+            if tname in ("str", "list", "tuple", "dict", "set"):
+                unary_specs.append((f"len({src})", len))
+            if tname == "str":
+                unary_specs.extend([
+                    (f"{src}.strip()", str.strip),
+                    (f"{src}.lower()", str.lower),
+                    (f"{src}.upper()", str.upper),
+                    (f"{src}.split()", str.split),
+                    (f"{src}[::-1]", lambda s: s[::-1]),
+                ])
+            elif tname in ("list", "tuple"):
+                unary_specs.extend([
+                    (f"sorted({src})", sorted),
+                    (f"list(reversed({src}))", lambda s: list(reversed(s))),
+                    (f"sum({src})", sum),
+                    (f"list(dict.fromkeys({src}))", lambda s: list(dict.fromkeys(s))),
+                ])
+            elif tname == "dict":
+                unary_specs.extend([
+                    (f"list({src}.keys())", lambda d: list(d.keys())),
+                    (f"list({src}.values())", lambda d: list(d.values())),
+                    (f"{{v: k for k, v in {src}.items()}}", lambda d: {v: k for k, v in d.items()}),
+                ])
+            elif tname == "int":
+                unary_specs.extend([(f"abs({src})", abs), (f"str({src})", str)])
+            for new_src, fn in unary_specs:
+                try:
+                    new_vals = tuple(fn(v) for v in vals)
+                    hit = _add(new_src, new_vals, cost + 1)
+                    if hit: return hit
+                except Exception:
+                    pass
+        # Binary typed operators
+        for i, (ta, sa, va, ca) in enumerate(snapshot[:90]):
+            for tb, sb, vb, cb in snapshot[:90]:
+                if ca + cb > 6:
+                    continue
+                if ta in ("int", "float") and tb in ("int", "float"):
+                    for op_s, fn in (
+                        (f"({sa} + {sb})", lambda a, b: a + b),
+                        (f"({sa} - {sb})", lambda a, b: a - b),
+                        (f"({sa} * {sb})", lambda a, b: a * b),
+                        (f"({sa} / {sb})", lambda a, b: a / b if b != 0 else None),
+                    ):
+                        try:
+                            vals_bin = tuple(fn(x, y) for x, y in zip(va, vb))
+                            if any(v is None for v in vals_bin):
+                                continue
+                            hit = _add(op_s, vals_bin, ca + cb + 1)
+                            if hit: return hit
+                        except Exception:
+                            pass
+                elif ta == "str" and tb == "str":
+                    for op_s, fn in (
+                        (f"({sa} + {sb})", lambda a, b: a + b),
+                        (f"{sa}.split({sb})", lambda a, b: a.split(b) if b else list(a)),
+                    ):
+                        try:
+                            hit = _add(op_s, tuple(fn(x, y) for x, y in zip(va, vb)), ca + cb + 1)
+                            if hit: return hit
+                        except Exception:
+                            pass
+                elif ta == "str" and tb in ("list", "tuple"):
+                    try:
+                        hit = _add(f"{sa}.join({sb})", tuple(x.join(str(z) for z in y) for x, y in zip(va, vb)), ca + cb + 1)
+                        if hit: return hit
+                    except Exception:
+                        pass
+    return None
+

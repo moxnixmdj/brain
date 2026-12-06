@@ -795,6 +795,27 @@ def induce_skill_from_verified_fix(
     return record
 
 
+def jitrl_advantage(skill: Mapping[str, Any]) -> float:
+    """Training-free JitRL trajectory advantage: (verified_passes - 2*regressions) / (attempts + 1)."""
+    passes = float(skill.get("verified_passes", skill.get("support_count", 0)))
+    regs = float(skill.get("regressions", len(skill.get("refutations") or ())))
+    return round((passes - 2.0 * regs) / (passes + regs + 1.0), 4)
+
+
+def record_skill_outcome(store: dict[str, Any], skill_id: str, *, passed: bool) -> float:
+    """Online non-parametric JitRL outcome update with zero weight drift."""
+    skill = (store.get("skills") or {}).get(skill_id)
+    if skill is None:
+        return 0.0
+    if passed:
+        skill["verified_passes"] = int(skill.get("verified_passes", skill.get("support_count", 0))) + 1
+    else:
+        skill["regressions"] = int(skill.get("regressions", len(skill.get("refutations") or ()))) + 1
+    adv = jitrl_advantage(skill)
+    skill["jitrl_advantage"] = adv
+    return adv
+
+
 def propose_from_skills(
     store: Mapping[str, Any],
     target_node: ast.AST,
@@ -806,7 +827,7 @@ def propose_from_skills(
     """Match stored skills against a target AST node and live runtime traits.
 
     Returns instantiated candidate AST nodes with skill metadata, ordered by
-    support count and specificity. Quarantined skills are never proposed.
+    JitRL trajectory advantage, support count, and specificity. Quarantined skills are never proposed.
     """
     skills = store.get("skills") or {}
     if not skills:
@@ -819,6 +840,7 @@ def propose_from_skills(
     ordered_skills = sorted(
         skills.values(),
         key=lambda s: (
+            jitrl_advantage(s),
             s.get("status") == STATUS_NARROWED,
             int(s.get("support_count", 0)),
             len(s.get("required_hole_traits") or {}),
@@ -880,6 +902,7 @@ def propose_from_skills(
             "code": inst_code,
             "bound_holes": {k: ast.unparse(v) for k, v in env.items()},
             "bound_traits": bound_traits,
+            "jitrl_advantage": jitrl_advantage(skill),
         })
     return proposals
 

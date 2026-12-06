@@ -1301,6 +1301,16 @@ def _normalize_node_ids(nodes: Sequence[str], default_test_file: str = "") -> li
     for n in nodes:
         if "::" in n:
             head, tail = n.split("::", 1)
+            if not head.endswith(".py") and "." in head and "/" not in head:
+                parts_h = head.split(".")
+                if len(parts_h) >= 3 and parts_h[-1] == tail:
+                    mod_file = "/".join(parts_h[:-2]) + ".py"
+                    out.append(f"{mod_file}::{parts_h[-2]}::{tail}")
+                    continue
+                if len(parts_h) == 2 and parts_h[-1] == tail:
+                    mod_file = f"{parts_h[0]}.py"
+                    out.append(f"{mod_file}::{tail}")
+                    continue
             if base_name and (head == base_name or head.endswith("/" + base_name)):
                 out.append(f"{base_file}::{tail}")
             else:

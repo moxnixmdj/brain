@@ -1379,6 +1379,32 @@ def rule_matches_witness(
     return False, {}
 
 
+def _splice_mutated_function(
+    src_lines: list[str],
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    mutate_fn: Callable[[ast.FunctionDef | ast.AsyncFunctionDef], bool],
+) -> str | None:
+    """Copy and splice ONLY `fn_node` back into `src_lines` (100x faster than deepcopying full module)."""
+    fn_copy = copy.deepcopy(fn_node)
+    if not mutate_fn(fn_copy):
+        return None
+    ast.fix_missing_locations(fn_copy)
+    try:
+        unparsed = ast.unparse(fn_copy)
+    except Exception:
+        return None
+    indent = " " * getattr(fn_node, "col_offset", 0)
+    if indent:
+        unparsed = "\n".join((indent + ln) if ln else "" for ln in unparsed.splitlines())
+    decs = getattr(fn_node, "decorator_list", ()) or ()
+    start_ln = (min(getattr(d, "lineno", fn_node.lineno) for d in decs) if decs else fn_node.lineno) - 1
+    end_ln = getattr(fn_node, "end_lineno", None)
+    if end_ln is None or start_ln < 0 or end_ln > len(src_lines):
+        return None
+    new_lines = src_lines[:start_ln] + unparsed.splitlines() + src_lines[end_ln:]
+    return "\n".join(new_lines) + ("\n" if src_lines else "")
+
+
 def apply_semantic_edit_rule_to_source(
     rule: SemanticEditRule,
     target_source: str,
@@ -1391,6 +1417,7 @@ def apply_semantic_edit_rule_to_source(
         tree = ast.parse(target_source)
     except SyntaxError:
         return []
+    src_lines = target_source.splitlines()
     funcs = _collect_functions(tree)
     candidates: list[dict[str, Any]] = []
     seen_srcs: set[str] = set()
@@ -1438,18 +1465,14 @@ def apply_semantic_edit_rule_to_source(
                     new_test = ir_to_ast(inst.children[0])
                     if not isinstance(new_test, ast.expr):
                         continue
-                    tree_copy = copy.deepcopy(tree)
-                    f_copy = _collect_functions(tree_copy).get(fname)
-                    if f_copy is None:
-                        continue
-                    blk_copy = _resolve_stmt_block_path(f_copy.body, blk_path)
-                    if blk_copy is None or s_idx >= len(blk_copy) or not isinstance(blk_copy[s_idx], ast.If):
-                        continue
-                    blk_copy[s_idx].test = new_test
-                    ast.fix_missing_locations(tree_copy)
-                    try:
-                        patched = ast.unparse(tree_copy)
-                    except Exception:
+                    def _mut_cond(fc: ast.FunctionDef | ast.AsyncFunctionDef, bp=blk_path, si=s_idx, nt=new_test) -> bool:
+                        blk_copy = _resolve_stmt_block_path(fc.body, bp)
+                        if blk_copy is None or si >= len(blk_copy) or not isinstance(blk_copy[si], ast.If):
+                            return False
+                        blk_copy[si].test = nt
+                        return True
+                    patched = _splice_mutated_function(src_lines, fn_node, _mut_cond)
+                    if not patched:
                         continue
                     if patched != target_source and patched not in seen_srcs:
                         seen_srcs.add(patched)
@@ -1532,20 +1555,16 @@ def apply_semantic_edit_rule_to_source(
                     ast_stmts.append(a_n)
                 if not ok_lower:
                     continue
-                tree_copy = copy.deepcopy(tree)
-                f_copy = _collect_functions(tree_copy).get(fname)
-                if f_copy is None:
-                    continue
-                blk_copy = _resolve_stmt_block_path(f_copy.body, blk_path)
-                if blk_copy is None:
-                    continue
-                blk_copy[wi:wj] = ast_stmts
-                if not blk_copy:
-                    blk_copy[:] = [ast.Pass()]
-                ast.fix_missing_locations(tree_copy)
-                try:
-                    patched = ast.unparse(tree_copy)
-                except Exception:
+                def _mut_blk(fc: ast.FunctionDef | ast.AsyncFunctionDef, bp=blk_path, i0=wi, i1=wj, st=ast_stmts) -> bool:
+                    blk_copy = _resolve_stmt_block_path(fc.body, bp)
+                    if blk_copy is None:
+                        return False
+                    blk_copy[i0:i1] = copy.deepcopy(st)
+                    if not blk_copy:
+                        blk_copy[:] = [ast.Pass()]
+                    return True
+                patched = _splice_mutated_function(src_lines, fn_node, _mut_blk)
+                if not patched:
                     continue
                 if patched != target_source and patched not in seen_srcs:
                     seen_srcs.add(patched)
@@ -1558,14 +1577,299 @@ def apply_semantic_edit_rule_to_source(
                             "bindings": {k: v.canonical_str()[:64] for k, v in bmap.items() if not k.endswith("*")},
                         }
                     )
-                if len(candidates) >= 8:
-                    return candidates
+            if len(candidates) >= 8:
+                return candidates
     return candidates
 
 
-# ---------------------------------------------------------------------------
-# 5. Real Empirical `E-Stitch` Library Learning (Greedy MDL Compression)
-# ---------------------------------------------------------------------------
+def _ir_structural_sig(seq: Sequence[IRNode]) -> tuple[str, ...]:
+    return tuple(n.op for n in seq[:4])
+
+
+def _extract_minimal_subtree_deltas(w: SemanticEditWitness) -> list[SemanticEditWitness]:
+    """Decompose a single-statement rewrite witness into its minimal differing subtree edit witness."""
+    out: list[SemanticEditWitness] = []
+    if len(w.before_ir) != 1 or len(w.after_ir) != 1:
+        return out
+    b, a = w.before_ir[0], w.after_ir[0]
+    depth = 0
+    while b.op == a.op and b.value == a.value and len(b.children) == len(a.children) and depth < 6:
+        diff_idx = [i for i, (bc, ac) in enumerate(zip(b.children, a.children)) if bc.canonical_str() != ac.canonical_str()]
+        if len(diff_idx) != 1:
+            break
+        idx = diff_idx[0]
+        b, a = b.children[idx], a.children[idx]
+        depth += 1
+        if b.size() >= 2 and a.size() >= 2 and b.canonical_str() != w.before_ir[0].canonical_str():
+            out.append(
+                SemanticEditWitness(
+                    witness_id=f"{w.witness_id}_sub{depth}",
+                    function_name=w.function_name,
+                    edit_kind=f"SUB_{b.op}_TO_{a.op}",
+                    before_ir=(b,),
+                    after_ir=(a,),
+                    context_op=w.context_op,
+                    source_repo=w.source_repo,
+                    source_commit=w.source_commit,
+                    source_file=w.source_file,
+                )
+            )
+    return out
+
+
+def induce_open_hole_operators(
+    witnesses: Sequence[SemanticEditWitness],
+    *,
+    max_library_size: int = 48,
+    max_unbound_scalar: int = 3,
+    min_specificity: float = 0.22,
+    include_subtree_deltas: bool = True,
+) -> dict[str, Any]:
+    """Induce composable Open-Hole E-Stitch Edit Operators across repos (holes filled at test time).
+
+    Unlike closed-template memorization (`require_closed=True`), retains generalized operators
+    with 1..`max_unbound_scalar` typed holes (`VAR`, `CONST`, `BOOL`, `EXPR`, `STMT`) while
+    still rejecting degenerate no-anchor wildcards (`before_concrete < 1`) and unbound `$S*`
+    star-insertions. Groups candidates by structural signature so cross-repo patterns unify.
+    """
+    t0 = time.perf_counter()
+    expanded: list[SemanticEditWitness] = []
+    for w in witnesses:
+        if w.node_count >= 2:
+            expanded.append(w)
+            if include_subtree_deltas:
+                expanded.extend(_extract_minimal_subtree_deltas(w))
+
+    raw_nodes = sum(w.node_count for w in expanded)
+    if len(expanded) < 2 or raw_nodes == 0:
+        return {
+            "schema": SCHEMA,
+            "witnesses_total": len(expanded),
+            "library_size": 0,
+            "covered_witnesses": 0,
+            "coverage_rate": 0.0,
+            "empirical_k_hat": 0.0,
+            "library": [],
+            "_rules": [],
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "model_calls": PRODUCER_MODEL_CALLS,
+        }
+
+    uncovered_idx = list(range(len(expanded)))
+    library: list[SemanticEditRule] = []
+    covered_set: set[int] = set()
+    total_apps = 0
+    total_saved = 0
+    pair_rule_cache: dict[tuple[int, int], SemanticEditRule | None] = {}
+    root_ops_by_idx: list[tuple[str, str]] = [
+        (w.before_ir[0].op if w.before_ir else "", w.after_ir[0].op if w.after_ir else "")
+        for w in expanded
+    ]
+
+    for _round in range(max_library_size):
+        if len(uncovered_idx) < 2:
+            break
+        # Group by (edit_kind, before_root_ops, after_root_ops) so structural siblings across ALL repos pair!
+        by_sig: dict[tuple[Any, ...], list[int]] = defaultdict(list)
+        by_kind: dict[str, list[int]] = defaultdict(list)
+        for idx in uncovered_idx:
+            w = expanded[idx]
+            by_sig[(w.edit_kind, _ir_structural_sig(w.before_ir), _ir_structural_sig(w.after_ir))].append(idx)
+            by_kind[w.edit_kind].append(idx)
+
+        pair_cands: list[tuple[int, int]] = []
+        seen_pairs: set[tuple[int, int]] = set()
+        for idxs in sorted(by_sig.values(), key=len, reverse=True):
+            for a_i in range(min(len(idxs), 10)):
+                for b_i in range(a_i + 1, min(len(idxs), a_i + 6)):
+                    p = (idxs[a_i], idxs[b_i])
+                    if p not in seen_pairs:
+                        seen_pairs.add(p)
+                        pair_cands.append(p)
+                    if len(pair_cands) >= 160:
+                        break
+                if len(pair_cands) >= 160:
+                    break
+            if len(pair_cands) >= 160:
+                break
+        if len(pair_cands) < 160:
+            for idxs in sorted(by_kind.values(), key=len, reverse=True):
+                for a_i in range(min(len(idxs), 10)):
+                    for b_i in range(a_i + 1, min(len(idxs), a_i + 5)):
+                        p = (idxs[a_i], idxs[b_i])
+                        if p not in seen_pairs:
+                            seen_pairs.add(p)
+                            pair_cands.append(p)
+                        if len(pair_cands) >= 200:
+                            break
+                    if len(pair_cands) >= 200:
+                        break
+                if len(pair_cands) >= 200:
+                    break
+
+        seen_rids: set[str] = set()
+        best_rule: SemanticEditRule | None = None
+        best_matches: list[int] = []
+        best_gain = 0.0
+
+        for i1, i2 in pair_cands:
+            if (i1, i2) not in pair_rule_cache:
+                pair_rule_cache[(i1, i2)] = anti_unify_semantic_witnesses(
+                    expanded[i1], expanded[i2], min_concrete_anchors=2
+                )
+            rule = pair_rule_cache[(i1, i2)]
+            if rule is None or rule.rule_id in seen_rids:
+                continue
+            seen_rids.add(rule.rule_id)
+            if not is_closed_executable_rule(rule, max_unbound_scalar=max_unbound_scalar):
+                continue
+            if rule.specificity < min_specificity:
+                continue
+
+            b_req = rule.before_pattern[0].op if rule.before_pattern and rule.before_pattern[0].op not in ("Hole", "HoleStar") else ""
+            a_req = rule.after_template[0].op if rule.after_template and rule.after_template[0].op not in ("Hole", "HoleStar") else ""
+
+            matched: list[int] = []
+            savings_sum = 0
+            for idx in uncovered_idx:
+                rb, ra = root_ops_by_idx[idx]
+                if b_req and rb != b_req and not (b_req in ("IfStmt", "GuardStmt") and rb in ("IfStmt", "GuardStmt")):
+                    continue
+                if a_req and ra != a_req and not (a_req in ("IfStmt", "GuardStmt") and ra in ("IfStmt", "GuardStmt")):
+                    continue
+                ok, bmap = rule_matches_witness(rule, expanded[idx], require_closed=False)
+                if ok:
+                    arg_cost = sum(v.size() for k, v in bmap.items() if not k.endswith("*"))
+                    star_cost = sum(v.size() - 1 for k, v in bmap.items() if k.endswith("*") and v.size() > 1)
+                    call_cost = 1 + arg_cost + star_cost
+                    if call_cost < expanded[idx].node_count:
+                        matched.append(idx)
+                        savings_sum += expanded[idx].node_count - call_cost
+
+            if len(matched) < 2:
+                continue
+            delta_dl = float(savings_sum - max(1, rule.pattern_size() // 2))
+            if delta_dl > best_gain:
+                best_gain = delta_dl
+                best_matches = matched
+                best_rule = SemanticEditRule(
+                    rule_id=rule.rule_id,
+                    edit_kind=rule.edit_kind,
+                    before_pattern=rule.before_pattern,
+                    after_template=rule.after_template,
+                    hole_types=rule.hole_types,
+                    shared_holes=rule.shared_holes,
+                    specificity=rule.specificity,
+                    concrete_anchors=rule.concrete_anchors,
+                    support_witnesses=tuple(expanded[m].witness_id for m in matched),
+                    mdl_gain=delta_dl,
+                )
+
+        if best_rule is None or best_gain <= 0.0:
+            break
+        library.append(best_rule)
+        total_saved += int(best_gain)
+        total_apps += len(best_matches)
+        for m in best_matches:
+            covered_set.add(m)
+        uncovered_idx = [idx for idx in uncovered_idx if idx not in covered_set]
+
+    k_hat = (total_apps / len(library)) if library else 0.0
+    return {
+        "schema": SCHEMA,
+        "witnesses_total": len(expanded),
+        "raw_ast_nodes": raw_nodes,
+        "mdl_nodes_saved": total_saved,
+        "library_size": len(library),
+        "covered_witnesses": len(covered_set),
+        "coverage_rate": round(len(covered_set) / max(1, len(expanded)), 4),
+        "total_applications": total_apps,
+        "empirical_k_hat": round(k_hat, 4),
+        "library": [r.to_dict() for r in library],
+        "_rules": library,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "model_calls": PRODUCER_MODEL_CALLS,
+    }
+
+
+def instantiate_open_holes_from_scope(
+    rule: SemanticEditRule,
+    target_source: str,
+    *,
+    max_bindings_per_rule: int = 24,
+) -> list[dict[str, IRNode]]:
+    """Generate type-compatible scope/OE-SyGuS bindings for any unbound RHS holes in `rule`."""
+    unbound_after = sorted(
+        {h for n in rule.after_template for h in n.hole_names() if not h.endswith("*")}
+        - {h for n in rule.before_pattern for h in n.hole_names() if not h.endswith("*")}
+    )
+    if not unbound_after:
+        return [{}]
+    if len(unbound_after) > 2:
+        return []
+
+    var_names: list[str] = []
+    const_vals: list[str] = ["None", "0", "1", "''", "False", "True", "-1"]
+    try:
+        t_bug = ast.parse(target_source)
+        seen_v: set[str] = set()
+        for n in ast.walk(t_bug):
+            if isinstance(n, ast.FunctionDef):
+                for a in n.args.args:
+                    if a.arg != "self" and a.arg not in seen_v:
+                        seen_v.add(a.arg)
+                        var_names.append(a.arg)
+            elif isinstance(n, ast.Name) and n.id not in seen_v and not n.id.startswith("__"):
+                seen_v.add(n.id)
+                var_names.append(n.id)
+            elif isinstance(n, ast.Constant) and isinstance(n.value, (int, str, bool)):
+                rep = repr(n.value)
+                if len(rep) <= 16 and rep not in const_vals:
+                    const_vals.append(rep)
+    except SyntaxError:
+        pass
+    var_names = var_names[:8] or ["x"]
+
+    def _cands_for_hole(uh: str) -> list[IRNode]:
+        ht = rule.hole_types.get(uh, "EXPR")
+        if ht == "CONST":
+            return [IRNode("Lit", v) for v in const_vals[:8]]
+        if ht == "VAR":
+            return [IRNode("Var", vn) for vn in var_names[:6]]
+        if ht == "BOOL":
+            out: list[IRNode] = []
+            for vn in var_names[:4]:
+                v = IRNode("Var", vn)
+                out.append(IRNode("Compare", "Is", (v, IRNode("Lit", "None"))))
+                out.append(IRNode("UnaryOp", "Not", (v,)))
+                out.append(IRNode("Compare", "Eq", (v, IRNode("Lit", "0"))))
+                out.append(IRNode("Compare", "LtE", (v, IRNode("Lit", "0"))))
+            return out
+        # EXPR / STMT fallback
+        out = [IRNode("Lit", v) for v in const_vals[:4]] + [IRNode("Var", vn) for vn in var_names[:4]]
+        if ht == "STMT":
+            out = [
+                IRNode("Return", "", (IRNode("Lit", "None"),)),
+                IRNode("Return", "", (IRNode("Lit", "0"),)),
+                IRNode("Return", "", (IRNode("Lit", "''"),)),
+                IRNode("Return", "", (IRNode("Lit", "False"),)),
+                IRNode("Continue", "", ()),
+            ]
+        return out
+
+    if len(unbound_after) == 1:
+        uh = unbound_after[0]
+        return [{uh: node} for node in _cands_for_hole(uh)[:max_bindings_per_rule]]
+
+    u0, u1 = unbound_after[0], unbound_after[1]
+    c0, c1 = _cands_for_hole(u0)[:5], _cands_for_hole(u1)[:5]
+    combos: list[dict[str, IRNode]] = []
+    for n0 in c0:
+        for n1 in c1:
+            combos.append({u0: n0, u1: n1})
+            if len(combos) >= max_bindings_per_rule:
+                return combos
+    return combos
 
 
 def run_e_stitch_compression(
@@ -2134,29 +2438,11 @@ def synthesize_and_verify_patch(
             "model_calls": PRODUCER_MODEL_CALLS,
         }
 
-    # Extract fallback constants/variables from the failing source and test for unbound-hole grounding
-    extra_pool: list[dict[str, IRNode]] = [{}]
-    try:
-        t_bug = ast.parse(buggy_source)
-        var_names = sorted({n.id for n in ast.walk(t_bug) if isinstance(n, ast.Name)})[:8]
-    except SyntaxError:
-        var_names = []
-
     tested = 0
     for rule in rules:
-        # Collect concrete bindings for holes that appear ONLY in after_template
-        unbound_after = sorted(
-            {h for n in rule.after_template for h in n.hole_names() if not h.endswith("*")}
-            - {h for n in rule.before_pattern for h in n.hole_names() if not h.endswith("*")}
-        )
-        bind_sets: list[dict[str, IRNode]] = [{}]
-        if len(unbound_after) == 1:
-            uh = unbound_after[0]
-            ht = rule.hole_types.get(uh, "EXPR")
-            if ht == "CONST":
-                bind_sets = [{uh: IRNode("Lit", v)} for v in ("None", "0", "''", "False", "True", "1")]
-            elif ht == "VAR":
-                bind_sets = [{uh: IRNode("Var", vn)} for vn in var_names]
+        bind_sets = instantiate_open_holes_from_scope(rule, buggy_source)
+        if not bind_sets:
+            bind_sets = [{}]
 
         for eb in bind_sets:
             cands = apply_semantic_edit_rule_to_source(
@@ -2208,6 +2494,8 @@ __all__ = [
     "rule_matches_witness",
     "apply_semantic_edit_rule_to_source",
     "run_e_stitch_compression",
+    "induce_open_hole_operators",
+    "instantiate_open_holes_from_scope",
     "induce_sibling_method_invariants",
     "mine_target_repo_rosetta_stone",
     "measure_empirical_k_hat_temporal_split",

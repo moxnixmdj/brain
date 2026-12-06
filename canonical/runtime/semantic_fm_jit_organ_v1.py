@@ -19,7 +19,7 @@ import bisect
 import math
 import re
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
@@ -925,15 +925,15 @@ _FRAME_PATTERNS: tuple[tuple[str, re.Pattern[str], bool], ...] = (
         re.I,
     ), False),
     ("action_svo", re.compile(
-        r"\b(?P<subj>I|we|he|she|they|[A-Z][a-z]+)\s+(?:just\s+|recently\s+|finally\s+|also\s+|actually\s+|always\s+|have\s+|had\s+|'ve\s+|will\s+|want\s+to\s+|decided\s+to\s+|started\s+|began\s+|went\s+to\s+)?"
+        r"\b(?P<subj>I|we|he|she|they|it|[A-Z][a-z]+)\s+(?:just\s+|recently\s+|finally\s+|also\s+|actually\s+|always\s+|now\s+|have\s+|had\s+|'ve\s+|will\s+|want\s+to\s+|decided\s+to\s+|started\s+|began\s+|went\s+to\s+)?"
         r"(?P<verb>play|plays|played|playing|paint|painted|painting|draw|drew|drawing|sculpt|sculpted|bake|baked|cook|cooked|"
-        r"read|reading|write|wrote|written|writing|watch|watched|listen\s+to|listened\s+to|visit|visited|travel\s+to|traveled\s+to|travelled\s+to|"
+        r"read|reading|write|writes|wrote|written|writing|watch|watched|listen\s+to|listened\s+to|visit|visited|travel\s+to|traveled\s+to|travelled\s+to|"
         r"went\s+to|go\s+to|attend|attended|join|joined|volunteer\s+(?:at|for|with)|volunteered\s+(?:at|for|with)|"
-        r"adopt|adopted|rescue|rescued|buy|bought|got|get|own|owns|have|has|had|keep|kept|"
+        r"adopt|adopted|rescue|rescued|buy|buys|bought|got|get|own|owns|have|has|had|keep|kept|"
         r"study|studied|studying|major\s+in|majored\s+in|graduate\s+from|graduated\s+from|"
-        r"work\s+(?:at|for|as|in)|worked\s+(?:at|for|as|in)|live\s+in|lived\s+in|move\s+to|moved\s+to|relocated\s+to|"
-        r"run|ran|hike|hiked|climb|climbed|swim|swam|bike|biked|camp|camped|learn|learned|learning|"
-        r"teach|taught|teaching|collect|collected|make|made|build|built|design|designed|create|created|"
+        r"work\s+(?:at|for|as|in)|worked\s+(?:at|for|as|in)|live\s+in|lives\s+in|lived\s+in|move\s+to|moved\s+to|relocated\s+to|"
+        r"run|runs|ran|hike|hiked|climb|climbed|swim|swam|bike|biked|camp|camped|learn|learned|learning|"
+        r"teach|taught|teaching|collect|collected|make|makes|made|build|builds|built|design|designs|designed|create|creates|created|produce|produces|produced|"
         r"organize|organized|host|hosted|win|won|complete|completed|finish|finished|take|took|gave|give|donate|donated|"
         r"meet|met|marry|married|named|called)\s+"
         r"(?P<obj>[^.!?;]+?)(?=(?:\s+(?:because|since|so\s+that|when\s+I|while\s+I|and\s+I|but\s+I)\b|[;.!?]|$))",
@@ -994,6 +994,15 @@ class CompositionalDRTCompiler:
         fm = InfiniGramFMIndex()
 
         last_non_spk_entity = ""
+        last_non_spk_np = ""
+        recent_entities: list[str] = []
+        _PASSIVE_BY_RE = re.compile(
+            r"\b(?P<theme>[A-Z][a-zA-Z0-9_\-']+(?:\s+[A-Z][a-zA-Z0-9_\-']+){0,3}|[Ii]t|[Tt]hey)\s+"
+            r"(?i:was|were|is|are|got|been)\s+"
+            r"(?:(?P<v0>[a-z]+ed|written|built|made|founded|composed|invented|discovered|created|acquired|designed|taught|owned)\s+[^.;!?]{1,40}?\s+(?i:and|or)\s+)?"
+            r"(?P<verb>[a-z]+ed|written|built|made|founded|composed|invented|discovered|created|acquired|designed|taught|owned)\s+(?i:by)\s+"
+            r"(?P<agent>[A-Z][a-zA-Z0-9_\-']+(?:\s+[A-Z][a-zA-Z0-9_\-']+){0,3})"
+        )
         for t_idx, turn in enumerate(turns):
             spk = str(turn.get("speaker") or "").strip()
             spk_lo = spk.lower()
@@ -1032,12 +1041,28 @@ class CompositionalDRTCompiler:
                     frames.append(ef_cap)
                     entity_frames[spk_lo].append(ef_cap)
 
-            clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(txt) if c.strip()]
+            raw_clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(txt) if c.strip()]
+            # Split subordinate temporal/concessive clauses ("Although X, Y", "After X, Y", "When X, Y")
+            clauses: list[str] = []
+            for rc in raw_clauses:
+                m_sub = re.match(r"^(?:Although|Even\s+though|After|Before|When|While|Because|Since)\s+([^,]{8,}),\s+(.{8,})$", rc, re.I)
+                if m_sub:
+                    clauses.extend([m_sub.group(1).strip(), m_sub.group(2).strip()])
+                else:
+                    clauses.append(rc)
+            _REL_CLAUSE_RE = re.compile(
+                r"\b(?P<head>(?:[A-Z][a-zA-Z0-9_\-']+|the\s+[a-z]+))\s*,?\s*(?:that|which|who)\s+"
+                r"(?P<verb>[a-z]+ed|built|made|founded|composed|invented|discovered|created|acquired|designed|runs|builds|owns|led|wrote)\s+"
+                r"(?P<obj>[^,.;!?]+?)(?=(?:\s+(?:was|were|is|are|has|had|will|would|did|does)\b|[,.;!?]|$))",
+                re.I,
+            )
             for clause in clauses:
                 # Skip pure questions asked by speaker (they don't assert facts about speaker!)
                 if clause.endswith("?"):
                     continue
-                is_neg = bool(_NEGATION_CUE_RE.search(clause))
+                is_neg = bool(_NEGATION_CUE_RE.search(clause)) or bool(
+                    re.search(r"\b(?:nobody|no\s+one|none\s+of|neither|no\s+(?:member|person|user|employee|one))\b", clause, re.I)
+                )
                 is_past = bool(_PAST_SUPERSEDED_RE.search(clause))
                 is_upd = bool(_UPDATE_CUE_RE.search(clause))
                 box_kind = "NEGATION" if is_neg else ("UPDATE_CURRENT" if is_upd else ("TEMPORAL_PAST" if is_past else "ROOT"))
@@ -1046,6 +1071,14 @@ class CompositionalDRTCompiler:
 
                 loc_m = _LOCATION_PREP_RE.search(clause)
                 loc_val = loc_m.group(1).strip() if loc_m else ""
+                for prop_m in re.finditer(r"\b([A-Z][a-zA-Z0-9_'\-]+(?:\s+[A-Z][a-zA-Z0-9_'\-]+){0,2})\b", clause):
+                    cand_e = prop_m.group(1).strip()
+                    if cand_e.lower() not in {s.lower() for s in known_spks} and cand_e.lower() not in {"i", "the", "a", "an", "it", "he", "she", "they", "we", "you", "this", "that", "these", "those", "there", "here"}:
+                        last_non_spk_entity = cand_e
+                        if not recent_entities or recent_entities[-1].lower() != cand_e.lower():
+                            recent_entities.append(cand_e)
+                            if len(recent_entities) > 6:
+                                recent_entities.pop(0)
                 if loc_val and loc_val.lower() not in {s.lower() for s in known_spks}:
                     last_non_spk_entity = loc_val
                 reason_m = _REASON_RE.search(clause)
@@ -1053,7 +1086,50 @@ class CompositionalDRTCompiler:
                 manner_m = _MANNER_RE.search(clause)
                 manner_val = _clean_span(manner_m.group(1)) if manner_m else ""
 
+                # Resolve passive voice "X was <verb> by Y" -> (Y, verb, X)
                 matched_any = False
+                for pm in _PASSIVE_BY_RE.finditer(clause):
+                    th_raw = pm.group("theme").strip()
+                    ag_raw = pm.group("agent").strip()
+                    vb_raw = pm.group("verb").strip().lower()
+                    if th_raw.lower() in ("it", "they"):
+                        th_raw = last_non_spk_np or last_non_spk_entity or th_raw
+                    ef_p = EventFrame(
+                        agent=ag_raw.lower(),
+                        predicate=vb_raw,
+                        pred_lemma=lemmatize_word(vb_raw),
+                        theme=th_raw,
+                        location=loc_val,
+                        reason=reason_val,
+                        manner=manner_val,
+                        polarity=-1 if is_neg else 1,
+                        box_kind=box_kind,
+                        is_update=is_upd,
+                        is_past_only=is_past,
+                        speaker=spk_lo,
+                        session=sess,
+                        session_idx=sess_idx,
+                        dia_id=dia_id,
+                        date_str=date_str,
+                        raw_clause=clause,
+                        categories=frozenset(taxonomy_categories(lemma_set(f"{vb_raw} {th_raw} {ag_raw}"))),
+                    )
+                    frames.append(ef_p)
+                    entity_frames[ag_raw.lower()].append(ef_p)
+                    entity_frames[th_raw.lower()].append(ef_p)
+                    matched_any = True
+
+                for rm in _REL_CLAUSE_RE.finditer(clause):
+                    hd_raw = rm.group("head").strip().lower()
+                    vb_raw = rm.group("verb").strip().lower()
+                    ob_raw = _clean_span(rm.group("obj"))
+                    if ob_raw:
+                        ef_r = EventFrame(agent=hd_raw, predicate=vb_raw, pred_lemma=lemmatize_word(vb_raw), theme=ob_raw, location=loc_val, reason=reason_val, manner=manner_val, polarity=-1 if is_neg else 1, box_kind=box_kind, is_update=is_upd, is_past_only=is_past, speaker=spk_lo, session=sess, session_idx=sess_idx, dia_id=dia_id, date_str=date_str, raw_clause=clause, categories=frozenset(taxonomy_categories(lemma_set(f"{vb_raw} {ob_raw}"))))
+                        frames.append(ef_r)
+                        entity_frames[hd_raw].append(ef_r)
+                        entity_frames[ob_raw.lower()].append(ef_r)
+                        matched_any = True
+
                 for tag, pat, is_pref in _FRAME_PATTERNS:
                     for m in pat.finditer(clause):
                         subj_raw = (m.group("subj") or "").strip()
@@ -1062,7 +1138,11 @@ class CompositionalDRTCompiler:
                             agent = spk_lo
                         elif subj_lo == "you" and interlocutor:
                             agent = interlocutor.lower()
-                        elif subj_lo in ("he", "she", "they"):
+                        elif subj_lo in ("the former",) and len(recent_entities) >= 2:
+                            agent = recent_entities[-2].lower()
+                        elif subj_lo in ("the latter",) and recent_entities:
+                            agent = recent_entities[-1].lower()
+                        elif subj_lo in ("he", "she", "they", "it"):
                             agent = last_non_spk_entity.lower() if last_non_spk_entity else spk_lo
                         elif subj_lo.startswith("my "):
                             agent = spk_lo
@@ -1077,6 +1157,8 @@ class CompositionalDRTCompiler:
                         obj_raw = _clean_span(m.group("obj") or "")
                         if not obj_raw or len(obj_raw) < 2:
                             continue
+                        if not obj_raw.lower().startswith(("to ", "that ", "how ")):
+                            last_non_spk_np = re.sub(r"^(?:a|an|the)\s+", "", obj_raw, flags=re.I).strip()
                         # Split coordinated objects on "and" when short noun list for clean multi-hop indexing
                         verb_head = verb_raw.split()[0]
                         pred_lm = lemmatize_word(verb_head)
@@ -1310,6 +1392,50 @@ class CompositionalDRTCompiler:
         sup_sc = sum(x[0] for x in support_ev[:2])
         con_sc = sum(x[0] for x in contra_ev[:2])
 
+        # First-Order Universal Quantifier + Entity-State Join ("Nobody on the Berlin team has access to X" + "Bob moved to Berlin")
+        q_agent = q_drs.agent
+        if not q_agent:
+            non_init_caps = re.findall(r"(?<!^)\b([A-Z][a-z]{1,24})\b", q_drs.raw)
+            if non_init_caps:
+                q_agent = non_init_caps[0].lower()
+        if q_agent:
+            all_frames: list[EventFrame] = list(compiled.get("frames") or ())
+            # Track entity's current locations/memberships (later non-past frames override earlier "from X" locations)
+            agent_locs: list[str] = []
+            for ef_a in all_frames:
+                if ef_a.agent == q_agent or ef_a.speaker == q_agent or q_agent in ef_a.raw_clause.lower():
+                    txt_a = ef_a.raw_clause.lower()
+                    for m_to in re.finditer(r"\b(?:moved|relocated|transferred|assigned|joined|lives?|works?|based|located)\s+(?:from\s+[a-z0-9_-]+\s+)?(?:to|in|on|at)\s+(?:the\s+)?([a-z0-9_-]+)", txt_a):
+                        loc_tok = lemmatize_word(m_to.group(1))
+                        if loc_tok not in _STOPWORDS:
+                            agent_locs.append(loc_tok)
+                    if ef_a.location:
+                        for lt in tokenize_clean(ef_a.location, drop_stop=True):
+                            agent_locs.append(lemmatize_word(lt))
+            current_scopes = set(agent_locs[-2:]) if agent_locs else set()
+            if current_scopes:
+                univ_neg_re = re.compile(r"\b(?:nobody|no\s+one|none\s+of|never|neither|no\s+(?:member|person|user|employee|one))\b")
+                univ_pos_re = re.compile(r"\b(?:everyone|everybody|every\s+(?:member|person|user|employee)|all\s+(?:members|users|employees|people))\b")
+                for ef_u in all_frames:
+                    raw_u = ef_u.raw_clause.lower()
+                    u_pol = -1 if univ_neg_re.search(raw_u) else (1 if univ_pos_re.search(raw_u) else 0)
+                    if u_pol == 0:
+                        continue
+                    u_lemmas = lemma_set(raw_u)
+                    if not (current_scopes & u_lemmas):
+                        continue
+                    pred_overlap = len(q_lemmas & u_lemmas)
+                    if pred_overlap >= 1:
+                        ans = ("Likely no" if q_drs.is_hypothetical else "No") if u_pol < 0 else ("Likely yes" if q_drs.is_hypothetical else "Yes")
+                        return {
+                            "answer": ans,
+                            "abstained": False,
+                            "confidence": 0.91,
+                            "answer_type": "drt_universal_quantifier_join",
+                            "evidence_used": ef_u.raw_clause[:200],
+                            "joined_scopes": sorted(current_scopes & u_lemmas),
+                        }
+
         if max(sup_sc, con_sc) < 3.0:
             return None
 
@@ -1457,6 +1583,8 @@ class CompositionalDRTCompiler:
             rank_w = 1.6 - 0.25 * top_dias[ef.dia_id]
             if q_drs.target_slot == "location":
                 val = ef.location or (ef.theme if ef.pred_lemma in ("live", "move", "visit", "travel", "go") else "")
+            elif q_drs.target_slot == "agent":
+                val = ef.agent
             elif q_drs.target_slot == "reason":
                 val = ef.reason
             elif q_drs.target_slot == "manner":
@@ -1471,7 +1599,7 @@ class CompositionalDRTCompiler:
             if not val_lms or val_lms <= q_drs.anchor_lemmas:
                 continue
 
-            ef_clause_lms = lemma_set(f"{ef.predicate} {ef.raw_clause}")
+            ef_clause_lms = lemma_set(f"{ef.agent} {ef.predicate} {ef.theme} {ef.raw_clause}")
             pred_exact = 1.0 if ef.pred_lemma in q_preds else 0.0
             lex_idf = sum(float(idf.get(w, 2.0)) for w in ((q_preds - val_lms) & ef_clause_lms))
             cat_match = len(q_cats & set(ef.categories)) if q_cats else 0
@@ -1578,12 +1706,12 @@ def refine_qa_with_compositional_drt(
     q_drs = _DRT_COMPILER.compile_question(question, known_speakers=speakers)
     base_ans = str(base_qa.get("answer") or "").strip()
 
-    # 1. Hypothetical / counterfactual polar inference ("Would X likely...?")
-    if q_drs.wh_type == "YES_NO" and q_drs.is_hypothetical:
+    # 1. Polar / hypothetical / universal-quantifier inference ("Would X likely...?", "Does X have...?")
+    if q_drs.wh_type == "YES_NO" and (q_drs.is_hypothetical or base_ans.lower() in ("", "unknown", "none")):
         pol = _DRT_COMPILER.answer_hypothetical_or_polarity(q_drs, compiled, retrieved_dia_ids)
         if pol is not None:
             pol_word = str(pol["answer"]).strip()
-            if base_ans and not re.match(r"^(?:yes|no|likely\s+yes|likely\s+no)\b", base_ans, re.I):
+            if base_ans and base_ans.lower() not in ("unknown", "none") and not re.match(r"^(?:yes|no|likely\s+yes|likely\s+no)\b", base_ans, re.I):
                 concise_ev = " ".join(_clean_span(base_ans).split()[:7])
                 fused = f"{pol_word}, {concise_ev}" if concise_ev else pol_word
             else:
@@ -1617,10 +1745,137 @@ def refine_qa_with_compositional_drt(
                     "answer_type": "drt_multi_session_join_fused",
                 }
 
+    # 3. Single-hop predicate-argument slot projection when base answer is absent/unknown
+    if base_ans.lower() in ("", "unknown", "none"):
+        slot_ans = _DRT_COMPILER.answer_single_hop_slot(q_drs, compiled, retrieved_dia_ids)
+        if slot_ans is not None:
+            return slot_ans
+
     # Note: Cat-4 single-hop spans are already extracted by clause-bounded syntactic
     # constituent QA; destructive trailing trimming hurts real LoCoMo Cat-4 F1 (-0.92pp),
     # so we preserve crisp single-hop spans untouched (Elon Step 2: delete what hurts).
     return dict(base_qa)
+
+
+def reason_english_passage(goal: str, passage: str = "") -> dict[str, Any] | None:
+    """Unified zero-weight English reasoning over passages, H100 compositional roles,
+    transitive comparatives/syllogisms, and DRT+FM-Index discourse QA.
+    """
+    text_all = f"{passage}\n{goal}".strip() if passage else str(goal or "").strip()
+    if not text_all:
+        return None
+    q_part = str(goal or "").strip()
+    ctx_part = str(passage or "").strip()
+    if not ctx_part:
+        m_cq = re.match(r"^(?:Context|Passage|Premises?)\s*:\s*(.+?)\s*(?:Question|Query)\s*:\s*(.+)$", text_all, re.I | re.S)
+        if m_cq:
+            ctx_part, q_part = m_cq.group(1).strip(), m_cq.group(2).strip()
+        else:
+            sents_all = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text_all) if s.strip()]
+            if len(sents_all) >= 2 and sents_all[-1].endswith("?"):
+                ctx_part, q_part = " ".join(sents_all[:-1]), sents_all[-1]
+
+    # 1. H100 bounded compositional role compiler (the former/the latter/they/both/metadata)
+    if re.search(r"\b(?:predictor|predictors|regressand|regressor|covariate|independent variable|dependent variable|predicts?|influences?|metadata)\b", text_all, re.I):
+        try:
+            from canonical.runtime import h100_zero_learned_compositional_language_v1 as _h100
+
+            raw_body = ctx_part or text_all
+            decl_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", raw_body) if s.strip() and not s.strip().endswith("?")]
+            body = " ".join(decl_sents) if decl_sents else raw_body
+            comp = _h100.compile_compositional_roles(body)
+            if comp.get("status") == "ROLES_IDENTIFIED":
+                q_lo = q_part.lower()
+                ans_val: Any = comp
+                if any(w in q_lo for w in ("target", "response", "outcome", "output", "dependent")):
+                    ans_val = comp.get("target")
+                elif any(w in q_lo for w in ("input", "inputs", "predictor", "predictors", "feature", "features", "independent")):
+                    ans_val = ", ".join(comp.get("inputs") or ())
+                return {"answer": ans_val, "kind": "H100_COMPOSITIONAL_ROLES", "result": comp, "confidence": 0.99}
+        except Exception:
+            pass
+
+    # 2. Transitive comparatives & universal syllogisms
+    if ctx_part and q_part.endswith("?"):
+        clauses = [c.strip(" .") for c in re.split(r"[.;\n]+|\band\b", ctx_part, flags=re.I) if c.strip()]
+        comp_edges: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+        for cl in clauses:
+            mc = re.match(r"^([A-Za-z0-9_'-]+)\s+is\s+([a-z]+er)\s+than\s+([A-Za-z0-9_'-]+)$", cl, re.I)
+            if mc:
+                a, adj, b = mc.group(1).lower(), mc.group(2).lower(), mc.group(3).lower()
+                comp_edges[adj][a].add(b)
+        mq = re.match(r"^Is\s+([A-Za-z0-9_'-]+)\s+([a-z]+er)\s+than\s+([A-Za-z0-9_'-]+)\??$", q_part, re.I)
+        if mq and mq.group(2).lower() in comp_edges:
+            src, adj, dst = mq.group(1).lower(), mq.group(2).lower(), mq.group(3).lower()
+            g_adj = comp_edges[adj]
+            seen_c = {src}
+            dq = deque([src])
+            while dq:
+                cur = dq.popleft()
+                if cur == dst:
+                    return {"answer": "Yes", "kind": "TRANSITIVE_COMPARATIVE", "confidence": 0.98}
+                for nxt in g_adj.get(cur, ()):
+                    if nxt not in seen_c:
+                        seen_c.add(nxt)
+                        dq.append(nxt)
+            # Check reverse reachability
+            seen_r = {dst}
+            dq_r = deque([dst])
+            while dq_r:
+                cur = dq_r.popleft()
+                if cur == src:
+                    return {"answer": "No", "kind": "TRANSITIVE_COMPARATIVE", "confidence": 0.98}
+                for nxt in g_adj.get(cur, ()):
+                    if nxt not in seen_r:
+                        seen_r.add(nxt)
+                        dq_r.append(nxt)
+
+        isa_pos: dict[str, set[str]] = defaultdict(set)
+        isa_neg: dict[str, set[str]] = defaultdict(set)
+        for cl in clauses:
+            ms1 = re.match(r"^(?:All|Every)\s+([a-z0-9_'-]+?)s?\s+(?:are|is|can)\s+(?:an?\s+)?([a-z0-9_ '\-]+)$", cl, re.I)
+            ms2 = re.match(r"^No\s+([a-z0-9_'-]+?)s?\s+(?:are|is|can)\s+(?:an?\s+)?([a-z0-9_ '\-]+)$", cl, re.I)
+            ms3 = re.match(r"^([A-Za-z0-9_'-]+)\s+(?:is|are)\s+(?:an?\s+)?([a-z0-9_'\-]+?)s?$", cl, re.I)
+            if ms1:
+                isa_pos[ms1.group(1).lower()].add(ms1.group(2).lower().strip())
+            elif ms2:
+                isa_neg[ms2.group(1).lower()].add(ms2.group(2).lower().strip())
+            elif ms3:
+                isa_pos[ms3.group(1).lower()].add(ms3.group(2).lower().strip())
+        mqs = re.match(r"^(?:Is|Can)\s+([A-Za-z0-9_'-]+)\s+(?:an?\s+)?([a-z0-9_ '\-]+)\??$", q_part, re.I)
+        if mqs and (isa_pos or isa_neg):
+            ent, pred = mqs.group(1).lower(), mqs.group(2).lower().strip()
+            closure = {ent}
+            dq_s = deque([ent])
+            while dq_s:
+                cur = dq_s.popleft()
+                for sup in isa_pos.get(cur, ()):
+                    if sup == pred or sup.rstrip("s") == pred.rstrip("s"):
+                        return {"answer": "Yes", "kind": "SYLLOGISM_DEDUCTION", "confidence": 0.98}
+                    sup_base = sup.rstrip("s")
+                    if sup_base not in closure:
+                        closure.add(sup_base)
+                        dq_s.append(sup_base)
+            for c_ent in closure:
+                if pred in isa_neg.get(c_ent, ()) or pred.rstrip("s") in isa_neg.get(c_ent, ()):
+                    return {"answer": "No", "kind": "SYLLOGISM_DEDUCTION", "confidence": 0.98}
+
+    # 3. General DRT + FM-Index Passage QA (passive, relative clauses, subordinate, coref)
+    if ctx_part:
+        sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", ctx_part) if s.strip()]
+        turns = [{"dia_id": f"P{i}", "speaker": "Narrator", "text": s} for i, s in enumerate(sents)]
+        q_lms = lemma_set(q_part)
+        # Rank sentences by question lemma overlap while keeping context neighbors for coreference
+        scored_t = sorted(
+            ((len(q_lms & lemma_set(t["text"])), -i, t["dia_id"]) for i, t in enumerate(turns)),
+            reverse=True,
+        )
+        dia_ids = [d for _, _, d in scored_t[:6]] if len(turns) > 3 else [t["dia_id"] for t in turns]
+        d_res = refine_qa_with_compositional_drt(q_part, dia_ids, all_turns=turns, speakers=["Narrator"], base_qa={"answer": "unknown", "confidence": 0.0})
+        ans_s = str(d_res.get("answer") or "").strip()
+        if ans_s and ans_s.lower() not in ("unknown", "none") and not d_res.get("abstained"):
+            return {"answer": ans_s, "kind": str(d_res.get("answer_type") or "DRT_PASSAGE_QA"), "result": d_res, "confidence": float(d_res.get("confidence") or 0.75)}
+    return None
 
 
 __all__ = [

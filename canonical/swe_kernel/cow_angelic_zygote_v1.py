@@ -964,9 +964,28 @@ def _splice_node(source: str, node: ast.AST, replacement: str) -> str | None:
     return patched
 
 
+_CACHED_SRC_LINES: dict[tuple[int, int, str, str], list[bytes]] = {}
+
+
 def _get_node_src(source: str, node: ast.AST) -> str | None:
     try:
-        return ast.get_source_segment(source, node)
+        ln = getattr(node, "lineno", None)
+        eln = getattr(node, "end_lineno", None)
+        col = getattr(node, "col_offset", None)
+        ecol = getattr(node, "end_col_offset", None)
+        if None in (ln, eln, col, ecol):
+            return None
+        key = (id(source), len(source), source[:64], source[-64:])
+        lines_b = _CACHED_SRC_LINES.get(key)
+        if lines_b is None:
+            if len(_CACHED_SRC_LINES) >= 16:
+                _CACHED_SRC_LINES.clear()
+            lines_b = [s.encode("utf-8") for s in ast._splitlines_no_ff(source)]
+            _CACHED_SRC_LINES[key] = lines_b
+        if ln == eln:
+            return lines_b[ln - 1][col:ecol].decode("utf-8")
+        parts = [lines_b[ln - 1][col:]] + lines_b[ln : eln - 1] + [lines_b[eln - 1][:ecol]]
+        return b"".join(parts).decode("utf-8")
     except Exception:
         return None
 
