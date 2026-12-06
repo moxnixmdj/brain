@@ -1,0 +1,158 @@
+{
+  "schema": "PHASE13_STEP1_HONEST_BASELINE_V5",
+  "measured_at": "2026-12-06T19:19:30Z",
+  "code_hash": "a6e8fbcee7a0265cb12204d106c1f9c3a8b2d525",
+  "measurement_class": "FRESH_LOCAL_RERUN_NOT_EXTERNAL_BENCHMARK",
+  "warning": "No external harness (SWE-bench Pro / Terminal-Bench / OSWorld / ARC-AGI-3) was run. Nothing here is a score on those. No stale Nov 11-13 receipt was reused.",
+  "gate1_coverage_P_x_in_G": {
+    "fixture_families_present": 4,
+    "families": [
+      "boundary (bits_capacity, unit_boundary)",
+      "zero_consumption (ichunked_zero, chunked_even_zero)"
+    ],
+    "note": "All 4 frozen families are reached only by name through the FAMILIES tables. A task outside those names is not addressable.",
+    "estimate": "P(x in G) UNMEASURED on a real distribution; G is currently 4 named families, so on SWE-bench-Pro-scale subjects it is near 0.",
+    "verdict": "FAIL for external distribution; untestable locally."
+  },
+  "fixture_truth_path_ok": {
+    "description": "sanity only: with the real upstream fix dropped in, frozen fixtures go red->green",
+    "pre_rc": {
+      "bits_capacity": 1,
+      "unit_boundary": 1,
+      "ichunked_zero": 1,
+      "chunked_even_zero": 1,
+      "ret_floor_boundary": 1,
+      "ret_iterator_extent": 1,
+      "ret_integer_encoding": 1
+    },
+    "post_rc": {
+      "bits_capacity": 0,
+      "unit_boundary": 0,
+      "ichunked_zero": 0,
+      "chunked_even_zero": 0,
+      "ret_floor_boundary": 0,
+      "ret_iterator_extent": 0,
+      "ret_integer_encoding": 0
+    },
+    "all_red_then_green": true
+  },
+  "gate2_engine_found_fix_P_found_given_G": {
+    "description": "real engine python_repair_apply_verified_v1 on the 7 frozen fixtures, zero-teach and teach arms, verified by independent re-run of upstream+consumer suites plus hidden audit, and exact-text match to the real upstream commit",
+    "historical_exact_upstream_matches": "4/4",
+    "retained_exact_upstream_matches": "3/3",
+    "zero_teach": {
+      "floor_boundary": {
+        "pass": true,
+        "visible_rc": 0
+      },
+      "iterator_extent": {
+        "pass": true,
+        "visible_rc": 0
+      },
+      "integer_encoding": {
+        "pass": true,
+        "visible_rc": 0
+      }
+    },
+    "caveat": "These 7 ARE the design fixtures, i.e. in-sample. They prove the loop is real and closes on real upstream code; they are not a generalization number."
+  },
+  "gate3_soundness_P_sound_given_found": {
+    "protocol": "6 fresh probes seeded at source locations never used by the design fixtures; visible suite is a 1-2 assertion slice; hidden audit is a disjoint multi-input suite the engine never sees.",
+    "n_valid": 5,
+    "found": 3,
+    "sound": 1,
+    "P_real_local": 0.2,
+    "per_case": {
+      "ceil_bisectright": {
+        "visible_rc": 0,
+        "hidden_rc": 1,
+        "sound": false,
+        "engine_pass_flag": true,
+        "size_delta": -6
+      },
+      "take_plus1": {
+        "visible_rc": 0,
+        "hidden_rc": 0,
+        "sound": true,
+        "engine_pass_flag": true,
+        "size_delta": 0
+      },
+      "bits_gt": {
+        "visible_rc": null,
+        "hidden_rc": null,
+        "sound": null,
+        "engine_pass_flag": null,
+        "size_delta": null
+      },
+      "clamp_drops_lower": {
+        "visible_rc": 0,
+        "hidden_rc": 1,
+        "sound": false,
+        "engine_pass_flag": true,
+        "size_delta": -3
+      },
+      "floor_minus1": {
+        "visible_rc": 1,
+        "hidden_rc": 1,
+        "sound": false,
+        "engine_pass_flag": false,
+        "size_delta": 0
+      },
+      "first_true": {
+        "visible_rc": 1,
+        "hidden_rc": 1,
+        "sound": false,
+        "engine_pass_flag": false,
+        "size_delta": 0
+      }
+    },
+    "defect_1_degenerate_accept": "pass=True on ceil while replacing a whole 8-line function with `return 5`. No non-degeneracy/size rule exists in acceptance.",
+    "defect_2_random_guess_accept": "pass=True on clamp with body replaced by `return (upper % x)`: passes the 2 visible assertions, fails the audit.",
+    "defect_3_misdiagnosis": "floor and first_true: pass=False with no edit at all even though the visible suite was red. Localization never reached the fault.",
+    "defect_4_weak_probe": "bits_capacity probe discarded: visible slice stayed green under the seeded off-by-one, so it counts neither way."
+  },
+  "estitch_depth_collapse_k": {
+    "corpus_files": 8,
+    "corpus_nodes": 84632,
+    "nodes_after": 36256,
+    "node_ratio": 2.334,
+    "mean_depth_before": 22.829,
+    "mean_depth_after": 12.117,
+    "k": 1.884,
+    "macros_learned": 48,
+    "wall_s": 53.28,
+    "verdict": "k=1.88, not the k>=3.5 the Iter-3 math assumed. The flywheel is real but about half as strong as planned and costs 53 s on 386 KB.",
+    "consequence": "every Iter-3 projection that multiplied a k>=3.5 term is unsupported and must be recomputed at k=1.88."
+  },
+  "synthesis_blind": {
+    "probes": 5,
+    "emitted_a_body": 2,
+    "train_examples_pass": 2,
+    "held_out_pass": 0,
+    "detail": "min_coins -> `amount // len(coins)`; count_ways -> `min(max(2*n,0),100)-2`; parse_csv_line / balanced_brackets / flatten_dict produced no body.",
+    "verdict": "P_sound on blind synthesis = 0/5. Both emitted bodies fit the examples and were false: same overfitting failure as gate 3, now in the synthesizer."
+  },
+  "language_layer": {
+    "ccg_fact_extraction": "works: 'every whale is mammal' -> forall x. whale(x) -> is(x,mammal)",
+    "ccg_nobody": "works: returns False correctly",
+    "ccg_universal_answer": "FAILS: 'is every whale mammal?' after ingest returns None",
+    "math_crt_prose": "FAILS: 'x is congruent to 2 mod 3, ...' -> None",
+    "math_crt_json": "FAILS: {'kind':'crt','remainders':[2,3,2],'moduli':[3,5,7]} -> None",
+    "note": "solve_math_prose has a CRT branch that only fires on the Unicode/LaTeX equiv form; 'congruent to N mod M' prose never reaches it and the structured JSON form is not routed. Parser coverage, not reasoning.",
+    "refusal_loop": "learned a ChmodX law but the tested script was already executable, so it finished in 1 step and the 2-step repair was never exercised. UNPROVEN."
+  },
+  "honest_bottom_line": {
+    "P_real_measured_locally": 0.2,
+    "covers": "in-family seeded Python repo repair, 1-2 assertion visible slices, disjoint hidden audit",
+    "does_not_cover": "multi-file synthesis, terminal/DevOps, GUI/computer-use, ARC, any external benchmark",
+    "frontier_reference_NOT_comparable": "SWE-bench Pro 61.5% strict, Terminal-Bench 4.0 64.85%, OSWorld 2.0 ~20.6% strict. Different distributions; comparing 0.20 to them would repeat the Phase-11 error. The honest word is unmeasured.",
+    "verdict": "FAIL as a capability claim. PASS as a measurement: the loop closes on real upstream code and the exact failure mode is now named and reproducible."
+  },
+  "deletions_forced_by_measurement": [
+    "Delete any acceptance rule that only reads the visible tests: 3/3 'found' fixes collapsed to 1/3 sound.",
+    "Delete size-free generalization in synthesize_function: 2/2 emitted bodies fit their examples and were false.",
+    "Delete the k>=3.5 premise from all Iter-3 arithmetic; measured k=1.88.",
+    "Delete the claim that the refusal loop repairs: it was never exercised (script already executable)."
+  ],
+  "next_action": "Step 2 only after (a) acceptance gains non-degeneracy + disjoint-audit, (b) k re-measured after that fix, (c) the 3 language parser gaps closed or deleted from the claim."
+}

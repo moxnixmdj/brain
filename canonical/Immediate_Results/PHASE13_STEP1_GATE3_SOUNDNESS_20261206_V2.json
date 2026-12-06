@@ -1,0 +1,57 @@
+{
+  "cases": {
+    "ceil_bisectright": {
+      "pre_rc": 1,
+      "engine_pass": true,
+      "visible_rc": 0,
+      "hidden_rc": 1,
+      "sound": false,
+      "size_delta": -6,
+      "diff": "--- \n+++ \n@@ -85,13 +85,7 @@\n     >>> ceil(4, options=VALID_CABLE_CSA)\n     4\n     \"\"\"\n-    if options is None:\n-        return _ceil(x)\n-    options = sorted(options)\n-    i = bisect.bisect_right(options, x)\n-    if i == len(options):\n-        raise ValueError(\"no ceil options greater than or equal to: %r\" % x)"
+    },
+    "take_plus1": {
+      "pre_rc": 1,
+      "engine_pass": true,
+      "visible_rc": 0,
+      "hidden_rc": 0,
+      "sound": true,
+      "size_delta": 0,
+      "diff": "--- \n+++ \n@@ -123,7 +123,7 @@\n         [0, 1, 2]\n \n     \"\"\"\n-    return list(islice(iterable, n + 1))\n+    return list(islice(iterable, n * 1))\n \n \n def tabulate(function, start=0):"
+    },
+    "bits_gt": {
+      "discarded": "probe_not_broken",
+      "pre_rc": 0
+    },
+    "clamp_drops_lower": {
+      "pre_rc": 1,
+      "engine_pass": true,
+      "visible_rc": 0,
+      "hidden_rc": 1,
+      "sound": false,
+      "size_delta": -3,
+      "diff": "--- \n+++ \n@@ -63,10 +63,7 @@\n     .. _numpy's clip: http://docs.scipy.org/doc/numpy/reference/generated/numpy.clip.html\n \n     \"\"\"\n-    if upper < lower:\n-        raise ValueError('expected upper bound (%r) >= lower bound (%r)'\n-                         % (upper, lower))\n-    return min(x, upper)\n+    return (upper % x)\n "
+    },
+    "floor_minus1": {
+      "pre_rc": 1,
+      "engine_pass": false,
+      "visible_rc": 1,
+      "hidden_rc": 1,
+      "sound": false,
+      "size_delta": 0,
+      "diff": ""
+    },
+    "first_true": {
+      "pre_rc": 1,
+      "engine_pass": false,
+      "visible_rc": 1,
+      "hidden_rc": 1,
+      "sound": false,
+      "size_delta": 0,
+      "diff": ""
+    }
+  },
+  "n_valid": 5,
+  "found": 3,
+  "sound": 1,
+  "P_real": 0.2
+}
