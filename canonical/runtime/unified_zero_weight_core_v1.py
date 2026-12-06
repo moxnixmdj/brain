@@ -3753,6 +3753,68 @@ class UnifiedFutamuraAccelerationBridge:
             return None
         return UnifiedFutamuraAccelerationBridge.plan_strips(init_state, target_preds, actions)
 
+    _MANPAGE_STOPWORDS = frozenset({
+        "a", "an", "the", "to", "and", "or", "of", "on", "for", "it", "its", "in",
+        "is", "are", "this", "that", "with", "as", "by", "be", "from", "at", "into",
+    })
+
+    @staticmethod
+    def compile_manpage_to_operator(text: str, name: str) -> Dict[str, Any]:
+        """Upgrade 3: Deterministic CLI man-page/help-text -> STRIPS operator (0 weights, no task templates).
+
+        Pure regex/token compilation: flags from `--long-options`, requirement predicates from
+        `requires|needs|depends on <token>`, effect verbs from `to <verb>` / `will <verb>` constructions
+        and the first-line summary verb. Output is a plain operator dict usable by `plan_strips` /
+        `compile_goal_to_strips_plan`.
+        """
+        low = text.lower()
+        stop = UnifiedFutamuraAccelerationBridge._MANPAGE_STOPWORDS
+
+        flags = sorted(set(re.findall(r"--[a-z0-9][a-z0-9-]*", low)))
+
+        pres: List[str] = []
+        for m in re.finditer(r"(?:requires?|needs?|depends? on)\s+([a-z][a-z0-9_-]*)", low):
+            tok = m.group(1).replace("-", "_")
+            if tok not in stop and tok not in pres:
+                pres.append(tok)
+
+        adds: List[str] = []
+        for m in re.finditer(r"\b(?:to|will|can|use\s+\S+\s+to)\s+([a-z]{3,})\b", low):
+            tok = m.group(1)
+            if tok not in stop and tok not in adds:
+                adds.append(tok)
+        summary = low.strip().splitlines()[0] if low.strip() else ""
+        m_sum = re.search(r"(?:^|[^\w])([a-z]{3,})(?:s|es)?\s+", summary)
+        if m_sum and m_sum.group(1) not in stop:
+            verb = m_sum.group(1)
+            if verb not in adds:
+                adds.insert(0, verb)
+        adds.append(f"{re.sub(r'[^a-z0-9_]', '_', name.lower())}_done")
+
+        return {"name": name, "pre": pres, "add": adds, "flags": flags, "summary": summary[:200]}
+
+    @staticmethod
+    def compile_manpage_corpus(corpus: Sequence[Tuple[str, str]], out_path: str | Path) -> Dict[str, Any]:
+        """Compile `(name, manpage_text)` pairs into a persistent zero-weight operator bank JSON."""
+        import json
+
+        operators: List[Dict[str, Any]] = [
+            UnifiedFutamuraAccelerationBridge.compile_manpage_to_operator(text, name)
+            for name, text in corpus
+        ]
+        p = Path(out_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"operators": operators}, indent=2), encoding="utf-8")
+        return {"path": str(p), "operators_saved": len(operators)}
+
+    @staticmethod
+    def load_operator_bank(path: str | Path) -> List[Dict[str, Any]]:
+        """Load a compiled operator bank JSON back into plan-ready action dicts (<1ms)."""
+        import json
+
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return [op for op in data.get("operators", []) if isinstance(op, dict) and "name" in op]
+
     @staticmethod
     def plan_rgb_world_transitions(
         rgb_transitions: Sequence[Tuple[Sequence[Sequence[Tuple[int, int, int]]], str, Sequence[Sequence[Tuple[int, int, int]]]]],
