@@ -644,6 +644,26 @@ def test_ccg_semantic_parser_and_futamura_bridge(tmp_path: Path) -> None:
     assert reloaded.load_kb(kb_path) >= 4
     assert core.ccg.answer_question("does proton have quarks?", reloaded) is True
 
+    # 13. Upgrade 3: Manpage corpus -> persistent STRIPS operator bank -> English-goal DevOps planning
+    op_bank_path = tmp_path / "operator_bank.json"
+    man_corpus = [
+        ("buildtool", "buildtool -- build the project. Requires src. Use buildtool to build the binary."),
+        ("deployer", "deployer -- deploy the app. Requires build. Use deployer to deploy. --env prod"),
+        ("checker", "checker -- verify the endpoint. Requires deploy. Use checker to verify. --timeout 5"),
+    ]
+    meta2 = core.futamura.compile_manpage_corpus(man_corpus, op_bank_path)
+    assert meta2["operators_saved"] == 3
+    bank = core.futamura.load_operator_bank(op_bank_path)
+    assert [op["name"] for op in bank] == ["buildtool", "deployer", "checker"]
+    checker_op = next(op for op in bank if op["name"] == "checker")
+    assert "--timeout" in checker_op["flags"] and checker_op["pre"] == ["deploy"]
+    nl_plan2 = core.futamura.compile_goal_to_strips_plan(
+        "build it then deploy and verify",
+        ["src"],
+        bank,
+    )
+    assert nl_plan2 == ["buildtool", "deployer", "checker"]
+
 
 
 
