@@ -1,0 +1,51 @@
+{
+  "what_this_is": "FRESH in-sandbox measurement on repository-derived upstream fixtures (NOT an external benchmark score)",
+  "external_benchmarks_status": "UNMEASURED (SWE-bench Pro, Terminal-Bench 4.1, OSWorld 2.0, ARC-AGI-3) \u2014 external Docker/VM infrastructure required",
+  "fixtures": "/home/user/brain/canonical/tests/fixtures/historical_repair_projects_v1",
+  "total_cases": 4,
+  "repaired": 1,
+  "repaired_and_generalized_to_hidden_audit": 1,
+  "wall_ms": 92.39,
+  "results": [
+    {
+      "case": "bits_capacity",
+      "bug_class": "condition boundary (> vs >=)",
+      "status": "no_patch_found",
+      "fault_line": null,
+      "repair_mode": null,
+      "candidates_tried": 1,
+      "elapsed_ms": 47.161387999992144,
+      "hidden_audit_passed": null
+    },
+    {
+      "case": "unit_boundary",
+      "bug_class": "condition boundary (<= vs <)",
+      "status": "repaired",
+      "fault_line": 565,
+      "repair_mode": null,
+      "candidates_tried": 1,
+      "elapsed_ms": 19.628506000003654,
+      "hidden_audit_passed": true
+    },
+    {
+      "case": "chunked_even_zero",
+      "bug_class": "missing guard clause (insertion)",
+      "status": "unlocalized",
+      "fault_line": null,
+      "repair_mode": null,
+      "candidates_tried": null,
+      "elapsed_ms": 12.539313000004881,
+      "hidden_audit_passed": null
+    },
+    {
+      "case": "ichunked_zero",
+      "bug_class": "missing guard clause (insertion)",
+      "status": "unlocalized",
+      "fault_line": null,
+      "repair_mode": null,
+      "candidates_tried": null,
+      "elapsed_ms": 10.040985000003388,
+      "hidden_audit_passed": null
+    }
+  ]
+}
