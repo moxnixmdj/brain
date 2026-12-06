@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "d9ae795bf37776db2f3f6d4341d968d159f3d7e0c31a64189168168c52c803e2"
+  "value": "ef15c07bbcffba9785a0abb4e38a7dbe6aa66c2d8d9c7bc91c3ddfc667659625"
  },
  "engines": [
   {
@@ -96246,7 +96246,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "61ca9261acf64eefd664089ea88f8218ce8ce221311176f08882d65d53d3063b",
+   "sha256": "aea57af54065a0c2373bc17366c4ca684a1e1770a30b2eb0f2b4516cce97b852",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171039,7 +171039,7 @@
   "included_source_count": 2567,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "d34f35c712b7d0ed522f83387f74f1a6b0899e224be53119f443de60cf336d46"
+  "source_tree_digest": "bbb3f0aa4da57c9e4400f1ef7d6f60801784dcb6f187dfc189fa2908d931ad0b"
  },
  "research_index": [
   {
@@ -428077,9 +428077,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "61ca9261acf64eefd664089ea88f8218ce8ce221311176f08882d65d53d3063b",
+   "sha256": "aea57af54065a0c2373bc17366c4ca684a1e1770a30b2eb0f2b4516cce97b852",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
-   "symbol_count": 33,
+   "symbol_count": 35,
    "symbols": [
     "BidirectionalSpecLearner",
     "CCGCategory",
@@ -428094,17 +428094,17 @@
     "ZeroWeightCCGParser",
     "_collapse_flat_sequences",
     "_iter_subterms",
+    "_json_to_term",
     "_lcs_anchors",
     "_match_varlen_tokens",
     "_rewrite_with_macro",
     "_structural_skeleton",
+    "_term_to_json",
     "_varlen_anti_unify_tokens",
     "_vertical_spine_anti_unify",
     "anti_unify",
     "estitch_compress_corpus",
-    "eval_formal_term",
-    "expand_term",
-    "is_var"
+    "eval_formal_term"
    ],
    "terms": {
     "anti_unify": 1,
@@ -428118,20 +428118,20 @@
     "intelligence": 1,
     "is_var": 1,
     "iter_subterms": 1,
+    "json_to_term": 1,
     "lcs_anchors": 1,
     "learnedmacro": 1,
     "match_pattern": 1,
     "match_varlen_tokens": 1,
     "python_ast_to_term": 1,
     "rewrite_with_macro": 1,
-    "solve_math_prose": 1,
     "structural_skeleton": 1,
     "term_depth": 1,
     "term_size": 1,
+    "term_to_json": 1,
     "to_cons_tree": 1,
     "tokenize_surface": 1,
     "unified": 2,
-    "unifiedzeroweightcorev1": 1,
     "v1": 2,
     "varlen_anti_unify_tokens": 1,
     "vertical_spine_anti_unify": 1,

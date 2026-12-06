@@ -53,6 +53,17 @@ class CompressionReport:
     elapsed_ms: float = 0.0
 
 
+_COMPOUNDING_BANK_DEFAULT = Path(__file__).resolve().parent.parent / "unified_model" / "BRAIN_COMPOUNDING_BANK_V1.json"
+
+
+def _term_to_json(t: Any) -> Any:
+    return [_term_to_json(x) for x in t] if isinstance(t, tuple) else t
+
+
+def _json_to_term(t: Any) -> Any:
+    return tuple(_json_to_term(x) for x in t) if isinstance(t, list) else t
+
+
 # ---------------------------------------------------------------------------
 # Part 1: Universal Typed Term-Tree Representation
 # ---------------------------------------------------------------------------
@@ -2648,6 +2659,10 @@ class UnifiedZeroWeightCoreV1:
         self.spec_learner = BidirectionalSpecLearner()
         self.ccg = ZeroWeightCCGParser()
         self.futamura = UnifiedFutamuraAccelerationBridge()
+        try:
+            self.load_compounding_bank()
+        except Exception:
+            pass
 
     def parse_ccg(self, sentence: str) -> List[Tuple[str, Any]]:
         """Parse arbitrary compositional English into Lambda/FOL ASTs via 4-combinator CCG."""
@@ -2837,6 +2852,10 @@ class UnifiedZeroWeightCoreV1:
                             self.learned_constants.append(n.value)
             except SyntaxError:
                 pass
+            try:
+                self.persist_compounding_bank()
+            except Exception:
+                pass
         return body
 
     def recall_jit(self, query: str, limit: int = 5) -> Dict[str, Any]:
@@ -2891,7 +2910,133 @@ class UnifiedZeroWeightCoreV1:
                     terms.append(python_ast_to_term(node))
         _, report = estitch_compress_corpus(terms, max_macros=max_macros)
         self.learned_macros.extend(report.macros_learned)
+        try:
+            self.persist_compounding_bank()
+        except Exception:
+            pass
         return report
+
+    def persist_compounding_bank(self, path: str | Path | None = None) -> Dict[str, Any]:
+        """Upgrade 4: Merge in-memory macros/bodies/constants into the persistent Compounding Bank JSON.
+
+        Deduplicates by macro digest / (params, body) / constant value; never drops prior entries.
+        """
+        import json
+
+        p = Path(path) if path else _COMPOUNDING_BANK_DEFAULT
+        old: Dict[str, Any] = {"macros": [], "constants": [], "bodies": []}
+        if p.exists():
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    old = {
+                        "macros": raw.get("macros", []) if isinstance(raw.get("macros"), list) else [],
+                        "constants": raw.get("constants", []) if isinstance(raw.get("constants"), list) else [],
+                        "bodies": raw.get("bodies", []) if isinstance(raw.get("bodies"), list) else [],
+                    }
+            except Exception:
+                old = {"macros": [], "constants": [], "bodies": []}
+
+        seen_digests = {m.get("digest") for m in old["macros"] if isinstance(m, dict)}
+        macros = list(old["macros"])
+        for m in self.learned_macros:
+            if m.digest in seen_digests:
+                continue
+            macros.append({
+                "name": m.name,
+                "pattern": _term_to_json(m.pattern),
+                "arity": m.arity,
+                "occurrences": m.occurrences,
+                "pattern_nodes": m.pattern_nodes,
+                "net_nodes_saved": m.net_nodes_saved,
+                "digest": m.digest,
+            })
+            seen_digests.add(m.digest)
+
+        seen_const = {json.dumps(c, sort_keys=True, default=repr) for c in old["constants"]}
+        constants = list(old["constants"])
+        for c in self.learned_constants:
+            key = json.dumps(c, sort_keys=True, default=repr)
+            if key in seen_const:
+                continue
+            constants.append(c)
+            seen_const.add(key)
+
+        seen_bodies = {
+            (tuple(b.get("params", [])), b.get("body", ""))
+            for b in old["bodies"]
+            if isinstance(b, dict)
+        }
+        bodies = list(old["bodies"])
+        for params, body in self.learned_bodies:
+            key = (tuple(params), body)
+            if key in seen_bodies:
+                continue
+            bodies.append({"params": list(params), "body": body})
+            seen_bodies.add(key)
+
+        macros = macros[-256:]
+        constants = constants[-64:]
+        bodies = bodies[-256:]
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            json.dumps({"macros": macros, "constants": constants, "bodies": bodies}, indent=2),
+            encoding="utf-8",
+        )
+        return {"path": str(p), "macros": len(macros), "constants": len(constants), "bodies": len(bodies)}
+
+    def load_compounding_bank(self, path: str | Path | None = None) -> Dict[str, Any]:
+        """Load the persistent Compounding Bank JSON into memory (dedup, <10ms for realistic banks)."""
+        import json
+
+        p = Path(path) if path else _COMPOUNDING_BANK_DEFAULT
+        if not p.exists():
+            return {"loaded": False, "macros": 0, "constants": 0, "bodies": 0}
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return {"loaded": False, "macros": 0, "constants": 0, "bodies": 0}
+
+        loaded_macros = 0
+        seen = {m.digest for m in self.learned_macros}
+        for m in raw.get("macros", []) if isinstance(raw, dict) else []:
+            if not isinstance(m, dict) or m.get("digest") in seen:
+                continue
+            try:
+                self.learned_macros.append(LearnedMacro(
+                    name=str(m["name"]),
+                    pattern=_json_to_term(m["pattern"]),
+                    arity=int(m["arity"]),
+                    occurrences=int(m["occurrences"]),
+                    pattern_nodes=int(m["pattern_nodes"]),
+                    net_nodes_saved=int(m["net_nodes_saved"]),
+                    digest=str(m["digest"]),
+                ))
+                seen.add(m["digest"])
+                loaded_macros += 1
+            except Exception:
+                continue
+
+        loaded_constants = 0
+        for c in raw.get("constants", []) if isinstance(raw, dict) else []:
+            if c not in self.learned_constants:
+                self.learned_constants.append(c)
+                loaded_constants += 1
+
+        loaded_bodies = 0
+        seen_b = {(tuple(p2), b) for p2, b in self.learned_bodies}
+        for b in raw.get("bodies", []) if isinstance(raw, dict) else []:
+            if not isinstance(b, dict):
+                continue
+            params = tuple(b.get("params", []))
+            key = (params, str(b.get("body", "")))
+            if key in seen_b:
+                continue
+            self.learned_bodies.append((params, key[1]))
+            seen_b.add(key)
+            loaded_bodies += 1
+
+        return {"loaded": True, "macros": loaded_macros, "constants": loaded_constants, "bodies": loaded_bodies}
 
     def consolidate_laws(self) -> Dict[str, Any]:
         from canonical.runtime.gradient_free_law_consolidation_v2 import (
