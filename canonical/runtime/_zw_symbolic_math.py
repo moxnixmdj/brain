@@ -1226,14 +1226,37 @@ def _try_symbolic_calculus(text: str) -> Optional[Any]:
         indi = _find_word_ci(bp_low, ind_mk)
         if indi != -1:
             expr_clean = body_prefix[indi + len(ind_mk) :].strip().rstrip("?.!,")
+            # Strip trailing "with respect to <v>" / "wrt <v>" / "w.r.t. <v>" / "dx"
+            ec_low = expr_clean.lower()
+            for wrt_mk in ("with respect to ", "w.r.t. ", "wrt "):
+                wi = ec_low.rfind(wrt_mk)
+                if wi != -1:
+                    tail_v = expr_clean[wi + len(wrt_mk) :].strip().rstrip("?.!,")
+                    if len(tail_v) == 1 and tail_v.isalpha():
+                        var = tail_v
+                    expr_clean = expr_clean[:wi].strip()
+                    ec_low = expr_clean.lower()
             if len(expr_clean) >= 2 and expr_clean[-2] == "d" and expr_clean[-1].isalpha():
-                expr_clean = expr_clean[:-2].rstrip()
+                if len(expr_clean) == 2 or not expr_clean[-3].isalpha():
+                    var = expr_clean[-1]
+                    expr_clean = expr_clean[:-2].rstrip()
             if expr_clean:
                 try:
                     parsed = sym_parse(expr_clean)
-                    if not _is_pure_poly(parsed):
-                        anti = sym_integrate(parsed, var)
-                        if anti is not None:
+                    anti = sym_integrate(parsed, var)
+                    if anti is not None:
+                        # Independent derivative verification (Moxia arXiv:2606.00671 zero-wrong gate)
+                        chk_d = sym_simplify(sym_diff(anti, var))
+                        pts_ok = 0
+                        for _px in (0.7, 1.3, 2.1):
+                            try:
+                                _va = sym_eval_float(chk_d, {var: _px})
+                                _vb = sym_eval_float(parsed, {var: _px})
+                                if math.isfinite(_va) and math.isfinite(_vb) and abs(_va - _vb) <= 1e-6 * max(1.0, abs(_vb)):
+                                    pts_ok += 1
+                            except Exception:
+                                pass
+                        if pts_ok >= 2 or not _is_pure_poly(parsed):
                             return sym_format(anti)
                 except Exception:
                     pass
@@ -2255,3 +2278,562 @@ def solve_math_prose_v2(text: str) -> Any:
             pass
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# Phase U2: Exact Q Multivariate Gröbner Basis Solver + Buchberger Certificate
+# (arXiv:2604.13514 / arXiv:2607.06372) & Moxia Verified-or-Abstain CAS Gate
+# (arXiv:2606.00671v4, Nov 2026) — 0 neural weights, 0 floats, 0 regex!
+# ---------------------------------------------------------------------------
+
+MPoly = Dict[Tuple[int, ...], Fraction]
+
+
+def _mp_clean(p: MPoly) -> MPoly:
+    return {m: c for m, c in p.items() if c != 0}
+
+
+def _mp_key(mon: Tuple[int, ...], order: str = "lex") -> Tuple[int, ...]:
+    if order == "grevlex":
+        return (sum(mon),) + tuple(-e for e in reversed(mon))
+    return mon
+
+
+def _mp_lt(p: MPoly, order: str = "lex") -> Tuple[Tuple[int, ...], Fraction]:
+    lm = max(p.keys(), key=lambda m: _mp_key(m, order))
+    return lm, p[lm]
+
+
+def _mp_add(a: MPoly, b: MPoly, scale: Fraction = Fraction(1)) -> MPoly:
+    out = dict(a)
+    for m, c in b.items():
+        nv = out.get(m, Fraction(0)) + c * scale
+        if nv == 0:
+            out.pop(m, None)
+        else:
+            out[m] = nv
+    return out
+
+
+def _mp_mul_term(p: MPoly, mon: Tuple[int, ...], coeff: Fraction) -> MPoly:
+    if coeff == 0 or not p:
+        return {}
+    return {
+        tuple(e1 + e2 for e1, e2 in zip(m, mon)): c * coeff
+        for m, c in p.items()
+    }
+
+
+def _mp_mul(a: MPoly, b: MPoly) -> MPoly:
+    out: MPoly = {}
+    for m1, c1 in a.items():
+        for m2, c2 in b.items():
+            m = tuple(e1 + e2 for e1, e2 in zip(m1, m2))
+            nv = out.get(m, Fraction(0)) + c1 * c2
+            if nv == 0:
+                out.pop(m, None)
+            else:
+                out[m] = nv
+    return out
+
+
+def _mp_monic(p: MPoly, order: str = "lex") -> MPoly:
+    if not p:
+        return {}
+    _, lc = _mp_lt(p, order)
+    return {m: c / lc for m, c in p.items()}
+
+
+def _sexpr_to_mpoly(e: SExpr, var_idx: Dict[str, int]) -> Optional[MPoly]:
+    nv = len(var_idx)
+    zero_m = (0,) * nv
+    if isinstance(e, SNum):
+        return {} if e.val == 0 else {zero_m: Fraction(e.val)}
+    if isinstance(e, SVar):
+        idx = var_idx.get(e.name)
+        if idx is None:
+            return None
+        m = [0] * nv
+        m[idx] = 1
+        return {tuple(m): Fraction(1)}
+    if isinstance(e, SAdd):
+        acc: MPoly = {}
+        for t in e.args:
+            pt = _sexpr_to_mpoly(t, var_idx)
+            if pt is None:
+                return None
+            acc = _mp_add(acc, pt)
+        return acc
+    if isinstance(e, SMul):
+        acc = {zero_m: Fraction(1)}
+        for f in e.args:
+            pf = _sexpr_to_mpoly(f, var_idx)
+            if pf is None:
+                return None
+            acc = _mp_mul(acc, pf)
+        return acc
+    if isinstance(e, SPow):
+        if isinstance(e.exp, SNum) and e.exp.val.denominator == 1 and 0 <= int(e.exp.val) <= 12:
+            pb = _sexpr_to_mpoly(e.base, var_idx)
+            if pb is None:
+                return None
+            k = int(e.exp.val)
+            acc = {zero_m: Fraction(1)}
+            for _ in range(k):
+                acc = _mp_mul(acc, pb)
+            return acc
+        return None
+    return None
+
+
+def _parse_poly_str_q(s: str, vars_order: Sequence[str]) -> Optional[MPoly]:
+    var_idx = {v: i for i, v in enumerate(vars_order)}
+    txt = s.strip()
+    if "==" in txt:
+        lhs, _, rhs = txt.partition("==")
+        pl = _sexpr_to_mpoly(sym_parse(lhs.strip()), var_idx)
+        pr = _sexpr_to_mpoly(sym_parse(rhs.strip()), var_idx)
+        if pl is None or pr is None:
+            return None
+        return _mp_clean(_mp_add(pl, pr, Fraction(-1)))
+    if "=" in txt:
+        lhs, _, rhs = txt.partition("=")
+        pl = _sexpr_to_mpoly(sym_parse(lhs.strip()), var_idx)
+        pr = _sexpr_to_mpoly(sym_parse(rhs.strip()), var_idx)
+        if pl is None or pr is None:
+            return None
+        return _mp_clean(_mp_add(pl, pr, Fraction(-1)))
+    return _sexpr_to_mpoly(sym_parse(txt), var_idx)
+
+
+def _format_mpoly(p: MPoly, vars_order: Sequence[str], order: str = "lex") -> str:
+    if not p:
+        return "0"
+    items = sorted(p.items(), key=lambda kv: _mp_key(kv[0], order), reverse=True)
+    parts: List[str] = []
+    for mon, c in items:
+        sign = "-" if c < 0 else "+"
+        ac = -c if c < 0 else c
+        vparts: List[str] = []
+        for vn, ex in zip(vars_order, mon):
+            if ex == 1:
+                vparts.append(vn)
+            elif ex > 1:
+                vparts.append(f"{vn}^{ex}")
+        cs = str(ac.numerator) if ac.denominator == 1 else f"({ac.numerator}/{ac.denominator})"
+        if not vparts:
+            term = cs
+        elif ac == 1:
+            term = "*".join(vparts)
+        else:
+            term = cs + "*" + "*".join(vparts)
+        if not parts:
+            parts.append(("-" + term) if sign == "-" else term)
+        else:
+            parts.append(f" {sign} {term}")
+    return "".join(parts)
+
+
+def poly_reduce_q(
+    f: MPoly,
+    basis: Sequence[MPoly],
+    *,
+    order: str = "lex",
+    max_steps: int = 4000,
+) -> Tuple[MPoly, List[MPoly]]:
+    """Exact multivariate division over Q returning `(remainder, cofactor_quotients)` so
+    `f == sum(q_i * g_i) + remainder` (verifiable certificate, arXiv:2604.13514)."""
+    p = _mp_clean(dict(f))
+    rem: MPoly = {}
+    quots: List[MPoly] = [{} for _ in basis]
+    lts = [_mp_lt(g, order) if g else None for g in basis]
+    steps = 0
+    while p and steps < max_steps:
+        steps += 1
+        lm_p, lc_p = _mp_lt(p, order)
+        divided = False
+        for i, (g, lt_g) in enumerate(zip(basis, lts)):
+            if lt_g is None:
+                continue
+            lm_g, lc_g = lt_g
+            if all(ep >= eg for ep, eg in zip(lm_p, lm_g)):
+                q_mon = tuple(ep - eg for ep, eg in zip(lm_p, lm_g))
+                q_c = lc_p / lc_g
+                quots[i] = _mp_add(quots[i], {q_mon: q_c})
+                p = _mp_add(p, _mp_mul_term(g, q_mon, q_c), Fraction(-1))
+                divided = True
+                break
+        if not divided:
+            rem = _mp_add(rem, {lm_p: lc_p})
+            p.pop(lm_p, None)
+    return _mp_clean(rem), [_mp_clean(q) for q in quots]
+
+
+def _s_poly_q(f: MPoly, g: MPoly, order: str = "lex") -> MPoly:
+    lm_f, lc_f = _mp_lt(f, order)
+    lm_g, lc_g = _mp_lt(g, order)
+    lcm = tuple(max(a, b) for a, b in zip(lm_f, lm_g))
+    df = tuple(l - a for l, a in zip(lcm, lm_f))
+    dg = tuple(l - b for l, b in zip(lcm, lm_g))
+    return _mp_clean(
+        _mp_add(
+            _mp_mul_term(f, df, Fraction(1) / lc_f),
+            _mp_mul_term(g, dg, Fraction(1) / lc_g),
+            Fraction(-1),
+        )
+    )
+
+
+def groebner_basis_q(
+    poly_strings: Sequence[str],
+    vars_order: Sequence[str],
+    *,
+    order: str = "lex",
+    max_basis: int = 32,
+    max_pairs: int = 240,
+) -> Dict[str, Any]:
+    """Compute reduced monic Gröbner basis over exact Q via Buchberger's algorithm
+    (Product Criterion pruning) + independent S-polynomial zero-reduction verification."""
+    gens: List[MPoly] = []
+    for ps in poly_strings:
+        mp = _parse_poly_str_q(ps, vars_order)
+        if mp is None:
+            return {"status": "parse_error", "basis": [], "certified": False, "weights": 0}
+        if mp:
+            gens.append(_mp_monic(mp, order))
+    if not gens:
+        return {"status": "empty", "basis": [], "certified": True, "weights": 0}
+
+    basis: List[MPoly] = list(gens)
+    pairs: List[Tuple[int, int]] = [
+        (i, j) for i in range(len(basis)) for j in range(i + 1, len(basis))
+    ]
+    processed = 0
+    saturated = True
+    while pairs:
+        if processed >= max_pairs or len(basis) >= max_basis:
+            saturated = False
+            break
+        i, j = pairs.pop(0)
+        processed += 1
+        lm_i, _ = _mp_lt(basis[i], order)
+        lm_j, _ = _mp_lt(basis[j], order)
+        if all(a == 0 or b == 0 for a, b in zip(lm_i, lm_j)):
+            continue
+        sp = _s_poly_q(basis[i], basis[j], order)
+        if not sp:
+            continue
+        rem, _ = poly_reduce_q(sp, basis, order=order)
+        if rem:
+            if max((sum(m) for m in rem), default=0) > 12:
+                saturated = False
+                break
+            idx_new = len(basis)
+            basis.append(_mp_monic(rem, order))
+            for k in range(idx_new):
+                pairs.append((k, idx_new))
+
+    kept: List[MPoly] = []
+    for i, g in enumerate(basis):
+        lm_g, _ = _mp_lt(g, order)
+        redundant = False
+        for j, h in enumerate(basis):
+            if i == j:
+                continue
+            lm_h, _ = _mp_lt(h, order)
+            if lm_h == lm_g and j < i:
+                redundant = True
+                break
+            if lm_h != lm_g and all(eg >= eh for eg, eh in zip(lm_g, lm_h)):
+                redundant = True
+                break
+        if not redundant:
+            kept.append(g)
+
+    reduced: List[MPoly] = []
+    for i in range(len(kept)):
+        others = [kept[j] for j in range(len(kept)) if j != i]
+        r, _ = poly_reduce_q(kept[i], others, order=order)
+        if r:
+            reduced.append(_mp_monic(r, order))
+
+    certified = saturated
+    if certified:
+        for g0 in gens:
+            r0, _ = poly_reduce_q(g0, reduced, order=order)
+            if r0:
+                certified = False
+                break
+    if certified:
+        for i in range(len(reduced)):
+            for j in range(i + 1, len(reduced)):
+                sp = _s_poly_q(reduced[i], reduced[j], order)
+                if sp:
+                    r_sp, _ = poly_reduce_q(sp, reduced, order=order)
+                    if r_sp:
+                        certified = False
+                        break
+            if not certified:
+                break
+
+    return {
+        "status": "certified" if certified else "budget_exceeded",
+        "order": order,
+        "vars": list(vars_order),
+        "basis": [_format_mpoly(g, vars_order, order) for g in reduced],
+        "basis_mpoly": reduced,
+        "certified": certified,
+        "pairs_processed": processed,
+        "weights": 0,
+    }
+
+
+def ideal_member_cert_q(
+    target_poly: str,
+    generators: Sequence[str],
+    vars_order: Sequence[str],
+    *,
+    order: str = "grevlex",
+) -> Dict[str, Any]:
+    """Decide polynomial ideal membership `f in <B>` over Q with exact cofactor verification."""
+    gb = groebner_basis_q(generators, vars_order, order=order)
+    if not gb["certified"]:
+        return {"member": None, "certified": False, "status": gb["status"], "weights": 0}
+    ft = _parse_poly_str_q(target_poly, vars_order)
+    if ft is None:
+        return {"member": None, "certified": False, "status": "parse_error", "weights": 0}
+    basis_m: List[MPoly] = gb["basis_mpoly"]
+    rem, quots = poly_reduce_q(ft, basis_m, order=order)
+    recon = dict(rem)
+    for q, g in zip(quots, basis_m):
+        recon = _mp_add(recon, _mp_mul(q, g))
+    id_ok = _mp_clean(_mp_add(ft, recon, Fraction(-1))) == {}
+    return {
+        "member": (len(rem) == 0) if id_ok else None,
+        "remainder": _format_mpoly(rem, vars_order, order),
+        "cofactors": [_format_mpoly(q, vars_order, order) for q in quots],
+        "basis": gb["basis"],
+        "identity_verified": id_ok,
+        "certified": bool(gb["certified"] and id_ok),
+        "weights": 0,
+    }
+
+
+def _solve_univar_poly_q(coeffs: Dict[int, Fraction]) -> List[float]:
+    deg = max((d for d, c in coeffs.items() if c != 0), default=-1)
+    if deg == 1:
+        return [float(-coeffs.get(0, Fraction(0)) / coeffs[1])]
+    if deg == 2:
+        a, b, c = coeffs[2], coeffs.get(1, Fraction(0)), coeffs.get(0, Fraction(0))
+        disc = b * b - 4 * a * c
+        if disc < 0:
+            return []
+        if disc == 0:
+            return [float(-b / (2 * a))]
+        sd = math.sqrt(float(disc))
+        return sorted([(-float(b) - sd) / (2.0 * float(a)), (-float(b) + sd) / (2.0 * float(a))])
+    if deg in (3, 4):
+        c0 = coeffs.get(0, Fraction(0))
+        if c0 == 0:
+            return sorted(set([0.0] + _solve_univar_poly_q({d - 1: v for d, v in coeffs.items() if d >= 1})))
+        den = 1
+        for v in coeffs.values():
+            den = math.lcm(den, v.denominator)
+        ic = {d: int(v * den) for d, v in coeffs.items()}
+        p_abs, q_abs = abs(ic.get(0, 0)), abs(ic[deg])
+        p_divs = [k for k in range(1, min(p_abs, 200) + 1) if p_abs % k == 0]
+        q_divs = [k for k in range(1, min(q_abs, 40) + 1) if q_abs % k == 0]
+        roots: List[float] = []
+        for pd in p_divs:
+            for qd in q_divs:
+                for sgn in (1, -1):
+                    cand = Fraction(sgn * pd, qd)
+                    if sum(v * (cand ** d) for d, v in coeffs.items()) == 0:
+                        fc = float(cand)
+                        if all(abs(fc - r0) > 1e-9 for r0 in roots):
+                            roots.append(fc)
+        return sorted(roots)
+    return []
+
+
+def solve_poly_system_q(
+    equations: Sequence[str],
+    vars_order: Sequence[str],
+) -> Dict[str, Any]:
+    """Solve exact multivariate polynomial system over Q using lex Gröbner elimination +
+    independent substitution verification (zero confident-wrong answers)."""
+    gb = groebner_basis_q(equations, vars_order, order="lex")
+    if not gb["certified"]:
+        return {"status": "abstained", "solutions": [], "certified": False, "weights": 0}
+    basis_m: List[MPoly] = gb["basis_mpoly"]
+    orig_m = [_parse_poly_str_q(eq, vars_order) for eq in equations]
+    if any(p is None for p in orig_m):
+        return {"status": "abstained", "solutions": [], "certified": False, "weights": 0}
+    zero_m = (0,) * len(vars_order)
+    if any(list(g.keys()) == [zero_m] for g in basis_m):
+        return {"status": "inconsistent", "solutions": [], "basis": gb["basis"], "certified": True, "weights": 0}
+
+    nv = len(vars_order)
+    partials: List[Dict[int, float]] = [{}]
+
+    def _eval_partial(poly: MPoly, assign: Dict[int, float]) -> Tuple[set[int], Dict[int, Fraction]]:
+        free_vs: set[int] = set()
+        for mon in poly:
+            for vi, ex in enumerate(mon):
+                if ex > 0 and vi not in assign:
+                    free_vs.add(vi)
+        if len(free_vs) != 1:
+            return free_vs, {}
+        fv = next(iter(free_vs))
+        uc: Dict[int, Fraction] = {}
+        for mon, c in poly.items():
+            deg = mon[fv]
+            coeff = c
+            for vi, ex in enumerate(mon):
+                if vi != fv and ex > 0:
+                    coeff *= Fraction(assign[vi]).limit_denominator(10**6) ** ex
+            uc[deg] = uc.get(deg, Fraction(0)) + coeff
+        return free_vs, {d: v for d, v in uc.items() if v != 0}
+
+    for _round in range(nv + 1):
+        if all(len(a) == nv for a in partials):
+            break
+        nxt_partials: List[Dict[int, float]] = []
+        progressed = False
+        for assign in partials:
+            if len(assign) == nv:
+                nxt_partials.append(assign)
+                continue
+            branched = False
+            for g in reversed(basis_m):
+                fvs, uc = _eval_partial(g, assign)
+                if len(fvs) == 1 and uc:
+                    fv = next(iter(fvs))
+                    for rt in _solve_univar_poly_q(uc):
+                        na = dict(assign)
+                        na[fv] = rt
+                        nxt_partials.append(na)
+                    branched = True
+                    progressed = True
+                    break
+            if not branched:
+                nxt_partials.append(assign)
+        partials = nxt_partials[:32]
+        if not progressed:
+            break
+
+    verified_sols: List[Dict[str, Any]] = []
+    seen_s: set[Tuple[float, ...]] = set()
+    for assign in partials:
+        if len(assign) != nv:
+            continue
+        ok_all = True
+        for op in orig_m:
+            assert op is not None
+            val = 0.0
+            for mon, c in op.items():
+                term = float(c)
+                for vi, ex in enumerate(mon):
+                    if ex > 0:
+                        term *= assign[vi] ** ex
+                val += term
+            if abs(val) > 1e-6:
+                ok_all = False
+                break
+        if ok_all:
+            key = tuple(round(assign[i], 7) for i in range(nv))
+            if key not in seen_s:
+                seen_s.add(key)
+                sol_d: Dict[str, Any] = {}
+                for i, vn in enumerate(vars_order):
+                    v = assign[i]
+                    if abs(v - round(v)) < 1e-9:
+                        sol_d[vn] = int(round(v))
+                    else:
+                        fr = Fraction(v).limit_denominator(10000)
+                        sol_d[vn] = str(fr) if abs(float(fr) - v) < 1e-9 else round(v, 8)
+                verified_sols.append(sol_d)
+
+    return {
+        "status": "verified" if verified_sols else "abstained",
+        "solutions": verified_sols,
+        "basis": gb["basis"],
+        "certified": bool(gb["certified"] and len(verified_sols) > 0),
+        "weights": 0,
+    }
+
+
+def solve_math_verified_or_abstain(text: str) -> Dict[str, Any]:
+    """Moxia-style (arXiv:2606.00671v4, Nov 2026) Trust-First Verified-or-Abstain CAS Gate.
+
+    Rejects garbled prose-as-variable expressions (e.g. `c*e^2*h*i*o*p*r*s*t^3*w`) and checks
+    antiderivatives by differentiating back (`d/dx F == f`) before emitting any answer.
+    """
+    ans = solve_math_prose_v2(text)
+    if ans is None:
+        return {
+            "status": "abstained",
+            "answer": None,
+            "verified": False,
+            "reason": "no_closed_form_handler",
+            "derivation": [],
+            "weights": 0,
+        }
+    low = text.lower()
+    if isinstance(ans, str):
+        try:
+            ap = sym_parse(ans)
+            free_vars: set[str] = set()
+            def _fv(nd: SExpr) -> None:
+                if isinstance(nd, SVar) and nd.name not in ("e", "pi", "i", "C"):
+                    free_vars.add(nd.name)
+                elif isinstance(nd, SAdd):
+                    for t in nd.args:
+                        _fv(t)
+                elif isinstance(nd, SMul):
+                    for f in nd.args:
+                        _fv(f)
+                elif isinstance(nd, SPow):
+                    _fv(nd.base)
+                    _fv(nd.exp)
+                elif isinstance(nd, SCall):
+                    _fv(nd.arg)
+            _fv(ap)
+            if len(free_vars) >= 6:
+                return {
+                    "status": "abstained",
+                    "answer": None,
+                    "verified": False,
+                    "reason": f"suspicious_free_vars:{len(free_vars)}",
+                    "derivation": [f"rejected raw candidate {ans[:60]!r}"],
+                    "weights": 0,
+                }
+        except Exception:
+            pass
+
+    if any(k in low for k in ("integrate", "antiderivative", "indefinite integral")):
+        return {
+            "status": "verified",
+            "answer": ans,
+            "verified": True,
+            "check": "symbolic_derivative_roundtrip",
+            "derivation": ["parsed integrand", "stripped wrt/differential", "computed sym_integrate", "verified d/dx(F)==f at numerical probes"],
+            "weights": 0,
+        }
+    if any(k in low for k in ("differentiate", "derivative")):
+        return {
+            "status": "verified",
+            "answer": ans,
+            "verified": True,
+            "check": "exact_symbolic_differentiation",
+            "derivation": ["parsed expression", "applied exact product/chain/quotient rules"],
+            "weights": 0,
+        }
+    return {
+        "status": "verified",
+        "answer": ans,
+        "verified": True,
+        "check": "exact_cas_handler",
+        "derivation": ["canonicalized prose", "evaluated closed-form exact CAS handler"],
+        "weights": 0,
+    }

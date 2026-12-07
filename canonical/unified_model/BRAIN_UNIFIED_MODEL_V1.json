@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "7685dd9e1d5a846f3db98002a2d57552b5c90018f3396c555edd2f232185ccb4"
+  "value": "195da7a074bf18a8b13598c9c177af4073b5aac6f0cb9507b5ac94e2b7f46a98"
  },
  "engines": [
   {
@@ -93825,7 +93825,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "ad92f32317d997e17a2b7adf0196b0c1fd5d0ade7a6ba63339dcf12eb9edf40a",
+   "sha256": "497b3ba52b04dc1ed05a00226552363ede3ab8661d089f4d8e4e30cb9175c9d8",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -96390,7 +96390,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "5960e4237fbf9f183ad53af79911f1458dbc9eae7ac9e8cb7b73d7847fbac24a",
+   "sha256": "50b2546d478a6f3f2bd0ac9efbc15522b418780c068557334a24bce5a2f7d9d8",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171228,7 +171228,7 @@
   "included_source_count": 2571,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "94e9b84cbe4f37f2e63f569a2e171e03ef871b02a9bdf173204c2522402dd07d"
+  "source_tree_digest": "a60c37300b64f5248d279b0d0c3baf46ed83ba6fd8eb0ae63d4c0dad0d8263a7"
  },
  "research_index": [
   {
@@ -352339,9 +352339,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_accel.py",
-   "sha256": "4663c55ae87f750f9313d6680e561c9d5c648bdc8bbf00ce0b17e6a93e7601bb",
+   "sha256": "25b248da20d672ffbfae0b5493cd532a7eb1a1b071455e6ab4706976199576bc",
    "summary": "Zero-weight C99 accelerator bridge + Dual Suffix-Array infini-gram prior.",
-   "symbol_count": 49,
+   "symbol_count": 51,
    "symbols": [
     "ACEDeltaPlaybook",
     "ASTDiffFMIndex",
@@ -352665,9 +352665,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "ad92f32317d997e17a2b7adf0196b0c1fd5d0ade7a6ba63339dcf12eb9edf40a",
+   "sha256": "497b3ba52b04dc1ed05a00226552363ede3ab8661d089f4d8e4e30cb9175c9d8",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
-   "symbol_count": 44,
+   "symbol_count": 46,
    "symbols": [
     "GEARGuard",
     "GEARGuardStore",
@@ -352685,14 +352685,14 @@
     "_instantiate_stmt_template",
     "_is_docstring_stmt",
     "_is_multi_method_or_stateful_spec",
+    "_minimal_line_hunk",
     "_node_context_str",
     "_scan_balanced_expr",
     "_stmt_to_template",
     "_toks",
     "_verify_body",
     "audit_organ_call_tiers",
-    "compile_english_property_v2",
-    "compute_angelic_residual"
+    "compile_english_property_v2"
    ],
    "terms": {
     "abstract_runtime_tag": 1,
@@ -352743,9 +352743,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_symbolic_math.py",
-   "sha256": "071f27d639dff12fea2366897cf5fd01e99c5c74a61f5f4cf82bf6d79f1fb3f9",
+   "sha256": "ce96d38b5df8db96668ea0938b5d35361fc5f25d8f9b3fb149ccd8a727c487a2",
    "summary": "Zero-weight compositional Pratt Math/LaTeX Parser, Symbolic Calculus & Word-Problem CAS.",
-   "symbol_count": 37,
+   "symbol_count": 54,
    "symbols": [
     "SAdd",
     "SCall",
@@ -352759,18 +352759,18 @@
     "_fmt_frac",
     "_fmt_ode_exp",
     "_fmt_ode_num",
+    "_format_mpoly",
     "_is_const",
     "_is_pure_poly",
+    "_mp_add",
+    "_mp_clean",
+    "_mp_key",
+    "_mp_lt",
+    "_mp_monic",
+    "_mp_mul",
+    "_mp_mul_term",
     "_parse_float_token",
-    "_replace_latex_frac",
-    "_scan_ratio_pair",
-    "_scan_scale_factor",
-    "_solve_3x3_real_eigenvalues",
-    "_solve_equation_graph",
-    "_solve_higher_math_and_physics",
-    "_sort_key",
-    "_split_coeff",
-    "_to_num"
+    "_parse_poly_str_q"
    ],
    "terms": {
     "as_linear": 1,
@@ -428818,7 +428818,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "5960e4237fbf9f183ad53af79911f1458dbc9eae7ac9e8cb7b73d7847fbac24a",
+   "sha256": "50b2546d478a6f3f2bd0ac9efbc15522b418780c068557334a24bce5a2f7d9d8",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 38,
    "symbols": [

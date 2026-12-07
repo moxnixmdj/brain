@@ -3705,11 +3705,7 @@ class UnifiedZeroWeightCoreV1:
         pairs so anti-unification induces parameterized rules across heterogeneous docstring lengths.
         """
         from canonical.runtime._zw_accel import lex_alnum_lower
-        try:
-            from canonical.runtime.zero_weight_nl_cas_v1 import lemmatize_noun, lemmatize_verb
-        except Exception:
-            lemmatize_noun = lambda w: w  # noqa: E731
-            lemmatize_verb = lambda w: w  # noqa: E731
+        from canonical.runtime._zw_nl_drs import lemmatize_noun, lemmatize_verb
 
         harvested = 0
         rules_induced = 0
@@ -4944,6 +4940,91 @@ class UnifiedZeroWeightCoreV1:
             oracle_fn=oracle_fn,
             max_cegis_rounds=max_cegis_rounds,
         )
+
+    @staticmethod
+    def compose_disjoint_multihunk_patches(
+        source: str,
+        partial_candidates: Sequence[Tuple[int, str, int, str]],
+        all_tests_mask: int,
+        *,
+        baseline_mask: int = 0,
+        max_k: int = 6,
+        max_merged: int = 12,
+    ) -> List[Tuple[str, List[int], str]]:
+        """Phase U1: Zero-LLM EvolRepair (arXiv:2604.02134) bitmask set-cover multi-hunk composer."""
+        from canonical.runtime._zw_swe_terminal_ui import compose_disjoint_multihunk_patches as _cdmp
+
+        return _cdmp(
+            source,
+            partial_candidates,
+            all_tests_mask,
+            baseline_mask=baseline_mask,
+            max_k=max_k,
+            max_merged=max_merged,
+        )
+
+    @staticmethod
+    def groebner_basis_q(
+        poly_strings: Sequence[str],
+        vars_order: Sequence[str],
+        *,
+        order: str = "lex",
+        max_basis: int = 32,
+        max_pairs: int = 240,
+    ) -> Dict[str, Any]:
+        """Phase U2: Exact Q reduced monic Gröbner basis + Buchberger certificate (arXiv:2604.13514)."""
+        from canonical.runtime._zw_symbolic_math import groebner_basis_q as _gbq
+
+        return _gbq(poly_strings, vars_order, order=order, max_basis=max_basis, max_pairs=max_pairs)
+
+    @staticmethod
+    def ideal_member_cert_q(
+        target_poly: str,
+        generators: Sequence[str],
+        vars_order: Sequence[str],
+        *,
+        order: str = "grevlex",
+    ) -> Dict[str, Any]:
+        """Phase U2: Certified polynomial ideal membership over exact Q (`f == sum(q_i * g_i) + r`)."""
+        from canonical.runtime._zw_symbolic_math import ideal_member_cert_q as _imcq
+
+        return _imcq(target_poly, generators, vars_order, order=order)
+
+    @staticmethod
+    def solve_poly_system_q(
+        equations: Sequence[str],
+        vars_order: Sequence[str],
+    ) -> Dict[str, Any]:
+        """Phase U2: Exact Q nonlinear multivariate polynomial system solver via lex Gröbner elimination."""
+        from canonical.runtime._zw_symbolic_math import solve_poly_system_q as _spsq
+
+        return _spsq(equations, vars_order)
+
+    @staticmethod
+    def solve_math_verified_or_abstain(text: str) -> Dict[str, Any]:
+        """Phase U2: Moxia-style (arXiv:2606.00671v4) trust-first verified-or-abstain CAS gate."""
+        from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain as _smva
+
+        return _smva(text)
+
+    @staticmethod
+    def repair_slp_compress(
+        seq: Any,
+        *,
+        max_rules: int = 512,
+        min_freq: int = 2,
+    ) -> Dict[str, Any]:
+        """Phase U3: Exact lossless Re-Pair SLP grammar compressor + Assembly Index bound (arXiv:2608.19228)."""
+        from canonical.runtime._zw_accel import repair_slp_compress as _rsc
+
+        return _rsc(seq, max_rules=max_rules, min_freq=min_freq)
+
+    @staticmethod
+    def repair_slp_expand(slp: Dict[str, Any]) -> Any:
+        """Phase U3: Lossless iterative expansion of a `repair_slp_compress` SLP."""
+        from canonical.runtime._zw_accel import repair_slp_expand as _rse
+
+        return _rse(slp)
 
     def solve_swe_compile_away(
         self,
@@ -6372,15 +6453,15 @@ class UnifiedFutamuraAccelerationBridge:
 
     @staticmethod
     def ground_ui_action_v2(instruction: str, dom_or_elements: Any) -> Optional[Dict[str, Any]]:
-        """Leaf-interactive specificity UI action grounder with spatial anchoring (PR #7249 compat)."""
-        from canonical.runtime.zero_weight_env_v1 import ground_ui_action_v2
+        """Leaf-interactive specificity UI action grounder with spatial anchoring (0-regex _zw_swe_terminal_ui)."""
+        from canonical.runtime._zw_swe_terminal_ui import ground_ui_action_v2
 
         return ground_ui_action_v2(instruction, dom_or_elements)
 
     @staticmethod
     def diagnose_cli_error_v2(stderr: str, returncode: Optional[int] = None) -> Dict[str, Any]:
-        """Universal structured CLI diagnostic compiler (PR #7249 compat)."""
-        from canonical.runtime.zero_weight_env_v1 import diagnose_cli_error_v2
+        """Universal structured CLI diagnostic compiler (0-regex _zw_swe_terminal_ui)."""
+        from canonical.runtime._zw_swe_terminal_ui import diagnose_cli_error_v2
 
         return diagnose_cli_error_v2(stderr, returncode=returncode)
 
@@ -6827,29 +6908,35 @@ class UnifiedFutamuraAccelerationBridge:
         except SyntaxError:
             _base_ast_fast = None
         incremental_evals = 0
+        _last_mask = 0
 
         def _cand_sig(cand_src: str) -> str:
             return hashlib.sha256(cand_src.encode("utf-8")).hexdigest()[:20]
 
         def _eval_full(cand_src: str) -> Tuple[bool, int]:
+            nonlocal _last_mask
+            _last_mask = 0
             ns: Dict[str, Any] = dict(_init_globals)
             try:
                 exec(compile(cand_src, "<cand>", "exec"), ns, ns)
             except Exception:
                 return False, 0
             passed_n = 0
-            for _, _c_tc in compiled_tests:
+            pmask = 0
+            for _ti, (_, _c_tc) in enumerate(compiled_tests):
                 if _c_tc is None:
                     continue
                 try:
                     exec(_c_tc, ns, ns)
                     passed_n += 1
+                    pmask |= (1 << _ti)
                 except Exception:
                     pass
+            _last_mask = pmask
             return passed_n == len(test_cases), passed_n
 
         def _eval_count(cand_src: str) -> Tuple[bool, int]:
-            nonlocal incremental_evals
+            nonlocal incremental_evals, _last_mask
             if _top_spans and base_ns is not None:
                 _clines = cand_src.splitlines(keepends=True)
                 _no, _nc = len(_orig_lines), len(_clines)
@@ -6873,14 +6960,17 @@ class UnifiedFutamuraAccelerationBridge:
                             exec(_fc, _fns, _fns)
                             incremental_evals += 1
                             _pn = 0
-                            for _, _c_tc in compiled_tests:
+                            _pm = 0
+                            for _ti, (_, _c_tc) in enumerate(compiled_tests):
                                 if _c_tc is None:
                                     continue
                                 try:
                                     exec(_c_tc, _fns, _fns)
                                     _pn += 1
+                                    _pm |= (1 << _ti)
                                 except Exception:
                                     pass
+                            _last_mask = _pm
                             if _pn == len(test_cases):
                                 # Soundness guarantee: always re-verify full module before accepting
                                 return _eval_full(cand_src)
@@ -6996,6 +7086,7 @@ class UnifiedFutamuraAccelerationBridge:
             raw_cands.sort(key=lambda x: x[1], reverse=True)
 
         improving: List[Tuple[int, str, int, str]] = []
+        partial_masks: List[Tuple[int, str, int, str]] = []
         for op_kind, _, ln, cand_src in raw_cands:
             csig = _cand_sig(cand_src)
             if cdcl_nogoods is not None and cdcl_nogoods.check(scope_sha, csig) is not None:
@@ -7003,6 +7094,7 @@ class UnifiedFutamuraAccelerationBridge:
                 continue
             tried += 1
             ok, n_pass = _eval_count(cand_src)
+            cmask = _last_mask
             if jitrl is not None:
                 jitrl.record_outcome("swe_single", op_kind, ok)
             if ok:
@@ -7020,8 +7112,42 @@ class UnifiedFutamuraAccelerationBridge:
                 }
             if cdcl_nogoods is not None:
                 cdcl_nogoods.learn_nogood(scope_sha, csig, f"fail:{op_kind}")
+            if cmask != 0 and (n_pass > base_pass or len(partial_masks) < 160):
+                partial_masks.append((cmask, op_kind, ln, cand_src))
             if n_pass > base_pass and len(improving) < 4:
                 improving.append((n_pass, op_kind, ln, cand_src))
+
+        # Stage 1a (Phase U1 — EvolRepair arXiv:2604.02134 zero-LLM set-cover crossover):
+        # Combine k=2..6 line-disjoint partial patches whose union bitmask covers ALL failing tests
+        # in O(k * N) instead of O(N^k)!
+        if len(partial_masks) >= 2 and len(test_cases) >= 2:
+            from canonical.runtime._zw_swe_terminal_ui import compose_disjoint_multihunk_patches
+            _eval_full(source)
+            _base_mask = _last_mask
+            _all_mask = (1 << len(test_cases)) - 1
+            _merged = compose_disjoint_multihunk_patches(
+                source,
+                partial_masks,
+                _all_mask,
+                baseline_mask=_base_mask,
+                max_k=6,
+                max_merged=12,
+            )
+            for _mlbl, _mlns, _msrc in _merged:
+                tried += 1
+                _mok, _ = _eval_full(_msrc)
+                if _mok:
+                    return {
+                        "status": "repaired",
+                        "fault_line": _mlns[0] if _mlns else None,
+                        "fault_lines": _mlns,
+                        "repair_mode": _mlbl,
+                        "candidates_tried": tried,
+                        "incremental_evals": incremental_evals,
+                        "nogoods_pruned": nogoods_pruned,
+                        "patched_source": _msrc,
+                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                    }
 
         # Stage 1b: Monotone multi-hunk refinement when a candidate strictly raises pass count
         if improving:

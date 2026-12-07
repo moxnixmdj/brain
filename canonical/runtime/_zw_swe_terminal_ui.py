@@ -2192,6 +2192,169 @@ def extract_scope_vocabulary(
     }
 
 
+def _minimal_line_hunk(
+    orig_lines: Sequence[str],
+    cand_lines: Sequence[str],
+) -> Optional[Tuple[int, int, List[str]]]:
+    """Extract single minimal contiguous line edit `(lo, hi, replacement)` vs `orig_lines`."""
+    no = len(orig_lines)
+    nc = len(cand_lines)
+    lo = 0
+    lim = min(no, nc)
+    while lo < lim and orig_lines[lo] == cand_lines[lo]:
+        lo += 1
+    ho = no - 1
+    hc = nc - 1
+    while ho >= lo and hc >= lo and orig_lines[ho] == cand_lines[hc]:
+        ho -= 1
+        hc -= 1
+    if lo > ho and lo > hc:
+        return None
+    return (lo, ho + 1, list(cand_lines[lo : hc + 1]))
+
+
+def compose_disjoint_multihunk_patches(
+    source: str,
+    partial_candidates: Sequence[Tuple[int, str, int, str]],
+    all_tests_mask: int,
+    *,
+    baseline_mask: int = 0,
+    max_k: int = 6,
+    max_merged: int = 12,
+) -> List[Tuple[str, List[int], str]]:
+    """Phase U1: Zero-weight Bitmask Set-Cover Multi-Hunk Patch Composer (`EvolRepair`,
+    arXiv:2604.02134, without an LLM!).
+
+    Given partial single-hunk candidates `(pass_mask, op_kind, line_no, patched_source)`,
+    finds smallest **line-disjoint** subsets of size `2..max_k` whose union bitmask covers
+    all failing tests (`(union | baseline_mask) == all_tests_mask`), splices their exact
+    3-way hunks onto `source`, and returns `[(label, lines, merged_source), ...]`.
+    Solves k-independent bugs in `O(k * N)` instead of `O(N^k)`.
+    """
+    failing_mask = all_tests_mask & ~baseline_mask
+    if failing_mask == 0 or not partial_candidates:
+        return []
+    orig_lines = source.splitlines(keepends=True)
+
+    # Deduplicate by `(gain_mask, lo, hi)` keeping minimal patch per uniquely-covered hunk
+    items: List[Tuple[int, int, int, int, List[str], str, int]] = []
+    seen_hunk: set[Tuple[int, int, int, Tuple[str, ...]]] = set()
+    for pmask, op_k, ln, csrc in partial_candidates:
+        gain = pmask & failing_mask
+        if gain == 0:
+            continue
+        hk = _minimal_line_hunk(orig_lines, csrc.splitlines(keepends=True))
+        if hk is None:
+            continue
+        lo, hi, rep = hk
+        key = (gain, lo, hi, tuple(rep))
+        if key in seen_hunk:
+            continue
+        seen_hunk.add(key)
+        items.append((gain, pmask, lo, hi, rep, op_k, ln))
+
+    if len(items) < 2:
+        return []
+    # Sort highest gain popcount first
+    items.sort(key=lambda x: (-x[0].bit_count(), -x[1].bit_count(), x[2]))
+    pool = items[:28]
+
+    def _disjoint(chosen: Sequence[int], cand_idx: int) -> bool:
+        _, _, lo_c, hi_c, _, _, _ = pool[cand_idx]
+        for ci in chosen:
+            _, _, lo_a, hi_a, _, _, _ = pool[ci]
+            if not (hi_a <= lo_c or hi_c <= lo_a):
+                return False
+        return True
+
+    def _splice(chosen: Sequence[int]) -> Optional[Tuple[str, List[int], str]]:
+        hunks = sorted(
+            [(pool[ci][2], pool[ci][3], pool[ci][4], pool[ci][5], pool[ci][6]) for ci in chosen],
+            key=lambda h: h[0],
+            reverse=True,
+        )
+        merged = list(orig_lines)
+        for lo, hi, rep, _, _ in hunks:
+            merged[lo:hi] = rep
+        msrc = "".join(merged)
+        try:
+            ast.parse(msrc)
+        except SyntaxError:
+            return None
+        ops_lbl = "+".join(pool[ci][5] for ci in chosen)
+        lns = sorted(pool[ci][6] for ci in chosen)
+        return (f"setcover_multihunk[{len(chosen)}]:{ops_lbl}", lns, msrc)
+
+    results: List[Tuple[str, List[int], str]] = []
+    seen_src: set[str] = {source}
+
+    def _emit_combo(idxs: Sequence[int]) -> None:
+        if len(results) >= max_merged:
+            return
+        sp = _splice(idxs)
+        if sp is not None and sp[2] not in seen_src:
+            seen_src.add(sp[2])
+            results.append(sp)
+
+    n_p = len(pool)
+    # 1. Exact pairs (k = 2)
+    for i in range(n_p):
+        if len(results) >= max_merged:
+            break
+        gi = pool[i][0]
+        for j in range(i + 1, n_p):
+            if ((gi | pool[j][0]) & failing_mask) == failing_mask and _disjoint((i,), j):
+                _emit_combo((i, j))
+                if len(results) >= max_merged:
+                    break
+
+    # 2. Exact triples (k = 3)
+    if max_k >= 3 and len(results) < max_merged:
+        t_lim = min(n_p, 18)
+        for i in range(t_lim):
+            gi = pool[i][0]
+            for j in range(i + 1, t_lim):
+                if not _disjoint((i,), j):
+                    continue
+                gij = gi | pool[j][0]
+                if gij == gi or gij == pool[j][0]:
+                    continue
+                for k in range(j + 1, t_lim):
+                    if ((gij | pool[k][0]) & failing_mask) == failing_mask and _disjoint((i, j), k):
+                        _emit_combo((i, j, k))
+                        if len(results) >= max_merged:
+                            break
+                if len(results) >= max_merged:
+                    break
+            if len(results) >= max_merged:
+                break
+
+    # 3. Greedy weighted disjoint set-cover (k = 2..max_k, seeded from each top item)
+    if max_k >= 2 and len(results) < max_merged:
+        for seed in range(min(n_p, 10)):
+            chosen = [seed]
+            cov = pool[seed][0]
+            while len(chosen) < max_k and (cov & failing_mask) != failing_mask:
+                rem_need = failing_mask & ~cov
+                best_j = -1
+                best_new = 0
+                for j in range(n_p):
+                    if j in chosen or not _disjoint(chosen, j):
+                        continue
+                    nb = (pool[j][0] & rem_need).bit_count()
+                    if nb > best_new:
+                        best_new = nb
+                        best_j = j
+                if best_j < 0:
+                    break
+                chosen.append(best_j)
+                cov |= pool[best_j][0]
+            if len(chosen) >= 2 and (cov & failing_mask) == failing_mask:
+                _emit_combo(chosen)
+
+    return results
+
+
 def _ident_stems(name: str) -> set[str]:
     """Split snake_case identifier into lowercase non-trivial tokens (zero regex)."""
     return {tok for tok in name.lower().split("_") if len(tok) >= 2}
