@@ -1226,6 +1226,147 @@ class ASTDiffFMIndex:
             "repos": sorted({r["repo"] for r in recs}),
         }
 
+    def _rebuild_fm_from_records(self) -> Dict[str, Any]:
+        chunks: List[str] = []
+        offsets: List[int] = []
+        cur = 0
+        for rec in self.records:
+            entry = (
+                "\n".join(f"-{x}" for x in rec["removed_shapes"][:24])
+                + "\n"
+                + "\n".join(f"+{x}" for x in rec["added_shapes"][:24])
+                + "\n\x1e"
+            )
+            offsets.append(cur)
+            chunks.append(entry)
+            cur += len(entry.encode("utf-8"))
+        self._offsets = offsets
+        self.corpus_text = "".join(chunks)
+        self.fm.build(self.corpus_text.encode("utf-8"))
+        return {
+            "records": len(self.records),
+            "bytes": self.fm.n,
+            "backend": self.fm.backend,
+            "repos": sorted({r["repo"] for r in self.records}),
+        }
+
+    def index_real_fix_pairs_json(
+        self,
+        path: str | Path,
+        *,
+        exclude_shas: Optional[Sequence[str] | set[str]] = None,
+        max_records: int = 5000,
+        append: bool = True,
+        records_key: Optional[str] = None,
+        dedup_commits: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase R2/S2: Index real `(before, after)` or `(defective, repaired)` fix-pair JSON
+        corpora via exact `difflib` line deltas, strictly skipping any commit SHA in
+        `exclude_shas` (zero blind leakage) and deduplicating `(repo, sha[:12])`."""
+        import difflib
+        import json
+
+        excl = {str(s)[:12].lower() for s in (exclude_shas or ()) if s}
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            if records_key is not None:
+                tasks = data.get(records_key, [])
+            else:
+                tasks = data.get("tasks") or data.get("grammar") or []
+        else:
+            tasks = data if isinstance(data, list) else []
+        if not append:
+            self.records = []
+        seen_keys: set[Tuple[str, str]] = (
+            {(str(r.get("repo") or ""), str(r.get("commit") or "")[:12].lower()) for r in self.records}
+            if dedup_commits
+            else set()
+        )
+        added_cnt = 0
+        skipped_overlap = 0
+        skipped_dup = 0
+        for i, obj in enumerate(tasks):
+            if added_cnt >= max_records:
+                break
+            if not isinstance(obj, dict):
+                continue
+            sha = str(obj.get("sha") or obj.get("commit") or obj.get("id") or i)
+            sha12 = sha[:12].lower()
+            if sha12 in excl:
+                skipped_overlap += 1
+                continue
+            repo_s = str(obj.get("repo") or obj.get("project") or "unknown")
+            if dedup_commits and (repo_s, sha12) in seen_keys:
+                skipped_dup += 1
+                continue
+            bsrc = str(obj.get("before") or obj.get("before_source") or obj.get("defective") or "")
+            asrc = str(obj.get("after") or obj.get("after_source") or obj.get("repaired") or "")
+            if not bsrc or not asrc or bsrc == asrc:
+                continue
+            removed: List[str] = []
+            added: List[str] = []
+            for dl in difflib.unified_diff(bsrc.splitlines(), asrc.splitlines(), n=0):
+                if dl.startswith("-") and not dl.startswith("---"):
+                    sh = self.normalize_line_shape(dl[1:])
+                    if sh:
+                        removed.append(sh)
+                elif dl.startswith("+") and not dl.startswith("+++"):
+                    sh = self.normalize_line_shape(dl[1:])
+                    if sh:
+                        added.append(sh)
+            if not removed and not added:
+                continue
+            self.records.append({
+                "repo": repo_s,
+                "commit": sha[:16],
+                "removed_shapes": removed[:24],
+                "added_shapes": added[:24],
+            })
+            seen_keys.add((repo_s, sha12))
+            added_cnt += 1
+        meta = self._rebuild_fm_from_records()
+        meta["pairs_added"] = added_cnt
+        meta["overlap_excluded"] = skipped_overlap
+        meta["duplicates_skipped"] = skipped_dup
+        return meta
+
+    def add_verified_edit(
+        self,
+        before_source: str,
+        after_source: str,
+        *,
+        repo: str = "live",
+        commit: str = "live",
+        rebuild: bool = True,
+    ) -> bool:
+        """Phase R2: Instant continual update — index a freshly verified `(before, after)` fix."""
+        import difflib
+
+        if not before_source or not after_source or before_source == after_source:
+            return False
+        removed: List[str] = []
+        added: List[str] = []
+        for dl in difflib.unified_diff(before_source.splitlines(), after_source.splitlines(), n=0):
+            if dl.startswith("-") and not dl.startswith("---"):
+                sh = self.normalize_line_shape(dl[1:])
+                if sh:
+                    removed.append(sh)
+            elif dl.startswith("+") and not dl.startswith("+++"):
+                sh = self.normalize_line_shape(dl[1:])
+                if sh:
+                    added.append(sh)
+        if not removed and not added:
+            return False
+        self.records.append({
+            "repo": repo,
+            "commit": commit[:16],
+            "removed_shapes": removed[:24],
+            "added_shapes": added[:24],
+        })
+        if rebuild:
+            self._rebuild_fm_from_records()
+        return True
+
     def query_shape(self, line: str, *, mode: str = "any", limit: int = 8) -> Dict[str, Any]:
         import bisect
 
@@ -1246,6 +1387,63 @@ class ASTDiffFMIndex:
                 if len(matches) >= limit:
                     break
         return {"shape": sh, "count": cnt, "matches": matches}
+
+    def predict_next_shape_gated(
+        self,
+        removed_line: str,
+        *,
+        entropy_threshold: float = 1.5,
+        min_support: int = 2,
+        top_k: int = 5,
+    ) -> Dict[str, Any]:
+        """Phase R2: Nacrith-style (arXiv:2602.19626) Shannon-entropy confidence gate over
+        exact C99 FM-index matches. Returns `confident=True` when `H(p_after | before) < tau`."""
+        q = self.query_shape(removed_line, mode="removed", limit=64)
+        sh = q["shape"]
+        if not sh or not q["matches"]:
+            return {
+                "shape": sh,
+                "support": 0,
+                "entropy_bits": 99.0,
+                "confident": False,
+                "route": "cold_miss",
+                "candidates": [],
+            }
+        counts: Dict[str, int] = {}
+        total = 0
+        for rec in q["matches"]:
+            if sh not in rec["removed_shapes"]:
+                continue
+            for ash in rec["added_shapes"]:
+                if ash and ash != sh:
+                    counts[ash] = counts.get(ash, 0) + 1
+                    total += 1
+        if total == 0:
+            return {
+                "shape": sh,
+                "support": 0,
+                "entropy_bits": 99.0,
+                "confident": False,
+                "route": "cold_miss",
+                "candidates": [],
+            }
+        h_bits = 0.0
+        for c in counts.values():
+            p = c / total
+            h_bits -= p * math.log2(p)
+        ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:top_k]
+        confident = (total >= min_support) and (h_bits < entropy_threshold)
+        return {
+            "shape": sh,
+            "support": total,
+            "entropy_bits": round(h_bits, 4),
+            "confident": confident,
+            "route": "warm_fm_index" if confident else "cold_miss",
+            "candidates": [
+                {"added_shape": ash, "count": c, "prob": round(c / total, 4)}
+                for ash, c in ranked
+            ],
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -1720,6 +1918,263 @@ class COGSObsEGraph:
         hits = [(self.costs[i], self.terms[i]) for i, s in enumerate(self._sigs) if s == sig]
         hits.sort(key=lambda x: x[0])
         return [t for _, t in hits]
+
+
+def synthesize_cogs_obsegraph(
+    examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+    *,
+    param_names: Optional[Sequence[str]] = None,
+    extra_constants: Sequence[Any] = (),
+    max_depth: int = 2,
+    max_terms: int = 1600,
+    oracle_fn: Optional[Callable[[Callable[..., Any]], Optional[Tuple[Tuple[Any, ...], Any]]]] = None,
+    max_cegis_rounds: int = 6,
+) -> Dict[str, Any]:
+    """Phase T2: Counterexample-Guided Observational Equivalence Graph (COGS, FMCAD 2026)
+    typed bottom-up program synthesizer backed by C99 `cogs_split_eclasses_u64`.
+
+    Supports `int`, `bool`, `str`, `list`, `dict` multi-argument functions + conditional
+    `body if pred else orelse` branching over synthesized boolean predicates, with zero
+    neural weights, zero hardcoded task templates, and zero regex.
+    """
+    if not examples:
+        return {"found": False, "expr": None, "eclasses": 0, "cegis_rounds": 0, "weights": 0}
+
+    import time as _time
+
+    t0 = _time.perf_counter()
+    ex_list: List[Tuple[Tuple[Any, ...], Any]] = [
+        (tuple(inp) if isinstance(inp, (tuple, list)) else (inp,), out)
+        for inp, out in examples
+    ]
+    arity = len(ex_list[0][0])
+    pnames = list(param_names) if param_names else [f"x{i}" for i in range(arity)]
+    if len(pnames) != arity:
+        pnames = [f"x{i}" for i in range(arity)]
+
+    def _ty(v: Any) -> str:
+        if isinstance(v, bool):
+            return "bool"
+        if isinstance(v, int):
+            return "int"
+        if isinstance(v, str):
+            return "str"
+        if isinstance(v, list):
+            return "list"
+        if isinstance(v, dict):
+            return "dict"
+        return "other"
+
+    def _safe_eval(fn_obj: Callable[..., Any], args: Tuple[Any, ...]) -> Tuple[bool, Any]:
+        try:
+            return True, fn_obj(*args)
+        except Exception:
+            return False, None
+
+    def _exact_match(obs: Sequence[Any], targets: Sequence[Any]) -> bool:
+        for a, b in zip(obs, targets):
+            if type(a) is not type(b) or a != b:
+                return False
+        return True
+
+    def _obs_key(ty: str, vals: Sequence[Any]) -> str:
+        return ty + ":" + repr(tuple(vals))
+
+    # Build a rich typed bank once (expr_str, ty, cost, callable)
+    bank_by_ty: Dict[str, List[Tuple[str, float, Callable[..., Any]]]] = {
+        "int": [], "bool": [], "str": [], "list": [], "dict": [], "other": []
+    }
+    seen_expr: set[str] = set()
+    seen_obs: set[str] = set()
+    cogs = COGSObsEGraph()
+
+    inputs0 = [e[0] for e in ex_list]
+    targets0 = [e[1] for e in ex_list]
+    target_ty = _ty(targets0[0])
+
+    def _register(expr: str, cost: float, fn_obj: Callable[..., Any]) -> Optional[str]:
+        if expr in seen_expr or len(cogs.terms) >= max_terms:
+            return None
+        vals: List[Any] = []
+        for inp in inputs0:
+            ok, v = _safe_eval(fn_obj, inp)
+            if not ok:
+                return None
+            vals.append(v)
+        ty = _ty(vals[0])
+        if any(_ty(v) != ty for v in vals[1:]):
+            return None
+        okey = _obs_key(ty, vals)
+        seen_expr.add(expr)
+        is_new_obs = okey not in seen_obs
+        if is_new_obs:
+            seen_obs.add(okey)
+            bank_by_ty[ty].append((expr, cost, fn_obj))
+            cogs.add_term((expr, ty, fn_obj), cost=cost, obs_vals=vals)
+            return ty
+        # COGS (FMCAD 2026): when a CEGIS oracle is attached, retain equivalent terms inside
+        # the same coarse e-class so later counterexamples can split them without re-search!
+        if oracle_fn is not None:
+            cogs.add_term((expr, ty, fn_obj), cost=cost, obs_vals=vals)
+            return ty
+        return None
+
+    # Depth 0: parameters & compact domain-independent constants (+ mined output/input constants)
+    for i, pn in enumerate(pnames):
+        _register(pn, 1.0, lambda *a, idx=i: a[idx])
+    int_consts: List[int] = [0, 1, 2, -1]
+    str_consts: List[str] = ["", " ", ",", ".", "_", "-", "/"]
+    for c in extra_constants:
+        if isinstance(c, int) and not isinstance(c, bool) and c not in int_consts:
+            int_consts.append(c)
+        elif isinstance(c, str) and c not in str_consts:
+            str_consts.append(c)
+    for ic in int_consts[:10]:
+        _register(repr(ic), 1.1, lambda *a, v=ic: v)
+    for sc in str_consts[:8]:
+        _register(repr(sc), 1.2, lambda *a, v=sc: v)
+    _register("True", 1.2, lambda *a: True)
+    _register("False", 1.2, lambda *a: False)
+
+    # Bottom-up typed observational-equivalence enumeration (depth 1 .. max_depth)
+    for _depth in range(1, max_depth + 1):
+        ints = list(bank_by_ty["int"])[:28]
+        strs = list(bank_by_ty["str"])[:18]
+        lsts = list(bank_by_ty["list"])[:14]
+        dcts = list(bank_by_ty["dict"])[:10]
+        bools = list(bank_by_ty["bool"])[:16]
+
+        # Unary primitives
+        for e, c, f in ints:
+            _register(f"abs({e})", c + 0.8, lambda *a, fn=f: abs(fn(*a)))
+            _register(f"(-({e}))", c + 0.8, lambda *a, fn=f: -fn(*a))
+        for e, c, f in strs:
+            _register(f"len({e})", c + 0.7, lambda *a, fn=f: len(fn(*a)))
+            _register(f"({e}).strip()", c + 0.7, lambda *a, fn=f: fn(*a).strip())
+            _register(f"({e}).lower()", c + 0.7, lambda *a, fn=f: fn(*a).lower())
+            _register(f"({e}).upper()", c + 0.7, lambda *a, fn=f: fn(*a).upper())
+            _register(f"({e})[::-1]", c + 0.8, lambda *a, fn=f: fn(*a)[::-1])
+            _register(f"({e}).split()", c + 0.9, lambda *a, fn=f: fn(*a).split())
+        for e, c, f in lsts:
+            _register(f"len({e})", c + 0.7, lambda *a, fn=f: len(fn(*a)))
+            _register(f"sum({e})", c + 0.8, lambda *a, fn=f: sum(fn(*a)))
+            _register(f"min({e})", c + 0.8, lambda *a, fn=f: min(fn(*a)))
+            _register(f"max({e})", c + 0.8, lambda *a, fn=f: max(fn(*a)))
+            _register(f"sorted({e})", c + 0.8, lambda *a, fn=f: sorted(fn(*a)))
+            _register(f"sorted(set({e}))", c + 1.0, lambda *a, fn=f: sorted(set(fn(*a))))
+            _register(f"list(reversed({e}))", c + 0.9, lambda *a, fn=f: list(reversed(fn(*a))))
+        for e, c, f in dcts:
+            _register(f"len({e})", c + 0.7, lambda *a, fn=f: len(fn(*a)))
+            _register(f"sorted({e}.keys())", c + 0.9, lambda *a, fn=f: sorted(fn(*a).keys()))
+            _register(f"list({e}.values())", c + 0.9, lambda *a, fn=f: list(fn(*a).values()))
+            _register(f"sum({e}.values())", c + 0.9, lambda *a, fn=f: sum(fn(*a).values()))
+        for e, c, f in bools:
+            _register(f"(not ({e}))", c + 0.6, lambda *a, fn=f: not fn(*a))
+
+        # Binary primitives (bounded for speed)
+        for i1, (e1, c1, f1) in enumerate(ints[:18]):
+            for i2, (e2, c2, f2) in enumerate(ints[:18]):
+                if len(cogs.terms) >= max_terms:
+                    break
+                if i1 <= i2:
+                    _register(f"({e1} + {e2})", c1 + c2 + 0.5, lambda *a, g=f1, h=f2: g(*a) + h(*a))
+                    _register(f"({e1} * {e2})", c1 + c2 + 0.6, lambda *a, g=f1, h=f2: g(*a) * h(*a))
+                    _register(f"min({e1}, {e2})", c1 + c2 + 0.7, lambda *a, g=f1, h=f2: min(g(*a), h(*a)))
+                    _register(f"max({e1}, {e2})", c1 + c2 + 0.7, lambda *a, g=f1, h=f2: max(g(*a), h(*a)))
+                    _register(f"({e1} == {e2})", c1 + c2 + 0.6, lambda *a, g=f1, h=f2: g(*a) == h(*a))
+                if i1 != i2:
+                    _register(f"({e1} - {e2})", c1 + c2 + 0.5, lambda *a, g=f1, h=f2: g(*a) - h(*a))
+                    _register(f"({e1} // {e2})", c1 + c2 + 0.8, lambda *a, g=f1, h=f2: g(*a) // h(*a))
+                    _register(f"({e1} % {e2})", c1 + c2 + 0.8, lambda *a, g=f1, h=f2: g(*a) % h(*a))
+                    _register(f"({e1} < {e2})", c1 + c2 + 0.6, lambda *a, g=f1, h=f2: g(*a) < h(*a))
+                    _register(f"({e1} <= {e2})", c1 + c2 + 0.6, lambda *a, g=f1, h=f2: g(*a) <= h(*a))
+
+        for e1, c1, f1 in strs[:10]:
+            for e2, c2, f2 in strs[:10]:
+                if len(cogs.terms) >= max_terms:
+                    break
+                if e1 != e2:
+                    _register(f"({e1} + {e2})", c1 + c2 + 0.5, lambda *a, g=f1, h=f2: g(*a) + h(*a))
+                    _register(f"({e1}).split({e2})", c1 + c2 + 0.8, lambda *a, g=f1, h=f2: g(*a).split(h(*a)))
+                    _register(f"({e2} in {e1})", c1 + c2 + 0.6, lambda *a, g=f1, h=f2: h(*a) in g(*a))
+            for el, cl, fl in lsts[:8]:
+                _register(f"({e1}).join({el})", c1 + cl + 0.8, lambda *a, g=f1, h=fl: g(*a).join(h(*a)))
+
+        for el, cl, fl in lsts[:10]:
+            for ei, ci, fi in ints[:10]:
+                _register(f"({el})[{ei}]", cl + ci + 0.7, lambda *a, g=fl, h=fi: g(*a)[h(*a)])
+
+        # CEGIS conditional synthesis `b1 if pred else b2` when direct term isn't found yet
+        if target_ty in ("int", "str", "list"):
+            cands_t = bank_by_ty[target_ty][:14]
+            preds = bank_by_ty["bool"][:18]
+            for pe, pc, pf in preds:
+                if len(cogs.terms) >= max_terms:
+                    break
+                for b1e, b1c, b1f in cands_t:
+                    for b2e, b2c, b2f in cands_t:
+                        if b1e == b2e or len(cogs.terms) >= max_terms:
+                            continue
+                        _register(
+                            f"({b1e} if {pe} else {b2e})",
+                            pc + b1c + b2c + 0.9,
+                            lambda *a, p=pf, t_fn=b1f, e_fn=b2f: t_fn(*a) if p(*a) else e_fn(*a),
+                        )
+
+    # CEGIS refinement loop via C99 `cogs_split_eclasses_u64`
+    # Seed `cogs.counterexamples` with initial inputs so `step_salt` aligns with `matching_class`!
+    cogs.counterexamples.extend(inputs0)
+    cur_targets = list(targets0)
+    cegis_rounds = 0
+    best_expr: Optional[str] = None
+    best_code: Optional[str] = None
+    for rnd in range(max(1, max_cegis_rounds)):
+        cegis_rounds = rnd + 1
+        hits = cogs.matching_class(cur_targets)
+        verified_hit: Optional[Tuple[str, str, Callable[..., Any]]] = None
+        for expr_s, ty_s, fn_o in hits:
+            vals_all: List[Any] = []
+            ok_all = True
+            for inp, _ in ex_list:
+                ok_v, vv = _safe_eval(fn_o, inp)
+                if not ok_v:
+                    ok_all = False
+                    break
+                vals_all.append(vv)
+            if ok_all and _exact_match(vals_all, cur_targets):
+                verified_hit = (expr_s, ty_s, fn_o)
+                break
+        if verified_hit is None:
+            break
+        expr_s, _, fn_o = verified_hit
+        code_s = f"def synthesized({', '.join(pnames)}):\n    return {expr_s}\n"
+        if oracle_fn is None:
+            best_expr = expr_s
+            best_code = code_s
+            break
+        cex = oracle_fn(fn_o)
+        if cex is None:
+            best_expr = expr_s
+            best_code = code_s
+            break
+        cex_in = tuple(cex[0]) if isinstance(cex[0], (tuple, list)) else (cex[0],)
+        cex_out = cex[1]
+        ex_list.append((cex_in, cex_out))
+        cur_targets.append(cex_out)
+        cogs.refine_counterexample(lambda item, ci: _safe_eval(item[2], ci)[1], cex_in)
+
+    return {
+        "found": best_expr is not None,
+        "expr": best_expr,
+        "source": best_code,
+        "terms_explored": len(cogs.terms),
+        "eclasses": cogs.class_count(),
+        "cogs_splits": cogs.num_splits,
+        "cegis_rounds": cegis_rounds,
+        "examples_used": len(ex_list),
+        "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 2),
+        "weights": 0,
+    }
 
 
 class ContractingSparseTsetlinMachine:
