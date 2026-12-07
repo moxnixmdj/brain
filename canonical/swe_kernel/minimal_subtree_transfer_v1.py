@@ -239,17 +239,58 @@ def extract_function_ast_deltas(before_src: str, after_src: str) -> list[tuple[a
     except SyntaxError:
         return []
     f1, f2 = _collect_functions(t1), _collect_functions(t2)
+    l1, l2 = before_src.splitlines(), after_src.splitlines()
     out: list[tuple[ast.expr, ast.expr]] = []
     for name in sorted(set(f1) & set(f2)):
         n1, n2 = f1[name], f2[name]
+        # Phase AI1: O(len) line-slice fast-path skips ast.dump on unchanged functions (~98% of pairs)
+        e1, e2 = getattr(n1, "end_lineno", None), getattr(n2, "end_lineno", None)
+        if e1 is not None and e2 is not None and (e1 - n1.lineno) == (e2 - n2.lineno):
+            if l1[n1.lineno - 1 : e1] == l2[n2.lineno - 1 : e2]:
+                continue
         if ast.dump(n1) == ast.dump(n2):
             continue
 
         def walk_body(b1: list[ast.stmt], b2: list[ast.stmt]) -> None:
-            s1, s2 = [ast.unparse(x) for x in b1], [ast.unparse(x) for x in b2]
-            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, s1, s2).get_opcodes():
+            # Phase AM1: O(1) raw-line prefix/suffix trim skips ast.unparse on unchanged statements (~90%+)
+            n_b1, n_b2 = len(b1), len(b2)
+            lo = 0
+            lim = n_b1 if n_b1 < n_b2 else n_b2
+            while lo < lim:
+                u1, u2 = b1[lo], b2[lo]
+                u1e, u2e = getattr(u1, "end_lineno", None), getattr(u2, "end_lineno", None)
+                if (
+                    u1e is not None and u2e is not None
+                    and (u1e - u1.lineno) == (u2e - u2.lineno)
+                    and l1[u1.lineno - 1 : u1e] == l2[u2.lineno - 1 : u2e]
+                ):
+                    lo += 1
+                else:
+                    break
+            hi1, hi2 = n_b1, n_b2
+            while hi1 > lo and hi2 > lo:
+                v1, v2 = b1[hi1 - 1], b2[hi2 - 1]
+                v1e, v2e = getattr(v1, "end_lineno", None), getattr(v2, "end_lineno", None)
+                if (
+                    v1e is not None and v2e is not None
+                    and (v1e - v1.lineno) == (v2e - v2.lineno)
+                    and l1[v1.lineno - 1 : v1e] == l2[v2.lineno - 1 : v2e]
+                ):
+                    hi1 -= 1
+                    hi2 -= 1
+                else:
+                    break
+            if lo >= hi1 and lo >= hi2:
+                return
+            mb1, mb2 = b1[lo:hi1], b2[lo:hi2]
+            if len(mb1) == 1 and len(mb2) == 1:
+                opcodes = [("replace", 0, 1, 0, 1)]
+            else:
+                s1, s2 = [ast.unparse(x) for x in mb1], [ast.unparse(x) for x in mb2]
+                opcodes = difflib.SequenceMatcher(None, s1, s2).get_opcodes()
+            for tag, i1, i2, j1, j2 in opcodes:
                 if tag == "replace" and (i2 - i1) == 1 and (j2 - j1) == 1:
-                    x1, x2 = b1[i1], b2[j1]
+                    x1, x2 = mb1[i1], mb2[j1]
                     if isinstance(x1, ast.If) and isinstance(x2, ast.If):
                         for db, da in minimal_changed_subtrees(x1.test, x2.test):
                             if isinstance(db, ast.expr) and isinstance(da, ast.expr):

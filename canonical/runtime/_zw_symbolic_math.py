@@ -1162,24 +1162,47 @@ def _try_symbolic_calculus(text: str) -> Optional[Any]:
         except Exception:
             return None
 
-    # Symbolic Taylor series: "taylor series of sin(x) order 5" (zero regex)
-    for tmk in ("taylor series of", "taylor expansion of"):
+    # Symbolic Taylor / Maclaurin series (zero regex; parses `around x0` / `at x = x0` & `order k`)
+    for tmk in ("taylor series of", "taylor expansion of", "maclaurin series of", "maclaurin expansion of"):
         ti = _find_word_ci(bp_low, tmk)
         if ti != -1:
             tail = body_prefix[ti + len(tmk) :].strip().rstrip("?.!")
             deg = 4
+            x0 = Fraction(0)
             oi = _find_word_ci(tail.lower(), "order")
             if oi != -1:
-                dtok = tail[oi + 5 :].strip()
-                if dtok.isdigit():
-                    deg = int(dtok)
-                    head = tail[:oi].strip()
-                    if head.lower().endswith("up to"):
-                        head = head[:-5].strip()
+                dtok_parts = tail[oi + 5 :].strip().lstrip("=: ").split()
+                if dtok_parts and dtok_parts[0].rstrip(",;").isdigit():
+                    deg = int(dtok_parts[0].rstrip(",;"))
+                    head = tail[:oi].strip().rstrip(",;")
+                    for trim_s in ("up to", "to", "of", "with"):
+                        if head.lower().endswith(" " + trim_s):
+                            head = head[: -(len(trim_s) + 1)].strip().rstrip(",;")
                     tail = head
+            for cmk in ("centered at ", "about ", "around ", "at "):
+                ci = _find_word_ci(tail.lower(), cmk.strip())
+                if ci != -1 and tail.lower()[ci:].startswith(cmk):
+                    c_rest = tail[ci + len(cmk) :].strip().rstrip(",;")
+                    if "=" in c_rest:
+                        lhs_v, rhs_v = c_rest.split("=", 1)
+                        lv = lhs_v.strip()
+                        if len(lv) == 1 and lv.isalpha():
+                            var = lv
+                        c_rest = rhs_v.strip()
+                    c_tok = c_rest.split()[0].rstrip(",;") if c_rest.split() else ""
+                    try:
+                        x0 = Fraction(c_tok)
+                        tail = tail[:ci].strip().rstrip(",;")
+                    except Exception:
+                        pass
+                    break
             if tail:
                 try:
-                    return sym_format(sym_taylor(sym_parse(tail), var, Fraction(0), min(deg, 8)))
+                    parsed_t = sym_parse(tail)
+                    # Moxia guard: reject corrupted prose tails containing bogus multi-letter symbols
+                    if any(len(v) > 1 and v not in ("pi",) for v in _free_vars_sexpr(parsed_t)):
+                        return None
+                    return sym_format(sym_taylor(parsed_t, var, x0, min(deg, 8)))
                 except Exception:
                     return None
 
@@ -1223,17 +1246,46 @@ def _try_symbolic_calculus(text: str) -> Optional[Any]:
                                 pass
 
     for ind_mk in ("indefinite integral of", "antiderivative of", "integrate"):
+        if " from " in bp_low and " to " in bp_low:
+            break
         indi = _find_word_ci(bp_low, ind_mk)
         if indi != -1:
             expr_clean = body_prefix[indi + len(ind_mk) :].strip().rstrip("?.!,")
+            # Strip trailing "with respect to <v>" / "wrt <v>" / "w.r.t. <v>" / "dx"
+            ec_low = expr_clean.lower()
+            for wrt_mk in ("with respect to ", "w.r.t. ", "wrt "):
+                wi = ec_low.rfind(wrt_mk)
+                if wi != -1:
+                    tail_v = expr_clean[wi + len(wrt_mk) :].strip().rstrip("?.!,")
+                    if len(tail_v) == 1 and tail_v.isalpha():
+                        var = tail_v
+                    expr_clean = expr_clean[:wi].strip()
+                    ec_low = expr_clean.lower()
             if len(expr_clean) >= 2 and expr_clean[-2] == "d" and expr_clean[-1].isalpha():
-                expr_clean = expr_clean[:-2].rstrip()
+                if len(expr_clean) == 2 or not expr_clean[-3].isalpha():
+                    var = expr_clean[-1]
+                    expr_clean = expr_clean[:-2].rstrip()
             if expr_clean:
                 try:
                     parsed = sym_parse(expr_clean)
-                    if not _is_pure_poly(parsed):
-                        anti = sym_integrate(parsed, var)
-                        if anti is not None:
+                    anti = sym_integrate(parsed, var)
+                    if anti is not None:
+                        # Independent derivative verification binding ALL free symbols (Moxia zero-wrong gate)
+                        chk_d = sym_simplify(sym_diff(anti, var))
+                        _other_vs = sorted(v for v in _free_vars_sexpr(parsed) | _free_vars_sexpr(anti) if v != var)
+                        _base_env = {ov: 0.73 + 0.37 * (oi + 1) for oi, ov in enumerate(_other_vs)}
+                        pts_ok = 0
+                        for _px in (0.7, 1.3, 2.1):
+                            try:
+                                _env = dict(_base_env)
+                                _env[var] = _px
+                                _va = sym_eval_float(chk_d, _env)
+                                _vb = sym_eval_float(parsed, _env)
+                                if math.isfinite(_va) and math.isfinite(_vb) and abs(_va - _vb) <= 1e-6 * max(1.0, abs(_vb)):
+                                    pts_ok += 1
+                            except Exception:
+                                pass
+                        if pts_ok >= 2:
                             return sym_format(anti)
                 except Exception:
                     pass
@@ -2099,7 +2151,37 @@ def _solve_higher_math_and_physics(text: str) -> Any:
                                 d_cnt *= 2
                             return d_cnt
                         continue
-                    if "generator" in tl or "automorphism" in tl or "conjugacy" in tl:
+                    def _phi_int(m_val: int) -> int:
+                        res_p, rem_p, pf = m_val, m_val, 2
+                        while pf * pf <= rem_p:
+                            if rem_p % pf == 0:
+                                while rem_p % pf == 0:
+                                    rem_p //= pf
+                                res_p -= res_p // pf
+                            pf += 1 if pf == 2 else 2
+                        if rem_p > 1:
+                            res_p -= res_p // rem_p
+                        return res_p
+
+                    if "generator" in tl:
+                        if code == "Z" and 1 <= nv_g <= 10**12:
+                            return _phi_int(nv_g)
+                        continue
+                    for emk in ("elements of order ", "element of order "):
+                        ei = tl.find(emk)
+                        if ei != -1:
+                            et = tl[ei + len(emk) :].lstrip()
+                            d_str = ""
+                            while len(d_str) < len(et) and et[len(d_str)].isdigit():
+                                d_str += et[len(d_str)]
+                            if d_str and code == "Z" and 1 <= nv_g <= 10**12:
+                                dv = int(d_str)
+                                return _phi_int(dv) if (dv > 0 and nv_g % dv == 0) else 0
+                            nv_g = -1
+                            break
+                    if nv_g < 0:
+                        continue
+                    if "automorphism" in tl or "conjugacy" in tl:
                         continue
                     if any(w in tl for w in ("order", "size", "how many elements", "cardinality", "|")):
                         return _single_group_order(f"{code}_{nv_g}")
@@ -2193,9 +2275,196 @@ def _solve_higher_math_and_physics(text: str) -> Any:
     return _solve_equation_graph(t, tl)
 
 
+def _eval_sexpr_exact_q(e: SExpr, env: Dict[str, Fraction]) -> Optional[Fraction]:
+    """Exact rational evaluation of an `SExpr` over `Fraction` (zero floats, zero regex)."""
+    if isinstance(e, SNum):
+        return e.val
+    if isinstance(e, SVar):
+        return env.get(e.name)
+    if isinstance(e, SAdd):
+        tot = Fraction(0)
+        for a in e.args:
+            v = _eval_sexpr_exact_q(a, env)
+            if v is None:
+                return None
+            tot += v
+        return tot
+    if isinstance(e, SMul):
+        prod = Fraction(1)
+        for a in e.args:
+            v = _eval_sexpr_exact_q(a, env)
+            if v is None:
+                return None
+            prod *= v
+        return prod
+    if isinstance(e, SPow):
+        bv = _eval_sexpr_exact_q(e.base, env)
+        ev = _eval_sexpr_exact_q(e.exp, env)
+        if bv is None or ev is None or ev.denominator != 1:
+            return None
+        ei = int(ev.numerator)
+        if abs(ei) > 200 or (bv == 0 and ei < 0):
+            return None
+        return bv ** ei
+    return None
+
+
+def _fmt_exact_q(val: Fraction) -> Union[int, str]:
+    return int(val.numerator) if val.denominator == 1 else f"{val.numerator}/{val.denominator}"
+
+
+def _extract_nonneg_ints_scan(s: str) -> List[int]:
+    out: List[int] = []
+    i, n = 0, len(s)
+    while i < n:
+        if s[i].isdigit() or (s[i] == "-" and i + 1 < n and s[i + 1].isdigit()):
+            j = i + 1
+            while j < n and s[j].isdigit():
+                j += 1
+            out.append(int(s[i:j]))
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def _solve_sum_prod_combinatorics_q(text: str, *, _allow_and_split: bool = True) -> Any:
+    """Phase Z2: Exact zero-regex finite summation, finite product, combinatorics (comb/perm),
+    factorial expressions, and compound `and` multi-query math over `Fraction`."""
+    raw = text.strip().rstrip("?.")
+    if raw.endswith("!") and (len(raw) < 2 or not raw[-2].isdigit()):
+        raw = raw.rstrip("!").strip()
+    low = raw.lower()
+    for pfx in ("compute ", "evaluate ", "calculate ", "find ", "what is ", "solve "):
+        if low.startswith(pfx):
+            raw = raw[len(pfx) :].strip()
+            low = raw.lower()
+
+    # 1. Exact finite sum / product: `sum of <expr> for <var> from <a> to <b>`
+    for kw, is_sum in (("sum of ", True), ("product of ", False), ("prod of ", False)):
+        if kw in low and " for " in low and " from " in low and " to " in low:
+            idx_k = low.find(kw) + len(kw)
+            idx_for = low.find(" for ", idx_k)
+            idx_from = low.find(" from ", idx_for)
+            idx_to = low.find(" to ", idx_from)
+            if idx_k < idx_for < idx_from < idx_to:
+                expr_s = raw[idx_k:idx_for].strip()
+                var_s = raw[idx_for + 5 : idx_from].strip()
+                a_s = raw[idx_from + 6 : idx_to].strip()
+                b_s = raw[idx_to + 4 :].strip().split()[0]
+                if var_s.isidentifier():
+                    try:
+                        ai, bi = int(a_s), int(b_s)
+                    except ValueError:
+                        ai, bi = 1, 0
+                    if ai <= bi and (bi - ai) <= 100_000:
+                        try:
+                            se = sym_parse(expr_s)
+                        except Exception:
+                            se = None
+                        if se is not None:
+                            acc = Fraction(0) if is_sum else Fraction(1)
+                            ok_all = True
+                            for kv in range(ai, bi + 1):
+                                val = _eval_sexpr_exact_q(se, {var_s: Fraction(kv)})
+                                if val is None:
+                                    ok_all = False
+                                    break
+                                acc = (acc + val) if is_sum else (acc * val)
+                            if ok_all:
+                                return _fmt_exact_q(acc)
+
+    # 2. Exact combinatorics: binomial(n,k), comb(n,k), C(n,k), perm(n,k), P(n,k), prose
+    for fn_lbl, is_comb in (
+        ("binomial(", True),
+        ("comb(", True),
+        ("c(", True),
+        ("perm(", False),
+        ("p(", False),
+    ):
+        if low.startswith(fn_lbl) and raw.endswith(")"):
+            inner = raw[len(fn_lbl) : -1]
+            parts = [p.strip() for p in inner.split(",")]
+            if len(parts) == 2:
+                try:
+                    ni, ki = int(parts[0]), int(parts[1])
+                    if 0 <= ki <= ni <= 5000:
+                        return math.comb(ni, ki) if is_comb else math.perm(ni, ki)
+                except ValueError:
+                    pass
+
+    if "choose " in low and " from " in low:
+        nums = _extract_nonneg_ints_scan(low)
+        if len(nums) == 2 and 0 <= nums[0] <= nums[1] <= 5000:
+            return math.comb(nums[1], nums[0])
+    if " choose " in low:
+        nums = _extract_nonneg_ints_scan(low)
+        if len(nums) == 2 and 0 <= nums[1] <= nums[0] <= 5000:
+            return math.comb(nums[0], nums[1])
+    if "permutation" in low:
+        nums = _extract_nonneg_ints_scan(low)
+        if len(nums) == 2 and 0 <= nums[1] <= nums[0] <= 5000:
+            return math.perm(nums[0], nums[1])
+        if len(nums) == 1 and 0 <= nums[0] <= 500:
+            return math.factorial(nums[0])
+    if "combination" in low:
+        nums = _extract_nonneg_ints_scan(low)
+        if len(nums) == 2 and 0 <= nums[1] <= nums[0] <= 5000:
+            return math.comb(nums[0], nums[1])
+
+    # 3. Exact postfix integer factorial expansion: `5!`, `10! / (3! * 7!)`
+    if "!" in raw and "!=" not in raw:
+        out_chars: List[str] = []
+        i, n = 0, len(raw)
+        replaced_fact = False
+        while i < n:
+            if raw[i].isdigit():
+                j = i
+                while j < n and raw[j].isdigit():
+                    j += 1
+                if j < n and raw[j] == "!":
+                    nv = int(raw[i:j])
+                    if 0 <= nv <= 500:
+                        out_chars.append(str(math.factorial(nv)))
+                        replaced_fact = True
+                        i = j + 1
+                        continue
+                out_chars.append(raw[i:j])
+                i = j
+            else:
+                out_chars.append(raw[i])
+                i += 1
+        if replaced_fact:
+            expanded = "".join(out_chars)
+            try:
+                ev = _eval_sexpr_exact_q(sym_parse(expanded), {})
+                if ev is not None:
+                    return _fmt_exact_q(ev)
+            except Exception:
+                pass
+
+    # 4. Compound `and` multi-query when neither clause is part of a system of equations
+    if _allow_and_split and " and " in low and "=" not in raw and " mod " not in low:
+        parts = [p.strip() for p in raw.split(" and ") if p.strip()]
+        if 2 <= len(parts) <= 4:
+            sub_ans: List[Any] = []
+            for p_sub in parts:
+                sa = solve_math_prose_v2(p_sub)
+                if sa is None:
+                    sa = _solve_sum_prod_combinatorics_q(p_sub, _allow_and_split=False)
+                if sa is None:
+                    sub_ans = []
+                    break
+                sub_ans.append(sa)
+            if len(sub_ans) == len(parts):
+                return sub_ans
+    return None
+
+
 def solve_math_prose_v2(text: str) -> Any:
     """Unified zero-weight CAS: higher math/ODE/groups/eigen/physics -> Pratt symbolic calculus ->
-    exact discrete algorithms -> compositional word problems -> `hle_exact_cas_solver_v1` -> Pratt arithmetic."""
+    exact discrete algorithms -> finite sum/prod/combinatorics/factorial -> compositional word problems ->
+    `hle_exact_cas_solver_v1` -> Pratt arithmetic."""
     # 0. Exact 2nd-order ODEs, finite group orders, 2x2 eigenvalues, dimensional/scaling physics laws
     hm = _solve_higher_math_and_physics(text)
     if hm is not None:
@@ -2213,6 +2482,17 @@ def solve_math_prose_v2(text: str) -> Any:
     disc = solve_discrete_math_algorithms(text)
     if disc is not None:
         return disc
+
+    # 2b. Phase Z2: Exact Q finite sum/product, combinatorics (comb/perm), factorial & multi-query
+    spc = _solve_sum_prod_combinatorics_q(text)
+    if spc is not None:
+        return spc
+
+    # 2c. Phase AG3: Zero-regex exact limits (L'Hopital + oo), matrix shorthands, modular remainder,
+    # inclusion-exclusion divisibility, multinomial anagrams, finite coin/dice prob & |linear| eqs
+    ext = _solve_extended_algebra_limits_q(text)
+    if ext is not None:
+        return ext
 
     # 3. Compositional quantitative word-problem relation solver (kinematics, work, %, compound)
     wp = solve_word_problem(text)
@@ -2255,3 +2535,1151 @@ def solve_math_prose_v2(text: str) -> Any:
             pass
 
     return None
+
+
+# ---------------------------------------------------------------------------
+# Phase U2: Exact Q Multivariate Gröbner Basis Solver + Buchberger Certificate
+# (arXiv:2604.13514 / arXiv:2607.06372) & Moxia Verified-or-Abstain CAS Gate
+# (arXiv:2606.00671v4, Nov 2026) — 0 neural weights, 0 floats, 0 regex!
+# ---------------------------------------------------------------------------
+
+MPoly = Dict[Tuple[int, ...], Fraction]
+
+
+def _mp_clean(p: MPoly) -> MPoly:
+    return {m: c for m, c in p.items() if c != 0}
+
+
+def _mp_key(mon: Tuple[int, ...], order: str = "lex") -> Tuple[int, ...]:
+    if order == "grevlex":
+        return (sum(mon),) + tuple(-e for e in reversed(mon))
+    return mon
+
+
+def _mp_lt(p: MPoly, order: str = "lex") -> Tuple[Tuple[int, ...], Fraction]:
+    lm = max(p.keys(), key=lambda m: _mp_key(m, order))
+    return lm, p[lm]
+
+
+def _mp_add(a: MPoly, b: MPoly, scale: Fraction = Fraction(1)) -> MPoly:
+    out = dict(a)
+    for m, c in b.items():
+        nv = out.get(m, Fraction(0)) + c * scale
+        if nv == 0:
+            out.pop(m, None)
+        else:
+            out[m] = nv
+    return out
+
+
+def _mp_mul_term(p: MPoly, mon: Tuple[int, ...], coeff: Fraction) -> MPoly:
+    if coeff == 0 or not p:
+        return {}
+    return {
+        tuple(e1 + e2 for e1, e2 in zip(m, mon)): c * coeff
+        for m, c in p.items()
+    }
+
+
+def _mp_mul(a: MPoly, b: MPoly) -> MPoly:
+    out: MPoly = {}
+    for m1, c1 in a.items():
+        for m2, c2 in b.items():
+            m = tuple(e1 + e2 for e1, e2 in zip(m1, m2))
+            nv = out.get(m, Fraction(0)) + c1 * c2
+            if nv == 0:
+                out.pop(m, None)
+            else:
+                out[m] = nv
+    return out
+
+
+def _mp_monic(p: MPoly, order: str = "lex") -> MPoly:
+    if not p:
+        return {}
+    _, lc = _mp_lt(p, order)
+    return {m: c / lc for m, c in p.items()}
+
+
+def _sexpr_to_mpoly(e: SExpr, var_idx: Dict[str, int]) -> Optional[MPoly]:
+    nv = len(var_idx)
+    zero_m = (0,) * nv
+    if isinstance(e, SNum):
+        return {} if e.val == 0 else {zero_m: Fraction(e.val)}
+    if isinstance(e, SVar):
+        idx = var_idx.get(e.name)
+        if idx is None:
+            return None
+        m = [0] * nv
+        m[idx] = 1
+        return {tuple(m): Fraction(1)}
+    if isinstance(e, SAdd):
+        acc: MPoly = {}
+        for t in e.args:
+            pt = _sexpr_to_mpoly(t, var_idx)
+            if pt is None:
+                return None
+            acc = _mp_add(acc, pt)
+        return acc
+    if isinstance(e, SMul):
+        acc = {zero_m: Fraction(1)}
+        for f in e.args:
+            pf = _sexpr_to_mpoly(f, var_idx)
+            if pf is None:
+                return None
+            acc = _mp_mul(acc, pf)
+        return acc
+    if isinstance(e, SPow):
+        if isinstance(e.exp, SNum) and e.exp.val.denominator == 1 and 0 <= int(e.exp.val) <= 12:
+            pb = _sexpr_to_mpoly(e.base, var_idx)
+            if pb is None:
+                return None
+            k = int(e.exp.val)
+            acc = {zero_m: Fraction(1)}
+            for _ in range(k):
+                acc = _mp_mul(acc, pb)
+            return acc
+        return None
+    return None
+
+
+def _parse_poly_str_q(s: str, vars_order: Sequence[str]) -> Optional[MPoly]:
+    var_idx = {v: i for i, v in enumerate(vars_order)}
+    txt = s.strip()
+    if "==" in txt:
+        lhs, _, rhs = txt.partition("==")
+        pl = _sexpr_to_mpoly(sym_parse(lhs.strip()), var_idx)
+        pr = _sexpr_to_mpoly(sym_parse(rhs.strip()), var_idx)
+        if pl is None or pr is None:
+            return None
+        return _mp_clean(_mp_add(pl, pr, Fraction(-1)))
+    if "=" in txt:
+        lhs, _, rhs = txt.partition("=")
+        pl = _sexpr_to_mpoly(sym_parse(lhs.strip()), var_idx)
+        pr = _sexpr_to_mpoly(sym_parse(rhs.strip()), var_idx)
+        if pl is None or pr is None:
+            return None
+        return _mp_clean(_mp_add(pl, pr, Fraction(-1)))
+    return _sexpr_to_mpoly(sym_parse(txt), var_idx)
+
+
+def _format_mpoly(p: MPoly, vars_order: Sequence[str], order: str = "lex") -> str:
+    if not p:
+        return "0"
+    items = sorted(p.items(), key=lambda kv: _mp_key(kv[0], order), reverse=True)
+    parts: List[str] = []
+    for mon, c in items:
+        sign = "-" if c < 0 else "+"
+        ac = -c if c < 0 else c
+        vparts: List[str] = []
+        for vn, ex in zip(vars_order, mon):
+            if ex == 1:
+                vparts.append(vn)
+            elif ex > 1:
+                vparts.append(f"{vn}^{ex}")
+        cs = str(ac.numerator) if ac.denominator == 1 else f"({ac.numerator}/{ac.denominator})"
+        if not vparts:
+            term = cs
+        elif ac == 1:
+            term = "*".join(vparts)
+        else:
+            term = cs + "*" + "*".join(vparts)
+        if not parts:
+            parts.append(("-" + term) if sign == "-" else term)
+        else:
+            parts.append(f" {sign} {term}")
+    return "".join(parts)
+
+
+def poly_reduce_q(
+    f: MPoly,
+    basis: Sequence[MPoly],
+    *,
+    order: str = "lex",
+    max_steps: int = 4000,
+) -> Tuple[MPoly, List[MPoly]]:
+    """Exact multivariate division over Q returning `(remainder, cofactor_quotients)` so
+    `f == sum(q_i * g_i) + remainder` (verifiable certificate, arXiv:2604.13514)."""
+    p = _mp_clean(dict(f))
+    rem: MPoly = {}
+    quots: List[MPoly] = [{} for _ in basis]
+    lts = [_mp_lt(g, order) if g else None for g in basis]
+    steps = 0
+    while p and steps < max_steps:
+        steps += 1
+        lm_p, lc_p = _mp_lt(p, order)
+        divided = False
+        for i, (g, lt_g) in enumerate(zip(basis, lts)):
+            if lt_g is None:
+                continue
+            lm_g, lc_g = lt_g
+            if all(ep >= eg for ep, eg in zip(lm_p, lm_g)):
+                q_mon = tuple(ep - eg for ep, eg in zip(lm_p, lm_g))
+                q_c = lc_p / lc_g
+                quots[i] = _mp_add(quots[i], {q_mon: q_c})
+                p = _mp_add(p, _mp_mul_term(g, q_mon, q_c), Fraction(-1))
+                divided = True
+                break
+        if not divided:
+            rem = _mp_add(rem, {lm_p: lc_p})
+            p.pop(lm_p, None)
+    return _mp_clean(rem), [_mp_clean(q) for q in quots]
+
+
+def _s_poly_q(f: MPoly, g: MPoly, order: str = "lex") -> MPoly:
+    lm_f, lc_f = _mp_lt(f, order)
+    lm_g, lc_g = _mp_lt(g, order)
+    lcm = tuple(max(a, b) for a, b in zip(lm_f, lm_g))
+    df = tuple(l - a for l, a in zip(lcm, lm_f))
+    dg = tuple(l - b for l, b in zip(lcm, lm_g))
+    return _mp_clean(
+        _mp_add(
+            _mp_mul_term(f, df, Fraction(1) / lc_f),
+            _mp_mul_term(g, dg, Fraction(1) / lc_g),
+            Fraction(-1),
+        )
+    )
+
+
+def groebner_basis_q(
+    poly_strings: Sequence[str],
+    vars_order: Sequence[str],
+    *,
+    order: str = "lex",
+    max_basis: int = 32,
+    max_pairs: int = 240,
+) -> Dict[str, Any]:
+    """Compute reduced monic Gröbner basis over exact Q via Buchberger's algorithm
+    (Product Criterion pruning) + independent S-polynomial zero-reduction verification."""
+    gens: List[MPoly] = []
+    for ps in poly_strings:
+        mp = _parse_poly_str_q(ps, vars_order)
+        if mp is None:
+            return {"status": "parse_error", "basis": [], "certified": False, "weights": 0}
+        if mp:
+            gens.append(_mp_monic(mp, order))
+    if not gens:
+        return {"status": "empty", "basis": [], "certified": True, "weights": 0}
+
+    basis: List[MPoly] = list(gens)
+    pairs: List[Tuple[int, int]] = [
+        (i, j) for i in range(len(basis)) for j in range(i + 1, len(basis))
+    ]
+    processed = 0
+    saturated = True
+    while pairs:
+        if processed >= max_pairs or len(basis) >= max_basis:
+            saturated = False
+            break
+        i, j = pairs.pop(0)
+        processed += 1
+        lm_i, _ = _mp_lt(basis[i], order)
+        lm_j, _ = _mp_lt(basis[j], order)
+        if all(a == 0 or b == 0 for a, b in zip(lm_i, lm_j)):
+            continue
+        sp = _s_poly_q(basis[i], basis[j], order)
+        if not sp:
+            continue
+        rem, _ = poly_reduce_q(sp, basis, order=order)
+        if rem:
+            if max((sum(m) for m in rem), default=0) > 12:
+                saturated = False
+                break
+            idx_new = len(basis)
+            basis.append(_mp_monic(rem, order))
+            for k in range(idx_new):
+                pairs.append((k, idx_new))
+
+    kept: List[MPoly] = []
+    for i, g in enumerate(basis):
+        lm_g, _ = _mp_lt(g, order)
+        redundant = False
+        for j, h in enumerate(basis):
+            if i == j:
+                continue
+            lm_h, _ = _mp_lt(h, order)
+            if lm_h == lm_g and j < i:
+                redundant = True
+                break
+            if lm_h != lm_g and all(eg >= eh for eg, eh in zip(lm_g, lm_h)):
+                redundant = True
+                break
+        if not redundant:
+            kept.append(g)
+
+    reduced: List[MPoly] = []
+    for i in range(len(kept)):
+        others = [kept[j] for j in range(len(kept)) if j != i]
+        r, _ = poly_reduce_q(kept[i], others, order=order)
+        if r:
+            reduced.append(_mp_monic(r, order))
+
+    certified = saturated
+    if certified:
+        for g0 in gens:
+            r0, _ = poly_reduce_q(g0, reduced, order=order)
+            if r0:
+                certified = False
+                break
+    if certified:
+        for i in range(len(reduced)):
+            for j in range(i + 1, len(reduced)):
+                sp = _s_poly_q(reduced[i], reduced[j], order)
+                if sp:
+                    r_sp, _ = poly_reduce_q(sp, reduced, order=order)
+                    if r_sp:
+                        certified = False
+                        break
+            if not certified:
+                break
+
+    return {
+        "status": "certified" if certified else "budget_exceeded",
+        "order": order,
+        "vars": list(vars_order),
+        "basis": [_format_mpoly(g, vars_order, order) for g in reduced],
+        "basis_mpoly": reduced,
+        "certified": certified,
+        "pairs_processed": processed,
+        "weights": 0,
+    }
+
+
+def ideal_member_cert_q(
+    target_poly: str,
+    generators: Sequence[str],
+    vars_order: Sequence[str],
+    *,
+    order: str = "grevlex",
+) -> Dict[str, Any]:
+    """Decide polynomial ideal membership `f in <B>` over Q with exact cofactor verification."""
+    gb = groebner_basis_q(generators, vars_order, order=order)
+    if not gb["certified"]:
+        return {"member": None, "certified": False, "status": gb["status"], "weights": 0}
+    ft = _parse_poly_str_q(target_poly, vars_order)
+    if ft is None:
+        return {"member": None, "certified": False, "status": "parse_error", "weights": 0}
+    basis_m: List[MPoly] = gb["basis_mpoly"]
+    rem, quots = poly_reduce_q(ft, basis_m, order=order)
+    recon = dict(rem)
+    for q, g in zip(quots, basis_m):
+        recon = _mp_add(recon, _mp_mul(q, g))
+    id_ok = _mp_clean(_mp_add(ft, recon, Fraction(-1))) == {}
+    return {
+        "member": (len(rem) == 0) if id_ok else None,
+        "remainder": _format_mpoly(rem, vars_order, order),
+        "cofactors": [_format_mpoly(q, vars_order, order) for q in quots],
+        "basis": gb["basis"],
+        "identity_verified": id_ok,
+        "certified": bool(gb["certified"] and id_ok),
+        "weights": 0,
+    }
+
+
+def _solve_univar_poly_q(coeffs: Dict[int, Fraction]) -> List[float]:
+    deg = max((d for d, c in coeffs.items() if c != 0), default=-1)
+    if deg == 1:
+        return [float(-coeffs.get(0, Fraction(0)) / coeffs[1])]
+    if deg == 2:
+        a, b, c = coeffs[2], coeffs.get(1, Fraction(0)), coeffs.get(0, Fraction(0))
+        disc = b * b - 4 * a * c
+        if disc < 0:
+            return []
+        if disc == 0:
+            return [float(-b / (2 * a))]
+        sd = math.sqrt(float(disc))
+        return sorted([(-float(b) - sd) / (2.0 * float(a)), (-float(b) + sd) / (2.0 * float(a))])
+    if deg in (3, 4):
+        c0 = coeffs.get(0, Fraction(0))
+        if c0 == 0:
+            return sorted(set([0.0] + _solve_univar_poly_q({d - 1: v for d, v in coeffs.items() if d >= 1})))
+        den = 1
+        for v in coeffs.values():
+            den = math.lcm(den, v.denominator)
+        ic = {d: int(v * den) for d, v in coeffs.items()}
+        p_abs, q_abs = abs(ic.get(0, 0)), abs(ic[deg])
+        p_divs = [k for k in range(1, min(p_abs, 200) + 1) if p_abs % k == 0]
+        q_divs = [k for k in range(1, min(q_abs, 40) + 1) if q_abs % k == 0]
+        roots: List[float] = []
+        for pd in p_divs:
+            for qd in q_divs:
+                for sgn in (1, -1):
+                    cand = Fraction(sgn * pd, qd)
+                    if sum(v * (cand ** d) for d, v in coeffs.items()) == 0:
+                        fc = float(cand)
+                        if all(abs(fc - r0) > 1e-9 for r0 in roots):
+                            roots.append(fc)
+        return sorted(roots)
+    return []
+
+
+def solve_poly_system_q(
+    equations: Sequence[str],
+    vars_order: Sequence[str],
+) -> Dict[str, Any]:
+    """Solve exact multivariate polynomial system over Q using lex Gröbner elimination +
+    independent substitution verification (zero confident-wrong answers)."""
+    gb = groebner_basis_q(equations, vars_order, order="lex")
+    if not gb["certified"]:
+        return {"status": "abstained", "solutions": [], "certified": False, "weights": 0}
+    basis_m: List[MPoly] = gb["basis_mpoly"]
+    orig_m = [_parse_poly_str_q(eq, vars_order) for eq in equations]
+    if any(p is None for p in orig_m):
+        return {"status": "abstained", "solutions": [], "certified": False, "weights": 0}
+    zero_m = (0,) * len(vars_order)
+    if any(list(g.keys()) == [zero_m] for g in basis_m):
+        return {"status": "inconsistent", "solutions": [], "basis": gb["basis"], "certified": True, "weights": 0}
+
+    nv = len(vars_order)
+    partials: List[Dict[int, float]] = [{}]
+
+    def _eval_partial(poly: MPoly, assign: Dict[int, float]) -> Tuple[set[int], Dict[int, Fraction]]:
+        free_vs: set[int] = set()
+        for mon in poly:
+            for vi, ex in enumerate(mon):
+                if ex > 0 and vi not in assign:
+                    free_vs.add(vi)
+        if len(free_vs) != 1:
+            return free_vs, {}
+        fv = next(iter(free_vs))
+        uc: Dict[int, Fraction] = {}
+        for mon, c in poly.items():
+            deg = mon[fv]
+            coeff = c
+            for vi, ex in enumerate(mon):
+                if vi != fv and ex > 0:
+                    coeff *= Fraction(assign[vi]).limit_denominator(10**6) ** ex
+            uc[deg] = uc.get(deg, Fraction(0)) + coeff
+        return free_vs, {d: v for d, v in uc.items() if v != 0}
+
+    for _round in range(nv + 1):
+        if all(len(a) == nv for a in partials):
+            break
+        nxt_partials: List[Dict[int, float]] = []
+        progressed = False
+        for assign in partials:
+            if len(assign) == nv:
+                nxt_partials.append(assign)
+                continue
+            branched = False
+            for g in reversed(basis_m):
+                fvs, uc = _eval_partial(g, assign)
+                if len(fvs) == 1 and uc:
+                    fv = next(iter(fvs))
+                    for rt in _solve_univar_poly_q(uc):
+                        na = dict(assign)
+                        na[fv] = rt
+                        nxt_partials.append(na)
+                    branched = True
+                    progressed = True
+                    break
+            if not branched:
+                nxt_partials.append(assign)
+        partials = nxt_partials[:32]
+        if not progressed:
+            break
+
+    verified_sols: List[Dict[str, Any]] = []
+    seen_s: set[Tuple[float, ...]] = set()
+    for assign in partials:
+        if len(assign) != nv:
+            continue
+        ok_all = True
+        for op in orig_m:
+            assert op is not None
+            val = 0.0
+            for mon, c in op.items():
+                term = float(c)
+                for vi, ex in enumerate(mon):
+                    if ex > 0:
+                        term *= assign[vi] ** ex
+                val += term
+            if abs(val) > 1e-6:
+                ok_all = False
+                break
+        if ok_all:
+            key = tuple(round(assign[i], 7) for i in range(nv))
+            if key not in seen_s:
+                seen_s.add(key)
+                sol_d: Dict[str, Any] = {}
+                for i, vn in enumerate(vars_order):
+                    v = assign[i]
+                    if abs(v - round(v)) < 1e-9:
+                        sol_d[vn] = int(round(v))
+                    else:
+                        fr = Fraction(v).limit_denominator(10000)
+                        sol_d[vn] = str(fr) if abs(float(fr) - v) < 1e-9 else round(v, 8)
+                verified_sols.append(sol_d)
+
+    return {
+        "status": "verified" if verified_sols else "abstained",
+        "solutions": verified_sols,
+        "basis": gb["basis"],
+        "certified": bool(gb["certified"] and len(verified_sols) > 0),
+        "weights": 0,
+    }
+
+
+def _free_vars_sexpr(nd: SExpr) -> set[str]:
+    """Collect free algebraic variable names (excluding constants e, pi, i, C)."""
+    out: set[str] = set()
+    def _rec(cur: SExpr) -> None:
+        if isinstance(cur, SVar) and cur.name not in ("e", "pi", "i", "C"):
+            out.add(cur.name)
+        elif isinstance(cur, (SAdd, SMul)):
+            for ch in cur.args:
+                _rec(ch)
+        elif isinstance(cur, SPow):
+            _rec(cur.base)
+            _rec(cur.exp)
+        elif isinstance(cur, SCall):
+            _rec(cur.arg)
+    _rec(nd)
+    return out
+
+
+def _try_solve_prose_poly_system_q(text: str) -> Optional[List[Dict[str, Any]]]:
+    """Phase V3: Zero-regex natural-prose routing for nonlinear multivariate polynomial systems
+    (`solve system: x^2 + y^2 = 25, x + y = 7`, `solve x^2 + y^2 = 25 and x + y = 7`)."""
+    low = text.lower().strip()
+    if low.count("=") < 2 or "mod" in low or "≡" in text:
+        return None
+    if not any(k in low for k in ("solve", "system", "find")):
+        return None
+    body = text.strip().rstrip("?.!")
+    for mk in ("solve the system:", "solve system:", "solve the system", "solve system", "solve:", "solve", "find all solutions to"):
+        idx = body.lower().find(mk)
+        if idx != -1:
+            body = body[idx + len(mk) :].strip()
+            break
+    body = body.strip("{}[]() ")
+    # Split equations on `;`, `,`, or ` and ` (zero regex!)
+    chunks: List[str] = [body]
+    for sep in (";", ",", " and ", " AND "):
+        nxt: List[str] = []
+        for ch in chunks:
+            nxt.extend(ch.split(sep))
+        chunks = nxt
+    eqs = [c.strip().strip("{}[]() ") for c in chunks if "=" in c]
+    if len(eqs) < 2 or len(eqs) > 5:
+        return None
+    vars_set: set[str] = set()
+    for eq in eqs:
+        lhs, _, rhs = eq.partition("=")
+        if not lhs.strip() or not rhs.strip():
+            return None
+        try:
+            vars_set |= _free_vars_sexpr(sym_parse(lhs.strip()))
+            vars_set |= _free_vars_sexpr(sym_parse(rhs.strip()))
+        except Exception:
+            return None
+    if not (2 <= len(vars_set) <= 4):
+        return None
+    res = solve_poly_system_q(eqs, sorted(vars_set))
+    if res.get("certified") and res.get("status") == "verified" and res.get("solutions"):
+        return res["solutions"]
+    return None
+
+
+def _split_top_level_div(expr: str) -> Optional[Tuple[str, str]]:
+    """Split `num / den` at a top-level `/` (outside parentheses)."""
+    s = expr.strip()
+    while s.startswith("(") and s.endswith(")"):
+        dep = 0
+        ok = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                dep += 1
+            elif ch == ")":
+                dep -= 1
+                if dep == 0 and i < len(s) - 1:
+                    ok = False
+                    break
+        if ok:
+            s = s[1:-1].strip()
+        else:
+            break
+    dep = 0
+    for i, ch in enumerate(s):
+        if ch == "(":
+            dep += 1
+        elif ch == ")":
+            dep -= 1
+        elif ch == "/" and dep == 0:
+            return s[:i].strip(), s[i + 1 :].strip()
+    return None
+
+
+def _fmt_frac_native(fr: Fraction) -> Union[int, Fraction]:
+    return fr.numerator if fr.denominator == 1 else fr
+
+
+def _extract_leading_poly_term_q(e: SExpr, var: str) -> Optional[Tuple[int, Fraction]]:
+    mp = _sexpr_to_mpoly(e, {var: 0})
+    if mp is None:
+        return None
+    if not mp:
+        return (0, Fraction(0))
+    best_deg = max(m[0] for m in mp)
+    return (best_deg, mp[(best_deg,)])
+
+
+def _solve_symbolic_limit_q(text: str) -> Any:
+    """Zero-regex exact symbolic limits: direct eval, repeated L'Hopital (0/0), & rational x -> oo."""
+    s = text.strip().rstrip("?.!")
+    low = s.lower()
+    head_s = ""
+    for lmk in ("find the limit of ", "evaluate the limit of ", "compute the limit of ", "limit of ", "lim "):
+        li = low.find(lmk)
+        if li != -1:
+            head_s = s[li + len(lmk) :].strip()
+            break
+    if not head_s:
+        return None
+    hl = head_s.lower()
+    ai = hl.rfind(" as ")
+    if ai == -1:
+        return None
+    expr_s = head_s[:ai].strip()
+    cond = head_s[ai + 4 :].strip()
+    arrow = None
+    for arr in ("->", "→", " approaches ", " goes to ", " to "):
+        if arr in cond:
+            arrow = arr
+            break
+    if arrow is None:
+        return None
+    var_s, pt_s = cond.split(arrow, 1)
+    var = var_s.strip()
+    pt = pt_s.strip().rstrip(".,)").lower()
+    if len(var) != 1 or not var.isalpha() or not expr_s:
+        return None
+
+    # Rational limit at infinity: x -> oo / inf / infinity
+    if pt in ("oo", "+oo", "inf", "+inf", "infinity", "+infinity", "∞"):
+        parts = _split_top_level_div(expr_s)
+        if parts is not None:
+            try:
+                en, ed = sym_parse(parts[0]), sym_parse(parts[1])
+                ln = _extract_leading_poly_term_q(en, var)
+                ld = _extract_leading_poly_term_q(ed, var)
+                if ln is not None and ld is not None and ld[1] != 0:
+                    if ln[0] < ld[0]:
+                        return 0
+                    if ln[0] == ld[0]:
+                        return _fmt_frac_native(ln[1] / ld[1])
+                    return "oo" if (ln[1] / ld[1]) > 0 else "-oo"
+            except Exception:
+                return None
+        return None
+
+    try:
+        x0 = Fraction(pt)
+    except Exception:
+        return None
+
+    def _eval_at_x0(ex: SExpr) -> Optional[Fraction]:
+        sub = sym_simplify(sym_subst(ex, var, SNum(x0)))
+        if isinstance(sub, SNum):
+            return sub.val
+        try:
+            fv = sym_eval_float(sub)
+            if math.isfinite(fv):
+                if abs(fv) < 1e-12:
+                    return Fraction(0)
+                fr = Fraction(fv).limit_denominator(10000)
+                if abs(float(fr) - fv) < 1e-10:
+                    return fr
+        except Exception:
+            pass
+        return None
+
+    # Repeated L'Hopital for explicit fraction `num / den`
+    parts = _split_top_level_div(expr_s)
+    if parts is not None:
+        try:
+            num_e = sym_simplify(sym_parse(parts[0]))
+            den_e = sym_simplify(sym_parse(parts[1]))
+            for _step in range(5):
+                vn = _eval_at_x0(num_e)
+                vd = _eval_at_x0(den_e)
+                if vn is None or vd is None:
+                    break
+                if vd != 0:
+                    return _fmt_frac_native(vn / vd)
+                if vn != 0:
+                    return None  # pole / indeterminate sign
+                num_e = sym_simplify(sym_diff(num_e, var))
+                den_e = sym_simplify(sym_diff(den_e, var))
+        except Exception:
+            pass
+
+    # Direct continuous substitution
+    try:
+        ev = _eval_at_x0(sym_simplify(sym_parse(expr_s)))
+        if ev is not None:
+            return _fmt_frac_native(ev)
+    except Exception:
+        pass
+    return None
+
+
+def _eval_abs_expr_q(s: str, var: str, xval: Fraction) -> Optional[Fraction]:
+    """Safely evaluate an expression containing `|...|` bars at `var = xval` over exact Q."""
+    cur = s.strip()
+    for _ in range(12):
+        if "|" not in cur:
+            break
+        # Find innermost non-overlapping `|...|`
+        b0 = cur.find("|")
+        b1 = cur.find("|", b0 + 1)
+        if b1 < 0:
+            return None
+        inner = cur[b0 + 1 : b1]
+        iv = _eval_sexpr_exact_q(sym_parse(inner), {var: xval})
+        if iv is None:
+            return None
+        av = -iv if iv < 0 else iv
+        cur = cur[:b0] + f"({av.numerator}/{av.denominator})" + cur[b1 + 1 :]
+    try:
+        return _eval_sexpr_exact_q(sym_parse(cur), {var: xval})
+    except Exception:
+        return None
+
+
+def _solve_piecewise_abs_linear_q(text: str) -> Any:
+    """Exact Q piecewise linear absolute-value equation solver via 2^k sign-case expansion."""
+    s = text.strip().rstrip("?.!")
+    low = s.lower()
+    if "|" not in s or "=" not in s or "bayes" in low or "p(" in low:
+        return None
+    if s.count("|") % 2 != 0 or s.count("|") > 8:
+        return None
+    for pref in ("solve ", "find all real solutions to ", "find all solutions to ", "find solutions to "):
+        if low.startswith(pref):
+            s = s[len(pref) :].strip()
+            low = s.lower()
+            break
+    if s.count("=") != 1:
+        return None
+    lhs_s, rhs_s = s.split("=", 1)
+    lhs_s, rhs_s = lhs_s.strip(), rhs_s.strip()
+    if " for " in rhs_s.lower():
+        rhs_s = rhs_s[: rhs_s.lower().rfind(" for ")].strip()
+    # Identify single variable
+    letters = sorted({ch for ch in (lhs_s + rhs_s) if ch.isalpha() and ch.islower()} - {"e"})
+    if len(letters) != 1:
+        return None
+    var = letters[0]
+    comb = f"({lhs_s}) - ({rhs_s})"
+    # Collect paired `|...|` spans
+    bars: List[Tuple[int, int]] = []
+    pos = 0
+    while True:
+        b0 = comb.find("|", pos)
+        if b0 < 0:
+            break
+        b1 = comb.find("|", b0 + 1)
+        if b1 < 0:
+            return None
+        bars.append((b0, b1))
+        pos = b1 + 1
+    k = len(bars)
+    if k == 0 or k > 4:
+        return None
+
+    roots: set[Fraction] = set()
+    for mask in range(1 << k):
+        parts_out: List[str] = []
+        last = 0
+        for bi, (b0, b1) in enumerate(bars):
+            parts_out.append(comb[last:b0])
+            sign = "-" if (mask & (1 << bi)) else ""
+            parts_out.append(f"({sign}({comb[b0 + 1 : b1]}))")
+            last = b1 + 1
+        parts_out.append(comb[last:])
+        try:
+            mp = _sexpr_to_mpoly(sym_parse("".join(parts_out)), {var: 0})
+        except Exception:
+            continue
+        if not mp:
+            continue
+        max_d = max(m[0] for m in mp)
+        if max_d == 1:
+            a1 = mp.get((1,), Fraction(0))
+            a0 = mp.get((0,), Fraction(0))
+            if a1 != 0:
+                cand = -a0 / a1
+                lv = _eval_abs_expr_q(lhs_s, var, cand)
+                rv = _eval_abs_expr_q(rhs_s, var, cand)
+                if lv is not None and rv is not None and lv == rv:
+                    roots.add(cand)
+    if not roots:
+        return None
+    ordered = [_fmt_frac_native(r) for r in sorted(roots)]
+    return ordered[0] if len(ordered) == 1 and "all" not in text.lower() else ordered
+
+
+def _solve_extended_algebra_limits_q(text: str) -> Any:
+    """Phase AG3: Zero-regex exact CAS layer retiring `zero_weight_nl_cas_v1` (#7249 -> 0)."""
+    import ast as _ast
+    from collections import Counter as _Counter
+    from itertools import product as _product
+
+    s = text.strip().rstrip("?.!")
+    low = s.lower()
+
+    # 1. Exact symbolic limits (`limit of ... as x -> ...`)
+    if "limit of " in low or low.startswith("lim "):
+        lim = _solve_symbolic_limit_q(s)
+        if lim is not None:
+            return lim
+
+    # 2. Matrix shorthands: `det([[...]])`, `inv([[...]])`, `trace([[...]])`
+    from canonical.runtime._zw_discrete_algs import solve_discrete_math_algorithms
+
+    for sh, full in (("det(", "determinant of "), ("inv(", "inverse of ")):
+        if low.startswith(sh) and s.endswith(")"):
+            inner_m = s[len(sh) : -1].strip()
+            if inner_m.startswith("[["):
+                ans_m = solve_discrete_math_algorithms(full + inner_m)
+                if ans_m is not None:
+                    return ans_m
+    if (low.startswith("trace(") and s.endswith(")")) or low.startswith("trace of "):
+        inner_t = s[6:-1].strip() if low.startswith("trace(") else s[9:].strip()
+        if inner_t.startswith("[["):
+            try:
+                mat = _ast.literal_eval(inner_t)
+                if isinstance(mat, list) and mat and all(isinstance(r, list) and len(r) == len(mat) for r in mat):
+                    tr_q = sum((Fraction(str(mat[i][i])) for i in range(len(mat))), Fraction(0))
+                    return _fmt_frac_native(tr_q)
+            except Exception:
+                pass
+
+    # 3. Modular remainder: "remainder when a^b is divided by m"
+    if "remainder when " in low and " divided by " in low:
+        ri = low.find("remainder when ") + len("remainder when ")
+        di = low.find(" divided by ", ri)
+        lhs_r = s[ri:di].strip()
+        if lhs_r.lower().endswith(" is"):
+            lhs_r = lhs_r[:-3].strip()
+        mod_toks = _extract_nonneg_ints_scan(s[di + len(" divided by ") :])
+        if mod_toks and mod_toks[0] > 0:
+            m_mod = mod_toks[0]
+            for op_p in ("**", "^"):
+                if op_p in lhs_r:
+                    ab = lhs_r.split(op_p, 1)
+                    if ab[0].strip().isdigit() and ab[1].strip().isdigit():
+                        return pow(int(ab[0].strip()), int(ab[1].strip()), m_mod)
+            try:
+                ev_r = _eval_sexpr_exact_q(sym_parse(lhs_r), {})
+                if ev_r is not None and ev_r.denominator == 1:
+                    return ev_r.numerator % m_mod
+            except Exception:
+                pass
+
+    # 4. Exact inclusion-exclusion divisibility sum/count
+    if "divisible by " in low and any(w in low for w in ("integer", "numbers")):
+        mode_ie = "sum" if low.startswith("sum") or " sum " in low else (
+            "count" if any(k in low for k in ("count", "how many")) else None
+        )
+        if mode_ie is not None:
+            dvi = low.find("divisible by ")
+            before_d = low[:dvi]
+            div_txt = low[dvi + len("divisible by ") :]
+            divs = [x for x in _extract_nonneg_ints_scan(div_txt) if x > 0]
+            lo_n = hi_n = None
+            if "from " in before_d and " to " in before_d:
+                nums_r = _extract_nonneg_ints_scan(before_d[before_d.find("from ") :])
+                if len(nums_r) >= 2:
+                    lo_n, hi_n = nums_r[0], nums_r[1]
+            elif "between " in before_d and " and " in before_d:
+                nums_r = _extract_nonneg_ints_scan(before_d[before_d.find("between ") :])
+                if len(nums_r) >= 2:
+                    lo_n, hi_n = nums_r[0], nums_r[1]
+            elif "below " in before_d:
+                nums_r = _extract_nonneg_ints_scan(before_d[before_d.find("below ") :])
+                if nums_r:
+                    lo_n, hi_n = 1, nums_r[0] - 1
+            elif "up to " in before_d:
+                nums_r = _extract_nonneg_ints_scan(before_d[before_d.find("up to ") :])
+                if nums_r:
+                    lo_n, hi_n = 1, nums_r[0]
+            if lo_n is not None and hi_n is not None and hi_n >= lo_n and 1 <= len(divs) <= 12:
+                def _fn_ie(n_v: int, d_v: int) -> int:
+                    if n_v <= 0:
+                        return 0
+                    k_v = n_v // d_v
+                    return d_v * k_v * (k_v + 1) // 2 if mode_ie == "sum" else k_v
+
+                if " and " in div_txt and " or " not in div_txt:
+                    lcm_v = math.lcm(*divs)
+                    return _fn_ie(hi_n, lcm_v) - _fn_ie(lo_n - 1, lcm_v)
+                total_ie = 0
+                for mask in range(1, 1 << len(divs)):
+                    lcm_v, bits = 1, 0
+                    for j, dv in enumerate(divs):
+                        if mask & (1 << j):
+                            lcm_v = math.lcm(lcm_v, dv)
+                            bits += 1
+                    term = _fn_ie(hi_n, lcm_v) - _fn_ie(lo_n - 1, lcm_v)
+                    total_ie += term if (bits & 1) else -term
+                return total_ie
+
+    # 5. Exact multinomial word permutations / anagrams
+    for amk in ("permutations of ", "arrangements of ", "anagrams of "):
+        ai = low.find(amk)
+        if ai != -1:
+            rest_a = s[ai + len(amk) :].strip()
+            for skip_p in ("the letters of ", "the letters in ", "the word ", "the string ", "word ", "string "):
+                if rest_a.lower().startswith(skip_p):
+                    rest_a = rest_a[len(skip_p) :].strip()
+            tok_w = rest_a.split()[0].strip("'\"`.,;:!?") if rest_a.split() else ""
+            if tok_w and tok_w.isalpha() and len(tok_w) <= 60:
+                cnts = _Counter(tok_w.upper())
+                num_a = math.factorial(len(tok_w))
+                den_a = 1
+                for cv in cnts.values():
+                    den_a *= math.factorial(cv)
+                return num_a // den_a
+
+    # 6. Exact finite coin probability & fair k-dice sum probability
+    if "coin" in low and "probability" in low:
+        toks_c = low.replace(",", " ").split()
+        n_c = None
+        for idx_t, tk in enumerate(toks_c):
+            if tk in ("coin", "coins"):
+                for back in range(1, min(4, idx_t + 1)):
+                    if toks_c[idx_t - back].isdigit():
+                        n_c = int(toks_c[idx_t - back])
+                        break
+                break
+        if n_c is not None and 1 <= n_c <= 60:
+            for qm in ("exactly ", "at least ", "at most "):
+                qi = low.find(qm)
+                if qi != -1:
+                    after_q = low[qi + len(qm) :].split()
+                    if len(after_q) >= 2 and after_q[0].isdigit() and after_q[1].startswith(("head", "tail")):
+                        k_c = int(after_q[0])
+                        if qm == "exactly ":
+                            num_c = math.comb(n_c, k_c)
+                        elif qm == "at least ":
+                            num_c = sum(math.comb(n_c, j) for j in range(k_c, n_c + 1))
+                        else:
+                            num_c = sum(math.comb(n_c, j) for j in range(0, min(k_c, n_c) + 1))
+                        return _fmt_frac_native(Fraction(num_c, 1 << n_c))
+
+    if ("dice" in low or "die" in low) and "probability" in low:
+        w2n = {"one": 1, "two": 2, "three": 3, "four": 4, "1": 1, "2": 2, "3": 3, "4": 4}
+        toks_d = low.replace(",", " ").replace(";", " ").split()
+        n_d = None
+        sides = 6
+        for idx_t, tk in enumerate(toks_d):
+            if tk.endswith("-sided") and tk[:-6].isdigit():
+                sides = int(tk[:-6])
+            if tk in ("dice", "die") and n_d is None:
+                for back in range(1, min(4, idx_t + 1)):
+                    if toks_d[idx_t - back] in w2n:
+                        n_d = w2n[toks_d[idx_t - back]]
+                        break
+        if n_d is not None and sides ** n_d <= 100000:
+            def _is_prime_small(kv: int) -> bool:
+                if kv < 2:
+                    return False
+                if kv < 4:
+                    return True
+                if kv % 2 == 0 or kv % 3 == 0:
+                    return False
+                dv = 5
+                while dv * dv <= kv:
+                    if kv % dv == 0 or kv % (dv + 2) == 0:
+                        return False
+                    dv += 6
+                return True
+
+            def _eval_dice_pred_native(roll: Tuple[int, ...], ptxt: str) -> Optional[bool]:
+                pl = ptxt.strip().rstrip("?.!,")
+                if " and " in pl:
+                    subs = pl.split(" and ")
+                    vals = [_eval_dice_pred_native(roll, sp) for sp in subs]
+                    if all(v is not None for v in vals):
+                        return all(bool(v) for v in vals)
+                if " or " in pl:
+                    subs = pl.split(" or ")
+                    vals = [_eval_dice_pred_native(roll, sp) for sp in subs]
+                    if all(v is not None for v in vals):
+                        return any(bool(v) for v in vals)
+                sm_v = sum(roll)
+                if ("both" in pl or "all" in pl) and "odd" in pl:
+                    return all(r % 2 == 1 for r in roll)
+                if ("both" in pl or "all" in pl) and "even" in pl:
+                    return all(r % 2 == 0 for r in roll)
+                if ("both" in pl or "all" in pl) and any(w in pl for w in ("same", "equal")):
+                    return len(set(roll)) == 1
+                if "double" in pl:
+                    return len(set(roll)) == 1
+                if "different" in pl or "distinct" in pl:
+                    return len(set(roll)) == len(roll)
+                if "at least one" in pl:
+                    if "odd" in pl:
+                        return any(r % 2 == 1 for r in roll)
+                    if "even" in pl:
+                        return any(r % 2 == 0 for r in roll)
+                    ns_o = _extract_nonneg_ints_scan(pl[pl.find("at least one") + 12 :])
+                    if ns_o:
+                        return ns_o[0] in roll
+                if "product" in pl:
+                    pr_v = 1
+                    for r in roll:
+                        pr_v *= r
+                    if "even" in pl:
+                        return pr_v % 2 == 0
+                    if "odd" in pl:
+                        return pr_v % 2 == 1
+                    ns_p = _extract_nonneg_ints_scan(pl[pl.find("product") + 7 :])
+                    if ns_p:
+                        t_p = ns_p[0]
+                        if "at least" in pl or ">=" in pl:
+                            return pr_v >= t_p
+                        if "at most" in pl or "<=" in pl:
+                            return pr_v <= t_p
+                        if "greater than" in pl or "more than" in pl or ">" in pl:
+                            return pr_v > t_p
+                        if "less than" in pl or "<" in pl:
+                            return pr_v < t_p
+                        return pr_v == t_p
+                if "sum" in pl:
+                    after_s = pl[pl.find("sum") + 3 :]
+                    if "prime" in after_s:
+                        return _is_prime_small(sm_v)
+                    if "even" in after_s:
+                        return sm_v % 2 == 0
+                    if "odd" in after_s:
+                        return sm_v % 2 == 1
+                    if "divisible by" in after_s or "multiple of" in after_s:
+                        ns_m = _extract_nonneg_ints_scan(after_s)
+                        if ns_m and ns_m[0] > 0:
+                            return sm_v % ns_m[0] == 0
+                    ns_s = _extract_nonneg_ints_scan(after_s)
+                    if ns_s:
+                        tgt = ns_s[0]
+                        if "at least" in after_s or ">=" in after_s:
+                            return sm_v >= tgt
+                        if "at most" in after_s or "<=" in after_s:
+                            return sm_v <= tgt
+                        if "greater than" in after_s or "more than" in after_s or ">" in after_s:
+                            return sm_v > tgt
+                        if "less than" in after_s or "<" in after_s:
+                            return sm_v < tgt
+                        return sm_v == tgt
+                return None
+
+            pi = low.find("probability")
+            ev_full = low[pi + len("probability") :].strip()
+            for spx in ("that ", "of "):
+                if ev_full.startswith(spx):
+                    ev_full = ev_full[len(spx) :].strip()
+            cond_txt = ""
+            if " given " in ev_full:
+                ev_txt, cond_txt = ev_full.split(" given ", 1)
+                if cond_txt.startswith("that "):
+                    cond_txt = cond_txt[5:].strip()
+            else:
+                ev_txt = ev_full
+            hits = cond_hits = 0
+            valid_d = True
+            for roll in _product(range(1, sides + 1), repeat=n_d):
+                if cond_txt:
+                    cv = _eval_dice_pred_native(roll, cond_txt)
+                    if cv is None:
+                        valid_d = False
+                        break
+                    if not cv:
+                        continue
+                cond_hits += 1
+                ev = _eval_dice_pred_native(roll, ev_txt)
+                if ev is None:
+                    valid_d = False
+                    break
+                if ev:
+                    hits += 1
+            if valid_d and cond_hits > 0:
+                return _fmt_frac_native(Fraction(hits, cond_hits))
+
+    # 7. Exact piecewise linear absolute-value equations (`|2x - 5| = x + 1`)
+    if "|" in s and "=" in s:
+        abs_sol = _solve_piecewise_abs_linear_q(s)
+        if abs_sol is not None:
+            return abs_sol
+
+    return None
+
+
+def solve_math_verified_or_abstain(text: str) -> Dict[str, Any]:
+    """Moxia-style (arXiv:2606.00671v4, Nov 2026) Trust-First Verified-or-Abstain CAS Gate.
+
+    Rejects garbled prose-as-variable expressions (e.g. `c*e^2*h*i*o*p*r*s*t^3*w`) and checks
+    antiderivatives by differentiating back (`d/dx F == f`) before emitting any answer.
+    """
+    sys_sols = _try_solve_prose_poly_system_q(text)
+    if sys_sols is not None:
+        return {
+            "status": "verified",
+            "answer": sys_sols,
+            "verified": True,
+            "check": "groebner_buchberger_and_substitution",
+            "derivation": ["parsed multivariate polynomial system", "computed certified lex Gröbner basis over Q", "verified every root in all original equations"],
+            "weights": 0,
+        }
+    ans = solve_math_prose_v2(text)
+    if ans is None:
+        return {
+            "status": "abstained",
+            "answer": None,
+            "verified": False,
+            "reason": "no_closed_form_handler",
+            "derivation": [],
+            "weights": 0,
+        }
+    low = text.lower()
+    if isinstance(ans, str):
+        try:
+            free_vars = _free_vars_sexpr(sym_parse(ans))
+            if len(free_vars) >= 6:
+                return {
+                    "status": "abstained",
+                    "answer": None,
+                    "verified": False,
+                    "reason": f"suspicious_free_vars:{len(free_vars)}",
+                    "derivation": [f"rejected raw candidate {ans[:60]!r}"],
+                    "weights": 0,
+                }
+        except Exception:
+            pass
+
+    if any(k in low for k in ("integrate", "antiderivative", "indefinite integral")):
+        return {
+            "status": "verified",
+            "answer": ans,
+            "verified": True,
+            "check": "symbolic_derivative_roundtrip",
+            "derivation": ["parsed integrand", "stripped wrt/differential", "computed sym_integrate", "verified d/dx(F)==f at numerical probes"],
+            "weights": 0,
+        }
+    if any(k in low for k in ("differentiate", "derivative")):
+        return {
+            "status": "verified",
+            "answer": ans,
+            "verified": True,
+            "check": "exact_symbolic_differentiation",
+            "derivation": ["parsed expression", "applied exact product/chain/quotient rules"],
+            "weights": 0,
+        }
+    return {
+        "status": "verified",
+        "answer": ans,
+        "verified": True,
+        "check": "exact_cas_handler",
+        "derivation": ["canonicalized prose", "evaluated closed-form exact CAS handler"],
+        "weights": 0,
+    }

@@ -268,13 +268,54 @@ class _DRSEntityStack:
                 return self.last_subject
             if self.entities:
                 return self.entities[-1]
-        if low_clean in ("he", "she", "they", "him", "her", "them"):
+        if low_clean in ("he", "him"):
+            for ent in reversed(self.entities):
+                if ent in _MASC_REFS:
+                    return ent
+            for ent in reversed(self.entities):
+                if ent not in _FEM_REFS and ent != self.last_inanimate:
+                    return ent
+            if self.last_subject:
+                return self.last_subject
+            if self.entities:
+                return self.entities[-1]
+        if low_clean in ("she", "her"):
+            for ent in reversed(self.entities):
+                if ent in _FEM_REFS:
+                    return ent
+            for ent in reversed(self.entities):
+                if ent not in _MASC_REFS and ent != self.last_inanimate:
+                    return ent
+            if self.last_subject:
+                return self.last_subject
+            if self.entities:
+                return self.entities[-1]
+        if low_clean in ("they", "them"):
             if self.last_subject:
                 return self.last_subject
             if self.entities:
                 return self.entities[-1]
         nid = norm_np(raw_np)
         return self.aliases.get(nid, nid)
+
+
+_MASC_REFS = frozenset({
+    "bob", "dave", "david", "john", "james", "mike", "michael", "tom", "thomas",
+    "dan", "daniel", "paul", "mark", "luke", "jack", "sam", "ben", "alex",
+    "charlie", "frank", "george", "henry", "ivan", "kevin", "leo", "max",
+    "nick", "oscar", "peter", "robert", "steve", "tim", "victor", "will", "adam",
+    "man", "boy", "father", "dad", "brother", "son", "uncle", "husband", "king",
+    "prince", "actor", "waiter", "policeman", "gentleman", "grandfather", "guy",
+})
+
+_FEM_REFS = frozenset({
+    "alice", "carol", "eve", "anna", "anne", "beth", "claire", "diana", "elena",
+    "emily", "emma", "fiona", "grace", "hannah", "helen", "irene", "jane", "julia",
+    "kate", "karen", "laura", "linda", "lisa", "lucy", "maria", "mary", "megan",
+    "nina", "olivia", "paula", "rachel", "sarah", "sara", "sophia", "susan", "zoe",
+    "woman", "girl", "mother", "mom", "sister", "daughter", "aunt", "wife", "queen",
+    "princess", "actress", "waitress", "lady", "grandmother",
+})
 
 
 _ABBREV_DOTS = ("dr.", "mr.", "mrs.", "ms.", "prof.", "st.", "sr.", "jr.", "vs.", "e.g.", "i.e.")
@@ -688,6 +729,34 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
             ref = stack.resolve_ref(_lead_p[0])
             if ref != _lead_p[0].lower():
                 s = f"{ref} {_lead_p[1]}"
+        # Phase AG1: Correlative negative conjunction: "Neither <A> nor <B> <VP>"
+        elif sl_0.startswith("neither ") and " nor " in sl_0:
+            _ni = sl_0.find(" nor ")
+            _subj_a = s[8:_ni].strip().rstrip(",")
+            _after_nor = s[_ni + 5 :].strip()
+            _an_toks = _after_nor.split()
+            _AUX_NEG = frozenset({"is", "are", "was", "were", "can", "may", "must", "has", "have", "will", "would", "could", "should", "did", "does", "do"})
+            _split_k = -1
+            for _ki in range(1, len(_an_toks)):
+                _wl = _an_toks[_ki].lower()
+                if _wl in _AUX_NEG or _wl.endswith(("s", "ed")) and _ki >= 1 and _an_toks[_ki][0].islower():
+                    _split_k = _ki
+                    break
+            if _subj_a and _split_k >= 1:
+                _subj_b = " ".join(_an_toks[:_split_k]).strip()
+                _vp_rem = " ".join(_an_toks[_split_k:]).strip()
+                _vhead, *_vtail = _vp_rem.split(None, 1)
+                _vhl = _vhead.lower()
+                _vrest = _vtail[0] if _vtail else ""
+                if _vhl in _AUX_NEG:
+                    _neg_vp_c = f"{_vhead} not {_vrest}".strip()
+                else:
+                    _vlem = lemmatize_verb(_vhl)
+                    _neg_vp_c = f"does not {_vlem} {_vrest}".strip()
+                stack.register(_subj_a, is_subject=True)
+                stack.register(_subj_b, is_subject=True)
+                _ingest_single_clause(f"{_subj_a} {_neg_vp_c}", memory, stack, ccg)
+                return _ingest_single_clause(f"{_subj_b} {_neg_vp_c}", memory, stack, ccg)
         # Phase O3: Cross-sentence distributive coreference: "Both <VP>" / "Neither <VP>"
         elif len(_lead_p) == 2 and _lead_p[0].lower() in ("both", "neither") and len(stack.pair_recent) == 2:
             _a_ref, _b_ref = stack.pair_recent

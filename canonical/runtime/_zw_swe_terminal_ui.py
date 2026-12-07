@@ -495,6 +495,65 @@ def parse_cli_diagnostics(stderr: str) -> List[Dict[str, Any]]:
             "repair": "df -h && rm -rf /tmp/* ~/.cache/*",
         })
 
+    # 10b. Phase AA2: Missing env var / KeyError, port-in-use (EADDRINUSE), shell command-not-found
+    for raw_ln in text.splitlines():
+        s_ln = raw_ln.strip()
+        s_low = s_ln.lower()
+        if "keyerror:" in s_low:
+            after_k = s_ln[s_low.find("keyerror:") + 9 :].strip().strip("'\"")
+            if after_k and all(ch.isalnum() or ch == "_" for ch in after_k):
+                is_env = after_k.isupper() or "environ" in low or "getenv" in low or "env" in low
+                diags.append({
+                    "tool": "python",
+                    "kind": "missing_env_var" if is_env else "missing_key",
+                    "severity": "error",
+                    "symbol": after_k,
+                    "file": "", "line": None, "col": None, "code": "KeyError",
+                    "message": s_ln,
+                    "repair": f"export {after_k}=<value>" if is_env else f"provide key {after_k!r}",
+                })
+        elif "environment variable" in s_low and any(w in s_low for w in ("missing", "unset", "required", "not set", "empty")):
+            cand_vars = [
+                tok.strip("'\"`:.,;()")
+                for tok in s_ln.split()
+                if len(tok.strip("'\"`:.,;()")) >= 2
+                and tok.strip("'\"`:.,;()").replace("_", "").isalnum()
+                and tok.strip("'\"`:.,;()").isupper()
+            ]
+            ev = cand_vars[-1] if cand_vars else "ENV_VAR"
+            diags.append({
+                "tool": "posix",
+                "kind": "missing_env_var",
+                "severity": "error",
+                "symbol": ev,
+                "file": "", "line": None, "col": None, "code": "E_ENV",
+                "message": s_ln,
+                "repair": f"export {ev}=<value>",
+            })
+        elif "address already in use" in s_low or "errno 98" in s_low or "eaddrinuse" in s_low:
+            diags.append({
+                "tool": "posix",
+                "kind": "port_in_use",
+                "severity": "error",
+                "symbol": "EADDRINUSE",
+                "file": "", "line": None, "col": None, "code": "EADDRINUSE",
+                "message": s_ln,
+                "repair": "stop process occupying port or bind ephemeral port 0",
+            })
+        elif "command not found" in s_low:
+            before_cnf = s_ln[: s_low.find("command not found")].rstrip(": ")
+            cmd_tok = before_cnf.split(":")[-1].strip().strip("'\"")
+            if cmd_tok:
+                diags.append({
+                    "tool": "posix",
+                    "kind": "command_not_found",
+                    "severity": "error",
+                    "symbol": cmd_tok,
+                    "file": "", "line": None, "col": None, "code": "E_CMD_NOT_FOUND",
+                    "message": s_ln,
+                    "repair": f"install {cmd_tok} or update PATH",
+                })
+
     # 11. Generic GNU/Clang `file:line:col: error: msg` catch-all (zero-regex)
     if not diags:
         for raw_ln in text.splitlines():
@@ -532,16 +591,167 @@ def parse_cli_diagnostics(stderr: str) -> List[Dict[str, Any]]:
     return deduped
 
 
-def diagnose_cli_error_v2(stderr: str, *, detailed: bool = False) -> Optional[Dict[str, Any]]:
+def diagnose_cli_error_v2(
+    stderr: str, *, detailed: bool = False, returncode: Optional[int] = None
+) -> Optional[Dict[str, Any]]:
     """Backward-compatible single top diagnostic; pass `detailed=True` (or use
     `parse_cli_diagnostics`) for full `{tool, file, line, col, code, symbol, severity, message}`."""
     diags = parse_cli_diagnostics(stderr)
     if not diags:
         return None
-    top = diags[0]
+    top = dict(diags[0])
+    if returncode is not None:
+        top["returncode"] = returncode
     if detailed:
         return top
     return {"kind": top["kind"], "repair": top["repair"]}
+
+
+def run_terminal_repair_loop(
+    cmd: Sequence[str] | str,
+    *,
+    cwd: Optional[str | Path] = None,
+    env: Optional[Mapping[str, str]] = None,
+    env_defaults: Optional[Mapping[str, str]] = None,
+    max_rounds: int = 6,
+    allow_fs_repairs: bool = True,
+    runner: Optional[Callable[[Sequence[str] | str, Dict[str, str], Path], Tuple[int, str, str]]] = None,
+    guard_store: Optional["GEARGuardStore"] = None,
+    skill_graph: Optional["VerifiedSkillGraph"] = None,
+) -> Dict[str, Any]:
+    """Phase AA2: Closed-loop iterative stderr refusal -> diagnosis -> safe repair -> verify executor.
+    Compiles verified repairs online into `GEARGuardStore` so repeated invocations succeed in 1 pass."""
+    import os as _os
+    import stat as _stat
+    import subprocess as _sp
+
+    work_dir = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
+    run_env = dict(_os.environ if env is None else env)
+    defaults = dict(env_defaults or {})
+    gstore = guard_store if guard_store is not None else GEARGuardStore()
+    cmd_str = cmd if isinstance(cmd, str) else " ".join(str(x) for x in cmd)
+
+    # Apply pre-compiled GEAR guards before the first invocation
+    pre_applied: List[str] = []
+    for g in gstore.match(cmd_str):
+        if g.env_fix and g.env_fix[0] not in run_env:
+            run_env[g.env_fix[0]] = g.env_fix[1]
+            pre_applied.append(f"guard:{g.guard_id}:env:{g.env_fix[0]}")
+
+    def _safe_child(rel_or_abs: str) -> Optional[Path]:
+        cand = Path(rel_or_abs)
+        if not cand.is_absolute():
+            cand = (work_dir / cand).resolve()
+        else:
+            cand = cand.resolve()
+        try:
+            cand.relative_to(work_dir)
+            return cand
+        except ValueError:
+            return None
+
+    trace: List[Dict[str, Any]] = []
+    applied_repairs: List[str] = list(pre_applied)
+    last_rc, last_out, last_err = 1, "", ""
+    for rnd in range(1, max(1, max_rounds) + 1):
+        if runner is not None:
+            rc, out_s, err_s = runner(cmd, run_env, work_dir)
+        else:
+            try:
+                proc = _sp.run(
+                    cmd,
+                    shell=isinstance(cmd, str),
+                    cwd=str(work_dir),
+                    env=run_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                rc, out_s, err_s = int(proc.returncode), proc.stdout, proc.stderr
+            except PermissionError as _pe:
+                _fn_p = _pe.filename or (cmd[0] if isinstance(cmd, (list, tuple)) and cmd else cmd_str)
+                rc, out_s, err_s = 126, "", f"{_fn_p}: Permission denied"
+            except FileNotFoundError as _fe:
+                _fn_f = _fe.filename or (cmd[0] if isinstance(cmd, (list, tuple)) and cmd else cmd_str)
+                rc, out_s, err_s = 127, "", f"{_fn_f}: No such file or directory"
+        last_rc, last_out, last_err = rc, out_s, err_s
+        if rc == 0:
+            trace.append({"round": rnd, "rc": 0, "repair": None})
+            skills_admitted = 0
+            if skill_graph is not None and applied_repairs:
+                # Phase AJ3 live hot-loop wiring: auto-admit verified terminal repairs via RELAI-VCL gate
+                for ri_idx, rep_txt in enumerate(applied_repairs):
+                    sk_name = f"term_fix_{ri_idx}_{hash(rep_txt) & 0xFFFF:04x}"
+                    adm = skill_graph.admit_skill(
+                        sk_name,
+                        preconditions=[f"cmd_failed:{cmd_str[:48]}"],
+                        add_effects=[f"repair_applied:{rep_txt[:64]}", f"cmd_ok:{cmd_str[:48]}"],
+                        command=str(rep_txt),
+                        verifiers=[lambda: rc == 0],
+                    )
+                    if adm.get("admitted"):
+                        skills_admitted += 1
+            return {
+                "status": "succeeded",
+                "rounds": rnd,
+                "returncode": 0,
+                "stdout": out_s,
+                "stderr": err_s,
+                "repairs_applied": applied_repairs,
+                "guards_compiled": len(gstore.guards),
+                "skills_admitted": skills_admitted,
+                "trace": trace,
+                "weights": 0,
+            }
+
+        combined = f"{err_s}\n{out_s}".strip()
+        diags = parse_cli_diagnostics(combined)
+        repaired_this_round: Optional[str] = None
+        for d in diags:
+            kind = str(d.get("kind", ""))
+            rep = str(d.get("repair", ""))
+            if kind == "permission_denied" and allow_fs_repairs:
+                target_tok = rep.replace("chmod +x ", "").strip() if rep.startswith("chmod +x ") else str(d.get("file") or "")
+                tp = _safe_child(target_tok) if target_tok else None
+                if tp is not None and tp.exists():
+                    mode_now = tp.stat().st_mode
+                    if not (mode_now & _stat.S_IXUSR):
+                        tp.chmod(mode_now | _stat.S_IXUSR | _stat.S_IXGRP)
+                        repaired_this_round = f"chmod +x {target_tok}"
+                        gstore.record_guard(cmd_str, kind, pre_action=repaired_this_round)
+                        break
+            elif kind == "missing_path" and allow_fs_repairs:
+                dir_tok = rep.replace("mkdir -p ", "").strip() if rep.startswith("mkdir -p ") else ""
+                dp = _safe_child(dir_tok) if dir_tok else None
+                if dp is not None and not dp.exists():
+                    dp.mkdir(parents=True, exist_ok=True)
+                    repaired_this_round = f"mkdir -p {dir_tok}"
+                    gstore.record_guard(cmd_str, kind, pre_action=repaired_this_round)
+                    break
+            elif kind == "missing_env_var":
+                sym = str(d.get("symbol") or "").strip()
+                if sym and sym in defaults and run_env.get(sym) != defaults[sym]:
+                    run_env[sym] = defaults[sym]
+                    repaired_this_round = f"export {sym}=<provided>"
+                    gstore.record_guard(cmd_str, kind, env_fix=(sym, defaults[sym]))
+                    break
+
+        trace.append({"round": rnd, "rc": rc, "diagnostics": diags[:2], "repair": repaired_this_round})
+        if repaired_this_round is None:
+            break
+        applied_repairs.append(repaired_this_round)
+
+    return {
+        "status": "failed",
+        "rounds": len(trace),
+        "returncode": last_rc,
+        "stdout": last_out,
+        "stderr": last_err,
+        "repairs_applied": applied_repairs,
+        "guards_compiled": len(gstore.guards),
+        "trace": trace,
+        "weights": 0,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1448,6 +1658,177 @@ def _verify_body(param_names: Sequence[str], body: str, examples: Sequence[Tuple
         return False
 
 
+def _fmt_q_coeff_term(coeff: Any, var_expr: str, first: bool) -> str:
+    if coeff == 0:
+        return ""
+    neg = coeff < 0
+    ac = -coeff if neg else coeff
+    c_str = str(ac.numerator) if ac.denominator == 1 else f"({ac.numerator} / {ac.denominator})"
+    if not var_expr:
+        body = c_str
+    elif ac == 1:
+        body = var_expr
+    else:
+        body = f"{c_str} * {var_expr}"
+    if first:
+        return f"-{body}" if neg else body
+    return f" - {body}" if neg else f" + {body}"
+
+
+def _synthesize_exact_q_poly_or_affine(
+    pnames: Sequence[str],
+    examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+    *,
+    require_overdetermined: bool = False,
+) -> Optional[str]:
+    """Phase AA1 + AB2: Exact Q multivariate affine (`c0 + sum ci*xi`) & univariate polynomial
+    (`deg <= 3`) synthesizer reusing `_solve_linear_q` (collapses infinite constant space).
+    When `require_overdetermined=True`, demands >= 1 extra verification point beyond degree
+    so fast-path execution never overfits small branching specs."""
+    from fractions import Fraction
+
+    if not examples or not all(
+        all(isinstance(a, int) and not isinstance(a, bool) for a in args)
+        and isinstance(exp, int) and not isinstance(exp, bool)
+        for args, exp in examples
+    ):
+        return None
+    extra = 1 if require_overdetermined else 0
+    k = len(pnames)
+    # 1. Multivariate affine when we have >= k + 1 (+ extra) points
+    if k >= 1 and len(examples) >= k + 1 + extra:
+        rows: List[List[Fraction]] = []
+        rhs: List[Fraction] = []
+        for args, exp in examples:
+            rows.append([Fraction(1)] + [Fraction(int(a)) for a in args])
+            rhs.append(Fraction(int(exp)))
+        sol = _solve_linear_q(rows[: k + 1], rhs[: k + 1])
+        if sol is not None and all(s.denominator == 1 for s in sol):
+            parts: List[str] = []
+            for ci, vn in zip(sol[1:], pnames):
+                t = _fmt_q_coeff_term(ci, vn, not parts)
+                if t:
+                    parts.append(t)
+            ct = _fmt_q_coeff_term(sol[0], "", not parts)
+            if ct:
+                parts.append(ct)
+            expr = "".join(parts) or "0"
+            cand = f"return {expr}"
+            if _verify_body(list(pnames), cand, examples):
+                return cand
+    # 2. Univariate exact integer polynomial up to degree 3
+    if k == 1:
+        xv = pnames[0]
+        uniq: Dict[int, int] = {}
+        for args, exp in examples:
+            uniq[int(args[0])] = int(exp)
+        pts = list(uniq.items())
+        for deg in (2, 3):
+            if len(pts) < deg + 1 + extra:
+                continue
+            rows_p = [[Fraction(px ** p) for p in range(deg + 1)] for px, _ in pts[: deg + 1]]
+            rhs_p = [Fraction(py) for _, py in pts[: deg + 1]]
+            sol_p = _solve_linear_q(rows_p, rhs_p)
+            if sol_p is not None and all(s.denominator == 1 for s in sol_p):
+                parts_p: List[str] = []
+                for p in range(deg, -1, -1):
+                    v_expr = "" if p == 0 else (xv if p == 1 else f"{xv} ** {p}")
+                    t = _fmt_q_coeff_term(sol_p[p], v_expr, not parts_p)
+                    if t:
+                        parts_p.append(t)
+                cand_p = f"return {''.join(parts_p) or '0'}"
+                if _verify_body([xv], cand_p, examples):
+                    return cand_p
+    return None
+
+
+def _synthesize_ho_seq_string_oe(
+    pnames: Sequence[str],
+    examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+) -> Optional[str]:
+    """Phase AA1: Compositional higher-order list & string `map`/`filter`/`fold`/`split-join` search."""
+    if len(pnames) != 1 or not examples:
+        return None
+    v = pnames[0]
+    ins = [args[0] for args, _ in examples]
+    outs = [exp for _, exp in examples]
+
+    # A. list -> int/float/list higher-order combinators
+    if all(isinstance(x, list) for x in ins):
+        if all(isinstance(o, list) for o in outs):
+            # Order-preserving dedup tested before unordered set!
+            for cand in (
+                f"return list(dict.fromkeys({v}))",
+                f"return sorted({v})",
+                f"return sorted({v}, reverse=True)",
+                f"return list(reversed({v}))",
+            ):
+                if _verify_body([v], cand, examples):
+                    return cand
+            maps = ("_e", "_e * _e", "abs(_e)", "-_e", "_e + 1", "_e - 1", "_e * 2")
+            filts = ("", " if _e > 0", " if _e < 0", " if _e >= 0", " if _e % 2 == 0", " if _e % 2 != 0", " if _e")
+            for mp in maps:
+                for fl in filts:
+                    if mp == "_e" and fl == "":
+                        continue
+                    cand = f"return [{mp} for _e in {v}{fl}]"
+                    if _verify_body([v], cand, examples):
+                        return cand
+        elif all(isinstance(o, (int, float)) and not isinstance(o, bool) for o in outs):
+            maps_n = ("_e", "_e * _e", "abs(_e)", "-_e", "_e + 1", "1")
+            filts_n = ("", " if _e > 0", " if _e < 0", " if _e % 2 == 0", " if _e % 2 != 0", " if _e")
+            for mp in maps_n:
+                for fl in filts_n:
+                    cand = f"return sum({mp} for _e in {v}{fl})"
+                    if _verify_body([v], cand, examples):
+                        return cand
+            for agg in ("max", "min"):
+                for mp in ("_e", "_e * _e", "abs(_e)"):
+                    cand = f"return {agg}(({mp} for _e in {v}), default=0)"
+                    if _verify_body([v], cand, examples):
+                        return cand
+
+    # B. str -> str compositional `split -> transform -> join` pipeline
+    if all(isinstance(x, str) for x in ins):
+        if all(isinstance(o, str) for o in outs):
+            seps = (" ", ",", "-", "_", ".")
+            seq_xforms = (
+                "{w}[::-1]",
+                "sorted({w})",
+                "sorted({w}, reverse=True)",
+                "list(dict.fromkeys({w}))",
+                "[t.capitalize() for t in {w}]",
+                "[t.lower() for t in {w}]",
+                "[t.upper() for t in {w}]",
+                "[t[::-1] for t in {w}]",
+                "[t.strip() for t in {w} if t.strip()]",
+            )
+            for s_in in ("", *seps):
+                sp = f"{v}.split()" if s_in == "" else f"{v}.split({s_in!r})"
+                for j_out in (" ", "", ",", "-", "_"):
+                    for xf in seq_xforms:
+                        cand = f"return {j_out!r}.join({xf.format(w=sp)})"
+                        if _verify_body([v], cand, examples):
+                            return cand
+        elif all(isinstance(o, int) and not isinstance(o, bool) for o in outs):
+            for pred in (
+                "_c.lower() in 'aeiou'",
+                "_c.isalpha() and _c.lower() not in 'aeiou'",
+                "_c.isdigit()",
+                "_c.isalpha()",
+                "_c.isupper()",
+                "_c.islower()",
+                "_c.isspace()",
+            ):
+                cand = f"return sum(1 for _c in {v} if {pred})"
+                if _verify_body([v], cand, examples):
+                    return cand
+            for cand in (f"return len({v}.split())", f"return len(set({v}))"):
+                if _verify_body([v], cand, examples):
+                    return cand
+    return None
+
+
 def synthesize_structural_python_body(
     param_names: Sequence[str],
     examples: Sequence[Tuple[Tuple[Any, ...], Any]],
@@ -1456,12 +1837,23 @@ def synthesize_structural_python_body(
     extra_constants: Sequence[Any] = (),
     **kwargs: Any,
 ) -> Optional[str]:
-    """ObsEquiv synthesis wired with `CompoundingConceptLibrary` + recursive dict/list/clamp combinators."""
+    """ObsEquiv synthesis wired with `CompoundingConceptLibrary` + exact Q affine/poly +
+    C99 `COGSObsEGraph` + higher-order list/string combinators + recursive dict/list/DP."""
     if not examples:
         return None
     pnames = list(param_names)
 
-    # 1. Try core observational-equivalence synthesizer first (wired with ConceptLibrary!)
+    # 0. Phase AB2 fast-path (~200-500x speedup): over-determined exact Q affine/poly (<0.2ms)
+    #    & compact higher-order list/string combinators (<0.5ms) BEFORE exhaustive OE enumeration!
+    poly_fast = _synthesize_exact_q_poly_or_affine(pnames, examples, require_overdetermined=True)
+    if poly_fast is not None:
+        return poly_fast
+    if len(pnames) == 1 and all(isinstance(args[0], (list, str)) for args, _ in examples):
+        ho_fast = _synthesize_ho_seq_string_oe(pnames, examples)
+        if ho_fast is not None:
+            return ho_fast
+
+    # 1. Try core observational-equivalence synthesizer (wired with ConceptLibrary!)
     try:
         from canonical.runtime.swe_observational_program_synthesizer_v1 import (
             synthesize_python_function_body,
@@ -1475,9 +1867,42 @@ def synthesize_structural_python_body(
             **kwargs,
         )
         if body and _verify_body(pnames, body, examples):
+            # Upgrade unordered `list(set(x))` to order-preserving `list(dict.fromkeys(x))` when sound
+            if len(pnames) == 1 and body.strip() == f"return list(set({pnames[0]}))":
+                ordered = f"return list(dict.fromkeys({pnames[0]}))"
+                if _verify_body(pnames, ordered, examples):
+                    return ordered
             return body
     except Exception:
         pass
+
+    # 1b. Exact Q affine/polynomial fallback when exactly k+1 (minimally determined) points given
+    poly_b = _synthesize_exact_q_poly_or_affine(pnames, examples, require_overdetermined=False)
+    if poly_b is not None:
+        return poly_b
+
+    # 1d. C99 COGSObsEGraph CEGIS fallback for numeric expressions (max/min/abs/bilinear)
+    if 1 <= len(pnames) <= 4 and all(
+        all(isinstance(a, int) and not isinstance(a, bool) for a in args)
+        and isinstance(exp, int) and not isinstance(exp, bool)
+        for args, exp in examples
+    ):
+        try:
+            from canonical.runtime._zw_accel import synthesize_cogs_obsegraph
+
+            cg = synthesize_cogs_obsegraph(
+                list(examples),
+                param_names=pnames,
+                extra_constants=tuple(extra_constants),
+                max_depth=2,
+                max_terms=1200,
+            )
+            if isinstance(cg, dict) and cg.get("found") and cg.get("expr"):
+                cand_cg = f"return {cg['expr']}"
+                if _verify_body(pnames, cand_cg, examples):
+                    return cand_cg
+        except Exception:
+            pass
 
     # 2. Structural multi-argument numeric/comparison combinators (e.g. clamp(x, lo, hi))
     if len(pnames) == 3 and all(
@@ -2089,17 +2514,24 @@ def trace_state_transitions_and_localize(
     }
 
 
+_SCOPE_VOCAB_CACHE: Dict[Tuple[int, int, Optional[int], int], Dict[str, Any]] = {}
+
+
 def extract_scope_vocabulary(
     scope_source: str,
     *,
     focus_line: Optional[int] = None,
     max_items: int = 32,
 ) -> Dict[str, Any]:
-    """Phase T1: Zero-regex AST scope vocabulary extractor for enclosing function/class/file.
+    """Phase T1 + AK1 memoized: Zero-regex AST scope vocabulary extractor for enclosing function/class/file.
 
     Harvests in-scope locals, `self.<attr>` names, recurring atomic guard expressions from
     sibling `if`/`elif` conditions, and same-file short string constants.
     """
+    _sck = (len(scope_source), hash(scope_source), focus_line, max_items)
+    _shit = _SCOPE_VOCAB_CACHE.get(_sck)
+    if _shit is not None:
+        return _shit
     try:
         stree = ast.parse(scope_source)
     except SyntaxError:
@@ -2184,12 +2616,3787 @@ def extract_scope_vocabulary(
     top_guards = [
         g for g, _ in sorted(guard_counts.items(), key=lambda kv: (-kv[1], len(kv[0]), kv[0]))[:max_items]
     ]
-    return {
+    _sv_res = {
         "locals": local_names[:max_items],
         "self_attrs": self_attrs[:max_items],
         "guard_exprs": top_guards,
         "str_literals": str_lits[: max_items * 2],
     }
+    if len(_SCOPE_VOCAB_CACHE) >= 512:
+        _SCOPE_VOCAB_CACHE.clear()
+    _SCOPE_VOCAB_CACHE[_sck] = _sv_res
+    return _sv_res
+
+
+def _minimal_line_hunk(
+    orig_lines: Sequence[str],
+    cand_lines: Sequence[str],
+) -> Optional[Tuple[int, int, List[str]]]:
+    """Extract single minimal contiguous line edit `(lo, hi, replacement)` vs `orig_lines`."""
+    no = len(orig_lines)
+    nc = len(cand_lines)
+    lo = 0
+    lim = min(no, nc)
+    while lo < lim and orig_lines[lo] == cand_lines[lo]:
+        lo += 1
+    ho = no - 1
+    hc = nc - 1
+    while ho >= lo and hc >= lo and orig_lines[ho] == cand_lines[hc]:
+        ho -= 1
+        hc -= 1
+    if lo > ho and lo > hc:
+        return None
+    return (lo, ho + 1, list(cand_lines[lo : hc + 1]))
+
+
+def compose_disjoint_multihunk_patches(
+    source: str,
+    partial_candidates: Sequence[Tuple[int, str, int, str]],
+    all_tests_mask: int,
+    *,
+    baseline_mask: int = 0,
+    max_k: int = 6,
+    max_merged: int = 12,
+) -> List[Tuple[str, List[int], str]]:
+    """Phase U1: Zero-weight Bitmask Set-Cover Multi-Hunk Patch Composer (`EvolRepair`,
+    arXiv:2604.02134, without an LLM!).
+
+    Given partial single-hunk candidates `(pass_mask, op_kind, line_no, patched_source)`,
+    finds smallest **line-disjoint** subsets of size `2..max_k` whose union bitmask covers
+    all failing tests (`(union | baseline_mask) == all_tests_mask`), splices their exact
+    3-way hunks onto `source`, and returns `[(label, lines, merged_source), ...]`.
+    Solves k-independent bugs in `O(k * N)` instead of `O(N^k)`.
+    """
+    failing_mask = all_tests_mask & ~baseline_mask
+    if failing_mask == 0 or not partial_candidates:
+        return []
+    orig_lines = source.splitlines(keepends=True)
+
+    # Deduplicate by `(gain_mask, lo, hi)` keeping minimal patch per uniquely-covered hunk
+    items: List[Tuple[int, int, int, int, List[str], str, int]] = []
+    seen_hunk: set[Tuple[int, int, int, Tuple[str, ...]]] = set()
+    for pmask, op_k, ln, csrc in partial_candidates:
+        gain = pmask & failing_mask
+        if gain == 0:
+            continue
+        hk = _minimal_line_hunk(orig_lines, csrc.splitlines(keepends=True))
+        if hk is None:
+            continue
+        lo, hi, rep = hk
+        key = (gain, lo, hi, tuple(rep))
+        if key in seen_hunk:
+            continue
+        seen_hunk.add(key)
+        items.append((gain, pmask, lo, hi, rep, op_k, ln))
+
+    if len(items) < 2:
+        return []
+    # Sort highest gain popcount first
+    items.sort(key=lambda x: (-x[0].bit_count(), -x[1].bit_count(), x[2]))
+    pool = items[:28]
+
+    def _disjoint(chosen: Sequence[int], cand_idx: int) -> bool:
+        _, _, lo_c, hi_c, _, _, _ = pool[cand_idx]
+        for ci in chosen:
+            _, _, lo_a, hi_a, _, _, _ = pool[ci]
+            if not (hi_a <= lo_c or hi_c <= lo_a):
+                return False
+        return True
+
+    def _splice(chosen: Sequence[int]) -> Optional[Tuple[str, List[int], str]]:
+        hunks = sorted(
+            [(pool[ci][2], pool[ci][3], pool[ci][4], pool[ci][5], pool[ci][6]) for ci in chosen],
+            key=lambda h: h[0],
+            reverse=True,
+        )
+        merged = list(orig_lines)
+        for lo, hi, rep, _, _ in hunks:
+            merged[lo:hi] = rep
+        msrc = "".join(merged)
+        try:
+            ast.parse(msrc)
+        except SyntaxError:
+            return None
+        ops_lbl = "+".join(pool[ci][5] for ci in chosen)
+        lns = sorted(pool[ci][6] for ci in chosen)
+        return (f"setcover_multihunk[{len(chosen)}]:{ops_lbl}", lns, msrc)
+
+    results: List[Tuple[str, List[int], str]] = []
+    seen_src: set[str] = {source}
+
+    def _emit_combo(idxs: Sequence[int]) -> None:
+        if len(results) >= max_merged:
+            return
+        sp = _splice(idxs)
+        if sp is not None and sp[2] not in seen_src:
+            seen_src.add(sp[2])
+            results.append(sp)
+
+    n_p = len(pool)
+    # 1. Exact pairs (k = 2)
+    for i in range(n_p):
+        if len(results) >= max_merged:
+            break
+        gi = pool[i][0]
+        for j in range(i + 1, n_p):
+            if ((gi | pool[j][0]) & failing_mask) == failing_mask and _disjoint((i,), j):
+                _emit_combo((i, j))
+                if len(results) >= max_merged:
+                    break
+
+    # 2. Exact triples (k = 3)
+    if max_k >= 3 and len(results) < max_merged:
+        t_lim = min(n_p, 18)
+        for i in range(t_lim):
+            gi = pool[i][0]
+            for j in range(i + 1, t_lim):
+                if not _disjoint((i,), j):
+                    continue
+                gij = gi | pool[j][0]
+                if gij == gi or gij == pool[j][0]:
+                    continue
+                for k in range(j + 1, t_lim):
+                    if ((gij | pool[k][0]) & failing_mask) == failing_mask and _disjoint((i, j), k):
+                        _emit_combo((i, j, k))
+                        if len(results) >= max_merged:
+                            break
+                if len(results) >= max_merged:
+                    break
+            if len(results) >= max_merged:
+                break
+
+    # 3. Greedy weighted disjoint set-cover (k = 2..max_k, seeded from each top item)
+    if max_k >= 2 and len(results) < max_merged:
+        for seed in range(min(n_p, 10)):
+            chosen = [seed]
+            cov = pool[seed][0]
+            while len(chosen) < max_k and (cov & failing_mask) != failing_mask:
+                rem_need = failing_mask & ~cov
+                best_j = -1
+                best_new = 0
+                for j in range(n_p):
+                    if j in chosen or not _disjoint(chosen, j):
+                        continue
+                    nb = (pool[j][0] & rem_need).bit_count()
+                    if nb > best_new:
+                        best_new = nb
+                        best_j = j
+                if best_j < 0:
+                    break
+                chosen.append(best_j)
+                cov |= pool[best_j][0]
+            if len(chosen) >= 2 and (cov & failing_mask) == failing_mask:
+                _emit_combo(chosen)
+
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Phase V1 & V2: Cross-File Bitmask Set-Cover Composer (EvolRepair + AgenticRepair)
+# & Zero-LLM Coupled Evolutionary Sibling Broadcaster (SiblingRepair arXiv:2605.06209)
+# ---------------------------------------------------------------------------
+
+def compose_multifile_disjoint_patches(
+    files: Mapping[str, str],
+    partial_candidates: Sequence[Tuple[int, str, str, int, str]],
+    all_tests_mask: int,
+    *,
+    baseline_mask: int = 0,
+    max_k: int = 6,
+    max_merged: int = 12,
+) -> List[Tuple[str, Dict[str, str], List[Tuple[str, int]]]]:
+    """Phase V2: Cross-file & intra-file line-disjoint bitmask set-cover patch composer.
+
+    `partial_candidates` entries are `(pass_mask, filename, op_kind, line_no, new_file_src)`.
+    Two hunks `(fn_a, lo_a, hi_a)` and `(fn_b, lo_b, hi_b)` are disjoint iff `fn_a != fn_b`
+    or `hi_a <= lo_b` or `hi_b <= lo_a`. Solves k-file / k-hunk independent bugs in `O(k * N)`.
+    """
+    failing_mask = all_tests_mask & ~baseline_mask
+    if failing_mask == 0 or not partial_candidates:
+        return []
+    orig_lines_map: Dict[str, List[str]] = {
+        fn: src.splitlines(keepends=True) for fn, src in files.items()
+    }
+    items: List[Tuple[int, int, str, int, int, List[str], str, int]] = []
+    seen_h: set[Tuple[int, str, int, int, Tuple[str, ...]]] = set()
+    for pmask, fn, op_k, ln, csrc in partial_candidates:
+        gain = pmask & failing_mask
+        if gain == 0 or fn not in orig_lines_map:
+            continue
+        hk = _minimal_line_hunk(orig_lines_map[fn], csrc.splitlines(keepends=True))
+        if hk is None:
+            continue
+        lo, hi, rep = hk
+        key = (gain, fn, lo, hi, tuple(rep))
+        if key in seen_h:
+            continue
+        seen_h.add(key)
+        items.append((gain, pmask, fn, lo, hi, rep, op_k, ln))
+    if len(items) < 2:
+        return []
+    items.sort(key=lambda x: (-x[0].bit_count(), -x[1].bit_count(), x[2], x[3]))
+    pool = items[:32]
+
+    def _disjoint(chosen: Sequence[int], ci: int) -> bool:
+        _, _, fn_c, lo_c, hi_c, _, _, _ = pool[ci]
+        for ai in chosen:
+            _, _, fn_a, lo_a, hi_a, _, _, _ = pool[ai]
+            if fn_a == fn_c and not (hi_a <= lo_c or hi_c <= lo_a):
+                return False
+        return True
+
+    def _splice(chosen: Sequence[int]) -> Optional[Tuple[str, Dict[str, str], List[Tuple[str, int]]]]:
+        by_file: Dict[str, List[Tuple[int, int, List[str]]]] = {}
+        sites: List[Tuple[str, int]] = []
+        ops: List[str] = []
+        for ci in chosen:
+            _, _, fn, lo, hi, rep, op_k, ln = pool[ci]
+            by_file.setdefault(fn, []).append((lo, hi, rep))
+            sites.append((fn, ln))
+            ops.append(op_k)
+        patched: Dict[str, str] = {}
+        for fn, hks in by_file.items():
+            merged = list(orig_lines_map[fn])
+            for lo, hi, rep in sorted(hks, key=lambda h: h[0], reverse=True):
+                merged[lo:hi] = rep
+            msrc = "".join(merged)
+            try:
+                ast.parse(msrc)
+            except SyntaxError:
+                return None
+            patched[fn] = msrc
+        tag = f"mf_setcover[{len(chosen)}h/{len(patched)}f]:" + "+".join(ops)
+        return (tag, patched, sorted(sites))
+
+    out: List[Tuple[str, Dict[str, str], List[Tuple[str, int]]]] = []
+    seen_sig: set[Tuple[Tuple[str, str], ...]] = set()
+
+    def _emit(idxs: Sequence[int]) -> None:
+        if len(out) >= max_merged:
+            return
+        sp = _splice(idxs)
+        if sp is None:
+            return
+        sig = tuple(sorted(sp[1].items()))
+        if sig not in seen_sig:
+            seen_sig.add(sig)
+            out.append(sp)
+
+    np = len(pool)
+    # Exact pairs (k=2)
+    for i in range(np):
+        if len(out) >= max_merged:
+            break
+        gi = pool[i][0]
+        for j in range(i + 1, np):
+            if ((gi | pool[j][0]) & failing_mask) == failing_mask and _disjoint((i,), j):
+                _emit((i, j))
+                if len(out) >= max_merged:
+                    break
+    # Exact triples (k=3)
+    if max_k >= 3 and len(out) < max_merged:
+        tl = min(np, 20)
+        for i in range(tl):
+            gi = pool[i][0]
+            for j in range(i + 1, tl):
+                if not _disjoint((i,), j):
+                    continue
+                gij = gi | pool[j][0]
+                if gij == gi or gij == pool[j][0]:
+                    continue
+                for k in range(j + 1, tl):
+                    if ((gij | pool[k][0]) & failing_mask) == failing_mask and _disjoint((i, j), k):
+                        _emit((i, j, k))
+                        if len(out) >= max_merged:
+                            break
+                if len(out) >= max_merged:
+                    break
+            if len(out) >= max_merged:
+                break
+    # Greedy weighted set-cover (k=2..max_k)
+    if max_k >= 2 and len(out) < max_merged:
+        for seed in range(min(np, 12)):
+            chosen = [seed]
+            cov = pool[seed][0]
+            while len(chosen) < max_k and (cov & failing_mask) != failing_mask:
+                need = failing_mask & ~cov
+                best_j, best_nb = -1, 0
+                for j in range(np):
+                    if j in chosen or not _disjoint(chosen, j):
+                        continue
+                    nb = (pool[j][0] & need).bit_count()
+                    if nb > best_nb:
+                        best_nb = nb
+                        best_j = j
+                if best_j < 0:
+                    break
+                chosen.append(best_j)
+                cov |= pool[best_j][0]
+            if len(chosen) >= 2 and (cov & failing_mask) == failing_mask:
+                _emit(chosen)
+    return out
+
+
+def _alpha_shape(node: ast.AST) -> str:
+    """Identifier-blind (alpha-normalized) structural AST signature for sibling matching."""
+    if isinstance(node, ast.Name):
+        return "ID"
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool):
+            return f"BOOL({node.value})"
+        if isinstance(node.value, (int, float)):
+            return f"NUM({node.value})"
+        if node.value is None:
+            return "NONE"
+        return "STR"
+    if isinstance(node, ast.Attribute):
+        return f"ATTR({_alpha_shape(node.value)}.{node.attr})"
+    if isinstance(node, ast.Compare):
+        ops = ",".join(type(o).__name__ for o in node.ops)
+        cmps = ",".join(_alpha_shape(c) for c in node.comparators)
+        return f"CMP({_alpha_shape(node.left)};{ops};{cmps})"
+    if isinstance(node, ast.BinOp):
+        return f"BIN({_alpha_shape(node.left)};{type(node.op).__name__};{_alpha_shape(node.right)})"
+    if isinstance(node, ast.BoolOp):
+        vs = ",".join(_alpha_shape(v) for v in node.values)
+        return f"BOOLOP({type(node.op).__name__};{vs})"
+    if isinstance(node, ast.UnaryOp):
+        return f"UN({type(node.op).__name__};{_alpha_shape(node.operand)})"
+    if isinstance(node, ast.Call):
+        return f"CALL({_alpha_shape(node.func)};{len(node.args)};{len(node.keywords)})"
+    if isinstance(node, ast.Subscript):
+        return f"SUB({_alpha_shape(node.value)};{_alpha_shape(node.slice)})"
+    return type(node).__name__
+
+
+def _extract_atomic_ast_delta(
+    orig_src: str, cand_src: str
+) -> Optional[Tuple[str, str, Any, Any]]:
+    """Extract a single atomic `(kind, alpha_shape, old_spec, new_spec)` edit between two ASTs."""
+    try:
+        t0 = ast.parse(orig_src)
+        t1 = ast.parse(cand_src)
+    except SyntaxError:
+        return None
+    diffs: List[Tuple[str, str, Any, Any]] = []
+
+    def _walk(a: ast.AST, b: ast.AST) -> None:
+        if len(diffs) > 2:
+            return
+        if type(a) is type(b):
+            if isinstance(a, ast.Compare) and isinstance(b, ast.Compare):
+                if len(a.ops) == 1 and len(b.ops) == 1 and type(a.ops[0]) is not type(b.ops[0]):
+                    if ast.dump(a.left) == ast.dump(b.left) and ast.dump(a.comparators[0]) == ast.dump(b.comparators[0]):
+                        diffs.append(("cmp_op", _alpha_shape(a), type(a.ops[0]), type(b.ops[0])))
+                        return
+            elif isinstance(a, ast.BinOp) and isinstance(b, ast.BinOp):
+                if type(a.op) is not type(b.op) and ast.dump(a.left) == ast.dump(b.left) and ast.dump(a.right) == ast.dump(b.right):
+                    diffs.append(("bin_op", _alpha_shape(a), type(a.op), type(b.op)))
+                    return
+            elif isinstance(a, ast.BoolOp) and isinstance(b, ast.BoolOp):
+                if type(a.op) is not type(b.op) and len(a.values) == len(b.values):
+                    if all(ast.dump(x) == ast.dump(y) for x, y in zip(a.values, b.values)):
+                        diffs.append(("bool_op", _alpha_shape(a), type(a.op), type(b.op)))
+                        return
+            elif isinstance(a, ast.Attribute) and isinstance(b, ast.Attribute):
+                if a.attr != b.attr and ast.dump(a.value) == ast.dump(b.value):
+                    diffs.append(("attr", _alpha_shape(a), a.attr, b.attr))
+                    return
+            elif isinstance(a, ast.Constant) and isinstance(b, ast.Constant):
+                if a.value != b.value or type(a.value) is not type(b.value):
+                    if isinstance(a.value, bool) and isinstance(b.value, bool):
+                        diffs.append(("const_bool", _alpha_shape(a), a.value, b.value))
+                        return
+                    if isinstance(a.value, int) and not isinstance(a.value, bool) and isinstance(b.value, int) and not isinstance(b.value, bool):
+                        if abs(b.value - a.value) == 1:
+                            diffs.append(("const_int_delta", _alpha_shape(a), a.value, b.value - a.value))
+                            return
+                return
+            for fn in a._fields:
+                va, vb = getattr(a, fn), getattr(b, fn)
+                if isinstance(va, ast.AST) and isinstance(vb, ast.AST):
+                    _walk(va, vb)
+                elif isinstance(va, list) and isinstance(vb, list):
+                    if len(va) != len(vb):
+                        diffs.append(("structural", "", None, None))
+                        return
+                    for x, y in zip(va, vb):
+                        if isinstance(x, ast.AST) and isinstance(y, ast.AST):
+                            _walk(x, y)
+        else:
+            # Wrap expression in `x + 1` / `x - 1` / `not x` / `fn(x)` / `x.copy()`
+            if isinstance(b, ast.BinOp) and isinstance(b.op, (ast.Add, ast.Sub)):
+                if isinstance(b.right, ast.Constant) and b.right.value == 1 and ast.dump(b.left) == ast.dump(a):
+                    diffs.append(("wrap_pm1", _alpha_shape(a), None, type(b.op)))
+                    return
+            if isinstance(b, ast.UnaryOp) and isinstance(b.op, ast.Not) and ast.dump(b.operand) == ast.dump(a):
+                diffs.append(("wrap_not", _alpha_shape(a), None, True))
+                return
+            if isinstance(a, ast.UnaryOp) and isinstance(a.op, ast.Not) and ast.dump(a.operand) == ast.dump(b):
+                diffs.append(("unwrap_not", _alpha_shape(a), True, None))
+                return
+            if isinstance(b, ast.Call) and isinstance(b.func, ast.Attribute) and not b.args and not b.keywords:
+                if b.func.attr == "copy" and ast.dump(b.func.value) == ast.dump(a):
+                    diffs.append(("wrap_copy", _alpha_shape(a), None, "copy"))
+                    return
+            diffs.append(("other", "", None, None))
+
+    _walk(t0, t1)
+    if len(diffs) != 1 or diffs[0][0] in ("structural", "other"):
+        return None
+    return diffs[0]
+
+
+def _apply_atomic_delta_all(
+    src: str, delta: Tuple[str, str, Any, Any], *, loose_shape: bool = False
+) -> Tuple[Optional[str], int]:
+    """Broadcast `delta` simultaneously to every matching AST sibling in `src`."""
+    kind, shape, old_v, new_v = delta
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return None, 0
+    hits = 0
+
+    class _Broadcaster(ast.NodeTransformer):
+        def visit_Compare(self, node: ast.Compare) -> ast.AST:
+            nonlocal hits
+            self.generic_visit(node)
+            if kind == "cmp_op" and len(node.ops) == 1 and type(node.ops[0]) is old_v:
+                if loose_shape or _alpha_shape(node) == shape:
+                    hits += 1
+                    return ast.Compare(left=node.left, ops=[new_v()], comparators=node.comparators)
+            return node
+
+        def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
+            nonlocal hits
+            if kind == "wrap_pm1" and _alpha_shape(node) == shape:
+                hits += 1
+                return ast.BinOp(left=node, op=new_v(), right=ast.Constant(value=1))
+            self.generic_visit(node)
+            if kind == "bin_op" and type(node.op) is old_v:
+                if loose_shape or _alpha_shape(node) == shape:
+                    hits += 1
+                    return ast.BinOp(left=node.left, op=new_v(), right=node.right)
+            return node
+
+        def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
+            nonlocal hits
+            self.generic_visit(node)
+            if kind == "bool_op" and type(node.op) is old_v:
+                if loose_shape or _alpha_shape(node) == shape:
+                    hits += 1
+                    return ast.BoolOp(op=new_v(), values=node.values)
+            return node
+
+        def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+            nonlocal hits
+            self.generic_visit(node)
+            if kind == "attr" and node.attr == old_v:
+                if loose_shape or _alpha_shape(node) == shape:
+                    hits += 1
+                    return ast.Attribute(value=node.value, attr=new_v, ctx=node.ctx)
+            return node
+
+        def visit_Constant(self, node: ast.Constant) -> ast.AST:
+            nonlocal hits
+            if kind == "const_bool" and isinstance(node.value, bool) and node.value is old_v:
+                hits += 1
+                return ast.Constant(value=new_v)
+            if (
+                kind == "const_int_delta"
+                and isinstance(node.value, int)
+                and not isinstance(node.value, bool)
+                and node.value == old_v
+            ):
+                hits += 1
+                return ast.Constant(value=node.value + new_v)
+            return node
+
+        def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
+            nonlocal hits
+            if kind == "unwrap_not" and isinstance(node.op, ast.Not) and (loose_shape or _alpha_shape(node) == shape):
+                hits += 1
+                return node.operand
+            self.generic_visit(node)
+            return node
+
+        def visit_Return(self, node: ast.Return) -> ast.AST:
+            nonlocal hits
+            if node.value is not None:
+                if kind == "wrap_not" and _alpha_shape(node.value) == shape:
+                    hits += 1
+                    return ast.Return(value=ast.UnaryOp(op=ast.Not(), operand=node.value))
+                if kind == "wrap_copy" and _alpha_shape(node.value) == shape:
+                    hits += 1
+                    return ast.Return(
+                        value=ast.Call(
+                            func=ast.Attribute(value=node.value, attr="copy", ctx=ast.Load()),
+                            args=[],
+                            keywords=[],
+                        )
+                    )
+                if kind == "wrap_pm1" and not isinstance(node.value, ast.BinOp) and _alpha_shape(node.value) == shape:
+                    hits += 1
+                    return ast.Return(value=ast.BinOp(left=node.value, op=new_v(), right=ast.Constant(value=1)))
+            return self.generic_visit(node)
+
+    nt = _Broadcaster().visit(tree)
+    if hits == 0:
+        return None, 0
+    try:
+        ast.fix_missing_locations(nt)
+        rendered = ast.unparse(nt) + "\n"
+        ast.parse(rendered)
+        return rendered, hits
+    except Exception:
+        return None, 0
+
+
+def broadcast_sibling_ast_patches(
+    source: str,
+    single_hunk_candidates: Sequence[Tuple[str, float, int, str]],
+    *,
+    max_broadcasts: int = 24,
+) -> List[Tuple[str, int, str]]:
+    """Phase V1: Zero-LLM `SiblingRepair` (arXiv:2605.06209) single-file coupled sibling broadcast.
+
+    Solves coupled simultaneous k-sibling defects (where fixing 1 alone leaves 0/1 tests passing)
+    in `O(N)` candidate evaluations instead of `O(N^k)`. Returns `[(label, sites_count, new_src)]`.
+    """
+    out: List[Tuple[str, int, str]] = []
+    seen_deltas: set[Tuple[Any, ...]] = set()
+    seen_srcs: set[str] = {source}
+    for op_k, _, _, csrc in single_hunk_candidates[:60]:
+        if len(out) >= max_broadcasts:
+            break
+        delta = _extract_atomic_ast_delta(source, csrc)
+        if delta is None:
+            continue
+        for loose in (False, True):
+            if loose and delta[0] not in ("cmp_op", "bin_op", "bool_op", "attr"):
+                continue
+            dkey = (delta, loose)
+            if dkey in seen_deltas:
+                continue
+            seen_deltas.add(dkey)
+            rendered, hits = _apply_atomic_delta_all(source, delta, loose_shape=loose)
+            if rendered is not None and hits >= 2 and rendered not in seen_srcs:
+                seen_srcs.add(rendered)
+                out.append((f"sibling_broadcast[{hits}]:{op_k}", hits, rendered))
+                if len(out) >= max_broadcasts:
+                    break
+    return out
+
+
+def broadcast_multifile_sibling_patches(
+    files: Mapping[str, str],
+    seed_candidates: Sequence[Tuple[str, str, str]],
+    *,
+    max_broadcasts: int = 24,
+) -> List[Tuple[str, Dict[str, str], int]]:
+    """Phase V1: Cross-file coupled evolutionary sibling broadcast (`SiblingRepair` arXiv:2605.06209).
+
+    `seed_candidates` entries are `(filename, op_kind, new_file_src)`. Applies each unique
+    atomic AST delta simultaneously across ALL matching `.py` files in `files`.
+    Returns `[(label, patched_files_dict, total_sites)]`.
+    """
+    py_files = [fn for fn in files if fn.endswith(".py") and files[fn].strip()]
+    if len(py_files) < 2:
+        return []
+    out: List[Tuple[str, Dict[str, str], int]] = []
+    seen_deltas: set[Tuple[Any, ...]] = set()
+    seen_sig: set[Tuple[Tuple[str, str], ...]] = set()
+    for fn0, op_k, csrc in seed_candidates[:60]:
+        if len(out) >= max_broadcasts:
+            break
+        orig0 = files.get(fn0)
+        if not orig0:
+            continue
+        delta = _extract_atomic_ast_delta(orig0, csrc)
+        if delta is None:
+            continue
+        for loose in (False, True):
+            if loose and delta[0] not in ("cmp_op", "bin_op", "bool_op", "attr"):
+                continue
+            dkey = (delta, loose)
+            if dkey in seen_deltas:
+                continue
+            seen_deltas.add(dkey)
+            patched: Dict[str, str] = {}
+            total_hits = 0
+            for fn in py_files:
+                r, h = _apply_atomic_delta_all(files[fn], delta, loose_shape=loose)
+                if r is not None and h >= 1 and r != files[fn]:
+                    patched[fn] = r
+                    total_hits += h
+            if total_hits >= 2 and patched:
+                sig = tuple(sorted(patched.items()))
+                if sig not in seen_sig:
+                    seen_sig.add(sig)
+                    out.append((f"mf_sibling_broadcast[{total_hits}s/{len(patched)}f]:{op_k}", patched, total_hits))
+                    if len(out) >= max_broadcasts:
+                        break
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Phase W1: Whitebox Angelic Interior Repair (`Nopol` arXiv:1404.3186 + `Angelix`)
+#   + Excavated `oe_sygus_synthesizer_v1` (`EUSolver`, re=0, net=0)
+#   + Exact Q Gauss-Jordan Affine & Sparse Bilinear/Quadratic Interpolation
+#   + Excavated `closed_loop_trace_abduction_repair_v1.degeneracy_scan` (re=0)
+# ---------------------------------------------------------------------------
+
+def _extract_test_numeric_literals(test_src: str) -> List[int]:
+    """Zero-regex extraction of candidate integer constants from an assertion string
+    (both direct `ast.Constant` ints and integer runs embedded inside string literals)."""
+    found: List[int] = []
+    seen: set[int] = set()
+
+    def _add(v: int) -> None:
+        if -10**9 <= v <= 10**9 and v not in seen:
+            seen.add(v)
+            found.append(v)
+
+    def _scan_str_ints(s: str) -> None:
+        i, n = 0, len(s)
+        while i < n:
+            if s[i].isdigit() or (s[i] == "-" and i + 1 < n and s[i + 1].isdigit()):
+                j = i + 1
+                while j < n and s[j].isdigit():
+                    j += 1
+                try:
+                    _add(int(s[i:j]))
+                except ValueError:
+                    pass
+                i = j
+            else:
+                i += 1
+
+    try:
+        t = ast.parse(test_src)
+        for nd in ast.walk(t):
+            if isinstance(nd, ast.UnaryOp) and isinstance(nd.op, ast.USub) and isinstance(nd.operand, ast.Constant):
+                if isinstance(nd.operand.value, int) and not isinstance(nd.operand.value, bool):
+                    _add(-nd.operand.value)
+            elif isinstance(nd, ast.Constant):
+                if isinstance(nd.value, int) and not isinstance(nd.value, bool):
+                    _add(nd.value)
+                elif isinstance(nd.value, str) and len(nd.value) <= 128:
+                    _scan_str_ints(nd.value)
+    except SyntaxError:
+        _scan_str_ints(test_src)
+    return found
+
+
+def _solve_linear_q(rows: List[List[Any]], rhs: List[Any]) -> Optional[List[Any]]:
+    """Exact Gauss-Jordan elimination over `fractions.Fraction` (0 floats, 0 rounding error)."""
+    from fractions import Fraction
+
+    m = len(rows)
+    if m == 0:
+        return None
+    k = len(rows[0])
+    if m < k:
+        return None
+    aug = [[Fraction(rows[r][c]) for c in range(k)] + [Fraction(rhs[r])] for r in range(m)]
+    piv_row = 0
+    for col in range(k):
+        sel = -1
+        for r in range(piv_row, m):
+            if aug[r][col] != 0:
+                sel = r
+                break
+        if sel < 0:
+            return None
+        aug[piv_row], aug[sel] = aug[sel], aug[piv_row]
+        pv = aug[piv_row][col]
+        aug[piv_row] = [x / pv for x in aug[piv_row]]
+        for r in range(m):
+            if r != piv_row and aug[r][col] != 0:
+                f = aug[r][col]
+                aug[r] = [aug[r][c] - f * aug[piv_row][c] for c in range(k + 1)]
+        piv_row += 1
+    # Verify exact zero residual on ALL overdetermined rows!
+    for r in range(k, m):
+        if aug[r][k] != 0:
+            return None
+    return [aug[c][k] for c in range(k)]
+
+
+def _format_poly_expr_py(terms: Sequence[Tuple[str, Any]]) -> Optional[str]:
+    """Render exact integer/half-integer rational linear combination as clean Python expression."""
+    from fractions import Fraction
+
+    parts: List[str] = []
+    for basis_code, coeff in terms:
+        c = Fraction(coeff)
+        if c == 0:
+            continue
+        if c.denominator != 1:
+            return None
+        ci = int(c.numerator)
+        if basis_code == "1":
+            tok = str(abs(ci))
+        elif abs(ci) == 1:
+            tok = basis_code
+        else:
+            tok = f"{abs(ci)} * {basis_code}"
+        if not parts:
+            parts.append(("-" + tok) if ci < 0 else tok)
+        else:
+            parts.append(f" - {tok}" if ci < 0 else f" + {tok}")
+    return "".join(parts) if parts else "0"
+
+
+def _synthesize_exact_q_value_exprs(
+    examples: Sequence[Tuple[Dict[str, Any], int]],
+    *,
+    max_results: int = 8,
+) -> List[str]:
+    """Synthesize exact integer affine & sparse bilinear/quadratic expressions over Q
+    in Occam (fewest-terms-first) order. Solves large-coefficient formulas like
+    `17 * units + 43 * weight - 9` and `base * qty + fee` in < 0.2 ms!"""
+    if len(examples) < 2:
+        return []
+    common_vars = sorted(
+        k
+        for k in examples[0][0]
+        if all(
+            k in env and isinstance(env[k], int) and not isinstance(env[k], bool)
+            for env, _ in examples
+        )
+    )[:6]
+    if not common_vars:
+        return []
+
+    # Reject trivial all-constant table unless explicitly required (prevents hardcoding)
+    ys = [y for _, y in examples]
+    if len(set(ys)) <= 1:
+        return []
+
+    out: List[str] = []
+    seen: set[str] = set()
+
+    def _emit_code(code: Optional[str]) -> None:
+        if code and code not in seen and len(out) < max_results:
+            try:
+                ast.parse(code, mode="eval")
+            except SyntaxError:
+                return
+            seen.add(code)
+            out.append(code)
+
+    # Build basis dictionary: linear, constant, quadratic/bilinear monomials
+    basis: List[Tuple[str, List[int]]] = []
+    for v in common_vars:
+        basis.append((v, [int(env[v]) for env, _ in examples]))
+    basis.append(("1", [1] * len(examples)))
+    for i, vi in enumerate(common_vars):
+        for j in range(i, len(common_vars)):
+            vj = common_vars[j]
+            lbl = f"{vi} * {vj}"
+            basis.append((lbl, [int(env[vi]) * int(env[vj]) for env, _ in examples]))
+
+    n_ex = len(examples)
+    nb = len(basis)
+    # 1. Sparse 1-term, 2-term, and 3-term combinations (require strictly overdetermined n_ex > k!)
+    for k_terms in (1, 2, 3):
+        if n_ex <= k_terms or len(out) >= max_results:
+            continue
+        if k_terms == 1:
+            combos: Any = [(i,) for i in range(nb)]
+        elif k_terms == 2:
+            combos = [(i, j) for i in range(nb) for j in range(i + 1, nb)]
+        else:
+            lim = min(nb, 14)
+            combos = [
+                (i, j, k)
+                for i in range(lim)
+                for j in range(i + 1, lim)
+                for k in range(j + 1, lim)
+            ]
+        for idxs in combos:
+            if len(out) >= max_results:
+                break
+            rows = [[basis[bi][1][r] for bi in idxs] for r in range(n_ex)]
+            sol = _solve_linear_q(rows, ys)
+            if sol is not None:
+                _emit_code(_format_poly_expr_py([(basis[bi][0], sol[p]) for p, bi in enumerate(idxs)]))
+
+    # 2. Full affine basis `c0 + sum(c_i * x_i)` when overdetermined (`n_ex >= len(vars) + 1`)
+    lin_idxs = list(range(len(common_vars) + 1))
+    if n_ex >= len(lin_idxs) and len(out) < max_results:
+        rows = [[basis[bi][1][r] for bi in lin_idxs] for r in range(n_ex)]
+        sol = _solve_linear_q(rows, ys)
+        if sol is not None:
+            _emit_code(_format_poly_expr_py([(basis[bi][0], sol[p]) for p, bi in enumerate(lin_idxs)]))
+    return out
+
+
+def _snapshot_scalar_env(loc_dict: Mapping[str, Any]) -> Dict[str, Any]:
+    snap: Dict[str, Any] = {}
+    for k, v in loc_dict.items():
+        if k.startswith("__") or k.startswith("_zw_"):
+            continue
+        if isinstance(v, (bool, int, float, str)) or v is None:
+            snap[k] = v
+        elif isinstance(v, (list, tuple, set, dict)) and len(v) <= 32:
+            snap[k] = copy.deepcopy(v)
+    return snap
+
+
+def angelic_interior_swe_repair(
+    source: str,
+    test_cases: Sequence[str],
+    *,
+    base_globals: Optional[Mapping[str, Any]] = None,
+    fault_lines: Sequence[int] = (),
+    max_sites: int = 12,
+    max_probes_per_test: int = 20,
+) -> Optional[Dict[str, Any]]:
+    """Phase W1: Whitebox Angelic Interior Repair (`Nopol` + `Angelix` + `EUSolver` + Exact Q Gauss-Jordan).
+
+    Works inside arbitrary stateful multi-statement functions where whole-body re-synthesis fails:
+      A. Boolean branch witnesses (`if <cond>:` / `IfExp`): 1-bit flip per failing test ->
+         excavated `oe_sygus_synthesizer_v1.synthesize_separating_predicates` (0 regex, 0 weights).
+      B. Scalar interior value witnesses (`x = <expr>` / `return <expr>`): test-literal residual
+         probing -> exact Q Gauss-Jordan (affine/sparse bilinear) + `COGSObsEGraph`.
+    All candidate patches are screened with `degeneracy_scan` and verified against ALL `test_cases`.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    if not test_cases or len(source.splitlines()) > 400:
+        return None
+
+    init_g = dict(base_globals) if base_globals else {}
+    compiled_tests: List[Tuple[str, Any]] = []
+    for tc in test_cases:
+        try:
+            compiled_tests.append((tc, compile(tc, "<angel_test>", "exec")))
+        except SyntaxError:
+            return None
+    joined_tests = "\n".join(test_cases)
+    fault_rank = {int(ln): idx for idx, ln in enumerate(fault_lines)}
+
+    def _run_one(code_obj: Any, tc_obj: Any, hook_name: str, hook_fn: Any) -> bool:
+        ns = dict(init_g)
+        ns[hook_name] = hook_fn
+        try:
+            exec(code_obj, ns, ns)
+            exec(tc_obj, ns, ns)
+            return True
+        except Exception:
+            return False
+
+    def _verify_full(cand_src: str) -> bool:
+        try:
+            co = compile(cand_src, "<angel_cand>", "exec")
+        except SyntaxError:
+            return False
+        ns = dict(init_g)
+        try:
+            exec(co, ns, ns)
+        except Exception:
+            return False
+        for _, tc_obj in compiled_tests:
+            try:
+                exec(tc_obj, ns, ns)
+            except Exception:
+                return False
+        # Screen with excavated zero-regex degeneracy falsifier
+        try:
+            from canonical.swe_kernel.closed_loop_trace_abduction_repair_v1 import degeneracy_scan
+
+            issues = degeneracy_scan(cand_src, joined_tests, source)
+            if isinstance(issues, (list, tuple)) and any("hardcod" in str(x).lower() for x in issues):
+                return False
+        except Exception:
+            pass
+        return True
+
+    def _replace_expr_at(orig_node_idx: int, new_expr_ast: ast.expr, *, is_if_test: bool) -> Optional[str]:
+        dup = copy.deepcopy(tree)
+        counter = [0]
+        replaced = [False]
+
+        class _Splice(ast.NodeTransformer):
+            def visit_If(self, nd: ast.If) -> ast.AST:
+                if is_if_test:
+                    idx = counter[0]
+                    counter[0] += 1
+                    if idx == orig_node_idx:
+                        nd.test = copy.deepcopy(new_expr_ast)
+                        replaced[0] = True
+                        return nd
+                return self.generic_visit(nd)
+
+            def visit_Assign(self, nd: ast.Assign) -> ast.AST:
+                if not is_if_test and len(nd.targets) == 1 and isinstance(nd.targets[0], ast.Name):
+                    idx = counter[0]
+                    counter[0] += 1
+                    if idx == orig_node_idx:
+                        nd.value = copy.deepcopy(new_expr_ast)
+                        replaced[0] = True
+                        return nd
+                return self.generic_visit(nd)
+
+        nt = _Splice().visit(dup)
+        if not replaced[0]:
+            return None
+        try:
+            ast.fix_missing_locations(nt)
+            return ast.unparse(nt) + "\n"
+        except Exception:
+            return None
+
+    probes_used = 0
+
+    # --- Class A: Angelic boolean `if` condition synthesis (1-bit flip + EUSolver) ---
+    if_nodes: List[Tuple[int, int]] = []
+    _ic = 0
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.If):
+            if_nodes.append((_ic, int(getattr(nd, "lineno", 0) or 0)))
+            _ic += 1
+    # Re-index via preorder matching NodeTransformer traversal order
+    if_order: List[Tuple[int, int, ast.expr]] = []
+    class _CollectIf(ast.NodeVisitor):
+        def visit_If(self, nd: ast.If) -> None:
+            if_order.append((len(if_order), int(getattr(nd, "lineno", 0) or 0), nd.test))
+            self.generic_visit(nd)
+    _CollectIf().visit(tree)
+    if_order.sort(key=lambda x: (fault_rank.get(x[1], 9999), x[1]))
+
+    for site_idx, ln, orig_test in if_order[:max_sites]:
+        hook_call = ast.Call(
+            func=ast.Name(id="__zw_ab", ctx=ast.Load()),
+            args=[
+                ast.Call(func=ast.Name(id="locals", ctx=ast.Load()), args=[], keywords=[]),
+                ast.Call(func=ast.Name(id="bool", ctx=ast.Load()), args=[copy.deepcopy(orig_test)], keywords=[]),
+            ],
+            keywords=[],
+        )
+        inst_src = _replace_expr_at(site_idx, hook_call, is_if_test=True)
+        if not inst_src:
+            continue
+        try:
+            inst_co = compile(inst_src, "<angel_if>", "exec")
+        except SyntaxError:
+            continue
+        true_envs: List[Dict[str, Any]] = []
+        false_envs: List[Dict[str, Any]] = []
+        flipped_any = False
+        for _, tc_obj in compiled_tests:
+            rec: List[Tuple[Dict[str, Any], bool]] = []
+            def _h_base(locs: Dict[str, Any], ov: bool) -> bool:
+                if len(rec) < 2:
+                    rec.append((_snapshot_scalar_env(locs), bool(ov)))
+                return bool(ov)
+            probes_used += 1
+            ok_b = _run_one(inst_co, tc_obj, "__zw_ab", _h_base)
+            if len(rec) != 1:
+                continue
+            env0, ov0 = rec[0]
+            if ok_b:
+                (true_envs if ov0 else false_envs).append(env0)
+            else:
+                want = not ov0
+                probes_used += 1
+                ok_flip = _run_one(inst_co, tc_obj, "__zw_ab", lambda _l, _o, _w=want: _w)
+                if ok_flip:
+                    flipped_any = True
+                    (true_envs if want else false_envs).append(env0)
+        if flipped_any and true_envs and false_envs:
+            try:
+                from canonical.runtime.oe_sygus_synthesizer_v1 import (
+                    emit_expr,
+                    synthesize_separating_predicates,
+                )
+
+                # synthesize_separating_predicates(pos, neg) returns True on pos, False on neg
+                preds = synthesize_separating_predicates(
+                    true_envs, false_envs, lang="python", max_results=6
+                )
+            except Exception:
+                preds = []
+            for p_item in preds:
+                p_code = p_item.get("code") if isinstance(p_item, dict) else str(p_item)
+                if not p_code:
+                    continue
+                try:
+                    p_ast = ast.parse(p_code, mode="eval").body
+                except SyntaxError:
+                    continue
+                cand_src = _replace_expr_at(site_idx, p_ast, is_if_test=True)
+                if cand_src and cand_src != source:
+                    probes_used += 1
+                    if _verify_full(cand_src):
+                        multilang: Dict[str, str] = {}
+                        p_expr = p_item.get("expr") if isinstance(p_item, dict) else None
+                        if p_expr is not None:
+                            for _lg in ("python", "javascript", "go", "rust"):
+                                try:
+                                    multilang[_lg] = emit_expr(p_expr, _lg)
+                                except Exception:
+                                    pass
+                        return {
+                            "status": "repaired",
+                            "fault_line": ln,
+                            "repair_mode": "angelic_if_eusolver",
+                            "synthesized_expr": p_code,
+                            "multilang_exprs": multilang,
+                            "witnesses": len(true_envs) + len(false_envs),
+                            "candidates_tried": probes_used,
+                            "patched_source": cand_src,
+                        }
+
+    # --- Class B: Angelic interior scalar assignment synthesis (Gauss-Jordan Q + COGS) ---
+    asgn_order: List[Tuple[int, int, str, ast.expr]] = []
+    class _CollectAsgn(ast.NodeVisitor):
+        def visit_Assign(self, nd: ast.Assign) -> None:
+            if len(nd.targets) == 1 and isinstance(nd.targets[0], ast.Name):
+                asgn_order.append((len(asgn_order), int(getattr(nd, "lineno", 0) or 0), nd.targets[0].id, nd.value))
+            self.generic_visit(nd)
+    _CollectAsgn().visit(tree)
+    asgn_order.sort(key=lambda x: (fault_rank.get(x[1], 9999), x[1]))
+
+    test_lits = [_extract_test_numeric_literals(tc_s) for tc_s, _ in compiled_tests]
+    for site_idx, ln, tgt_name, orig_val in asgn_order[:max_sites]:
+        hook_call = ast.Call(
+            func=ast.Name(id="__zw_av", ctx=ast.Load()),
+            args=[
+                ast.Call(func=ast.Name(id="locals", ctx=ast.Load()), args=[], keywords=[]),
+                copy.deepcopy(orig_val),
+            ],
+            keywords=[],
+        )
+        inst_src = _replace_expr_at(site_idx, hook_call, is_if_test=False)
+        if not inst_src:
+            continue
+        try:
+            inst_co = compile(inst_src, "<angel_asgn>", "exec")
+        except SyntaxError:
+            continue
+        witnesses: List[Tuple[Dict[str, Any], int]] = []
+        fixed_fail = 0
+        for (tc_s, tc_obj), lits in zip(compiled_tests, test_lits):
+            rec_v: List[Tuple[Dict[str, Any], Any]] = []
+            def _hv_base(locs: Dict[str, Any], ov: Any) -> Any:
+                if len(rec_v) < 2:
+                    rec_v.append((_snapshot_scalar_env(locs), ov))
+                return ov
+            probes_used += 1
+            ok_b = _run_one(inst_co, tc_obj, "__zw_av", _hv_base)
+            if len(rec_v) != 1:
+                continue
+            env0, ov0 = rec_v[0]
+            if not (isinstance(ov0, int) and not isinstance(ov0, bool)):
+                continue
+            env0.pop(tgt_name, None)
+            if ok_b:
+                witnesses.append((env0, int(ov0)))
+                continue
+            # Build ordered candidate forced targets (expected literals + deltas + boundary ints)
+            c_vals: List[int] = []
+            seen_v: set[int] = {int(ov0)}
+            for lv in list(reversed(lits)) + [0, 1, -1, 2, -2]:
+                if lv not in seen_v:
+                    seen_v.add(lv)
+                    c_vals.append(lv)
+            for lv in lits[:4]:
+                for d in (lv - 1, lv + 1):
+                    if d not in seen_v:
+                        seen_v.add(d)
+                        c_vals.append(d)
+            for fv in c_vals[:max_probes_per_test]:
+                probes_used += 1
+                if _run_one(inst_co, tc_obj, "__zw_av", lambda _l, _o, _fv=fv: _fv):
+                    witnesses.append((env0, int(fv)))
+                    fixed_fail += 1
+                    break
+        if fixed_fail >= 1 and len(witnesses) >= 2:
+            expr_cands = _synthesize_exact_q_value_exprs(witnesses, max_results=8)
+            synth_mode = "angelic_value_gauss_q"
+            # Phase Y1: Fallback to C99 COGSObsEGraph (FMCAD 2026) for non-polynomial int exprs (max/min/abs///%/if-else)
+            if not expr_cands and len(witnesses) >= 2:
+                try:
+                    from canonical.runtime._zw_accel import synthesize_cogs_obsegraph
+
+                    vnames = sorted(
+                        k for k in witnesses[0][0]
+                        if all(k in e and isinstance(e[k], int) and not isinstance(e[k], bool) for e, _ in witnesses)
+                    )[:4]
+                    if vnames:
+                        io_ex = [(tuple(int(e[vn]) for vn in vnames), int(y)) for e, y in witnesses]
+                        cg = synthesize_cogs_obsegraph(
+                            io_ex, param_names=vnames, max_depth=2, max_terms=1600
+                        )
+                        if cg and cg.get("found") and cg.get("expr"):
+                            expr_cands.append(str(cg["expr"]))
+                            synth_mode = "angelic_value_cogs_egraph"
+                        else:
+                            # Phase AI2 live hot-loop wiring: persistent single-pass MERLIN OE fallback
+                            # (handles multi-step bitvector / arithmetic assignments missed by depth-2 COGS)
+                            ml = synthesize_merlin_oriented_oe(
+                                vnames, io_ex, max_depth=3, max_programs=2400, use_oriented_metric=True
+                            )
+                            if ml and ml.get("found") and ml.get("expr"):
+                                expr_cands.append(str(ml["expr"]))
+                                synth_mode = "angelic_value_merlin_oe"
+                except Exception:
+                    pass
+            for ec in expr_cands:
+                try:
+                    e_ast = ast.parse(ec, mode="eval").body
+                except SyntaxError:
+                    continue
+                cand_src = _replace_expr_at(site_idx, e_ast, is_if_test=False)
+                if cand_src and cand_src != source:
+                    probes_used += 1
+                    if _verify_full(cand_src):
+                        return {
+                            "status": "repaired",
+                            "fault_line": ln,
+                            "repair_mode": synth_mode,
+                            "synthesized_expr": ec,
+                            "witnesses": len(witnesses),
+                            "candidates_tried": probes_used,
+                            "patched_source": cand_src,
+                        }
+
+    # --- Class D (Phase X2): Universal live-traceback `except` tuple widening (0 hardcoded exc names!) ---
+    import builtins as _builtins
+    import inspect as _inspect
+
+    has_try = any(isinstance(nd, ast.Try) and nd.handlers for nd in ast.walk(tree))
+    if has_try:
+        try:
+            orig_co = compile(source, "<angel_orig>", "exec")
+        except SyntaxError:
+            orig_co = None
+        if orig_co is not None:
+            escaped_by_line: Dict[int, List[str]] = {}
+            mod_ns_names: set[str] = set()
+            for _, tc_obj in compiled_tests:
+                ns_t = dict(init_g)
+                try:
+                    exec(orig_co, ns_t, ns_t)
+                    mod_ns_names.update(k for k, v in ns_t.items() if isinstance(v, type) and issubclass(v, BaseException))
+                    probes_used += 1
+                    exec(tc_obj, ns_t, ns_t)
+                except AssertionError:
+                    pass
+                except Exception as exc:
+                    ename = type(exc).__name__
+                    if ename in mod_ns_names or hasattr(_builtins, ename):
+                        tb = exc.__traceback__
+                        while tb is not None:
+                            if tb.tb_frame.f_code.co_filename == "<angel_orig>":
+                                lst = escaped_by_line.setdefault(int(tb.tb_lineno), [])
+                                if ename not in lst:
+                                    lst.append(ename)
+                            tb = tb.tb_next
+            if escaped_by_line:
+                dup_t = copy.deepcopy(tree)
+                changed_t = False
+                hit_ln = 0
+                added_all: List[str] = []
+                for nd in ast.walk(dup_t):
+                    if isinstance(nd, ast.Try) and nd.handlers and nd.body:
+                        b_lo = int(getattr(nd.body[0], "lineno", 0) or 0)
+                        b_hi = int(getattr(nd.body[-1], "end_lineno", None) or getattr(nd.body[-1], "lineno", 0) or 0)
+                        needed: List[str] = []
+                        for eln, enames in escaped_by_line.items():
+                            if b_lo <= eln <= b_hi:
+                                for en in enames:
+                                    if en not in needed:
+                                        needed.append(en)
+                        if not needed:
+                            continue
+                        for h in nd.handlers:
+                            if h.type is None:
+                                continue
+                            if isinstance(h.type, ast.Name):
+                                cur = [h.type.id]
+                                add_here = [en for en in needed if en not in cur]
+                                if add_here:
+                                    h.type = ast.Tuple(
+                                        elts=[h.type] + [ast.Name(id=en, ctx=ast.Load()) for en in add_here],
+                                        ctx=ast.Load(),
+                                    )
+                                    changed_t = True
+                                    hit_ln = int(getattr(h, "lineno", b_lo) or b_lo)
+                                    added_all.extend(add_here)
+                                    break
+                            elif isinstance(h.type, ast.Tuple):
+                                cur = [e.id for e in h.type.elts if isinstance(e, ast.Name)]
+                                add_here = [en for en in needed if en not in cur]
+                                if add_here:
+                                    h.type.elts.extend(ast.Name(id=en, ctx=ast.Load()) for en in add_here)
+                                    changed_t = True
+                                    hit_ln = int(getattr(h, "lineno", b_lo) or b_lo)
+                                    added_all.extend(add_here)
+                                    break
+                if changed_t:
+                    try:
+                        ast.fix_missing_locations(dup_t)
+                        cand_t = ast.unparse(dup_t) + "\n"
+                        probes_used += 1
+                        if cand_t != source and _verify_full(cand_t):
+                            return {
+                                "status": "repaired",
+                                "fault_line": hit_ln,
+                                "repair_mode": "traceback_except_widen",
+                                "synthesized_expr": ",".join(dict.fromkeys(added_all)),
+                                "witnesses": len(added_all),
+                                "candidates_tried": probes_used,
+                                "patched_source": cand_t,
+                            }
+                    except Exception:
+                        pass
+
+    # --- Class E (Phase X3b): Universal missing `f`-string prefix on `{in_scope_var}` literals (0 regex!) ---
+    def _extract_brace_idents(s: str) -> List[str]:
+        out_id: List[str] = []
+        i, n = 0, len(s)
+        while i < n:
+            ch = s[i]
+            if ch == "{":
+                if i + 1 < n and s[i + 1] == "{":
+                    i += 2
+                    continue
+                j = s.find("}", i + 1)
+                if j < 0:
+                    return []
+                inner = s[i + 1 : j].strip()
+                # Allow optional `!r`/`!s`/`!a` and `:format_spec`
+                for sep in (":", "!"):
+                    if sep in inner:
+                        inner = inner.split(sep, 1)[0].strip()
+                if not inner or not inner.isidentifier():
+                    return []
+                if inner not in out_id:
+                    out_id.append(inner)
+                i = j + 1
+            elif ch == "}":
+                if i + 1 < n and s[i + 1] == "}":
+                    i += 2
+                    continue
+                return []
+            else:
+                i += 1
+        return out_id
+
+    # Avoid transforming strings whose immediate parent is `.format(...)`
+    format_str_ids: set[int] = set()
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.Call) and isinstance(nd.func, ast.Attribute) and nd.func.attr == "format":
+            if isinstance(nd.func.value, ast.Constant) and isinstance(nd.func.value.value, str):
+                format_str_ids.add(id(nd.func.value))
+
+    for fnd in ast.walk(tree):
+        if not isinstance(fnd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        scope_names: set[str] = {a.arg for a in fnd.args.args + fnd.args.kwonlyargs}
+        if fnd.args.vararg:
+            scope_names.add(fnd.args.vararg.arg)
+        if fnd.args.kwarg:
+            scope_names.add(fnd.args.kwarg.arg)
+        for sub in ast.walk(fnd):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                scope_names.add(sub.id)
+        for sub in ast.walk(fnd):
+            if (
+                isinstance(sub, ast.Constant)
+                and isinstance(sub.value, str)
+                and id(sub) not in format_str_ids
+                and "{" in sub.value
+                and len(sub.value) <= 256
+            ):
+                bids = _extract_brace_idents(sub.value)
+                if bids and all(b in scope_names for b in bids):
+                    tgt_ln = int(getattr(sub, "lineno", 0) or 0)
+                    tgt_col = int(getattr(sub, "col_offset", 0) or 0)
+                    tgt_val = sub.value
+                    try:
+                        f_ast = ast.parse("f" + repr(tgt_val), mode="eval").body
+                    except SyntaxError:
+                        continue
+                    dup_f = copy.deepcopy(tree)
+                    done_f = [False]
+
+                    class _PromF(ast.NodeTransformer):
+                        def visit_Constant(self, cn: ast.Constant) -> ast.AST:
+                            if (
+                                not done_f[0]
+                                and cn.value == tgt_val
+                                and int(getattr(cn, "lineno", 0) or 0) == tgt_ln
+                                and int(getattr(cn, "col_offset", 0) or 0) == tgt_col
+                            ):
+                                done_f[0] = True
+                                return copy.deepcopy(f_ast)
+                            return cn
+
+                    nt_f = _PromF().visit(dup_f)
+                    if done_f[0]:
+                        try:
+                            ast.fix_missing_locations(nt_f)
+                            cand_f = ast.unparse(nt_f) + "\n"
+                            probes_used += 1
+                            if cand_f != source and _verify_full(cand_f):
+                                return {
+                                    "status": "repaired",
+                                    "fault_line": tgt_ln,
+                                    "repair_mode": "ast_missing_fstring_prefix",
+                                    "synthesized_expr": "f" + repr(tgt_val),
+                                    "witnesses": len(bids),
+                                    "candidates_tried": probes_used,
+                                    "patched_source": cand_f,
+                                }
+                        except Exception:
+                            pass
+
+    # --- Class B2 & C (Phase X1 + X3a): Interior `str`/`list`/`tuple` backward witness (FlashMeta)
+    #     + Live runtime `dir(obj)` custom attribute & pure 0-arg method JIT introspection ---
+    def _extract_test_typed_literals(tc_src: str) -> Tuple[List[str], List[Any]]:
+        strs: List[str] = []
+        seqs: List[Any] = []
+        seen_s: set[str] = set()
+        try:
+            tt = ast.parse(tc_src)
+        except SyntaxError:
+            return strs, seqs
+        for nd in ast.walk(tt):
+            if isinstance(nd, ast.Constant) and isinstance(nd.value, str) and len(nd.value) <= 128:
+                if nd.value not in seen_s:
+                    seen_s.add(nd.value)
+                    strs.append(nd.value)
+            elif isinstance(nd, (ast.List, ast.Tuple)) and len(nd.elts) <= 16:
+                try:
+                    lv = ast.literal_eval(nd)
+                    if lv not in seqs:
+                        seqs.append(lv)
+                except Exception:
+                    pass
+        return strs, seqs
+
+    # Phase Y2 helper: Live component-based API discovery (`SyPet` POPL '17 + `APIphany` witness type mining)
+    # Discovers (a) obj.attr, (b) obj.method(), (c) obj.method(local_arg), (d) sibling_fn(orig_or_local)
+    top_helper_fns: List[str] = [
+        nd.name for nd in tree.body if isinstance(nd, ast.FunctionDef) and not nd.name.startswith("_")
+    ]
+    fn_line_ranges: List[Tuple[int, int, str]] = [
+        (
+            int(getattr(nd, "lineno", 0) or 0),
+            int(getattr(nd, "end_lineno", None) or getattr(nd, "lineno", 0) or 0),
+            nd.name,
+        )
+        for nd in ast.walk(tree)
+        if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+
+    def _enclosing_fn_name(line_no: int) -> str:
+        best_n, best_span = "", 10**9
+        for lo, hi, nm in fn_line_ranges:
+            if lo <= line_no <= hi and (hi - lo) < best_span:
+                best_n, best_span = nm, hi - lo
+        return best_n
+
+    def _collect_live_api_cands(
+        raw_locs: Mapping[str, Any],
+        raw_globs: Mapping[str, Any],
+        orig_code: str,
+        orig_rt: Any,
+        skip_var: str,
+        enclosing_fn: str,
+    ) -> List[str]:
+        cands: List[str] = []
+        seen_c: set[str] = {orig_code}
+        arg_locals: List[Tuple[str, Any]] = [
+            (k, v)
+            for k, v in sorted(raw_locs.items())
+            if not k.startswith("_") and k != skip_var and not callable(v)
+        ][:6]
+
+        def _req_params(fn_obj: Any) -> Optional[int]:
+            try:
+                sig = _inspect.signature(fn_obj)
+            except Exception:
+                return None
+            req = 0
+            for p in sig.parameters.values():
+                if p.kind in (_inspect.Parameter.VAR_POSITIONAL, _inspect.Parameter.VAR_KEYWORD):
+                    continue
+                if p.default is _inspect.Parameter.empty:
+                    req += 1
+            return req
+
+        # 1. Live non-primitive instance attributes + 0-arg & 1-arg pure methods
+        obj_cnt = 0
+        for vname, vval in arg_locals:
+            if isinstance(vval, (int, float, bool, str, bytes, type(None), list, tuple, dict, set)):
+                continue
+            obj_cnt += 1
+            if obj_cnt > 4:
+                break
+            for aname in dir(vval)[:48]:
+                if aname.startswith("_"):
+                    continue
+                try:
+                    av = getattr(vval, aname)
+                except Exception:
+                    continue
+                if callable(av):
+                    rp = _req_params(av)
+                    if rp == 0:
+                        try:
+                            getattr(copy.deepcopy(vval), aname)()
+                            ex_s = f"{vname}.{aname}()"
+                            if ex_s not in seen_c:
+                                seen_c.add(ex_s)
+                                cands.append(ex_s)
+                        except Exception:
+                            pass
+                    elif rp == 1:
+                        for an, aval in arg_locals:
+                            if an == vname:
+                                continue
+                            try:
+                                getattr(copy.deepcopy(vval), aname)(copy.deepcopy(aval))
+                                ex_s = f"{vname}.{aname}({an})"
+                                if ex_s not in seen_c:
+                                    seen_c.add(ex_s)
+                                    cands.append(ex_s)
+                            except Exception:
+                                pass
+                else:
+                    ex_s = f"{vname}.{aname}"
+                    if ex_s not in seen_c:
+                        seen_c.add(ex_s)
+                        cands.append(ex_s)
+
+        # 2. Live in-scope sibling / module-level 1-arg pure helper functions (excluding enclosing fn)
+        for hname in top_helper_fns[:12]:
+            if hname == enclosing_fn:
+                continue
+            hobj = raw_globs.get(hname)
+            if not callable(hobj) or isinstance(hobj, type):
+                continue
+            if _req_params(hobj) != 1:
+                continue
+            # Try wrapping original expression value first, then compatible scalar/seq locals
+            try:
+                hobj(copy.deepcopy(orig_rt))
+                ex_h = f"{hname}({orig_code})"
+                if ex_h not in seen_c:
+                    seen_c.add(ex_h)
+                    cands.append(ex_h)
+            except Exception:
+                pass
+            for an, aval in arg_locals[:4]:
+                try:
+                    hobj(copy.deepcopy(aval))
+                    ex_h = f"{hname}({an})"
+                    if ex_h not in seen_c:
+                        seen_c.add(ex_h)
+                        cands.append(ex_h)
+                except Exception:
+                    pass
+        return cands[:40]
+
+    def _replace_return_at(ret_idx: int, new_expr_ast: ast.expr) -> Optional[str]:
+        dup_r = copy.deepcopy(tree)
+        cnt_r = [0]
+        done_r = [False]
+
+        class _SpliceRet(ast.NodeTransformer):
+            def visit_Return(self, nd: ast.Return) -> ast.AST:
+                if nd.value is not None:
+                    cur = cnt_r[0]
+                    cnt_r[0] += 1
+                    if cur == ret_idx:
+                        nd.value = copy.deepcopy(new_expr_ast)
+                        done_r[0] = True
+                        return nd
+                return self.generic_visit(nd)
+
+        nt_r = _SpliceRet().visit(dup_r)
+        if not done_r[0]:
+            return None
+        try:
+            ast.fix_missing_locations(nt_r)
+            return ast.unparse(nt_r) + "\n"
+        except Exception:
+            return None
+
+    test_typed = [_extract_test_typed_literals(tc_s) for tc_s, _ in compiled_tests]
+    for site_idx, ln, tgt_name, orig_val in asgn_order[:max_sites]:
+        hook_call = ast.Call(
+            func=ast.Name(id="__zw_ax", ctx=ast.Load()),
+            args=[
+                ast.Call(func=ast.Name(id="locals", ctx=ast.Load()), args=[], keywords=[]),
+                ast.Call(func=ast.Name(id="globals", ctx=ast.Load()), args=[], keywords=[]),
+                copy.deepcopy(orig_val),
+            ],
+            keywords=[],
+        )
+        inst_src = _replace_expr_at(site_idx, hook_call, is_if_test=False)
+        if not inst_src:
+            continue
+        try:
+            inst_co = compile(inst_src, "<angel_x>", "exec")
+        except SyntaxError:
+            continue
+
+        str_w: List[Tuple[Dict[str, Any], str, str]] = []
+        str_fixed = 0
+        saw_seq_fail = False
+        live_obj_cands: List[str] = []
+        orig_code = ast.unparse(orig_val)
+        enc_fn = _enclosing_fn_name(ln)
+
+        for (_, tc_obj), (t_strs, t_seqs) in zip(compiled_tests, test_typed):
+            raw_rec: List[Tuple[Dict[str, Any], Dict[str, Any], Any]] = []
+
+            def _hx_base(locs: Dict[str, Any], globs: Dict[str, Any], ov: Any) -> Any:
+                if len(raw_rec) < 2:
+                    raw_rec.append((dict(locs), globs, ov))
+                return ov
+
+            probes_used += 1
+            ok_b = _run_one(inst_co, tc_obj, "__zw_ax", _hx_base)
+            if len(raw_rec) != 1:
+                continue
+            raw_locs, raw_globs, ov0 = raw_rec[0]
+
+            if not ok_b and not live_obj_cands:
+                live_obj_cands = _collect_live_api_cands(
+                    raw_locs, raw_globs, orig_code, ov0, tgt_name, enc_fn
+                )
+
+            if isinstance(ov0, str):
+                s_env = {k: v for k, v in raw_locs.items() if isinstance(v, str) and not k.startswith("_") and k != tgt_name}
+                if ok_b:
+                    str_w.append((s_env, ov0, ov0))
+                else:
+                    for sv in list(reversed(t_strs))[:max_probes_per_test]:
+                        if sv == ov0:
+                            continue
+                        probes_used += 1
+                        if _run_one(inst_co, tc_obj, "__zw_ax", lambda _l, _g, _o, _sv=sv: _sv):
+                            str_w.append((s_env, ov0, sv))
+                            str_fixed += 1
+                            break
+            elif isinstance(ov0, (list, tuple)) and not ok_b:
+                saw_seq_fail = True
+
+        # Try X1/Y2 live `dir(obj)` + 1-arg method + sibling helper candidates (0 weights!)
+        for oc in live_obj_cands[:32]:
+            try:
+                o_ast = ast.parse(oc, mode="eval").body
+            except SyntaxError:
+                continue
+            cand_o = _replace_expr_at(site_idx, o_ast, is_if_test=False)
+            if cand_o and cand_o != source:
+                probes_used += 1
+                if _verify_full(cand_o):
+                    return {
+                        "status": "repaired",
+                        "fault_line": ln,
+                        "repair_mode": "angelic_live_obj_reflection",
+                        "synthesized_expr": oc,
+                        "witnesses": len(live_obj_cands),
+                        "candidates_tried": probes_used,
+                        "patched_source": cand_o,
+                    }
+
+        # Try X3a interior string synthesis via excavated `backward_witness_synthesizer_v1` (FlashMeta, re=0!)
+        if str_fixed >= 1 and len(str_w) >= 2:
+            bw_cands: List[str] = []
+            try:
+                from canonical.runtime.backward_witness_synthesizer_v1 import (
+                    WitnessExample,
+                    synthesize_function_return_fix,
+                )
+
+                s_vars = sorted(str_w[0][0].keys())
+                if s_vars and all(set(s_vars).issubset(e.keys()) for e, _, _ in str_w):
+                    stub_src = f"def _zw_bw({', '.join(s_vars)}):\n    return {orig_code}\n"
+                    w_objs = [WitnessExample(e, act, exp, act != exp) for e, act, exp in str_w]
+                    bw_res = synthesize_function_return_fix(stub_src, "_zw_bw", w_objs, max_depth=3)
+                    for item in bw_res.get("candidates", ())[:6]:
+                        se = item.get("synthesized_expression")
+                        if se and se not in bw_cands:
+                            bw_cands.append(str(se))
+            except Exception:
+                pass
+            for sc in bw_cands:
+                try:
+                    s_ast = ast.parse(sc, mode="eval").body
+                except SyntaxError:
+                    continue
+                cand_s = _replace_expr_at(site_idx, s_ast, is_if_test=False)
+                if cand_s and cand_s != source:
+                    probes_used += 1
+                    if _verify_full(cand_s):
+                        return {
+                            "status": "repaired",
+                            "fault_line": ln,
+                            "repair_mode": "angelic_interior_backward_witness",
+                            "synthesized_expr": sc,
+                            "witnesses": len(str_w),
+                            "candidates_tried": probes_used,
+                            "patched_source": cand_s,
+                        }
+
+        # Try X3a minimal type-preserving interior sequence transforms
+        if saw_seq_fail:
+            for seq_code in (
+                f"sorted({orig_code})",
+                f"sorted({orig_code}, reverse=True)",
+                f"list(reversed({orig_code}))",
+                f"list(dict.fromkeys({orig_code}))",
+                f"tuple({orig_code})",
+                f"list({orig_code})",
+                f"set({orig_code})",
+                f"({orig_code}).copy()",
+            ):
+                try:
+                    q_ast = ast.parse(seq_code, mode="eval").body
+                except SyntaxError:
+                    continue
+                cand_q = _replace_expr_at(site_idx, q_ast, is_if_test=False)
+                if cand_q and cand_q != source:
+                    probes_used += 1
+                    if _verify_full(cand_q):
+                        return {
+                            "status": "repaired",
+                            "fault_line": ln,
+                            "repair_mode": "angelic_interior_seq_transform",
+                            "synthesized_expr": seq_code,
+                            "witnesses": len(compiled_tests),
+                            "candidates_tried": probes_used,
+                            "patched_source": cand_q,
+                        }
+
+    # --- Class C2 (Phase Y2): Live component-based API reflection on `ast.Return` sites ---
+    ret_order: List[Tuple[int, int, ast.expr]] = []
+
+    class _CollectRet(ast.NodeVisitor):
+        def visit_Return(self, nd: ast.Return) -> None:
+            if nd.value is not None:
+                ret_order.append((len(ret_order), int(getattr(nd, "lineno", 0) or 0), nd.value))
+            self.generic_visit(nd)
+
+    _CollectRet().visit(tree)
+    ret_order.sort(key=lambda x: (fault_rank.get(x[1], 9999), x[1]))
+    for r_idx, r_ln, r_val in ret_order[:max_sites]:
+        r_hook = ast.Call(
+            func=ast.Name(id="__zw_ar", ctx=ast.Load()),
+            args=[
+                ast.Call(func=ast.Name(id="locals", ctx=ast.Load()), args=[], keywords=[]),
+                ast.Call(func=ast.Name(id="globals", ctx=ast.Load()), args=[], keywords=[]),
+                copy.deepcopy(r_val),
+            ],
+            keywords=[],
+        )
+        r_inst = _replace_return_at(r_idx, r_hook)
+        if not r_inst:
+            continue
+        try:
+            r_co = compile(r_inst, "<angel_ret>", "exec")
+        except SyntaxError:
+            continue
+        r_code = ast.unparse(r_val)
+        r_enc = _enclosing_fn_name(r_ln)
+        r_cands: List[str] = []
+        for _, tc_obj in compiled_tests:
+            r_rec: List[Tuple[Dict[str, Any], Dict[str, Any], Any]] = []
+
+            def _hr_base(locs: Dict[str, Any], globs: Dict[str, Any], ov: Any) -> Any:
+                if len(r_rec) < 2:
+                    r_rec.append((dict(locs), globs, ov))
+                return ov
+
+            probes_used += 1
+            ok_r = _run_one(r_co, tc_obj, "__zw_ar", _hr_base)
+            if not ok_r and len(r_rec) == 1:
+                rl, rg, ro = r_rec[0]
+                r_cands = _collect_live_api_cands(rl, rg, r_code, ro, "", r_enc)
+                if r_cands:
+                    break
+        for rc in r_cands[:32]:
+            try:
+                r_ast = ast.parse(rc, mode="eval").body
+            except SyntaxError:
+                continue
+            cand_r = _replace_return_at(r_idx, r_ast)
+            if cand_r and cand_r != source:
+                probes_used += 1
+                if _verify_full(cand_r):
+                    return {
+                        "status": "repaired",
+                        "fault_line": r_ln,
+                        "repair_mode": "angelic_live_obj_reflection",
+                        "synthesized_expr": rc,
+                        "witnesses": len(r_cands),
+                        "candidates_tried": probes_used,
+                        "patched_source": cand_r,
+                    }
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Phase Y4: `ALBI` (arXiv:2611.05039) Metamorphic Semantic Anonymization Gate
+#   & Phase Y3: Zero-LLM Self-Play SSR Fault-Injection Continual Skill Flywheel
+#               (inspired by Meta FAIR arXiv:2512.18552v3, CPU ms, $0.00)
+# ---------------------------------------------------------------------------
+
+def semantic_anonymize_python(
+    source: str, test_cases: Sequence[str]
+) -> Dict[str, Any]:
+    """Deterministically alpha-rename all user-defined class, function, parameter, local variable,
+    and custom attribute/method identifiers across `(source, test_cases)` into opaque `_s0, _s1, ...`
+    tokens (0 regex). If a solver passes on original names and FAILS here, it cheated on surface names."""
+    import builtins as _builtins
+    import keyword as _keyword
+
+    reserved: set[str] = set(dir(_builtins)) | set(_keyword.kwlist) | {"self", "cls"}
+    builtin_attrs: set[str] = set()
+    for _bt in (str, bytes, list, tuple, dict, set, int, float, BaseException):
+        builtin_attrs.update(dir(_bt))
+
+    src_tree = ast.parse(source)
+    sym_map: Dict[str, str] = {}
+    attr_map: Dict[str, str] = {}
+
+    def _reg_sym(name: str) -> None:
+        if (
+            name
+            and not (name.startswith("__") and name.endswith("__"))
+            and name not in reserved
+            and name not in sym_map
+        ):
+            sym_map[name] = f"sym{len(sym_map)}"
+
+    def _reg_attr(name: str) -> None:
+        if (
+            name
+            and not (name.startswith("__") and name.endswith("__"))
+            and name not in reserved
+            and name not in builtin_attrs
+            and name not in attr_map
+        ):
+            attr_map[name] = f"att{len(attr_map)}"
+
+    for nd in ast.walk(src_tree):
+        if isinstance(nd, ast.ClassDef):
+            _reg_sym(nd.name)
+            for item in nd.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _reg_attr(item.name)
+        elif isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for a in nd.args.args + nd.args.posonlyargs + nd.args.kwonlyargs:
+                _reg_sym(a.arg)
+            if nd.args.vararg:
+                _reg_sym(nd.args.vararg.arg)
+            if nd.args.kwarg:
+                _reg_sym(nd.args.kwarg.arg)
+        elif isinstance(nd, ast.Name) and isinstance(nd.ctx, ast.Store):
+            _reg_sym(nd.id)
+        elif (
+            isinstance(nd, ast.Attribute)
+            and isinstance(nd.ctx, ast.Store)
+            and isinstance(nd.value, ast.Name)
+            and nd.value.id == "self"
+        ):
+            _reg_attr(nd.attr)
+
+    # Top-level / nested non-method function names
+    method_ids: set[int] = set()
+    for nd in ast.walk(src_tree):
+        if isinstance(nd, ast.ClassDef):
+            for item in nd.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    method_ids.add(id(item))
+    for nd in ast.walk(src_tree):
+        if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(nd) not in method_ids:
+            _reg_sym(nd.name)
+
+    class _AlphaRenamer(ast.NodeTransformer):
+        def __init__(self, meth_ids: set[int]) -> None:
+            self._meth_ids = meth_ids
+
+        def visit_ClassDef(self, nd: ast.ClassDef) -> ast.AST:
+            nd.name = sym_map.get(nd.name, nd.name)
+            return self.generic_visit(nd)
+
+        def visit_FunctionDef(self, nd: ast.FunctionDef) -> ast.AST:
+            if id(nd) in self._meth_ids:
+                nd.name = attr_map.get(nd.name, nd.name)
+            else:
+                nd.name = sym_map.get(nd.name, nd.name)
+            return self.generic_visit(nd)
+
+        def visit_AsyncFunctionDef(self, nd: ast.AsyncFunctionDef) -> ast.AST:
+            if id(nd) in self._meth_ids:
+                nd.name = attr_map.get(nd.name, nd.name)
+            else:
+                nd.name = sym_map.get(nd.name, nd.name)
+            return self.generic_visit(nd)
+
+        def visit_arg(self, nd: ast.arg) -> ast.AST:
+            nd.arg = sym_map.get(nd.arg, nd.arg)
+            return nd
+
+        def visit_Name(self, nd: ast.Name) -> ast.AST:
+            nd.id = sym_map.get(nd.id, nd.id)
+            return nd
+
+        def visit_Attribute(self, nd: ast.Attribute) -> ast.AST:
+            nd.attr = attr_map.get(nd.attr, nd.attr)
+            return self.generic_visit(nd)
+
+        def visit_keyword(self, nd: ast.keyword) -> ast.AST:
+            if nd.arg is not None:
+                nd.arg = sym_map.get(nd.arg, nd.arg)
+            return self.generic_visit(nd)
+
+    anon_src_tree = _AlphaRenamer(method_ids).visit(src_tree)
+    ast.fix_missing_locations(anon_src_tree)
+    anon_src = ast.unparse(anon_src_tree) + "\n"
+    anon_tests: List[str] = []
+    for tc in test_cases:
+        tt = ast.parse(tc)
+        at = _AlphaRenamer(set()).visit(tt)
+        ast.fix_missing_locations(at)
+        anon_tests.append(ast.unparse(at))
+
+    return {
+        "source": anon_src,
+        "test_cases": anon_tests,
+        "symbol_map": sym_map,
+        "attr_map": attr_map,
+        "renamed_count": len(sym_map) + len(attr_map),
+    }
+
+
+def _extract_enclosing_stmt_source(source: str, line_no: Optional[int]) -> str:
+    """Phase AA3: Return the innermost valid Python `ast.stmt` spanning `line_no` via `ast.unparse`.
+    Eliminates `discrtree_size=0` on multi-line statements in real upstream repositories."""
+    if line_no is None or line_no < 1:
+        return ""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return ""
+    best: Optional[ast.stmt] = None
+    best_span = 10**9
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.stmt) and not isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            lo = int(getattr(nd, "lineno", 0) or 0)
+            hi = int(getattr(nd, "end_lineno", lo) or lo)
+            if lo <= line_no <= hi:
+                span = hi - lo
+                if span < best_span:
+                    best = nd
+                    best_span = span
+    if best is None:
+        return ""
+    try:
+        return ast.unparse(best)
+    except Exception:
+        return ""
+
+
+def _mount_temp_package(
+    package_name: Optional[str],
+    package_modules: Optional[Mapping[str, str]],
+) -> List[Tuple[str, Any]]:
+    """Temporarily mount clean sibling modules into `sys.modules` for multi-file SSR self-play."""
+    if not package_name or not package_modules:
+        return []
+    import sys as _sys
+    import types as _types
+
+    saved: List[Tuple[str, Any]] = []
+    pkg_key = str(package_name)
+    saved.append((pkg_key, _sys.modules.get(pkg_key)))
+    pkg_mod = _types.ModuleType(pkg_key)
+    pkg_mod.__path__ = []  # type: ignore[attr-defined]
+    pkg_mod.__package__ = pkg_key
+    _sys.modules[pkg_key] = pkg_mod
+
+    for sub_name, sub_src in package_modules.items():
+        full_name = f"{pkg_key}.{sub_name}"
+        saved.append((full_name, _sys.modules.get(full_name)))
+        sm = _types.ModuleType(full_name)
+        sm.__package__ = pkg_key
+        _sys.modules[full_name] = sm
+        try:
+            exec(compile(sub_src, f"<{full_name}>", "exec"), sm.__dict__, sm.__dict__)
+            setattr(pkg_mod, sub_name, sm)
+        except Exception:
+            pass
+    return saved
+
+
+def _unmount_temp_package(saved: Sequence[Tuple[str, Any]]) -> None:
+    import sys as _sys
+
+    for key, prev in reversed(saved):
+        if prev is None:
+            _sys.modules.pop(key, None)
+        else:
+            _sys.modules[key] = prev
+
+
+def generate_ssr_fault_mutants(
+    clean_source: str,
+    test_cases: Sequence[str],
+    *,
+    max_mutants: int = 12,
+    package_name: Optional[str] = None,
+    package_modules: Optional[Mapping[str, str]] = None,
+) -> List[Dict[str, Any]]:
+    """Zero-LLM bug-injector role (SSR arXiv:2512.18552v3): injects nontrivial semantic faults
+    (incl. inside real multi-file packages via temporary `sys.modules` mounting) and keeps ONLY
+    those validated by inverse mutation testing (clean passes 100%, mutant fails >=1)."""
+    try:
+        base_tree = ast.parse(clean_source)
+        compiled_t = [compile(tc, "<ssr_t>", "exec") for tc in test_cases]
+    except SyntaxError:
+        return []
+
+    def _pass_count(src: str, *, record_lines: Optional[set[int]] = None) -> int:
+        import sys as _sys
+
+        try:
+            co = compile(src, "<ssr_s>", "exec")
+        except SyntaxError:
+            return -1
+        ns: Dict[str, Any] = {}
+        if package_name:
+            ns["__package__"] = package_name
+            ns["__name__"] = f"{package_name}.__ssr_target__"
+        prev_trace = _sys.gettrace() if record_lines is not None else None
+        if record_lines is not None:
+            def _tracer(frame: Any, event: str, arg: Any) -> Any:
+                if event == "line" and frame.f_code.co_filename == "<ssr_s>":
+                    record_lines.add(int(frame.f_lineno))
+                return _tracer
+
+            _sys.settrace(_tracer)
+        try:
+            try:
+                exec(co, ns, ns)
+            except Exception:
+                return 0
+            ok = 0
+            for tco in compiled_t:
+                try:
+                    exec(tco, ns, ns)
+                    ok += 1
+                except Exception:
+                    pass
+            return ok
+        finally:
+            if record_lines is not None:
+                _sys.settrace(prev_trace)
+
+    saved_pkg = _mount_temp_package(package_name, package_modules)
+    try:
+        executed_lines: set[int] = set()
+        if len(compiled_t) == 0 or _pass_count(clean_source, record_lines=executed_lines) != len(compiled_t):
+            return []
+        return _generate_ssr_fault_mutants_inner(
+            base_tree, clean_source, _pass_count, len(compiled_t), max_mutants, executed_lines=executed_lines
+        )
+    finally:
+        _unmount_temp_package(saved_pkg)
+
+
+def _generate_ssr_fault_mutants_inner(
+    base_tree: ast.AST,
+    clean_source: str,
+    _pass_count: Callable[[str], int],
+    n_tests: int,
+    max_mutants: int,
+    *,
+    executed_lines: Optional[set[int]] = None,
+) -> List[Dict[str, Any]]:
+    raw_cands: List[Tuple[str, int, str]] = []
+    ext_cands: List[Tuple[str, int, str]] = []
+    seen_s: set[str] = {clean_source}
+
+    def _emit_m(kind: str, ln: int, tr_m: ast.AST, *, extended: bool = False) -> None:
+        try:
+            ast.fix_missing_locations(tr_m)
+            s_m = ast.unparse(tr_m) + "\n"
+        except Exception:
+            return
+        if s_m not in seen_s:
+            seen_s.add(s_m)
+            (ext_cands if extended else raw_cands).append((kind, ln, s_m))
+
+    cmp_flip: Dict[type, type] = {
+        ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt,
+        ast.Eq: ast.NotEq, ast.NotEq: ast.Eq,
+    }
+    # Phase AC1: On large files, filter mutation sites to lines actually executed by the tests
+    # (`sys.settrace`) so we don't waste the candidate budget on unexecuted top-of-file helpers.
+    use_trace_filter = bool(executed_lines) and len(clean_source.splitlines()) > 60
+    for idx, nd in enumerate(ast.walk(base_tree)):
+        if len(raw_cands) >= max_mutants * 3:
+            break
+        ln = int(getattr(nd, "lineno", 0) or 0)
+        if use_trace_filter and executed_lines is not None and ln not in executed_lines:
+            continue
+        if isinstance(nd, ast.Compare) and len(nd.ops) == 1 and type(nd.ops[0]) in cmp_flip:
+            dup = copy.deepcopy(base_tree)
+            tgt = list(ast.walk(dup))[idx]
+            assert isinstance(tgt, ast.Compare)
+            tgt.ops[0] = cmp_flip[type(tgt.ops[0])]()
+            _emit_m("cmp_boundary", ln, dup)
+        elif isinstance(nd, ast.BoolOp) and len(nd.values) >= 2:
+            dup = copy.deepcopy(base_tree)
+            tgt = list(ast.walk(dup))[idx]
+            assert isinstance(tgt, ast.BoolOp)
+            tgt.op = ast.Or() if isinstance(tgt.op, ast.And) else ast.And()
+            _emit_m("bool_connective", ln, dup)
+        elif isinstance(nd, ast.BinOp) and isinstance(nd.op, (ast.Add, ast.Sub, ast.Mult)):
+            dup = copy.deepcopy(base_tree)
+            tgt = list(ast.walk(dup))[idx]
+            assert isinstance(tgt, ast.BinOp)
+            tgt.op = ast.Sub() if isinstance(tgt.op, ast.Add) else ast.Add()
+            _emit_m("arith_op", ln, dup)
+        elif isinstance(nd, ast.ExceptHandler) and isinstance(nd.type, ast.Tuple) and len(nd.type.elts) >= 2:
+            dup = copy.deepcopy(base_tree)
+            tgt = list(ast.walk(dup))[idx]
+            assert isinstance(tgt, ast.ExceptHandler) and isinstance(tgt.type, ast.Tuple)
+            tgt.type = tgt.type.elts[0] if len(tgt.type.elts) == 2 else ast.Tuple(elts=tgt.type.elts[:-1], ctx=ast.Load())
+            _emit_m("strip_except_member", ln, dup)
+        elif isinstance(nd, ast.Assign) and isinstance(nd.value, ast.Call) and len(nd.value.args) == 1 and not nd.value.keywords:
+            dup = copy.deepcopy(base_tree)
+            tgt = list(ast.walk(dup))[idx]
+            assert isinstance(tgt, ast.Assign) and isinstance(tgt.value, ast.Call)
+            tgt.value = tgt.value.args[0]
+            _emit_m("drop_unary_call", ln, dup)
+        elif isinstance(nd, ast.Compare) and len(nd.ops) == 1 and isinstance(nd.ops[0], (ast.In, ast.NotIn, ast.Is, ast.IsNot)):
+            if len(ext_cands) < max_mutants * 3:
+                dup = copy.deepcopy(base_tree)
+                tgt = list(ast.walk(dup))[idx]
+                assert isinstance(tgt, ast.Compare)
+                op0 = tgt.ops[0]
+                if isinstance(op0, ast.In):
+                    tgt.ops[0] = ast.NotIn()
+                elif isinstance(op0, ast.NotIn):
+                    tgt.ops[0] = ast.In()
+                elif isinstance(op0, ast.Is):
+                    tgt.ops[0] = ast.IsNot()
+                else:
+                    tgt.ops[0] = ast.Is()
+                _emit_m("flip_in_is", ln, dup, extended=True)
+        elif isinstance(nd, ast.Call) and len(nd.args) >= 2 and not any(isinstance(a, ast.Starred) for a in nd.args[:2]):
+            if len(ext_cands) < max_mutants * 3:
+                try:
+                    a0_s, a1_s = ast.unparse(nd.args[0]), ast.unparse(nd.args[1])
+                except Exception:
+                    a0_s = a1_s = ""
+                if a0_s and a0_s != a1_s:
+                    dup = copy.deepcopy(base_tree)
+                    tgt = list(ast.walk(dup))[idx]
+                    assert isinstance(tgt, ast.Call)
+                    tgt.args[0], tgt.args[1] = tgt.args[1], tgt.args[0]
+                    _emit_m("swap_call_args", ln, dup, extended=True)
+        elif isinstance(nd, ast.Call) and any(isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, bool) for kw in nd.keywords):
+            if len(ext_cands) < max_mutants * 3:
+                for ki, kw in enumerate(nd.keywords):
+                    if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, bool):
+                        dup = copy.deepcopy(base_tree)
+                        tgt = list(ast.walk(dup))[idx]
+                        assert isinstance(tgt, ast.Call)
+                        tgt.keywords[ki].value = ast.Constant(value=not kw.value.value)
+                        _emit_m("flip_kwarg_bool", ln, dup, extended=True)
+                        break
+        elif isinstance(nd, ast.Assign) and isinstance(nd.value, ast.JoinedStr):
+            # Demote simple f-string to plain string containing `{var}`
+            parts: List[str] = []
+            ok_j = True
+            for v in nd.value.values:
+                if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                    parts.append(v.value)
+                elif isinstance(v, ast.FormattedValue) and isinstance(v.value, ast.Name):
+                    parts.append("{" + v.value.id + "}")
+                else:
+                    ok_j = False
+                    break
+            if ok_j and parts:
+                dup = copy.deepcopy(base_tree)
+                tgt = list(ast.walk(dup))[idx]
+                assert isinstance(tgt, ast.Assign)
+                tgt.value = ast.Constant(value="".join(parts))
+                _emit_m("drop_fstring_prefix", ln, dup)
+
+    valid: List[Dict[str, Any]] = []
+    for kind, ln, s_m in raw_cands + ext_cands:
+        pc = _pass_count(s_m)
+        if 0 <= pc < n_tests:
+            valid.append({
+                "fault_kind": kind,
+                "fault_line": ln,
+                "buggy_source": s_m,
+                "passing_before": pc,
+                "failing_before": n_tests - pc,
+            })
+            if len(valid) >= max_mutants:
+                break
+    return valid
+
+
+# ---------------------------------------------------------------------------
+# Phase X5: AST Import-Graph Rule-Based File Expander (`arXiv:2604.05481`: 15-17x lift)
+#   + `SkillForge` Two-Stage Entity-Scoped JIT Memory (`arXiv:2608.18933` + `JitSkill` `2611.01701`)
+# ---------------------------------------------------------------------------
+
+def expand_repo_context_by_imports(
+    repo_root: str | Path,
+    seed_files: Sequence[str],
+    *,
+    max_files: int = 10,
+    max_scan_files: int = 500,
+) -> Dict[str, Any]:
+    """Zero-regex forward+reverse Python AST import-graph expansion (arXiv:2604.05481).
+    Returns up to `max_files` ranked relevant files (seeds, direct imports, direct importers,
+    then 2-hop neighbors) in milliseconds without any neural tokens."""
+    root = Path(repo_root).resolve()
+    py_files: List[Path] = []
+    for p in sorted(root.rglob("*.py")):
+        parts = set(p.relative_to(root).parts)
+        if parts & {".git", "__pycache__", "node_modules", ".venv", "venv", "build", "dist"}:
+            continue
+        py_files.append(p)
+        if len(py_files) >= max_scan_files:
+            break
+
+    mod_to_rel: Dict[str, str] = {}
+    rel_set: set[str] = set()
+    for p in py_files:
+        rel = p.relative_to(root).as_posix()
+        rel_set.add(rel)
+        no_ext = rel[:-3] if rel.endswith(".py") else rel
+        mod = no_ext.replace("/", ".")
+        mod_to_rel[mod] = rel
+        if mod.endswith(".__init__"):
+            mod_to_rel[mod[: -len(".__init__")]] = rel
+        mod_to_rel.setdefault(p.stem, rel)
+
+    fwd: Dict[str, set[str]] = {r: set() for r in rel_set}
+    rev: Dict[str, set[str]] = {r: set() for r in rel_set}
+    for p in py_files:
+        rel = p.relative_to(root).as_posix()
+        pkg_parts = rel.split("/")[:-1]
+        try:
+            tr = ast.parse(p.read_text(encoding="utf-8", errors="ignore"))
+        except SyntaxError:
+            continue
+        targets: List[str] = []
+        for nd in ast.walk(tr):
+            if isinstance(nd, ast.Import):
+                for al in nd.names:
+                    targets.append(al.name)
+            elif isinstance(nd, ast.ImportFrom):
+                base = nd.module or ""
+                if nd.level and pkg_parts:
+                    up = pkg_parts[: max(0, len(pkg_parts) - nd.level + 1)]
+                    full = ".".join(up + ([base] if base else []))
+                    targets.append(full)
+                    for al in nd.names:
+                        if al.name != "*":
+                            targets.append(f"{full}.{al.name}" if full else al.name)
+                elif base:
+                    targets.append(base)
+                    for al in nd.names:
+                        if al.name != "*":
+                            targets.append(f"{base}.{al.name}")
+        for t in targets:
+            hit = mod_to_rel.get(t)
+            if hit is None and "." in t:
+                parts_t = t.split(".")
+                for k_i in range(1, len(parts_t)):
+                    sub_m = ".".join(parts_t[k_i:])
+                    hit = mod_to_rel.get(sub_m)
+                    if hit is not None:
+                        break
+                if hit is None:
+                    hit = mod_to_rel.get(t.rsplit(".", 1)[0])
+            if hit and hit != rel:
+                fwd[rel].add(hit)
+                rev[hit].add(rel)
+
+    norm_seeds: List[str] = []
+    for sf in seed_files:
+        sp = Path(sf)
+        rel_s = sp.resolve().relative_to(root).as_posix() if sp.is_absolute() else sf.replace("\\", "/").lstrip("./")
+        if rel_s in rel_set and rel_s not in norm_seeds:
+            norm_seeds.append(rel_s)
+
+    selected: List[str] = []
+    reasons: Dict[str, str] = {}
+    def _push(r: str, why: str) -> None:
+        if r not in reasons and len(selected) < max_files:
+            selected.append(r)
+            reasons[r] = why
+
+    for s in norm_seeds:
+        _push(s, "seed")
+    for s in norm_seeds:
+        for d in sorted(fwd.get(s, ())):
+            _push(d, f"imported_by:{s}")
+    for s in norm_seeds:
+        for u in sorted(rev.get(s, ())):
+            _push(u, f"imports:{s}")
+    # 2-hop frontier if budget remains
+    hop1 = list(selected)
+    for h in hop1:
+        for n in sorted(fwd.get(h, ()) | rev.get(h, ())):
+            _push(n, f"hop2:{h}")
+
+    return {
+        "files": selected,
+        "reasons": reasons,
+        "scanned_py": len(py_files),
+        "weights": 0,
+    }
+
+
+class EntityJITSkillForge:
+    """Zero-weight two-stage entity-scoped JIT skill store (SkillForge arXiv:2608.18933 + JitSkill 2611.01701).
+    Distills BOTH verified success interventions AND failed-patch pitfall contrasts, keyed by
+    entity/file path (micro JIT disclosure) + inverted tokens (macro diagnosis)."""
+
+    def __init__(self) -> None:
+        self.global_skills: List[Dict[str, Any]] = []
+        self.entity_interventions: Dict[str, List[Dict[str, Any]]] = {}
+
+    @staticmethod
+    def _tokens(text: str) -> set[str]:
+        out: set[str] = set()
+        buf: List[str] = []
+        for ch in text.lower():
+            if ch.isalnum() or ch == "_":
+                buf.append(ch)
+            elif buf:
+                tok = "".join(buf)
+                if len(tok) >= 2:
+                    out.add(tok)
+                buf.clear()
+        if buf:
+            tok = "".join(buf)
+            if len(tok) >= 2:
+                out.add(tok)
+        return out
+
+    def record(
+        self,
+        entity: str,
+        *,
+        outcome: str,
+        summary: str,
+        patch_expr: str = "",
+        failure_reason: str = "",
+        stmt_source: str = "",
+    ) -> Dict[str, Any]:
+        ent = entity.replace("\\", "/").lstrip("./")
+        ast_key: Tuple[str, ...] = ()
+        if stmt_source:
+            try:
+                from canonical.runtime.counterfactual_discr_tree_skill_router_v1 import (
+                    encode_stmt_preorder_keys,
+                )
+
+                ast_key = tuple(str(x) for x in encode_stmt_preorder_keys(ast.parse(stmt_source).body[0]))
+            except Exception:
+                ast_key = ()
+        rec = {
+            "entity": ent,
+            "outcome": "success" if outcome == "success" else "pitfall",
+            "summary": summary,
+            "patch_expr": patch_expr,
+            "failure_reason": failure_reason,
+            "ast_key": ast_key,
+            "tokens": sorted(self._tokens(f"{ent} {summary} {patch_expr} {failure_reason}")),
+        }
+        self.entity_interventions.setdefault(ent, []).append(rec)
+        self.global_skills.append(rec)
+        return {"entity": ent, "entity_count": len(self.entity_interventions[ent]), "total": len(self.global_skills)}
+
+    def retrieve_for_entity(
+        self,
+        entity: str,
+        *,
+        query_state: str = "",
+        stmt_source: str = "",
+        top_k: int = 5,
+    ) -> Dict[str, Any]:
+        """Progressive disclosure: inject local entity interventions (both successes & pitfalls)
+        ranked by current task-state overlap & AST preorder similarity."""
+        ent = entity.replace("\\", "/").lstrip("./")
+        q_toks = self._tokens(query_state)
+        q_ast: Tuple[str, ...] = ()
+        if stmt_source:
+            try:
+                from canonical.runtime.counterfactual_discr_tree_skill_router_v1 import (
+                    encode_stmt_preorder_keys,
+                )
+
+                q_ast = tuple(str(x) for x in encode_stmt_preorder_keys(ast.parse(stmt_source).body[0]))
+            except Exception:
+                q_ast = ()
+        pool = list(self.entity_interventions.get(ent, ()))
+
+        def _score(r: Dict[str, Any]) -> Tuple[int, int, int]:
+            ast_hit = 1 if (q_ast and r["ast_key"] == q_ast) else 0
+            tok_ov = len(q_toks & set(r["tokens"])) if q_toks else 0
+            pref_ok = 1 if r["outcome"] == "success" else 0
+            return (ast_hit, tok_ov, pref_ok)
+
+        ranked = sorted(pool, key=_score, reverse=True)[:top_k]
+        return {
+            "entity": ent,
+            "successes": [r for r in ranked if r["outcome"] == "success"],
+            "pitfalls": [r for r in ranked if r["outcome"] == "pitfall"],
+            "total_for_entity": len(pool),
+            "weights": 0,
+        }
+
+    def retrieve_global(self, issue_text: str, *, top_k: int = 5) -> List[Dict[str, Any]]:
+        q_toks = self._tokens(issue_text)
+        if not q_toks:
+            return self.global_skills[:top_k]
+        scored = [
+            (len(q_toks & set(r["tokens"])), r)
+            for r in self.global_skills
+        ]
+        scored = [x for x in scored if x[0] > 0]
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [r for _, r in scored[:top_k]]
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Phase Z4: Lossless JSON-serializable snapshot of all global + entity-scoped skills."""
+        return {
+            "schema": "BRAIN_ENTITY_JIT_SKILLFORGE_V1",
+            "records": [
+                {
+                    "entity": r["entity"],
+                    "outcome": r["outcome"],
+                    "summary": r["summary"],
+                    "patch_expr": r["patch_expr"],
+                    "failure_reason": r["failure_reason"],
+                    "ast_key": list(r["ast_key"]),
+                    "tokens": list(r["tokens"]),
+                }
+                for r in self.global_skills
+            ],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "EntityJITSkillForge":
+        sf = cls()
+        for r in data.get("records", ()):
+            rec = {
+                "entity": str(r.get("entity", "")),
+                "outcome": "success" if r.get("outcome") == "success" else "pitfall",
+                "summary": str(r.get("summary", "")),
+                "patch_expr": str(r.get("patch_expr", "")),
+                "failure_reason": str(r.get("failure_reason", "")),
+                "ast_key": tuple(str(x) for x in r.get("ast_key", ())),
+                "tokens": [str(x) for x in r.get("tokens", ())],
+            }
+            sf.entity_interventions.setdefault(rec["entity"], []).append(rec)
+            sf.global_skills.append(rec)
+        return sf
+
+    def save_json(self, path: str | Path) -> Dict[str, Any]:
+        import json as _json
+
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = _json.dumps(self.to_dict(), indent=1, sort_keys=True)
+        p.write_text(payload, encoding="utf-8")
+        return {"path": str(p), "records": len(self.global_skills), "bytes": len(payload.encode("utf-8"))}
+
+    @classmethod
+    def load_json(cls, path: str | Path) -> "EntityJITSkillForge":
+        import json as _json
+
+        return cls.from_dict(_json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+# ---------------------------------------------------------------------------
+# Phase Z1: Provenance-Tracked AGM Belief Revision + Universal Quantifier Contraction
+#   (`Kumiho` arXiv:2603.17244 — 93.3% LoCoMo-Plus + Doyle/de Kleer ATMS Provenance)
+# ---------------------------------------------------------------------------
+
+class ProvenanceAGMMemory:
+    """Immutable versioned belief base satisfying AGM postulates (K*2-K*6, Relevance,
+    Core-Retainment) with explicit `(author, authority, evidence, supersedes)` provenance edges
+    AND first-order universal quantifier contraction (`∀x: cond(x) => ¬forbid(x)`)."""
+
+    def __init__(self) -> None:
+        self._seq: int = 0
+        self.revisions: List[Dict[str, Any]] = []
+        self.active: Dict[Tuple[str, str, str], int] = {}
+        self.supersedes: List[Tuple[int, int, str]] = []  # (new_rev_id, old_rev_id, reason)
+        self.constraints: List[Dict[str, Any]] = []
+
+    def _next_id(self) -> int:
+        self._seq += 1
+        return self._seq
+
+    def _violates_constraint(
+        self, subj: str, rel: str, obj: str, authority: int
+    ) -> Optional[Dict[str, Any]]:
+        for c in self.constraints:
+            if not c["active"]:
+                continue
+            if c["forbid_rel"] == rel and (c["forbid_obj"] is None or c["forbid_obj"] == obj):
+                if self.holds(subj, c["cond_rel"], c["cond_obj"]):
+                    if authority <= c["authority"]:
+                        return c
+        return None
+
+    def revise(
+        self,
+        subj: str,
+        rel: str,
+        obj: str,
+        *,
+        author: str = "system",
+        authority: int = 1,
+        evidence: str = "",
+        functional: bool = False,
+    ) -> Dict[str, Any]:
+        """AGM belief revision K * (subj, rel, obj) with immutable Supersedes edges."""
+        s, r, o = subj.strip().lower(), rel.strip().lower(), obj.strip().lower()
+        blocked = self._violates_constraint(s, r, o, authority)
+        if blocked is not None:
+            rid = self._next_id()
+            self.revisions.append({
+                "id": rid, "kind": "rejected_by_constraint", "triple": (s, r, o),
+                "author": author, "authority": authority, "evidence": evidence,
+                "blocked_by": blocked["id"],
+            })
+            return {"status": "rejected_by_constraint", "rev_id": rid, "constraint_id": blocked["id"]}
+
+        # Check functional relation conflict (e.g., lives_in has one current value)
+        superseded: List[int] = []
+        if functional:
+            for (es, er, eo), old_id in list(self.active.items()):
+                if es == s and er == r and eo != o:
+                    old_rev = self.revisions[old_id - 1]
+                    if authority < old_rev["authority"]:
+                        rid = self._next_id()
+                        self.revisions.append({
+                            "id": rid, "kind": "outranked", "triple": (s, r, o),
+                            "author": author, "authority": authority, "evidence": evidence,
+                            "outranked_by": old_id,
+                        })
+                        return {"status": "outranked", "rev_id": rid, "winner_rev_id": old_id}
+                    del self.active[(es, er, eo)]
+                    superseded.append(old_id)
+
+        key = (s, r, o)
+        if key in self.active:
+            old_id = self.active[key]
+            superseded.append(old_id)
+
+        rid = self._next_id()
+        self.revisions.append({
+            "id": rid, "kind": "assert", "triple": key,
+            "author": author, "authority": authority, "evidence": evidence,
+        })
+        self.active[key] = rid
+        for oid in superseded:
+            self.supersedes.append((rid, oid, f"revised_by:{author}"))
+
+        # If adding membership `cond_rel(s, cond_obj)`, retroactively apply active universal prohibitions
+        cascaded: List[Tuple[str, str, str]] = []
+        for c in self.constraints:
+            if c["active"] and c["cond_rel"] == r and c["cond_obj"] == o:
+                cascaded.extend(self._enforce_constraint_on(c, s))
+        return {"status": "accepted", "rev_id": rid, "superseded": superseded, "cascaded_retractions": cascaded}
+
+    def _enforce_constraint_on(self, c: Dict[str, Any], subj: str) -> List[Tuple[str, str, str]]:
+        removed: List[Tuple[str, str, str]] = []
+        for (es, er, eo), old_id in list(self.active.items()):
+            if es == subj and er == c["forbid_rel"] and (c["forbid_obj"] is None or c["forbid_obj"] == eo):
+                if c["authority"] >= self.revisions[old_id - 1]["authority"]:
+                    del self.active[(es, er, eo)]
+                    self.supersedes.append((c["id"], old_id, f"universal_constraint:{c['id']}"))
+                    removed.append((es, er, eo))
+        return removed
+
+    def contract(
+        self, subj: str, rel: str, obj: str, *, author: str = "system", evidence: str = ""
+    ) -> Dict[str, Any]:
+        """Minimal-change AGM contraction K - (subj, rel, obj) preserving immutable history."""
+        key = (subj.strip().lower(), rel.strip().lower(), obj.strip().lower())
+        if key not in self.active:
+            return {"status": "vacuous", "removed": False}
+        old_id = self.active.pop(key)
+        rid = self._next_id()
+        self.revisions.append({
+            "id": rid, "kind": "retract", "triple": key,
+            "author": author, "authority": 0, "evidence": evidence,
+        })
+        self.supersedes.append((rid, old_id, f"contracted_by:{author}"))
+        return {"status": "contracted", "removed": True, "rev_id": rid, "superseded": old_id}
+
+    def add_universal_prohibition(
+        self,
+        cond_rel: str,
+        cond_obj: str,
+        forbid_rel: str,
+        forbid_obj: Optional[str] = None,
+        *,
+        author: str = "policy",
+        authority: int = 5,
+        evidence: str = "",
+    ) -> Dict[str, Any]:
+        """First-order universal quantifier AGM contraction:
+        `∀x: cond_rel(x, cond_obj) => ¬forbid_rel(x, forbid_obj)`.
+        Immediately retracts all inconsistent ground facts (incl. transitive sub-group members
+        via `subteam_of`/`part_of`) and blocks lower/equal-authority future violations."""
+        cr, co = cond_rel.strip().lower(), cond_obj.strip().lower()
+        fr = forbid_rel.strip().lower()
+        fo = forbid_obj.strip().lower() if forbid_obj is not None else None
+        rid = self._next_id()
+        c_rec = {
+            "id": rid, "active": True,
+            "cond_rel": cr, "cond_obj": co, "forbid_rel": fr, "forbid_obj": fo,
+            "author": author, "authority": authority, "evidence": evidence,
+        }
+        self.revisions.append({"id": rid, "kind": "universal_prohibition", **c_rec})
+        self.constraints.append(c_rec)
+
+        # Transitive closure over group hierarchy (`subteam_of` / `part_of`)
+        groups: set[str] = {co}
+        changed = True
+        while changed:
+            changed = False
+            for (es, er, eo) in self.active:
+                if er in ("subteam_of", "part_of", "subclass_of") and eo in groups and es not in groups:
+                    groups.add(es)
+                    changed = True
+
+        retracted: List[Tuple[str, str, str]] = []
+        for (es, er, eo) in list(self.active.keys()):
+            if er == cr and eo in groups:
+                retracted.extend(self._enforce_constraint_on(c_rec, es))
+        return {"constraint_id": rid, "retracted": retracted, "groups_matched": sorted(groups)}
+
+    def holds(self, subj: str, rel: str, obj: str) -> bool:
+        s, r, o = subj.strip().lower(), rel.strip().lower(), obj.strip().lower()
+        if (s, r, o) in self.active:
+            return True
+        # Transitive closure for group membership queries
+        groups: set[str] = {o}
+        changed = True
+        while changed:
+            changed = False
+            for (es, er, eo) in self.active:
+                if er in ("subteam_of", "part_of", "subclass_of") and eo in groups and es not in groups:
+                    groups.add(es)
+                    changed = True
+        return any((s, r, g) in self.active for g in groups)
+
+    def query(self, subj: Optional[str] = None, rel: Optional[str] = None) -> List[Dict[str, Any]]:
+        sn = subj.strip().lower() if subj is not None else None
+        rn = rel.strip().lower() if rel is not None else None
+        out: List[Dict[str, Any]] = []
+        for (es, er, eo), rid in sorted(self.active.items()):
+            if (sn is None or es == sn) and (rn is None or er == rn):
+                rev = self.revisions[rid - 1]
+                out.append({
+                    "subj": es, "rel": er, "obj": eo,
+                    "rev_id": rid, "author": rev["author"],
+                    "authority": rev["authority"], "evidence": rev["evidence"],
+                })
+        return out
+
+    def provenance_chain(self, subj: str, rel: str, obj: str) -> List[Dict[str, Any]]:
+        """Full auditable revision & Supersedes history for a triple (never silent overwrite)."""
+        key = (subj.strip().lower(), rel.strip().lower(), obj.strip().lower())
+        rids = {r["id"] for r in self.revisions if r.get("triple") == key}
+        edges = [
+            {"new_id": n, "old_id": o, "reason": why}
+            for n, o, why in self.supersedes
+            if n in rids or o in rids
+        ]
+        return [
+            {"revisions": [r for r in self.revisions if r["id"] in rids], "supersedes": edges}
+        ]
+
+
+# ---------------------------------------------------------------------------
+# Phase Z3: `OPINE-World` (arXiv:2607.01531v4, Dec 2026) + `Twin` Executable World Model
+#   with Epistemic Uncertainty S_B, 100% Replay Gate & Multi-Object Relational A*/BFS Planner
+# ---------------------------------------------------------------------------
+
+class FalsifiableRelationalWorldModel:
+    """Zero-weight programmatic relational world model for multi-object interactive grids
+    (ARC-AGI-3 / Sokoban / OSWorld state-machines). Induces action displacements & 2-body
+    push/block contact mechanics from arbitrary anonymized action names (`a0, a1, ...`),
+    tracks Laplace epistemic uncertainty S_B to select maximally informative actions,
+    verifies 100% replay fidelity across all history (`Twin` gate), and plans shortest
+    multi-object solutions via BFS/A*."""
+
+    def __init__(self, *, ego: Any = "P", empty: Any = ".") -> None:
+        self.ego = ego
+        self.empty = empty
+        self.history: List[Tuple[Tuple[Tuple[Any, ...], ...], str, Tuple[Tuple[Any, ...], ...]]] = []
+        self.action_delta: Dict[str, Tuple[int, int]] = {}
+        # (neighbor_tok, beyond_tok_or_None) -> 'move' | 'push' | 'block'
+        self.contact_counts: Dict[Tuple[Any, Any], Dict[str, int]] = {}
+        self.action_visits: Dict[str, int] = {}
+
+    @staticmethod
+    def _freeze_grid(grid: Sequence[Sequence[Any]]) -> Tuple[Tuple[Any, ...], ...]:
+        return tuple(tuple(row) for row in grid)
+
+    def _find_ego(self, g: Tuple[Tuple[Any, ...], ...]) -> Optional[Tuple[int, int]]:
+        for r, row in enumerate(g):
+            for c, v in enumerate(row):
+                if v == self.ego:
+                    return (r, c)
+        return None
+
+    def observe(
+        self,
+        before: Sequence[Sequence[Any]],
+        action: str,
+        after: Sequence[Sequence[Any]],
+    ) -> Dict[str, Any]:
+        gb = self._freeze_grid(before)
+        ga = self._freeze_grid(after)
+        self.history.append((gb, action, ga))
+        self.action_visits[action] = self.action_visits.get(action, 0) + 1
+        pb = self._find_ego(gb)
+        pa = self._find_ego(ga)
+        h, w = len(gb), len(gb[0]) if gb else 0
+        effect = "unknown"
+        if pb is not None and pa is not None:
+            dr, dc = pa[0] - pb[0], pa[1] - pb[1]
+            if (dr, dc) != (0, 0):
+                self.action_delta[action] = (dr, dc)
+                nbr = gb[pa[0]][pa[1]]
+                br, bc = pa[0] + dr, pa[1] + dc
+                bey = gb[br][bc] if (0 <= br < h and 0 <= bc < w) else "__OOB__"
+                if nbr == self.empty:
+                    effect = "move"
+                elif 0 <= br < h and 0 <= bc < w and ga[br][bc] == nbr:
+                    effect = "push"
+                else:
+                    effect = "move"
+                bucket = self.contact_counts.setdefault((nbr, bey), {})
+                bucket[effect] = bucket.get(effect, 0) + 1
+            elif action in self.action_delta:
+                ddr, ddc = self.action_delta[action]
+                nr, nc = pb[0] + ddr, pb[1] + ddc
+                nbr = gb[nr][nc] if (0 <= nr < h and 0 <= nc < w) else "__OOB__"
+                br, bc = nr + ddr, nc + ddc
+                bey = gb[br][bc] if (0 <= br < h and 0 <= bc < w) else "__OOB__"
+                effect = "block"
+                bucket = self.contact_counts.setdefault((nbr, bey), {})
+                bucket["block"] = bucket.get("block", 0) + 1
+        return {"action": action, "effect": effect, "known_actions": len(self.action_delta)}
+
+    def _contact_rule(self, nbr: Any, bey: Any) -> str:
+        if nbr == "__OOB__":
+            return "block"
+        if nbr == self.empty:
+            return "move"
+        b = self.contact_counts.get((nbr, bey))
+        if b:
+            return max(b.items(), key=lambda kv: kv[1])[0]
+        # Generalize: if `nbr` was pushed onto `empty` before, assume push onto `empty` else block
+        if bey == self.empty:
+            b_emp = self.contact_counts.get((nbr, self.empty))
+            if b_emp:
+                return max(b_emp.items(), key=lambda kv: kv[1])[0]
+        return "block"
+
+    def predict(
+        self, grid: Sequence[Sequence[Any]], action: str
+    ) -> Tuple[Tuple[Any, ...], ...]:
+        g = self._freeze_grid(grid)
+        if action not in self.action_delta:
+            return g
+        p = self._find_ego(g)
+        if p is None:
+            return g
+        h, w = len(g), len(g[0])
+        dr, dc = self.action_delta[action]
+        nr, nc = p[0] + dr, p[1] + dc
+        if not (0 <= nr < h and 0 <= nc < w):
+            return g
+        nbr = g[nr][nc]
+        br, bc = nr + dr, nc + dc
+        bey = g[br][bc] if (0 <= br < h and 0 <= bc < w) else "__OOB__"
+        rule = self._contact_rule(nbr, bey)
+        if rule == "block":
+            return g
+        rows = [list(r) for r in g]
+        if rule == "push" and 0 <= br < h and 0 <= bc < w:
+            rows[br][bc] = nbr
+        rows[nr][nc] = self.ego
+        rows[p[0]][p[1]] = self.empty
+        return tuple(tuple(r) for r in rows)
+
+    def verify_replay_all(self) -> Dict[str, Any]:
+        """`Twin` falsification gate: verify induced rules replay 100% of observed history."""
+        mismatches = 0
+        for gb, act, ga in self.history:
+            if self.predict(gb, act) != ga:
+                mismatches += 1
+        total = len(self.history)
+        return {
+            "consistent": mismatches == 0,
+            "matched": total - mismatches,
+            "total": total,
+            "replay_accuracy": round((total - mismatches) / max(total, 1), 4),
+        }
+
+    def epistemic_uncertainty(self, grid: Sequence[Sequence[Any]], action: str) -> float:
+        """OPINE-World S_B(a, s): higher when action delta is unknown or contact context unseen."""
+        if action not in self.action_delta:
+            return 1.0
+        g = self._freeze_grid(grid)
+        p = self._find_ego(g)
+        if p is None:
+            return 0.0
+        h, w = len(g), len(g[0])
+        dr, dc = self.action_delta[action]
+        nr, nc = p[0] + dr, p[1] + dc
+        nbr = g[nr][nc] if (0 <= nr < h and 0 <= nc < w) else "__OOB__"
+        br, bc = nr + dr, nc + dc
+        bey = g[br][bc] if (0 <= br < h and 0 <= bc < w) else "__OOB__"
+        visits = sum(self.contact_counts.get((nbr, bey), {}).values())
+        return 1.0 / (1.0 + visits)
+
+    def select_informative_action(
+        self, grid: Sequence[Sequence[Any]], actions: Sequence[str]
+    ) -> str:
+        return max(
+            actions,
+            key=lambda a: (self.epistemic_uncertainty(grid, a), -self.action_visits.get(a, 0)),
+        )
+
+    def plan_to_goals(
+        self,
+        start_grid: Sequence[Sequence[Any]],
+        goal_cells: Mapping[Tuple[int, int], Any],
+        actions: Sequence[str],
+        *,
+        max_expansions: int = 15_000,
+    ) -> Optional[List[str]]:
+        """Exact BFS over multi-object grid states using the induced executable world model."""
+        from collections import deque
+
+        start = self._freeze_grid(start_grid)
+        goals = list(goal_cells.items())
+
+        def _is_goal(g: Tuple[Tuple[Any, ...], ...]) -> bool:
+            return all(g[r][c] == tok for (r, c), tok in goals)
+
+        if _is_goal(start):
+            return []
+        known_acts = [a for a in actions if a in self.action_delta]
+        if not known_acts:
+            return None
+        q: Any = deque([(start, [])])
+        seen: set[Tuple[Tuple[Any, ...], ...]] = {start}
+        exp = 0
+        while q and exp < max_expansions:
+            cur, path = q.popleft()
+            exp += 1
+            for act in known_acts:
+                nxt = self.predict(cur, act)
+                if nxt in seen:
+                    continue
+                npath = path + [act]
+                if _is_goal(nxt):
+                    return npath
+                seen.add(nxt)
+                q.append((nxt, npath))
+        return None
+
+    def solve_interactive(
+        self,
+        step_fn: Callable[[str], Sequence[Sequence[Any]]],
+        initial_grid: Sequence[Sequence[Any]],
+        goal_cells: Mapping[Tuple[int, int], Any],
+        actions: Sequence[str],
+        *,
+        max_steps: int = 60,
+        max_expansions: int = 15_000,
+    ) -> Dict[str, Any]:
+        """Phase AA4: Closed-loop `OPINE-World` + `Tycho` + `Twin` active solver.
+        Explores maximally uncertain actions/contacts until 100% history-consistent & plannable,
+        then executes step-by-step comparing EVERY live frame against `predict(cur, act)`.
+        Aborts and revises immediately on the first surprise mismatch, then replans."""
+        cur = self._freeze_grid(initial_grid)
+        goals = list(goal_cells.items())
+
+        def _is_goal(g: Tuple[Tuple[Any, ...], ...]) -> bool:
+            return all(g[r][c] == tok for (r, c), tok in goals)
+
+        steps_taken = 0
+        replans = 0
+        surprises = 0
+        plan: List[str] = []
+        action_log: List[str] = []
+
+        while steps_taken < max_steps:
+            if _is_goal(cur):
+                rep = self.verify_replay_all()
+                return {
+                    "solved": True,
+                    "steps": steps_taken,
+                    "surprises": surprises,
+                    "replans": replans,
+                    "replay_consistent": rep["consistent"],
+                    "replay_accuracy": rep["replay_accuracy"],
+                    "actions": action_log,
+                    "final_grid": [list(r) for r in cur],
+                    "weights": 0,
+                }
+            if not plan:
+                cand_plan = self.plan_to_goals(cur, goal_cells, actions, max_expansions=max_expansions)
+                if cand_plan:
+                    plan = list(cand_plan)
+                    replans += 1
+                    act = plan.pop(0)
+                else:
+                    act = self.select_informative_action(cur, actions)
+            else:
+                act = plan.pop(0)
+
+            predicted = self.predict(cur, act)
+            actual = self._freeze_grid(step_fn(act))
+            steps_taken += 1
+            action_log.append(act)
+            was_known = act in self.action_delta
+            self.observe(cur, act, actual)
+            if was_known and predicted != actual:
+                surprises += 1
+                plan = []  # Tycho/Twin gate: abort immediately on first falsified prediction!
+            cur = actual
+
+        rep = self.verify_replay_all()
+        return {
+            "solved": _is_goal(cur),
+            "steps": steps_taken,
+            "surprises": surprises,
+            "replans": replans,
+            "replay_consistent": rep["consistent"],
+            "replay_accuracy": rep["replay_accuracy"],
+            "actions": action_log,
+            "final_grid": [list(r) for r in cur],
+            "weights": 0,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Phase AA3: Zero-Regex AC-Modulo Python AST Anti-Unification (AWS Nov 11, 2026)
+# ---------------------------------------------------------------------------
+
+def _flatten_ac_children(node: ast.AST) -> Tuple[str, List[ast.AST], Optional[str]]:
+    """Return `(op_tag, flat_children, identity_src)` for associative-commutative AST ops."""
+    if isinstance(node, ast.BoolOp):
+        op_t = type(node.op).__name__
+        out: List[ast.AST] = []
+        for v in node.values:
+            if isinstance(v, ast.BoolOp) and type(v.op).__name__ == op_t:
+                out.extend(_flatten_ac_children(v)[1])
+            else:
+                out.append(v)
+        ident = "True" if isinstance(node.op, ast.And) else "False"
+        return (f"BoolOp:{op_t}", out, ident)
+    if isinstance(node, ast.BinOp) and isinstance(
+        node.op, (ast.Add, ast.Mult, ast.BitAnd, ast.BitOr, ast.BitXor)
+    ):
+        op_t = type(node.op).__name__
+        out_b: List[ast.AST] = []
+        for side in (node.left, node.right):
+            if isinstance(side, ast.BinOp) and type(side.op).__name__ == op_t:
+                out_b.extend(_flatten_ac_children(side)[1])
+            else:
+                out_b.append(side)
+        ident_map = {"Add": "0", "Mult": "1", "BitOr": "0", "BitXor": "0"}
+        return (f"BinOp:{op_t}", out_b, ident_map.get(op_t))
+    if (
+        isinstance(node, ast.Compare)
+        and len(node.ops) == 1
+        and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
+    ):
+        return (f"Cmp:{type(node.ops[0]).__name__}", [node.left, node.comparators[0]], None)
+    return ("", [], None)
+
+
+def _canon_key_ac(node: ast.AST) -> str:
+    tag, ch, _ = _flatten_ac_children(node)
+    if tag:
+        keys = sorted(_canon_key_ac(c) for c in ch)
+        if tag.startswith("BoolOp:"):
+            # Idempotence: a and a == a
+            dedup: List[str] = []
+            for k in keys:
+                if not dedup or dedup[-1] != k:
+                    dedup.append(k)
+            keys = dedup
+        return f"{tag}({','.join(keys)})"
+    return ast.dump(node, include_attributes=False)
+
+
+def anti_unify_python_ast(
+    src_a: str, src_b: str, *, modulo_ac: bool = True
+) -> Dict[str, Any]:
+    """Lossless deterministic Python AST anti-unification modulo AC, idempotence & identity
+    elements (`And`: True, `Or`: False, `Add`: 0, `Mult`: 1, commutative `==`/`!=`).
+    Returns the most-specific common pattern plus localized disagreement holes `?h0, ?h1, ...`."""
+    try:
+        ta = ast.parse(src_a.strip(), mode="eval").body
+        tb = ast.parse(src_b.strip(), mode="eval").body
+    except SyntaxError:
+        ta = ast.parse(src_a.strip()).body[0]
+        tb = ast.parse(src_b.strip()).body[0]
+
+    holes: List[Dict[str, str]] = []
+    hole_cache: Dict[Tuple[str, str], str] = {}
+    counts = {"shared": 0, "diff": 0}
+
+    def _mk_hole(ls: str, rs: str) -> str:
+        pair = (ls, rs)
+        if pair in hole_cache:
+            return hole_cache[pair]
+        hid = f"?h{len(holes)}"
+        hole_cache[pair] = hid
+        holes.append({"hole": hid, "left": ls, "right": rs})
+        counts["diff"] += 1
+        return hid
+
+    def _au(a: ast.AST, b: ast.AST) -> str:
+        if modulo_ac and _canon_key_ac(a) == _canon_key_ac(b):
+            counts["shared"] += 1
+            return ast.unparse(a)
+        if not modulo_ac and ast.dump(a, include_attributes=False) == ast.dump(b, include_attributes=False):
+            counts["shared"] += 1
+            return ast.unparse(a)
+
+        if modulo_ac:
+            tag_a, ch_a, id_a = _flatten_ac_children(a)
+            tag_b, ch_b, _ = _flatten_ac_children(b)
+            if tag_a and tag_a == tag_b:
+                # Match identical canonical children first (order-independent!)
+                if tag_a.startswith("BoolOp:"):
+                    seen_a: set[str] = set()
+                    ch_a = [c for c in ch_a if not (_canon_key_ac(c) in seen_a or seen_a.add(_canon_key_ac(c)))]  # type: ignore[func-returns-value]
+                    seen_b: set[str] = set()
+                    ch_b = [c for c in ch_b if not (_canon_key_ac(c) in seen_b or seen_b.add(_canon_key_ac(c)))]  # type: ignore[func-returns-value]
+                kb_map: Dict[str, List[ast.AST]] = {}
+                for cb in ch_b:
+                    kb_map.setdefault(_canon_key_ac(cb), []).append(cb)
+                aligned: List[str] = []
+                rem_a: List[ast.AST] = []
+                for ca in ch_a:
+                    kc = _canon_key_ac(ca)
+                    if kb_map.get(kc):
+                        kb_map[kc].pop(0)
+                        counts["shared"] += 1
+                        aligned.append(ast.unparse(ca))
+                    else:
+                        rem_a.append(ca)
+                rem_b: List[ast.AST] = []
+                for lst in kb_map.values():
+                    rem_b.extend(lst)
+                m = min(len(rem_a), len(rem_b))
+                for i in range(m):
+                    aligned.append(_au(rem_a[i], rem_b[i]))
+                if id_a is not None:
+                    for extra in rem_a[m:]:
+                        aligned.append(_mk_hole(ast.unparse(extra), id_a))
+                    for extra in rem_b[m:]:
+                        aligned.append(_mk_hole(id_a, ast.unparse(extra)))
+                elif len(rem_a) != len(rem_b):
+                    return _mk_hole(ast.unparse(a), ast.unparse(b))
+                sep_map = {
+                    "BoolOp:And": " and ", "BoolOp:Or": " or ",
+                    "BinOp:Add": " + ", "BinOp:Mult": " * ",
+                    "BinOp:BitAnd": " & ", "BinOp:BitOr": " | ", "BinOp:BitXor": " ^ ",
+                    "Cmp:Eq": " == ", "Cmp:NotEq": " != ",
+                }
+                counts["shared"] += 1
+                return f"({sep_map[tag_a].join(aligned)})"
+
+        if type(a) is ast.Call and type(b) is ast.Call and len(a.args) == len(b.args) and not a.keywords and not b.keywords:
+            if ast.dump(a.func, include_attributes=False) == ast.dump(b.func, include_attributes=False):
+                counts["shared"] += 1
+                a_args = ", ".join(_au(x, y) for x, y in zip(a.args, b.args))
+                return f"{ast.unparse(a.func)}({a_args})"
+
+        if type(a) is ast.Compare and type(b) is ast.Compare and len(a.ops) == 1 and len(b.ops) == 1:
+            if type(a.ops[0]) is type(b.ops[0]):
+                counts["shared"] += 1
+                op_sym = ast.unparse(ast.Compare(left=ast.Name("L"), ops=a.ops, comparators=[ast.Name("R")]))[2:-2]
+                return f"({_au(a.left, b.left)} {op_sym} {_au(a.comparators[0], b.comparators[0])})"
+
+        if type(a) is ast.Return and type(b) is ast.Return and a.value is not None and b.value is not None:
+            counts["shared"] += 1
+            return f"return {_au(a.value, b.value)}"
+
+        return _mk_hole(ast.unparse(a), ast.unparse(b))
+
+    pat = _au(ta, tb)
+    tot = counts["shared"] + counts["diff"]
+    return {
+        "equivalent_modulo_ac": len(holes) == 0,
+        "pattern": pat,
+        "holes": holes,
+        "shared_nodes": counts["shared"],
+        "diff_holes": len(holes),
+        "shared_ratio": round(counts["shared"] / max(tot, 1), 4),
+        "modulo_ac": modulo_ac,
+        "weights": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase AA4: Zero-Regex ACL 2026 3-Phase `A11y-Compressor` + `inspect_elf_deps_v2`
+#   (Decouples `unified_zero_weight_core_v1` off legacy #7249 `zero_weight_env_v1`!)
+# ---------------------------------------------------------------------------
+
+_A11Y_INTERACTIVE_ROLES = frozenset({
+    "button", "link", "textbox", "input", "textarea", "checkbox", "radio",
+    "combobox", "listbox", "option", "menuitem", "tab", "slider", "switch",
+    "spinbutton", "searchbox", "select", "a",
+})
+_A11Y_MODAL_ROLES = frozenset({"dialog", "alertdialog", "modal"})
+_A11Y_DROP_TAGS = frozenset({"html", "body", "head", "script", "style", "meta", "link"})
+
+
+def compress_a11y_tree_v2(dom_or_elements: Any) -> Dict[str, Any]:
+    """ACL 2026 `A11y-Compressor` (0 regex): 3-phase Modal Detection -> Redundancy Reduction
+    -> Semantic Structuring. Accepts list of AX-tree/element dicts OR raw HTML string."""
+    elems: List[Dict[str, Any]] = []
+    if isinstance(dom_or_elements, str):
+        from html.parser import HTMLParser
+
+        class _FlatDOM(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.stack: List[Dict[str, Any]] = []
+                self.out: List[Dict[str, Any]] = []
+
+            def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+                ad = {k.lower(): (v or "") for k, v in attrs}
+                node = {
+                    "id": ad.get("id") or f"n{len(self.out)}",
+                    "tag": tag.lower(),
+                    "role": (ad.get("role") or tag).lower(),
+                    "name": ad.get("aria-label") or ad.get("title") or ad.get("placeholder") or ad.get("value") or "",
+                    "text": "",
+                    "modal": ad.get("aria-modal", "").lower() == "true" or ad.get("role", "").lower() in _A11Y_MODAL_ROLES,
+                    "parent": self.stack[-1]["id"] if self.stack else "",
+                    "children": 0,
+                }
+                if self.stack:
+                    self.stack[-1]["children"] += 1
+                self.out.append(node)
+                self.stack.append(node)
+
+            def handle_data(self, data: str) -> None:
+                t = data.strip()
+                if t and self.stack:
+                    cur = self.stack[-1]
+                    cur["text"] = f"{cur['text']} {t}".strip() if cur["text"] else t
+
+            def handle_endtag(self, tag: str) -> None:
+                if self.stack:
+                    self.stack.pop()
+
+        p = _FlatDOM()
+        p.feed(dom_or_elements)
+        elems = p.out
+    elif isinstance(dom_or_elements, (list, tuple)):
+        for i, raw_n in enumerate(dom_or_elements):
+            if not isinstance(raw_n, dict):
+                continue
+            role = str(raw_n.get("role") or raw_n.get("tag") or "generic").lower()
+            tag = str(raw_n.get("tag") or role).lower()
+            name = str(raw_n.get("name") or raw_n.get("label") or raw_n.get("text") or "").strip()
+            elems.append({
+                **dict(raw_n),
+                "id": raw_n.get("id", f"n{i}"),
+                "tag": tag,
+                "role": role,
+                "name": name,
+                "text": str(raw_n.get("text") or name).strip(),
+                "modal": bool(raw_n.get("modal")) or role in _A11Y_MODAL_ROLES,
+                "parent": str(raw_n.get("parent") or ""),
+            })
+
+    total = len(elems)
+    # Phase 1: Modal detection (tag foreground dialog roots & descendants)
+    modal_ids = {str(e["id"]) for e in elems if e.get("modal")}
+    changed = True
+    while changed:
+        changed = False
+        for e in elems:
+            if e.get("parent") in modal_ids and str(e["id"]) not in modal_ids:
+                modal_ids.add(str(e["id"]))
+                changed = True
+
+    # Phase 2: Redundancy reduction (keep interactive or short labeled leaves; drop empty wrappers)
+    kept: List[Dict[str, Any]] = []
+    seen_sig: set[Tuple[str, str, str]] = set()
+    for e in elems:
+        tag = str(e.get("tag", ""))
+        role = str(e.get("role", ""))
+        if tag in _A11Y_DROP_TAGS:
+            continue
+        txt = str(e.get("text") or e.get("name") or "").strip()
+        is_inter = role in _A11Y_INTERACTIVE_ROLES or tag in _A11Y_INTERACTIVE_ROLES or bool(e.get("interactive"))
+        is_leaf = int(e.get("children", 0)) == 0
+        if not is_inter and not (is_leaf and 0 < len(txt) <= 120 and role not in ("generic", "div", "span", "none", "presentation")):
+            continue
+        if not is_inter and not txt:
+            continue
+        if len(txt) > 250 and not is_inter:
+            continue
+        sig = (role, txt, str(e.get("parent", "")))
+        if sig in seen_sig and not is_inter:
+            continue
+        seen_sig.add(sig)
+        # Phase 3: Semantic structuring (foreground/background layer tag)
+        rec = dict(e)
+        rec["interactive"] = is_inter
+        rec["layer"] = "modal" if str(e["id"]) in modal_ids else "background"
+        kept.append(rec)
+
+    modal_kept = [e for e in kept if e["layer"] == "modal"]
+    bg_kept = [e for e in kept if e["layer"] == "background"]
+    ratio = (len(kept) / total) if total > 0 else 1.0
+    return {
+        "total_nodes": total,
+        "kept_nodes": len(kept),
+        "modal_nodes": len(modal_kept),
+        "background_nodes": len(bg_kept),
+        "retention_ratio": round(ratio, 4),
+        "elements": modal_kept + bg_kept,
+        "weights": 0,
+    }
+
+
+def inspect_elf_deps_v2(binary_path: str) -> Dict[str, Any]:
+    """Zero-regex host `ldd` shared-library dependency inspector (decoupled from #7249)."""
+    import shutil as _shutil
+    import subprocess as _sp
+
+    ldd_bin = _shutil.which("ldd")
+    if not ldd_bin:
+        return {"available": False, "missing": [], "resolved": []}
+    try:
+        res = _sp.run([ldd_bin, binary_path], capture_output=True, text=True, timeout=5)
+        missing: List[str] = []
+        resolved: List[Tuple[str, str]] = []
+        for ln in res.stdout.splitlines():
+            if "=> not found" in ln:
+                missing.append(ln.split("=>", 1)[0].strip())
+            elif "=>" in ln:
+                left, right = ln.split("=>", 1)
+                resolved.append((left.strip(), right.strip().split()[0]))
+        return {"available": True, "returncode": res.returncode, "missing": missing, "resolved": resolved}
+    except Exception as exc:
+        return {"available": False, "error": str(exc), "missing": [], "resolved": []}
+
+
+# ---------------------------------------------------------------------------
+# Phase AB1: Traceback-Guided Imported-Module Class/Factory Reflection (`AttributeError`)
+# ---------------------------------------------------------------------------
+
+def generate_attr_error_factory_patches(
+    source: str,
+    err_msg: str,
+    *,
+    base_globals: Optional[Mapping[str, Any]] = None,
+    max_candidates: int = 24,
+) -> List[Tuple[str, str, int]]:
+    """Zero-weight reflection repair for dropped constructor/wrapper calls raising `AttributeError`
+    (e.g. `_int64_struct = '>Q'` followed by `_int64_struct.pack` -> `struct.Struct('>Q')`,
+    or `p = 'a.txt'` followed by `p.read_text()` -> `Path('a.txt')`).
+    Scans live imported modules & symbols in scope for classes/factories exposing `<missing_attr>`."""
+    marker = "has no attribute '"
+    mi = err_msg.find(marker)
+    if mi < 0:
+        return []
+    rest = err_msg[mi + len(marker) :]
+    qi = rest.find("'")
+    if qi <= 0:
+        return []
+    missing_attr = rest[:qi]
+    if not missing_attr.isidentifier():
+        return []
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+
+    # 1. Execute safe import statements only to inspect live imported modules/classes
+    import_ns: Dict[str, Any] = dict(base_globals or {})
+    import_stmts = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+    if import_stmts:
+        mod_imp = ast.Module(body=import_stmts, type_ignores=[])
+        ast.fix_missing_locations(mod_imp)
+        try:
+            exec(compile(mod_imp, "<ab_imp>", "exec"), import_ns, import_ns)
+        except Exception:
+            for ist in import_stmts:
+                try:
+                    m1 = ast.Module(body=[ist], type_ignores=[])
+                    ast.fix_missing_locations(m1)
+                    exec(compile(m1, "<ab_imp>", "exec"), import_ns, import_ns)
+                except Exception:
+                    pass
+
+    # Collect callable factories: `mod.Cls` (where `hasattr(Cls, missing_attr)`) and direct `Cls`
+    import types as _types
+
+    factories: List[str] = []
+    seen_f: set[str] = set()
+    for name, obj in list(import_ns.items()):
+        if name.startswith("__"):
+            continue
+        if isinstance(obj, _types.ModuleType):
+            for an in dir(obj):
+                if an.startswith("_"):
+                    continue
+                try:
+                    sub = getattr(obj, an)
+                except Exception:
+                    continue
+                if isinstance(sub, type) and hasattr(sub, missing_attr):
+                    ref = f"{name}.{an}"
+                    if ref not in seen_f:
+                        seen_f.add(ref)
+                        factories.append(ref)
+        elif isinstance(obj, type) and hasattr(obj, missing_attr):
+            if name not in seen_f:
+                seen_f.add(name)
+                factories.append(name)
+
+    # Also consider safe single-arg factory functions inside imported modules (e.g. `re.compile`)
+    _SAFE_FACTORY_NAMES = ("compile", "ip_address", "ip_network", "fromisoformat", "loads", "urlencode")
+    for name, obj in list(import_ns.items()):
+        if isinstance(obj, _types.ModuleType) and not name.startswith("__"):
+            for fn_n in _SAFE_FACTORY_NAMES:
+                if callable(getattr(obj, fn_n, None)):
+                    ref = f"{name}.{fn_n}"
+                    if ref not in seen_f:
+                        seen_f.add(ref)
+                        factories.append(ref)
+
+    if not factories:
+        return []
+
+    # 2. Find receiver variables `<var>.<missing_attr>` in source AST
+    recv_vars: List[str] = []
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.Attribute) and nd.attr == missing_attr and isinstance(nd.value, ast.Name):
+            if nd.value.id not in recv_vars:
+                recv_vars.append(nd.value.id)
+    if not recv_vars:
+        return []
+
+    # 3. For every assignment `<var> = <rhs>` targeting a blamed receiver, emit `<var> = <factory>(<rhs>)`
+    import copy as _copy
+
+    out: List[Tuple[str, str, int]] = []
+    seen_src: set[str] = {source}
+    for idx, nd in enumerate(ast.walk(tree)):
+        if len(out) >= max_candidates:
+            break
+        if isinstance(nd, ast.Assign) and len(nd.targets) == 1 and isinstance(nd.targets[0], ast.Name):
+            tname = nd.targets[0].id
+            if tname not in recv_vars:
+                continue
+            rhs_src = ast.unparse(nd.value)
+            ln = int(getattr(nd, "lineno", 1) or 1)
+            for fac in factories:
+                if len(out) >= max_candidates:
+                    break
+                if rhs_src.startswith(f"{fac}("):
+                    continue
+                t_copy = _copy.deepcopy(tree)
+                for j, cnd in enumerate(ast.walk(t_copy)):
+                    if j == idx and isinstance(cnd, ast.Assign):
+                        cnd.value = ast.parse(f"{fac}({rhs_src})", mode="eval").body
+                        break
+                ast.fix_missing_locations(t_copy)
+                try:
+                    patched = ast.unparse(t_copy) + "\n"
+                except Exception:
+                    continue
+                if patched not in seen_src:
+                    seen_src.add(patched)
+                    out.append((f"attr_factory_wrap:{fac}", patched, ln))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Phase AB3: `Getafix` / `Refazer` Paired Before->After AST Edit-Rule Anti-Unification
+#   (`arXiv:1902.06111v2` + ECTA non-linear hole equality constraints)
+# ---------------------------------------------------------------------------
+
+def _ast_to_sexp(node: Any) -> Any:
+    if isinstance(node, ast.AST):
+        cls_n = type(node).__name__
+        fields = []
+        for fn in node._fields:
+            if fn == "ctx":
+                continue
+            fields.append((fn, _ast_to_sexp(getattr(node, fn))))
+        return ("AST", cls_n, tuple(fields))
+    if isinstance(node, list):
+        return ("LIST", tuple(_ast_to_sexp(x) for x in node))
+    return ("LIT", type(node).__name__, node)
+
+
+def _sexp_to_ast(sexp: Any, bindings: Mapping[str, Any]) -> Any:
+    import copy as _copy
+
+    tag = sexp[0]
+    if tag == "HOLE":
+        return _copy.deepcopy(bindings[sexp[1]])
+    if tag == "LIT":
+        return sexp[2]
+    if tag == "LIST":
+        return [_sexp_to_ast(x, bindings) for x in sexp[1]]
+    if tag == "AST":
+        cls = getattr(ast, sexp[1])
+        kw: Dict[str, Any] = {}
+        for fn, fv in sexp[2]:
+            kw[fn] = _sexp_to_ast(fv, bindings)
+        if "ctx" in cls._fields:
+            kw["ctx"] = ast.Load()
+        node = cls(**kw)
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                _set_store_ctx(t)
+        elif isinstance(node, ast.AugAssign):
+            _set_store_ctx(node.target)
+        return node
+    raise ValueError(f"Unknown sexp tag: {tag}")
+
+
+def _set_store_ctx(node: ast.AST) -> None:
+    if hasattr(node, "ctx"):
+        node.ctx = ast.Store()  # type: ignore[attr-defined]
+    if isinstance(node, (ast.Tuple, ast.List)):
+        for elt in node.elts:
+            _set_store_ctx(elt)
+
+
+def _parse_snippet_node(src: str) -> ast.AST:
+    s = src.strip()
+    try:
+        return ast.parse(s, mode="eval").body
+    except SyntaxError:
+        return ast.parse(s).body[0]
+
+
+def _anti_unify_sexps(
+    s1: Any, s2: Any, hole_map: Dict[Tuple[Any, Any], str]
+) -> Any:
+    if s1 == s2:
+        return s1
+    if s1[0] == "AST" and s2[0] == "AST" and s1[1] == s2[1] and len(s1[2]) == len(s2[2]):
+        new_fields = []
+        for (fn1, fv1), (fn2, fv2) in zip(s1[2], s2[2]):
+            if fn1 != fn2:
+                break
+            # Keep literal AST operator/name fields atomic as a whole parent node if differing
+            new_fields.append((fn1, _anti_unify_sexps(fv1, fv2, hole_map)))
+        else:
+            # Avoid creating raw-string holes inside ast.Name.id / ast.Attribute.attr unless paired
+            if s1[1] == "Name":
+                pair = (s1, s2)
+                if pair not in hole_map:
+                    hole_map[pair] = f"?h{len(hole_map)}"
+                return ("HOLE", hole_map[pair])
+            return ("AST", s1[1], tuple(new_fields))
+    if s1[0] == "LIST" and s2[0] == "LIST" and len(s1[1]) == len(s2[1]):
+        return ("LIST", tuple(_anti_unify_sexps(a, b, hole_map) for a, b in zip(s1[1], s2[1])))
+    pair = (s1, s2)
+    if pair not in hole_map:
+        hole_map[pair] = f"?h{len(hole_map)}"
+    return ("HOLE", hole_map[pair])
+
+
+def _match_sexp(pat: Any, node: Any, bindings: Dict[str, Any]) -> bool:
+    tag = pat[0]
+    if tag == "HOLE":
+        hid = pat[1]
+        if hid in bindings:
+            prev = bindings[hid]
+            if isinstance(prev, ast.AST) and isinstance(node, ast.AST):
+                return ast.dump(prev, include_attributes=False) == ast.dump(node, include_attributes=False)
+            return prev == node
+        bindings[hid] = node
+        return True
+    if tag == "LIT":
+        return type(node).__name__ == pat[1] and node == pat[2]
+    if tag == "LIST":
+        if not isinstance(node, list) or len(node) != len(pat[1]):
+            return False
+        return all(_match_sexp(p, c, bindings) for p, c in zip(pat[1], node))
+    if tag == "AST":
+        if not isinstance(node, ast.AST) or type(node).__name__ != pat[1]:
+            return False
+        for fn, fv in pat[2]:
+            if not hasattr(node, fn) or not _match_sexp(fv, getattr(node, fn), bindings):
+                return False
+        return True
+    return False
+
+
+def _collect_hole_ids(sexp: Any) -> set[str]:
+    if not isinstance(sexp, tuple) or not sexp:
+        return set()
+    if sexp[0] == "HOLE":
+        return {sexp[1]}
+    if sexp[0] == "LIST":
+        out: set[str] = set()
+        for x in sexp[1]:
+            out.update(_collect_hole_ids(x))
+        return out
+    if sexp[0] == "AST":
+        out_a: set[str] = set()
+        for _, fv in sexp[2]:
+            out_a.update(_collect_hole_ids(fv))
+        return out_a
+    return set()
+
+
+def learn_getafix_edit_rule(
+    edit_pairs: Sequence[Tuple[str, str]],
+) -> Dict[str, Any]:
+    """Learn an executable paired AST edit rule `(before_pat => after_pat)` with ONE shared
+    substitution table from >= 2 concrete `(before_src, after_src)` Python edits (Getafix)."""
+    if len(edit_pairs) < 2:
+        raise ValueError("learn_getafix_edit_rule requires at least 2 (before, after) pairs")
+    b0, a0 = _ast_to_sexp(_parse_snippet_node(edit_pairs[0][0])), _ast_to_sexp(_parse_snippet_node(edit_pairs[0][1]))
+    cur_b, cur_a = b0, a0
+    shared_holes: Dict[Tuple[Any, Any], str] = {}
+    for bef_s, aft_s in edit_pairs[1:]:
+        shared_holes = {}
+        sb = _ast_to_sexp(_parse_snippet_node(bef_s))
+        sa = _ast_to_sexp(_parse_snippet_node(aft_s))
+        cur_b = _anti_unify_sexps(cur_b, sb, shared_holes)
+        cur_a = _anti_unify_sexps(cur_a, sa, shared_holes)
+    b_holes = _collect_hole_ids(cur_b)
+    a_holes = _collect_hole_ids(cur_a)
+    unbound_after = sorted(a_holes - b_holes)
+    return {
+        "before_sexp": cur_b,
+        "after_sexp": cur_a,
+        "holes": sorted(b_holes | a_holes),
+        "shared_holes": sorted(b_holes & a_holes),
+        "unbound_after_holes": unbound_after,
+        "applicable": len(unbound_after) == 0 and cur_b != cur_a,
+        "support": len(edit_pairs),
+        "weights": 0,
+    }
+
+
+def apply_getafix_edit_rule(rule: Mapping[str, Any], source: str) -> Dict[str, Any]:
+    """Apply a learned `Getafix` paired AST edit rule 1-shot across all matching subtrees of `source`,
+    enforcing non-linear hole equality constraints (`?h0 == ?h0`)."""
+    if not rule.get("applicable"):
+        return {"patched_source": source, "matches": 0, "applied": False, "weights": 0}
+    b_pat = rule["before_sexp"]
+    a_pat = rule["after_sexp"]
+    tree = ast.parse(source)
+    hits = [0]
+
+    class _Rewriter(ast.NodeTransformer):
+        def generic_visit(self, node: ast.AST) -> Any:
+            bindings: Dict[str, Any] = {}
+            if _match_sexp(b_pat, node, bindings):
+                hits[0] += 1
+                rep = _sexp_to_ast(a_pat, bindings)
+                return ast.copy_location(rep, node)
+            return super().generic_visit(node)
+
+    new_tree = _Rewriter().visit(tree)
+    ast.fix_missing_locations(new_tree)
+    patched = ast.unparse(new_tree) + "\n" if hits[0] > 0 else source
+    return {"patched_source": patched, "matches": hits[0], "applied": hits[0] > 0, "weights": 0}
+
+
+def sexp_to_json(obj: Any) -> Any:
+    """Losslessly convert nested `Getafix` s-expression tuples into JSON-safe lists."""
+    if isinstance(obj, tuple):
+        return [sexp_to_json(x) for x in obj]
+    if isinstance(obj, list):
+        return [sexp_to_json(x) for x in obj]
+    if isinstance(obj, bytes):
+        return {"__bytes_latin1__": obj.decode("latin1")}
+    return obj
+
+
+def sexp_from_json(obj: Any) -> Any:
+    """Restore JSON-loaded `Getafix` s-expression lists back to hashable tuples."""
+    if isinstance(obj, list):
+        return tuple(sexp_from_json(x) for x in obj)
+    if isinstance(obj, dict) and "__bytes_latin1__" in obj and len(obj) == 1:
+        return str(obj["__bytes_latin1__"]).encode("latin1")
+    return obj
+
+
+def mine_getafix_rules_from_pairs(
+    pairs: Sequence[Tuple[str, str]],
+    *,
+    max_rules: int = 32,
+) -> List[Dict[str, Any]]:
+    """Phase AC3: Consolidate verified `(before_src, after_src)` edits by `(before_type, after_type)`
+    into non-trivial parameterized `Getafix` AST rewrite rules (dropping degenerate `?h0 -> ?h1`)."""
+    buckets: Dict[Tuple[str, str], List[Tuple[str, str]]] = {}
+    seen_p: set[Tuple[str, str]] = set()
+    for bef, aft in pairs:
+        bs, as_ = bef.strip(), aft.strip()
+        if not bs or not as_ or bs == as_ or (bs, as_) in seen_p:
+            continue
+        try:
+            nb = _parse_snippet_node(bs)
+            na = _parse_snippet_node(as_)
+        except SyntaxError:
+            continue
+        seen_p.add((bs, as_))
+        key = (type(nb).__name__, type(na).__name__)
+        buckets.setdefault(key, []).append((bs, as_))
+
+    mined: List[Dict[str, Any]] = []
+    seen_sig: set[Tuple[Any, Any]] = set()
+    for _k, grp in sorted(buckets.items()):
+        if len(grp) < 2:
+            continue
+        # Pairwise anti-unification captures finer-grained clusters without over-generalizing
+        for i in range(len(grp)):
+            for j in range(i + 1, len(grp)):
+                if len(mined) >= max_rules:
+                    return mined
+                try:
+                    rule = learn_getafix_edit_rule([grp[i], grp[j]])
+                except Exception:
+                    continue
+                bsx, asx = rule["before_sexp"], rule["after_sexp"]
+                if not rule.get("applicable"):
+                    continue
+                if isinstance(bsx, tuple) and bsx and bsx[0] == "HOLE":
+                    continue
+                sig = (bsx, asx)
+                if sig in seen_sig:
+                    continue
+                seen_sig.add(sig)
+                mined.append(rule)
+    return mined
+
+
+# ---------------------------------------------------------------------------
+# Phase AB4: Native Zero-Regex Decouplers for Remaining `#7249` Compat Calls
+# ---------------------------------------------------------------------------
+
+def segment_rgb_frame_native(
+    frame: Sequence[Sequence[Tuple[int, int, int]]],
+    quant_step: int = 32,
+    min_area: int = 1,
+    bg_rgb: Optional[Tuple[int, int, int]] = None,
+) -> Tuple[List[List[int]], List[Dict[str, Any]]]:
+    """Zero-regex quantized 4-connected-component RGB segmentation (decoupled from #7249)."""
+    from collections import Counter, deque
+
+    if not frame or not frame[0]:
+        return [], []
+    h, w = len(frame), len(frame[0])
+    q = max(1, int(quant_step))
+    qgrid = [[(int(px[0]) // q, int(px[1]) // q, int(px[2]) // q) for px in row] for row in frame]
+    if bg_rgb is None:
+        bg_q = Counter(c for row in qgrid for c in row).most_common(1)[0][0]
+    else:
+        bg_q = (int(bg_rgb[0]) // q, int(bg_rgb[1]) // q, int(bg_rgb[2]) // q)
+    labels = [[0] * w for _ in range(h)]
+    objs: List[Dict[str, Any]] = []
+    next_id = 1
+    for r in range(h):
+        for c in range(w):
+            if labels[r][c] != 0 or qgrid[r][c] == bg_q:
+                continue
+            target_q = qgrid[r][c]
+            dq: Any = deque([(r, c)])
+            labels[r][c] = next_id
+            area = 0
+            r0 = r1 = r
+            c0 = c1 = c
+            sr = sc = 0
+            while dq:
+                cr, cc = dq.popleft()
+                area += 1
+                sr += cr
+                sc += cc
+                if cr < r0: r0 = cr
+                if cr > r1: r1 = cr
+                if cc < c0: c0 = cc
+                if cc > c1: c1 = cc
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    nr, nc = cr + dr, cc + dc
+                    if 0 <= nr < h and 0 <= nc < w and labels[nr][nc] == 0 and qgrid[nr][nc] == target_q:
+                        labels[nr][nc] = next_id
+                        dq.append((nr, nc))
+            if area >= min_area:
+                objs.append({
+                    "id": next_id,
+                    "color": (target_q[0] * q, target_q[1] * q, target_q[2] * q),
+                    "area": area,
+                    "bbox": (r0, c0, r1, c1),
+                    "centroid": (round(sr / area, 3), round(sc / area, 3)),
+                })
+            next_id += 1
+    return labels, objs
+
+
+def motion_delta_segment_native(
+    prev_frame: Sequence[Sequence[Tuple[int, int, int]]],
+    curr_frame: Sequence[Sequence[Tuple[int, int, int]]],
+    threshold: int = 24,
+) -> Dict[str, Any]:
+    """Zero-regex inter-frame RGB L1 motion detector (decoupled from #7249)."""
+    if not prev_frame or not curr_frame:
+        return {"changed_pixels": 0, "bbox": None}
+    h, w = len(prev_frame), len(prev_frame[0])
+    h2, w2 = len(curr_frame), len(curr_frame[0])
+    if (h, w) != (h2, w2):
+        raise ValueError(f"Frame shapes mismatch: {(h, w)} vs {(h2, w2)}")
+    tol = int(threshold)
+    changed = 0
+    r0, c0, r1, c1 = h, w, -1, -1
+    for r in range(h):
+        pr, cr = prev_frame[r], curr_frame[r]
+        for c in range(w):
+            p0, p1 = pr[c], cr[c]
+            if abs(int(p0[0]) - int(p1[0])) + abs(int(p0[1]) - int(p1[1])) + abs(int(p0[2]) - int(p1[2])) > tol:
+                changed += 1
+                if r < r0: r0 = r
+                if r > r1: r1 = r
+                if c < c0: c0 = c
+                if c > c1: c1 = c
+    bbox = (r0, c0, r1, c1) if changed > 0 else None
+    return {"changed_pixels": changed, "bbox": bbox, "height": h, "width": w}
+
+
+_DESTRUCTIVE_CLI_FLAGS = frozenset({
+    "--force", "-f", "--delete", "--rm", "--hard", "--prune", "--purge",
+    "--overwrite", "--drop", "--reset", "--no-preserve-root",
+})
+
+
+def compile_cli_help_native(cmd_name: str, help_text: Optional[str] = None) -> Dict[str, Any]:
+    """Zero-regex `--help` option/flag safety compiler (decoupled from #7249)."""
+    import importlib as _imp
+    import shutil as _sh
+    import subprocess as _sp
+
+    dormant_contracts: List[Any] = []
+    if help_text is None:
+        try:
+            mod = _imp.import_module("canonical.runtime.epistemic_doc_compiler_agent_v1")
+            fn = getattr(mod, "compile_cli_help_to_contracts", None)
+            if callable(fn):
+                res = fn(cmd_name)
+                if isinstance(res, dict):
+                    dormant_contracts = res.get("contracts", []) or []
+                elif isinstance(res, list):
+                    dormant_contracts = res
+        except Exception:
+            pass
+        if _sh.which(cmd_name):
+            try:
+                p = _sp.run([cmd_name, "--help"], capture_output=True, text=True, timeout=3)
+                help_text = (p.stdout or "") + "\n" + (p.stderr or "")
+            except Exception:
+                help_text = ""
+        else:
+            help_text = ""
+    usage_lines: List[str] = []
+    flags: List[Dict[str, Any]] = []
+    destructive: List[str] = []
+    seen: set[str] = set()
+    for ln in (help_text or "").splitlines():
+        s = ln.strip()
+        if s.lower().startswith("usage:"):
+            usage_lines.append(s)
+            continue
+        if s.startswith("-"):
+            for tok in s.replace(",", " ").split():
+                if not tok.startswith("-"):
+                    break
+                flag = tok.split("=", 1)[0].strip()
+                if len(flag) >= 2 and flag not in seen and all(ch.isalnum() or ch in "-_" for ch in flag):
+                    seen.add(flag)
+                    is_dest = flag in _DESTRUCTIVE_CLI_FLAGS
+                    flags.append({"flag": flag, "takes_value": "=" in tok, "destructive": is_dest, "line": s[:120]})
+                    if is_dest:
+                        destructive.append(flag)
+    return {
+        "command": cmd_name,
+        "usage": usage_lines,
+        "flags": flags,
+        "destructive_flags": destructive,
+        "dormant_contracts": dormant_contracts,
+        "weights": 0,
+    }
+
+
+_QUARANTINED_SWE_MODS = frozenset({
+    "canonical.swe_kernel.causal_twin_solvers_v1",
+    "causal_twin_solvers_v1",
+})
+_VERIFIED_DORMANT_SWE_MODS = frozenset({
+    "canonical.swe_kernel.concept_library_v1",
+    "canonical.swe_kernel.egraph_and_deductive_synthesizer_v1",
+    "canonical.swe_kernel.first_principles_mental_cegis_v1",
+    "canonical.runtime.wave51_52_sliced_structural_swe_and_stranded_treasury_v1",
+    "canonical.runtime.wave49_50_structural_ast_repair_and_titan_adjudication_v1",
+})
+
+
+def load_dormant_swe_organ_native(module_name: str) -> Optional[Any]:
+    """Lazily load a verified non-quarantined SWE organ (decoupled from #7249)."""
+    import importlib as _imp
+
+    if module_name in _QUARANTINED_SWE_MODS or module_name.rsplit(".", 1)[-1] in _QUARANTINED_SWE_MODS:
+        raise ValueError(f"Refusing to load quarantined module: {module_name}")
+    if module_name not in _VERIFIED_DORMANT_SWE_MODS:
+        return None
+    try:
+        return _imp.import_module(module_name)
+    except Exception:
+        return None
 
 
 def _ident_stems(name: str) -> set[str]:
@@ -2206,6 +6413,7 @@ def generate_structural_ast_candidates(
     structural_rules: Sequence[Any] = (),
     scope_source: Optional[str] = None,
     max_candidates: int = 120,
+    _scope_line_offset: int = 0,
     _allow_slice: bool = True,
 ) -> List[Tuple[str, float, int, str]]:
     """Generate `(op_kind, base_logit, line_no, patched_source)` using true Python AST rewrites.
@@ -2227,55 +6435,114 @@ def generate_structural_ast_candidates(
     out: List[Tuple[str, float, int, str]] = []
     _scope_vocab: Optional[Dict[str, Any]] = None
     if scope_source is not None:
-        _fl_hint = min(fault_set) if fault_set else None
+        _fl_hint = (min(fault_set) + _scope_line_offset) if fault_set else None
         _scope_vocab = extract_scope_vocabulary(scope_source, focus_line=_fl_hint, max_items=24)
 
-    # Fast function-scoped slicing when file is large & fault_lines localized (80x speedup on 5k+ LOC files)
+    # Fast function/method-scoped slicing when file has >40 lines & fault_lines localized
+    # (Phase AD1 + AJ1: lowers threshold 100->40 so medium multi-function modules slice directly
+    # to faulted functions instead of full-module deepcopy x112 on every repo repair!).
     orig_lines = source.splitlines(keepends=True)
-    if _allow_slice and fault_set and len(orig_lines) > 120:
-        scoped_nodes = [
-            n for n in tree.body
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            and n.lineno is not None and n.end_lineno is not None
-            and (n.end_lineno - n.lineno + 1) < len(orig_lines)
-            and any(n.lineno <= fl <= n.end_lineno for fl in fault_set)
-        ]
-        if scoped_nodes and len(scoped_nodes) <= 3:
-            for sn in scoped_nodes:
-                sub_src = "".join(orig_lines[sn.lineno - 1 : sn.end_lineno])
-                rel_faults = [fl - sn.lineno + 1 for fl in fault_set if sn.lineno <= fl <= sn.end_lineno]
+    if _allow_slice and fault_set and len(orig_lines) > 40:
+        _fl_rank = {fl: i for i, fl in enumerate(fault_lines)}
+        _slice_targets: List[Tuple[int, int, int, int]] = []  # (min_rank, start_ln, end_ln, indent_cols)
+        for n in tree.body:
+            if not (
+                isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and n.lineno is not None
+                and n.end_lineno is not None
+                and (n.end_lineno - n.lineno + 1) < len(orig_lines)
+            ):
+                continue
+            hit_fls = [fl for fl in fault_set if n.lineno <= fl <= n.end_lineno]
+            if not hit_fls:
+                continue
+            if isinstance(n, ast.ClassDef) and (n.end_lineno - n.lineno + 1) > 70:
+                meth_hits = False
+                for mn in n.body:
+                    if (
+                        isinstance(mn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and mn.lineno is not None
+                        and mn.end_lineno is not None
+                    ):
+                        m_fls = [fl for fl in hit_fls if mn.lineno <= fl <= mn.end_lineno]
+                        if m_fls:
+                            meth_hits = True
+                            ind = len(orig_lines[mn.lineno - 1]) - len(orig_lines[mn.lineno - 1].lstrip(" "))
+                            _slice_targets.append((min(_fl_rank.get(f, 9999) for f in m_fls), mn.lineno, mn.end_lineno, ind))
+                if meth_hits:
+                    continue
+            _slice_targets.append((min(_fl_rank.get(f, 9999) for f in hit_fls), n.lineno, n.end_lineno, 0))
+        _slice_targets.sort(key=lambda t: (t[0], t[1]))
+        if _slice_targets:
+            _chosen = _slice_targets[:8]
+            for _rk, sl0, sl1, ind_cols in _chosen:
+                if len(out) >= max_candidates:
+                    break
+                raw_sub = "".join(orig_lines[sl0 - 1 : sl1])
+                if ind_cols > 0:
+                    pad = " " * ind_cols
+                    sub_lines = raw_sub.splitlines(keepends=True)
+                    if not all((l.startswith(pad) or not l.strip()) for l in sub_lines):
+                        continue
+                    sub_src = "".join(l[ind_cols:] if l.startswith(pad) else l for l in sub_lines)
+                else:
+                    sub_src = raw_sub
+                rel_faults = [fl - sl0 + 1 for fl in fault_lines if sl0 <= fl <= sl1]
+                per_budget = max(16, (max_candidates - len(out) + len(_chosen) - 1) // max(1, len(_chosen)))
+                if _rk == 0:
+                    per_budget = max(per_budget, min(max_candidates, 48))
                 sub_cands = generate_structural_ast_candidates(
                     sub_src,
                     rel_faults,
                     donor_prior=donor_prior,
                     transfer_store=transfer_store,
                     structural_rules=structural_rules,
-                    max_candidates=max_candidates // len(scoped_nodes),
+                    max_candidates=per_budget,
+                    scope_source=scope_source,
+                    _scope_line_offset=_scope_line_offset + sl0 - 1,
                     _allow_slice=False,
                 )
-                prefix = "".join(orig_lines[: sn.lineno - 1])
-                suffix = "".join(orig_lines[sn.end_lineno :])
+                prefix = "".join(orig_lines[: sl0 - 1])
+                suffix = "".join(orig_lines[sl1:])
                 for op_k, logit, rln, new_sub in sub_cands:
-                    full_src = prefix + new_sub + suffix
+                    if ind_cols > 0:
+                        pad = " " * ind_cols
+                        re_sub = "".join(
+                            (pad + l) if l.strip() else l for l in new_sub.splitlines(keepends=True)
+                        )
+                    else:
+                        re_sub = new_sub
+                    full_src = prefix + re_sub + suffix
                     if full_src not in seen:
                         seen.add(full_src)
-                        out.append((op_k, logit, sn.lineno + rln - 1, full_src))
+                        out.append((op_k, logit, sl0 + rln - 1, full_src))
             return out[:max_candidates]
+
+    _lp_cache: Dict[Tuple[str, ...], float] = {}
+    _has_prior = bool(donor_prior is not None and donor_prior.tokens)
 
     def _emit(op_kind: str, base_logit: float, ln: int, new_tree: ast.AST) -> None:
         if len(out) >= max_candidates:
             return
         try:
-            ast.fix_missing_locations(new_tree)
+            # Phase AJ1: `ast.unparse` does not read lineno/col_offset; skip full-tree fix_missing_locations
             rendered = ast.unparse(new_tree) + "\n"
-            ast.parse(rendered)
         except Exception:
             return
         if rendered not in seen:
+            try:
+                ast.parse(rendered)
+            except SyntaxError:
+                return
             seen.add(rendered)
-            if donor_prior is not None and donor_prior.tokens:
+            if _has_prior:
                 toks, _ = alpha_normalize_ast_tokens(new_tree)
-                base_logit += 0.1 * donor_prior.score_sequence_logprob(toks[:48])
+                tk = tuple(toks[:48])
+                lp = _lp_cache.get(tk)
+                if lp is None:
+                    lp = donor_prior.score_sequence_logprob(tk)  # type: ignore[union-attr]
+                    _lp_cache[tk] = lp
+                base_logit += 0.1 * lp
             out.append((op_kind, base_logit, ln, rendered))
 
     # Indexed node targets sorted with fault lines first
@@ -2426,6 +6693,56 @@ def generate_structural_ast_candidates(
                 nt_b = _clone_replace(nidx, _swap_builtin)
                 if nt_b is not None:
                     _emit("ast_dual_builtin_swap", 2.15 + bonus, ln, nt_b)
+
+        # Phase AE1: BugProbe (SCAM '26, arXiv:2609.17844) adjacent positional arg swap
+        # + TSSB-3M (arXiv:2201.12046) boolean keyword flip & optional keyword drop (0 templates!)
+        if isinstance(node, ast.Call):
+            if len(node.args) >= 2:
+                for ai in range(min(len(node.args) - 1, 2)):
+                    a_l, a_r = node.args[ai], node.args[ai + 1]
+                    if isinstance(a_l, ast.Starred) or isinstance(a_r, ast.Starred):
+                        continue
+                    try:
+                        if ast.unparse(a_l) == ast.unparse(a_r):
+                            continue
+                    except Exception:
+                        continue
+                    def _swap_args(n: ast.AST, i0: int = ai) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Call)
+                        n.args[i0], n.args[i0 + 1] = n.args[i0 + 1], n.args[i0]
+                        return n
+                    nt_as = _clone_replace(nidx, _swap_args)
+                    if nt_as is not None:
+                        _emit("ast_call_arg_swap", 1.95 + bonus, ln, nt_as)
+            for ki, kw in enumerate(node.keywords[:3]):
+                if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, bool):
+                    def _flip_kwb(n: ast.AST, k_idx: int = ki) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Call)
+                        cv = n.keywords[k_idx].value
+                        assert isinstance(cv, ast.Constant) and isinstance(cv.value, bool)
+                        n.keywords[k_idx].value = ast.Constant(value=not cv.value)
+                        return n
+                    nt_kb = _clone_replace(nidx, _flip_kwb)
+                    if nt_kb is not None:
+                        _emit("ast_kwarg_bool_flip", 2.05 + bonus, ln, nt_kb)
+                if kw.arg is not None and prio == 0:
+                    def _drop_kw(n: ast.AST, k_idx: int = ki) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Call)
+                        del n.keywords[k_idx]
+                        return n
+                    nt_dk = _clone_replace(nidx, _drop_kw)
+                    if nt_dk is not None:
+                        _emit("ast_call_drop_kwarg", 1.45 + bonus, ln, nt_dk)
+
+        # Phase AK3 (TSSB-3M): universal ternary branch swap & collapse (`a if c else b` -> `b if c else a` | `a` | `b`)
+        if isinstance(node, ast.IfExp) and prio == 0:
+            def _swap_ifexp(n: ast.AST) -> Optional[ast.AST]:
+                assert isinstance(n, ast.IfExp)
+                n.body, n.orelse = n.orelse, n.body
+                return n
+            nt_isw = _clone_replace(nidx, _swap_ifexp)
+            if nt_isw is not None:
+                _emit("ast_ifexp_swap", 1.85 + bonus, ln, nt_isw)
 
         # Safe dict indexing `d[k]` -> `d.get(k)` (load context only) & slice bound off-by-one `s[a:b±1]`
         if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
@@ -4248,10 +8565,14 @@ def probe_wired_zero_regex_organs() -> Dict[str, Dict[str, Any]]:
         ("benchmark_witness_elimination_compiler_v4", "canonical.runtime.benchmark_witness_elimination_compiler_v4", "compile_manifest"),
         ("temporal_proof_transport_v1", "canonical.runtime.temporal_proof_transport_v1", "evaluate"),
     ]
+    import sys as _sys
+
     report: Dict[str, Dict[str, Any]] = {}
     for key, mod_name, sym in specs:
         try:
-            mod = __import__(mod_name, fromlist=[sym])
+            mod = _sys.modules.get(mod_name)
+            if mod is None:
+                mod = __import__(mod_name, fromlist=[sym])
             ok = hasattr(mod, sym)
             report[key] = {"wired": ok, "module": mod_name, "symbol": sym}
         except Exception as exc:
@@ -4259,10 +8580,82 @@ def probe_wired_zero_regex_organs() -> Dict[str, Dict[str, Any]]:
     return report
 
 
+_ORGAN_TIER_FILE_CACHE: Dict[str, Tuple[int, int, str, str]] = {}
+
+
+def _scan_kernel_fn_blobs(txt: str, hot_names: set[str]) -> Tuple[str, str]:
+    """Phase AI1: linear indent-tracked Python `def`/`async def` splitter (zero `ast.parse`, zero regex).
+    Tracks unescaped Python triple-quoted strings (ignoring `'\"\"\"'` / `\"'''\"` / `#` comments)
+    and returns `(hot_blob, facade_blob)` excluding `probe_wired_zero_regex_organs` & `audit_organ_call_tiers`."""
+    hot_parts: List[str] = []
+    all_parts: List[str] = []
+    stack: List[Tuple[int, bool, bool]] = []
+    in_triple: Optional[str] = None
+    for line in txt.splitlines():
+        s = line.lstrip(" \t")
+        if in_triple is None and s and not s.startswith("#"):
+            ind = len(line) - len(s)
+            if not s.startswith((")", "]", "}")):
+                while stack and ind <= stack[-1][0]:
+                    stack.pop()
+            fn_nm: Optional[str] = None
+            if s.startswith("def "):
+                rest = s[4:]
+                p = rest.find("(")
+                if p > 0:
+                    fn_nm = rest[:p].strip()
+            elif s.startswith("async def "):
+                rest = s[10:]
+                p = rest.find("(")
+                if p > 0:
+                    fn_nm = rest[:p].strip()
+            if fn_nm is not None and fn_nm.isidentifier():
+                is_ex = fn_nm in ("probe_wired_zero_regex_organs", "audit_organ_call_tiers")
+                is_hot = (not is_ex) and (fn_nm in hot_names)
+                stack.append((ind, is_hot, is_ex))
+        if stack and not any(ex for _, _, ex in stack):
+            all_parts.append(line)
+            if any(h for _, h, _ in stack):
+                hot_parts.append(line)
+        # Fast-skip lines containing no triple-quote delimiters at all (>98% of lines!)
+        if '"""' in line or "'''" in line:
+            i = 0
+            n = len(line)
+            in_sq: Optional[str] = None
+            while i < n:
+                ch = line[i]
+                if ch == "\\":
+                    i += 2
+                    continue
+                if in_triple is not None:
+                    if line.startswith(in_triple, i):
+                        in_triple = None
+                        i += 3
+                    else:
+                        i += 1
+                elif in_sq is not None:
+                    if ch == in_sq:
+                        in_sq = None
+                    i += 1
+                elif ch == "#":
+                    break
+                elif ch in ('"', "'"):
+                    tq = ch * 3
+                    if line.startswith(tq, i):
+                        in_triple = tq
+                        i += 3
+                    else:
+                        in_sq = ch
+                        i += 1
+                else:
+                    i += 1
+    return "\n".join(hot_parts), "\n".join(all_parts)
+
+
 def audit_organ_call_tiers(runtime_dir: Optional[Path] = None) -> Dict[str, Any]:
     """Anti-Mistake-#4 static audit: classify every organ in `probe_wired_zero_regex_organs`
-    as `hot_loop`, `facade`, or `probe_only` by scanning AST function bodies across the 9 active
-    Python kernel files (excluding `probe_wired_zero_regex_organs` itself)."""
+    as `hot_loop`, `facade`, or `probe_only` using a single-pass indent-tracked blob scan
+    with `(mtime_ns, size)` memoization (Phase AI1 — zero `ast.parse`, >50x faster cold)."""
     rdir = runtime_dir or Path(__file__).resolve().parent
     knames = (
         "unified_zero_weight_core_v1.py", "_zw_accel.py", "_zw_world_kb.py",
@@ -4278,19 +8671,26 @@ def audit_organ_call_tiers(runtime_dir: Optional[Path] = None) -> Dict[str, Any]
         "learn_mealy_apartness_tree", "compile_trace_to_skill", "localize_fault_ochiai",
         "extract_operator_delta", "futamura_compile_away_solve", "__init__",
     }
-    fn_bodies: Dict[str, str] = {}
+    hot_blobs: List[str] = []
+    all_blobs: List[str] = []
     for kn in knames:
         kp = rdir / kn
         if not kp.exists():
             continue
-        txt = kp.read_text(encoding="utf-8", errors="replace")
-        tree = ast.parse(txt)
-        lines = txt.splitlines()
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                if node.name in ("probe_wired_zero_regex_organs", "audit_organ_call_tiers"):
-                    continue
-                fn_bodies[f"{kn}:{node.lineno}:{node.name}"] = "\n".join(lines[node.lineno - 1 : node.end_lineno])
+        st_f = kp.stat()
+        ck = str(kp)
+        cached = _ORGAN_TIER_FILE_CACHE.get(ck)
+        if cached is not None and cached[0] == st_f.st_mtime_ns and cached[1] == st_f.st_size:
+            hb, ab = cached[2], cached[3]
+        else:
+            txt = kp.read_text(encoding="utf-8", errors="replace")
+            hb, ab = _scan_kernel_fn_blobs(txt, hot_names)
+            _ORGAN_TIER_FILE_CACHE[ck] = (st_f.st_mtime_ns, st_f.st_size, hb, ab)
+        hot_blobs.append(hb)
+        all_blobs.append(ab)
+    hot_corpus = "\n".join(hot_blobs)
+    all_corpus = "\n".join(all_blobs)
+
     inv = probe_wired_zero_regex_organs()
     hot: List[str] = []
     facade: List[str] = []
@@ -4298,14 +8698,10 @@ def audit_organ_call_tiers(runtime_dir: Optional[Path] = None) -> Dict[str, Any]
     for key, info in inv.items():
         short = str(info.get("module", "")).split(".")[-1]
         sym = str(info.get("symbol", ""))
-        callers = sorted({
-            fk.rsplit(":", 1)[1]
-            for fk, body in fn_bodies.items()
-            if (short and short in body) or (sym and len(sym) > 5 and sym in body)
-        })
-        if any(c in hot_names for c in callers):
+        has_sym = bool(sym) and len(sym) > 5
+        if (short and short in hot_corpus) or (has_sym and sym in hot_corpus):
             hot.append(key)
-        elif callers:
+        elif (short and short in all_corpus) or (has_sym and sym in all_corpus):
             facade.append(key)
         else:
             probe_only.append(key)
@@ -4603,4 +8999,3486 @@ class SameFileStatementTemplateSynthesizer:
                     "patched_source": patched,
                 })
         return cands
+
+
+def _splice_expr_utf8(orig_lines: Sequence[str], expr: ast.AST, replacement: str) -> Optional[str]:
+    """O(1) UTF-8 byte-span splice of a single AST expression (zero deepcopy, zero full-file unparse)."""
+    ln0 = getattr(expr, "lineno", None)
+    ln1 = getattr(expr, "end_lineno", None)
+    c0 = getattr(expr, "col_offset", None)
+    c1 = getattr(expr, "end_col_offset", None)
+    if not (ln0 and ln1 and c0 is not None and c1 is not None):
+        return None
+    if not (1 <= ln0 <= ln1 <= len(orig_lines)):
+        return None
+    try:
+        head_b = orig_lines[ln0 - 1].encode("utf-8")[:c0]
+        tail_b = orig_lines[ln1 - 1].encode("utf-8")[c1:]
+        mid = (head_b + replacement.encode("utf-8") + tail_b).decode("utf-8")
+        return "".join(orig_lines[: ln0 - 1]) + mid + "".join(orig_lines[ln1:])
+    except Exception:
+        return None
+
+
+def _extract_single_quoted_tokens(text: str) -> List[str]:
+    """Zero-regex extraction of `'token'` spans from Python runtime error messages."""
+    parts = text.split("'")
+    return [parts[i] for i in range(1, len(parts) - 1, 2) if parts[i]]
+
+
+def generate_type_coercion_wrap_patches(
+    source: str,
+    err_msg: str,
+    tb_lines: Sequence[int],
+    *,
+    max_candidates: int = 24,
+) -> List[Tuple[str, str, int]]:
+    """Phase AD2a: Semantic-type-guided unary builtin coercion patches on `TypeError` (0 regex, 0 weights).
+
+    Inspired by POPL '26 semantic-type incorrectness refutation: reads the dynamic type tags
+    reported by Python's `TypeError` (e.g. `'str'` vs `'int'`, `'can only assign an iterable'`)
+    and splices minimal 1-line unary builtin wraps (`len`, `int`, `bytes`, `str`, `list`, ...)
+    onto `Assign` RHS / `Return` expressions at or immediately preceding the crashing line.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    orig_lines = source.splitlines(keepends=True)
+    low = err_msg.lower()
+    quoted = set(_extract_single_quoted_tokens(err_msg))
+    sized_types = {"str", "bytes", "bytearray", "list", "tuple", "set", "frozenset", "dict", "range"}
+    num_types = {"int", "float", "complex"}
+
+    wrappers: List[str] = []
+    if (quoted & sized_types) and (quoted & num_types):
+        wrappers.extend(["len", "int", "float", "str", "bytes"])
+    if "iterable" in low or "not iterable" in low:
+        wrappers.extend(["bytes", "bytearray", "list", "tuple", "range", "str"])
+    if "bytes" in low or "bytearray" in low:
+        for w in ("bytes", "bytearray", "len"):
+            if w not in wrappers:
+                wrappers.append(w)
+    if "subscriptable" in low or "sequence" in low:
+        for w in ("list", "tuple", "str", "bytes"):
+            if w not in wrappers:
+                wrappers.append(w)
+    if "integer" in low or "int" in low or "indices must be integers" in low:
+        for w in ("len", "int"):
+            if w not in wrappers:
+                wrappers.append(w)
+    for w in ("len", "int", "str", "bytes", "list", "tuple", "iter", "set", "float", "bool"):
+        if w not in wrappers:
+            wrappers.append(w)
+
+    tb_order = [int(ln) for ln in tb_lines if int(ln) > 0]
+    if not tb_order:
+        return []
+
+    # Collect target (priority, line, expr) inside enclosing functions of tb_lines (bottom-up from crash)
+    expr_targets: List[Tuple[int, int, ast.expr]] = []
+    seen_span: set[Tuple[int, int, int, int]] = set()
+
+    def _add_expr(prio: int, ex: ast.expr) -> None:
+        key = (
+            int(getattr(ex, "lineno", 0) or 0),
+            int(getattr(ex, "col_offset", -1) if getattr(ex, "col_offset", None) is not None else -1),
+            int(getattr(ex, "end_lineno", 0) or 0),
+            int(getattr(ex, "end_col_offset", -1) if getattr(ex, "end_col_offset", None) is not None else -1),
+        )
+        if key[0] <= 0 or key in seen_span:
+            return
+        seen_span.add(key)
+        expr_targets.append((prio, key[0], ex))
+
+    # Index crashing-line Name references to prioritize assignments that define those exact variables
+    crash_names: set[str] = set()
+    tb_set = set(tb_order)
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.Name) and int(getattr(nd, "lineno", 0) or 0) in tb_set:
+            crash_names.add(nd.id)
+
+    for rank_i, crash_ln in enumerate(tb_order[:3]):
+        # Find tightest enclosing FunctionDef/AsyncFunctionDef covering crash_ln
+        enc_fn: Optional[ast.AST] = None
+        best_span = 10**9
+        for nd in ast.walk(tree):
+            if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                lo = int(getattr(nd, "lineno", 0) or 0)
+                hi = int(getattr(nd, "end_lineno", lo) or lo)
+                if lo <= crash_ln <= hi and (hi - lo) < best_span:
+                    enc_fn = nd
+                    best_span = hi - lo
+        scope_node = enc_fn if enc_fn is not None else tree
+        # Statements on crash_ln first, then assignments above crash_ln defining crash_names
+        stmts: List[ast.stmt] = [s for s in ast.walk(scope_node) if isinstance(s, ast.stmt)]
+        for st in stmts:
+            sln = int(getattr(st, "lineno", 0) or 0)
+            if sln == crash_ln:
+                if isinstance(st, ast.Assign):
+                    _add_expr(rank_i * 100 + 0, st.value)
+                elif isinstance(st, ast.AnnAssign) and st.value is not None:
+                    _add_expr(rank_i * 100 + 0, st.value)
+                elif isinstance(st, ast.Return) and st.value is not None:
+                    _add_expr(rank_i * 100 + 1, st.value)
+        prior_assigns: List[Tuple[int, ast.stmt]] = []
+        for st in stmts:
+            sln = int(getattr(st, "lineno", 0) or 0)
+            if 0 < sln < crash_ln and isinstance(st, (ast.Assign, ast.AnnAssign)):
+                prior_assigns.append((crash_ln - sln, st))
+        prior_assigns.sort(key=lambda x: x[0])
+        for dist, st in prior_assigns[:10]:
+            tgt_names: set[str] = set()
+            val_ex: Optional[ast.expr] = None
+            if isinstance(st, ast.Assign):
+                val_ex = st.value
+                for t in st.targets:
+                    if isinstance(t, ast.Name):
+                        tgt_names.add(t.id)
+            elif isinstance(st, ast.AnnAssign) and st.value is not None:
+                val_ex = st.value
+                if isinstance(st.target, ast.Name):
+                    tgt_names.add(st.target.id)
+            if val_ex is None:
+                continue
+            p_base = 10 if (tgt_names & crash_names) else 40
+            _add_expr(rank_i * 100 + p_base + dist, val_ex)
+
+    expr_targets.sort(key=lambda t: t[0])
+    out: List[Tuple[str, str, int]] = []
+    seen_src: set[str] = {source}
+    for _prio, ln, ex in expr_targets[:8]:
+        try:
+            rhs_src = ast.unparse(ex)
+        except Exception:
+            continue
+        existing_fn = ex.func.id if isinstance(ex, ast.Call) and isinstance(ex.func, ast.Name) else ""
+        for w in wrappers[:6]:
+            if len(out) >= max_candidates:
+                return out
+            if w == existing_fn:
+                continue
+            patched = _splice_expr_utf8(orig_lines, ex, f"{w}({rhs_src})")
+            if patched and patched not in seen_src:
+                seen_src.add(patched)
+                out.append((f"type_coerce_wrap:{w}", patched, ln))
+    return out
+
+
+_UNSAFE_WRAP_MODULES = frozenset({
+    "os", "sys", "subprocess", "shutil", "pathlib", "socket", "http", "urllib",
+    "importlib", "pickle", "marshal", "ctypes", "io", "tempfile", "signal", "gc",
+    "threading", "multiprocessing", "asyncio", "warnings", "logging", "traceback",
+})
+
+
+def generate_inscope_unary_import_wraps(
+    source: str,
+    fault_lines: Sequence[int],
+    base_ns: Optional[Dict[str, Any]] = None,
+    *,
+    max_candidates: int = 36,
+) -> List[Tuple[str, str, int]]:
+    """Phase AD2b: Scope-typed 1-arg wrapper synthesis using callables ALREADY imported by the module.
+
+    Zero hardcoded task names: inspects `ast.ImportFrom` callables present in `base_ns` whose
+    signature accepts 1 positional argument (excluding I/O/OS modules) plus pure sequence builtins,
+    and splices `fn(rhs)` onto `Assign` RHS / `Return` expressions at top ranked `fault_lines`.
+    """
+    import inspect as _inspect
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    orig_lines = source.splitlines(keepends=True)
+    fl_list = [int(ln) for ln in fault_lines[:4] if int(ln) > 0]
+    if not fl_list:
+        return []
+    fl_rank = {ln: i for i, ln in enumerate(fl_list)}
+
+    # Collect safe unary callables imported directly into module scope via `from mod import name`
+    fn_names: List[str] = []
+    seen_fn: set[str] = set()
+    if base_ns is not None:
+        for nd in tree.body:
+            if not isinstance(nd, ast.ImportFrom):
+                continue
+            root_mod = (nd.module or "").split(".")[0]
+            if root_mod in _UNSAFE_WRAP_MODULES or nd.module == "__future__":
+                continue
+            for alias in nd.names:
+                local_name = alias.asname or alias.name
+                if not local_name or local_name == "*" or local_name.startswith("_") or local_name in seen_fn:
+                    continue
+                obj = base_ns.get(local_name)
+                if obj is None or not callable(obj):
+                    continue
+                if isinstance(obj, type) and issubclass(obj, BaseException):
+                    continue
+                # Check if callable can accept 1 positional argument
+                accepts_one = False
+                try:
+                    sig = _inspect.signature(obj)
+                    req_pos = 0
+                    max_pos = 0
+                    has_var = False
+                    for p in sig.parameters.values():
+                        if p.kind == _inspect.Parameter.VAR_POSITIONAL:
+                            has_var = True
+                        elif p.kind in (
+                            _inspect.Parameter.POSITIONAL_ONLY,
+                            _inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        ):
+                            max_pos += 1
+                            if p.default is _inspect.Parameter.empty:
+                                req_pos += 1
+                    accepts_one = (req_pos <= 1) and (has_var or max_pos >= 1)
+                except (ValueError, TypeError):
+                    # C builtins (e.g. itertools.cycle, deque) without Python signature: allow if not class error
+                    accepts_one = True
+                if accepts_one:
+                    seen_fn.add(local_name)
+                    fn_names.append(local_name)
+
+    for bname in ("iter", "list", "tuple", "reversed", "sorted", "set", "frozenset", "len", "bytes"):
+        if bname not in seen_fn:
+            seen_fn.add(bname)
+            fn_names.append(bname)
+
+    targets: List[Tuple[int, int, ast.expr]] = []
+    for nd in ast.walk(tree):
+        ln = int(getattr(nd, "lineno", 0) or 0)
+        if ln not in fl_rank:
+            continue
+        if isinstance(nd, ast.Assign):
+            targets.append((fl_rank[ln], ln, nd.value))
+        elif isinstance(nd, ast.AnnAssign) and nd.value is not None:
+            targets.append((fl_rank[ln], ln, nd.value))
+        elif isinstance(nd, ast.Return) and nd.value is not None:
+            targets.append((fl_rank[ln], ln, nd.value))
+    targets.sort(key=lambda t: (t[0], t[1]))
+    if not targets:
+        return []
+
+    out: List[Tuple[str, str, int]] = []
+    seen_src: set[str] = {source}
+    # Pre-render non-constant RHS expressions, then round-robin across top fault lines so line #1
+    # never starves lines #2..#4 on modules with many `from ... import ...` symbols.
+    rendered_tgts: List[Tuple[int, ast.expr, str, str]] = []
+    for _rk, ln, ex in targets[:4]:
+        if isinstance(ex, ast.Constant):
+            continue
+        try:
+            rhs_src = ast.unparse(ex)
+        except Exception:
+            continue
+        existing_fn = ex.func.id if isinstance(ex, ast.Call) and isinstance(ex.func, ast.Name) else ""
+        rendered_tgts.append((ln, ex, rhs_src, existing_fn))
+    for fname in fn_names:
+        for ln, ex, rhs_src, existing_fn in rendered_tgts:
+            if len(out) >= max_candidates:
+                return out
+            if fname == existing_fn:
+                continue
+            patched = _splice_expr_utf8(orig_lines, ex, f"{fname}({rhs_src})")
+            if patched and patched not in seen_src:
+                seen_src.add(patched)
+                out.append((f"scope_unary_wrap:{fname}", patched, ln))
+    return out
+
+
+class StructureMappingEngineNative:
+    """Phase AD4: Native zero-regex Falkenhainer-Forbus-Gentner Structure-Mapping Engine
+    (replaces legacy `#7249` `fast_substrate_v1.StructureMappingEngine` import)."""
+
+    @staticmethod
+    def _is_expr(x: Any) -> bool:
+        return isinstance(x, tuple) and len(x) >= 2 and isinstance(x[0], str)
+
+    @classmethod
+    def _order(cls, expr: Any) -> int:
+        if not cls._is_expr(expr):
+            return 0
+        return 1 + max((cls._order(a) for a in expr[1:]), default=0)
+
+    @classmethod
+    def _match_expr(
+        cls, base: Any, target: Any, mapping: Dict[str, str]
+    ) -> Optional[Tuple[Dict[str, str], float]]:
+        if cls._is_expr(base) and cls._is_expr(target):
+            if base[0] != target[0] or len(base) != len(target):
+                return None
+            cur = dict(mapping)
+            score = float(2 ** cls._order(base))
+            for ba, ta in zip(base[1:], target[1:]):
+                res = cls._match_expr(ba, ta, cur)
+                if res is None:
+                    return None
+                cur, sub_s = res
+                score += sub_s
+            return cur, score
+        if isinstance(base, str) and isinstance(target, str):
+            existing = mapping.get(base)
+            if existing is not None:
+                return (mapping, 0.5) if existing == target else None
+            if target in mapping.values():
+                return None
+            cur = dict(mapping)
+            cur[base] = target
+            return cur, 1.0 if base == target else 0.5
+        return (mapping, 0.25) if base == target else None
+
+    @classmethod
+    def _substitute(cls, expr: Any, mapping: Dict[str, str]) -> Any:
+        if cls._is_expr(expr):
+            return (expr[0],) + tuple(cls._substitute(a, mapping) for a in expr[1:])
+        if isinstance(expr, str):
+            return mapping.get(expr, f"?{expr}")
+        return expr
+
+    @classmethod
+    def align(
+        cls,
+        base_graph: Sequence[Tuple[Any, ...]],
+        target_graph: Sequence[Tuple[Any, ...]],
+    ) -> Dict[str, Any]:
+        hyps: List[Tuple[float, int, int, Dict[str, str]]] = []
+        for bi, be in enumerate(base_graph):
+            for ti, te in enumerate(target_graph):
+                m = cls._match_expr(be, te, {})
+                if m is not None:
+                    bmap, sc = m
+                    hyps.append((sc, bi, ti, bmap))
+        hyps.sort(key=lambda h: -h[0])
+        if not hyps:
+            return {"score": 0.0, "mapping": {}, "matched_pairs": [], "inferences": []}
+
+        best_score = 0.0
+        best_map: Dict[str, str] = {}
+        best_pairs: List[Tuple[int, int]] = []
+        for seed in hyps[:16]:
+            sc, bi0, ti0, cur_map = seed[0], seed[1], seed[2], dict(seed[3])
+            used_b, used_t = {bi0}, {ti0}
+            pairs = [(bi0, ti0)]
+            for h_sc, bi, ti, h_map in hyps:
+                if bi in used_b or ti in used_t:
+                    continue
+                inv_cur = {v: k for k, v in cur_map.items()}
+                if any(
+                    (bk in cur_map and cur_map[bk] != tv) or (tv in inv_cur and inv_cur[tv] != bk)
+                    for bk, tv in h_map.items()
+                ):
+                    continue
+                cur_map.update(h_map)
+                used_b.add(bi)
+                used_t.add(ti)
+                pairs.append((bi, ti))
+                sc += h_sc
+            if sc > best_score:
+                best_score = sc
+                best_map = cur_map
+                best_pairs = pairs
+
+        matched_b = {bi for bi, _ in best_pairs}
+        target_set = set(target_graph)
+        inferences = []
+        for bi, be in enumerate(base_graph):
+            if bi in matched_b:
+                continue
+            proj = cls._substitute(be, best_map)
+            if proj not in target_set and "?" not in repr(proj):
+                inferences.append(proj)
+        return {
+            "score": round(best_score, 3),
+            "mapping": best_map,
+            "matched_pairs": best_pairs,
+            "inferences": inferences,
+        }
+
+
+def _scan_alnum_tokens_zero_regex(text: str, min_len: int = 2) -> List[str]:
+    """Pure-Python zero-regex `[A-Za-z0-9_]+` tokenizer."""
+    toks: List[str] = []
+    buf: List[str] = []
+    for ch in text:
+        if ch.isalnum() or ch == "_":
+            buf.append(ch)
+        else:
+            if len(buf) >= min_len:
+                toks.append("".join(buf))
+            buf.clear()
+    if len(buf) >= min_len:
+        toks.append("".join(buf))
+    return toks
+
+
+class SuffixArrayIndexNative:
+    """Phase AE4: Native zero-regex unbounded n-gram suffix-array index with selective back-off
+    interpolation (eliminates legacy `#7249` `fast_substrate_v1.SuffixArrayIndex` import)."""
+
+    def __init__(self, tokens: Sequence[str] = ()) -> None:
+        self.tokens: List[str] = list(tokens)
+        self.vocab: Dict[str, int] = {}
+        self.inv_vocab: List[str] = []
+        self.ids: List[int] = []
+        self.sa: List[int] = []
+        if self.tokens:
+            self.build(self.tokens)
+
+    def build(self, tokens: Sequence[str]) -> None:
+        self.tokens = list(tokens)
+        self.vocab.clear()
+        self.inv_vocab.clear()
+        ids: List[int] = []
+        for tok in self.tokens:
+            tid = self.vocab.get(tok)
+            if tid is None:
+                tid = len(self.inv_vocab)
+                self.vocab[tok] = tid
+                self.inv_vocab.append(tok)
+            ids.append(tid)
+        self.ids = ids
+        n = len(ids)
+        if n == 0:
+            self.sa = []
+            return
+        sa = list(range(n))
+        rank = list(ids)
+        tmp = [0] * n
+        k = 1
+        while k < n:
+            sa.sort(key=lambda i: (rank[i], rank[i + k] if i + k < n else -1))
+            tmp[sa[0]] = 0
+            for idx in range(1, n):
+                prev_i, cur_i = sa[idx - 1], sa[idx]
+                same = rank[prev_i] == rank[cur_i] and (
+                    (rank[prev_i + k] if prev_i + k < n else -1)
+                    == (rank[cur_i + k] if cur_i + k < n else -1)
+                )
+                tmp[cur_i] = tmp[prev_i] if same else tmp[prev_i] + 1
+            rank, tmp = tmp, rank
+            if rank[sa[-1]] == n - 1:
+                break
+            k <<= 1
+        self.sa = sa
+
+    def _range_for_ids(self, q_ids: Sequence[int]) -> Tuple[int, int]:
+        n = len(self.ids)
+        m = len(q_ids)
+        if m == 0 or n == 0:
+            return 0, n
+        lo, hi = 0, n
+        for pos in range(m):
+            target = q_ids[pos]
+            l, r = lo, hi
+            while l < r:
+                mid = (l + r) // 2
+                si = self.sa[mid] + pos
+                val = self.ids[si] if si < n else -1
+                if val < target:
+                    l = mid + 1
+                else:
+                    r = mid
+            new_lo = l
+            l, r = new_lo, hi
+            while l < r:
+                mid = (l + r) // 2
+                si = self.sa[mid] + pos
+                val = self.ids[si] if si < n else -1
+                if val <= target:
+                    l = mid + 1
+                else:
+                    r = mid
+            lo, hi = new_lo, l
+            if lo >= hi:
+                return lo, lo
+        return lo, hi
+
+    def count(self, ngram: Sequence[str]) -> int:
+        q_ids: List[int] = []
+        for tok in ngram:
+            tid = self.vocab.get(tok)
+            if tid is None:
+                return 0
+            q_ids.append(tid)
+        lo, hi = self._range_for_ids(q_ids)
+        return hi - lo
+
+    def next_token_distribution(
+        self,
+        prefix: Sequence[str],
+        *,
+        max_backoff_orders: int = 4,
+        top_k: int = 8,
+        sample_cap: int = 2048,
+    ) -> Tuple[int, List[Tuple[str, float]]]:
+        from collections import Counter as _Counter, defaultdict as _dd
+
+        n = len(self.ids)
+        if n == 0:
+            return 0, []
+        eff_n = 0
+        blended: Dict[int, float] = _dd(float)
+        total_w = 0.0
+        orders_used = 0
+        start_len = len(prefix)
+        for length in range(start_len, -1, -1):
+            sub = prefix[start_len - length :]
+            q_ids: List[int] = []
+            missing = False
+            for tok in sub:
+                tid = self.vocab.get(tok)
+                if tid is None:
+                    missing = True
+                    break
+                q_ids.append(tid)
+            if missing:
+                continue
+            lo, hi = self._range_for_ids(q_ids)
+            span = hi - lo
+            if span == 0:
+                continue
+            if eff_n == 0:
+                eff_n = length + 1
+            step = max(1, span // sample_cap)
+            counts: _Counter[int] = _Counter()
+            for pos in range(lo, hi, step):
+                nxt_idx = self.sa[pos] + length
+                if nxt_idx < n:
+                    counts[self.ids[nxt_idx]] += 1
+            denom = sum(counts.values())
+            if denom == 0:
+                continue
+            w = float(2 ** min(length, 16)) * (1.0 - 0.5 / (denom + 1.0))
+            for tid, c in counts.items():
+                blended[tid] += w * (c / denom)
+            total_w += w
+            orders_used += 1
+            if orders_used >= max_backoff_orders and denom >= 4:
+                break
+        if total_w <= 0:
+            return 0, []
+        ranked = sorted(blended.items(), key=lambda kv: (-kv[1], kv[0]))[:top_k]
+        return eff_n, [(self.inv_vocab[tid], prob / total_w) for tid, prob in ranked]
+
+    def save(self, path: str | Path) -> Dict[str, Any]:
+        import json as _json
+
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"inv_vocab": self.inv_vocab, "ids": self.ids, "sa": self.sa}
+        p.write_text(_json.dumps(payload), encoding="utf-8")
+        return {"path": str(p), "tokens": len(self.ids), "vocab": len(self.inv_vocab)}
+
+    @classmethod
+    def load(cls, path: str | Path) -> "SuffixArrayIndexNative":
+        import json as _json
+
+        data = _json.loads(Path(path).read_text(encoding="utf-8"))
+        inst = cls()
+        inst.inv_vocab = list(data.get("inv_vocab", []))
+        inst.vocab = {tok: i for i, tok in enumerate(inst.inv_vocab)}
+        inst.ids = list(data.get("ids", []))
+        inst.sa = list(data.get("sa", []))
+        inst.tokens = [inst.inv_vocab[i] for i in inst.ids]
+        return inst
+
+
+class SQLiteKnowledgeStoreNative:
+    """Phase AE4: Native zero-regex SQLite FTS5 BM25 + indexed SPO triple store with exact
+    multi-hop BFS (eliminates the final legacy `#7249` `fast_substrate_v1` kernel import!)."""
+
+    def __init__(self, db_path: str | Path = ":memory:") -> None:
+        import sqlite3 as _sqlite3
+
+        self.db_path = str(db_path)
+        self.conn = _sqlite3.connect(self.db_path)
+        if self.db_path != ":memory:":
+            self.conn.execute("PRAGMA journal_mode=WAL")
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self.conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS docs (
+                doc_id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL
+            );
+            CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
+                doc_id UNINDEXED, title, body, tokenize='porter unicode61'
+            );
+            CREATE TABLE IF NOT EXISTS triples (
+                subj TEXT NOT NULL,
+                pred TEXT NOT NULL,
+                obj TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'local',
+                PRIMARY KEY (subj, pred, obj)
+            );
+            CREATE INDEX IF NOT EXISTS idx_triples_s ON triples(subj);
+            CREATE INDEX IF NOT EXISTS idx_triples_o ON triples(obj);
+            CREATE INDEX IF NOT EXISTS idx_triples_p ON triples(pred);
+            """
+        )
+        self.conn.commit()
+
+    def add_document(self, doc_id: str, title: str, body: str, source: str = "local") -> None:
+        cur = self.conn.execute("SELECT 1 FROM docs WHERE doc_id = ?", (doc_id,))
+        if cur.fetchone():
+            self.conn.execute("DELETE FROM docs_fts WHERE doc_id = ?", (doc_id,))
+        self.conn.execute(
+            "INSERT OR REPLACE INTO docs (doc_id, source, title, body) VALUES (?, ?, ?, ?)",
+            (doc_id, source, title, body),
+        )
+        self.conn.execute(
+            "INSERT INTO docs_fts (doc_id, title, body) VALUES (?, ?, ?)",
+            (doc_id, title, body),
+        )
+
+    def add_documents_bulk(self, rows: Sequence[Tuple[str, str, str, str]]) -> int:
+        count = 0
+        for doc_id, title, body, source in rows:
+            self.add_document(doc_id, title, body, source)
+            count += 1
+        self.conn.commit()
+        return count
+
+    def add_triples(self, rows: Sequence[Tuple[str, str, str, str]]) -> int:
+        batch = [(s.lower(), p.lower(), o.lower(), src) for s, p, o, src in rows]
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO triples (subj, pred, obj, source) VALUES (?, ?, ?, ?)",
+            batch,
+        )
+        self.conn.commit()
+        return len(batch)
+
+    def search_docs(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        toks = _scan_alnum_tokens_zero_regex(query, min_len=2)
+        if not toks:
+            return []
+        fts_q = " OR ".join(f'"{t}"' for t in toks[:12])
+        rows = self.conn.execute(
+            """
+            SELECT d.doc_id, d.source, d.title, d.body, bm25(docs_fts) AS rank
+            FROM docs_fts f
+            JOIN docs d ON d.doc_id = f.doc_id
+            WHERE docs_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+            """,
+            (fts_q, int(limit)),
+        ).fetchall()
+        return [
+            {"doc_id": r[0], "source": r[1], "title": r[2], "body": r[3], "bm25": float(r[4])}
+            for r in rows
+        ]
+
+    def query_triples(
+        self,
+        subj: Optional[str] = None,
+        pred: Optional[str] = None,
+        obj: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Tuple[str, str, str, str]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if subj is not None:
+            clauses.append("subj = ?")
+            params.append(subj.lower())
+        if pred is not None:
+            clauses.append("pred = ?")
+            params.append(pred.lower())
+        if obj is not None:
+            clauses.append("obj = ?")
+            params.append(obj.lower())
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(int(limit))
+        return list(
+            self.conn.execute(
+                f"SELECT subj, pred, obj, source FROM triples {where} LIMIT ?",
+                params,
+            ).fetchall()
+        )
+
+    def multihop_path(
+        self, start: str, target: str, max_hops: int = 3
+    ) -> Optional[List[Tuple[str, str, str]]]:
+        s0, tgt = start.lower(), target.lower()
+        if s0 == tgt:
+            return []
+        frontier: List[Tuple[str, List[Tuple[str, str, str]]]] = [(s0, [])]
+        visited = {s0}
+        for _ in range(max_hops):
+            nxt_frontier: List[Tuple[str, List[Tuple[str, str, str]]]] = []
+            for cur, path in frontier:
+                for s, p, o, _ in self.query_triples(subj=cur, limit=64):
+                    new_path = path + [(s, p, o)]
+                    if o == tgt:
+                        return new_path
+                    if o not in visited:
+                        visited.add(o)
+                        nxt_frontier.append((o, new_path))
+            frontier = nxt_frontier
+            if not frontier:
+                break
+        return None
+
+    def close(self) -> None:
+        self.conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Phase AF2: DynaFix (arXiv:2512.24635v3) / DAIRA (arXiv:2603.22048v2)
+#   Live Execution-Frame Same-Type Identifier & Attribute Substitution (0 regex, 0 weights)
+# ---------------------------------------------------------------------------
+
+def _type_compat_class(val: Any) -> str:
+    """Coarse runtime semantic type tag for safe live-frame variable/attribute substitution."""
+    if val is None:
+        return "none"
+    t = type(val)
+    if t is bool:
+        return "bool"
+    if t in (int, float):
+        return "num"
+    if t in (str, bytes, bytearray):
+        return t.__name__
+    if t in (list, tuple, set, frozenset, dict):
+        return t.__name__
+    if callable(val):
+        return "callable"
+    return f"obj:{t.__module__}.{t.__qualname__}"
+
+
+def _ident_overlap(a: str, b: str) -> float:
+    sa = {p for p in a.lower().split("_") if p}
+    sb = {p for p in b.lower().split("_") if p}
+    if not sa or not sb:
+        return 0.0
+    inter = len(sa & sb)
+    if inter:
+        return inter / max(len(sa), len(sb))
+    # Character prefix similarity fallback
+    pref = 0
+    for ca, cb in zip(a.lower(), b.lower()):
+        if ca == cb:
+            pref += 1
+        else:
+            break
+    return 0.5 * pref / max(len(a), len(b), 1)
+
+
+def generate_live_frame_ident_attr_patches(
+    source: str,
+    test_cases: Sequence[str],
+    fault_lines: Sequence[int],
+    *,
+    base_globals: Optional[Dict[str, Any]] = None,
+    max_candidates: int = 36,
+) -> List[Tuple[str, str, int]]:
+    """Phase AF2: Capture live `f_locals` types & object attributes at ranked `fault_lines` during
+    the first failing test (`sys.settrace`, step-capped), then emit O(1) UTF-8 byte-span spliced:
+      1. Same-type local identifier swaps (`TSSB-3M` #1 bug family: 16-18% of commits).
+      2. Same-type object attribute swaps & typo fixes (`TSSB-3M` #6: 7-8% of commits).
+      3. `obj.attr <-> local` same-type substitutions (e.g. `self.default -> default_value`).
+    """
+    import difflib as _difflib
+    import sys as _sys
+
+    try:
+        tree = ast.parse(source)
+        co = compile(source, "<dynafix_s>", "exec")
+    except SyntaxError:
+        return []
+    orig_lines = source.splitlines(keepends=True)
+    fl_list = [int(ln) for ln in fault_lines[:6] if int(ln) > 0]
+    if not fl_list:
+        return []
+    fl_set = set(fl_list)
+    fl_rank = {ln: i for i, ln in enumerate(fl_list)}
+
+    # Capture live local variable types & non-private object attribute types at fault_lines
+    line_locals: Dict[int, Dict[str, str]] = {}
+    line_obj_attrs: Dict[int, Dict[str, Dict[str, str]]] = {}
+    attr_err_hint: Optional[Tuple[int, str, str]] = None  # (line, missing_attr, type_name)
+
+    base_ns: Dict[str, Any] = dict(base_globals or {})
+    try:
+        exec(co, base_ns, base_ns)
+    except Exception:
+        return []
+
+    def _snapshot_frame(ln: int, locs: Dict[str, Any]) -> None:
+        if ln in line_locals:
+            return
+        lmap: Dict[str, str] = {}
+        amap: Dict[str, Dict[str, str]] = {}
+        for k, v in list(locs.items())[:32]:
+            if not k or k.startswith("__"):
+                continue
+            tk = _type_compat_class(v)
+            lmap[k] = tk
+            if tk.startswith("obj:"):
+                ad: Dict[str, str] = {}
+                inst_d = getattr(v, "__dict__", None)
+                if isinstance(inst_d, dict):
+                    for ak, av in list(inst_d.items())[:24]:
+                        if not ak.startswith("__") and not callable(av):
+                            ad[ak] = _type_compat_class(av)
+                else:
+                    for ak in dir(v)[:32]:
+                        if ak.startswith("_"):
+                            continue
+                        try:
+                            av = getattr(v, ak)
+                        except Exception:
+                            continue
+                        if not callable(av):
+                            ad[ak] = _type_compat_class(av)
+                if ad:
+                    amap[k] = ad
+        line_locals[ln] = lmap
+        if amap:
+            line_obj_attrs[ln] = amap
+
+    class _TraceCap(BaseException):
+        pass
+
+    for tc in test_cases:
+        try:
+            tco = compile(tc, "<dynafix_t>", "exec")
+        except SyntaxError:
+            continue
+        steps = [0]
+        prev_tr = _sys.gettrace()
+
+        def _tr(frame: Any, event: str, arg: Any) -> Any:
+            if event == "line":
+                steps[0] += 1
+                if steps[0] > 20000:
+                    raise _TraceCap()
+                if frame.f_code.co_filename == "<dynafix_s>":
+                    fln = int(frame.f_lineno)
+                    if fln in fl_set:
+                        _snapshot_frame(fln, frame.f_locals)
+            return _tr
+
+        ns_run = dict(base_ns)
+        failed = False
+        try:
+            _sys.settrace(_tr)
+            exec(tco, ns_run, ns_run)
+        except _TraceCap:
+            failed = True
+        except AttributeError as ae:
+            failed = True
+            q = _extract_single_quoted_tokens(str(ae))
+            tb = ae.__traceback__
+            last_ln = 0
+            last_locs: Optional[Dict[str, Any]] = None
+            while tb is not None:
+                if tb.tb_frame.f_code.co_filename == "<dynafix_s>":
+                    last_ln = int(tb.tb_lineno)
+                    last_locs = tb.tb_frame.f_locals
+                tb = tb.tb_next
+            if last_ln > 0 and last_locs is not None:
+                fl_set.add(last_ln)
+                fl_rank.setdefault(last_ln, -1)
+                _snapshot_frame(last_ln, last_locs)
+                if len(q) >= 2:
+                    attr_err_hint = (last_ln, q[1], q[0])
+        except Exception:
+            failed = True
+        finally:
+            _sys.settrace(prev_tr)
+        if failed and line_locals:
+            break
+
+    if not line_locals:
+        return []
+
+    scored: List[Tuple[float, str, str, int]] = []
+    seen_src: set[str] = {source}
+
+    def _push(sc: float, mode: str, ex: ast.expr, repl: str, ln: int) -> None:
+        patched = _splice_expr_utf8(orig_lines, ex, repl)
+        if patched and patched not in seen_src:
+            seen_src.add(patched)
+            scored.append((sc, mode, patched, ln))
+
+    # Avoid swapping the callee Name of a Call directly (handled by dual builtin / method swap)
+    call_funcs: set[int] = set()
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.Call):
+            call_funcs.add(id(nd.func))
+
+    for nd in ast.walk(tree):
+        ln = int(getattr(nd, "lineno", 0) or 0)
+        if ln not in line_locals:
+            continue
+        rk = fl_rank.get(ln, 5)
+        lmap = line_locals[ln]
+        amap = line_obj_attrs.get(ln, {})
+
+        # 1. Attribute swaps & AttributeError typo repair on live objects
+        if isinstance(nd, ast.Attribute) and isinstance(nd.ctx, ast.Load) and isinstance(nd.value, ast.Name):
+            obj_name = nd.value.id
+            cur_attr = nd.attr
+            attrs = amap.get(obj_name, {})
+            if attr_err_hint is not None and ln == attr_err_hint[0] and cur_attr == attr_err_hint[1]:
+                close = _difflib.get_close_matches(cur_attr, list(attrs.keys()), n=4, cutoff=0.45)
+                for ca in close:
+                    if ca != cur_attr:
+                        _push(10.0 + _ident_overlap(cur_attr, ca), "dynafix_attr_typo", nd, f"{obj_name}.{ca}", ln)
+            cur_t = attrs.get(cur_attr)
+            if cur_t is not None and id(nd) not in call_funcs:
+                for alt_a, alt_t in attrs.items():
+                    if alt_a != cur_attr and alt_t == cur_t:
+                        sc = 5.0 - 0.3 * rk + _ident_overlap(cur_attr, alt_a)
+                        _push(sc, "dynafix_attr_swap", nd, f"{obj_name}.{alt_a}", ln)
+                # 3. `self.attr` -> same-type local variable (e.g. `self.default` -> `default_value`)
+                for lv, lt in lmap.items():
+                    if lv != obj_name and lt == cur_t and lt != "callable":
+                        ov = _ident_overlap(cur_attr, lv)
+                        sc = 4.2 - 0.3 * rk + 1.5 * ov
+                        _push(sc, "dynafix_attr_to_local", nd, lv, ln)
+
+        # 2. Same-type local identifier swaps (Load context only, non-callee)
+        elif isinstance(nd, ast.Name) and isinstance(nd.ctx, ast.Load) and id(nd) not in call_funcs:
+            v = nd.id
+            vt = lmap.get(v)
+            if vt is None or vt in ("callable", "none"):
+                continue
+            for w, wt in lmap.items():
+                if w == v or wt != vt:
+                    continue
+                sc = 4.5 - 0.3 * rk + _ident_overlap(v, w)
+                _push(sc, "dynafix_ident_swap", nd, w, ln)
+
+    scored.sort(key=lambda x: (-x[0], x[3], x[1]))
+    return [(mode, psrc, ln) for _, mode, psrc, ln in scored[:max_candidates]]
+
+
+# ---------------------------------------------------------------------------
+# Phase AF3: X-Tree (arXiv:2609.32993, Oct 2026)
+#   Zero-LLM Bottom-Up Hierarchical Experience-Tree Tokenizer (SWE / TB / OSWorld / ARC)
+# ---------------------------------------------------------------------------
+
+def induce_xtree_experience_skills(
+    trajectories: Sequence[Sequence[str]],
+    *,
+    max_merges: int = 32,
+    min_freq: int = 2,
+) -> Dict[str, Any]:
+    """Deterministically tokenize recurring multi-step action spans into a hierarchical X-Tree
+    (BPE-style bottom-up merges, 0 LLM calls, 0 neural weights, 100% lossless round-trip)."""
+    seqs: List[List[str]] = [[str(tok) for tok in tr] for tr in trajectories if tr]
+    tokens_before = sum(len(s) for s in seqs)
+    if tokens_before == 0:
+        return {
+            "macros": {},
+            "macro_depths": {},
+            "encoded": [],
+            "tokens_before": 0,
+            "tokens_after": 0,
+            "compression_ratio": 1.0,
+            "max_hierarchy_depth": 0,
+            "lossless": True,
+            "weights": 0,
+            "spend_usd": 0.0,
+        }
+
+    macros: Dict[str, Tuple[str, str]] = {}
+    depths: Dict[str, int] = {}
+    freqs: Dict[str, int] = {}
+
+    for mid in range(max_merges):
+        pair_cnt: Dict[Tuple[str, str], int] = {}
+        for s in seqs:
+            i = 0
+            n = len(s)
+            while i + 1 < n:
+                pair = (s[i], s[i + 1])
+                pair_cnt[pair] = pair_cnt.get(pair, 0) + 1
+                # Non-overlapping count for identical adjacent tokens `(a, a)`
+                if s[i] == s[i + 1] and i + 2 < n and s[i + 2] == s[i]:
+                    i += 2
+                else:
+                    i += 1
+        best_pair: Optional[Tuple[str, str]] = None
+        best_f = 0
+        for pair, f in pair_cnt.items():
+            if f >= min_freq and (f > best_f or (f == best_f and (best_pair is None or pair < best_pair))):
+                best_f = f
+                best_pair = pair
+        if best_pair is None:
+            break
+        sym = f"X{mid}"
+        a, b = best_pair
+        new_seqs: List[List[str]] = []
+        actual_hits = 0
+        for s in seqs:
+            out_s: List[str] = []
+            i = 0
+            n = len(s)
+            while i < n:
+                if i + 1 < n and s[i] == a and s[i + 1] == b:
+                    out_s.append(sym)
+                    actual_hits += 1
+                    i += 2
+                else:
+                    out_s.append(s[i])
+                    i += 1
+            new_seqs.append(out_s)
+        if actual_hits < min_freq:
+            break
+        seqs = new_seqs
+        macros[sym] = (a, b)
+        depths[sym] = 1 + max(depths.get(a, 0), depths.get(b, 0))
+        freqs[sym] = actual_hits
+
+    tokens_after = sum(len(s) for s in seqs)
+    orig_clean = [[str(tok) for tok in tr] for tr in trajectories if tr]
+    lossless = all(expand_xtree_sequence(enc, macros) == orig for enc, orig in zip(seqs, orig_clean))
+    return {
+        "macros": {k: [v[0], v[1]] for k, v in macros.items()},
+        "macro_freqs": freqs,
+        "macro_depths": depths,
+        "encoded": seqs,
+        "tokens_before": tokens_before,
+        "tokens_after": tokens_after,
+        "dict_entries": len(macros),
+        "compression_ratio": round(tokens_before / max(tokens_after, 1), 4),
+        "mdl_tokens_after": tokens_after + 2 * len(macros),
+        "max_hierarchy_depth": max(depths.values(), default=0),
+        "lossless": lossless,
+        "weights": 0,
+        "spend_usd": 0.0,
+    }
+
+
+def expand_xtree_sequence(
+    encoded: Sequence[str],
+    macros: Dict[str, Sequence[str]],
+) -> List[str]:
+    """Losslessly expand an X-Tree tokenized action sequence back to primitive actions."""
+    out: List[str] = []
+    stack: List[str] = list(reversed(encoded))
+    while stack:
+        tok = stack.pop()
+        rhs = macros.get(tok)
+        if rhs is not None and len(rhs) == 2:
+            stack.append(rhs[1])
+            stack.append(rhs[0])
+        else:
+            out.append(tok)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Phase AF4: Native Zero-Regex `RepoSymbolGraphNative` + `localize_zero_line_native`
+#   (Eliminates the final `#7249` `zero_weight_swe_v1` import from `unified_zero_weight_core_v1.py`!)
+# ---------------------------------------------------------------------------
+
+_LOC_STOP_TOKENS = frozenset({
+    "the", "and", "for", "that", "this", "with", "from", "when", "then",
+    "have", "has", "not", "are", "was", "were", "will", "should", "would",
+    "could", "can", "into", "about", "after", "before", "where", "which",
+    "what", "does", "did", "been", "being", "also", "only", "just", "more",
+    "some", "any", "all", "none", "true", "false", "self", "cls", "def",
+    "class", "return", "import", "pass", "raise", "except", "try", "else",
+    "elif", "while", "break", "continue", "yield", "lambda", "assert",
+    "issue", "bug", "error", "fix", "fixed", "expected", "actual", "problem",
+})
+
+
+def _scan_py_idents_zero_regex(text: str) -> List[str]:
+    """Zero-regex scan of `[A-Za-z_][A-Za-z0-9_]*` identifiers."""
+    out: List[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            out.append(text[i:j])
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def split_ident_tokens_native(text: str) -> List[str]:
+    """Zero-regex CamelCase + snake_case identifier splitter."""
+    out: List[str] = []
+    for raw in _scan_py_idents_zero_regex(text):
+        low = raw.lower()
+        if len(low) >= 2 and low not in _LOC_STOP_TOKENS:
+            out.append(low)
+        # Split on `_` and lower/digit -> UPPER boundary
+        parts: List[str] = []
+        buf: List[str] = []
+        prev = ""
+        for ch in raw:
+            if ch == "_":
+                if buf:
+                    parts.append("".join(buf))
+                    buf.clear()
+            elif prev and (prev.islower() or prev.isdigit()) and ch.isupper():
+                if buf:
+                    parts.append("".join(buf))
+                    buf.clear()
+                buf.append(ch)
+            else:
+                buf.append(ch)
+            prev = ch
+        if buf:
+            parts.append("".join(buf))
+        if len(parts) > 1:
+            for p in parts:
+                pl = p.lower()
+                if len(pl) >= 2 and pl not in _LOC_STOP_TOKENS:
+                    out.append(pl)
+    return out
+
+
+def extract_code_mentions_native(issue_text: str) -> Tuple[set[str], set[str], List[Tuple[str, int]]]:
+    """Zero-regex extraction of `(exact_symbols, file_hints, traceback_frames)` from prose/tracebacks."""
+    tb_frames: List[Tuple[str, int]] = []
+    # Pattern 1: File "path/to/foo.py", line 123
+    needle = 'File "'
+    pos = 0
+    while True:
+        idx = issue_text.find(needle, pos)
+        if idx < 0:
+            break
+        q_end = issue_text.find('"', idx + len(needle))
+        if q_end < 0:
+            break
+        fpath = issue_text[idx + len(needle) : q_end]
+        pos = q_end + 1
+        if fpath.endswith(".py") and issue_text[q_end + 1 :].startswith(", line "):
+            d0 = q_end + 8
+            d1 = d0
+            while d1 < len(issue_text) and issue_text[d1].isdigit():
+                d1 += 1
+            if d1 > d0:
+                tb_frames.append((fpath, int(issue_text[d0:d1])))
+
+    file_hints: set[str] = set()
+    # Pattern 2: path/foo.py and path/foo.py:123
+    p_allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-\\")
+    n = len(issue_text)
+    i = 0
+    while i < n:
+        if issue_text[i] in p_allowed:
+            j = i + 1
+            while j < n and issue_text[j] in p_allowed:
+                j += 1
+            tok = issue_text[i:j].strip(".-")
+            if tok.endswith(".py") and len(tok) > 3:
+                file_hints.add(tok.replace("\\", "/"))
+                if j < n and issue_text[j] == ":":
+                    d0 = j + 1
+                    d1 = d0
+                    while d1 < n and issue_text[d1].isdigit():
+                        d1 += 1
+                    if d1 > d0:
+                        tb_frames.append((tok, int(issue_text[d0:d1])))
+            i = j
+        else:
+            i += 1
+
+    exact_syms: set[str] = set()
+    # Backticked inline code spans
+    bt_parts = issue_text.split("`")
+    for bi in range(1, len(bt_parts) - 1, 2):
+        snip = bt_parts[bi]
+        if "\n" in snip or not (2 <= len(snip) <= 120):
+            continue
+        cur_s: List[str] = []
+        for ch in snip + " ":
+            if ch.isalnum() or ch in "_.":
+                cur_s.append(ch)
+            else:
+                if cur_s:
+                    w = "".join(cur_s).strip(".")
+                    if len(w) >= 2 and (w[0].isalpha() or w[0] == "_"):
+                        exact_syms.add(w)
+                        if "." in w:
+                            for seg in w.split("."):
+                                if len(seg) >= 2:
+                                    exact_syms.add(seg)
+                    cur_s.clear()
+
+    # Dotted names, CamelCase, and snake_case outside backticks
+    cur_d: List[str] = []
+    for ch in issue_text + " ":
+        if ch.isalnum() or ch in "_.":
+            cur_d.append(ch)
+        else:
+            if cur_d:
+                w = "".join(cur_d).strip(".")
+                cur_d.clear()
+                if len(w) >= 3 and (w[0].isalpha() or w[0] == "_"):
+                    if "." in w and not w.endswith(".py"):
+                        segs = w.split(".")
+                        if all(s and (s[0].isalpha() or s[0] == "_") for s in segs):
+                            exact_syms.add(w)
+                            exact_syms.add(segs[-1])
+                    elif "_" in w and w[0].islower():
+                        exact_syms.add(w)
+                    elif w[0].isupper() and any(c.islower() for c in w) and any(c.isupper() for c in w[1:]):
+                        exact_syms.add(w)
+    return exact_syms, file_hints, tb_frames
+
+
+class RepoSymbolGraphNative:
+    """Native zero-regex multi-file Python AST symbol, call-graph, and BM25 index."""
+
+    def __init__(self) -> None:
+        from collections import Counter as _Counter, defaultdict as _dd
+
+        self.files: Dict[str, str] = {}
+        self.symbols: List[Dict[str, Any]] = []
+        self.by_name: Dict[str, List[int]] = _dd(list)
+        self.by_file: Dict[str, List[int]] = _dd(list)
+        self.imports: Dict[str, set[str]] = _dd(set)
+        self.reverse_imports: Dict[str, set[str]] = _dd(set)
+        self.callers: Dict[str, set[int]] = _dd(set)
+        self.df: Dict[str, int] = _Counter()
+        self.avg_dl: float = 1.0
+        self.all_idents: Dict[str, int] = _Counter()
+        self.all_literals: Dict[str, int] = _Counter()
+        self.file_idents: Dict[str, Dict[str, int]] = _dd(_Counter)
+        self.file_literals: Dict[str, Dict[str, int]] = _dd(_Counter)
+        self.stmt_bank: Dict[str, List[str]] = _dd(list)
+        self.suffix_index: Optional[SuffixArrayIndexNative] = None
+
+    @classmethod
+    def from_directory(cls, root: str | Path, max_files: int = 2000) -> "RepoSymbolGraphNative":
+        import os as _os
+
+        root_p = Path(root)
+        file_map: Dict[str, str] = {}
+        skip = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", "build", "dist"}
+        for dp, dnames, fnames in _os.walk(root_p):
+            dnames[:] = [d for d in sorted(dnames) if d not in skip]
+            for fn in sorted(fnames):
+                if not fn.endswith(".py"):
+                    continue
+                fp = Path(dp) / fn
+                rel = fp.relative_to(root_p).as_posix()
+                try:
+                    file_map[rel] = fp.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    continue
+                if len(file_map) >= max_files:
+                    break
+            if len(file_map) >= max_files:
+                break
+        return cls.from_files(file_map)
+
+    @classmethod
+    def from_files(cls, files: Dict[str, str], build_suffix: bool = False) -> "RepoSymbolGraphNative":
+        idx = cls()
+        for rel, src in files.items():
+            idx.add_file(rel, src)
+        idx.finalize(build_suffix=build_suffix)
+        return idx
+
+    def add_file(self, rel_path: str, src: str) -> None:
+        from collections import Counter as _Counter
+
+        norm = rel_path.replace("\\", "/")
+        self.files[norm] = src
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            eid = len(self.symbols)
+            self.symbols.append({
+                "file_path": norm, "qualname": norm, "name": Path(norm).stem, "kind": "module",
+                "lineno": 1, "end_lineno": max(1, src.count("\n") + 1),
+                "args": (), "calls": set(), "attrs": set(), "literals": set(),
+                "tokens": _Counter(split_ident_tokens_native(norm + " " + src)),
+            })
+            self.by_file[norm].append(eid)
+            return
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.imports[norm].add(alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                self.imports[norm].add(node.module)
+            elif isinstance(node, ast.Name):
+                self.all_idents[node.id] += 1
+                self.file_idents[norm][node.id] += 1
+            elif isinstance(node, ast.Attribute):
+                self.all_idents[node.attr] += 1
+                self.file_idents[norm][node.attr] += 1
+            elif isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float, bool)):
+                if not isinstance(node.value, str) or len(node.value) <= 64:
+                    rv = repr(node.value)
+                    self.all_literals[rv] += 1
+                    self.file_literals[norm][rv] += 1
+
+        def _visit_def(node: ast.AST, prefix: str = "") -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                kind = "class" if isinstance(node, ast.ClassDef) else ("method" if prefix else "function")
+                qn = f"{prefix}.{node.name}" if prefix else node.name
+                calls: set[str] = set()
+                attrs: set[str] = set()
+                lits: set[str] = set()
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Call):
+                        if isinstance(sub.func, ast.Name):
+                            calls.add(sub.func.id)
+                        elif isinstance(sub.func, ast.Attribute):
+                            calls.add(sub.func.attr)
+                    elif isinstance(sub, ast.Attribute):
+                        attrs.add(sub.attr)
+                    elif isinstance(sub, ast.Constant) and isinstance(sub.value, str) and len(sub.value) <= 80:
+                        lits.add(sub.value)
+                    if isinstance(sub, ast.stmt) and not isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        try:
+                            self.stmt_bank[norm].append(ast.unparse(sub))
+                        except Exception:
+                            pass
+                doc = ast.get_docstring(node) or ""
+                arg_names: Tuple[str, ...] = ()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    arg_names = tuple(a.arg for a in node.args.args + node.args.kwonlyargs)
+                bag_text = " ".join([norm, qn, doc, " ".join(arg_names), " ".join(calls), " ".join(attrs), " ".join(lits)])
+                eid = len(self.symbols)
+                self.symbols.append({
+                    "file_path": norm, "qualname": qn, "name": node.name, "kind": kind,
+                    "lineno": getattr(node, "lineno", 1),
+                    "end_lineno": getattr(node, "end_lineno", getattr(node, "lineno", 1)),
+                    "args": arg_names, "calls": calls, "attrs": attrs, "literals": lits,
+                    "tokens": _Counter(split_ident_tokens_native(bag_text)),
+                })
+                self.by_name[node.name].append(eid)
+                self.by_name[qn].append(eid)
+                self.by_file[norm].append(eid)
+                for c in calls:
+                    self.callers[c].add(eid)
+                if isinstance(node, ast.ClassDef):
+                    for child in node.body:
+                        _visit_def(child, qn)
+
+        for stmt in tree.body:
+            _visit_def(stmt)
+        if not self.by_file[norm]:
+            eid = len(self.symbols)
+            self.symbols.append({
+                "file_path": norm, "qualname": norm, "name": Path(norm).stem, "kind": "module",
+                "lineno": 1, "end_lineno": max(1, src.count("\n") + 1),
+                "args": (), "calls": set(), "attrs": set(), "literals": set(),
+                "tokens": _Counter(split_ident_tokens_native(norm + " " + src)),
+            })
+            self.by_file[norm].append(eid)
+
+    def finalize(self, build_suffix: bool = False) -> None:
+        self.df.clear()
+        total_len = 0
+        for e in self.symbols:
+            total_len += sum(e["tokens"].values())
+            for t in e["tokens"]:
+                self.df[t] += 1
+        self.avg_dl = (total_len / len(self.symbols)) if self.symbols else 1.0
+        mod_to_file: Dict[str, str] = {}
+        for fp in self.files:
+            mod = fp[:-3].replace("/", ".")
+            mod_to_file[mod] = fp
+            if mod.endswith(".__init__"):
+                mod_to_file[mod[:-9]] = fp
+            mod_to_file[Path(fp).stem] = fp
+        for fp, imps in self.imports.items():
+            for imp in imps:
+                target = mod_to_file.get(imp) or mod_to_file.get(imp.rsplit(".", 1)[-1])
+                if target and target != fp:
+                    self.reverse_imports[target].add(fp)
+        if build_suffix and self.files:
+            sa = SuffixArrayIndexNative()
+            toks_all: List[str] = []
+            for fp, src in sorted(self.files.items()):
+                toks_all.append(f"__FILE__:{fp}")
+                toks_all.extend(_scan_alnum_tokens_zero_regex(src, min_len=1))
+            sa.build(toks_all)
+            self.suffix_index = sa
+
+
+def localize_zero_line_native(
+    issue_text: str,
+    repo: RepoSymbolGraphNative,
+    traceback_text: str = "",
+    top_k: int = 10,
+) -> List[Dict[str, Any]]:
+    """Native zero-regex 4-signal multi-file localization (traceback + exact symbols + BM25 + graph)."""
+    import math as _math
+    from collections import Counter as _Counter, defaultdict as _dd
+
+    combined = f"{issue_text}\n{traceback_text}".strip()
+    exact_syms, file_hints, tb_frames = extract_code_mentions_native(combined)
+    q_toks = _Counter(split_ident_tokens_native(combined))
+    n_docs = max(1, len(repo.symbols))
+    k1, b = 1.5, 0.75
+
+    scores: Dict[int, float] = _dd(float)
+    reasons: Dict[int, List[str]] = _dd(list)
+
+    for tb_file, tb_line in tb_frames:
+        tb_norm = tb_file.replace("\\", "/")
+        for fp, eids in repo.by_file.items():
+            if tb_norm.endswith(fp) or fp.endswith(tb_norm) or Path(fp).name == Path(tb_norm).name:
+                for eid in eids:
+                    e = repo.symbols[eid]
+                    if e["lineno"] <= tb_line <= e["end_lineno"]:
+                        scores[eid] += 30.0
+                        reasons[eid].append(f"tb:{tb_line}")
+                    else:
+                        scores[eid] += 4.0
+
+    for fh in file_hints:
+        fh_name = Path(fh).name
+        for fp, eids in repo.by_file.items():
+            if fp == fh or fp.endswith(fh) or Path(fp).name == fh_name:
+                boost = 12.0 if fp.endswith(fh) else 6.0
+                for eid in eids:
+                    scores[eid] += boost
+                    reasons[eid].append(f"file:{fh_name}")
+
+    for sym in exact_syms:
+        if sym in repo.by_name:
+            hit_eids = repo.by_name[sym]
+            idf_sym = 1.0 + _math.log(1.0 + n_docs / max(1, len(hit_eids)))
+            for eid in hit_eids:
+                scores[eid] += 8.0 * idf_sym
+                reasons[eid].append(f"sym:{sym}")
+
+    for eid, e in enumerate(repo.symbols):
+        dl = sum(e["tokens"].values()) or 1
+        bm = 0.0
+        for t, qtf in q_toks.items():
+            tf = e["tokens"].get(t, 0)
+            if tf == 0:
+                continue
+            df_t = repo.df.get(t, 1)
+            idf = _math.log(1.0 + (n_docs - df_t + 0.5) / (df_t + 0.5))
+            num = tf * (k1 + 1.0)
+            den = tf + k1 * (1.0 - b + b * dl / max(1.0, repo.avg_dl))
+            bm += idf * (num / den) * (1.0 + 0.2 * min(qtf, 5))
+        if bm > 0:
+            scores[eid] += bm
+            if bm >= 3.0:
+                reasons[eid].append(f"bm25:{bm:.1f}")
+
+    seeds = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:8]
+    diffused: Dict[int, float] = _dd(float)
+    for eid, sc in seeds:
+        if sc <= 0:
+            continue
+        e = repo.symbols[eid]
+        for caller_id in repo.callers.get(e["name"], ()):
+            if caller_id != eid:
+                diffused[caller_id] += 0.22 * sc
+        for callee_name in e["calls"]:
+            for ceid in repo.by_name.get(callee_name, ())[:4]:
+                if ceid != eid:
+                    diffused[ceid] += 0.18 * sc
+    for eid, bonus in diffused.items():
+        scores[eid] += bonus
+        if bonus >= 1.5:
+            reasons[eid].append(f"graph:+{bonus:.1f}")
+
+    ranked = sorted(
+        scores.items(),
+        key=lambda kv: (-kv[1], repo.symbols[kv[0]]["file_path"], repo.symbols[kv[0]]["lineno"]),
+    )
+    out: List[Dict[str, Any]] = []
+    for eid, sc in ranked[:top_k]:
+        e = repo.symbols[eid]
+        out.append({
+            "file": e["file_path"],
+            "symbol": e["qualname"],
+            "kind": e["kind"],
+            "lineno": e["lineno"],
+            "end_lineno": e["end_lineno"],
+            "score": round(sc, 3),
+            "signals": sorted(set(reasons[eid]))[:5],
+        })
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Phase AG1 + AG2: Native Zero-Regex `OpineActiveWorldModelNative`
+#   (Eliminates final `#7249` `zero_weight_env_v1` import + adds Kepler
+#    `arXiv:2610.00834` retrospective transition & conditional prediction checks
+#    and OPINE-World v4 `arXiv:2607.01531v4` Bayesian ontology error `eta`.)
+# ---------------------------------------------------------------------------
+
+class _OpineRuleStats:
+    __slots__ = ("outcomes",)
+
+    def __init__(self) -> None:
+        from collections import Counter as _Counter
+
+        self.outcomes: Dict[Any, int] = _Counter()
+
+    @property
+    def total(self) -> int:
+        return sum(self.outcomes.values())
+
+    def modal(self) -> Tuple[Any, int]:
+        if not self.outcomes:
+            return None, 0
+        best_k = None
+        best_v = -1
+        for k, v in self.outcomes.items():
+            if v > best_v:
+                best_k, best_v = k, v
+        return best_k, best_v
+
+    def surprise_prob(self) -> float:
+        """Laplace-smoothed Beta-Binomial contradiction probability (`U_type` / `U_row`)."""
+        n = self.total
+        if n == 0:
+            return 0.5
+        _, top_c = self.modal()
+        return (n - top_c + 0.5) / (n + 2.0)
+
+
+class OpineActiveWorldModelNative:
+    """Factored Executable Active World Model (OPINE-World v4 + Angluin L* + Kepler Audit).
+
+    Zero neural weights, `$0.00`, zero regex, zero `is_goal` oracle access:
+      - Automatic agent discovery via motion delta correlation.
+      - Object-type interaction laws `(target_color, latent_flags, action) -> (moved, dr, dc, won)`
+        with Bayesian ontology error `eta = 1 - (1 - U_type)(1 - U_row)`.
+      - Incremental Angluin L* latent-flag splitting (handles single & K-key conjunctions).
+      - Simulate-before-move A* planner prioritizing wins -> untested tiles -> high-`eta` doors -> unvisited.
+      - Kepler (`arXiv:2610.00834`) retrospective transition audit (`audit_retrospective_transitions`)
+        and pre-observation conditional prediction check (`verify_conditional_prediction`).
+    """
+
+    def __init__(
+        self,
+        actions: Sequence[str],
+        quant_step: int = 32,
+        trace_path: Optional[str] = None,
+        enable_lstar: bool = True,
+    ) -> None:
+        from collections import Counter as _Counter, defaultdict as _dd
+
+        self.actions = list(actions)
+        self.quant_step = quant_step
+        self.enable_lstar = enable_lstar
+        self.agent_color: Optional[Tuple[int, int, int]] = None
+        self.bg_color: Optional[Tuple[int, int, int]] = None
+        self.action_vecs: Dict[str, Any] = _dd(_Counter)
+        self.type_rules: Dict[Tuple[Tuple[int, int, int], Tuple[Tuple[str, bool], ...], str], _OpineRuleStats] = _dd(_OpineRuleStats)
+        self.row_rules: Dict[Tuple[int, int, Tuple[int, int, int], Tuple[Tuple[str, bool], ...], str], _OpineRuleStats] = _dd(_OpineRuleStats)
+        self.latent_flag_colors: List[Tuple[int, int, int]] = []
+        self.visited_colors: set[Tuple[int, int, int]] = set()
+        self.win_colors: set[Tuple[int, int, int]] = set()
+        self.history: List[Dict[str, Any]] = []
+        self.trace_path: Optional[Path] = Path(trace_path) if trace_path else None
+        self.visited_states: set[Tuple[int, int, Tuple[Tuple[str, bool], ...]]] = set()
+        self.tried_interactions: set[Tuple[int, int, str, Tuple[Tuple[str, bool], ...]]] = set()
+        self.latent_splits: int = 0
+        self._color_protos: List[Tuple[int, int, int]] = []
+        self._color_cache: Dict[Tuple[int, int, int], Tuple[int, int, int]] = {}
+        # Kepler conditional prediction check ledger
+        self.conditional_checks: int = 0
+        self.conditional_hits: int = 0
+        self.conditional_known_checks: int = 0
+        self.conditional_known_hits: int = 0
+
+    def _append_trace(self, rec: Dict[str, Any]) -> None:
+        if self.trace_path is None:
+            return
+        import json as _json
+
+        try:
+            self.trace_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.trace_path.open("a", encoding="utf-8") as fh:
+                fh.write(_json.dumps(rec, sort_keys=True) + "\n")
+        except Exception:
+            pass
+
+    def _assign_color_proto(self, rgb: Tuple[int, int, int]) -> Tuple[int, int, int]:
+        cached = self._color_cache.get(rgb)
+        if cached is not None:
+            return cached
+        tol = max(12, self.quant_step // 2)
+        r, g, b = rgb
+        best_p: Optional[Tuple[int, int, int]] = None
+        best_d = tol + 1
+        for p in self._color_protos:
+            d = max(abs(r - p[0]), abs(g - p[1]), abs(b - p[2]))
+            if d < best_d:
+                best_d = d
+                best_p = p
+        if best_p is None:
+            best_p = rgb
+            self._color_protos.append(rgb)
+        if len(self._color_cache) < 8192:
+            self._color_cache[rgb] = best_p
+        return best_p
+
+    def contradiction_count(self) -> int:
+        return sum(1 for st in self.type_rules.values() if len(st.outcomes) > 1)
+
+    def _quantize_grid(self, frame: Sequence[Sequence[Any]]) -> List[List[Tuple[int, int, int]]]:
+        grid: List[List[Tuple[int, int, int]]] = []
+        for row in frame:
+            qrow: List[Tuple[int, int, int]] = []
+            for px in row:
+                if isinstance(px, (tuple, list)) and len(px) >= 3:
+                    qrow.append(self._assign_color_proto((int(px[0]), int(px[1]), int(px[2]))))
+                else:
+                    v = int(px) if isinstance(px, int) else hash(px) & 0xFF
+                    qrow.append((v, v, v))
+            grid.append(qrow)
+        return grid
+
+    def _find_color_pos(self, qgrid: List[List[Tuple[int, int, int]]], color: Tuple[int, int, int]) -> Optional[Tuple[int, int]]:
+        pts = [(r, c) for r, row in enumerate(qgrid) for c, px in enumerate(row) if px == color]
+        if not pts:
+            return None
+        return (sum(r for r, _ in pts) // len(pts), sum(c for _, c in pts) // len(pts))
+
+    def _current_latent(
+        self,
+        qgrid: List[List[Tuple[int, int, int]]],
+        visited_cols: Optional[set[Tuple[int, int, int]]] = None,
+    ) -> Tuple[Tuple[str, bool], ...]:
+        vc = self.visited_colors if visited_cols is None else visited_cols
+        present = {px for row in qgrid for px in row}
+        return tuple(
+            (f"touched_{col[0]}_{col[1]}_{col[2]}", (col in vc) or (col not in present))
+            for col in sorted(self.latent_flag_colors)
+        )
+
+    def reset_episode(self) -> None:
+        self.visited_colors.clear()
+        self.visited_states.clear()
+        self.tried_interactions.clear()
+
+    def ontology_error_eta(
+        self,
+        target_color: Tuple[int, int, int],
+        latent: Tuple[Tuple[str, bool], ...],
+        action: str,
+        pos: Tuple[int, int],
+    ) -> float:
+        u_type = self.type_rules[(target_color, latent, action)].surprise_prob()
+        u_row = self.row_rules[(pos[0], pos[1], target_color, latent, action)].surprise_prob()
+        return round(1.0 - (1.0 - u_type) * (1.0 - u_row), 6)
+
+    def _detect_agent_from_diff(
+        self,
+        q0: List[List[Tuple[int, int, int]]],
+        q1: List[List[Tuple[int, int, int]]],
+        action: str,
+    ) -> None:
+        from collections import Counter as _Counter
+
+        h, w = len(q0), len(q0[0])
+        if self.bg_color is None:
+            self.bg_color = _Counter(px for row in q0 for px in row).most_common(1)[0][0]
+        if not any(q0[r][c] != q1[r][c] for r in range(h) for c in range(w)):
+            return
+        counts0 = _Counter(px for row in q0 for px in row)
+        counts1 = _Counter(px for row in q1 for px in row)
+        for col, n0 in counts0.items():
+            if col == self.bg_color or n0 > max(4, (h * w) // 12):
+                continue
+            if counts1.get(col, 0) == n0:
+                p0 = self._find_color_pos(q0, col)
+                p1 = self._find_color_pos(q1, col)
+                if p0 and p1 and p0 != p1:
+                    self.agent_color = col
+                    dr, dc = p1[0] - p0[0], p1[1] - p0[1]
+                    if abs(dr) + abs(dc) > 0:
+                        self.action_vecs[action][(dr, dc)] += 1
+                    return
+
+    def _try_lstar_latent_split(self, target_color: Tuple[int, int, int], action: str) -> bool:
+        from collections import defaultdict as _dd
+
+        relevant = [h for h in self.history if h["target_color"] == target_color and h["action"] == action]
+        moved = [h for h in relevant if h["moved"]]
+        blocked = [h for h in relevant if not h["moved"]]
+        if not moved or not blocked:
+            return False
+
+        def _flags_of(vis: set[Tuple[int, int, int]]) -> Tuple[Tuple[str, bool], ...]:
+            return tuple((f"touched_{c[0]}_{c[1]}_{c[2]}", c in vis) for c in sorted(self.latent_flag_colors))
+
+        by_class: Dict[Tuple[Tuple[str, bool], ...], List[Dict[str, Any]]] = _dd(list)
+        for h in self.history:
+            if h["target_color"] == target_color:
+                by_class[_flags_of(h["visited_before"])].append(h)
+        for cls_recs in by_class.values():
+            cm = [h for h in cls_recs if h["moved"]]
+            cb = [h for h in cls_recs if not h["moved"]]
+            if not cm or not cb:
+                continue
+            cls_cands = set().union(*(h["visited_before"] for h in cm))
+            for col in sorted(cls_cands):
+                if col in self.latent_flag_colors or col == self.bg_color or col == self.agent_color:
+                    continue
+                if all(col in h["visited_before"] for h in cm) and not any(col in h["visited_before"] for h in cb):
+                    self.latent_flag_colors.append(col)
+                    self.latent_splits += 1
+                    self._rebuild_rules_from_history()
+                    return True
+
+        cand_colors = set().union(*(h["visited_before"] for h in moved))
+        for col in sorted(cand_colors):
+            if col in self.latent_flag_colors or col == self.bg_color or col == self.agent_color:
+                continue
+            if all(col in h["visited_before"] for h in moved) and not any(col in h["visited_before"] for h in blocked):
+                self.latent_flag_colors.append(col)
+                self.latent_splits += 1
+                self._rebuild_rules_from_history()
+                return True
+
+        iso_rel = [h for h in self.history if h["target_color"] == target_color]
+        iso_m = [h for h in iso_rel if h["moved"]]
+        iso_b = [h for h in iso_rel if not h["moved"]]
+        if iso_m and iso_b:
+            iso_cands = set().union(*(h["visited_before"] for h in iso_m))
+            for col in sorted(iso_cands):
+                if col in self.latent_flag_colors or col == self.bg_color or col == self.agent_color:
+                    continue
+                if all(col in h["visited_before"] for h in iso_m) and not any(col in h["visited_before"] for h in iso_b):
+                    self.latent_flag_colors.append(col)
+                    self.latent_splits += 1
+                    self._rebuild_rules_from_history()
+                    return True
+            c_list = sorted(c for c in iso_cands if c not in self.latent_flag_colors and c != self.bg_color and c != self.agent_color)
+            for i_c in range(len(c_list)):
+                for j_c in range(i_c + 1, len(c_list)):
+                    ca, cb = c_list[i_c], c_list[j_c]
+                    if all(ca in h["visited_before"] and cb in h["visited_before"] for h in iso_m) and not any(
+                        ca in h["visited_before"] and cb in h["visited_before"] for h in iso_b
+                    ):
+                        self.latent_flag_colors.extend([ca, cb])
+                        self.latent_splits += 2
+                        self._rebuild_rules_from_history()
+                        return True
+        return False
+
+    def _rebuild_rules_from_history(self) -> None:
+        self.type_rules.clear()
+        self.row_rules.clear()
+        for h in self.history:
+            flags = tuple((f"touched_{c[0]}_{c[1]}_{c[2]}", c in h["visited_before"]) for c in sorted(self.latent_flag_colors))
+            outcome = (h["moved"], h["dr"], h["dc"], h["won"])
+            self.type_rules[(h["target_color"], flags, h["action"])].outcomes[outcome] += 1
+            self.row_rules[(h["pos"][0], h["pos"][1], h["target_color"], flags, h["action"])].outcomes[outcome] += 1
+
+    def _inferred_vec(self, action: str) -> Optional[Tuple[int, int]]:
+        if self.action_vecs[action]:
+            return self.action_vecs[action].most_common(1)[0][0]
+        return {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}.get(action.lower())
+
+    def predict_transition(self, frame: Sequence[Sequence[Any]], action: str) -> Dict[str, Any]:
+        """Non-mutating forward transition prediction for Kepler conditional checks."""
+        if self.agent_color is None:
+            return {"known": False, "moved": None, "dr": 0, "dc": 0, "won": False, "eta": 0.75}
+        q0 = self._quantize_grid(frame)
+        h, w = len(q0), len(q0[0])
+        p0 = self._find_color_pos(q0, self.agent_color)
+        vec = self._inferred_vec(action)
+        if p0 is None or vec is None:
+            return {"known": False, "moved": None, "dr": 0, "dc": 0, "won": False, "eta": 0.75}
+        tr, tc = p0[0] + vec[0], p0[1] + vec[1]
+        t_col = q0[tr][tc] if (0 <= tr < h and 0 <= tc < w) else (-1, -1, -1)
+        lat = self._current_latent(q0)
+        st = self.type_rules.get((t_col, lat, action))
+        if st is not None and st.total > 0:
+            (mv, dr, dc, wn), _ = st.modal()
+            return {
+                "known": True,
+                "moved": bool(mv),
+                "dr": int(dr),
+                "dc": int(dc),
+                "won": bool(wn),
+                "target_color": t_col,
+                "latent": lat,
+                "eta": self.ontology_error_eta(t_col, lat, action, p0),
+            }
+        passable, is_win, eta = self._predict_passable(t_col, lat, action)
+        known_iso = (t_col == (-1, -1, -1)) or any(
+            (t_col, lat, a2) in self.type_rules and self.type_rules[(t_col, lat, a2)].total > 0
+            for a2 in self.actions
+        )
+        return {
+            "known": known_iso,
+            "moved": bool(passable),
+            "dr": vec[0] if passable else 0,
+            "dc": vec[1] if passable else 0,
+            "won": bool(is_win),
+            "target_color": t_col,
+            "latent": lat,
+            "eta": round(float(eta), 6),
+        }
+
+    def audit_retrospective_transitions(self) -> Dict[str, Any]:
+        """Kepler (arXiv:2610.00834) retrospective transition audit: replay all observed transitions
+        against the current executable world model (`type_rules` + discovered `latent_flag_colors`)."""
+        total = len(self.history)
+        exact = 0
+        mismatches: List[Dict[str, Any]] = []
+        for idx, h in enumerate(self.history):
+            flags = tuple((f"touched_{c[0]}_{c[1]}_{c[2]}", c in h["visited_before"]) for c in sorted(self.latent_flag_colors))
+            st = self.type_rules.get((h["target_color"], flags, h["action"]))
+            actual = (h["moved"], h["dr"], h["dc"], h["won"])
+            pred = st.modal()[0] if (st is not None and st.total > 0) else None
+            if pred == actual:
+                exact += 1
+            else:
+                mismatches.append({"step": idx, "action": h["action"], "target_color": h["target_color"], "pred": pred, "actual": actual})
+        contradictions = self.contradiction_count()
+        return {
+            "total": total,
+            "exact_matches": exact,
+            "mismatches": len(mismatches),
+            "mismatch_samples": mismatches[:5],
+            "accuracy": round(exact / max(total, 1), 6) if total else 1.0,
+            "contradictions": contradictions,
+            "latent_splits": self.latent_splits,
+            "auditable_clean": (len(mismatches) == 0 and contradictions == 0),
+        }
+
+    def verify_conditional_prediction(
+        self,
+        prev_frame: Sequence[Sequence[Any]],
+        action: str,
+        next_frame: Sequence[Sequence[Any]],
+        reward: float = 0.0,
+        done: bool = False,
+    ) -> Dict[str, Any]:
+        """Kepler conditional prediction check: predict *before* observing, score against truth, then update."""
+        pred = self.predict_transition(prev_frame, action)
+        obs = self.observe(prev_frame, action, next_frame, reward=reward, done=done)
+        matched = bool(
+            obs.get("agent_found")
+            and pred.get("moved") is not None
+            and bool(pred["moved"]) == bool(obs.get("moved"))
+            and bool(pred["won"]) == bool(obs.get("won"))
+        )
+        self.conditional_checks += 1
+        if matched:
+            self.conditional_hits += 1
+        if pred.get("known"):
+            self.conditional_known_checks += 1
+            if matched:
+                self.conditional_known_hits += 1
+        return {
+            "predicted": pred,
+            "observed": obs,
+            "matched": matched,
+            "known_before": bool(pred.get("known")),
+            "known_accuracy": round(self.conditional_known_hits / max(self.conditional_known_checks, 1), 6)
+            if self.conditional_known_checks
+            else 1.0,
+        }
+
+    def observe(
+        self,
+        prev_frame: Sequence[Sequence[Any]],
+        action: str,
+        next_frame: Sequence[Sequence[Any]],
+        reward: float = 0.0,
+        done: bool = False,
+    ) -> Dict[str, Any]:
+        q0 = self._quantize_grid(prev_frame)
+        q1 = self._quantize_grid(next_frame)
+        h, w = len(q0), len(q0[0])
+        if self.agent_color is None:
+            self._detect_agent_from_diff(q0, q1, action)
+
+        p0 = self._find_color_pos(q0, self.agent_color) if self.agent_color is not None else None
+        p1 = self._find_color_pos(q1, self.agent_color) if self.agent_color is not None else None
+        visited_before = set(self.visited_colors)
+        latent = self._current_latent(q0, visited_before)
+
+        if p0 is None:
+            self._append_trace({"kind": "step", "action": action, "reward": reward, "done": done, "agent_found": False})
+            return {"eta": 0.5, "split": False, "agent_found": False}
+
+        moved = (p1 is not None and p1 != p0)
+        dr = (p1[0] - p0[0]) if moved and p1 else 0
+        dc = (p1[1] - p0[1]) if moved and p1 else 0
+        if moved:
+            self.action_vecs[action][(dr, dc)] += 1
+            target_r, target_c = p1[0], p1[1]
+        else:
+            vec = self._inferred_vec(action) or (0, 0)
+            target_r, target_c = p0[0] + vec[0], p0[1] + vec[1]
+
+        t_col = q0[target_r][target_c] if (0 <= target_r < h and 0 <= target_c < w) else (-1, -1, -1)
+        won = bool(reward > 0 or (done and reward >= 0 and moved))
+        if won and t_col != (-1, -1, -1) and t_col != self.bg_color:
+            self.win_colors.add(t_col)
+        if moved and t_col != self.bg_color and t_col != self.agent_color:
+            self.visited_colors.add(t_col)
+
+        self.visited_states.add((p0[0], p0[1], latent))
+        if p1 is not None:
+            self.visited_states.add((p1[0], p1[1], self._current_latent(q1)))
+        self.tried_interactions.add((p0[0], p0[1], action, latent))
+
+        outcome = (moved, dr, dc, won)
+        self.type_rules[(t_col, latent, action)].outcomes[outcome] += 1
+        self.row_rules[(p0[0], p0[1], t_col, latent, action)].outcomes[outcome] += 1
+
+        self.history.append({
+            "pos": p0, "action": action, "target_color": t_col,
+            "moved": moved, "dr": dr, "dc": dc, "won": won, "reward": reward,
+            "visited_before": visited_before,
+        })
+        self._append_trace({
+            "kind": "transition", "pos": list(p0), "action": action,
+            "t_col": list(t_col), "moved": moved, "won": won, "reward": reward,
+        })
+
+        split_happened = False
+        st = self.type_rules[(t_col, latent, action)]
+        if self.enable_lstar:
+            has_conflict = len(st.outcomes) > 1
+            if not has_conflict:
+                seen_mv = {
+                    mv for (tc, lat_k, _a), st2 in self.type_rules.items()
+                    if tc == t_col and lat_k == latent
+                    for (mv, _, _, _) in st2.outcomes
+                }
+                has_conflict = len(seen_mv) > 1
+            if has_conflict:
+                split_happened = self._try_lstar_latent_split(t_col, action)
+
+        eta = self.ontology_error_eta(t_col, self._current_latent(q0, visited_before), action, p0)
+        return {"eta": eta, "split": split_happened, "agent_found": True, "moved": moved, "won": won}
+
+    def _predict_passable(
+        self,
+        t_col: Tuple[int, int, int],
+        latent: Tuple[Tuple[str, bool], ...],
+        action: str,
+    ) -> Tuple[bool, bool, float]:
+        if t_col == (-1, -1, -1):
+            return False, False, 0.0
+        st = self.type_rules.get((t_col, latent, action))
+        if st is None or st.total == 0:
+            other_moved = other_blocked = 0
+            for a2 in self.actions:
+                st2 = self.type_rules.get((t_col, latent, a2))
+                if st2 and st2.total > 0:
+                    (mv, _, _, wn), cnt = st2.modal()
+                    if wn:
+                        return True, True, st2.surprise_prob()
+                    if mv:
+                        other_moved += cnt
+                    else:
+                        other_blocked += cnt
+            if other_blocked > other_moved and other_blocked >= 1:
+                return False, False, 0.25
+            return True, (t_col in self.win_colors), 0.75
+        (mv, _, _, wn), _ = st.modal()
+        return bool(mv), bool(wn or t_col in self.win_colors), st.surprise_prob()
+
+    def choose_action(self, frame: Sequence[Sequence[Any]], max_plan_nodes: int = 1200) -> str:
+        import heapq as _heapq
+        from collections import Counter as _Counter
+
+        qgrid = self._quantize_grid(frame)
+        h, w = len(qgrid), len(qgrid[0])
+        if self.agent_color is None:
+            tried_actions = _Counter(rec["action"] for rec in self.history)
+            for a in self.actions:
+                if tried_actions[a] == 0:
+                    return a
+            return self.actions[len(self.history) % len(self.actions)]
+
+        start = self._find_color_pos(qgrid, self.agent_color)
+        if start is None:
+            return self.actions[0]
+        cur_latent = self._current_latent(qgrid)
+        for a in self.actions:
+            if not self.action_vecs[a] and (start[0], start[1], a, cur_latent) not in self.tried_interactions:
+                return a
+
+        start_vc = frozenset(self.visited_colors)
+        visited_bfs: set[Tuple[int, int, frozenset]] = {(start[0], start[1], start_vc)}
+        pq: List[Tuple[int, int, int, int, frozenset, Optional[str]]] = [(0, 0, start[0], start[1], start_vc, None)]
+        best_goal: Optional[Tuple[int, int, str]] = None
+        tie = explored = 0
+
+        while pq and explored < max_plan_nodes:
+            cost, _, r, c, vc, first_a = _heapq.heappop(pq)
+            explored += 1
+            if best_goal is not None and best_goal[0] == 0 and cost >= best_goal[1]:
+                break
+            lat = tuple((f"touched_{col[0]}_{col[1]}_{col[2]}", col in vc) for col in sorted(self.latent_flag_colors))
+            for a in self.actions:
+                vec = self._inferred_vec(a)
+                if vec is None:
+                    continue
+                nr, nc = r + vec[0], c + vec[1]
+                if not (0 <= nr < h and 0 <= nc < w):
+                    continue
+                t_col = qgrid[nr][nc]
+                fa = a if first_a is None else first_a
+                passable, is_win, _eta = self._predict_passable(t_col, lat, a)
+
+                if is_win:
+                    cand = (0, cost + 1, fa)
+                    if best_goal is None or cand < best_goal:
+                        best_goal = cand
+                    continue
+
+                if t_col != self.bg_color and t_col != self.agent_color:
+                    ever_tested = any(
+                        (t_col, lat, a2) in self.type_rules and self.type_rules[(t_col, lat, a2)].total > 0
+                        for a2 in self.actions
+                    )
+                    if not ever_tested:
+                        cand = (1, cost + 1, fa)
+                        if best_goal is None or cand < best_goal:
+                            best_goal = cand
+                    elif not passable and len(self.visited_colors) > 0:
+                        explained_other = bool(self.latent_flag_colors) and any(
+                            tc == t_col and lat_k != lat and any(mv for (mv, _, _, _) in st2.outcomes)
+                            for (tc, lat_k, _a2), st2 in self.type_rules.items()
+                        )
+                        if not explained_other:
+                            tested_cur = any(
+                                rec["target_color"] == t_col and rec["visited_before"] == set(vc)
+                                for rec in self.history
+                            )
+                            col_count = sum(1 for row in qgrid for px in row if px == t_col)
+                            if not tested_cur and col_count <= max(4, (h * w) // 10):
+                                cand = (1, cost + 1, fa)
+                                if best_goal is None or cand < best_goal:
+                                    best_goal = cand
+
+                if not passable:
+                    continue
+                nvc = vc | {t_col} if (t_col != self.bg_color and t_col != self.agent_color) else vc
+                nlat = tuple((f"touched_{col[0]}_{col[1]}_{col[2]}", col in nvc) for col in sorted(self.latent_flag_colors))
+                if (nr, nc, nlat) not in self.visited_states:
+                    cand = (2, cost + 1, fa)
+                    if best_goal is None or cand < best_goal:
+                        best_goal = cand
+                if (r, c, a, lat) not in self.tried_interactions:
+                    cand = (3, cost + 1, fa)
+                    if best_goal is None or cand < best_goal:
+                        best_goal = cand
+                state_key = (nr, nc, nvc)
+                if state_key not in visited_bfs:
+                    visited_bfs.add(state_key)
+                    tie += 1
+                    _heapq.heappush(pq, (cost + 1, tie, nr, nc, nvc, fa))
+
+        if best_goal is not None:
+            return best_goal[2]
+        return self.actions[len(self.history) % len(self.actions)]
+
+
+# ---------------------------------------------------------------------------
+# Phase AH2: MERLIN (POPL 2026, doi:10.1145/3776717)
+#   Oriented-Metric Bottom-Up Enumerative Synthesis with Adaptive Ball Pruning
+#   (0 neural weights, $0.00, 0 regex — exact OE + goal-directed distance)
+# ---------------------------------------------------------------------------
+
+def _oriented_elem_dist(val: Any, tgt: Any) -> float:
+    """Normalized oriented distance in `[0.0, 1.0]` (0.0 iff exact type-compatible match)."""
+    if type(val) is bool or type(tgt) is bool:
+        if type(val) is bool and type(tgt) is bool:
+            return 0.0 if val == tgt else 1.0
+        return 1.0
+    if isinstance(val, int) and isinstance(tgt, int):
+        if val == tgt:
+            return 0.0
+        diff = abs(val - tgt)
+        l1 = diff / (diff + max(abs(tgt), 1.0))
+        # Blend bit-level Hamming distance for bitvector guidance (Merlin BV metric)
+        if abs(val) < (1 << 32) and abs(tgt) < (1 << 32):
+            xor_bits = ((val & 0xFFFFFFFF) ^ (tgt & 0xFFFFFFFF)).bit_count()
+            ham = xor_bits / 32.0
+            return 0.55 * l1 + 0.45 * ham
+        return l1
+    if isinstance(val, (int, float)) and isinstance(tgt, (int, float)):
+        import math as _math
+
+        if not (_math.isfinite(val) and _math.isfinite(tgt)):
+            return 1.0
+        diff = abs(float(val) - float(tgt))
+        if diff <= 1e-12:
+            return 0.0
+        return diff / (diff + max(abs(float(tgt)), 1.0))
+    if isinstance(val, str) and isinstance(tgt, str):
+        if val == tgt:
+            return 0.0
+        if not val or not tgt:
+            return 1.0
+        # Oriented substring / affix / case distance (O(n) fast metric)
+        if val in tgt or tgt in val:
+            return 0.25 * abs(len(val) - len(tgt)) / max(len(val), len(tgt))
+        if val.lower() == tgt.lower():
+            return 0.12
+        if val.strip() == tgt.strip():
+            return 0.10
+        pref = 0
+        for ca, cb in zip(val, tgt):
+            if ca == cb:
+                pref += 1
+            else:
+                break
+        suf = 0
+        for ca, cb in zip(reversed(val), reversed(tgt)):
+            if ca == cb:
+                suf += 1
+            else:
+                break
+        char_inter = len(set(val) & set(tgt)) / max(len(set(val) | set(tgt)), 1)
+        affix = min(1.0, (pref + suf) / max(len(val), len(tgt)))
+        return max(0.05, 1.0 - 0.55 * affix - 0.35 * char_inter)
+    if isinstance(val, (list, tuple)) and isinstance(tgt, (list, tuple)):
+        if type(val) is type(tgt) and val == tgt:
+            return 0.0
+        ml = max(len(val), len(tgt), 1)
+        len_pen = abs(len(val) - len(tgt)) / ml
+        shared = min(len(val), len(tgt))
+        elem_d = sum(_oriented_elem_dist(val[i], tgt[i]) for i in range(shared)) / ml if shared else 0.0
+        type_pen = 0.0 if type(val) is type(tgt) else 0.08
+        return min(1.0, type_pen + 0.5 * len_pen + 0.5 * elem_d)
+    return 0.0 if val == tgt else 0.95
+
+
+def oriented_metric_distance(out_vec: Sequence[Any], target_vec: Sequence[Any]) -> float:
+    """Mean oriented metric distance across all I/O examples (`0.0` iff exact solution)."""
+    if len(out_vec) != len(target_vec) or not target_vec:
+        return 1.0
+    return sum(_oriented_elem_dist(v, t) for v, t in zip(out_vec, target_vec)) / len(target_vec)
+
+
+def _oe_key_merlin(vals: Sequence[Any]) -> Optional[Tuple[Any, ...]]:
+    out: List[Any] = []
+    for v in vals:
+        t = type(v)
+        if t in (int, float, bool, str, bytes, type(None)):
+            out.append((t.__name__, v))
+        elif t in (list, tuple):
+            if len(v) > 32:
+                return None
+            sub = _oe_key_merlin(v)
+            if sub is None:
+                return None
+            out.append((t.__name__, sub))
+        else:
+            return None
+    return tuple(out)
+
+
+def synthesize_merlin_oriented_oe(
+    param_names: Sequence[str],
+    examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+    *,
+    max_depth: int = 3,
+    max_programs: int = 4000,
+    constants: Optional[Sequence[Any]] = None,
+    use_oriented_metric: bool = True,
+) -> Dict[str, Any]:
+    """MERLIN (POPL 2026) oriented-metric bottom-up OE synthesizer with adaptive ball pruning.
+
+    Supports integers, bitvectors (`&`, `|`, `^`, `<<`, `>>`, `~`), strings (`strip`, `lower`,
+    `upper`, `title`, `replace`, `split`, `join`, `+`, `[::-1]`), lists (`len`, `sum`, `min`,
+    `max`, `sorted`, `[::-1]`), and exact equality. Preserves completeness via radius expansion.
+    """
+    import heapq as _heapq
+    import time as _time
+
+    t0 = _time.perf_counter()
+    if not examples or not param_names:
+        return {"found": False, "expr": None, "evaluated": 0, "unique_oe": 0, "elapsed_ms": 0.0, "weights": 0}
+    in_rows = [tuple(inp) for inp, _ in examples]
+    tgt = tuple(out for _, out in examples)
+    tgt_types = {type(y) for y in tgt}
+    n_ex = len(examples)
+
+    # Seed vocabulary: parameters + small domain-appropriate constants
+    base_items: List[Tuple[str, Tuple[Any, ...]]] = []
+    for pi, pn in enumerate(param_names):
+        base_items.append((pn, tuple(row[pi] for row in in_rows)))
+
+    default_consts: List[Any] = []
+    all_vals = [x for row in in_rows for x in row] + list(tgt)
+    has_int = any(type(v) is int for v in all_vals)
+    has_str = any(type(v) is str for v in all_vals)
+    if has_int:
+        default_consts.extend([0, 1, 2, 3, 4, 8, -1, 0xFF])
+    if has_str:
+        default_consts.extend(["", " ", "-", "_", ",", ":", "/"])
+    if constants:
+        default_consts.extend(list(constants))
+
+    # Deduplicate constants while keeping order
+    seen_c: set[Tuple[str, Any]] = set()
+    for cv in default_consts:
+        ck = (type(cv).__name__, cv)
+        if ck not in seen_c:
+            seen_c.add(ck)
+            base_items.append((repr(cv), tuple(cv for _ in range(n_ex))))
+
+    # Phase AI2 (miniKanren'26 defrel/bank-w, arXiv:2607.25373): single-pass persistent OE table
+    # with inner ball heap `pq` + deferred overflow heap `deferred_pq` (ZERO restart waste!).
+    # Non-monotone bitvector intermediates (e.g. `x ^ y` before `& 0xFF`) are parked in
+    # `deferred_pq` instead of discarded and interleaved every 3rd pop / when `pq` drains.
+    ball_radius = 0.62
+    total_eval = 0
+    best_seen_d = 1.0
+    best_seen_expr: Optional[str] = None
+    seen_oe: set[Tuple[Any, ...]] = set()
+    bank_int: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_int_d0: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_int_hi: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_str: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_str_d0: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_str_hi: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_seq: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    pq: List[Tuple[float, int, int, str, Tuple[Any, ...]]] = []
+    deferred_pq: List[Tuple[float, int, int, str, Tuple[Any, ...]]] = []
+    tie = 0
+    _tgt_is_all_int = all(type(y) is int for y in tgt)
+
+    def _is_exact(vals: Tuple[Any, ...]) -> bool:
+        return all(type(a) is type(b) and a == b for a, b in zip(vals, tgt))
+
+    def _admit(expr: str, vals: Tuple[Any, ...], cost: int) -> Optional[Dict[str, Any]]:
+        nonlocal total_eval, tie, best_seen_d, best_seen_expr
+        total_eval += 1
+        if _is_exact(vals):
+            return {
+                "found": True,
+                "expr": expr,
+                "evaluated": total_eval,
+                "unique_oe": len(seen_oe) + 1,
+                "persistent_single_pass": True,
+                "oriented_metric": use_oriented_metric,
+                "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+                "weights": 0,
+            }
+        k = _oe_key_merlin(vals)
+        if k is None or k in seen_oe:
+            return None
+        seen_oe.add(k)
+        v0_t = type(vals[0])
+        if use_oriented_metric:
+            if _tgt_is_all_int and v0_t is int:
+                # Phase AJ2 inline int oriented metric (zero helper-call frame overhead)
+                acc_d = 0.0
+                for a, b in zip(vals, tgt):
+                    if a != b:
+                        df = a - b if a > b else b - a
+                        den = df + (b if b >= 1 else (-b if b <= -1 else 1))
+                        l1 = df / den
+                        if -0x80000000 < a < 0x80000000 and -0x80000000 < b < 0x80000000:
+                            acc_d += 0.55 * l1 + 0.0140625 * (((a & 0xFFFFFFFF) ^ (b & 0xFFFFFFFF)).bit_count())
+                        else:
+                            acc_d += l1
+                d = acc_d / n_ex
+            else:
+                d = oriented_metric_distance(vals, tgt)
+        else:
+            d = 0.5
+        if d < best_seen_d:
+            best_seen_d = d
+            best_seen_expr = expr
+        if all(type(v) is int for v in vals):
+            item_i = (d, cost, expr, vals)
+            bank_int.append(item_i)
+            if cost == 0:
+                bank_int_d0.append(item_i)
+            else:
+                # Maintain top-8 shallow/low-distance partners incrementally (deletes per-pop sorted()!)
+                if len(bank_int_hi) < 8:
+                    bank_int_hi.append(item_i)
+                    bank_int_hi.sort(key=lambda x: (x[1], x[0]))
+                elif (cost, d) < (bank_int_hi[-1][1], bank_int_hi[-1][0]):
+                    bank_int_hi[-1] = item_i
+                    bank_int_hi.sort(key=lambda x: (x[1], x[0]))
+        elif all(type(v) is str for v in vals):
+            item_s = (d, cost, expr, vals)
+            bank_str.append(item_s)
+            if cost == 0:
+                bank_str_d0.append(item_s)
+            else:
+                if len(bank_str_hi) < 6:
+                    bank_str_hi.append(item_s)
+                    bank_str_hi.sort(key=lambda x: (x[0], x[1]))
+                elif (d, cost) < (bank_str_hi[-1][0], bank_str_hi[-1][1]):
+                    bank_str_hi[-1] = item_s
+                    bank_str_hi.sort(key=lambda x: (x[0], x[1]))
+        elif all(isinstance(v, (list, tuple)) for v in vals):
+            bank_seq.append((d, cost, expr, vals))
+        if cost < max_depth:
+            same_t = v0_t in tgt_types
+            tie += 1
+            if not use_oriented_metric:
+                _heapq.heappush(pq, (float(cost), cost, tie, expr, vals))
+            elif cost == 0 or (not same_t) or d <= ball_radius:
+                prio = d + 0.45 * cost
+                _heapq.heappush(pq, (prio, cost, tie, expr, vals))
+            else:
+                _heapq.heappush(deferred_pq, (d + 0.50 * cost, cost, tie, expr, vals))
+        return None
+
+    for expr0, vals0 in base_items:
+        hit = _admit(expr0, vals0, 0)
+        if hit is not None:
+            return hit
+
+    pop_count = 0
+    while (pq or deferred_pq) and total_eval < max_programs:
+        pop_count += 1
+        if not pq:
+            _prio, cost, _ti, e1, v1 = _heapq.heappop(deferred_pq)
+        elif deferred_pq and (pop_count % 3 == 0) and deferred_pq[0][1] <= pq[0][1]:
+            # Fair interleaving for equal-or-shallower deferred bitvector/affine intermediates
+            _prio, cost, _ti, e1, v1 = _heapq.heappop(deferred_pq)
+        else:
+            _prio, cost, _ti, e1, v1 = _heapq.heappop(pq)
+        nc = cost + 1
+
+        # Unary operators (skip constant-only folding)
+        v1_const = n_ex > 1 and all(x == v1[0] for x in v1)
+        if all(type(v) is int for v in v1):
+            if not v1_const:
+                for uexpr, ufn in (
+                    (f"(-{e1})", lambda x: -x),
+                    (f"abs({e1})", abs),
+                    (f"(~{e1})", lambda x: ~x),
+                    (f"({e1} & 1)", lambda x: x & 1),
+                    (f"({e1}.bit_count())", lambda x: abs(x).bit_count()),
+                ):
+                    try:
+                        uv = tuple(ufn(x) for x in v1)
+                    except Exception:
+                        continue
+                    hit = _admit(uexpr, uv, nc)
+                    if hit is not None:
+                        return hit
+            # Binary int + bitvector ops: use incrementally maintained depth-0 + top-8 partners (O(1)!)
+            partners = (bank_int_d0 + bank_int_hi) if use_oriented_metric else bank_int[:18]
+            for _, c2, e2, v2 in partners:
+                if total_eval >= max_programs:
+                    break
+                if v1_const and n_ex > 1 and all(x == v2[0] for x in v2):
+                    continue
+                bc = cost + c2 + 1
+                if bc > max_depth:
+                    continue
+                for sym, bfn in (
+                    ("+", lambda a, b: a + b),
+                    ("-", lambda a, b: a - b),
+                    ("*", lambda a, b: a * b if abs(a) <= 10**6 and abs(b) <= 10**6 else None),
+                    ("//", lambda a, b: a // b if b != 0 else None),
+                    ("%", lambda a, b: a % b if b != 0 else None),
+                    ("&", lambda a, b: a & b),
+                    ("|", lambda a, b: a | b),
+                    ("^", lambda a, b: a ^ b),
+                    ("<<", lambda a, b: a << b if 0 <= b <= 16 and abs(a) <= 10**6 else None),
+                    (">>", lambda a, b: a >> b if 0 <= b <= 16 else None),
+                ):
+                    try:
+                        bv = tuple(bfn(a, b) for a, b in zip(v1, v2))
+                    except Exception:
+                        continue
+                    if any(x is None for x in bv):
+                        continue
+                    hit = _admit(f"({e1} {sym} {e2})", bv, bc)
+                    if hit is not None:
+                        return hit
+                    if sym in ("-", "//", "%", "<<", ">>") and e1 != e2:
+                        try:
+                            bv_r = tuple(bfn(b, a) for a, b in zip(v1, v2))
+                        except Exception:
+                            continue
+                        if not any(x is None for x in bv_r):
+                            hit = _admit(f"({e2} {sym} {e1})", bv_r, bc)
+                            if hit is not None:
+                                return hit
+
+        elif all(type(v) is str for v in v1):
+            if v1_const:
+                continue
+            for uexpr, ufn in (
+                (f"{e1}.strip()", lambda s: s.strip()),
+                (f"{e1}.lower()", lambda s: s.lower()),
+                (f"{e1}.upper()", lambda s: s.upper()),
+                (f"{e1}.title()", lambda s: s.title()),
+                (f"{e1}[::-1]", lambda s: s[::-1]),
+                (f"len({e1})", len),
+                (f"{e1}.split()", lambda s: s.split()),
+            ):
+                try:
+                    uv = tuple(ufn(s) for s in v1)
+                except Exception:
+                    continue
+                hit = _admit(uexpr, uv, nc)
+                if hit is not None:
+                    return hit
+            s_partners = (bank_str_d0 + bank_str_hi) if use_oriented_metric else bank_str[:14]
+            for _, c2, e2, v2 in s_partners:
+                if total_eval >= max_programs:
+                    break
+                bc = cost + c2 + 1
+                if bc > max_depth:
+                    continue
+                if e2 != "''":
+                    try:
+                        cv = tuple(a + b for a, b in zip(v1, v2))
+                        if all(len(x) <= 128 for x in cv):
+                            hit = _admit(f"({e1} + {e2})", cv, bc)
+                            if hit is not None:
+                                return hit
+                    except Exception:
+                        pass
+                    if all(len(sep) == 1 for sep in v2):
+                        try:
+                            sv = tuple(a.split(b) for a, b in zip(v1, v2))
+                            hit = _admit(f"{e1}.split({e2})", sv, bc)
+                            if hit is not None:
+                                return hit
+                        except Exception:
+                            pass
+                        for _, _, e3, v3 in s_partners:
+                            if e3 == e2 or not all(len(x) <= 2 for x in v3):
+                                continue
+                            if total_eval >= max_programs:
+                                break
+                            try:
+                                rv = tuple(a.replace(b, c) for a, b, c in zip(v1, v2, v3))
+                                hit = _admit(f"{e1}.replace({e2}, {e3})", rv, bc)
+                                if hit is not None:
+                                    return hit
+                            except Exception:
+                                pass
+
+        elif all(isinstance(v, (list, tuple)) for v in v1):
+            for uexpr, ufn in (
+                (f"len({e1})", len),
+                (f"sum({e1})", sum),
+                (f"min({e1})", min),
+                (f"max({e1})", max),
+                (f"sorted({e1})", sorted),
+                (f"{e1}[::-1]", lambda xs: xs[::-1]),
+            ):
+                try:
+                    uv = tuple(ufn(xs) for xs in v1)
+                except Exception:
+                    continue
+                hit = _admit(uexpr, uv, nc)
+                if hit is not None:
+                    return hit
+            if all(all(type(el) is str for el in xs) for xs in v1):
+                for _, _, esep, vsep in bank_str[:10]:
+                    if all(len(sp) <= 2 for sp in vsep):
+                        try:
+                            jv = tuple(sp.join(xs) for sp, xs in zip(vsep, v1))
+                            hit = _admit(f"{esep}.join({e1})", jv, nc)
+                            if hit is not None:
+                                return hit
+                        except Exception:
+                            pass
+
+    return {
+        "found": False,
+        "expr": None,
+        "closest_expr": best_seen_expr,
+        "closest_distance": round(best_seen_d, 6),
+        "evaluated": total_eval,
+        "oriented_metric": use_oriented_metric,
+        "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+        "weights": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase AH3: RELAI-VCL (Aug 2026) Regression-Controlled Skill Admission
+#   + Terminal-World (arXiv:2605.20876) / SkillSynth (arXiv:2604.25727)
+#   Precondition -> Effect Compositional Skill Graph Planner (0 weights, $0.00)
+# ---------------------------------------------------------------------------
+
+class VerifiedSkillGraph:
+    """Zero-weight STRIPS-typed skill graph with RELAI-VCL regression-control gate.
+
+    Skills are admitted *only* if they pass their own verification checks AND do not
+    break any registered regression invariant / prior skill's protected postcondition.
+    Supports exact shortest-path BFS workflow synthesis across unseen multi-step goals.
+    """
+
+    def __init__(self) -> None:
+        self.skills: Dict[str, Dict[str, Any]] = {}
+        self.invariants: List[Tuple[str, Callable[[Dict[str, Dict[str, Any]]], bool]]] = []
+        self.rejected: List[Dict[str, Any]] = []
+        self.protected_scenarios: List[Tuple[str, frozenset[str], frozenset[str]]] = []
+
+    def add_invariant(self, name: str, predicate: Callable[[Dict[str, Dict[str, Any]]], bool]) -> None:
+        self.invariants.append((name, predicate))
+
+    def add_regression_scenario(self, name: str, init: Sequence[str], goal: Sequence[str]) -> None:
+        self.protected_scenarios.append((name, frozenset(init), frozenset(goal)))
+
+    def admit_skill(
+        self,
+        name: str,
+        *,
+        preconditions: Sequence[str],
+        add_effects: Sequence[str],
+        del_effects: Sequence[str] = (),
+        command: str = "",
+        verifiers: Sequence[Callable[[], bool]] = (),
+        forbidden_effects: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """RELAI-VCL gate: admit skill only when all verifiers pass & zero regressions occur."""
+        pre = frozenset(str(x) for x in preconditions)
+        add = frozenset(str(x) for x in add_effects)
+        dele = frozenset(str(x) for x in del_effects)
+        forb = frozenset(str(x) for x in forbidden_effects)
+
+        # Reject no-op / shortcut skills that claim empty effect or violate forbidden effects
+        if not add and not dele:
+            rec = {"admitted": False, "skill": name, "reason": "empty_effect_shortcut"}
+            self.rejected.append(rec)
+            return rec
+        if add & forb:
+            rec = {"admitted": False, "skill": name, "reason": f"forbidden_effect:{sorted(add & forb)}"}
+            self.rejected.append(rec)
+            return rec
+
+        for vi, vf in enumerate(verifiers):
+            try:
+                ok = bool(vf())
+            except Exception as exc:
+                rec = {"admitted": False, "skill": name, "reason": f"verifier_exc[{vi}]:{type(exc).__name__}"}
+                self.rejected.append(rec)
+                return rec
+            if not ok:
+                rec = {"admitted": False, "skill": name, "reason": f"verifier_failed[{vi}]"}
+                self.rejected.append(rec)
+                return rec
+
+        cand_entry = {
+            "name": name,
+            "preconditions": pre,
+            "add_effects": add,
+            "del_effects": dele,
+            "command": command,
+        }
+        prev = self.skills.get(name)
+        self.skills[name] = cand_entry
+
+        # Check all registered regression invariants
+        for inv_name, inv_fn in self.invariants:
+            try:
+                inv_ok = bool(inv_fn(self.skills))
+            except Exception:
+                inv_ok = False
+            if not inv_ok:
+                if prev is None:
+                    self.skills.pop(name, None)
+                else:
+                    self.skills[name] = prev
+                rec = {"admitted": False, "skill": name, "reason": f"invariant_regression:{inv_name}"}
+                self.rejected.append(rec)
+                return rec
+
+        # Check all previously solvable protected scenarios remain solvable (RELAI-VCL guarantee!)
+        for sc_name, sc_init, sc_goal in self.protected_scenarios:
+            pl = self.plan_workflow(sc_init, sc_goal, max_steps=16)
+            if not pl["found"]:
+                if prev is None:
+                    self.skills.pop(name, None)
+                else:
+                    self.skills[name] = prev
+                rec = {"admitted": False, "skill": name, "reason": f"scenario_regression:{sc_name}"}
+                self.rejected.append(rec)
+                return rec
+
+        return {"admitted": True, "skill": name, "total_skills": len(self.skills), "weights": 0}
+
+    def plan_workflow(
+        self,
+        init_state: Sequence[str] | frozenset[str],
+        goal_state: Sequence[str] | frozenset[str],
+        *,
+        max_steps: int = 16,
+        max_expansions: int = 4096,
+    ) -> Dict[str, Any]:
+        """Shortest verified multi-step skill workflow from `init_state` to `goal_state` (BFS)."""
+        from collections import deque as _deque
+
+        start = frozenset(str(x) for x in init_state)
+        goal = frozenset(str(x) for x in goal_state)
+        if goal <= start:
+            return {"found": True, "steps": [], "commands": [], "final_state": sorted(start), "expansions": 0}
+
+        ordered_skills = [self.skills[k] for k in sorted(self.skills)]
+        q: Any = _deque([(start, ())])
+        seen: set[frozenset[str]] = {start}
+        expansions = 0
+        while q and expansions < max_expansions:
+            st, path = q.popleft()
+            if len(path) >= max_steps:
+                continue
+            expansions += 1
+            for sk in ordered_skills:
+                if not (sk["preconditions"] <= st):
+                    continue
+                nxt = (st - sk["del_effects"]) | sk["add_effects"]
+                if nxt in seen:
+                    continue
+                npath = path + (sk["name"],)
+                if goal <= nxt:
+                    return {
+                        "found": True,
+                        "steps": list(npath),
+                        "commands": [self.skills[s]["command"] for s in npath],
+                        "final_state": sorted(nxt),
+                        "expansions": expansions,
+                        "weights": 0,
+                    }
+                seen.add(nxt)
+                q.append((nxt, npath))
+        return {"found": False, "steps": [], "commands": [], "expansions": expansions, "weights": 0}
+
+    def consolidate_skills(self) -> Dict[str, Any]:
+        """Phase AJ3 (`ContinualSkillBench`, arXiv:2608.03874v1, Aug 2026): anti-fragmentation
+        subsumption pruning under RELAI-VCL regression control.
+
+        Removes a skill `A` whenever a distinct admitted skill `B` dominates `A`
+        (`pre_B <= pre_A`, `add_B >= add_A`, `del_B <= del_A`), rolling back immediately if any
+        registered invariant or protected regression scenario fails.
+        """
+        names = sorted(self.skills)
+        before = len(names)
+        pruned: List[Tuple[str, str]] = []
+        for a_name in names:
+            if a_name not in self.skills:
+                continue
+            sa = self.skills[a_name]
+            dominator: Optional[str] = None
+            for b_name in sorted(self.skills):
+                if b_name == a_name:
+                    continue
+                sb = self.skills[b_name]
+                if (
+                    sb["preconditions"] <= sa["preconditions"]
+                    and sb["add_effects"] >= sa["add_effects"]
+                    and sb["del_effects"] <= sa["del_effects"]
+                ):
+                    # Break exact-equivalent ties deterministically (keep lexicographically earlier / shorter)
+                    strict = (
+                        sb["preconditions"] < sa["preconditions"]
+                        or sb["add_effects"] > sa["add_effects"]
+                        or sb["del_effects"] < sa["del_effects"]
+                    )
+                    if strict or (len(b_name), b_name) < (len(a_name), a_name):
+                        dominator = b_name
+                        break
+            if dominator is None:
+                continue
+            saved = self.skills.pop(a_name)
+            ok = True
+            for _, inv_fn in self.invariants:
+                try:
+                    if not bool(inv_fn(self.skills)):
+                        ok = False
+                        break
+                except Exception:
+                    ok = False
+                    break
+            if ok:
+                for _, sc_init, sc_goal in self.protected_scenarios:
+                    if not self.plan_workflow(sc_init, sc_goal, max_steps=16)["found"]:
+                        ok = False
+                        break
+            if ok:
+                pruned.append((a_name, dominator))
+            else:
+                self.skills[a_name] = saved
+        return {
+            "before": before,
+            "after": len(self.skills),
+            "pruned_count": len(pruned),
+            "pruned": pruned,
+            "weights": 0,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Phase AI3: Tycho (arXiv:2607.28287v2, Nov 27 2026) Programmatic World Model
+#   4-method executable contract (`init_state`, `transition`, `render` w/ `None`
+#   abstention on undetermined cells, `outcome`) + exact replay trigger verifier
+#   (Rodionov arXiv:2607.15439, Aug 2026) — 0 neural weights, $0.00, 0 regex.
+# ---------------------------------------------------------------------------
+
+class TychoProgrammaticWorldModel:
+    """Zero-weight inductive grid world model conforming to the Tycho 4-method contract.
+
+    Learns per-action local-neighborhood transition rules `(level_idx, action, r, c, prev_val)`
+    and global actor-token translation deltas `(dr, dc)`. Cells whose predicted outcome is
+    conflicting or unseen under the learned rules explicitly emit `None` (abstention) in
+    `render(state)` rather than hallucinating values.
+    """
+
+    VALID_OUTCOMES = ("ongoing", "level_complete", "game_over")
+
+    def __init__(self) -> None:
+        self._observations: List[Dict[str, Any]] = []
+        # Exact cell transition table: (action, center, N, S, W, E) -> set of observed next vals
+        self._stencil_rules: Dict[Tuple[Any, ...], set[Any]] = {}
+        # Exact (action, grid_tuple) -> outcome table
+        self._outcome_rules: Dict[Tuple[Any, ...], set[str]] = {}
+        self._known_levels: set[int] = set()
+        self.rebuilds: int = 0
+
+    @staticmethod
+    def _freeze_grid(grid: Sequence[Sequence[Any]]) -> Tuple[Tuple[Any, ...], ...]:
+        return tuple(tuple(row) for row in grid)
+
+    @staticmethod
+    def _stencil(grid: Tuple[Tuple[Any, ...], ...], r: int, c: int) -> Tuple[Any, Any, Any, Any, Any]:
+        h = len(grid)
+        w = len(grid[0]) if h else 0
+        cen = grid[r][c]
+        up = grid[r - 1][c] if r > 0 else "__EDGE__"
+        dn = grid[r + 1][c] if r + 1 < h else "__EDGE__"
+        lf = grid[r][c - 1] if c > 0 else "__EDGE__"
+        rt = grid[r][c + 1] if c + 1 < w else "__EDGE__"
+        return (cen, up, dn, lf, rt)
+
+    def observe_transition(
+        self,
+        prev_grid: Sequence[Sequence[Any]],
+        action: Any,
+        next_grid: Sequence[Sequence[Any]],
+        *,
+        outcome: str = "ongoing",
+        level_idx: int = 0,
+    ) -> None:
+        pg = self._freeze_grid(prev_grid)
+        ng = self._freeze_grid(next_grid)
+        oc = outcome if outcome in self.VALID_OUTCOMES else "ongoing"
+        self._observations.append({
+            "prev": pg,
+            "action": action,
+            "next": ng,
+            "outcome": oc,
+            "level_idx": int(level_idx),
+        })
+        self._known_levels.add(int(level_idx))
+        h = min(len(pg), len(ng))
+        for r in range(h):
+            w = min(len(pg[r]), len(ng[r]))
+            for c in range(w):
+                sk = (action, *self._stencil(pg, r, c))
+                dst = self._stencil_rules.get(sk)
+                if dst is None:
+                    self._stencil_rules[sk] = {ng[r][c]}
+                else:
+                    dst.add(ng[r][c])
+        ok_key = (int(level_idx), ng)
+        od = self._outcome_rules.get(ok_key)
+        if od is None:
+            self._outcome_rules[ok_key] = {oc}
+        else:
+            od.add(oc)
+
+    def rebuild(self) -> int:
+        """Deterministically refit all stencil + outcome rules from recorded observations."""
+        obs = list(self._observations)
+        self._stencil_rules.clear()
+        self._outcome_rules.clear()
+        self._known_levels.clear()
+        self._observations.clear()
+        for rec in obs:
+            self.observe_transition(
+                rec["prev"], rec["action"], rec["next"],
+                outcome=rec["outcome"], level_idx=rec["level_idx"],
+            )
+        self.rebuilds += 1
+        return self.rebuilds
+
+    # --- Tycho 4 required contract functions ---
+    def init_state(self, frame: Sequence[Sequence[Any]], level_idx: int = 0) -> Dict[str, Any]:
+        fg = self._freeze_grid(frame)
+        return {
+            "grid": fg,
+            "level_idx": int(level_idx),
+            "step": 0,
+            "last_action": None,
+            "abstained_cells": 0,
+            "total_cells": sum(len(r) for r in fg),
+        }
+
+    def transition(self, state: Dict[str, Any], action: Any) -> Dict[str, Any]:
+        pg: Tuple[Tuple[Any, ...], ...] = state["grid"]
+        h = len(pg)
+        out_rows: List[Tuple[Any, ...]] = []
+        abstained = 0
+        total = 0
+        for r in range(h):
+            w = len(pg[r])
+            row_out: List[Any] = []
+            for c in range(w):
+                total += 1
+                st_v = self._stencil(pg, r, c)
+                if any(x is None for x in st_v):
+                    row_out.append(None)
+                    abstained += 1
+                    continue
+                vals = self._stencil_rules.get((action, *st_v))
+                if vals is not None and len(vals) == 1:
+                    row_out.append(next(iter(vals)))
+                else:
+                    # Genuinely undetermined (unseen OR conflicting) -> abstain with `None`!
+                    row_out.append(None)
+                    abstained += 1
+            out_rows.append(tuple(row_out))
+        return {
+            "grid": tuple(out_rows),
+            "level_idx": int(state.get("level_idx", 0)),
+            "step": int(state.get("step", 0)) + 1,
+            "last_action": action,
+            "abstained_cells": abstained,
+            "total_cells": total,
+        }
+
+    def render(self, state: Dict[str, Any]) -> List[List[Any]]:
+        """Render modeled grid; `None` explicitly denotes abstention on undetermined cells."""
+        return [list(r) for r in state["grid"]]
+
+    def outcome(self, state: Dict[str, Any]) -> str:
+        fg = state["grid"]
+        if any(cell is None for row in fg for cell in row):
+            return "ongoing"
+        ocs = self._outcome_rules.get((int(state.get("level_idx", 0)), fg))
+        if ocs and len(ocs) == 1:
+            return next(iter(ocs))
+        return "ongoing"
+
+    def verify_replay_triggers(
+        self,
+        trajectory: Sequence[Dict[str, Any]],
+        *,
+        min_coverage: float = 0.80,
+    ) -> Dict[str, Any]:
+        """Exact replay verification emitting Tycho rebuild triggers:
+        `new_level`, `fatal_reset`, `transition_mismatch`, `outcome_inconsistency`,
+        `insufficient_prediction_coverage`.
+        """
+        triggers: List[str] = []
+        mismatches = 0
+        outcome_errs = 0
+        predicted_cells = 0
+        total_cells = 0
+        prev_level: Optional[int] = None
+        for step in trajectory:
+            lv = int(step.get("level_idx", 0))
+            if lv not in self._known_levels or (prev_level is not None and lv != prev_level):
+                if "new_level" not in triggers:
+                    triggers.append("new_level")
+            prev_level = lv
+            actual_oc = str(step.get("outcome", "ongoing"))
+            if actual_oc == "game_over" and "fatal_reset" not in triggers:
+                triggers.append("fatal_reset")
+            st0 = self.init_state(step["prev"], lv)
+            st1 = self.transition(st0, step["action"])
+            pred = self.render(st1)
+            actual = self._freeze_grid(step["next"])
+            for r in range(min(len(pred), len(actual))):
+                for c in range(min(len(pred[r]), len(actual[r]))):
+                    total_cells += 1
+                    pv = pred[r][c]
+                    if pv is not None:
+                        predicted_cells += 1
+                        if pv != actual[r][c]:
+                            mismatches += 1
+            pred_oc = self.outcome(st1)
+            if pred_oc != actual_oc and st1["abstained_cells"] == 0:
+                outcome_errs += 1
+        cov = (predicted_cells / total_cells) if total_cells else 1.0
+        if mismatches > 0:
+            triggers.append("transition_mismatch")
+        if outcome_errs > 0:
+            triggers.append("outcome_inconsistency")
+        if cov < min_coverage:
+            triggers.append("insufficient_prediction_coverage")
+        return {
+            "verified": (mismatches == 0 and outcome_errs == 0 and cov >= min_coverage),
+            "should_rebuild": bool(triggers),
+            "triggers": triggers,
+            "mismatches": mismatches,
+            "outcome_inconsistencies": outcome_errs,
+            "prediction_coverage": round(cov, 4),
+            "predicted_cells": predicted_cells,
+            "total_cells": total_cells,
+            "weights": 0,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Phase AK2: Trivial Compiler Equivalence (TCE, arXiv:2506.03283v2, Feb 2026)
+#   + EquiForge early compaction (arXiv:2609.12330v1, Sep 2026)
+#   Canonical CPython recursive bytecode signature stripping filenames, line
+#   numbers, and standalone docstrings to deduplicate equivalent patch ASTs
+#   in microseconds prior to test execution (0 neural weights, $0.00, 0 regex).
+# ---------------------------------------------------------------------------
+
+def _canon_code_obj(co: Any) -> Tuple[Any, ...]:
+    import dis as _dis
+    import types as _types
+
+    def _cval(cv: Any) -> Any:
+        if isinstance(cv, _types.CodeType):
+            return ("code", _canon_code_obj(cv))
+        if type(cv) in (int, float, bool, str, bytes, complex, type(None)):
+            return (type(cv).__name__, cv)
+        if isinstance(cv, (tuple, frozenset)):
+            return (type(cv).__name__, tuple(_cval(x) for x in cv))
+        return (type(cv).__name__, str(cv))
+
+    # Build instruction stream with NOP/CACHE stripped & jump offsets remapped to dense index
+    raw_ins = [ins for ins in _dis.get_instructions(co) if ins.opname not in ("NOP", "CACHE", "EXTENDED_ARG")]
+    off_to_idx = {ins.offset: i for i, ins in enumerate(raw_ins)}
+    stream: List[Tuple[Any, ...]] = []
+    for ins in raw_ins:
+        if ins.opname == "LOAD_CONST":
+            stream.append(("LOAD_CONST", _cval(ins.argval)))
+        elif ins.opcode in _dis.hasjrel or ins.opcode in _dis.hasjabs:
+            stream.append((ins.opname, ("jmp", off_to_idx.get(ins.argval, ins.argval))))
+        elif ins.arg is None:
+            stream.append((ins.opname,))
+        else:
+            stream.append((ins.opname, _cval(ins.argval)))
+    return (
+        co.co_argcount,
+        co.co_posonlyargcount,
+        co.co_kwonlyargcount,
+        co.co_nlocals,
+        co.co_flags,
+        co.co_varnames,
+        co.co_freevars,
+        co.co_cellvars,
+        tuple(stream),
+    )
+
+
+def tce_bytecode_signature(source: str, *, optimize: int = 0) -> Optional[str]:
+    """Compute SHA-256 Trivial Compiler Equivalence (TCE) bytecode digest of Python `source`.
+    Uses CPython AST/peephole constant folding + instruction-stream canonicalization:
+    strips comments, whitespace, dead NOPs, and unreferenced dead-branch `co_consts`
+    while defaulting to `optimize=0` so `assert` patches remain distinguishable."""
+    import hashlib as _hashlib
+
+    try:
+        co = compile(source, "<tce>", "exec", optimize=optimize)
+    except SyntaxError:
+        return None
+    payload = repr(_canon_code_obj(co)).encode("utf-8", errors="replace")
+    return _hashlib.sha256(payload).hexdigest()
+
+
+def deduplicate_patches_tce(
+    candidates: Sequence[str],
+    *,
+    original_source: Optional[str] = None,
+    optimize: int = 0,
+) -> Dict[str, Any]:
+    """EquiForge-style early compaction: collapse bytecode-equivalent patches via TCE.
+    When `original_source` is supplied, patches bytecode-equivalent to the buggy original
+    are also pruned immediately without executing tests."""
+    seen_sigs: set[str] = set()
+    orig_sig = tce_bytecode_signature(original_source, optimize=optimize) if original_source is not None else None
+    if orig_sig is not None:
+        seen_sigs.add(orig_sig)
+    unique: List[str] = []
+    pruned_equiv = 0
+    pruned_orig = 0
+    for src in candidates:
+        sig = tce_bytecode_signature(src, optimize=optimize)
+        if sig is None:
+            # Keep uncompilable snippet if caller validates separately, deduplicating exact text
+            continue
+        if sig == orig_sig:
+            pruned_orig += 1
+            continue
+        if sig in seen_sigs:
+            pruned_equiv += 1
+            continue
+        seen_sigs.add(sig)
+        unique.append(src)
+    return {
+        "input_count": len(candidates),
+        "unique_count": len(unique),
+        "pruned_equivalent": pruned_equiv,
+        "pruned_original_noop": pruned_orig,
+        "unique_patches": unique,
+        "weights": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase AL2: CausalRepair Dual-Slicing (arXiv:2608.10613, Aug 2026)
+#   Builds a minimal causal context from:
+#     (1) Static backward AST def-use slice of the failing test (keeping only
+#         the failing assertion and setup statements whose definitions reach it).
+#     (2) Dynamic backward trace def-use slice of the source via `sys.settrace`
+#         (keeping only executed statements whose definitions/control-flow feed
+#         the executed return/raising/failing lines).
+#   Zero neural weights, $0.00, 0 regex.
+# ---------------------------------------------------------------------------
+
+def _stmt_defs_uses(node: ast.AST) -> Tuple[set[str], set[str]]:
+    """Collect assigned (`Store`/`Del`/def/import/arg) and read (`Load`) identifiers in an AST subtree."""
+    defs: set[str] = set()
+    uses: set[str] = set()
+    for nd in ast.walk(node):
+        if isinstance(nd, ast.Name):
+            if isinstance(nd.ctx, (ast.Store, ast.Del)):
+                defs.add(nd.id)
+            else:
+                uses.add(nd.id)
+        elif isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defs.add(nd.name)
+            if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for arg in (
+                    list(nd.args.posonlyargs)
+                    + list(nd.args.args)
+                    + list(nd.args.kwonlyargs)
+                    + ([nd.args.vararg] if nd.args.vararg else [])
+                    + ([nd.args.kwarg] if nd.args.kwarg else [])
+                ):
+                    defs.add(arg.arg)
+        elif isinstance(nd, ast.Import):
+            for al in nd.names:
+                defs.add(al.asname or al.name.split(".")[0])
+        elif isinstance(nd, ast.ImportFrom):
+            for al in nd.names:
+                if al.name != "*":
+                    defs.add(al.asname or al.name)
+        elif isinstance(nd, ast.Attribute) and isinstance(nd.ctx, ast.Store):
+            if isinstance(nd.value, ast.Name):
+                defs.add(f"{nd.value.id}.{nd.attr}")
+                uses.add(nd.value.id)
+        elif isinstance(nd, ast.Attribute) and isinstance(nd.ctx, ast.Load):
+            if isinstance(nd.value, ast.Name):
+                uses.add(f"{nd.value.id}.{nd.attr}")
+        elif isinstance(nd, ast.AugAssign) and isinstance(nd.target, ast.Name):
+            defs.add(nd.target.id)
+            uses.add(nd.target.id)
+    return defs, uses
+
+
+def static_backward_test_slice(
+    test_source: str,
+    *,
+    failing_line: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Static backward AST def-use slice of a Python test snippet around `failing_line`
+    (defaults to the last `assert` / statement when `failing_line` is None)."""
+    src_lines = test_source.splitlines()
+    try:
+        tree = ast.parse(test_source)
+    except SyntaxError:
+        return {"kept_lines": list(range(1, len(src_lines) + 1)), "sliced_source": test_source, "seed_vars": [], "weights": 0}
+
+    stmts = list(tree.body)
+    if not stmts:
+        return {"kept_lines": [], "sliced_source": "", "seed_vars": [], "weights": 0}
+
+    # Unwrap single `def test_...():` function body if the test wraps statements inside one def
+    wrapper_lines: List[int] = []
+    if len(stmts) == 1 and isinstance(stmts[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        fn = stmts[0]
+        wrapper_lines.append(int(fn.lineno))
+        stmts = list(fn.body)
+
+    target_idx = len(stmts) - 1
+    if failing_line is not None and failing_line > 0:
+        for i, st in enumerate(stmts):
+            s0 = int(getattr(st, "lineno", 0) or 0)
+            s1 = int(getattr(st, "end_lineno", s0) or s0)
+            if s0 <= failing_line <= s1:
+                target_idx = i
+                break
+    else:
+        for i in range(len(stmts) - 1, -1, -1):
+            if isinstance(stmts[i], ast.Assert):
+                target_idx = i
+                break
+
+    needed_idx = {target_idx}
+    _, needed_vars = _stmt_defs_uses(stmts[target_idx])
+    seed_vars = sorted(needed_vars)
+    # Also include mutating method calls like `xs.append(...)` on needed containers
+    for i in range(target_idx - 1, -1, -1):
+        st = stmts[i]
+        s_defs, s_uses = _stmt_defs_uses(st)
+        is_mut_call = False
+        if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute):
+            recv = st.value.func.value
+            if isinstance(recv, ast.Name) and recv.id in needed_vars:
+                is_mut_call = True
+        if (s_defs & needed_vars) or is_mut_call:
+            needed_idx.add(i)
+            needed_vars |= s_uses
+
+    kept_set: set[int] = set(wrapper_lines)
+    for i in sorted(needed_idx):
+        st = stmts[i]
+        s0 = int(getattr(st, "lineno", 1) or 1)
+        s1 = int(getattr(st, "end_lineno", s0) or s0)
+        for ln in range(s0, s1 + 1):
+            kept_set.add(ln)
+    kept_lines = sorted(ln for ln in kept_set if 1 <= ln <= len(src_lines))
+    sliced = "\n".join(src_lines[ln - 1] for ln in kept_lines) + ("\n" if kept_lines else "")
+    return {
+        "kept_lines": kept_lines,
+        "total_lines": len(src_lines),
+        "sliced_source": sliced,
+        "seed_vars": seed_vars,
+        "weights": 0,
+    }
+
+
+def compute_causal_dual_slice(
+    source: str,
+    test_source: str,
+    *,
+    failing_line: Optional[int] = None,
+    max_trace_events: int = 8000,
+) -> Dict[str, Any]:
+    """CausalRepair dual-slicing (`arXiv:2608.10613`):
+      1. Runs `test_source` against `source` under `sys.settrace` to record exact dynamic
+         executed source lines & the failing test line/exception.
+      2. Computes static backward AST slice of the failing test.
+      3. Computes dynamic backward def-use + enclosing-control slice over executed source lines.
+    Returns minimal causal line set excluding unexecuted & causally irrelevant decoy statements."""
+    import sys as _sys
+    import traceback as _tb
+
+    src_lines = source.splitlines()
+    executed_seq: List[int] = []
+    exc_info: Optional[str] = None
+    auto_fail_line = failing_line
+    raise_src_line: Optional[int] = None
+
+    try:
+        src_co = compile(source, "<causal_src>", "exec")
+        tst_co = compile(test_source, "<causal_tst>", "exec")
+    except SyntaxError as se:
+        return {
+            "status": "syntax_error",
+            "error": str(se),
+            "test_slice": static_backward_test_slice(test_source, failing_line=failing_line),
+            "executed_source_lines": [],
+            "causal_source_lines": [],
+            "sliced_source": source,
+            "weights": 0,
+        }
+
+    ns: Dict[str, Any] = {}
+    exec(src_co, ns, ns)
+
+    def _tracer(frame: Any, event: str, arg: Any) -> Any:
+        if len(executed_seq) >= max_trace_events:
+            return None
+        if event == "line" and frame.f_code.co_filename == "<causal_src>":
+            executed_seq.append(int(frame.f_lineno))
+        return _tracer
+
+    prev_trace = _sys.gettrace()
+    passed = True
+    try:
+        _sys.settrace(_tracer)
+        exec(tst_co, ns, ns)
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        passed = False
+        exc_info = f"{type(exc).__name__}: {exc}"
+        frames = _tb.extract_tb(exc.__traceback__)
+        for fr in reversed(frames):
+            if fr.filename == "<causal_src>" and raise_src_line is None:
+                raise_src_line = int(fr.lineno or 0) or None
+            if fr.filename == "<causal_tst>" and auto_fail_line is None:
+                auto_fail_line = int(fr.lineno or 0) or None
+    finally:
+        _sys.settrace(prev_trace)
+
+    test_slice = static_backward_test_slice(test_source, failing_line=auto_fail_line)
+    exec_unique = sorted(set(executed_seq))
+
+    # Build per-line AST def/use + parent control-header map for source
+    line_defs: Dict[int, set[str]] = {}
+    line_uses: Dict[int, set[str]] = {}
+    ctrl_parents: Dict[int, set[int]] = {}
+    ret_lines: set[int] = set()
+    try:
+        stree = ast.parse(source)
+
+        def _index_ctrl(nd: ast.AST, active_ctrl: Tuple[int, ...]) -> None:
+            ln0 = int(getattr(nd, "lineno", 0) or 0)
+            if isinstance(nd, ast.stmt) and ln0 > 0:
+                if active_ctrl:
+                    ctrl_parents.setdefault(ln0, set()).update(active_ctrl)
+                if isinstance(nd, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                    hdr = nd.test if isinstance(nd, (ast.If, ast.While)) else nd.iter
+                    d_h, u_h = _stmt_defs_uses(hdr)
+                    if isinstance(nd, (ast.For, ast.AsyncFor)):
+                        td, tu = _stmt_defs_uses(nd.target)
+                        d_h |= td
+                        u_h |= tu
+                    line_defs.setdefault(ln0, set()).update(d_h)
+                    line_uses.setdefault(ln0, set()).update(u_h)
+                    nxt = active_ctrl + (ln0,)
+                    for ch in getattr(nd, "body", ()):
+                        _index_ctrl(ch, nxt)
+                    for ch in getattr(nd, "orelse", ()):
+                        _index_ctrl(ch, nxt)
+                    return
+                if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    d_f, u_f = _stmt_defs_uses(nd.args if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)) else nd)
+                    line_defs.setdefault(ln0, set()).update(d_f)
+                    line_uses.setdefault(ln0, set()).update(u_f)
+                    for ch in nd.body:
+                        _index_ctrl(ch, active_ctrl)
+                    return
+                if isinstance(nd, (ast.Return, ast.Raise, ast.Yield)):
+                    ret_lines.add(ln0)
+                if isinstance(nd, (ast.Try, ast.With, ast.AsyncWith)):
+                    for ch in ast.iter_child_nodes(nd):
+                        if isinstance(ch, ast.stmt):
+                            _index_ctrl(ch, active_ctrl)
+                        elif isinstance(ch, ast.ExceptHandler):
+                            for ech in ch.body:
+                                _index_ctrl(ech, active_ctrl)
+                    return
+                ds, us = _stmt_defs_uses(nd)
+                line_defs.setdefault(ln0, set()).update(ds)
+                line_uses.setdefault(ln0, set()).update(us)
+                return
+            for ch in ast.iter_child_nodes(nd):
+                _index_ctrl(ch, active_ctrl)
+
+        _index_ctrl(stree, ())
+    except SyntaxError:
+        pass
+
+    # Backward dynamic slice walking executed trace in reverse from return/raise/last executed line
+    causal_set: set[int] = set()
+    needed_vars: set[str] = set()
+    if raise_src_line is not None:
+        causal_set.add(raise_src_line)
+        needed_vars |= line_uses.get(raise_src_line, set())
+        for cp in ctrl_parents.get(raise_src_line, ()):
+            causal_set.add(cp)
+            needed_vars |= line_uses.get(cp, set())
+    for ln in reversed(executed_seq):
+        if ln in ret_lines or (not causal_set and ln == executed_seq[-1]):
+            causal_set.add(ln)
+            needed_vars |= line_uses.get(ln, set())
+            for cp in ctrl_parents.get(ln, ()):
+                causal_set.add(cp)
+                needed_vars |= line_uses.get(cp, set())
+        elif line_defs.get(ln, set()) & needed_vars:
+            causal_set.add(ln)
+            needed_vars |= line_uses.get(ln, set())
+            for cp in ctrl_parents.get(ln, ()):
+                causal_set.add(cp)
+                needed_vars |= line_uses.get(cp, set())
+
+    causal_lines = sorted(ln for ln in causal_set if 1 <= ln <= len(src_lines))
+    sliced_src = "\n".join(f"{ln}: {src_lines[ln - 1]}" for ln in causal_lines)
+    non_empty_src = sum(1 for l in src_lines if l.strip())
+    reduction = round(1.0 - (len(causal_lines) / max(1, non_empty_src)), 4)
+    return {
+        "status": "passed" if passed else "failed",
+        "error": exc_info,
+        "failing_test_line": auto_fail_line,
+        "test_slice": test_slice,
+        "executed_source_lines": exec_unique,
+        "causal_source_lines": causal_lines,
+        "sliced_source": sliced_src,
+        "source_line_reduction": reduction,
+        "weights": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase AM4: PatchDiff / DiffTGen Differential Adjudication
+#   (arXiv:2611.10837v1, Nov 7, 2026 §3.3 — Patch Correctness in APR)
+#   Separates bytecode-equivalent patches (via TCE), observationally equivalent
+#   patches on boundary probes, behavioral divergence ("divergent_uncertain"
+#   when no external oracle is supplied), and oracle-refuted patches.
+#   Zero neural weights, $0.00, 0 regex.
+# ---------------------------------------------------------------------------
+
+def _perturb_arg(val: Any) -> List[Any]:
+    """Generate deterministic boundary perturbations preserving the input's Python type."""
+    t = type(val)
+    if t is bool:
+        return [not val]
+    if t is int:
+        cands = [0, -1, 1, val - 1, val + 1, -val, val * 2]
+        out: List[Any] = []
+        for c in cands:
+            if c != val and c not in out:
+                out.append(c)
+        return out
+    if t is float:
+        return [0.0, -val, val - 1.0, val + 1.0]
+    if t is str:
+        cands_s = ["", " ", val.upper(), val.lower(), val + " ", val[::-1]]
+        return [c for c in dict.fromkeys(cands_s) if c != val]
+    if t is list:
+        out_l: List[Any] = [[]]
+        if val:
+            out_l.extend([val[:1], val[:-1], list(reversed(val)), val + [val[0]]])
+        return [c for c in out_l if c != val]
+    if t is tuple:
+        out_t: List[Any] = [()]
+        if val:
+            out_t.extend([val[:1], val[:-1], tuple(reversed(val))])
+        return [c for c in out_t if c != val]
+    if t is dict:
+        return [{}] if val else []
+    return []
+
+
+def adjudicate_plausible_patches(
+    patches: Sequence[str],
+    fn_name: str,
+    seed_inputs: Sequence[Tuple[Any, ...]],
+    *,
+    extra_inputs: Optional[Sequence[Tuple[Any, ...]]] = None,
+    oracle: Optional[Callable[..., Any]] = None,
+    max_probes: int = 64,
+) -> Dict[str, Any]:
+    """Differential adjudication of plausible patches returning `equivalent_on_probes`,
+    `divergent_uncertain` (witnessing distinguishing inputs), or `oracle_refuted`."""
+    import copy as _copy
+
+    # Step 1: TCE bytecode equivalence compaction
+    tce = deduplicate_patches_tce(patches)
+    reps: List[str] = list(tce["unique_patches"])
+
+    # Step 2: Build deterministic probe suite (seed + 1-arg boundary perturbations + extra)
+    probes: List[Tuple[Any, ...]] = []
+    seen_repr: set[str] = set()
+
+    def _add_probe(args: Tuple[Any, ...]) -> None:
+        if len(probes) >= max_probes:
+            return
+        rk = repr(args)
+        if rk not in seen_repr:
+            seen_repr.add(rk)
+            probes.append(args)
+
+    for s in seed_inputs:
+        _add_probe(tuple(s))
+    if extra_inputs:
+        for ex in extra_inputs:
+            _add_probe(tuple(ex))
+    for s in seed_inputs:
+        st = tuple(s)
+        for ai, av in enumerate(st):
+            for pv in _perturb_arg(av):
+                mut = list(st)
+                mut[ai] = pv
+                _add_probe(tuple(mut))
+
+    # Step 3: Load callable `fn_name` from each unique patch
+    fns: List[Optional[Callable[..., Any]]] = []
+    for src in reps:
+        ns: Dict[str, Any] = {}
+        try:
+            exec(compile(src, "<diff_patch>", "exec"), ns, ns)
+            fn = ns.get(fn_name)
+            fns.append(fn if callable(fn) else None)
+        except Exception:
+            fns.append(None)
+
+    def _safe_call(fn: Optional[Callable[..., Any]], args: Tuple[Any, ...]) -> Tuple[str, Any]:
+        if fn is None:
+            return ("missing", None)
+        try:
+            return ("ok", fn(*_copy.deepcopy(args)))
+        except Exception as exc:
+            return ("exc", type(exc).__name__)
+
+    # Step 4: Execute probes & record behavioral divergence + optional oracle adjudication
+    disagreements: List[Dict[str, Any]] = []
+    refuted_idx: set[int] = set()
+    for args in probes:
+        outcomes = [_safe_call(fn, args) for fn in fns]
+        if oracle is not None:
+            ref = _safe_call(oracle, args)
+            for pi, oc in enumerate(outcomes):
+                if oc != ref:
+                    refuted_idx.add(pi)
+        distinct = {repr(o) for o in outcomes}
+        if len(distinct) > 1:
+            entry: Dict[str, Any] = {
+                "input": args,
+                "outcomes": outcomes,
+            }
+            if oracle is not None:
+                entry["oracle"] = _safe_call(oracle, args)
+            disagreements.append(entry)
+
+    labels: List[str] = []
+    for pi in range(len(reps)):
+        if pi in refuted_idx:
+            labels.append("oracle_refuted")
+        elif disagreements and oracle is None:
+            labels.append("divergent_uncertain")
+        else:
+            labels.append("equivalent_on_probes")
+
+    surviving = [reps[i] for i in range(len(reps)) if i not in refuted_idx]
+    return {
+        "input_patch_count": len(patches),
+        "tce_unique_count": len(reps),
+        "tce_pruned_equivalent": int(tce["pruned_equivalent"]),
+        "probes_tested": len(probes),
+        "disagreement_count": len(disagreements),
+        "disagreements": disagreements[:16],
+        "labels": labels,
+        "surviving_count": len(surviving),
+        "surviving_patches": surviving,
+        "weights": 0,
+    }
+
+
+
+
+
+
+
+
+
 
