@@ -1,0 +1,259 @@
+"""Blind-generalization and regression tests for P0-P5 zero-weight upgrades."""
+
+from __future__ import annotations
+
+from fractions import Fraction
+from pathlib import Path
+
+from canonical.runtime.fast_substrate_v1 import (
+    JitRLAdvantageTable,
+    RawTraceLedger,
+    SQLiteKnowledgeStore,
+    StructureMappingEngine,
+    SuffixArrayIndex,
+    batch_cvec_hash64,
+)
+from canonical.runtime.unified_zero_weight_core_v1 import (
+    FirstOrderAGMMemory,
+    UnifiedZeroWeightCoreV1,
+    estitch_compress_corpus,
+    python_ast_to_term,
+)
+from canonical.runtime.zero_weight_env_v1 import (
+    CheckpointedWorkflowExecutor,
+    NumericSafeActionModel,
+    OpineActiveWorldModel,
+    compress_a11y_tree,
+    diagnose_cli_error_v2,
+    ground_ui_action_v2,
+    motion_delta_segment,
+    segment_rgb_frame_v2,
+)
+from canonical.runtime.zero_weight_nl_cas_v1 import (
+    diff_expr,
+    format_expr,
+    integrate_expr,
+    parse_expr,
+    solve_equation_general,
+)
+from canonical.runtime.zero_weight_swe_v1 import (
+    CoWTestZygote,
+    GetafixASTMiner,
+    ObsEGraph,
+    RepoSymbolGraph,
+    induce_conditional_guard,
+    load_dormant_swe_organ,
+    localize_zero_line,
+)
+
+
+def test_fast_substrate_components(tmp_path: Path) -> None:
+    hashes = batch_cvec_hash64([[1, 2, 3], [1, 2, 3], [3, 2, 1]])
+    assert hashes[0] == hashes[1] and hashes[0] != hashes[2]
+
+    sa = SuffixArrayIndex()
+    sa.build(["alpha", "beta", "gamma", "alpha", "beta", "delta"])
+    assert sa.count(["alpha", "beta"]) == 2
+    assert sa.count(["beta", "delta"]) == 1
+    matched_n, dist = sa.next_token_distribution(["alpha", "beta"])
+    assert matched_n >= 2
+    assert {tok for tok, _ in dist[:2]} == {"gamma", "delta"}
+    assert dist[0][1] > dist[2][1]
+
+    ks = SQLiteKnowledgeStore(tmp_path / "kb.sqlite")
+    ks.add_document("d1", "DBSP", "incremental view maintenance via differential dataflow", "test")
+    assert len(ks.search_docs("differential")) == 1
+    ks.add_triples([("a", "rel", "b", "test"), ("b", "rel", "c", "test"), ("c", "rel", "d", "test")])
+    path = ks.multihop_path("a", "d")
+    assert path is not None and len(path) == 3
+    ks.close()
+
+    ledger = RawTraceLedger(tmp_path / "raw.jsonl")
+    ledger.record({"domain": "swe", "status": "miss", "score": 0})
+    ledger.record({"domain": "swe", "status": "hit", "score": 1})
+    assert len(ledger.query(domain="swe", status="hit")) == 1
+
+    adv = JitRLAdvantageTable()
+    adv.observe("s", "good", 1.0)
+    adv.observe("s", "bad", 0.0)
+    assert adv.advantage("s", "good") > adv.advantage("s", "bad")
+
+    sme = StructureMappingEngine.align(
+        [("causes", "heat", "expansion"), ("greater", "sun", "earth")],
+        [("causes", "voltage", "current"), ("greater", "battery", "resistor")],
+    )
+    assert sme["mapping"].get("heat") == "voltage"
+
+
+def test_broad_nl_drs_coref_and_three_valued_logic() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    # Zero <function> closure leaks on complex clauses
+    for sent in (
+        "Alice gave Bob the book and he read it.",
+        "The server was restarted by the engineer after it crashed.",
+        "Although the cache expired, the old value was returned.",
+        "Neither Carol nor Dave owns a laptop.",
+    ):
+        parsed = core.parse_ccg(sent)
+        assert parsed and "<function" not in repr(parsed)
+
+    assert core.reason_english_3val("Alice gave Bob the book and he read it.", "Did Bob read the book?") is True
+    assert core.reason_english_3val("The server was restarted by the engineer.", "Who restarted the server?") == ["engineer"]
+    assert core.reason_english_3val("Although the cache expired, the old value was returned.", "Was the old value returned?") is True
+    assert core.reason_english_3val("If a user lacks admin, the request is rejected. Eve lacks admin.", "Is the request rejected?") is True
+    assert core.reason_english_3val("Neither Carol nor Dave owns a laptop.", "Does Carol own a laptop?") is False
+    # Open-world Unknown must return None, not False
+    assert core.reason_english_3val("Alice is a doctor.", "Is Bob a doctor?") is None
+
+
+def test_compositional_cas_and_latex() -> None:
+    core = UnifiedZeroWeightCoreV1()
+    assert format_expr(diff_expr(parse_expr("sin(x^2)"), "x")) == "2*x*cos(x^2)"
+    assert integrate_expr(parse_expr("x * e^x"), "x") is not None
+    assert solve_equation_general("|2x - 5|", "x + 1", "x") == [Fraction(4, 3), 6]
+    assert core.solve_math("What is the remainder when 7^2026 is divided by 13?") == 4
+    assert core.solve_math("Find the sum of all integers from 1 to 100 that are divisible by 3 or 5.") == 2418
+    assert core.solve_math("How many distinct permutations of the letters of MISSISSIPPI exist?") == 34650
+    assert core.solve_math("Two dice are rolled; what is the probability their sum is prime given both are odd?") == Fraction(1, 9)
+    assert core.solve_math("Compute the integral of x * e^x from 0 to 1.") == 1
+    assert core.solve_math("A cyclic group of order 12 has how many subgroups?") == 6
+    assert core.solve_math(r"Evaluate \frac{2}{3} + \frac{5}{6}") == Fraction(3, 2)
+
+
+def test_strict_mdl_accounting_and_docstring_bootstrap() -> None:
+    import ast
+
+    src = Path("canonical/runtime/fast_substrate_v1.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    terms = [python_ast_to_term(n) for n in tree.body if isinstance(n, ast.FunctionDef)][:8]
+    _, rep = estitch_compress_corpus(terms, max_macros=4)
+    assert rep.true_mdl_nodes_after == rep.total_nodes_after + rep.dictionary_nodes + rep.spine_dictionary_nodes
+    assert rep.true_mdl_compression_ratio > 0.0
+
+    core = UnifiedZeroWeightCoreV1()
+    boot = core.bootstrap_from_python_docstrings(["canonical/runtime/unified_zero_weight_core_v1.py"])
+    assert boot["pairs_harvested"] > 0 and boot["rules_induced"] > 0
+
+
+def test_swe_localizer_getafix_cogs_chompy_cow_and_quarantine() -> None:
+    repo = RepoSymbolGraph.from_files({
+        "pkg/parser.py": "def parse_iso_timestamp(raw):\n    '''Parse RFC3339 date string.'''\n    return raw\n",
+        "pkg/store.py": "def flush_wal_buffer(fd):\n    '''Sync write-ahead log pages.'''\n    return fd\n",
+    })
+    hits = localize_zero_line("RFC3339 timestamp parsing fails on offset", repo, top_k=2)
+    assert hits[0]["file"] == "pkg/parser.py"
+
+    miner = GetafixASTMiner()
+    stats = miner.fit([
+        ("def f(x):\n    return x.old_api()\n", "def f(x):\n    return x.new_api()\n"),
+        ("def g(a):\n    return a < 10\n", "def g(a):\n    return a <= 10\n"),
+    ])
+    assert stats["unique_templates"] >= 2
+    cands = miner.generate_candidates("def h(z):\n    return z.old_api()\n")
+    assert any("new_api()" in cs for cs, _, _ in cands)
+
+    # COGS e-class splitting
+    eg = ObsEGraph([({"x": 0}, 0), ({"x": 2}, 4)])
+    eg.add("x + x", 3, lambda e: e["x"] + e["x"])
+    eg.add("x * x", 3, lambda e: e["x"] * e["x"])
+    assert eg.split_on_counterexample({"x": 3}, 9) == 1
+
+    # CHOMPY guard induction
+    g = induce_conditional_guard([{"v": 2}, {"v": 5}], [{"v": 0}, {"v": -1}])
+    assert g is not None and g[1]({"v": 0}) and not g[1]({"v": 2})
+
+    # CoW fork test zygote
+    z = CoWTestZygote()
+    res = z.run_candidate("def add1(n):\n    return n + 1\n", lambda ns: (ns["add1"](4) == 5, "ok"))
+    assert res["passed"] is True
+
+    # Quarantine strictly blocks benchmark twin module
+    blocked = False
+    try:
+        load_dormant_swe_organ("canonical.swe_kernel.causal_twin_solvers_v1")
+    except ValueError:
+        blocked = True
+    assert blocked is True
+
+    # Sibling-function entry-guard plastic surgery + stdlib dual + BoolOp drop + regex suffix
+    donor_file = (
+        "def sibling_fn(seq, n):\n"
+        "    if n < 0:\n"
+        "        raise ValueError('n must be >= 0')\n"
+        "    if n == 0:\n"
+        "        return\n"
+        "    yield from seq[:n]\n\n"
+        "def target_fn(seq, n):\n"
+        "    '''Take first n items.'''\n"
+        "    yield from seq[:n]\n"
+    )
+    sg_cands = miner.generate_candidates(donor_file, target_lines=[10], max_candidates=24)
+    assert any("sibling_guard:sibling_fn->target_fn" in desc for _, desc, _ in sg_cands)
+
+    miner_re = GetafixASTMiner()
+    miner_re.fit([('PAT = r"^[a-z]+$"\n', 'PAT = r"^[a-z]+\\Z"\n')])
+    re_cands = miner_re.generate_candidates('OTHER = r"^[0-9]+$"\n', target_lines=[1])
+    assert any(r"\Z" in cs for cs, _, _ in re_cands)
+
+    dual_cands = miner.generate_candidates('a, b = s.split("@", 1)\n', target_lines=[1])
+    assert any('s.rsplit("@", 1)' in cs for cs, _, _ in dual_cands)
+
+    bool_cands = miner.generate_candidates('if a is None or not b or c == 1:\n    pass\n', target_lines=[1])
+    assert any("if a is None or not b:" in cs for cs, _, _ in bool_cands)
+
+
+def test_cli_gui_vision_and_zero_oracle_opine() -> None:
+    assert diagnose_cli_error_v2("error while loading shared libraries: libfoo.so.1")["kind"] == "missing_shared_lib"
+    assert diagnose_cli_error_v2("Makefile:8: *** missing separator.  Stop.")["kind"] == "make_missing_separator"
+    assert diagnose_cli_error_v2("error[E0382]: borrow of moved value: `buf`")["kind"] == "rust_borrow_moved"
+    assert diagnose_cli_error_v2("OSError: [Errno 98] Address already in use")["kind"] == "port_in_use"
+
+    nsam = NumericSafeActionModel()
+    nsam.observe("step", ["ok"], {"fuel": 10.0}, ["ok"], {"fuel": 8.0})
+    nsam.observe("step", ["ok"], {"fuel": 4.0}, ["ok"], {"fuel": 2.0})
+    assert nsam.is_safe("step", {"ok"}, {"fuel": 6.0})
+    assert not nsam.is_safe("step", {"ok"}, {"fuel": 1.0})
+    assert nsam.predict("step", {"ok"}, {"fuel": 6.0})[1]["fuel"] == 4.0
+
+    # A11y-Compressor & leaf specificity (never picks <body>!)
+    html = "<html><body><div><div><label for='q'>Query</label><input id='q' type='text'/><button id='go'>Search</button></div></div></body></html>"
+    comp = compress_a11y_tree(html)
+    assert comp["kept_nodes"] < comp["total_nodes"]
+    assert ground_ui_action_v2("click 'Search'", html)["id"] == "go"
+    assert ground_ui_action_v2("type 'cats' into 'Query'", html)["id"] == "q"
+
+    # Cut-vertex checkpoint rollback
+    wf = CheckpointedWorkflowExecutor()
+    state = {"x": 10}
+    out = wf.execute_step(
+        "delete record",
+        snapshot_fn=lambda: dict(state),
+        restore_fn=lambda s: state.update(s),
+        apply_fn=lambda: state.update({"x": -1}),
+        invariant_fn=lambda _: state["x"] >= 0,
+    )
+    assert out["rolled_back"] is True and state["x"] == 10
+
+    # Quantized C11 RGB segmentation never explodes a gradient into 255 1-px objects
+    grad = [[(r * 16, c * 16, 0) for c in range(16)] for r in range(16)]
+    _, objs = segment_rgb_frame_v2(grad, quant_step=64)
+    assert 1 <= len(objs) < 40
+    shifted = [row[1:] + [row[0]] for row in grad]
+    assert motion_delta_segment(grad, shifted, threshold=10)["changed_pixels"] > 0
+
+    # Zero-oracle OpineActiveWorldModel on small Key-Door-Goal RGB grid
+    from canonical.tools.real_dist_gate_v1 import _make_key_door_rgb_env
+
+    reset, step = _make_key_door_rgb_env(seed=11, jitter=4)
+    wm = OpineActiveWorldModel(["up", "down", "left", "right"], quant_step=48)
+    f = reset()
+    won = False
+    for _ in range(90):
+        a = wm.choose_action(f)
+        nf, rew, done = step(a)
+        wm.observe(f, a, nf, reward=rew, done=done)
+        f = nf
+        if done:
+            won = True
+            break
+    assert won is True

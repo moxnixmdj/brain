@@ -1,0 +1,1599 @@
+"""Zero-Weight Multi-File SWE Localizer, Getafix Plastic-Surgery Miner,
+COGS ObsEGraph, CHOMPY Conditional Guard Inducer, and CoW Fork Test Zygote.
+
+Part 2 of the Unified Zero-Weight Intelligence Core (0 neural weights):
+  - `RepoSymbolGraph`: multi-file Python AST indexer (defs, calls, imports,
+    literals, statement inventory) + `SuffixArrayIndex` token index.
+  - `localize_zero_line`: 4-signal fusion localizer solving the 85.7%
+    zero-traceback real issue distribution (traceback frames + exact symbols +
+    BM25 split-identifier overlap + 1-hop call/import graph propagation).
+  - `GetafixASTMiner`: mines parameterized AST-diff edit templates strictly
+    from a training/dev `(before, after)` split (supports ADD/DELETE/REPLACE,
+    guards, keyword args, call/attr rewrites, operator swaps) and instantiates
+    via same-file + cross-file plastic-surgery grounding ranked by `JitRL`.
+  - `induce_conditional_guard` (CHOMPY, FMCAD 2026): derives minimal separating
+    guard predicates over local runtime variables from passing vs failing runs.
+  - `ObsEGraph` (COGS, FMCAD 2026): observation-equivalence e-graph using
+    C-accelerated `batch_cvec_hash64` with CEGIS counterexample class splitting.
+  - `CoWTestZygote`: POSIX `os.fork()` copy-on-write isolated candidate runner.
+  - `slice_neighbor_tests_v2`: multi-hop AST import/call-graph test slicer.
+  - Lazy connector to verified dormant repo SWE organs (strictly excluding
+    quarantined `causal_twin_solvers_v1`).
+"""
+
+from __future__ import annotations
+
+import ast
+import difflib
+import importlib
+import io
+import json
+import math
+import os
+import re
+import signal
+import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+from canonical.runtime.fast_substrate_v1 import (
+    JitRLAdvantageTable,
+    SuffixArrayIndex,
+    batch_cvec_hash64,
+)
+
+# Quarantined benchmark-twin module must NEVER be imported or routed.
+_QUARANTINED_MODULES = frozenset({
+    "canonical.swe_kernel.causal_twin_solvers_v1",
+    "causal_twin_solvers_v1",
+})
+
+_VERIFIED_DORMANT_SWE_ORGANS = (
+    "canonical.swe_kernel.concept_library_v1",
+    "canonical.swe_kernel.egraph_and_deductive_synthesizer_v1",
+    "canonical.swe_kernel.first_principles_mental_cegis_v1",
+    "canonical.runtime.wave51_52_sliced_structural_swe_and_stranded_treasury_v1",
+    "canonical.runtime.wave49_50_structural_ast_repair_and_titan_adjudication_v1",
+)
+
+
+def load_dormant_swe_organ(module_name: str) -> Optional[Any]:
+    """Lazily import a verified, non-quarantined SWE organ."""
+    if module_name in _QUARANTINED_MODULES or module_name.rsplit(".", 1)[-1] in _QUARANTINED_MODULES:
+        raise ValueError(f"Refusing to load quarantined module: {module_name}")
+    if module_name not in _VERIFIED_DORMANT_SWE_ORGANS:
+        return None
+    try:
+        return importlib.import_module(module_name)
+    except Exception:
+        return None
+
+
+# ===========================================================================
+# 1. Identifier Splitting & Multi-File RepoSymbolGraph
+# ===========================================================================
+
+_STOP_TOKENS = frozenset({
+    "the", "and", "for", "that", "this", "with", "from", "when", "then",
+    "have", "has", "not", "are", "was", "were", "will", "should", "would",
+    "could", "can", "into", "about", "after", "before", "where", "which",
+    "what", "does", "did", "been", "being", "also", "only", "just", "more",
+    "some", "any", "all", "none", "true", "false", "self", "cls", "def",
+    "class", "return", "import", "pass", "raise", "except", "try", "else",
+    "elif", "while", "break", "continue", "yield", "lambda", "assert",
+    "issue", "bug", "error", "fix", "fixed", "expected", "actual", "problem",
+})
+
+
+def split_ident_tokens(text: str) -> List[str]:
+    """Split CamelCase, snake_case, dotted identifiers, and prose into normalized terms."""
+    out: List[str] = []
+    for raw in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text):
+        low = raw.lower()
+        if len(low) >= 2 and low not in _STOP_TOKENS:
+            out.append(low)
+        # Sub-tokens from snake_case and CamelCase
+        parts = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", raw).split("_")
+        if len(parts) > 1:
+            for p in parts:
+                pl = p.lower()
+                if len(pl) >= 2 and pl not in _STOP_TOKENS:
+                    out.append(pl)
+    return out
+
+
+def extract_code_mentions(issue_text: str) -> Tuple[Set[str], Set[str], List[Tuple[str, int]]]:
+    """Extract `(exact_symbols, file_hints, traceback_frames)` from issue/traceback prose."""
+    tb_frames: List[Tuple[str, int]] = []
+    for m in re.finditer(r'File "([^"]+\.py)", line (\d+)', issue_text):
+        tb_frames.append((m.group(1), int(m.group(2))))
+    for m in re.finditer(r"([A-Za-z0-9_./-]+\.py):(\d+)", issue_text):
+        tb_frames.append((m.group(1), int(m.group(2))))
+
+    file_hints: Set[str] = set()
+    for m in re.finditer(r"\b([A-Za-z0-9_./-]+\.py)\b", issue_text):
+        file_hints.add(m.group(1).replace("\\", "/"))
+
+    exact_syms: Set[str] = set()
+    # Backticked inline code
+    for m in re.finditer(r"`([^`\n]{2,120})`", issue_text):
+        snippet = m.group(1)
+        for sym in re.findall(r"[A-Za-z_][A-Za-z0-9_.]*[A-Za-z0-9_]", snippet):
+            exact_syms.add(sym)
+            if "." in sym:
+                for p in sym.split("."):
+                    if len(p) >= 2:
+                        exact_syms.add(p)
+    # Dotted names, CamelCase, snake_case outside backticks
+    for sym in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_.]*\b", issue_text):
+        exact_syms.add(sym)
+        exact_syms.add(sym.rsplit(".", 1)[-1])
+    for sym in re.findall(r"\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b", issue_text):
+        exact_syms.add(sym)
+    for sym in re.findall(r"\b[a-z][a-z0-9]*_[a-z0-9_]+\b", issue_text):
+        exact_syms.add(sym)
+    return exact_syms, file_hints, tb_frames
+
+
+@dataclass
+class SymbolEntry:
+    file_path: str
+    qualname: str
+    name: str
+    kind: str  # "function" | "method" | "class" | "module"
+    lineno: int
+    end_lineno: int
+    args: Tuple[str, ...] = ()
+    calls: Set[str] = field(default_factory=set)
+    attrs: Set[str] = field(default_factory=set)
+    literals: Set[str] = field(default_factory=set)
+    tokens: Counter = field(default_factory=Counter)
+
+
+class RepoSymbolGraph:
+    """Fast multi-file Python AST symbol, literal, call-graph, and statement index."""
+
+    def __init__(self) -> None:
+        self.files: Dict[str, str] = {}
+        self.symbols: List[SymbolEntry] = []
+        self.by_name: Dict[str, List[int]] = defaultdict(list)
+        self.by_file: Dict[str, List[int]] = defaultdict(list)
+        self.imports: Dict[str, Set[str]] = defaultdict(set)
+        self.reverse_imports: Dict[str, Set[str]] = defaultdict(set)
+        self.callers: Dict[str, Set[int]] = defaultdict(set)
+        self.df: Counter = Counter()
+        self.avg_dl: float = 1.0
+        self.all_idents: Counter = Counter()
+        self.all_literals: Counter = Counter()
+        self.file_idents: Dict[str, Counter] = defaultdict(Counter)
+        self.file_literals: Dict[str, Counter] = defaultdict(Counter)
+        self.stmt_bank: Dict[str, List[str]] = defaultdict(list)
+        self.suffix_index: Optional[SuffixArrayIndex] = None
+
+    @classmethod
+    def from_directory(cls, root: Union[str, Path], max_files: int = 2000) -> "RepoSymbolGraph":
+        root_p = Path(root)
+        file_map: Dict[str, str] = {}
+        skip = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", "build", "dist"}
+        for dp, dnames, fnames in os.walk(root_p):
+            dnames[:] = [d for d in sorted(dnames) if d not in skip]
+            for fn in sorted(fnames):
+                if not fn.endswith(".py"):
+                    continue
+                fp = Path(dp) / fn
+                rel = fp.relative_to(root_p).as_posix()
+                try:
+                    file_map[rel] = fp.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    continue
+                if len(file_map) >= max_files:
+                    break
+            if len(file_map) >= max_files:
+                break
+        return cls.from_files(file_map)
+
+    @classmethod
+    def from_files(cls, files: Dict[str, str], build_suffix: bool = False) -> "RepoSymbolGraph":
+        idx = cls()
+        for rel, src in files.items():
+            idx.add_file(rel, src)
+        idx.finalize(build_suffix=build_suffix)
+        return idx
+
+    def add_file(self, rel_path: str, src: str) -> None:
+        norm = rel_path.replace("\\", "/")
+        self.files[norm] = src
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            toks = Counter(split_ident_tokens(norm + " " + src))
+            eid = len(self.symbols)
+            self.symbols.append(SymbolEntry(norm, norm, Path(norm).stem, "module", 1, max(1, src.count("\n") + 1), tokens=toks))
+            self.by_file[norm].append(eid)
+            return
+
+        # Imports
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.imports[norm].add(alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                self.imports[norm].add(node.module)
+            elif isinstance(node, ast.Name):
+                self.all_idents[node.id] += 1
+                self.file_idents[norm][node.id] += 1
+            elif isinstance(node, ast.Attribute):
+                self.all_idents[node.attr] += 1
+                self.file_idents[norm][node.attr] += 1
+            elif isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float, bool)):
+                if isinstance(node.value, str) and len(node.value) <= 64:
+                    self.all_literals[repr(node.value)] += 1
+                    self.file_literals[norm][repr(node.value)] += 1
+                elif not isinstance(node.value, str):
+                    self.all_literals[repr(node.value)] += 1
+                    self.file_literals[norm][repr(node.value)] += 1
+
+        def _visit_def(node: ast.AST, prefix: str = "") -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                kind = "class" if isinstance(node, ast.ClassDef) else ("method" if prefix else "function")
+                qn = f"{prefix}.{node.name}" if prefix else node.name
+                calls: Set[str] = set()
+                attrs: Set[str] = set()
+                lits: Set[str] = set()
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Call):
+                        if isinstance(sub.func, ast.Name):
+                            calls.add(sub.func.id)
+                        elif isinstance(sub.func, ast.Attribute):
+                            calls.add(sub.func.attr)
+                    elif isinstance(sub, ast.Attribute):
+                        attrs.add(sub.attr)
+                    elif isinstance(sub, ast.Constant) and isinstance(sub.value, str) and len(sub.value) <= 80:
+                        lits.add(sub.value)
+                    if isinstance(sub, ast.stmt) and not isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        try:
+                            self.stmt_bank[norm].append(ast.unparse(sub))
+                        except Exception:
+                            pass
+                doc = ast.get_docstring(node) or ""
+                arg_names: Tuple[str, ...] = ()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    arg_names = tuple(a.arg for a in node.args.args + node.args.kwonlyargs)
+                bag_text = " ".join([norm, qn, doc, " ".join(arg_names), " ".join(calls), " ".join(attrs), " ".join(lits)])
+                toks = Counter(split_ident_tokens(bag_text))
+                eid = len(self.symbols)
+                entry = SymbolEntry(
+                    file_path=norm,
+                    qualname=qn,
+                    name=node.name,
+                    kind=kind,
+                    lineno=getattr(node, "lineno", 1),
+                    end_lineno=getattr(node, "end_lineno", getattr(node, "lineno", 1)),
+                    args=arg_names,
+                    calls=calls,
+                    attrs=attrs,
+                    literals=lits,
+                    tokens=toks,
+                )
+                self.symbols.append(entry)
+                self.by_name[node.name].append(eid)
+                self.by_name[qn].append(eid)
+                self.by_file[norm].append(eid)
+                for c in calls:
+                    self.callers[c].add(eid)
+                if isinstance(node, ast.ClassDef):
+                    for child in node.body:
+                        _visit_def(child, qn)
+
+        for stmt in tree.body:
+            _visit_def(stmt)
+        if not self.by_file[norm]:
+            toks = Counter(split_ident_tokens(norm + " " + src))
+            eid = len(self.symbols)
+            self.symbols.append(SymbolEntry(norm, norm, Path(norm).stem, "module", 1, max(1, src.count("\n") + 1), tokens=toks))
+            self.by_file[norm].append(eid)
+
+    def finalize(self, build_suffix: bool = False) -> None:
+        self.df.clear()
+        total_len = 0
+        for e in self.symbols:
+            total_len += sum(e.tokens.values())
+            for t in e.tokens:
+                self.df[t] += 1
+        self.avg_dl = (total_len / len(self.symbols)) if self.symbols else 1.0
+        # Build reverse import graph
+        mod_to_file: Dict[str, str] = {}
+        for fp in self.files:
+            mod = fp[:-3].replace("/", ".")
+            mod_to_file[mod] = fp
+            if mod.endswith(".__init__"):
+                mod_to_file[mod[:-9]] = fp
+            mod_to_file[Path(fp).stem] = fp
+        for fp, imps in self.imports.items():
+            for imp in imps:
+                target = mod_to_file.get(imp) or mod_to_file.get(imp.rsplit(".", 1)[-1])
+                if target and target != fp:
+                    self.reverse_imports[target].add(fp)
+        if build_suffix and self.files:
+            sa = SuffixArrayIndex()
+            toks_all: List[str] = []
+            for fp, src in sorted(self.files.items()):
+                toks_all.append(f"__FILE__:{fp}")
+                toks_all.extend(re.findall(r"[A-Za-z_][A-Za-z0-9_]*|\d+", src))
+            sa.build(toks_all)
+            self.suffix_index = sa
+
+
+def localize_zero_line(
+    issue_text: str,
+    repo: RepoSymbolGraph,
+    traceback_text: str = "",
+    top_k: int = 10,
+) -> List[Dict[str, Any]]:
+    """4-signal zero-line multi-file localization (traceback + exact symbols + BM25 + graph)."""
+    combined = f"{issue_text}\n{traceback_text}".strip()
+    exact_syms, file_hints, tb_frames = extract_code_mentions(combined)
+    q_toks = Counter(split_ident_tokens(combined))
+    n_docs = max(1, len(repo.symbols))
+    k1, b = 1.5, 0.75
+
+    scores: Dict[int, float] = defaultdict(float)
+    reasons: Dict[int, List[str]] = defaultdict(list)
+
+    # Signal 1: Explicit traceback file:line frames
+    for tb_file, tb_line in tb_frames:
+        tb_norm = tb_file.replace("\\", "/")
+        for fp, eids in repo.by_file.items():
+            if tb_norm.endswith(fp) or fp.endswith(tb_norm) or Path(fp).name == Path(tb_norm).name:
+                for eid in eids:
+                    e = repo.symbols[eid]
+                    if e.lineno <= tb_line <= e.end_lineno:
+                        scores[eid] += 30.0
+                        reasons[eid].append(f"tb:{tb_line}")
+                    else:
+                        scores[eid] += 4.0
+
+    # Signal 2: Exact file path & symbol mentions
+    for fh in file_hints:
+        fh_name = Path(fh).name
+        for fp, eids in repo.by_file.items():
+            if fp == fh or fp.endswith(fh) or Path(fp).name == fh_name:
+                boost = 12.0 if fp.endswith(fh) else 6.0
+                for eid in eids:
+                    scores[eid] += boost
+                    reasons[eid].append(f"file:{fh_name}")
+
+    for sym in exact_syms:
+        if sym in repo.by_name:
+            hit_eids = repo.by_name[sym]
+            idf_sym = 1.0 + math.log(1.0 + n_docs / max(1, len(hit_eids)))
+            for eid in hit_eids:
+                scores[eid] += 8.0 * idf_sym
+                reasons[eid].append(f"sym:{sym}")
+
+    # Signal 3: BM25 over split identifiers, docstrings, calls, literals
+    for eid, e in enumerate(repo.symbols):
+        dl = sum(e.tokens.values()) or 1
+        bm = 0.0
+        for t, qtf in q_toks.items():
+            tf = e.tokens.get(t, 0)
+            if tf == 0:
+                continue
+            df_t = repo.df.get(t, 1)
+            idf = math.log(1.0 + (n_docs - df_t + 0.5) / (df_t + 0.5))
+            num = tf * (k1 + 1.0)
+            den = tf + k1 * (1.0 - b + b * dl / max(1.0, repo.avg_dl))
+            bm += idf * (num / den) * (1.0 + 0.2 * min(qtf, 5))
+        if bm > 0:
+            scores[eid] += bm
+            if bm >= 3.0:
+                reasons[eid].append(f"bm25:{bm:.1f}")
+
+    # Signal 4: 1-hop call-graph + import-graph diffusion (captures cross-file coupling)
+    seeds = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:8]
+    diffused: Dict[int, float] = defaultdict(float)
+    for eid, sc in seeds:
+        if sc <= 0:
+            continue
+        e = repo.symbols[eid]
+        # Propagate to callers of this symbol
+        for caller_id in repo.callers.get(e.name, ()):
+            if caller_id != eid:
+                diffused[caller_id] += 0.22 * sc
+        # Propagate to callees defined in the repo
+        for callee_name in e.calls:
+            for ceid in repo.by_name.get(callee_name, ())[:4]:
+                if ceid != eid:
+                    diffused[ceid] += 0.18 * sc
+    for eid, bonus in diffused.items():
+        scores[eid] += bonus
+        if bonus >= 1.5:
+            reasons[eid].append(f"graph:+{bonus:.1f}")
+
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], repo.symbols[kv[0]].file_path, repo.symbols[kv[0]].lineno))
+    out: List[Dict[str, Any]] = []
+    for eid, sc in ranked[:top_k]:
+        e = repo.symbols[eid]
+        out.append({
+            "file": e.file_path,
+            "symbol": e.qualname,
+            "kind": e.kind,
+            "lineno": e.lineno,
+            "end_lineno": e.end_lineno,
+            "score": round(sc, 3),
+            "signals": sorted(set(reasons[eid]))[:5],
+        })
+    return out
+
+
+# ===========================================================================
+# 2. Getafix Hierarchical AST-Diff & Plastic-Surgery Pattern Miner
+# ===========================================================================
+
+def _abstract_ast_to_skeleton(node: ast.AST, var_map: Dict[str, str], lit_map: Dict[Any, str]) -> str:
+    """Convert an AST node into a canonical hole-parameterized structural pattern."""
+    if isinstance(node, ast.Name):
+        if node.id in ("None", "True", "False", "len", "isinstance", "int", "str", "float", "list", "dict", "set", "tuple", "bool", "range", "enumerate", "ValueError", "TypeError", "KeyError", "IndexError", "AttributeError", "RuntimeError", "Exception"):
+            return node.id
+        if node.id not in var_map:
+            var_map[node.id] = f"__V{len(var_map)}__"
+        return var_map[node.id]
+    if isinstance(node, ast.Constant):
+        if node.value in (None, True, False, 0, 1, -1, ""):
+            return repr(node.value)
+        key = (type(node.value).__name__, node.value)
+        if key not in lit_map:
+            lit_map[key] = f"__L{len(lit_map)}__"
+        return lit_map[key]
+    if isinstance(node, ast.Attribute):
+        base = _abstract_ast_to_skeleton(node.value, var_map, lit_map)
+        return f"{base}.{node.attr}"
+    if isinstance(node, ast.Call):
+        fn = _abstract_ast_to_skeleton(node.func, var_map, lit_map)
+        args = [_abstract_ast_to_skeleton(a, var_map, lit_map) for a in node.args]
+        kws = [f"{kw.arg}={_abstract_ast_to_skeleton(kw.value, var_map, lit_map)}" if kw.arg else f"**{_abstract_ast_to_skeleton(kw.value, var_map, lit_map)}" for kw in node.keywords]
+        return f"{fn}({', '.join(args + kws)})"
+    if isinstance(node, ast.Return):
+        return "return" if node.value is None else f"return {_abstract_ast_to_skeleton(node.value, var_map, lit_map)}"
+    if isinstance(node, ast.Assign):
+        ts = " = ".join(_abstract_ast_to_skeleton(t, var_map, lit_map) for t in node.targets)
+        return f"{ts} = {_abstract_ast_to_skeleton(node.value, var_map, lit_map)}"
+    if isinstance(node, ast.AugAssign):
+        op_s = _BINOP_SYM.get(type(node.op), "+")
+        return f"{_abstract_ast_to_skeleton(node.target, var_map, lit_map)} {op_s}= {_abstract_ast_to_skeleton(node.value, var_map, lit_map)}"
+    if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+        op_s = _CMPOP_SYM.get(type(node.ops[0]), "==")
+        return f"{_abstract_ast_to_skeleton(node.left, var_map, lit_map)} {op_s} {_abstract_ast_to_skeleton(node.comparators[0], var_map, lit_map)}"
+    if isinstance(node, ast.BinOp):
+        op_s = _BINOP_SYM.get(type(node.op), "+")
+        return f"{_abstract_ast_to_skeleton(node.left, var_map, lit_map)} {op_s} {_abstract_ast_to_skeleton(node.right, var_map, lit_map)}"
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return f"not {_abstract_ast_to_skeleton(node.operand, var_map, lit_map)}"
+    if isinstance(node, ast.Subscript):
+        return f"{_abstract_ast_to_skeleton(node.value, var_map, lit_map)}[{_abstract_ast_to_skeleton(node.slice, var_map, lit_map)}]"
+    if isinstance(node, ast.Expr):
+        return _abstract_ast_to_skeleton(node.value, var_map, lit_map)
+    if isinstance(node, ast.If):
+        test_s = _abstract_ast_to_skeleton(node.test, var_map, lit_map)
+        body_s = "; ".join(_abstract_ast_to_skeleton(s, var_map, lit_map) for s in node.body[:2])
+        if len(node.body) > 2:
+            body_s += "; ..."
+        return f"if {test_s}: {body_s}"
+    if isinstance(node, ast.Raise):
+        return "raise" if node.exc is None else f"raise {_abstract_ast_to_skeleton(node.exc, var_map, lit_map)}"
+    try:
+        return ast.unparse(node)
+    except Exception:
+        return type(node).__name__
+
+
+_BINOP_SYM = {
+    ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/",
+    ast.FloorDiv: "//", ast.Mod: "%", ast.Pow: "**",
+    ast.BitOr: "|", ast.BitAnd: "&", ast.BitXor: "^",
+    ast.LShift: "<<", ast.RShift: ">>",
+}
+_CMPOP_SYM = {
+    ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=",
+    ast.Gt: ">", ast.GtE: ">=", ast.Is: "is", ast.IsNot: "is not",
+    ast.In: "in", ast.NotIn: "not in",
+}
+
+
+@dataclass
+class GetafixEditTemplate:
+    edit_kind: str            # "replace" | "insert_guard" | "insert_stmt" | "delete_stmt" | "add_kwarg" | "op_swap" | "call_rewrite" | "attr_rewrite"
+    before_pat: str
+    after_pat: str
+    support: int = 1
+    meta: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def key(self) -> Tuple[str, str, str]:
+        return (self.edit_kind, self.before_pat, self.after_pat)
+
+
+class GetafixASTMiner:
+    """Mines hierarchical AST-diff edit schemas from real `(before, after)` commits.
+
+    Strictly fits ONLY on the training/dev split passed to `fit(pairs)`.
+    """
+
+    def __init__(self) -> None:
+        self.templates: Dict[Tuple[str, str, str], GetafixEditTemplate] = {}
+        self.kwarg_additions: Counter = Counter()
+        self.method_rewrites: Counter = Counter()
+        self.attr_rewrites: Counter = Counter()
+        self.op_rewrites: Counter = Counter()
+        self.str_suffix_rewrites: Counter = Counter()
+        self.guard_templates: Counter = Counter()
+        self.except_types: Counter = Counter()
+        self.boolop_drops: int = 0
+        self.casefold_rewrites: int = 0
+        self.advantage = JitRLAdvantageTable()
+
+    def _record(self, kind: str, before_pat: str, after_pat: str, meta: Optional[Dict[str, Any]] = None) -> None:
+        k = (kind, before_pat, after_pat)
+        if k in self.templates:
+            self.templates[k].support += 1
+        else:
+            self.templates[k] = GetafixEditTemplate(kind, before_pat, after_pat, 1, meta or {})
+
+    @staticmethod
+    def _extract_stmt_lines(src: str) -> List[str]:
+        return [ln.strip() for ln in src.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+
+    def mine_pair(self, before_src: str, after_src: str) -> int:
+        """Extract all parameterized edit rules from one `(before, after)` pair."""
+        if before_src == after_src:
+            return 0
+        mined = 0
+        b_lines = self._extract_stmt_lines(before_src)
+        a_lines = self._extract_stmt_lines(after_src)
+        sm = difflib.SequenceMatcher(None, b_lines, a_lines, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                continue
+            if tag == "replace" and (i2 - i1) <= 3 and (j2 - j1) <= 4:
+                b_chunk = "\n".join(b_lines[i1:i2])
+                a_chunk = "\n".join(a_lines[j1:j2])
+                try:
+                    ba = ast.parse(b_chunk)
+                    aa = ast.parse(a_chunk)
+                    if len(ba.body) == 1 and len(aa.body) == 1:
+                        bs, as_ = ba.body[0], aa.body[0]
+                        vm: Dict[str, str] = {}
+                        lm: Dict[Any, str] = {}
+                        bp = _abstract_ast_to_skeleton(bs, vm, lm)
+                        ap = _abstract_ast_to_skeleton(as_, vm, lm)
+                        if bp != ap:
+                            self._record("replace", bp, ap)
+                            mined += 1
+                        mined += self._mine_subnode_diff(bs, as_)
+                        # Detect wrapping statement in `if <cond>:` guard
+                        if isinstance(as_, ast.If) and any(ast.dump(s) == ast.dump(bs) for s in as_.body):
+                            vm2: Dict[str, str] = {}
+                            lm2: Dict[Any, str] = {}
+                            gpat = _abstract_ast_to_skeleton(as_.test, vm2, lm2)
+                            self.guard_templates[gpat] += 1
+                            self._record("insert_guard", "__STMT__", f"if {gpat}: __STMT__")
+                            mined += 1
+                        continue
+                except SyntaxError:
+                    pass
+                # Single-line header diff (e.g. `if X:` -> `if X and Y:` or `def f(a):` -> `def f(a, b=None):`)
+                b0, a0 = b_lines[i1], a_lines[j1]
+                if b0.startswith("if ") and a0.startswith("if ") and b0.endswith(":") and a0.endswith(":"):
+                    bc, ac = b0[3:-1].strip(), a0[3:-1].strip()
+                    if ac.startswith(bc + " and "):
+                        self._record("strengthen_cond", "if __C__:", f"if __C__ and {ac[len(bc)+5:]}:")
+                        mined += 1
+                    elif ac.startswith(bc + " or "):
+                        self._record("weaken_cond", "if __C__:", f"if __C__ or {ac[len(bc)+4:]}:")
+                        mined += 1
+                    mined += self._mine_expr_text_diff(bc, ac)
+                elif b0.startswith("def ") and a0.startswith("def "):
+                    mined += self._mine_signature_diff(b0, a0)
+                else:
+                    mined += self._mine_token_call_diff(b0, a0)
+            elif tag == "insert":
+                ins_chunk = a_lines[j1:j2]
+                for ln in ins_chunk:
+                    if ln.startswith("if ") and ln.endswith(":"):
+                        try:
+                            cond = ast.parse(ln[3:-1].strip(), mode="eval").body
+                            vm_g: Dict[str, str] = {}
+                            lm_g: Dict[Any, str] = {}
+                            gp = _abstract_ast_to_skeleton(cond, vm_g, lm_g)
+                            self.guard_templates[gp] += 1
+                            self._record("insert_guard", "", f"if {gp}:")
+                            mined += 1
+                        except SyntaxError:
+                            pass
+                    elif ln.startswith("except "):
+                        m_ex = re.match(r"except\s+([A-Za-z0-9_., ()]+?)(?:\s+as\s+\w+)?:", ln)
+                        if m_ex:
+                            self.except_types[m_ex.group(1).strip()] += 1
+                            self._record("insert_try_except", "__STMT__", f"except {m_ex.group(1).strip()}:")
+                            mined += 1
+                    elif ln.startswith(("return ", "raise ")):
+                        try:
+                            st = ast.parse(ln).body[0]
+                            vm_r: Dict[str, str] = {}
+                            lm_r: Dict[Any, str] = {}
+                            rp = _abstract_ast_to_skeleton(st, vm_r, lm_r)
+                            self._record("insert_stmt", "", rp)
+                            mined += 1
+                        except SyntaxError:
+                            pass
+            elif tag == "delete" and (i2 - i1) <= 2:
+                for ln in b_lines[i1:i2]:
+                    try:
+                        st = ast.parse(ln).body[0]
+                        vm_d: Dict[str, str] = {}
+                        lm_d: Dict[Any, str] = {}
+                        self._record("delete_stmt", _abstract_ast_to_skeleton(st, vm_d, lm_d), "")
+                        mined += 1
+                    except SyntaxError:
+                        pass
+        return mined
+
+    def _mine_subnode_diff(self, b: ast.AST, a: ast.AST) -> int:
+        c = 0
+        b_calls = [n for n in ast.walk(b) if isinstance(n, ast.Call)]
+        a_calls = [n for n in ast.walk(a) if isinstance(n, ast.Call)]
+        if len(b_calls) == len(a_calls):
+            for bc, ac in zip(b_calls, a_calls):
+                bn = bc.func.attr if isinstance(bc.func, ast.Attribute) else (bc.func.id if isinstance(bc.func, ast.Name) else "")
+                an = ac.func.attr if isinstance(ac.func, ast.Attribute) else (ac.func.id if isinstance(ac.func, ast.Name) else "")
+                if bn and an and bn != an:
+                    self.method_rewrites[(bn, an)] += 1
+                    self._record("call_rewrite", bn, an)
+                    c += 1
+                if bn and bn == an:
+                    bk = {kw.arg for kw in bc.keywords if kw.arg}
+                    for kw in ac.keywords:
+                        if kw.arg and kw.arg not in bk:
+                            try:
+                                val_s = ast.unparse(kw.value)
+                            except Exception:
+                                val_s = "None"
+                            self.kwarg_additions[(bn, kw.arg, val_s)] += 1
+                            self._record("add_kwarg", bn, f"{kw.arg}={val_s}")
+                            c += 1
+        b_ops = [_CMPOP_SYM[type(n)] for n in ast.walk(b) if type(n) in _CMPOP_SYM] + [_BINOP_SYM[type(n)] for n in ast.walk(b) if type(n) in _BINOP_SYM]
+        a_ops = [_CMPOP_SYM[type(n)] for n in ast.walk(a) if type(n) in _CMPOP_SYM] + [_BINOP_SYM[type(n)] for n in ast.walk(a) if type(n) in _BINOP_SYM]
+        if len(b_ops) == len(a_ops):
+            for bo, ao in zip(b_ops, a_ops):
+                if bo != ao:
+                    self.op_rewrites[(bo, ao)] += 1
+                    self._record("op_swap", bo, ao)
+                    c += 1
+        b_attrs = [n.attr for n in ast.walk(b) if isinstance(n, ast.Attribute)]
+        a_attrs = [n.attr for n in ast.walk(a) if isinstance(n, ast.Attribute)]
+        if len(b_attrs) == len(a_attrs):
+            for ba_s, aa_s in zip(b_attrs, a_attrs):
+                if ba_s != aa_s:
+                    self.attr_rewrites[(ba_s, aa_s)] += 1
+                    self._record("attr_rewrite", ba_s, aa_s)
+                    c += 1
+        # Mine string / regex constant suffix & boundary token edits (e.g. "$" -> "\\Z")
+        b_strs = [n.value for n in ast.walk(b) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        a_strs = [n.value for n in ast.walk(a) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        if len(b_strs) == len(a_strs):
+            for bs, as_ in zip(b_strs, a_strs):
+                if bs == as_ or not bs or not as_:
+                    continue
+                if bs.lower() == as_ and bs != as_:
+                    self.casefold_rewrites += 1
+                    self._record("casefold", "STR", "str.lower()")
+                    c += 1
+                    continue
+                # Find longest common prefix of changed string constant
+                pref = 0
+                lim = min(len(bs), len(as_))
+                while pref < lim and bs[pref] == as_[pref]:
+                    pref += 1
+                sb, sa = bs[pref:], as_[pref:]
+                if 1 <= len(sb) <= 4 and 1 <= len(sa) <= 4 and pref >= 2:
+                    self.str_suffix_rewrites[(sb, sa)] += 1
+                    self._record("str_suffix", sb, sa)
+                    c += 1
+        # Mine BoolOp clause drops (`A or B or C` -> `A or B`, `A and B` -> `A`)
+        b_bools = [n for n in ast.walk(b) if isinstance(n, ast.BoolOp)]
+        a_bools = [n for n in ast.walk(a) if isinstance(n, ast.BoolOp)]
+        if b_bools and (not a_bools or len(b_bools[0].values) > len(a_bools[0].values)):
+            self.boolop_drops += 1
+            self._record("boolop_drop", "BoolOp(k)", "BoolOp(k-1)")
+            c += 1
+        return c
+
+    def _mine_expr_text_diff(self, bc: str, ac: str) -> int:
+        try:
+            be = ast.parse(bc, mode="eval").body
+            ae = ast.parse(ac, mode="eval").body
+            return self._mine_subnode_diff(be, ae)
+        except SyntaxError:
+            return 0
+
+    def _mine_signature_diff(self, b0: str, a0: str) -> int:
+        try:
+            bf = ast.parse(b0 + "\n    pass").body[0]
+            af = ast.parse(a0 + "\n    pass").body[0]
+            if isinstance(bf, ast.FunctionDef) and isinstance(af, ast.FunctionDef):
+                ba = {x.arg for x in bf.args.args + bf.args.kwonlyargs}
+                added = [x.arg for x in af.args.args + af.args.kwonlyargs if x.arg not in ba]
+                if added:
+                    self._record("add_param", "def __F__(...):", f"+{','.join(added)}")
+                    return 1
+        except SyntaxError:
+            pass
+        return 0
+
+    def _mine_token_call_diff(self, b0: str, a0: str) -> int:
+        bt = re.findall(r"\.?[A-Za-z_][A-Za-z0-9_]*", b0)
+        at = re.findall(r"\.?[A-Za-z_][A-Za-z0-9_]*", a0)
+        c = 0
+        sm = difflib.SequenceMatcher(None, bt, at)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "replace" and i2 - i1 == 1 and j2 - j1 == 1:
+                x, y = bt[i1], at[j1]
+                if x.startswith(".") and y.startswith("."):
+                    self.attr_rewrites[(x[1:], y[1:])] += 1
+                    self._record("attr_rewrite", x[1:], y[1:])
+                    c += 1
+        return c
+
+    def fit(self, pairs: Sequence[Tuple[str, str]]) -> Dict[str, Any]:
+        """Fit edit templates on a strict training/dev set of `(before, after)` pairs."""
+        total_events = 0
+        for before_src, after_src in pairs:
+            total_events += self.mine_pair(before_src, after_src)
+        return {
+            "pairs_mined": len(pairs),
+            "edit_events": total_events,
+            "unique_templates": len(self.templates),
+            "guard_templates": len(self.guard_templates),
+            "method_rewrites": len(self.method_rewrites),
+            "attr_rewrites": len(self.attr_rewrites),
+            "op_rewrites": len(self.op_rewrites),
+            "kwarg_additions": len(self.kwarg_additions),
+        }
+
+    def explain_edit_class(self, before_src: str, after_src: str) -> Dict[str, Any]:
+        """Measure whether a held-out blind `(before, after)` edit is structurally covered
+        by mined edit templates (WITHOUT training on it!)."""
+        probe = GetafixASTMiner()
+        probe.mine_pair(before_src, after_src)
+        matched_kinds: Set[str] = set()
+        matched_templates = 0
+        total_probe = len(probe.templates)
+        for k in probe.templates:
+            if k in self.templates:
+                matched_templates += 1
+                matched_kinds.add(k[0])
+        # Check exact syntactic sub-operator coverage
+        for pair in probe.op_rewrites:
+            if pair in self.op_rewrites:
+                matched_kinds.add("op_swap")
+        for pair in probe.method_rewrites:
+            if pair in self.method_rewrites:
+                matched_kinds.add("call_rewrite")
+        for pair in probe.attr_rewrites:
+            if pair in self.attr_rewrites:
+                matched_kinds.add("attr_rewrite")
+        for g in probe.guard_templates:
+            if g in self.guard_templates:
+                matched_kinds.add("insert_guard")
+        for ex in probe.except_types:
+            if ex in self.except_types:
+                matched_kinds.add("insert_try_except")
+        for sp in probe.str_suffix_rewrites:
+            if sp in self.str_suffix_rewrites:
+                matched_kinds.add("str_suffix")
+        if probe.boolop_drops and self.boolop_drops:
+            matched_kinds.add("boolop_drop")
+        if probe.casefold_rewrites and self.casefold_rewrites:
+            matched_kinds.add("casefold")
+        return {
+            "total_probe_rules": total_probe,
+            "matched_exact_templates": matched_templates,
+            "matched_kinds": sorted(matched_kinds),
+            "covered": bool(matched_kinds),
+        }
+
+    @staticmethod
+    def mine_sibling_entry_guards(
+        source: str,
+        target_fn: ast.FunctionDef,
+        repo: Optional[RepoSymbolGraph] = None,
+        max_guards: int = 16,
+    ) -> List[Tuple[str, float, str]]:
+        """Barr et al. plastic-surgery miner: harvest leading entry-guard blocks
+        (`if <cond>: raise/return`, 1-2 consecutive `if`s) from sibling functions
+        in the same file (and optional `repo`) whose referenced variables match
+        `target_fn`'s parameters (exact name match or 1-var alpha-rename).
+        """
+        target_params = [a.arg for a in target_fn.args.args + target_fn.args.kwonlyargs]
+        if not target_params:
+            return []
+        target_param_set = set(target_params)
+        target_is_gen = any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(target_fn))
+        builtins_ok = {"None", "True", "False", "ValueError", "TypeError", "KeyError", "IndexError", "RuntimeError", "StopIteration", "len", "isinstance", "int", "float", "str", "bool", "list", "dict", "set", "tuple"}
+
+        def _is_exit_if(stmt: ast.stmt) -> bool:
+            if not isinstance(stmt, ast.If) or stmt.orelse or len(stmt.body) > 2:
+                return False
+            return isinstance(stmt.body[-1], (ast.Raise, ast.Return))
+
+        def _extract_from_src(src_text: str, same_file: bool) -> List[Tuple[str, bool, bool, str]]:
+            out: List[Tuple[str, bool, bool, str]] = []
+            try:
+                tree = ast.parse(src_text)
+            except SyntaxError:
+                return out
+            src_lines = src_text.splitlines()
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.FunctionDef):
+                    continue
+                if same_file and node.name == target_fn.name and node.lineno == target_fn.lineno:
+                    continue
+                body = node.body
+                start = 1 if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str)) else 0
+                guards: List[ast.If] = []
+                for st in body[start : start + 3]:
+                    if _is_exit_if(st):
+                        guards.append(st)
+                    else:
+                        break
+                if not guards:
+                    continue
+                donor_is_gen = any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node))
+                # Emit 2-guard sequence first (e.g. `if n < 0: raise ...; if n == 0: return`), then single guards
+                spans = [guards[:2]] if len(guards) >= 2 else []
+                spans.append([guards[0]])
+                if len(guards) >= 2:
+                    spans.append([guards[1]])
+                for seq in spans:
+                    used = {n.id for g in seq for n in ast.walk(g) if isinstance(n, ast.Name)} - builtins_ok
+                    if not used:
+                        continue
+                    if not used.issubset(target_param_set):
+                        continue
+                    # Extract verbatim lines preserving formatting, dedented to 0 indent
+                    l0 = seq[0].lineno - 1
+                    l1 = seq[-1].end_lineno or seq[-1].lineno
+                    chunk = src_lines[l0:l1]
+                    min_ind = min((len(ln) - len(ln.lstrip()) for ln in chunk if ln.strip()), default=0)
+                    dedented = "\n".join(ln[min_ind:] if ln.strip() else "" for ln in chunk)
+                    out.append((dedented, same_file, donor_is_gen == target_is_gen, node.name))
+            return out
+
+        counts: Counter = Counter()
+        meta: Dict[str, Tuple[bool, bool, str]] = {}
+        for block, sf, gm, dname in _extract_from_src(source, True):
+            counts[block] += 1
+            if block not in meta:
+                meta[block] = (sf, gm, dname)
+        if repo is not None:
+            for fp, rsrc in list(repo.files.items())[:25]:
+                if rsrc == source:
+                    continue
+                for block, sf, gm, dname in _extract_from_src(rsrc, False):
+                    counts[block] += 1
+                    if block not in meta:
+                        meta[block] = (sf, gm, f"{Path(fp).name}:{dname}")
+
+        ranked: List[Tuple[str, float, str]] = []
+        for block, cnt in counts.items():
+            sf, gm, dname = meta[block]
+            score = 2.5 + math.log1p(cnt) + (1.5 if sf else 0.0) + (1.2 if gm else 0.0) + (0.6 if block.count("if ") >= 2 else 0.0)
+            ranked.append((block, score, dname))
+        ranked.sort(key=lambda x: -x[1])
+        return ranked[:max_guards]
+
+    def generate_candidates(
+        self,
+        before_src: str,
+        target_lines: Optional[Sequence[int]] = None,
+        repo: Optional[RepoSymbolGraph] = None,
+        max_candidates: int = 120,
+    ) -> List[Tuple[str, str, float]]:
+        """Generate AST-valid candidate repaired sources `(src, rule_desc, prior_score)`.
+
+        Combines:
+          1. Mined operator rewrites (plus fundamental algebraic duals)
+          2. Mined call / attribute rewrites (grounded against same-file / repo symbols!)
+          3. Mined keyword-argument additions
+          4. Mined defensive guard insertions (`if x is None:`, `if not x:`, `try/except`)
+          5. Same-file statement deletion / return-value adjustment (off-by-one `±1`)
+        """
+        lines = before_src.splitlines(keepends=True)
+        if not lines:
+            return []
+        line_set = set(target_lines) if target_lines else set(range(1, len(lines) + 1))
+        valid_out: List[Tuple[str, str, float]] = []
+        seen: Set[str] = {before_src}
+
+        def _try_emit(new_src: str, desc: str, base_score: float) -> None:
+            if new_src in seen or len(valid_out) >= max_candidates:
+                return
+            try:
+                ast.parse(new_src)
+            except SyntaxError:
+                return
+            seen.add(new_src)
+            adj = base_score + self.advantage.advantage("swe_patch", desc)
+            valid_out.append((new_src, desc, adj))
+
+        # Collect top operator rewrites (mined + fundamental duals)
+        op_pairs: List[Tuple[str, str, int]] = [(a, b, cnt) for (a, b), cnt in self.op_rewrites.most_common(24)]
+        duals = [
+            ("<", "<="), ("<=", "<"), (">", ">="), (">=", ">"),
+            ("==", "!="), ("!=", "=="), ("is", "is not"), ("is not", "is"),
+            ("in", "not in"), ("not in", "in"), ("and", "or"), ("or", "and"),
+            ("+", "-"), ("-", "+"), ("*", "//"), ("/", "//"), ("//", "/"),
+        ]
+        known_op = {(a, b) for a, b, _ in op_pairs}
+        for a, b in duals:
+            if (a, b) not in known_op:
+                op_pairs.append((a, b, 1))
+
+        repo_idents = repo.all_idents if repo is not None else Counter()
+
+        for idx in sorted(line_set):
+            if not (1 <= idx <= len(lines)):
+                continue
+            orig_ln = lines[idx - 1]
+            stripped = orig_ln.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            indent = orig_ln[: len(orig_ln) - len(orig_ln.lstrip())]
+
+            # 1. Mined call / method rewrites
+            for (old_m, new_m), cnt in self.method_rewrites.most_common(40):
+                pat = rf"\b{re.escape(old_m)}\s*\("
+                if re.search(pat, orig_ln):
+                    cand_ln = re.sub(pat, f"{new_m}(", orig_ln, count=1)
+                    bonus = 1.5 if repo_idents.get(new_m, 0) > 0 else 0.0
+                    _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"call:{old_m}->{new_m}@L{idx}", 2.0 + math.log1p(cnt) + bonus)
+
+            # 2. Mined attribute rewrites
+            for (old_a, new_a), cnt in self.attr_rewrites.most_common(40):
+                pat = rf"\.{re.escape(old_a)}\b"
+                if re.search(pat, orig_ln):
+                    cand_ln = re.sub(pat, f".{new_a}", orig_ln, count=1)
+                    bonus = 1.5 if repo_idents.get(new_a, 0) > 0 else 0.0
+                    _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"attr:{old_a}->{new_a}@L{idx}", 1.8 + math.log1p(cnt) + bonus)
+
+            # 3. Mined kwarg additions
+            for (fn_name, kw, val_s), cnt in self.kwarg_additions.most_common(30):
+                m_call = re.search(rf"\b{re.escape(fn_name)}\(([^()]*)\)", orig_ln)
+                if m_call and f"{kw}=" not in m_call.group(1):
+                    inner = m_call.group(1).strip()
+                    new_inner = f"{inner}, {kw}={val_s}" if inner else f"{kw}={val_s}"
+                    cand_ln = orig_ln[: m_call.start(1)] + new_inner + orig_ln[m_call.end(1) :]
+                    _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"kwarg:{fn_name}+={kw}@L{idx}", 2.2 + math.log1p(cnt))
+
+            # 4. Operator rewrites
+            for old_o, new_o, cnt in op_pairs:
+                if f" {old_o} " in orig_ln:
+                    cand_ln = orig_ln.replace(f" {old_o} ", f" {new_o} ", 1)
+                    _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"op:{old_o}->{new_o}@L{idx}", 1.2 + math.log1p(cnt))
+
+            # 5. Defensive guard insertion using variables actually on this line
+            line_vars = [v for v in re.findall(r"\b([a-z_][a-z0-9_]*)\b", stripped) if v not in _STOP_TOKENS and v not in ("if", "for", "in", "is", "not", "or", "and", "len", "range")]
+            for v in dict.fromkeys(line_vars[:3]):
+                if f"{v} is None" not in stripped and stripped.startswith(("return ", f"{v}.", f"{v}[")):
+                    guard_block = [f"{indent}if {v} is None:\n", f"{indent}    return None\n", orig_ln]
+                    _try_emit("".join(lines[: idx - 1] + guard_block + lines[idx:]), f"guard_none:{v}@L{idx}", 1.6)
+                    guard_empty = [f"{indent}if not {v}:\n", f"{indent}    return {v}\n", orig_ln]
+                    _try_emit("".join(lines[: idx - 1] + guard_empty + lines[idx:]), f"guard_empty:{v}@L{idx}", 1.3)
+
+            # 6. Exact integer & symbolic range off-by-one (`+ 1` / `- 1`)
+            if "range(" in orig_ln or "[" in orig_ln or stripped.startswith("return "):
+                for m_num in re.finditer(r"(?<![A-Za-z0-9_])(\d+)(?![A-Za-z0-9_])", orig_ln):
+                    nv = int(m_num.group(1))
+                    for delta in (1, -1):
+                        if nv + delta >= 0:
+                            cand_ln = orig_ln[: m_num.start(1)] + str(nv + delta) + orig_ln[m_num.end(1) :]
+                            _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"const:{nv}->{nv+delta}@L{idx}", 1.0)
+                for m_rng in re.finditer(r"range\(([^()]*,\s*)?([a-z_][a-z0-9_]*)\)", orig_ln):
+                    prefix = m_rng.group(1) or ""
+                    bound_v = m_rng.group(2)
+                    for expr_new in (f"{bound_v} + 1", f"{bound_v} - 1"):
+                        cand_ln = orig_ln[: m_rng.start()] + f"range({prefix}{expr_new})" + orig_ln[m_rng.end() :]
+                        _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"range_bound:{bound_v}->{expr_new}@L{idx}", 1.4)
+
+            # 7. Boolean literal flip
+            if "True" in orig_ln:
+                _try_emit("".join(lines[: idx - 1] + [orig_ln.replace("True", "False", 1)] + lines[idx:]), f"bool:T->F@L{idx}", 1.1)
+            elif "False" in orig_ln:
+                _try_emit("".join(lines[: idx - 1] + [orig_ln.replace("False", "True", 1)] + lines[idx:]), f"bool:F->T@L{idx}", 1.1)
+
+            # 8. Symmetric Python stdlib method duals (split/rsplit, find/rfind, strip/lstrip/rstrip, ...)
+            _stdlib_duals = (
+                ("split", "rsplit"), ("rsplit", "split"),
+                ("find", "rfind"), ("rfind", "find"),
+                ("index", "rindex"), ("rindex", "index"),
+                ("strip", "lstrip"), ("strip", "rstrip"), ("lstrip", "rstrip"), ("rstrip", "lstrip"),
+                ("startswith", "endswith"), ("endswith", "startswith"),
+                ("lower", "upper"), ("upper", "lower"),
+                ("min", "max"), ("max", "min"),
+                ("all", "any"), ("any", "all"),
+                ("pop", "popleft"), ("keys", "values"), ("values", "items"),
+            )
+            for m_old, m_new in _stdlib_duals:
+                pat_d = rf"\.{m_old}\s*\(" if m_old not in ("min", "max", "all", "any") else rf"\b{m_old}\s*\("
+                if re.search(pat_d, orig_ln):
+                    repl_d = f".{m_new}(" if m_old not in ("min", "max", "all", "any") else f"{m_new}("
+                    cand_ln = re.sub(pat_d, repl_d, orig_ln, count=1)
+                    _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"dual:{m_old}->{m_new}@L{idx}", 1.75)
+
+            # 9. Mined string / regex constant suffix rewrites (e.g. "$" -> "\\Z" learned from dev)
+            for (sb, sa), cnt in self.str_suffix_rewrites.most_common(16):
+                for quote in ('"', "'"):
+                    needle = sb + quote
+                    if needle in orig_ln:
+                        cand_ln = orig_ln.replace(needle, sa + quote, 1)
+                        _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"str_suffix:{sb!r}->{sa!r}@L{idx}", 2.1 + math.log1p(cnt))
+
+            # 10. Case-folding string comparison (`x != "UTF-8"` -> `x.lower() != "utf-8"`)
+            if self.casefold_rewrites > 0 or re.search(r'[!=]=\s*["\'][A-Z][A-Za-z0-9_-]*["\']', orig_ln):
+                m_cf = re.search(r'\b([a-z_][a-z0-9_.]*)\s*([!=]=)\s*(["\'])([A-Za-z0-9_-]+)\3', orig_ln)
+                if m_cf and m_cf.group(4) != m_cf.group(4).lower() and ".lower()" not in m_cf.group(1):
+                    v_expr, cop, qch, lit = m_cf.groups()
+                    repl = f"{v_expr}.lower() {cop} {qch}{lit.lower()}{qch}"
+                    cand_ln = orig_ln[: m_cf.start()] + repl + orig_ln[m_cf.end() :]
+                    _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"casefold:{v_expr}@L{idx}", 1.9)
+
+            # 11. AST BoolOp clause drop (`if A or B or C:` -> `if A or B:` / `if A and B:` -> `if A:`)
+            if stripped.startswith(("if ", "elif ")) and stripped.endswith(":") and (" or " in stripped or " and " in stripped):
+                kw_if = "if " if stripped.startswith("if ") else "elif "
+                cond_txt = stripped[len(kw_if):-1].strip()
+                try:
+                    cond_ast = ast.parse(cond_txt, mode="eval").body
+                    if isinstance(cond_ast, ast.BoolOp) and len(cond_ast.values) >= 2:
+                        joiner = " or " if isinstance(cond_ast.op, ast.Or) else " and "
+                        parts_s = [ast.unparse(v) for v in cond_ast.values]
+                        for drop_i in range(len(parts_s) - 1, -1, -1):
+                            kept_p = parts_s[:drop_i] + parts_s[drop_i + 1 :]
+                            cand_ln = f"{indent}{kw_if}{joiner.join(kept_p)}:\n"
+                            _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"boolop_drop:{drop_i}@L{idx}", 1.85)
+                except SyntaxError:
+                    pass
+
+            # 12. Statement deletion (when mined or redundant)
+            if not stripped.endswith(":") and not stripped.startswith(("def ", "class ", "return ")):
+                _try_emit("".join(lines[: idx - 1] + lines[idx:]), f"delete@L{idx}", 0.5)
+
+        # 13. Enclosing AST scope plastic surgery: sibling entry guards + attr unwrap + class qualifier
+        if len(valid_out) < max_candidates:
+            try:
+                src_tree = ast.parse(before_src)
+            except SyntaxError:
+                src_tree = None
+            if src_tree is not None:
+                # Attach enclosing class/function for targeted lines
+                visited_fns: Set[Tuple[str, int]] = set()
+                for node in ast.walk(src_tree):
+                    if isinstance(node, ast.ClassDef):
+                        cname = node.name
+                        cls_targets = [ln for ln in sorted(line_set) if node.lineno <= ln <= (node.end_lineno or node.lineno)]
+                        if cls_targets:
+                            new_ls = list(lines)
+                            changed_any = False
+                            for ln in cls_targets:
+                                ol = new_ls[ln - 1]
+                                nl = ol.replace("self.__class__.", f"{cname}.").replace("cls.__dict__", f"{cname}.__dict__")
+                                if nl != ol:
+                                    new_ls[ln - 1] = nl
+                                    changed_any = True
+                            if changed_any:
+                                _try_emit("".join(new_ls), f"class_qual->{cname}", 2.0)
+                    elif isinstance(node, ast.FunctionDef):
+                        f_lo, f_hi = node.lineno, (node.end_lineno or node.lineno)
+                        if not any(f_lo <= ln <= f_hi for ln in line_set):
+                            continue
+                        fkey = (node.name, f_lo)
+                        if fkey in visited_fns:
+                            continue
+                        visited_fns.add(fkey)
+                        # Sibling entry-guard plastic surgery (Barr et al.)
+                        body = node.body
+                        if body:
+                            has_doc = isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str)
+                            ins_stmt = body[1] if (has_doc and len(body) > 1) else body[0]
+                            ins_idx = (ins_stmt.lineno - 1) if ins_stmt is not body[0] else (body[0].end_lineno if has_doc else body[0].lineno - 1)
+                            fn_indent_ln = lines[body[0].lineno - 1] if 0 <= body[0].lineno - 1 < len(lines) else "    "
+                            fn_indent = fn_indent_ln[: len(fn_indent_ln) - len(fn_indent_ln.lstrip())]
+                            # Avoid redundant re-insertion if guard already starts the function
+                            existing_head = "".join(lines[ins_idx : ins_idx + 6])
+                            for guard_blk, g_score, donor in self.mine_sibling_entry_guards(before_src, node, repo=repo, max_guards=8):
+                                if guard_blk.splitlines()[0].strip() in existing_head:
+                                    continue
+                                indented = [f"{fn_indent}{gl}\n" if gl.strip() else "\n" for gl in guard_blk.splitlines()] + ["\n"]
+                                _try_emit(
+                                    "".join(lines[:ins_idx] + indented + lines[ins_idx:]),
+                                    f"sibling_guard:{donor}->{node.name}@L{ins_idx+1}",
+                                    g_score,
+                                )
+                        # In-scope attribute unwrap (`obj.attr` -> `attr` when `attr` is a local/param)
+                        local_names = {a.arg for a in node.args.args + node.args.kwonlyargs}
+                        for sub in ast.walk(node):
+                            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                                local_names.add(sub.id)
+                        for ln in sorted(line_set):
+                            if f_lo <= ln <= f_hi:
+                                ol = lines[ln - 1]
+                                for m_at in re.finditer(r"\b([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\b", ol):
+                                    obj_n, attr_n = m_at.groups()
+                                    if obj_n != "self" and attr_n in local_names:
+                                        nl = ol[: m_at.start()] + attr_n + ol[m_at.end() :]
+                                        _try_emit("".join(lines[: ln - 1] + [nl] + lines[ln:]), f"unwrap_attr:{obj_n}.{attr_n}->{attr_n}@L{ln}", 1.7)
+
+        # 14. Coordinated multi-hunk propagation when multiple lines are targeted
+        if len(line_set) >= 2 and len(valid_out) < max_candidates:
+            t_sorted = [i for i in sorted(line_set) if 1 <= i <= len(lines)]
+            for (sb, sa), cnt in self.str_suffix_rewrites.most_common(8):
+                for quote in ('"', "'"):
+                    needle = sb + quote
+                    if sum(1 for i in t_sorted if needle in lines[i - 1]) >= 2:
+                        nls = list(lines)
+                        for i in t_sorted:
+                            nls[i - 1] = nls[i - 1].replace(needle, sa + quote)
+                        _try_emit("".join(nls), f"multihunk_str:{sb!r}->{sa!r}", 2.4 + math.log1p(cnt))
+            for (old_m, new_m), cnt in self.method_rewrites.most_common(12):
+                pat = rf"\b{re.escape(old_m)}\s*\("
+                if sum(1 for i in t_sorted if re.search(pat, lines[i - 1])) >= 2:
+                    nls = list(lines)
+                    for i in t_sorted:
+                        nls[i - 1] = re.sub(pat, f"{new_m}(", nls[i - 1])
+                    _try_emit("".join(nls), f"multihunk_call:{old_m}->{new_m}", 2.4 + math.log1p(cnt))
+
+        valid_out.sort(key=lambda x: -x[2])
+        return valid_out[:max_candidates]
+
+
+# ===========================================================================
+# 3. CHOMPY Conditional Guard Induction (FMCAD 2026)
+# ===========================================================================
+
+def induce_conditional_guard(
+    passing_envs: Sequence[Dict[str, Any]],
+    failing_envs: Sequence[Dict[str, Any]],
+) -> Optional[Tuple[str, Callable[[Dict[str, Any]], bool]]]:
+    """Induce the smallest Python boolean guard `P(env)` that is True on ALL
+    `failing_envs` and False on ALL `passing_envs` (exact implication split).
+    """
+    if not passing_envs or not failing_envs:
+        return None
+    common_vars = sorted(set(failing_envs[0].keys()) & set.intersection(*(set(e.keys()) for e in passing_envs + failing_envs)))
+    atoms: List[Tuple[str, Callable[[Dict[str, Any]], bool]]] = []
+
+    for v in common_vars:
+        atoms.append((f"{v} is None", lambda e, _v=v: e[_v] is None))
+        atoms.append((f"{v} is not None", lambda e, _v=v: e[_v] is not None))
+        atoms.append((f"not {v}", lambda e, _v=v: not bool(e[_v])))
+        atoms.append((f"bool({v})", lambda e, _v=v: bool(e[_v])))
+        vals = [e[v] for e in passing_envs + failing_envs]
+        if all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in vals):
+            thresholds = sorted(set(vals) | {0, 1, -1})
+            for t in thresholds[:12]:
+                atoms.append((f"{v} == {t}", lambda e, _v=v, _t=t: e[_v] == _t))
+                atoms.append((f"{v} < {t}", lambda e, _v=v, _t=t: e[_v] < _t))
+                atoms.append((f"{v} <= {t}", lambda e, _v=v, _t=t: e[_v] <= _t))
+                atoms.append((f"{v} > {t}", lambda e, _v=v, _t=t: e[_v] > _t))
+                atoms.append((f"{v} >= {t}", lambda e, _v=v, _t=t: e[_v] >= _t))
+            atoms.append((f"{v} % 2 == 0", lambda e, _v=v: e[_v] % 2 == 0))
+            atoms.append((f"{v} % 2 == 1", lambda e, _v=v: e[_v] % 2 == 1))
+        if all(hasattr(x, "__len__") for x in vals if x is not None):
+            atoms.append((f"len({v}) == 0", lambda e, _v=v: e[_v] is not None and len(e[_v]) == 0))
+            atoms.append((f"len({v}) == 1", lambda e, _v=v: e[_v] is not None and len(e[_v]) == 1))
+        types = sorted({type(x).__name__ for x in vals if x is not None})
+        if len(types) > 1:
+            for tn in types:
+                atoms.append((f"type({v}).__name__ == {tn!r}", lambda e, _v=v, _tn=tn: type(e[_v]).__name__ == _tn))
+
+    # Binary variable relations (e.g. a < b, a == b, a > b)
+    for i in range(len(common_vars)):
+        for j in range(i + 1, len(common_vars)):
+            u, w = common_vars[i], common_vars[j]
+            uv = [e[u] for e in passing_envs + failing_envs]
+            wv = [e[w] for e in passing_envs + failing_envs]
+            if all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in uv + wv):
+                atoms.append((f"{u} == {w}", lambda e, _u=u, _w=w: e[_u] == e[_w]))
+                atoms.append((f"{u} < {w}", lambda e, _u=u, _w=w: e[_u] < e[_w]))
+                atoms.append((f"{u} > {w}", lambda e, _u=u, _w=w: e[_u] > e[_w]))
+                atoms.append((f"{u} <= {w}", lambda e, _u=u, _w=w: e[_u] <= e[_w]))
+                atoms.append((f"{u} >= {w}", lambda e, _u=u, _w=w: e[_u] >= e[_w]))
+
+    # 1. Single atomic predicate
+    for label, fn in atoms:
+        try:
+            if all(fn(e) for e in failing_envs) and not any(fn(e) for e in passing_envs):
+                return label, fn
+        except Exception:
+            continue
+
+    # 2. Pairwise conjunction (a and b) covering all failing and 0 passing
+    superset = []
+    for label, fn in atoms:
+        try:
+            if all(fn(e) for e in failing_envs):
+                p_mask = tuple(bool(fn(e)) for e in passing_envs)
+                superset.append((label, fn, p_mask))
+        except Exception:
+            continue
+    for i in range(len(superset)):
+        la, fa, ma = superset[i]
+        for j in range(i + 1, len(superset)):
+            lb, fb, mb = superset[j]
+            if not any(a and b for a, b in zip(ma, mb)):
+                return f"({la}) and ({lb})", (lambda e, _fa=fa, _fb=fb: _fa(e) and _fb(e))
+    return None
+
+
+# ===========================================================================
+# 4. COGS Observational E-Graph (FMCAD 2026) with C-Accelerated `cvec` Hash
+# ===========================================================================
+
+@dataclass
+class ObsTerm:
+    expr: str
+    size: int
+    fn: Callable[[Dict[str, Any]], Any]
+    cvec: Tuple[Any, ...]
+
+
+class ObsEGraph:
+    """Observation-based E-Graph with counterexample e-class splitting (COGS).
+
+    Deduplicates bottom-up enumerated expressions in O(1) by C-hashed `cvec`
+    (output tuple over active concrete inputs). When a new counterexample splits
+    an e-class, only divergent representatives are split cleanly.
+    """
+
+    def __init__(self, examples: Sequence[Tuple[Dict[str, Any], Any]]) -> None:
+        self.examples: List[Tuple[Dict[str, Any], Any]] = list(examples)
+        self.classes: Dict[Tuple[Any, ...], ObsTerm] = {}
+        self.all_members: Dict[Tuple[Any, ...], List[ObsTerm]] = defaultdict(list)
+
+    def _eval_vec(self, fn: Callable[[Dict[str, Any]], Any]) -> Optional[Tuple[Any, ...]]:
+        out = []
+        for env, _ in self.examples:
+            try:
+                v = fn(env)
+                if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+                    return None
+                if isinstance(v, int) and abs(v) > 10**12:
+                    return None
+                out.append(v)
+            except Exception:
+                return None
+        return tuple(out)
+
+    def add(self, expr: str, size: int, fn: Callable[[Dict[str, Any]], Any]) -> bool:
+        cv = self._eval_vec(fn)
+        if cv is None:
+            return False
+        term = ObsTerm(expr, size, fn, cv)
+        self.all_members[cv].append(term)
+        prev = self.classes.get(cv)
+        if prev is None or size < prev.size:
+            self.classes[cv] = term
+            return prev is None
+        return False
+
+    def split_on_counterexample(self, env: Dict[str, Any], expected: Any) -> int:
+        """Add a counterexample and split any e-classes whose members diverge on it."""
+        self.examples.append((env, expected))
+        new_classes: Dict[Tuple[Any, ...], ObsTerm] = {}
+        new_members: Dict[Tuple[Any, ...], List[ObsTerm]] = defaultdict(list)
+        splits = 0
+        for old_cv, members in self.all_members.items():
+            sub_keys: Set[Tuple[Any, ...]] = set()
+            for m in members:
+                try:
+                    nv = m.fn(env)
+                except Exception:
+                    continue
+                ncv = old_cv + (nv,)
+                sub_keys.add(ncv)
+                mt = ObsTerm(m.expr, m.size, m.fn, ncv)
+                new_members[ncv].append(mt)
+                cur = new_classes.get(ncv)
+                if cur is None or mt.size < cur.size:
+                    new_classes[ncv] = mt
+            if len(sub_keys) > 1:
+                splits += len(sub_keys) - 1
+        self.classes = new_classes
+        self.all_members = new_members
+        return splits
+
+    def cvec_hashes_int(self) -> List[int]:
+        """Compute 64-bit C-accelerated FNV-1a hashes of all integer cvecs."""
+        int_vecs = [
+            [int(x) for x in cv]
+            for cv in self.classes
+            if all(isinstance(x, int) and not isinstance(x, bool) for x in cv)
+        ]
+        return batch_cvec_hash64(int_vecs) if int_vecs else []
+
+    def synthesize_int_expr(
+        self,
+        var_names: Sequence[str],
+        constants: Sequence[int] = (0, 1, 2, -1),
+        max_depth: int = 3,
+        max_classes: int = 1500,
+        allow_conditional: bool = True,
+    ) -> Optional[str]:
+        """Bottom-up observational equivalence synthesis (+ CHOMPY `a if cond else b`)."""
+        target = tuple(y for _, y in self.examples)
+        # Depth 0: variables & constants
+        for v in var_names:
+            self.add(v, 1, lambda e, _v=v: e[_v])
+        for c in constants:
+            self.add(str(c), 1, lambda e, _c=c: _c)
+        if target in self.classes:
+            return self.classes[target].expr
+
+        bin_ops = [
+            ("+", lambda a, b: a + b, True),
+            ("-", lambda a, b: a - b, False),
+            ("*", lambda a, b: a * b, True),
+            ("//", lambda a, b: a // b if b != 0 else 1 / 0, False),
+            ("%", lambda a, b: a % b if b != 0 else 1 / 0, False),
+            ("max", max, True),
+            ("min", min, True),
+        ]
+        un_ops = [
+            ("abs", abs),
+            ("-", lambda a: -a),
+        ]
+
+        for _ in range(max_depth):
+            reps = sorted(self.classes.values(), key=lambda t: t.size)[:90]
+            for t in reps:
+                for uname, ufn in un_ops:
+                    expr = f"{uname}({t.expr})" if uname != "-" else f"(-({t.expr}))"
+                    self.add(expr, t.size + 1, lambda e, _f=t.fn, _u=ufn: _u(_f(e)))
+                    if target in self.classes:
+                        return self.classes[target].expr
+            for i, a in enumerate(reps):
+                if len(self.classes) >= max_classes:
+                    break
+                for j, b in enumerate(reps):
+                    if len(self.classes) >= max_classes:
+                        break
+                    for oname, ofn, comm in bin_ops:
+                        if comm and j < i:
+                            continue
+                        expr = f"{oname}({a.expr}, {b.expr})" if oname in ("max", "min") else f"({a.expr} {oname} {b.expr})"
+                        self.add(expr, a.size + b.size + 1, lambda e, _fa=a.fn, _fb=b.fn, _o=ofn: _o(_fa(e), _fb(e)))
+                        if target in self.classes:
+                            return self.classes[target].expr
+
+        # CHOMPY conditional synthesis: combine two partial terms via minimal separating guard!
+        if allow_conditional and len(self.examples) >= 2:
+            reps = sorted(self.classes.values(), key=lambda t: t.size)[:120]
+            n_ex = len(self.examples)
+            for i, t1 in enumerate(reps):
+                m1 = [k for k in range(n_ex) if t1.cvec[k] == target[k]]
+                if not m1 or len(m1) == n_ex:
+                    continue
+                rem = [k for k in range(n_ex) if k not in set(m1)]
+                for t2 in reps[i + 1 :]:
+                    if all(t2.cvec[k] == target[k] for k in rem):
+                        pass_envs = [self.examples[k][0] for k in m1]
+                        fail_envs = [self.examples[k][0] for k in rem]
+                        g = induce_conditional_guard(pass_envs, fail_envs)
+                        if g is not None:
+                            return f"({t2.expr} if {g[0]} else {t1.expr})"
+        return None
+
+
+# ===========================================================================
+# 5. POSIX `os.fork()` Copy-on-Write Sub-Millisecond Test Zygote
+# ===========================================================================
+
+class CoWTestZygote:
+    """Execute candidate Python patch tests inside an isolated `os.fork()` child.
+
+    Parent pre-loads shared environment once; each child inherits pages via
+    kernel copy-on-write and exits with `os._exit()` without touching parent state.
+    Falls back to in-process exec with strict namespace isolation if `fork` is absent.
+    """
+
+    def run_candidate(
+        self,
+        candidate_src: str,
+        test_fn: Callable[[Dict[str, Any]], Tuple[bool, str]],
+        timeout_sec: float = 2.0,
+    ) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        if not hasattr(os, "fork"):
+            return self._run_inproc(candidate_src, test_fn, t0)
+
+        r_fd, w_fd = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(r_fd)
+            try:
+                signal.alarm(max(1, int(math.ceil(timeout_sec))))
+            except Exception:
+                pass
+            payload = {"passed": False, "detail": "unknown"}
+            try:
+                ns: Dict[str, Any] = {"__name__": "__cow_candidate__"}
+                exec(compile(candidate_src, "<cow_candidate>", "exec"), ns)
+                ok, detail = test_fn(ns)
+                payload = {"passed": bool(ok), "detail": str(detail)[:400]}
+            except BaseException as exc:
+                payload = {"passed": False, "detail": f"{type(exc).__name__}: {exc}"[:400]}
+            try:
+                data = json.dumps(payload).encode("utf-8")
+                os.write(w_fd, data)
+            except Exception:
+                pass
+            finally:
+                try:
+                    os.close(w_fd)
+                except Exception:
+                    pass
+                os._exit(0)
+
+        # Parent
+        os.close(w_fd)
+        chunks: List[bytes] = []
+        deadline = time.perf_counter() + timeout_sec + 0.5
+        timed_out = False
+        try:
+            while True:
+                wpid, status = os.waitpid(pid, os.WNOHANG)
+                if wpid == pid:
+                    break
+                if time.perf_counter() > deadline:
+                    timed_out = True
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                        os.waitpid(pid, 0)
+                    except Exception:
+                        pass
+                    break
+                time.sleep(0.0005)
+            while True:
+                b = os.read(r_fd, 4096)
+                if not b:
+                    break
+                chunks.append(b)
+        finally:
+            os.close(r_fd)
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        if timed_out:
+            return {"passed": False, "detail": "timeout", "elapsed_ms": elapsed_ms, "mode": "cow_fork"}
+        raw = b"".join(chunks).decode("utf-8", errors="ignore").strip()
+        if not raw:
+            return {"passed": False, "detail": "child_exited_empty", "elapsed_ms": elapsed_ms, "mode": "cow_fork"}
+        try:
+            obj = json.loads(raw)
+            obj["elapsed_ms"] = elapsed_ms
+            obj["mode"] = "cow_fork"
+            return obj
+        except Exception:
+            return {"passed": False, "detail": raw[:200], "elapsed_ms": elapsed_ms, "mode": "cow_fork"}
+
+    @staticmethod
+    def _run_inproc(candidate_src: str, test_fn: Callable[[Dict[str, Any]], Tuple[bool, str]], t0: float) -> Dict[str, Any]:
+        try:
+            ns: Dict[str, Any] = {"__name__": "__cow_candidate__"}
+            exec(compile(candidate_src, "<cow_candidate>", "exec"), ns)
+            ok, detail = test_fn(ns)
+            return {"passed": bool(ok), "detail": str(detail)[:400], "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "mode": "inproc"}
+        except BaseException as exc:
+            return {"passed": False, "detail": f"{type(exc).__name__}: {exc}"[:400], "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "mode": "inproc"}
+
+
+# ===========================================================================
+# 6. Multi-Hop AST Import & Call-Graph Test Slicer
+# ===========================================================================
+
+def slice_neighbor_tests_v2(repo_root: Union[str, Path], changed_files: Sequence[str], max_hops: int = 2) -> List[str]:
+    """Return test files reachable within `max_hops` of `changed_files` in the
+    reverse-import & symbol-mention graph."""
+    root = Path(repo_root)
+    graph = RepoSymbolGraph.from_directory(root)
+    norm_changed: Set[str] = set()
+    bare_stems: Set[str] = set()
+    for cf in changed_files:
+        cf_norm = str(cf).replace("\\", "/")
+        bare_stems.add(Path(cf_norm).stem)
+        p = Path(cf)
+        try:
+            rel = p.resolve().relative_to(root.resolve()).as_posix()
+            if rel in graph.files:
+                norm_changed.add(rel)
+                continue
+        except Exception:
+            pass
+        if cf_norm in graph.files:
+            norm_changed.add(cf_norm)
+        else:
+            for fp in graph.files:
+                if fp.endswith(cf_norm) or Path(fp).stem == Path(cf_norm).stem:
+                    norm_changed.add(fp)
+
+    frontier = set(norm_changed)
+    visited = set(norm_changed)
+    for _ in range(max_hops):
+        nxt: Set[str] = set()
+        for f in frontier:
+            nxt |= graph.reverse_imports.get(f, set())
+        nxt -= visited
+        visited |= nxt
+        frontier = nxt
+
+    changed_syms: Set[str] = set(bare_stems)
+    for f in norm_changed:
+        for eid in graph.by_file.get(f, ()):
+            e = graph.symbols[eid]
+            if len(e.name) >= 3:
+                changed_syms.add(e.name)
+
+    selected: Set[str] = set()
+    for fp, src in graph.files.items():
+        name = Path(fp).name
+        is_test = name.startswith("test_") or name.endswith("_test.py") or "/tests/" in f"/{fp}"
+        if not is_test:
+            continue
+        if fp in visited:
+            selected.add(fp)
+            continue
+        for sym in changed_syms:
+            if sym in src:
+                selected.add(fp)
+                break
+    return sorted(selected)
+
+
+def closed_loop_repair_file(
+    before_src: str,
+    test_fn: Callable[[Dict[str, Any]], Tuple[bool, str]],
+    *,
+    miner: Optional[GetafixASTMiner] = None,
+    target_lines: Optional[Sequence[int]] = None,
+    repo: Optional[RepoSymbolGraph] = None,
+    max_candidates: int = 80,
+    use_cow: bool = True,
+) -> Dict[str, Any]:
+    """End-to-end closed-loop single/multi-site repair using Getafix + JitRL + CoW zygote."""
+    m = miner if miner is not None else GetafixASTMiner()
+    zygote = CoWTestZygote()
+    cands = m.generate_candidates(before_src, target_lines=target_lines, repo=repo, max_candidates=max_candidates)
+    tested = 0
+    for cand_src, rule_desc, prior in cands:
+        tested += 1
+        res = zygote.run_candidate(cand_src, test_fn) if use_cow else zygote._run_inproc(cand_src, test_fn, time.perf_counter())
+        if res["passed"]:
+            m.advantage.observe("swe_patch", rule_desc, 1.0)
+            diff = "".join(difflib.unified_diff(
+                before_src.splitlines(keepends=True),
+                cand_src.splitlines(keepends=True),
+                fromfile="before.py",
+                tofile="after.py",
+            ))
+            return {
+                "repaired": True,
+                "source": cand_src,
+                "rule": rule_desc,
+                "prior": round(prior, 3),
+                "tested": tested,
+                "diff": diff,
+                "elapsed_ms": res["elapsed_ms"],
+                "mode": res["mode"],
+            }
+        m.advantage.observe("swe_patch", rule_desc, 0.0)
+    return {"repaired": False, "tested": tested, "source": before_src}
