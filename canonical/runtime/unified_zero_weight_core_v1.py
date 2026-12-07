@@ -714,19 +714,24 @@ def _collect_subterms_single_pass(
     max_bucket: int = 20,
     heads: Optional[set[Any]] = None,
     size_map: Optional[Dict[Term, int]] = None,
+    head_arities: Optional[set[Tuple[Any, int]]] = None,
 ) -> int:
-    """Single-pass bottom-up subterm collector recording sizes & head symbols."""
+    """Single-pass bottom-up subterm collector recording sizes, head symbols & `(head, arity)`."""
     if type(root) is not tuple or not root:
         return 1
     head = root[0]
+    ln = len(root)
     if heads is not None:
         heads.add(head)
+    if head_arities is not None:
+        head_arities.add((head, ln))
     sz = 1
-    ln = len(root)
     for i in range(1, ln):
         c = root[i]
         if type(c) is tuple:
-            sz += _collect_subterms_single_pass(c, min_size, exact_counts, buckets, max_bucket, heads, size_map)
+            sz += _collect_subterms_single_pass(
+                c, min_size, exact_counts, buckets, max_bucket, heads, size_map, head_arities
+            )
         else:
             sz += 1
     if sz >= min_size:
@@ -781,14 +786,6 @@ def estitch_compress_corpus(
     m_skel_ver: Dict[Tuple[Any, ...], int] = {}
     m_skel_cache: Dict[Tuple[Any, ...], Tuple[int, List[Tuple[int, int, Term, int]]]] = {}
 
-    def _collect_ha(node: Term, out_ha: set[Tuple[Any, int]]) -> None:
-        if type(node) is tuple and node:
-            out_ha.add((node[0], len(node)))
-            for ci in range(1, len(node)):
-                ch = node[ci]
-                if type(ch) is tuple and ch:
-                    _collect_ha(ch, out_ha)
-
     def _index_tree(
         ti: int, node: Term
     ) -> Tuple[int, Counter[Term], Dict[Tuple[Any, ...], List[Term]], set[Any], set[Tuple[Any, int]]]:
@@ -796,8 +793,7 @@ def estitch_compress_corpus(
         tb: Dict[Tuple[Any, ...], List[Term]] = {}
         th: set[Any] = set()
         tha: set[Tuple[Any, int]] = set()
-        sz = _collect_subterms_single_pass(node, min_pattern_nodes, tc, tb, 20, th, size_map)
-        _collect_ha(node, tha)
+        sz = _collect_subterms_single_pass(node, min_pattern_nodes, tc, tb, 20, th, size_map, tha)
         return sz, tc, tb, th, tha
 
     for ti, root in enumerate(current):
@@ -5838,6 +5834,61 @@ class UnifiedZeroWeightCoreV1:
         from canonical.runtime.bound_capabilities.python_counterfactual_spec_repair_v1 import generate_terms
 
         return generate_terms(site, names, consts, attrs, ops, max_terms=max_terms)
+
+    def solve_grid_world_with_tycho(
+        self,
+        env_step: Callable[[str], Tuple[Any, bool, Dict[str, Any]]],
+        initial_frame: Any,
+        available_actions: Sequence[str],
+        *,
+        goals: Optional[Dict[Any, Tuple[int, int]]] = None,
+        max_steps: int = 80,
+        color_tolerance: int = 0,
+        level_idx: int = 0,
+    ) -> Dict[str, Any]:
+        """Phase AJ4 live hot-loop wrapper: runs `solve_grid_world_autonomous`, records every observed
+        transition into a `TychoProgrammaticWorldModel`, runs exact replay verification (`verify_replay_triggers`),
+        and rebuilds deterministically if triggered (leaves `_zw_hcu_autonomous.py` untouched)."""
+        wm = self.create_tycho_world_model()
+        trajectory: List[Dict[str, Any]] = []
+        cur_frame = [initial_frame]
+
+        def _wrapped_step(action: str) -> Tuple[Any, bool, Dict[str, Any]]:
+            nxt, done, info = env_step(action)
+            oc = "level_complete" if (done and bool((info or {}).get("won", True))) else ("game_over" if done else "ongoing")
+            if isinstance(cur_frame[0], (list, tuple)) and isinstance(nxt, (list, tuple)) and cur_frame[0] and nxt:
+                if isinstance(cur_frame[0][0], (list, tuple)) and isinstance(nxt[0], (list, tuple)):
+                    wm.observe_transition(cur_frame[0], action, nxt, outcome=oc, level_idx=level_idx)
+                    trajectory.append({
+                        "prev": cur_frame[0], "action": action, "next": nxt,
+                        "outcome": oc, "level_idx": level_idx,
+                    })
+            cur_frame[0] = nxt
+            return nxt, done, info
+
+        out = dict(self.solve_grid_world_autonomous(
+            _wrapped_step,
+            initial_frame,
+            available_actions,
+            goals=goals,
+            max_steps=max_steps,
+            color_tolerance=color_tolerance,
+        ))
+        chk = wm.verify_replay_triggers(trajectory)
+        if chk["should_rebuild"]:
+            wm.rebuild()
+            chk = wm.verify_replay_triggers(trajectory)
+        out["tycho_verification"] = chk
+        out["tycho_rebuilds"] = wm.rebuilds
+        out["tycho_transitions"] = len(trajectory)
+        return out
+
+    @staticmethod
+    def run_verifier_falsification() -> Tuple[int, List[Tuple[str, str, str]]]:
+        """Phase AJ4 excavation: delegate to zero-regex `verifier_falsification_v1.run`."""
+        from canonical.runtime.verifier_falsification_v1 import run as _vf_run
+
+        return _vf_run()
 
     @staticmethod
     def run_terminal_repair_loop(

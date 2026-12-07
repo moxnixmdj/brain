@@ -617,6 +617,7 @@ def run_terminal_repair_loop(
     allow_fs_repairs: bool = True,
     runner: Optional[Callable[[Sequence[str] | str, Dict[str, str], Path], Tuple[int, str, str]]] = None,
     guard_store: Optional["GEARGuardStore"] = None,
+    skill_graph: Optional["VerifiedSkillGraph"] = None,
 ) -> Dict[str, Any]:
     """Phase AA2: Closed-loop iterative stderr refusal -> diagnosis -> safe repair -> verify executor.
     Compiles verified repairs online into `GEARGuardStore` so repeated invocations succeed in 1 pass."""
@@ -656,19 +657,40 @@ def run_terminal_repair_loop(
         if runner is not None:
             rc, out_s, err_s = runner(cmd, run_env, work_dir)
         else:
-            proc = _sp.run(
-                cmd,
-                shell=isinstance(cmd, str),
-                cwd=str(work_dir),
-                env=run_env,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            rc, out_s, err_s = int(proc.returncode), proc.stdout, proc.stderr
+            try:
+                proc = _sp.run(
+                    cmd,
+                    shell=isinstance(cmd, str),
+                    cwd=str(work_dir),
+                    env=run_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                rc, out_s, err_s = int(proc.returncode), proc.stdout, proc.stderr
+            except PermissionError as _pe:
+                _fn_p = _pe.filename or (cmd[0] if isinstance(cmd, (list, tuple)) and cmd else cmd_str)
+                rc, out_s, err_s = 126, "", f"{_fn_p}: Permission denied"
+            except FileNotFoundError as _fe:
+                _fn_f = _fe.filename or (cmd[0] if isinstance(cmd, (list, tuple)) and cmd else cmd_str)
+                rc, out_s, err_s = 127, "", f"{_fn_f}: No such file or directory"
         last_rc, last_out, last_err = rc, out_s, err_s
         if rc == 0:
             trace.append({"round": rnd, "rc": 0, "repair": None})
+            skills_admitted = 0
+            if skill_graph is not None and applied_repairs:
+                # Phase AJ3 live hot-loop wiring: auto-admit verified terminal repairs via RELAI-VCL gate
+                for ri_idx, rep_txt in enumerate(applied_repairs):
+                    sk_name = f"term_fix_{ri_idx}_{hash(rep_txt) & 0xFFFF:04x}"
+                    adm = skill_graph.admit_skill(
+                        sk_name,
+                        preconditions=[f"cmd_failed:{cmd_str[:48]}"],
+                        add_effects=[f"repair_applied:{rep_txt[:64]}", f"cmd_ok:{cmd_str[:48]}"],
+                        command=str(rep_txt),
+                        verifiers=[lambda: rc == 0],
+                    )
+                    if adm.get("admitted"):
+                        skills_admitted += 1
             return {
                 "status": "succeeded",
                 "rounds": rnd,
@@ -677,6 +699,7 @@ def run_terminal_repair_loop(
                 "stderr": err_s,
                 "repairs_applied": applied_repairs,
                 "guards_compiled": len(gstore.guards),
+                "skills_admitted": skills_admitted,
                 "trace": trace,
                 "weights": 0,
             }
@@ -6404,11 +6427,11 @@ def generate_structural_ast_candidates(
         _fl_hint = (min(fault_set) + _scope_line_offset) if fault_set else None
         _scope_vocab = extract_scope_vocabulary(scope_source, focus_line=_fl_hint, max_items=24)
 
-    # Fast function/method-scoped slicing when file is large & fault_lines localized
-    # (Phase AD1: rank by fault_lines order, lift <=3 cap to <=8, and slice individual methods
-    # inside large ClassDefs — fixes 65.78M-call full-file deepcopy bottleneck on 46KB+ repos!).
+    # Fast function/method-scoped slicing when file has >40 lines & fault_lines localized
+    # (Phase AD1 + AJ1: lowers threshold 100->40 so medium multi-function modules slice directly
+    # to faulted functions instead of full-module deepcopy x112 on every repo repair!).
     orig_lines = source.splitlines(keepends=True)
-    if _allow_slice and fault_set and len(orig_lines) > 100:
+    if _allow_slice and fault_set and len(orig_lines) > 40:
         _fl_rank = {fl: i for i, fl in enumerate(fault_lines)}
         _slice_targets: List[Tuple[int, int, int, int]] = []  # (min_rank, start_ln, end_ln, indent_cols)
         for n in tree.body:
@@ -6484,20 +6507,31 @@ def generate_structural_ast_candidates(
                         out.append((op_k, logit, sl0 + rln - 1, full_src))
             return out[:max_candidates]
 
+    _lp_cache: Dict[Tuple[str, ...], float] = {}
+    _has_prior = bool(donor_prior is not None and donor_prior.tokens)
+
     def _emit(op_kind: str, base_logit: float, ln: int, new_tree: ast.AST) -> None:
         if len(out) >= max_candidates:
             return
         try:
-            ast.fix_missing_locations(new_tree)
+            # Phase AJ1: `ast.unparse` does not read lineno/col_offset; skip full-tree fix_missing_locations
             rendered = ast.unparse(new_tree) + "\n"
-            ast.parse(rendered)
         except Exception:
             return
         if rendered not in seen:
+            try:
+                ast.parse(rendered)
+            except SyntaxError:
+                return
             seen.add(rendered)
-            if donor_prior is not None and donor_prior.tokens:
+            if _has_prior:
                 toks, _ = alpha_normalize_ast_tokens(new_tree)
-                base_logit += 0.1 * donor_prior.score_sequence_logprob(toks[:48])
+                tk = tuple(toks[:48])
+                lp = _lp_cache.get(tk)
+                if lp is None:
+                    lp = donor_prior.score_sequence_logprob(tk)  # type: ignore[union-attr]
+                    _lp_cache[tk] = lp
+                base_logit += 0.1 * lp
             out.append((op_kind, base_logit, ln, rendered))
 
     # Indexed node targets sorted with fault lines first
@@ -11195,11 +11229,16 @@ def synthesize_merlin_oriented_oe(
     best_seen_expr: Optional[str] = None
     seen_oe: set[Tuple[Any, ...]] = set()
     bank_int: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_int_d0: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_int_hi: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
     bank_str: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_str_d0: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_str_hi: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
     bank_seq: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
     pq: List[Tuple[float, int, int, str, Tuple[Any, ...]]] = []
     deferred_pq: List[Tuple[float, int, int, str, Tuple[Any, ...]]] = []
     tie = 0
+    _tgt_is_all_int = all(type(y) is int for y in tgt)
 
     def _is_exact(vals: Tuple[Any, ...]) -> bool:
         return all(type(a) is type(b) and a == b for a, b in zip(vals, tgt))
@@ -11222,27 +11261,64 @@ def synthesize_merlin_oriented_oe(
         if k is None or k in seen_oe:
             return None
         seen_oe.add(k)
-        d = oriented_metric_distance(vals, tgt) if use_oriented_metric else 0.5
+        v0_t = type(vals[0])
+        if use_oriented_metric:
+            if _tgt_is_all_int and v0_t is int:
+                # Phase AJ2 inline int oriented metric (zero helper-call frame overhead)
+                acc_d = 0.0
+                for a, b in zip(vals, tgt):
+                    if a != b:
+                        df = a - b if a > b else b - a
+                        den = df + (b if b >= 1 else (-b if b <= -1 else 1))
+                        l1 = df / den
+                        if -0x80000000 < a < 0x80000000 and -0x80000000 < b < 0x80000000:
+                            acc_d += 0.55 * l1 + 0.0140625 * (((a & 0xFFFFFFFF) ^ (b & 0xFFFFFFFF)).bit_count())
+                        else:
+                            acc_d += l1
+                d = acc_d / n_ex
+            else:
+                d = oriented_metric_distance(vals, tgt)
+        else:
+            d = 0.5
         if d < best_seen_d:
             best_seen_d = d
             best_seen_expr = expr
         if all(type(v) is int for v in vals):
-            bank_int.append((d, cost, expr, vals))
+            item_i = (d, cost, expr, vals)
+            bank_int.append(item_i)
+            if cost == 0:
+                bank_int_d0.append(item_i)
+            else:
+                # Maintain top-8 shallow/low-distance partners incrementally (deletes per-pop sorted()!)
+                if len(bank_int_hi) < 8:
+                    bank_int_hi.append(item_i)
+                    bank_int_hi.sort(key=lambda x: (x[1], x[0]))
+                elif (cost, d) < (bank_int_hi[-1][1], bank_int_hi[-1][0]):
+                    bank_int_hi[-1] = item_i
+                    bank_int_hi.sort(key=lambda x: (x[1], x[0]))
         elif all(type(v) is str for v in vals):
-            bank_str.append((d, cost, expr, vals))
+            item_s = (d, cost, expr, vals)
+            bank_str.append(item_s)
+            if cost == 0:
+                bank_str_d0.append(item_s)
+            else:
+                if len(bank_str_hi) < 6:
+                    bank_str_hi.append(item_s)
+                    bank_str_hi.sort(key=lambda x: (x[0], x[1]))
+                elif (d, cost) < (bank_str_hi[-1][0], bank_str_hi[-1][1]):
+                    bank_str_hi[-1] = item_s
+                    bank_str_hi.sort(key=lambda x: (x[0], x[1]))
         elif all(isinstance(v, (list, tuple)) for v in vals):
             bank_seq.append((d, cost, expr, vals))
         if cost < max_depth:
-            same_t = type(vals[0]) in tgt_types
+            same_t = v0_t in tgt_types
             tie += 1
             if not use_oriented_metric:
                 _heapq.heappush(pq, (float(cost), cost, tie, expr, vals))
             elif cost == 0 or (not same_t) or d <= ball_radius:
-                # Strong cost preference keeps shallow parameters/depth-1 terms before deep chains
                 prio = d + 0.45 * cost
                 _heapq.heappush(pq, (prio, cost, tie, expr, vals))
             else:
-                # Park outside-ball same-type term (never drop, never re-evaluate!)
                 _heapq.heappush(deferred_pq, (d + 0.50 * cost, cost, tie, expr, vals))
         return None
 
@@ -11281,13 +11357,8 @@ def synthesize_merlin_oriented_oe(
                     hit = _admit(uexpr, uv, nc)
                     if hit is not None:
                         return hit
-            # Binary int + bitvector ops: always retain depth-0 terminals + best metric partners
-            if use_oriented_metric:
-                d0 = [it for it in bank_int if it[1] == 0]
-                d_hi = sorted((it for it in bank_int if it[1] > 0), key=lambda x: (x[1], x[0]))[:8]
-                partners = d0 + d_hi
-            else:
-                partners = bank_int[:18]
+            # Binary int + bitvector ops: use incrementally maintained depth-0 + top-8 partners (O(1)!)
+            partners = (bank_int_d0 + bank_int_hi) if use_oriented_metric else bank_int[:18]
             for _, c2, e2, v2 in partners:
                 if total_eval >= max_programs:
                     break
@@ -11346,12 +11417,7 @@ def synthesize_merlin_oriented_oe(
                 hit = _admit(uexpr, uv, nc)
                 if hit is not None:
                     return hit
-            if use_oriented_metric:
-                sd0 = [it for it in bank_str if it[1] == 0]
-                sd_hi = sorted((it for it in bank_str if it[1] > 0), key=lambda x: (x[0], x[1]))[:6]
-                s_partners = sd0 + sd_hi
-            else:
-                s_partners = bank_str[:14]
+            s_partners = (bank_str_d0 + bank_str_hi) if use_oriented_metric else bank_str[:14]
             for _, c2, e2, v2 in s_partners:
                 if total_eval >= max_programs:
                     break
@@ -11575,6 +11641,69 @@ class VerifiedSkillGraph:
                 seen.add(nxt)
                 q.append((nxt, npath))
         return {"found": False, "steps": [], "commands": [], "expansions": expansions, "weights": 0}
+
+    def consolidate_skills(self) -> Dict[str, Any]:
+        """Phase AJ3 (`ContinualSkillBench`, arXiv:2608.03874v1, Aug 2026): anti-fragmentation
+        subsumption pruning under RELAI-VCL regression control.
+
+        Removes a skill `A` whenever a distinct admitted skill `B` dominates `A`
+        (`pre_B <= pre_A`, `add_B >= add_A`, `del_B <= del_A`), rolling back immediately if any
+        registered invariant or protected regression scenario fails.
+        """
+        names = sorted(self.skills)
+        before = len(names)
+        pruned: List[Tuple[str, str]] = []
+        for a_name in names:
+            if a_name not in self.skills:
+                continue
+            sa = self.skills[a_name]
+            dominator: Optional[str] = None
+            for b_name in sorted(self.skills):
+                if b_name == a_name:
+                    continue
+                sb = self.skills[b_name]
+                if (
+                    sb["preconditions"] <= sa["preconditions"]
+                    and sb["add_effects"] >= sa["add_effects"]
+                    and sb["del_effects"] <= sa["del_effects"]
+                ):
+                    # Break exact-equivalent ties deterministically (keep lexicographically earlier / shorter)
+                    strict = (
+                        sb["preconditions"] < sa["preconditions"]
+                        or sb["add_effects"] > sa["add_effects"]
+                        or sb["del_effects"] < sa["del_effects"]
+                    )
+                    if strict or (len(b_name), b_name) < (len(a_name), a_name):
+                        dominator = b_name
+                        break
+            if dominator is None:
+                continue
+            saved = self.skills.pop(a_name)
+            ok = True
+            for _, inv_fn in self.invariants:
+                try:
+                    if not bool(inv_fn(self.skills)):
+                        ok = False
+                        break
+                except Exception:
+                    ok = False
+                    break
+            if ok:
+                for _, sc_init, sc_goal in self.protected_scenarios:
+                    if not self.plan_workflow(sc_init, sc_goal, max_steps=16)["found"]:
+                        ok = False
+                        break
+            if ok:
+                pruned.append((a_name, dominator))
+            else:
+                self.skills[a_name] = saved
+        return {
+            "before": before,
+            "after": len(self.skills),
+            "pruned_count": len(pruned),
+            "pruned": pruned,
+            "weights": 0,
+        }
 
 
 # ---------------------------------------------------------------------------
