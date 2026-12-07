@@ -3869,8 +3869,31 @@ class BalancedTopDAG:
 
     @classmethod
     def compress(cls, root: Any) -> Dict[str, Any]:
-        raw_h = cls._tree_height(root)
-        raw_sz = cls._tree_size(root)
+        # Phase AO1: single-pass O(n) bottom-up subtree size & height memo (eliminates O(n^2) walk)
+        sizes: Dict[int, int] = {}
+        heights: Dict[int, int] = {}
+
+        def _measure(n: Any) -> Tuple[int, int]:
+            nid = id(n)
+            prev_s = sizes.get(nid)
+            if prev_s is not None:
+                return prev_s, heights[nid]
+            if not isinstance(n, tuple) or len(n) <= 1:
+                sizes[nid] = 1
+                heights[nid] = 1
+                return 1, 1
+            s = 1
+            mh = 0
+            for c in n[1:]:
+                cs, ch = _measure(c)
+                s += cs
+                if ch > mh:
+                    mh = ch
+            sizes[nid] = s
+            heights[nid] = 1 + mh
+            return s, 1 + mh
+
+        raw_sz, raw_h = _measure(root)
         memo: Dict[Any, int] = {}
         dag_nodes: List[Any] = []
         dag_depth: List[int] = []
@@ -3905,8 +3928,7 @@ class BalancedTopDAG:
             while isinstance(cur, tuple) and len(cur) > 1:
                 lbl = str(cur[0])
                 children = cur[1:]
-                sizes = [cls._tree_size(c) for c in children]
-                heavy_i = max(range(len(children)), key=lambda i: sizes[i])
+                heavy_i = max(range(len(children)), key=lambda i: sizes[id(children[i])])
                 side_ids: List[int] = []
                 for i, c in enumerate(children):
                     if i != heavy_i:
@@ -3927,6 +3949,189 @@ class BalancedTopDAG:
             "node_ratio": round(raw_sz / max(1, len(dag_nodes)), 3),
             "root_id": root_id,
         }
+
+    @staticmethod
+    def ast_to_tuple(node: Any, *, binarize_lists: bool = False) -> Tuple[Any, ...]:
+        """Convert a Python `ast.AST` into a canonical labeled ordered tuple tree.
+
+        When `binarize_lists=True`, encodes statement/argument lists as right-nested `CONS`
+        chains matching Lohrey-Reh-Sieber (arXiv:1712.05822) optimal Top-DAG compression.
+        """
+        import ast as _ast
+
+        if isinstance(node, _ast.AST):
+            ch: List[Any] = []
+            for fn, fv in _ast.iter_fields(node):
+                if isinstance(fv, _ast.AST):
+                    ch.append(BalancedTopDAG.ast_to_tuple(fv, binarize_lists=binarize_lists))
+                elif isinstance(fv, list):
+                    if fv:
+                        items = [BalancedTopDAG.ast_to_tuple(x, binarize_lists=binarize_lists) for x in fv]
+                        if binarize_lists and len(items) > 1:
+                            cur: Tuple[Any, ...] = items[-1]
+                            for it in reversed(items[:-1]):
+                                cur = (f"CONS:{fn}", it, cur)
+                            ch.append(cur)
+                        else:
+                            ch.append((f"LIST:{fn}",) + tuple(items))
+                elif fv is not None:
+                    ch.append((f"VAL:{fn}={type(fv).__name__}:{fv!r}",))
+            return (type(node).__name__,) + tuple(ch)
+        return (f"LIT:{node!r}",)
+
+    @classmethod
+    def compress_lossless(cls, root: Any) -> Dict[str, Any]:
+        """Linear-time O(n) weight-balanced lossless Top-DAG (Bille arXiv:1304.5702, Lohrey arXiv:1712.05822).
+
+        Records each heavy child's slot index `heavy_i` so `decompress(payload) == root` is
+        bit-exact lossless, and splits heavy chains by depth-weight (`1 << min(side_d, 20)`)
+        to minimize DAG height `O(log n)` even on skewed real ASTs.
+        """
+        import sys as _sys
+
+        old_lim = _sys.getrecursionlimit()
+        if old_lim < 12000:
+            _sys.setrecursionlimit(12000)
+        try:
+            sizes: Dict[int, int] = {}
+            heights: Dict[int, int] = {}
+            stack: List[Tuple[Any, bool]] = [(root, False)]
+            while stack:
+                cur, done = stack.pop()
+                cid = id(cur)
+                if cid in sizes:
+                    continue
+                if not isinstance(cur, tuple) or len(cur) <= 1:
+                    sizes[cid] = 1
+                    heights[cid] = 1
+                    continue
+                if not done:
+                    stack.append((cur, True))
+                    for ch_n in cur[1:]:
+                        if id(ch_n) not in sizes:
+                            stack.append((ch_n, False))
+                else:
+                    s = 1
+                    mh = 0
+                    for ch_n in cur[1:]:
+                        c_id = id(ch_n)
+                        s += sizes[c_id]
+                        ch_h = heights[c_id]
+                        if ch_h > mh:
+                            mh = ch_h
+                    sizes[cid] = s
+                    heights[cid] = 1 + mh
+
+            raw_sz = sizes[id(root)]
+            raw_h = heights[id(root)]
+            memo: Dict[Any, int] = {}
+            dag_nodes: List[Any] = []
+            dag_depth: List[int] = []
+
+            def _intern(spec: Any, d: int) -> int:
+                prev = memo.get(spec)
+                if prev is not None:
+                    return prev
+                nid = len(dag_nodes)
+                memo[spec] = nid
+                dag_nodes.append(spec)
+                dag_depth.append(d)
+                return nid
+
+            def _wbal(items: List[Tuple[str, Any, int, Tuple[int, ...]]], weights: List[int], lo: int, hi: int, total_w: int) -> int:
+                if hi - lo == 1:
+                    kind, lbl, hidx, side = items[lo]
+                    sd = max((dag_depth[s] for s in side), default=0)
+                    return _intern((kind, lbl, hidx, side), 1 + sd)
+                half = total_w >> 1
+                acc = 0
+                split = lo + 1
+                for k in range(lo, hi - 1):
+                    acc += weights[k]
+                    split = k + 1
+                    if acc >= half:
+                        break
+                lid = _wbal(items, weights, lo, split, acc)
+                rid = _wbal(items, weights, split, hi, total_w - acc)
+                return _intern(("vmerge", lid, rid), 1 + max(dag_depth[lid], dag_depth[rid]))
+
+            def _dec(node: Any) -> int:
+                if not isinstance(node, tuple) or len(node) <= 1:
+                    return _intern(("atom", node), 1)
+                chain: List[Tuple[str, Any, int, Tuple[int, ...]]] = []
+                wts: List[int] = []
+                tot_w = 0
+                cur: Any = node
+                while isinstance(cur, tuple) and len(cur) > 1:
+                    lbl = cur[0]
+                    children = cur[1:]
+                    heavy_i = max(range(len(children)), key=lambda i: sizes[id(children[i])])
+                    side_ids = tuple(_dec(c) for i, c in enumerate(children) if i != heavy_i)
+                    sd = max((dag_depth[s] for s in side_ids), default=0)
+                    w = 1 << (sd if sd < 20 else 20)
+                    chain.append(("seg", lbl, heavy_i, side_ids))
+                    wts.append(w)
+                    tot_w += w
+                    cur = children[heavy_i]
+                chain.append(("end", cur, 0, ()))
+                wts.append(1)
+                tot_w += 1
+                return _wbal(chain, wts, 0, len(chain), tot_w)
+
+            root_id = _dec(root)
+            comp_h = dag_depth[root_id]
+            return {
+                "raw_height": raw_h,
+                "compressed_height": comp_h,
+                "depth_collapse_k": round(raw_h / max(1, comp_h), 3),
+                "raw_nodes": raw_sz,
+                "dag_nodes": len(dag_nodes),
+                "node_ratio": round(raw_sz / max(1, len(dag_nodes)), 3),
+                "root_id": root_id,
+                "dag": dag_nodes,
+            }
+        finally:
+            if old_lim < 12000:
+                _sys.setrecursionlimit(old_lim)
+
+    @staticmethod
+    def decompress(payload: Mapping[str, Any]) -> Any:
+        """Exact lossless reconstruction from a `compress_lossless` payload."""
+        dag = payload["dag"]
+        root_id = int(payload["root_id"])
+        cache: Dict[int, Any] = {}
+
+        def _flatten(gid: int) -> List[Any]:
+            out: List[Any] = []
+            st = [gid]
+            while st:
+                cur_id = st.pop()
+                sp = dag[cur_id]
+                if sp[0] == "vmerge":
+                    st.append(sp[2])
+                    st.append(sp[1])
+                else:
+                    out.append(sp)
+            return out
+
+        def _un(gid: int) -> Any:
+            hit = cache.get(gid)
+            if hit is not None:
+                return hit
+            sp = dag[gid]
+            if sp[0] == "atom":
+                cache[gid] = sp[1]
+                return sp[1]
+            seq = _flatten(gid)
+            cur = seq[-1][1]
+            for _, lbl, hidx, side in reversed(seq[:-1]):
+                kids = [_un(s) for s in side]
+                kids.insert(hidx, cur)
+                cur = (lbl,) + tuple(kids)
+            cache[gid] = cur
+            return cur
+
+        return _un(root_id)
 
 
 class SYNTRAVersionSpaceSelector:

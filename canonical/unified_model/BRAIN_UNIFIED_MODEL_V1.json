@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "d18c6c2994201569cf81e05c20e350a7264aedc6168f88a8cd4530c00a44fabd"
+  "value": "57666f85132766e13470f03955e32394cc80fa189143bf2dca56a92bb6ab041b"
  },
  "engines": [
   {
@@ -93949,7 +93949,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "8fefbe1c0bb27159847590420fe01ff96a724f21c0d498b514f2c347b23e96e1",
+   "sha256": "1d0406d07e4c0922cb4ea6f2234f41d9d29a37d04d83d85b9526236178a44fbf",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -96538,7 +96538,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "ddf5b767475e45520bb8db96688d69a6b2b40f3d149d36021800397034e6e2ca",
+   "sha256": "17e927601deb4c98b0017d8161ec025779ddc13b83224e96c1403f1a8b21ed7b",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171440,7 +171440,7 @@
   "included_source_count": 2576,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "f04b775276b3d466cd64d10e43ef937a47cae70bab8f8ec12ac004e323ae9922"
+  "source_tree_digest": "12d513e9abe76c538348ad16633555f77b64ffe7570c17c0f5aabe61dc36d40b"
  },
  "research_index": [
   {
@@ -352551,7 +352551,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_accel.py",
-   "sha256": "a718876ff1699416ad85989e05f4475c6e18932f2beea261119bf4145e540e6e",
+   "sha256": "6cf5668f2dd154f2e5376c678457f305ba85e430679730cfa2c7567ad78966b4",
    "summary": "Zero-weight C99 accelerator bridge + Dual Suffix-Array infini-gram prior.",
    "symbol_count": 51,
    "symbols": [
@@ -352877,16 +352877,18 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "8fefbe1c0bb27159847590420fe01ff96a724f21c0d498b514f2c347b23e96e1",
+   "sha256": "1d0406d07e4c0922cb4ea6f2234f41d9d29a37d04d83d85b9526236178a44fbf",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
-   "symbol_count": 130,
+   "symbol_count": 132,
    "symbols": [
     "EntityJITSkillForge",
     "FalsifiableRelationalWorldModel",
     "GEARGuard",
     "GEARGuardStore",
     "JitRLAdvantageRanker",
+    "MultiObjectActiveWorldSolver",
     "OpineActiveWorldModelNative",
+    "PaniniSemanticWorkspace",
     "ProvenanceAGMMemory",
     "RepoSymbolGraphNative",
     "SQLiteKnowledgeStoreNative",
@@ -352902,9 +352904,7 @@
     "_anti_unify_sexps",
     "_apply_atomic_delta_all",
     "_ast_to_sexp",
-    "_canon_code_obj",
-    "_canon_key_ac",
-    "_collect_all_funcdefs"
+    "_canon_code_obj"
    ],
    "terms": {
     "alpha_tokens": 1,
@@ -429102,7 +429102,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "ddf5b767475e45520bb8db96688d69a6b2b40f3d149d36021800397034e6e2ca",
+   "sha256": "17e927601deb4c98b0017d8161ec025779ddc13b83224e96c1403f1a8b21ed7b",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 44,
    "symbols": [

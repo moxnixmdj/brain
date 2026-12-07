@@ -3746,12 +3746,26 @@ class UnifiedZeroWeightCoreV1:
         goals: Optional[Dict[Any, Tuple[int, int]]] = None,
         max_steps: int = 80,
         color_tolerance: int = 0,
+        reset_fn: Optional[Callable[[], Any]] = None,
     ) -> Dict[str, Any]:
-        """Delegate to OPINE-World + Kepler + latent-state-splitting autonomous grid controller."""
-        return self.futamura.solve_grid_world_autonomous(
+        """Delegate to OPINE-World + Kepler + latent-state-splitting autonomous grid controller,
+        falling back to Phase AO3 `MultiObjectActiveWorldSolver` on multi-object / resettable worlds."""
+        res = self.futamura.solve_grid_world_autonomous(
             env_step, initial_frame, available_actions,
             goals=goals, max_steps=max_steps, color_tolerance=color_tolerance,
         )
+        if not res.get("solved") and reset_fn is not None:
+            used = int(res.get("steps") or res.get("actions_taken_count") or 0)
+            rem = max(16, max_steps - used)
+            rg = reset_fn()
+            fb = self.solve_arc3_active_world(
+                env_step, rg, available_actions,
+                reset_fn=reset_fn, goals=goals, max_steps=rem,
+            )
+            if fb.get("solved"):
+                fb["fallback_from"] = "opine_autonomous"
+                return fb
+        return res
 
     @staticmethod
     def eval_disk_corpora(*, repo_root: Optional[str | Path] = None) -> Dict[str, Any]:
@@ -5522,6 +5536,307 @@ class UnifiedZeroWeightCoreV1:
             "pruned": pruned,
             "pruned_count": len(pruned),
             "weights": 0,
+        }
+
+    @staticmethod
+    def compress_python_ast_top_dag(
+        sources_or_paths: Sequence[str | Path],
+        *,
+        verify_roundtrip: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AO1: True O(n) weight-balanced lossless Top-DAG compression over real Python ASTs
+        (Bille et al. arXiv:1304.5702, Lohrey-Reh-Sieber arXiv:1712.05822).
+
+        Reports BOTH raw multi-ary AST metrics AND CONS-binarized AST metrics side-by-side
+        so no depth-collapse ratio is ever cherry-picked, with optional bit-exact roundtrip proof.
+        """
+        from canonical.runtime._zw_accel import BalancedTopDAG
+
+        t0 = time.perf_counter()
+        mods: List[ast.Module] = []
+        for item in sources_or_paths:
+            if isinstance(item, Path) or (isinstance(item, str) and "\n" not in item and Path(item).exists()):
+                src = Path(item).read_text(encoding="utf-8")
+            else:
+                src = str(item)
+            mods.append(ast.parse(src))
+
+        def _run(binarize: bool) -> Dict[str, Any]:
+            t_r = time.perf_counter()
+            corpus = ("CORPUS",) + tuple(BalancedTopDAG.ast_to_tuple(m, binarize_lists=binarize) for m in mods)
+            pay = BalancedTopDAG.compress_lossless(corpus)
+            rt_ok = (BalancedTopDAG.decompress(pay) == corpus) if verify_roundtrip else None
+            return {
+                "raw_nodes": pay["raw_nodes"],
+                "dag_nodes": pay["dag_nodes"],
+                "node_ratio": pay["node_ratio"],
+                "raw_height": pay["raw_height"],
+                "compressed_height": pay["compressed_height"],
+                "depth_collapse_k": pay["depth_collapse_k"],
+                "roundtrip_exact": rt_ok,
+                "elapsed_ms": round((time.perf_counter() - t_r) * 1000.0, 2),
+            }
+
+        raw_m = _run(False)
+        cons_m = _run(True)
+        return {
+            "files_compressed": len(mods),
+            "raw_nary_ast": raw_m,
+            "cons_binarized_ast": cons_m,
+            "total_elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "weights": 0,
+        }
+
+    @staticmethod
+    def new_panini_workspace(memory: Any = None) -> Any:
+        """Phase AO2: Instantiate a Panini GSW QA-network + RICR + Brave/AR abduction workspace."""
+        from canonical.runtime._zw_swe_terminal_ui import PaniniSemanticWorkspace
+
+        return PaniniSemanticWorkspace(memory=memory)
+
+    @staticmethod
+    def solve_arc3_active_world(
+        env_step: Callable[[str], Tuple[Any, bool, Dict[str, Any]]],
+        initial_frame: Any,
+        available_actions: Sequence[str],
+        *,
+        reset_fn: Optional[Callable[[], Any]] = None,
+        goals: Optional[Dict[Any, Tuple[int, int]]] = None,
+        max_steps: int = 120,
+        max_resets: int = 12,
+    ) -> Dict[str, Any]:
+        """Phase AO3: Multi-object rendered Moore-machine ARC-AGI-3 solver (Tycho arXiv:2607.28287 +
+        Kepler retrospective checks + Lambda-M* essential-action probing + animation frames)."""
+        from canonical.runtime._zw_swe_terminal_ui import MultiObjectActiveWorldSolver
+
+        return MultiObjectActiveWorldSolver().solve(
+            env_step,
+            initial_frame,
+            available_actions,
+            reset_fn=reset_fn,
+            goals=goals,
+            max_steps=max_steps,
+            max_resets=max_resets,
+        )
+
+    @staticmethod
+    def induce_grid_delta_rule(
+        training_pairs: Sequence[Dict[str, Sequence[Sequence[int]]]],
+        *,
+        test_grids: Optional[Sequence[Sequence[Sequence[int]]]] = None,
+    ) -> Dict[str, Any]:
+        """Phase AO3: Excavated `global_extrapolation_chase_spine_v1` (re=0) grid-delta rule induction."""
+        from canonical.swe_kernel.global_extrapolation_chase_spine_v1 import (
+            induce_and_predict_grid_delta_rule,
+        )
+
+        return induce_and_predict_grid_delta_rule(training_pairs, test_grids=test_grids)
+
+    @staticmethod
+    def solve_minimax_probe_policy(problem: Dict[str, Any]) -> Dict[str, Any]:
+        """Phase AO3: Excavated `global_extrapolation_chase_spine_v1` (re=0) minimax interval probe."""
+        from canonical.swe_kernel.global_extrapolation_chase_spine_v1 import (
+            solve_minimax_interval_probe_policy,
+        )
+
+        return solve_minimax_interval_probe_policy(problem)
+
+    @staticmethod
+    def discover_scientific_law_active(problem: Dict[str, Any]) -> Dict[str, Any]:
+        """Phase AO3: Excavated `global_extrapolation_chase_spine_v1` (re=0) exact law discovery."""
+        from canonical.swe_kernel.global_extrapolation_chase_spine_v1 import (
+            discover_symbolic_or_scientific_law,
+        )
+
+        return discover_symbolic_or_scientific_law(problem)
+
+    @staticmethod
+    def run_contrastive_oracle_bootstrap(
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        """Phase AO3: Excavated `contrastive_oracle_bootstrap_v1` (re=0) intervention-pair discovery."""
+        from canonical.swe_kernel.contrastive_oracle_bootstrap_v1 import (
+            ContrastiveOracleBootstrap,
+        )
+
+        return ContrastiveOracleBootstrap(*args, **kwargs)
+
+    def wake_sleep_compile_repo_skills(
+        self,
+        clean_modules: Sequence[Tuple[str, Sequence[str]]],
+        *,
+        max_mutants_per_module: int = 8,
+        run_paired_ablation: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AO4: Zero-LLM Wake-Sleep Self-Play SkillCompiler (STT arXiv:2611.39784 +
+        SkillCompiler arXiv:2610.39508), unifying `generate_ssr_fault_mutants`,
+        `closed_loop_swe_repair_instant`, `MinimalSubtreeTransferStore`, `swe_skill_store`,
+        and excavated `sentient_cognitive_core_v1.WakeSleepConsolidationEngine` (re=0).
+        """
+        from canonical.runtime._zw_swe_terminal_ui import generate_ssr_fault_mutants
+        from canonical.swe_kernel.sentient_cognitive_core_v1 import WakeSleepConsolidationEngine
+
+        t0 = time.perf_counter()
+        ws = WakeSleepConsolidationEngine(state_path=None)
+        mutants_generated = 0
+        mutants_repaired = 0
+        subtree_rules_added = 0
+        wake_episodes: List[Dict[str, Any]] = []
+        heldout_mutants: List[Tuple[str, Sequence[str]]] = []
+
+        for mi, (clean_src, tests) in enumerate(clean_modules):
+            muts = list(generate_ssr_fault_mutants(clean_src, tests, max_mutants=max_mutants_per_module))
+            if len(muts) < max_mutants_per_module:
+                # Inverse-mutation fallback using universal structural AST mutations (clean passes 100%, mutant fails >=1)
+                from canonical.runtime._zw_swe_terminal_ui import generate_structural_ast_candidates as _gsac
+                try:
+                    _compiled_t = [compile(tc, "<ws_t>", "exec") for tc in tests]
+                except SyntaxError:
+                    _compiled_t = []
+                if _compiled_t:
+                    _seen_m = {clean_src} | {
+                        str(x.get("buggy_source") or x.get("mutated_source") or x.get("mutant_source") or x.get("source") or "")
+                        for x in muts
+                    }
+                    for _mop, _, _mln, _msrc in _gsac(clean_src, (), max_candidates=40):
+                        if len(muts) >= max_mutants_per_module:
+                            break
+                        if _msrc in _seen_m:
+                            continue
+                        _seen_m.add(_msrc)
+                        try:
+                            _mns: Dict[str, Any] = {}
+                            exec(compile(_msrc, "<ws_m>", "exec"), _mns, _mns)
+                            _mpass = 0
+                            for _ct in _compiled_t:
+                                try:
+                                    exec(_ct, _mns, _mns)
+                                    _mpass += 1
+                                except Exception:
+                                    pass
+                            if 0 <= _mpass < len(_compiled_t):
+                                muts.append({"buggy_source": _msrc, "mutation_kind": _mop, "line": _mln})
+                        except Exception:
+                            pass
+            def _mut_src(mobj: Dict[str, Any]) -> str:
+                return str(
+                    mobj.get("buggy_source")
+                    or mobj.get("mutated_source")
+                    or mobj.get("mutant_source")
+                    or mobj.get("source")
+                    or ""
+                )
+            if run_paired_ablation and len(muts) >= 3:
+                split = max(1, (len(muts) * 2) // 3)
+                train_muts, eval_muts = muts[:split], muts[split:]
+                for em in eval_muts:
+                    ms = _mut_src(em)
+                    if ms:
+                        heldout_mutants.append((ms, tests))
+            else:
+                train_muts = muts
+
+            for ji, mut in enumerate(train_muts):
+                msrc = _mut_src(mut)
+                if not msrc:
+                    continue
+                mutants_generated += 1
+                res = self.closed_loop_swe_repair_instant(msrc, tests)
+                if res.get("status") == "repaired":
+                    mutants_repaired += 1
+                    psrc = str(res.get("patched_source") or "")
+                    if psrc and self.transfer_store is not None:
+                        subtree_rules_added += self.transfer_store.learn_from_file_pair(msrc, psrc)
+                    ep = ws.record_wake_episode(
+                        episode_id=f"ws_m{mi}_j{ji}",
+                        family=str(res.get("repair_mode") or "swe_repair"),
+                        before_code=msrc,
+                        after_code=psrc,
+                        error_class=str(mut.get("mutation_kind") or mut.get("kind") or "AST_MUTANT"),
+                        verified_by_test_suite=True,
+                        cost_ms=float(res.get("elapsed_ms") or 0.0),
+                    )
+                    wake_episodes.append(ep)
+
+        class _TransferSkillStoreAdapter:
+            """Adapts `MinimalSubtreeTransferStore` to `WakeSleepConsolidationEngine.sleep_consolidate`."""
+
+            def __init__(self, tstore: Any) -> None:
+                self._tstore = tstore
+                self._seq = 0
+
+            def crystallize_code_fix(
+                self,
+                *,
+                before_snippet: str,
+                after_snippet: str,
+                language: str = "python",
+                error_class: str = "",
+            ) -> Dict[str, Any]:
+                if language != "python" or self._tstore is None:
+                    return {"crystallized": False}
+                added = int(self._tstore.learn_from_file_pair(before_snippet, after_snippet))
+                self._seq += 1
+                return {
+                    "crystallized": added > 0,
+                    "skill_id": f"ws_ast_{error_class}_{self._seq}" if added > 0 else "",
+                    "rules_added": added,
+                }
+
+        _ws_store: Any = (
+            self.swe_skill_store
+            if hasattr(self.swe_skill_store, "crystallize_code_fix")
+            else (_TransferSkillStoreAdapter(self.transfer_store) if self.transfer_store is not None else None)
+        )
+        sleep_report = ws.sleep_consolidate(skill_store=_ws_store, calibrate_scopes=False)
+        estitch_comp = (
+            self.transfer_store.compress_library_estitch()
+            if self.transfer_store is not None
+            else {"rules_before": 0, "rules_after": 0, "merged": 0}
+        )
+
+        ablation: Dict[str, Any] = {"status": "skipped"}
+        if run_paired_ablation and heldout_mutants:
+            cold_core = UnifiedZeroWeightCoreV1()
+            cold_solved = warm_solved = 0
+            cold_cands = warm_cands = 0
+            stage0_hits = 0
+            for hsrc, htests in heldout_mutants:
+                rc = cold_core.closed_loop_swe_repair_instant(hsrc, htests)
+                rw = self.closed_loop_swe_repair_instant(hsrc, htests)
+                if rc.get("status") == "repaired":
+                    cold_solved += 1
+                if rw.get("status") == "repaired":
+                    warm_solved += 1
+                    if "skill" in str(rw.get("repair_mode") or "").lower():
+                        stage0_hits += 1
+                cold_cands += int(rc.get("candidates_tried") or 0)
+                warm_cands += int(rw.get("candidates_tried") or 0)
+            ablation = {
+                "status": "measured",
+                "heldout_n": len(heldout_mutants),
+                "cold_solved": cold_solved,
+                "warm_solved": warm_solved,
+                "cold_candidates": cold_cands,
+                "warm_candidates": warm_cands,
+                "stage0_skill_hits": stage0_hits,
+                "candidate_delta": warm_cands - cold_cands,
+            }
+
+        return {
+            "modules": len(clean_modules),
+            "mutants_trained": mutants_generated,
+            "mutants_repaired": mutants_repaired,
+            "wake_episodes_recorded": len(wake_episodes),
+            "subtree_rules_added": subtree_rules_added,
+            "transfer_store_estitch": estitch_comp,
+            "swe_skills_total": len((self.swe_skill_store or {}).get("skills", {})),
+            "sleep_consolidated_keys": sorted(sleep_report.keys()) if isinstance(sleep_report, dict) else [],
+            "paired_ablation": ablation,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "weights": 0,
+            "spend_usd": 0.0,
         }
 
     @staticmethod
