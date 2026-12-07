@@ -2184,16 +2184,70 @@ def solve_natural_math_compositional(prose: str) -> Any:
         except Exception:
             pass
 
-    # 3. Modular remainder: "remainder when a^b is divided by m"
+    # 3. Exact recursive modular arithmetic evaluator:
+    #    supports arbitrary +, -, *, unary -, parens, and huge powers via O(log e) pow(b, e, m)
+    def _eval_expr_mod(node: Expr, mod_n: int) -> Optional[int]:
+        if mod_n <= 0:
+            return None
+        if isinstance(node, Num):
+            num, den = node.val.numerator, node.val.denominator
+            if den == 1:
+                return num % mod_n
+            if math.gcd(den, mod_n) == 1:
+                return (num * pow(den, -1, mod_n)) % mod_n
+            return None
+        if isinstance(node, Add):
+            acc = 0
+            for t in node.terms:
+                tv = _eval_expr_mod(t, mod_n)
+                if tv is None:
+                    return None
+                acc = (acc + tv) % mod_n
+            return acc
+        if isinstance(node, Mul):
+            acc = 1
+            for f in node.factors:
+                fv = _eval_expr_mod(f, mod_n)
+                if fv is None:
+                    return None
+                acc = (acc * fv) % mod_n
+            return acc
+        if isinstance(node, Pow):
+            bv = _eval_expr_mod(node.base, mod_n)
+            if bv is None:
+                return None
+            if isinstance(node.exp, Num) and node.exp.val.denominator == 1:
+                ev = node.exp.val.numerator
+                if ev >= 0:
+                    return pow(bv, ev, mod_n)
+                if math.gcd(bv, mod_n) == 1:
+                    return pow(bv, ev, mod_n)
+            return None
+        return None
+
     m_rem = re.search(r"remainder\s+when\s+(\d+)\s*(?:\^|\*\*)\s*(\d+)\s+is\s+divided\s+by\s+(\d+)", low)
     if m_rem:
         return pow(int(m_rem.group(1)), int(m_rem.group(2)), int(m_rem.group(3)))
     m_rem2 = re.search(r"remainder\s+when\s+(.+?)\s+is\s+divided\s+by\s+(\d+)", low)
     if m_rem2:
         try:
-            v = parse_expr(m_rem2.group(1))
-            if isinstance(v, Num) and v.val.denominator == 1:
-                return v.val.numerator % int(m_rem2.group(2))
+            mv = _eval_expr_mod(parse_expr(m_rem2.group(1).strip()), int(m_rem2.group(2)))
+            if mv is not None:
+                return mv
+        except Exception:
+            pass
+    m_mod = re.search(
+        r"^(?:(?:compute|evaluate|find|what\s+is|calculate)\s+)?(.+?)\s*(?:\bmod(?:ulo)?\b|%)\s*(\d+)\s*[?.]*$",
+        low,
+    )
+    if m_mod and "=" not in m_mod.group(1) and "≡" not in m_mod.group(1):
+        try:
+            expr_txt = m_mod.group(1).strip()
+            # Guard against English prose like "50% of 200" (here group(2) follows %)
+            if re.fullmatch(r"[0-9\s+\-*^/()]+", expr_txt):
+                mv = _eval_expr_mod(parse_expr(expr_txt), int(m_mod.group(2)))
+                if mv is not None:
+                    return mv
         except Exception:
             pass
 
@@ -2360,3 +2414,476 @@ def solve_natural_math_compositional(prose: str) -> Any:
             pass
 
     return None
+
+
+# =============================================================================
+# Streaming Zero-Weight Raw-Text -> Dependency-Graph Memory (MEME Protocol)
+# Reference benchmark: arXiv:2605.12477 (EXACT_RECALL, AGGREGATION, TRACKING,
+# DELETION, CASCADE, ABSENCE over 32k-128k token multi-turn raw text).
+# =============================================================================
+
+def _norm_meme_token(raw: str) -> str:
+    cleaned = re.sub(r"^(?:the|a|an|our|my|their|his|her)\s+", "", raw.strip(), flags=re.I)
+    cleaned = re.sub(r"['\"`.,;:!?]+$", "", cleaned).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned.lower()
+
+
+def _parse_num_value(raw: str) -> Optional[float]:
+    s = raw.strip().replace(",", "").lstrip("$€£")
+    if re.fullmatch(r"-?\d+(?:\.\d+)?", s):
+        return float(s)
+    return None
+
+
+@dataclass
+class MemeSlotRecord:
+    key: Tuple[str, str]
+    value: Optional[str]
+    status: str  # ACTIVE | DELETED | INVALIDATED_CASCADE | DERIVED_ACTIVE
+    turn: int
+    provenance: str
+    history: List[Tuple[int, str, Optional[str]]] = field(default_factory=list)
+    invalidated_by: Optional[Tuple[str, str]] = None
+
+
+class MemeRawTranscriptEngine:
+    """Zero-weight deterministic raw-English dependency-graph memory engine.
+
+    Streams multi-turn natural-language episodes (32k-128k+ chars), compiles
+    declarative statements into canonical `(entity, attr)` records, typed
+    numeric ledger events, and directed dependency edges `(src) -> (dst)` with
+    transitive BFS CASCADE propagation on BOTH updates and retractions, plus
+    closed-world ABSENCE discrimination (`NEVER_RECORDED` vs `DELETED` vs
+    `INVALIDATED_CASCADE`).
+    """
+
+    _DEP_MIRROR_RE = re.compile(
+        r"^(?:note:\s*|rule:\s*|policy:\s*)?"
+        r"(?P<de>[A-Za-z][A-Za-z0-9_ -]{0,40}?)'s\s+(?P<da>[A-Za-z][A-Za-z0-9_ -]{0,30}?)\s+"
+        r"(?:depends\s+on|mirrors|follows|inherits|matches|equals|always\s+matches|is\s+tied\s+to|is\s+derived\s+from)\s+"
+        r"(?P<se>[A-Za-z][A-Za-z0-9_ -]{0,40}?)'s\s+(?P<sa>[A-Za-z][A-Za-z0-9_ -]{0,30}?)\s*[.!]?$",
+        re.I,
+    )
+    _DEP_SCALE_RE = re.compile(
+        r"^(?:note:\s*|rule:\s*|policy:\s*)?"
+        r"(?P<de>[A-Za-z][A-Za-z0-9_ -]{0,40}?)'s\s+(?P<da>[A-Za-z][A-Za-z0-9_ -]{0,30}?)\s+"
+        r"(?:is\s+always|is|equals)\s+(?P<factor>-?\d+(?:\.\d+)?)\s*(?:\*|x|times)\s+"
+        r"(?P<se>[A-Za-z][A-Za-z0-9_ -]{0,40}?)'s\s+(?P<sa>[A-Za-z][A-Za-z0-9_ -]{0,30}?)\s*[.!]?$",
+        re.I,
+    )
+    _DEP_OFFSET_RE = re.compile(
+        r"^(?:note:\s*|rule:\s*|policy:\s*)?"
+        r"(?P<de>[A-Za-z][A-Za-z0-9_ -]{0,40}?)'s\s+(?P<da>[A-Za-z][A-Za-z0-9_ -]{0,30}?)\s+"
+        r"(?:is\s+always|is|equals)\s+"
+        r"(?P<se>[A-Za-z][A-Za-z0-9_ -]{0,40}?)'s\s+(?P<sa>[A-Za-z][A-Za-z0-9_ -]{0,30}?)\s+"
+        r"(?P<op>\+|plus|-|minus)\s+\$?(?P<offset>\d+(?:,\d{3})*(?:\.\d+)?)\s*[.!]?$",
+        re.I,
+    )
+    _DELETE_SLOT_RE = re.compile(
+        r"^(?:actually,?\s*|update:?\s*|please\s+)?"
+        r"(?:delete|remove|forget|revoke|cancel|drop|clear|retract)\s+"
+        r"(?P<e>[A-Za-z][A-Za-z0-9_ -]{0,40}?)'s\s+(?P<a>[A-Za-z][A-Za-z0-9_ -]{0,30}?)\s*[.!]?$",
+        re.I,
+    )
+    _DELETE_EVENT_RE = re.compile(
+        r"^(?:actually,?\s*|update:?\s*|please\s+)?"
+        r"(?:cancel|refund|delete|remove|void|reverse)\s+"
+        r"(?P<e>[A-Za-z][A-Za-z0-9_ -]{0,40}?)'s\s+"
+        r"(?P<kind>expense|payment|order|purchase|deposit|score|entry|invoice|charge|donation|item)\s+"
+        r"(?:#|id\s+)?(?P<eid>[A-Za-z0-9_-]+)\s*[.!]?$",
+        re.I,
+    )
+    _NO_LONGER_RE = re.compile(
+        r"^(?:actually,?\s*|update:?\s*)?"
+        r"(?P<e>[A-Za-z][A-Za-z0-9_ -]{0,40}?)'s\s+(?P<a>[A-Za-z][A-Za-z0-9_ -]{0,30}?)\s+"
+        r"(?:was|has\s+been|is)\s+(?:deleted|removed|revoked|canceled|cancelled|cleared|retracted|voided)\s*[.!]?$",
+        re.I,
+    )
+    _LEDGER_EVENT_RE = re.compile(
+        r"^(?:update:?\s*|log:?\s*|record:?\s*)?"
+        r"(?P<e>[A-Za-z][A-Za-z0-9_ -]{0,40}?)\s+"
+        r"(?:spent|paid|added|logged|recorded|deposited|earned|donated|charged|scored|billed)\s+"
+        r"\$?(?P<amt>\d+(?:,\d{3})*(?:\.\d+)?)\s*"
+        r"(?:(?:on|for|under|in|to)\s+(?P<cat>[A-Za-z][A-Za-z0-9_ -]{0,30}?))?\s*"
+        r"(?:\((?:id[:=\s]*|#)(?P<eid>[A-Za-z0-9_-]+)\))?\s*[.!]?$",
+        re.I,
+    )
+    _ASSIGN_POSS_RE = re.compile(
+        r"^(?:actually,?\s*|correction:?\s*|update:?\s*|now,?\s*|note:?\s*)?"
+        r"(?P<e>[A-Za-z][A-Za-z0-9_ -]{0,40}?)'s\s+(?P<a>[A-Za-z][A-Za-z0-9_ -]{0,30}?)\s+"
+        r"(?:has\s+changed\s+to|changed\s+to|was\s+updated\s+to|is\s+updated\s+to|updated\s+to|switched\s+to|is\s+now|was\s+set\s+to|is\s+set\s+to|is|equals)\s+"
+        r"(?P<v>[^.!?;]{1,80}?)\s*[.!]?$",
+        re.I,
+    )
+    _MOVE_RE = re.compile(
+        r"^(?:actually,?\s*|update:?\s*|now,?\s*)?"
+        r"(?P<e>[A-Za-z][A-Za-z0-9_ -]{0,40}?)\s+"
+        r"(?:moved\s+to|relocated\s+to|now\s+lives\s+in|lives\s+in|is\s+now\s+based\s+in|is\s+based\s+in)\s+"
+        r"(?P<v>[A-Za-z0-9_ ,-]{1,60}?)\s*[.!]?$",
+        re.I,
+    )
+    _KV_ASSIGN_RE = re.compile(
+        r"^(?:update:?\s*|set\s+)?"
+        r"\[?(?P<e>[A-Za-z][A-Za-z0-9_.-]{0,40})\.(?P<a>[A-Za-z][A-Za-z0-9_.-]{0,30})\]?\s*[:=]\s*"
+        r"(?P<v>[^.!?;]{1,80}?)\s*[.!]?$",
+        re.I,
+    )
+
+    def __init__(self) -> None:
+        self.slots: Dict[Tuple[str, str], MemeSlotRecord] = {}
+        # src_key -> list of (dst_key, mode, param, turn, rule_text)
+        # mode in {'mirror', 'scale', 'offset'}
+        self.deps: Dict[Tuple[str, str], List[Tuple[Tuple[str, str], str, float, int, str]]] = {}
+        # entity -> list of dict(id, amt, cat, turn, active, text)
+        self.ledger: Dict[str, List[Dict[str, Any]]] = {}
+        self.turns_ingested: int = 0
+        self.mentioned_entities: Set[str] = set()
+        self.raw_turns: List[Tuple[int, str]] = []
+
+    @staticmethod
+    def _split_sentences(text: str) -> List[str]:
+        parts: List[str] = []
+        for line in text.splitlines():
+            line = re.sub(r"^(?:user|assistant|system|turn\s*\d+|speaker\s*\w+)\s*:\s*", "", line.strip(), flags=re.I)
+            if not line:
+                continue
+            for seg in re.split(r"(?<=[.!?])\s+|;\s+", line):
+                s = seg.strip()
+                if s:
+                    parts.append(s)
+        return parts
+
+    @staticmethod
+    def _fmt_num(x: float) -> str:
+        if abs(x - round(x)) < 1e-9:
+            return str(int(round(x)))
+        return f"{x:.4f}".rstrip("0").rstrip(".")
+
+    def _apply_slot_update(self, key: Tuple[str, str], val: str, turn: int, text: str, *, status: str = "ACTIVE") -> None:
+        rec = self.slots.get(key)
+        if rec is None:
+            rec = MemeSlotRecord(key=key, value=val, status=status, turn=turn, provenance=text)
+            self.slots[key] = rec
+        else:
+            rec.value = val
+            rec.status = status
+            rec.turn = turn
+            rec.provenance = text
+            rec.invalidated_by = None
+        rec.history.append((turn, status, val))
+        self.mentioned_entities.add(key[0])
+        self._propagate_cascade(key, turn)
+
+    def _apply_slot_delete(self, key: Tuple[str, str], turn: int, text: str) -> None:
+        rec = self.slots.get(key)
+        if rec is None:
+            rec = MemeSlotRecord(key=key, value=None, status="DELETED", turn=turn, provenance=text)
+            self.slots[key] = rec
+        else:
+            rec.value = None
+            rec.status = "DELETED"
+            rec.turn = turn
+            rec.provenance = text
+            rec.invalidated_by = None
+        rec.history.append((turn, "DELETED", None))
+        self.mentioned_entities.add(key[0])
+        self._propagate_cascade(key, turn)
+
+    def _propagate_cascade(self, origin: Tuple[str, str], turn: int) -> None:
+        queue: List[Tuple[str, str]] = [origin]
+        visited: Set[Tuple[str, str]] = {origin}
+        while queue:
+            src = queue.pop(0)
+            srec = self.slots.get(src)
+            for dst, mode, param, _rturn, rtext in self.deps.get(src, []):
+                if dst in visited:
+                    continue
+                visited.add(dst)
+                drec = self.slots.get(dst)
+                if drec is None:
+                    drec = MemeSlotRecord(key=dst, value=None, status="INVALIDATED_CASCADE", turn=turn, provenance=rtext)
+                    self.slots[dst] = drec
+                if srec is None or srec.status in ("DELETED", "INVALIDATED_CASCADE") or srec.value is None:
+                    drec.value = None
+                    drec.status = "INVALIDATED_CASCADE"
+                    drec.turn = turn
+                    drec.invalidated_by = src
+                    drec.history.append((turn, "INVALIDATED_CASCADE", None))
+                elif mode == "mirror":
+                    drec.value = srec.value
+                    drec.status = "DERIVED_ACTIVE"
+                    drec.turn = turn
+                    drec.invalidated_by = None
+                    drec.provenance = f"cascade({src[0]}.{src[1]}@{srec.turn}): {rtext}"
+                    drec.history.append((turn, "DERIVED_ACTIVE", drec.value))
+                elif mode == "scale":
+                    nv = _parse_num_value(srec.value)
+                    if nv is not None:
+                        drec.value = self._fmt_num(nv * param)
+                        drec.status = "DERIVED_ACTIVE"
+                        drec.turn = turn
+                        drec.invalidated_by = None
+                        drec.history.append((turn, "DERIVED_ACTIVE", drec.value))
+                    else:
+                        drec.value = None
+                        drec.status = "INVALIDATED_CASCADE"
+                        drec.turn = turn
+                        drec.invalidated_by = src
+                        drec.history.append((turn, "INVALIDATED_CASCADE", None))
+                elif mode == "offset":
+                    nv = _parse_num_value(srec.value)
+                    if nv is not None:
+                        drec.value = self._fmt_num(nv + param)
+                        drec.status = "DERIVED_ACTIVE"
+                        drec.turn = turn
+                        drec.invalidated_by = None
+                        drec.history.append((turn, "DERIVED_ACTIVE", drec.value))
+                    else:
+                        drec.value = None
+                        drec.status = "INVALIDATED_CASCADE"
+                        drec.turn = turn
+                        drec.invalidated_by = src
+                        drec.history.append((turn, "INVALIDATED_CASCADE", None))
+                self.mentioned_entities.add(dst[0])
+                queue.append(dst)
+
+    def ingest_turn(self, text: str, *, turn: Optional[int] = None) -> int:
+        """Ingest one raw text turn; returns number of graph mutations applied."""
+        t_idx = self.turns_ingested if turn is None else int(turn)
+        self.turns_ingested = max(self.turns_ingested, t_idx + 1)
+        self.raw_turns.append((t_idx, text))
+        mutations = 0
+
+        for sent in self._split_sentences(text):
+            # 1. Dependency rules (scale -> offset -> mirror)
+            ms = self._DEP_SCALE_RE.match(sent)
+            if ms:
+                dst = (_norm_meme_token(ms.group("de")), _norm_meme_token(ms.group("da")))
+                src = (_norm_meme_token(ms.group("se")), _norm_meme_token(ms.group("sa")))
+                self.deps.setdefault(src, []).append((dst, "scale", float(ms.group("factor")), t_idx, sent))
+                if src in self.slots:
+                    self._propagate_cascade(src, t_idx)
+                mutations += 1
+                continue
+            mo = self._DEP_OFFSET_RE.match(sent)
+            if mo:
+                dst = (_norm_meme_token(mo.group("de")), _norm_meme_token(mo.group("da")))
+                src = (_norm_meme_token(mo.group("se")), _norm_meme_token(mo.group("sa")))
+                off = float(mo.group("offset").replace(",", ""))
+                if mo.group("op").lower() in ("-", "minus"):
+                    off = -off
+                self.deps.setdefault(src, []).append((dst, "offset", off, t_idx, sent))
+                if src in self.slots:
+                    self._propagate_cascade(src, t_idx)
+                mutations += 1
+                continue
+            mm = self._DEP_MIRROR_RE.match(sent)
+            if mm:
+                dst = (_norm_meme_token(mm.group("de")), _norm_meme_token(mm.group("da")))
+                src = (_norm_meme_token(mm.group("se")), _norm_meme_token(mm.group("sa")))
+                self.deps.setdefault(src, []).append((dst, "mirror", 1.0, t_idx, sent))
+                if src in self.slots:
+                    self._propagate_cascade(src, t_idx)
+                mutations += 1
+                continue
+
+            # 2. Explicit ledger cancellation/refund
+            mde = self._DELETE_EVENT_RE.match(sent)
+            if mde:
+                ent = _norm_meme_token(mde.group("e"))
+                eid = mde.group("eid").lower()
+                for ev in self.ledger.get(ent, []):
+                    if ev["id"] == eid and ev["active"]:
+                        ev["active"] = False
+                        ev["deleted_turn"] = t_idx
+                        mutations += 1
+                continue
+
+            # 3. Explicit slot deletion / retraction
+            md = self._DELETE_SLOT_RE.match(sent) or self._NO_LONGER_RE.match(sent)
+            if md:
+                key = (_norm_meme_token(md.group("e")), _norm_meme_token(md.group("a")))
+                self._apply_slot_delete(key, t_idx, sent)
+                mutations += 1
+                continue
+
+            # 4. Typed numeric ledger event (for AGGREGATION)
+            ml = self._LEDGER_EVENT_RE.match(sent)
+            if ml:
+                ent = _norm_meme_token(ml.group("e"))
+                amt = float(ml.group("amt").replace(",", ""))
+                cat = _norm_meme_token(ml.group("cat")) if ml.group("cat") else "general"
+                eid = (ml.group("eid") or f"t{t_idx}_{len(self.ledger.get(ent, []))}").lower()
+                self.ledger.setdefault(ent, []).append({
+                    "id": eid, "amt": amt, "cat": cat, "turn": t_idx, "active": True, "text": sent,
+                })
+                self.mentioned_entities.add(ent)
+                mutations += 1
+                continue
+
+            # 5. Location movement shorthand
+            mmv = self._MOVE_RE.match(sent)
+            if mmv:
+                key = (_norm_meme_token(mmv.group("e")), "location")
+                self._apply_slot_update(key, mmv.group("v").strip().rstrip(".,;"), t_idx, sent)
+                mutations += 1
+                continue
+
+            # 6. Possessive assignment / temporal overwrite
+            ma = self._ASSIGN_POSS_RE.match(sent)
+            if ma:
+                val = ma.group("v").strip().rstrip(".,;")
+                if not re.match(r"^(?:deleted|removed|revoked|canceled|cancelled|cleared|retracted|voided)$", val, re.I):
+                    key = (_norm_meme_token(ma.group("e")), _norm_meme_token(ma.group("a")))
+                    self._apply_slot_update(key, val, t_idx, sent)
+                    mutations += 1
+                    continue
+
+            # 7. Structured `entity.attr = value` / `entity.attr: value`
+            mkv = self._KV_ASSIGN_RE.match(sent)
+            if mkv:
+                key = (_norm_meme_token(mkv.group("e")), _norm_meme_token(mkv.group("a")))
+                self._apply_slot_update(key, mkv.group("v").strip().rstrip(".,;"), t_idx, sent)
+                mutations += 1
+                continue
+
+        return mutations
+
+    def ingest_episode(self, turns: Sequence[str]) -> Dict[str, Any]:
+        total_mut = 0
+        for i, txt in enumerate(turns):
+            total_mut += self.ingest_turn(txt, turn=i)
+        return {
+            "turns": len(turns),
+            "total_chars": sum(len(t) for t in turns),
+            "mutations": total_mut,
+            "active_slots": sum(1 for r in self.slots.values() if r.status in ("ACTIVE", "DERIVED_ACTIVE")),
+            "dependency_edges": sum(len(v) for v in self.deps.values()),
+            "ledger_entries": sum(len(v) for v in self.ledger.values()),
+        }
+
+    def query_slot(self, entity: str, attr: str) -> Dict[str, Any]:
+        key = (_norm_meme_token(entity), _norm_meme_token(attr))
+        rec = self.slots.get(key)
+        if rec is None:
+            return {"status": "ABSENT", "reason": "NEVER_RECORDED", "value": None, "key": list(key)}
+        if rec.status == "DELETED":
+            return {"status": "ABSENT", "reason": "DELETED", "value": None, "turn": rec.turn, "key": list(key)}
+        if rec.status == "INVALIDATED_CASCADE":
+            return {
+                "status": "ABSENT",
+                "reason": "INVALIDATED_CASCADE",
+                "value": None,
+                "turn": rec.turn,
+                "invalidated_by": list(rec.invalidated_by) if rec.invalidated_by else None,
+                "key": list(key),
+            }
+        return {
+            "status": rec.status,
+            "value": rec.value,
+            "turn": rec.turn,
+            "history_len": len(rec.history),
+            "provenance": rec.provenance,
+            "key": list(key),
+        }
+
+    def query_aggregate(self, entity: str, *, op: str = "sum", category: Optional[str] = None) -> Dict[str, Any]:
+        ent = _norm_meme_token(entity)
+        cat_n = _norm_meme_token(category) if category else None
+        evs = [
+            ev for ev in self.ledger.get(ent, [])
+            if ev["active"] and (cat_n is None or ev["cat"] == cat_n)
+        ]
+        if op == "count":
+            return {"status": "ACTIVE", "op": "count", "value": str(len(evs)), "count": len(evs)}
+        if not evs:
+            return {"status": "ABSENT", "op": op, "value": "0" if op == "sum" else None, "count": 0}
+        vals = [ev["amt"] for ev in evs]
+        if op == "sum":
+            v = sum(vals)
+        elif op == "max":
+            v = max(vals)
+        elif op == "min":
+            v = min(vals)
+        elif op in ("avg", "mean"):
+            v = sum(vals) / len(vals)
+        else:
+            return {"status": "UNKNOWN_OP", "op": op, "value": None, "count": len(evs)}
+        return {"status": "ACTIVE", "op": op, "value": self._fmt_num(v), "count": len(evs)}
+
+    def answer_question(self, question: str) -> Dict[str, Any]:
+        """Answer a raw English MEME question with status + provenance."""
+        q = question.strip().rstrip("?!.")
+        # Aggregation: total / sum / count / average / max / min for entity [on/for category]
+        m_agg = re.search(
+            r"(?:what\s+is\s+(?:the\s+)?)?(?P<op>total|sum|count|number\s+of|how\s+many|average|mean|max(?:imum)?|min(?:imum)?)\s+"
+            r"(?:active\s+)?(?:amount\s+|expenses?\s+|payments?\s+|entries?\s+|orders?\s+|deposits?\s+|scores?\s+|spending\s+|donations?\s+)?(?:for|by|of)\s+"
+            r"(?P<e>[A-Za-z][A-Za-z0-9_ -]{0,40}?)(?:\s+(?:on|for|in|under)\s+(?P<cat>[A-Za-z][A-Za-z0-9_ -]{0,30}))?$",
+            q,
+            re.I,
+        )
+        if m_agg:
+            raw_op = m_agg.group("op").lower()
+            op = (
+                "count" if any(w in raw_op for w in ("count", "number", "how many")) else
+                "sum" if raw_op in ("total", "sum") else
+                "avg" if raw_op in ("average", "mean") else
+                "max" if raw_op.startswith("max") else
+                "min"
+            )
+            return self.query_aggregate(m_agg.group("e"), op=op, category=m_agg.group("cat"))
+
+        m_how_much = re.search(
+            r"how\s+much\s+(?:did|has)\s+(?P<e>[A-Za-z][A-Za-z0-9_ -]{0,40}?)\s+"
+            r"(?:spend|pay|add|log|deposit|earn|donate|charge|score|bill)"
+            r"(?:\s+(?:in\s+total|overall))?"
+            r"(?:\s+(?:on|for|in|under)\s+(?P<cat>[A-Za-z][A-Za-z0-9_ -]{0,30}))?",
+            q,
+            re.I,
+        )
+        if m_how_much:
+            return self.query_aggregate(m_how_much.group("e"), op="sum", category=m_how_much.group("cat"))
+
+        # Possessive slot query: "What is [now/currently] Alice's budget?" / "Has Alice's token ever been recorded?"
+        m_poss = re.search(
+            r"(?P<e>[A-Za-z][A-Za-z0-9_ -]{0,40}?)'s\s+(?:current\s+|latest\s+)?(?P<a>[A-Za-z][A-Za-z0-9_ -]{0,30}?)"
+            r"(?:\s+(?:now|currently|right\s+now|at\s+the\s+end|ever\s+been\s+recorded|recorded|still\s+valid|active|present))?$",
+            q,
+            re.I,
+        )
+        if m_poss:
+            ent_raw = re.sub(
+                r"^(?:what\s+(?:is|was)\s+|is\s+|has\s+|was\s+|do\s+we\s+have\s+|tell\s+me\s+|find\s+|check\s+|the\s+current\s+|the\s+latest\s+)+",
+                "",
+                m_poss.group("e").strip(),
+                flags=re.I,
+            )
+            if ent_raw:
+                return self.query_slot(ent_raw, m_poss.group("a"))
+
+        # "Where does Alice live / is Alice based?"
+        m_where = re.search(
+            r"where\s+(?:does|is)\s+(?P<e>[A-Za-z][A-Za-z0-9_ -]{0,40}?)\s+(?:currently\s+|now\s+)?(?:live|located|based)",
+            q,
+            re.I,
+        )
+        if m_where:
+            return self.query_slot(m_where.group("e"), "location")
+
+        # "Has X ever been mentioned / recorded?"
+        m_abs = re.search(
+            r"(?:has|was|is)\s+(?P<e>[A-Za-z][A-Za-z0-9_ -]{0,40}?)\s+(?:ever\s+)?(?:mentioned|recorded|present|in\s+the\s+log|stored)",
+            q,
+            re.I,
+        )
+        if m_abs:
+            ent = _norm_meme_token(m_abs.group("e"))
+            present = ent in self.mentioned_entities
+            return {
+                "status": "ACTIVE" if present else "ABSENT",
+                "reason": "MENTIONED" if present else "NEVER_RECORDED",
+                "value": "present" if present else None,
+            }
+
+        return {"status": "ABSTAIN", "reason": "UNPARSED_QUESTION", "value": None}

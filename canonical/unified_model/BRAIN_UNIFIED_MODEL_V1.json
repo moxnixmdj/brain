@@ -33037,12 +33037,12 @@
   "bound_capabilities": 153,
   "capabilities": 462,
   "engines": 270,
-  "extended_source_index_modules": 709,
+  "extended_source_index_modules": 711,
   "federated_kernel_engines": 244,
   "harvested_admitted": 0,
-  "harvested_capabilities": 705,
+  "harvested_capabilities": 707,
   "harvested_contract_surfaces": 44,
-  "harvested_program_surfaces": 661,
+  "harvested_program_surfaces": 663,
   "knowledge_documents": 787,
   "promotion_callable": 31,
   "promotion_candidates": 849,
@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "1d93afd1cb0330b4ecc20587787ab4123e78c34d9571158e7def33d187a0aca1"
+  "value": "2171941b36bcee0ae3618b0df1ab136b9a46f07ae24ee2bb2955198283c96fd1"
  },
  "engines": [
   {
@@ -48481,28 +48481,32 @@
    "imported_by_count": 0,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/fresh_local_repair_measurement_v1.py",
-   "sha256": "0846b287c78ed34f209fee3aeff19f4885326c88b78ad5d946a2c86a46a8ef77",
-   "summary": "Fresh (non-stale) in-sandbox measurement of the unified zero-weight core",
-   "symbol_count": 1,
+   "sha256": "e10d44479fe8717d364888bc3c7b84534b481eb353cd7579d9f023b65a915435",
+   "summary": "Fresh (non-stale) in-sandbox measurement on the four repository-derived",
+   "symbol_count": 2,
    "symbols": [
+    "_run_hidden_audit_in_package",
     "main"
    ],
    "terms": {
+    "audit": 1,
     "canonical": 1,
-    "core": 1,
+    "derived": 1,
+    "four": 1,
     "fresh": 2,
+    "hidden": 1,
     "local": 1,
     "main": 1,
     "measurement": 2,
     "non": 1,
+    "package": 1,
     "repair": 1,
+    "repository": 1,
+    "run": 1,
     "sandbox": 1,
     "stale": 1,
     "tools": 1,
-    "unified": 1,
-    "v1": 1,
-    "weight": 1,
-    "zero": 1
+    "v1": 1
    },
    "tree": "canonical/tools"
   },
@@ -51303,6 +51307,53 @@
     "sibling": 1,
     "tools": 1,
     "v1": 1
+   },
+   "tree": "canonical/tools"
+  },
+  {
+   "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
+   "id": "ext_source:canonical/tools/live_all_capabilities_audit_v1.py",
+   "imported_by_count": 0,
+   "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/tools/live_all_capabilities_audit_v1.py",
+   "sha256": "db9154a8a04f3551c763d4a40dc8ddfa34d5d4fa826a33b1a607fe83b70e834a",
+   "summary": "Single-Runtime Live Audit of All Active Brain Capabilities (Zero Stale Cache).",
+   "symbol_count": 5,
+   "symbols": [
+    "_probe_hard_ood_frontier_stress",
+    "_run_cmd",
+    "_summarize_json",
+    "_tail",
+    "main"
+   ],
+   "terms": {
+    "active": 1,
+    "all": 2,
+    "audit": 2,
+    "brain": 1,
+    "cache": 1,
+    "canonical": 1,
+    "capabilities": 2,
+    "cmd": 1,
+    "frontier": 1,
+    "hard": 1,
+    "json": 1,
+    "live": 2,
+    "main": 1,
+    "ood": 1,
+    "probe": 1,
+    "run": 1,
+    "runtime": 1,
+    "single": 1,
+    "stale": 1,
+    "stress": 1,
+    "summarize": 1,
+    "tail": 1,
+    "tools": 1,
+    "v1": 1,
+    "zero": 1
    },
    "tree": "canonical/tools"
   },
@@ -55506,6 +55557,52 @@
     "strict": 1,
     "tools": 1,
     "v1": 1
+   },
+   "tree": "canonical/tools"
+  },
+  {
+   "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
+   "id": "ext_source:canonical/tools/run_official_meme_bench_v1.py",
+   "imported_by_count": 1,
+   "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/tools/run_official_meme_bench_v1.py",
+   "sha256": "ae0460b47fedc5ed0739205a501d71fdb5a48562eae9f441676c0c584d40013c",
+   "summary": "Zero-Weight MEME Protocol Raw-Text Evaluator (arXiv:2605.12477).",
+   "symbol_count": 5,
+   "symbols": [
+    "_FlatRetrievalBaseline",
+    "_generate_32k_episode",
+    "main",
+    "run_external_dataset",
+    "run_stress_32k"
+   ],
+   "terms": {
+    "12477": 1,
+    "2605": 1,
+    "32k": 2,
+    "arxiv": 1,
+    "bench": 1,
+    "canonical": 1,
+    "dataset": 1,
+    "episode": 1,
+    "evaluator": 1,
+    "external": 1,
+    "flatretrievalbaseline": 1,
+    "generate": 1,
+    "main": 1,
+    "meme": 2,
+    "official": 1,
+    "protocol": 1,
+    "raw": 1,
+    "run": 3,
+    "stress": 1,
+    "text": 1,
+    "tools": 1,
+    "v1": 1,
+    "weight": 1,
+    "zero": 1
    },
    "tree": "canonical/tools"
   },
@@ -101534,8 +101631,8 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/tools/fresh_local_repair_measurement_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "0846b287c78ed34f209fee3aeff19f4885326c88b78ad5d946a2c86a46a8ef77",
-   "summary": "Fresh (non-stale) in-sandbox measurement of the unified zero-weight core",
+   "sha256": "e10d44479fe8717d364888bc3c7b84534b481eb353cd7579d9f023b65a915435",
+   "summary": "Fresh (non-stale) in-sandbox measurement on the four repository-derived",
    "triggers": [
     "fresh",
     "local",
@@ -102683,6 +102780,29 @@
    "triggers": [
     "line",
     "localisation"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": false,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
+   "id": "canonical.tools.live_all_capabilities_audit_v1.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/tools/live_all_capabilities_audit_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "db9154a8a04f3551c763d4a40dc8ddfa34d5d4fa826a33b1a607fe83b70e834a",
+   "summary": "Single-Runtime Live Audit of All Active Brain Capabilities (Zero Stale Cache).",
+   "triggers": [
+    "live",
+    "all",
+    "capabilities",
+    "audit"
    ]
   },
   {
@@ -104629,6 +104749,29 @@
     "rule",
     "generalization",
     "probe"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": false,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
+   "id": "canonical.tools.run_official_meme_bench_v1.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/tools/run_official_meme_bench_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "ae0460b47fedc5ed0739205a501d71fdb5a48562eae9f441676c0c584d40013c",
+   "summary": "Zero-Weight MEME Protocol Raw-Text Evaluator (arXiv:2605.12477).",
+   "triggers": [
+    "run",
+    "official",
+    "meme",
+    "bench"
    ]
   },
   {
@@ -171181,10 +171324,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2569,
+  "included_source_count": 2571,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "3f0eb1a52a72ae516c05bd32fa754f0258c8a8e8110280dcf2d0633b973bbe6b"
+  "source_tree_digest": "455bceb8d93a13abb4e0fd100c6ac8cd83b1830d8d9d2070abe8c8fc96fdbc6a"
  },
  "research_index": [
   {
@@ -352295,7 +352438,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_discrete_math_ops_v1.py",
-   "sha256": "b4779f5ec72e36fb0cc75e4f95fe87e68b26aa135160236eb7e5935a2ab388d9",
+   "sha256": "2f8d526c6bc10331f19479c45d8a2af1bb3d9e46832110a2131c7d6bb446ecb0",
    "summary": "Structured exact discrete, linear-algebra, number-theory, graph, and DP",
    "symbol_count": 1,
    "symbols": [
@@ -433115,14 +433258,16 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_nl_cas_v1.py",
-   "sha256": "73dce5b2e8a9de9e40e1ba6b540fd2d1f72a9729c8ab04b9431d63d5b63e9e67",
+   "sha256": "a57d858d99e6ee300dfff8402aecd0266e6ee247b97a3a5b20c09f94c9534e9d",
    "summary": "Zero-Weight Broad-Coverage English->DRS/FOL Transducer & Compositional CAS.",
-   "symbol_count": 45,
+   "symbol_count": 49,
    "symbols": [
     "Add",
     "BroadEnglishDRSParser",
     "Call",
     "DiscourseEntity",
+    "MemeRawTranscriptEngine",
+    "MemeSlotRecord",
     "Mul",
     "Num",
     "Pow",
@@ -433140,9 +433285,7 @@
     "_has_sym",
     "_is_one",
     "_is_past_participle",
-    "_is_prime",
-    "_is_zero",
-    "_linear_coeff"
+    "_is_prime"
    ],
    "terms": {
     "add": 1,
@@ -433191,9 +433334,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_swe_v1.py",
-   "sha256": "946d62c88145ddc844b7ffa1f6f9fe998840f2b53a1c48016619e61f431c3445",
+   "sha256": "39c2c86d46793ad5026cf672b160def951172b9797445af0a0b59884c6310229",
    "summary": "Zero-Weight Multi-File SWE Localizer, Getafix Plastic-Surgery Miner,",
-   "symbol_count": 21,
+   "symbol_count": 28,
    "symbols": [
     "CoWTestZygote",
     "GetafixASTMiner",
@@ -433205,30 +433348,36 @@
     "_abstract_ast_to_skeleton",
     "_auto_localize_lines_from_test",
     "_compile_selected_upstream_test",
+    "_discover_local_python_tests",
+    "_extract_nontrivial_constants",
     "_extract_test_block_and_symbols",
+    "_has_new_literal_return_shortcut",
+    "_mine_recent_git_templates",
+    "_run_local_test_file",
     "_run_selected_upstream_test_forked",
     "ast_equivalent",
+    "check_patch_anti_overfit",
     "closed_loop_repair_file",
     "extract_code_mentions",
     "induce_conditional_guard",
     "load_dormant_swe_organ",
-    "localize_zero_line",
-    "repair_historical_project",
-    "slice_neighbor_tests_v2",
-    "split_ident_tokens"
+    "localize_zero_line"
    ],
    "terms": {
     "abstract_ast_to_skeleton": 1,
     "ast_equivalent": 1,
     "auto_localize_lines_from_test": 1,
+    "check_patch_anti_overfit": 1,
     "closed_loop_repair_file": 1,
     "compile_selected_upstream_test": 1,
     "cowtestzygote": 1,
     "extract_code_mentions": 1,
+    "extract_nontrivial_constants": 1,
     "extract_test_block_and_symbols": 1,
     "getafix": 1,
     "getafixastminer": 1,
     "getafixedittemplate": 1,
+    "has_new_literal_return_shortcut": 1,
     "induce_conditional_guard": 1,
     "load_dormant_swe_organ": 1,
     "localize_zero_line": 1,

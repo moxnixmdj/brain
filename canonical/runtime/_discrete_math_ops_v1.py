@@ -1300,7 +1300,11 @@ def solve_discrete_math_ops(text: str, eval_formal_term: Any = None) -> Any:
             for j_s in range(1, min(i_s, k_s) + 1):
                 dp_s[i_s][j_s] = j_s * dp_s[i_s - 1][j_s] + dp_s[i_s - 1][j_s - 1]
         return dp_s[n_s][k_s]
-    m_der = re.search(r"derangements?\s+(?:of\s+)?(\d+)", text, re.IGNORECASE)
+    m_der = re.search(
+        r"derangements?\s+(?:(?:are|be)\s+there\s+)?(?:(?:of|for|on)\s+)?(\d+)",
+        text,
+        re.IGNORECASE,
+    )
     if m_der:
         n_d = int(m_der.group(1))
         if n_d == 0:

@@ -563,6 +563,48 @@ def run_engine_on_tree(
                             }
                     except Exception:
                         pass
+                # Stage 4: PR #7249 zero-weight AST/sibling-guard repo repair with
+                # AST anti-test-constant-overfitting gate (`repair_repo_zero_weight`).
+                # Strictly offline inside `with guard:`, reads ONLY `tree` (never hidden `/tests`).
+                _probe_edits3 = extract_engine_edits(result if isinstance(result, Mapping) else {})
+                _probe_diff3 = diff_trees(before, snapshot_tree(tree))
+                _rem_budget = max(0.0, float(timeout_s) - (time.monotonic() - t0))
+                if (
+                    not _probe_edits3
+                    and _probe_diff3 == {"modified": [], "added": [], "removed": []}
+                    and _rem_budget >= 3.0
+                ):
+                    try:
+                        from canonical.runtime.zero_weight_swe_v1 import repair_repo_zero_weight
+
+                        r_zw = repair_repo_zero_weight(
+                            tree,
+                            instruction[:40000],
+                            timeout_s=min(_rem_budget, 30.0),
+                            max_files=5,
+                            max_candidates=80,
+                            python_exe=python_exe or sys.executable,
+                            apply_patch=False,
+                            neighbor_verify=True,
+                        )
+                        if r_zw.get("solved") and r_zw.get("patched_files"):
+                            fast_spine_fallback_used = True
+                            _pf_zw = dict(r_zw.get("patched_files") or {})
+                            result = {
+                                "status": str(r_zw.get("status") or "ZERO_WEIGHT_SWE_REPAIRED"),
+                                "pass": True,
+                                "patch": _pf_zw,
+                                "patched_files": _pf_zw,
+                                "anti_overfit_ok": bool(r_zw.get("anti_overfit_ok", True)),
+                                "anti_overfit_rejected": int(r_zw.get("anti_overfit_rejected", 0)),
+                                "neighbor_tests_verified": int(r_zw.get("neighbor_tests_verified", 0)),
+                                "explanation": (
+                                    f"ZeroWeightSWERepoV1 verified fix ({r_zw.get('rule')}) on "
+                                    f"{r_zw.get('patched_file')} (anti-overfit gate passed)"
+                                ),
+                            }
+                    except Exception:
+                        pass
     except NetworkRefusedByHarness as exc:
         # A trial that died on the network still has to arrive as a complete row, carrying the
         # reason. Letting the exception escape would land it in the shard collector as a bare

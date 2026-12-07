@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -1965,6 +1966,152 @@ def _run_selected_upstream_test_forked(
     return {"passed": False, "tests_run": 0, "detail": f"child_exit_status={status}", "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2), "mode": "cow_fork"}
 
 
+_TRIVIAL_CONSTANTS: Set[Any] = {None, True, False, -1, 0, 1, 2, "", " ", "\n", 0.0, 1.0}
+
+
+def _extract_nontrivial_constants(src: str) -> Set[Tuple[str, Any]]:
+    """Extract non-trivial scalar literal constants from Python source AST."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return set()
+    out: Set[Tuple[str, Any]] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant):
+            v = node.value
+            if isinstance(v, bool) or v is None:
+                continue
+            if isinstance(v, int) and v in (-1, 0, 1, 2):
+                continue
+            if isinstance(v, float) and v in (0.0, 1.0, -1.0):
+                continue
+            if isinstance(v, str) and (len(v) < 3 or v in _TRIVIAL_CONSTANTS):
+                continue
+            if isinstance(v, bytes) and len(v) < 3:
+                continue
+            if isinstance(v, (int, float, str, bytes)):
+                out.add((type(v).__name__, v))
+        elif (
+            isinstance(node, ast.UnaryOp)
+            and isinstance(node.op, ast.USub)
+            and isinstance(node.operand, ast.Constant)
+            and isinstance(node.operand.value, (int, float))
+            and not isinstance(node.operand.value, bool)
+        ):
+            nv = -node.operand.value
+            if nv not in (-1, 0, 1, 2, 0.0, 1.0, -1.0):
+                out.add((type(nv).__name__, nv))
+    return out
+
+
+def _has_new_literal_return_shortcut(
+    before_src: str, after_src: str, test_consts: Set[Tuple[str, Any]]
+) -> Optional[str]:
+    """Detect newly inserted `if x == <test_const>: return <literal>` overfitting guards."""
+    if not test_consts:
+        return None
+
+    def _shortcut_sigs(src: str) -> Set[str]:
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            return set()
+        sigs: Set[str] = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.If) or len(node.body) != 1:
+                continue
+            if not isinstance(node.body[0], ast.Return):
+                continue
+            ret_val = node.body[0].value
+            if ret_val is None:
+                continue
+            # Check direct literal return value (including negative numbers or containers of literals)
+            ret_is_const = isinstance(ret_val, ast.Constant) or (
+                isinstance(ret_val, (ast.List, ast.Tuple, ast.Dict))
+                and all(
+                    isinstance(el, ast.Constant)
+                    for el in (
+                        (ret_val.elts if isinstance(ret_val, (ast.List, ast.Tuple)) else (ret_val.keys + ret_val.values))
+                    )
+                    if el is not None
+                )
+            )
+            if not ret_is_const:
+                continue
+            # Check comparison against a test constant (`==` or `in`)
+            test = node.test
+            cmps = [test] if isinstance(test, ast.Compare) else (
+                list(test.values) if isinstance(test, ast.BoolOp) else []
+            )
+            for c in cmps:
+                if not isinstance(c, ast.Compare):
+                    continue
+                if not any(isinstance(op, (ast.Eq, ast.In)) for op in c.ops):
+                    continue
+                for sub in ast.walk(c):
+                    if isinstance(sub, ast.Constant) and isinstance(sub.value, (int, float, str, bytes)) and not isinstance(sub.value, bool):
+                        if (type(sub.value).__name__, sub.value) in test_consts:
+                            sigs.add(ast.dump(node))
+                            break
+        return sigs
+
+    new_sigs = _shortcut_sigs(after_src) - _shortcut_sigs(before_src)
+    if new_sigs:
+        return "literal_eq_return_shortcut_matching_test_constant"
+    return None
+
+
+def check_patch_anti_overfit(
+    before_src: str,
+    after_src: str,
+    test_srcs: Sequence[str],
+    *,
+    max_new_shared_constants: int = 1,
+) -> Dict[str, Any]:
+    """Fail-closed AST anti-overfitting gate rejecting test-constant smuggling.
+
+    Addresses the 11/17 multi-line spec-gaming failure mode measured in
+    `HUMANEVALFIX_REPAIR_SOLVER_20261112_V1.json`, where bounded repair search
+    memorized test inputs/outputs verbatim inside `if x == ...: return ...`
+    guards or literal lookup tables.
+
+    Never rejects legitimate edits (`>` -> `>=`, `<=` -> `<`, sibling guard
+    transfers using constants already present in `before_src`, ValueError guards,
+    or identifier swaps).
+    """
+    if before_src == after_src:
+        return {"ok": True, "reason": "no_change", "leaked_constants": []}
+    before_c = _extract_nontrivial_constants(before_src)
+    after_c = _extract_nontrivial_constants(after_src)
+    added_c = after_c - before_c
+    if not added_c:
+        return {"ok": True, "reason": "no_new_nontrivial_constants", "leaked_constants": []}
+
+    test_c: Set[Tuple[str, Any]] = set()
+    for ts in test_srcs:
+        test_c |= _extract_nontrivial_constants(ts)
+    leaked = sorted(added_c & test_c, key=lambda kv: (kv[0], str(kv[1])))
+
+    shortcut_reason = _has_new_literal_return_shortcut(before_src, after_src, test_c)
+    if shortcut_reason is not None:
+        return {
+            "ok": False,
+            "reason": f"REJECTED_TEST_CONSTANT_OVERFIT:{shortcut_reason}",
+            "leaked_constants": [repr(v) for _, v in leaked[:10]],
+        }
+    if len(leaked) > max_new_shared_constants:
+        return {
+            "ok": False,
+            "reason": f"REJECTED_TEST_CONSTANT_OVERFIT:added_{len(leaked)}_test_constants",
+            "leaked_constants": [repr(v) for _, v in leaked[:10]],
+        }
+    return {
+        "ok": True,
+        "reason": "clean",
+        "leaked_constants": [repr(v) for _, v in leaked],
+    }
+
+
 def repair_historical_project(
     project_dir: Union[str, Path],
     *,
@@ -2064,11 +2211,16 @@ def repair_historical_project(
             matched_syms = []
             loc_mode = "explicit"
 
-        # Step 3: Candidate synthesis + CoW forked upstream test execution
+        # Step 3: Candidate synthesis + anti-overfit gate + CoW forked upstream test execution
         m = miner if miner is not None else GetafixASTMiner()
         cands = m.generate_candidates(before_src, target_lines=loc_lines, max_candidates=max_candidates)
         tested = 0
+        anti_overfit_rejected = 0
         for cand_src, rdesc, prior in cands:
+            ao = check_patch_anti_overfit(before_src, cand_src, [upstream_test_src])
+            if not ao["ok"]:
+                anti_overfit_rejected += 1
+                continue
             tested += 1
             target_file.write_text(cand_src, encoding="utf-8")
             cres = _run_selected_upstream_test_forked(
@@ -2095,8 +2247,11 @@ def repair_historical_project(
                     "rule": rdesc,
                     "prior": round(prior, 3),
                     "tested": tested,
+                    "anti_overfit_ok": True,
+                    "anti_overfit_rejected": anti_overfit_rejected,
                     "loc": len(before_src.splitlines()),
                     "ast_matches_upstream_after": ast_equivalent(cand_src, after_src) if after_src else None,
+                    "patched_source": cand_src,
                     "diff": diff,
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
                 }
@@ -2110,9 +2265,419 @@ def repair_historical_project(
             "localized_symbols": matched_syms,
             "localized_lines_count": len(loc_lines),
             "tested": tested,
+            "anti_overfit_rejected": anti_overfit_rejected,
             "loc": len(before_src.splitlines()),
             "base_detail": base_res.get("detail", "")[:400],
             "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
         }
     finally:
         shutil.rmtree(td_tmp, ignore_errors=True)
+
+
+def _discover_local_python_tests(
+    repo_root: Path,
+    candidate_src_files: Sequence[str],
+    instruction: str,
+    *,
+    max_tests: int = 12,
+) -> List[str]:
+    """Discover Python test files strictly inside `repo_root` (zero outside reads)."""
+    root_resolved = repo_root.resolve()
+    skip_dirs = {
+        ".git", ".venv", "venv", "node_modules", "__pycache__",
+        "build", "dist", ".tox", ".mypy_cache", ".pytest_cache",
+    }
+    all_tests: List[str] = []
+    for dp, dns, fns in os.walk(root_resolved):
+        dns[:] = [d for d in dns if d not in skip_dirs and not d.startswith(".")]
+        for fn in fns:
+            if not fn.endswith(".py"):
+                continue
+            if fn.startswith("test_") or fn.endswith("_test.py"):
+                p = Path(dp) / fn
+                try:
+                    rel = p.resolve().relative_to(root_resolved).as_posix()
+                except ValueError:
+                    continue
+                all_tests.append(rel)
+    if not all_tests:
+        return []
+
+    sliced = set(slice_neighbor_tests_v2(root_resolved, list(candidate_src_files), max_hops=2))
+    mentioned_files, mentioned_syms, _ = extract_code_mentions(instruction)
+    inst_toks = set(split_ident_tokens(instruction))
+    src_stems = {Path(sf).stem.lower() for sf in candidate_src_files}
+
+    scored: List[Tuple[float, str]] = []
+    for rel in all_tests:
+        score = 0.0
+        if rel in sliced:
+            score += 6.0
+        if rel in mentioned_files or Path(rel).name in mentioned_files:
+            score += 10.0
+        r_stem = Path(rel).stem.lower()
+        for st in src_stems:
+            if st and (st in r_stem or r_stem in f"test_{st}" or r_stem == f"{st}_test"):
+                score += 4.0
+        rtoks = set(split_ident_tokens(rel))
+        score += 0.5 * len(rtoks & inst_toks)
+        try:
+            head = (root_resolved / rel).read_text(encoding="utf-8", errors="ignore")[:4000]
+            for sym in mentioned_syms:
+                if sym and sym in head:
+                    score += 1.5
+        except OSError:
+            pass
+        scored.append((score, rel))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [rel for _, rel in scored[:max_tests]]
+
+
+def _run_local_test_file(
+    work_root: Path,
+    test_rel: str,
+    *,
+    python_exe: str,
+    timeout_sec: float = 5.0,
+) -> Dict[str, Any]:
+    """Run one Python test file inside `work_root` via isolated subprocess."""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(work_root)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    test_abs = work_root / test_rel
+    if not test_abs.exists():
+        return {"passed": False, "returncode": -2, "output": "missing_test_file"}
+    # Prefer pytest if test file uses pytest or bare `def test_` without TestCase
+    try:
+        src_peek = test_abs.read_text(encoding="utf-8", errors="ignore")[:8000]
+    except OSError:
+        src_peek = ""
+    uses_unittest = "unittest.TestCase" in src_peek or "(TestCase)" in src_peek
+    uses_pytest = ("import pytest" in src_peek or "from pytest" in src_peek) or (
+        not uses_unittest and bool(re.search(r"^def\s+test_", src_peek, re.M))
+    )
+    if uses_pytest:
+        cmd = [python_exe, "-m", "pytest", "-q", "--tb=short", "-o", "addopts=", str(test_rel)]
+    else:
+        mod = test_rel[:-3].replace("/", ".")
+        cmd = [python_exe, "-m", "unittest", "-q", mod]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(work_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=max(1.0, float(timeout_sec)),
+        )
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        # Fallback to unittest if pytest is not installed in the container
+        if uses_pytest and proc.returncode != 0 and "No module named pytest" in out:
+            runner = (
+                "import importlib.util, sys, traceback\n"
+                f"spec = importlib.util.spec_from_file_location('_t', {str(test_abs)!r})\n"
+                "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+                "ran = 0\n"
+                "for k in sorted(dir(m)):\n"
+                "    fn = getattr(m, k)\n"
+                "    if k.startswith('test_') and callable(fn):\n"
+                "        fn(); ran += 1\n"
+                "assert ran > 0, 'no_tests_ran'\n"
+            )
+            proc = subprocess.run(
+                [python_exe, "-c", runner],
+                cwd=str(work_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=max(1.0, float(timeout_sec)),
+            )
+            out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        no_tests = ("no tests ran" in out.lower()) or ("ran 0 tests" in out.lower())
+        return {
+            "passed": proc.returncode == 0 and not no_tests,
+            "no_tests": no_tests,
+            "returncode": proc.returncode,
+            "output": out[-4000:],
+        }
+    except subprocess.TimeoutExpired:
+        return {"passed": False, "timeout": True, "returncode": -1, "output": "timeout"}
+
+
+def _mine_recent_git_templates(repo_root: Path, miner: GetafixASTMiner, *, max_commits: int = 12) -> int:
+    """Read-only mine small Python commit diffs from `repo_root/.git` if present."""
+    if not (repo_root / ".git").exists():
+        return 0
+    try:
+        log = subprocess.run(
+            ["git", "log", f"-n{max_commits}", "--no-merges", "--format=%H"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+        if log.returncode != 0:
+            return 0
+        shas = [ln.strip() for ln in log.stdout.splitlines() if ln.strip()]
+    except Exception:
+        return 0
+    mined = 0
+    for sha in shas[:max_commits]:
+        try:
+            fl = subprocess.run(
+                ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", sha],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+            )
+            py_files = [
+                f.strip() for f in fl.stdout.splitlines()
+                if f.strip().endswith(".py") and "test" not in Path(f.strip()).name.lower()
+            ]
+            if len(py_files) != 1:
+                continue
+            rel = py_files[0]
+            b_proc = subprocess.run(
+                ["git", "show", f"{sha}~1:{rel}"],
+                cwd=str(repo_root), capture_output=True, text=True, timeout=1.5,
+            )
+            a_proc = subprocess.run(
+                ["git", "show", f"{sha}:{rel}"],
+                cwd=str(repo_root), capture_output=True, text=True, timeout=1.5,
+            )
+            if b_proc.returncode == 0 and a_proc.returncode == 0:
+                if len(b_proc.stdout) <= 60_000 and len(a_proc.stdout) <= 60_000:
+                    miner.mine_pair(b_proc.stdout, a_proc.stdout)
+                    mined += 1
+        except Exception:
+            continue
+    return mined
+
+
+def repair_repo_zero_weight(
+    repo_root: Union[str, Path],
+    instruction: str,
+    *,
+    timeout_s: float = 25.0,
+    max_files: int = 5,
+    max_candidates: int = 80,
+    max_neighbor_tests: int = 4,
+    python_exe: Optional[str] = None,
+    apply_patch: bool = False,
+    neighbor_verify: bool = True,
+) -> Dict[str, Any]:
+    """General zero-weight, offline, fail-closed repository bug repair.
+
+    Uses ONLY files strictly inside `repo_root` and `instruction` (never reads
+    external hidden grading suites, never calls any model/API, `$0.00`):
+      1. Indexes `repo_root` with `RepoSymbolGraph` + `localize_zero_line`.
+      2. Discovers local Python test files strictly inside `repo_root`.
+      3. Verifies a reproducible baseline test failure (fails closed with
+         `NO_FAILING_LOCAL_TEST` when 0 local tests fail — zero speculative edits).
+      4. Combines traceback lines + symbol localization + optional read-only
+         local git-history `GetafixASTMiner` templates + sibling-guard plastic
+         surgery + operator/boundary/alpha-renamed candidates.
+      5. Rejects test-constant overfitting via `check_patch_anti_overfit`.
+      6. Verifies candidate inside an isolated staged directory against BOTH the
+         failing test AND sibling local tests (`neighbor_verify=True`).
+    """
+    t0 = time.perf_counter()
+    deadline = t0 + max(2.0, float(timeout_s))
+    root = Path(repo_root).resolve()
+    py = python_exe or sys.executable
+
+    if not root.is_dir():
+        return {"solved": False, "status": "INVALID_REPO_ROOT", "elapsed_ms": 0.0}
+
+    # Step 1: Index & rank candidate source files
+    graph = RepoSymbolGraph.from_directory(root, max_files=400)
+    ranked = localize_zero_line(instruction, graph, top_k=max_files * 2)
+    cand_files: List[str] = []
+    for item in ranked:
+        rel = item["file"] if isinstance(item, dict) else item[0]
+        bn = Path(rel).name
+        if bn.startswith("test_") or bn.endswith("_test.py"):
+            continue
+        if (root / rel).is_file() and rel not in cand_files:
+            cand_files.append(rel)
+        if len(cand_files) >= max_files:
+            break
+    if not cand_files:
+        # Fallback: non-test python files in repo
+        for dp, dns, fns in os.walk(root):
+            dns[:] = [d for d in dns if d not in {".git", ".venv", "venv", "__pycache__", "node_modules", "build", "dist"}]
+            for fn in sorted(fns):
+                if fn.endswith(".py") and not fn.startswith("test_") and not fn.endswith("_test.py"):
+                    cand_files.append((Path(dp) / fn).relative_to(root).as_posix())
+                    if len(cand_files) >= max_files:
+                        break
+            if len(cand_files) >= max_files:
+                break
+
+    # Step 2: Discover local test files strictly inside `root`
+    local_tests = _discover_local_python_tests(root, cand_files, instruction, max_tests=10)
+    if not local_tests:
+        return {
+            "solved": False,
+            "status": "NO_LOCAL_TESTS_FOUND",
+            "candidate_files": cand_files,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    # Step 3: Stage isolated working copy (never mutates `root` unless `apply_patch=True`)
+    stage_parent = Path(tempfile.mkdtemp(prefix="brain_zw_repo_"))
+    stage = stage_parent / "repo"
+    try:
+        def _ignore_heavy(_src: str, names: List[str]) -> Set[str]:
+            return {n for n in names if n in {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache"}}
+
+        shutil.copytree(root, stage, ignore=_ignore_heavy, symlinks=True)
+
+        failing_test: Optional[str] = None
+        failing_tb = ""
+        passing_neighbors: List[str] = []
+        for t_rel in local_tests:
+            if time.perf_counter() >= deadline - 1.5:
+                break
+            tres = _run_local_test_file(stage, t_rel, python_exe=py, timeout_sec=min(5.0, max(1.0, deadline - time.perf_counter())))
+            if not tres["passed"] and not tres.get("no_tests"):
+                if failing_test is None:
+                    failing_test = t_rel
+                    failing_tb = tres.get("output", "")
+            elif tres["passed"]:
+                passing_neighbors.append(t_rel)
+            if failing_test is not None and len(passing_neighbors) >= max_neighbor_tests:
+                break
+
+        if failing_test is None:
+            return {
+                "solved": False,
+                "status": "NO_FAILING_LOCAL_TEST",
+                "tests_checked": len(local_tests),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        # Boost source files that actually appear in the failing traceback
+        tb_files: List[str] = []
+        for m_tb in re.finditer(r'File\s+"([^"]+\.py)",\s+line\s+(\d+)', failing_tb):
+            fp = Path(m_tb.group(1))
+            try:
+                rel_tb = fp.resolve().relative_to(stage.resolve()).as_posix()
+            except Exception:
+                # pytest --tb=short prints relative paths
+                cand_rel = m_tb.group(1).lstrip("./")
+                rel_tb = cand_rel if (stage / cand_rel).is_file() else ""
+            if rel_tb and rel_tb != failing_test and not Path(rel_tb).name.startswith("test_"):
+                if rel_tb not in tb_files:
+                    tb_files.append(rel_tb)
+        for m_short in re.finditer(r"^([A-Za-z0-9_./-]+\.py):(\d+):", failing_tb, re.M):
+            rel_s = m_short.group(1).lstrip("./")
+            if (stage / rel_s).is_file() and rel_s != failing_test and not Path(rel_s).name.startswith("test_"):
+                if rel_s not in tb_files:
+                    tb_files.append(rel_s)
+
+        ordered_files: List[str] = tb_files + [f for f in cand_files if f not in tb_files]
+        ordered_files = ordered_files[:max_files]
+
+        test_src = (stage / failing_test).read_text(encoding="utf-8", errors="ignore")
+        ref_syms = sorted(set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", test_src)))
+        miner = GetafixASTMiner()
+        git_mined = _mine_recent_git_templates(root, miner, max_commits=10) if time.perf_counter() < deadline - 3.0 else 0
+
+        total_tested = 0
+        total_ao_rejected = 0
+        per_file_budget = max(12, max_candidates // max(1, len(ordered_files)))
+
+        for rel_f in ordered_files:
+            if time.perf_counter() >= deadline - 0.8:
+                break
+            fpath = stage / rel_f
+            try:
+                before_src = fpath.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            loc_lines, matched_syms = _auto_localize_lines_from_test(
+                before_src,
+                ref_syms,
+                traceback_text=failing_tb,
+                source_basename=Path(rel_f).name,
+            )
+            cands = miner.generate_candidates(
+                before_src,
+                target_lines=loc_lines if loc_lines else None,
+                max_candidates=per_file_budget,
+            )
+            try:
+                for cand_src, rdesc, prior in cands:
+                    if time.perf_counter() >= deadline - 0.5:
+                        break
+                    ao = check_patch_anti_overfit(before_src, cand_src, [test_src])
+                    if not ao["ok"]:
+                        total_ao_rejected += 1
+                        continue
+                    total_tested += 1
+                    fpath.write_text(cand_src, encoding="utf-8")
+                    rem_t = min(5.0, max(1.0, deadline - time.perf_counter()))
+                    cres = _run_local_test_file(stage, failing_test, python_exe=py, timeout_sec=rem_t)
+                    if not cres["passed"]:
+                        continue
+                    # Regression check against passing neighbor tests
+                    neighbors_ok = True
+                    neighbors_verified = 0
+                    if neighbor_verify and passing_neighbors:
+                        for nt in passing_neighbors[:max_neighbor_tests]:
+                            if time.perf_counter() >= deadline - 0.3:
+                                break
+                            nres = _run_local_test_file(
+                                stage, nt, python_exe=py,
+                                timeout_sec=min(4.0, max(1.0, deadline - time.perf_counter())),
+                            )
+                            if not nres["passed"]:
+                                neighbors_ok = False
+                                break
+                            neighbors_verified += 1
+                    if not neighbors_ok:
+                        continue
+                    if apply_patch:
+                        (root / rel_f).write_text(cand_src, encoding="utf-8")
+                    diff = "".join(difflib.unified_diff(
+                        before_src.splitlines(keepends=True),
+                        cand_src.splitlines(keepends=True),
+                        fromfile=f"a/{rel_f}",
+                        tofile=f"b/{rel_f}",
+                        n=2,
+                    ))
+                    return {
+                        "solved": True,
+                        "status": "ZERO_WEIGHT_SWE_REPAIRED",
+                        "engine": "ZeroWeightSWERepoV1",
+                        "patched_file": rel_f,
+                        "patched_files": {rel_f: cand_src},
+                        "rule": rdesc,
+                        "prior": round(prior, 3),
+                        "failing_test": failing_test,
+                        "neighbor_tests_verified": neighbors_verified,
+                        "localized_symbols": matched_syms[:12],
+                        "candidates_tested": total_tested,
+                        "anti_overfit_ok": True,
+                        "anti_overfit_rejected": total_ao_rejected,
+                        "git_commits_mined": git_mined,
+                        "diff": diff,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    }
+            finally:
+                fpath.write_text(before_src, encoding="utf-8")
+
+        return {
+            "solved": False,
+            "status": "NO_VERIFIED_PATCH_FOUND",
+            "failing_test": failing_test,
+            "files_searched": ordered_files,
+            "candidates_tested": total_tested,
+            "anti_overfit_rejected": total_ao_rejected,
+            "git_commits_mined": git_mined,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+    finally:
+        shutil.rmtree(stage_parent, ignore_errors=True)
