@@ -5192,3 +5192,114 @@ def bart_filter_candidates_fast(
     return out, False
 
 
+def gbdt_score_batch_fast(
+    X: Sequence[Sequence[float]],
+    tree_offsets: Sequence[int],
+    feat: Sequence[int],
+    thresh: Sequence[float],
+    left: Sequence[int],
+    right: Sequence[int],
+    leaf: Sequence[float],
+    base_score: float,
+    learning_rate: float,
+) -> Tuple[List[float], bool]:
+    """Phase AS2: C99 batch scorer for shallow boosted decision trees (`gbdt_score_batch_f64`)."""
+    n_rows = len(X)
+    if n_rows == 0:
+        return [], False
+    n_feats = len(X[0])
+    n_trees = len(tree_offsets)
+    if n_feats == 0 or n_trees == 0:
+        return [float(base_score)] * n_rows, False
+    lib = get_c_accel()
+    if lib is not None and hasattr(lib, "gbdt_score_batch_f64"):
+        fn = lib.gbdt_score_batch_f64
+        fn.argtypes = [
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        fn.restype = ctypes.c_int32
+        flat_x: List[float] = []
+        for row in X:
+            flat_x.extend(float(v) for v in row)
+        n_nodes = len(feat)
+        xa = (ctypes.c_double * len(flat_x))(*flat_x)
+        toa = (ctypes.c_int32 * n_trees)(*(int(v) for v in tree_offsets))
+        fa = (ctypes.c_int32 * n_nodes)(*(int(v) for v in feat))
+        tha = (ctypes.c_double * n_nodes)(*(float(v) for v in thresh))
+        la = (ctypes.c_int32 * n_nodes)(*(int(v) for v in left))
+        ra = (ctypes.c_int32 * n_nodes)(*(int(v) for v in right))
+        lfa = (ctypes.c_double * n_nodes)(*(float(v) for v in leaf))
+        out = (ctypes.c_double * n_rows)()
+        fn(xa, n_rows, n_feats, toa, n_trees, fa, tha, la, ra, lfa, float(base_score), float(learning_rate), out)
+        return [float(out[i]) for i in range(n_rows)], True
+    out_py: List[float] = []
+    for row in X:
+        acc = float(base_score)
+        for off in tree_offsets:
+            u = int(off)
+            g = 0
+            while u >= 0 and g < 32:
+                f = feat[u]
+                if f < 0:
+                    acc += learning_rate * leaf[u]
+                    break
+                u = left[u] if row[f] <= thresh[u] else right[u]
+                g += 1
+        out_py.append(acc)
+    return out_py, False
+
+
+def residual_cosine_batch_fast(
+    res_vec: Sequence[float],
+    op_vecs: Sequence[Sequence[float]],
+) -> Tuple[List[float], bool]:
+    """Phase AS2: C99 batch cosine agreement between residual & operator effect vectors."""
+    n_ops = len(op_vecs)
+    dim = len(res_vec)
+    if n_ops == 0 or dim == 0:
+        return [0.0] * n_ops, False
+    lib = get_c_accel()
+    if lib is not None and hasattr(lib, "residual_cosine_batch_f64"):
+        fn = lib.residual_cosine_batch_f64
+        fn.argtypes = [
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        fn.restype = ctypes.c_int32
+        ra = (ctypes.c_double * dim)(*(float(v) for v in res_vec))
+        flat_o: List[float] = []
+        for ov in op_vecs:
+            flat_o.extend(float(v) for v in ov[:dim])
+        oa = (ctypes.c_double * (n_ops * dim))(*flat_o)
+        out = (ctypes.c_double * n_ops)()
+        fn(ra, oa, n_ops, dim, out)
+        return [float(out[i]) for i in range(n_ops)], True
+    import math as _m
+
+    rn = _m.sqrt(sum(float(x) * float(x) for x in res_vec))
+    if rn <= 1e-12:
+        return [0.0] * n_ops, False
+    res_py: List[float] = []
+    for ov in op_vecs:
+        dot = sum(float(res_vec[d]) * float(ov[d]) for d in range(dim))
+        on = _m.sqrt(sum(float(ov[d]) * float(ov[d]) for d in range(dim)))
+        res_py.append(dot / (rn * on) if on > 1e-12 else 0.0)
+    return res_py, False
+
+
+

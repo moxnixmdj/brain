@@ -780,17 +780,31 @@ def _vertical_spine_anti_unify(
                     if w_pd * nb <= sk_best_sc:
                         continue
                     min_h = max(2, p_nodes // (non_hole - 1) + 1, sk_best_sc // w_pd + 1)
-                    hits = 0
-                    if _pattern_is_linear(pat):
+                    # Phase AS1c: pat = anti_unify(ri, bj) ALWAYS matches b[i] and b[j] (exact skip!).
+                    hits = 2
+                    rem_after = nb - 2
+                    if hits < min_h and _pattern_is_linear(pat):
                         for idx_it in range(nb):
-                            if hits + (nb - idx_it) < min_h:
+                            if idx_it == i or idx_it == j:
+                                continue
+                            if hits + rem_after < min_h:
                                 break
+                            rem_after -= 1
+                            if _match_linear_rec(pat, b[idx_it]):
+                                hits += 1
+                    elif _pattern_is_linear(pat):
+                        for idx_it in range(nb):
+                            if idx_it == i or idx_it == j:
+                                continue
                             if _match_linear_rec(pat, b[idx_it]):
                                 hits += 1
                     else:
                         for idx_it in range(nb):
-                            if hits + (nb - idx_it) < min_h:
+                            if idx_it == i or idx_it == j:
+                                continue
+                            if hits + rem_after < min_h:
                                 break
+                            rem_after -= 1
                             if _match_rec(pat, b[idx_it], {}):
                                 hits += 1
                     if hits < min_h:
@@ -895,6 +909,7 @@ def _collect_subterms_single_pass(
     _haadd = head_arities.add if head_arities is not None else None
     _bget = buckets.get
     _ec = exact_counts
+    _ecget = exact_counts.get
     _smap = size_map
 
     def _walk(nd: Term) -> int:
@@ -914,7 +929,8 @@ def _collect_subterms_single_pass(
             else:
                 sz += 1
         if sz >= min_size:
-            _ec[nd] += 1
+            prev_c = _ecget(nd)
+            _ec[nd] = 1 if prev_c is None else prev_c + 1
             if _smap is not None:
                 _smap[nd] = sz
             if ln == 1:
@@ -993,8 +1009,8 @@ def estitch_compress_corpus(
 
     def _index_tree(
         ti: int, node: Term
-    ) -> Tuple[int, Counter[Term], Dict[Tuple[Any, ...], List[Term]], set[Any], set[Tuple[Any, int]]]:
-        tc: Counter[Term] = Counter()
+    ) -> Tuple[int, Dict[Term, int], Dict[Tuple[Any, ...], List[Term]], set[Any], set[Tuple[Any, int]]]:
+        tc: Dict[Term, int] = {}
         tb: Dict[Tuple[Any, ...], List[Term]] = {}
         th: set[Any] = set()
         tha: set[Tuple[Any, int]] = set()
@@ -5816,6 +5832,81 @@ class UnifiedZeroWeightCoreV1:
         return _cg(page_text, page_name=page_name)
 
     @staticmethod
+    def new_residual_operator_guide() -> Any:
+        """Phase AS2: Zero-training residual-vs-operator descriptor guide (Study 8, C99 cosine)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ResidualOperatorGuide
+
+        return ResidualOperatorGuide()
+
+    @staticmethod
+    def new_tiny_boosted_scorer(*, max_trees: int = 64, max_depth: int = 2, learning_rate: float = 0.2) -> Any:
+        """Phase AS2: 0-weight shallow boosted tree scorer executed in C99 (Study 26)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import TinyBoostedTreeScorer
+
+        return TinyBoostedTreeScorer(max_trees=max_trees, max_depth=max_depth, learning_rate=learning_rate)
+
+    @staticmethod
+    def new_nsam_numeric_learner() -> Any:
+        """Phase AS3: `N-SAM*` safe numeric action model learner & planner (arXiv:2312.10705)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import SafeNumericActionModelLearner
+
+        return SafeNumericActionModelLearner()
+
+    @staticmethod
+    def new_dbsp_memory() -> Any:
+        """Phase AS3: PR #7254 `DBSPDiscourseMemory` bi-temporal + BM25 memory (zero Memory Tax)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import DBSPBiTemporalMemory
+
+        return DBSPBiTemporalMemory()
+
+    @staticmethod
+    def new_skilldroid_bank(*, recompile_threshold: float = 0.5) -> Any:
+        """Phase AS3: `SkillDroid` parameterized 0-LLM UI replay bank w/ deviation auto-recompile."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import SkillDroidReplayBank
+
+        return SkillDroidReplayBank(recompile_threshold=recompile_threshold)
+
+    def run_ssr_self_play_warmup(
+        self,
+        source: str,
+        test_snippets: Sequence[str],
+        *,
+        compiler: Optional[Any] = None,
+        max_bugs: int = 8,
+    ) -> Dict[str, Any]:
+        """Phase AS4: Zero-label self-play bug-injection -> repair -> GRASP/STAIR skill warmup."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import run_ssr_self_play_warmup as _ssr
+
+        return _ssr(self, source, test_snippets, compiler=compiler, max_bugs=max_bugs)
+
+    @staticmethod
+    def ochiai_sbfl_c99(fail_masks: Sequence[int], pass_masks: Sequence[int], total_fail: int) -> Dict[str, Any]:
+        """Phase AS1b: Exact bitset Ochiai SBFL backed by `_core_fast.c::ochiai_sbfl_bitset_u64`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ochiai_sbfl_c99 as _oc
+
+        return _oc(fail_masks, pass_masks, total_fail)
+
+    @staticmethod
+    def ppr_graph_rank_c99(
+        edges: Sequence[Tuple[int, int, float]],
+        n_nodes: int,
+        seed: Sequence[float],
+        *,
+        alpha: float = 0.85,
+    ) -> Dict[str, Any]:
+        """Phase AS1b: Sparse Personalized PageRank backed by `_core_fast.c::ppr_sparse_f64`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ppr_graph_rank_c99 as _ppr
+
+        return _ppr(edges, n_nodes, seed, alpha=alpha)
+
+    @staticmethod
+    def bmove_index_query_c99(text: bytes, patterns: Sequence[bytes]) -> Dict[str, Any]:
+        """Phase AS1b: Run-length BWT Move-index pattern count via `_core_fast.c`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import bmove_index_query_c99 as _bm
+
+        return _bm(text, patterns)
+
+    @staticmethod
     def rgb_frame_to_lifted_grid(
         rgb_frame: Sequence[Sequence[Sequence[int]]],
         *,
@@ -9513,7 +9604,81 @@ class UnifiedFutamuraAccelerationBridge:
 
         improving: List[Tuple[int, str, int, str]] = []
         partial_masks: List[Tuple[int, str, int, str]] = []
-        for op_kind, _, ln, cand_src in raw_cands:
+        # Phase AS1a: Hot-loop ExpressAPRMutantSchemata single-compile batching on large modules!
+        # Groups pure single-line replacement candidates targeting the same line (count >= 4),
+        # evaluates the whole batch under ONE `compile()`, and skips re-compiling proven failures.
+        _schemata_skip: set[int] = set()
+        _schemata_batches = 0
+        if len(source) >= 2400 and base_globals is None and not _proven_oob_keys and len(raw_cands) >= 4:
+            try:
+                from canonical.runtime._zw_phase_ar_4organ_v1 import eval_mutants_schemata_fast as _ev_sch
+
+                _sch_orig_lines = source.splitlines()
+                _n_ol = len(_sch_orig_lines)
+                _by_ln: Dict[int, List[Tuple[int, str, str, str]]] = {}
+                for _ci, (_okind, _, _cln, _csrc) in enumerate(raw_cands):
+                    if _cln < 1 or _cln > _n_ol:
+                        continue
+                    _cls = _csrc.splitlines()
+                    if len(_cls) != _n_ol:
+                        continue
+                    if _sch_orig_lines[_cln - 1].rstrip().endswith(":"):
+                        continue
+                    _rl = _cls[_cln - 1]
+                    if _rl == _sch_orig_lines[_cln - 1]:
+                        continue
+                    _ok_one = True
+                    if _cls[: _cln - 1] != _sch_orig_lines[: _cln - 1] or _cls[_cln:] != _sch_orig_lines[_cln:]:
+                        _ok_one = False
+                    if _ok_one:
+                        _rt = _rl.strip()
+                        if _rt and not _rt.startswith(("def ", "class ", "elif ", "else:", "except", "finally:", "@")):
+                            _by_ln.setdefault(_cln, []).append((_ci, _okind, _rt, _csrc))
+                for _tln, _grp in _by_ln.items():
+                    if len(_grp) < 4:
+                        continue
+                    _reps = [g[2] for g in _grp]
+                    _sres = _ev_sch(source, _tln, _reps, test_cases, mode="replace")
+                    if _sres.get("compiled_once") and _sres.get("evaluated", 0) > 0:
+                        _schemata_batches += 1
+                        _widx = _sres.get("winner_idx")
+                        if _widx is not None and 0 <= _widx < len(_grp):
+                            _, _wok, _, _wsrc = _grp[_widx]
+                            tried += int(_sres["evaluated"])
+                            _ok_cf, _ = _eval_count(_wsrc)
+                            if _ok_cf:
+                                if jitrl is not None:
+                                    jitrl.record_outcome("swe_single", _wok, True)
+                                _sk_ok = _induce_instant_skill(_wsrc, _wok, _tln)
+                                return {
+                                    "status": "repaired",
+                                    "fault_line": _tln,
+                                    "repair_mode": _wok,
+                                    "skill_induced": _sk_ok,
+                                    "candidates_tried": tried,
+                                    "schemata_batches": _schemata_batches,
+                                    "incremental_evals": incremental_evals,
+                                    "nogoods_pruned": nogoods_pruned,
+                                    "tce_pruned": tce_pruned,
+                                    "abstract_pruned": abstract_pruned,
+                                    "abstract_findings": len(_abs_findings_meta),
+                                    "patched_source": _wsrc,
+                                    "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                                }
+                        elif int(_sres.get("evaluated", 0)) == len(_grp):
+                            # Whole batch failed in single-compile schemata (no need to re-compile if multi-test)
+                            if len(test_cases) == 1:
+                                for _ci_s, _ok_s, _, _ in _grp:
+                                    _schemata_skip.add(_ci_s)
+                                    if jitrl is not None:
+                                        jitrl.record_outcome("swe_single", _ok_s, False)
+                                tried += len(_grp)
+            except Exception:
+                pass
+
+        for _ci_idx, (op_kind, _, ln, cand_src) in enumerate(raw_cands):
+            if _ci_idx in _schemata_skip:
+                continue
             csig = _cand_sig(cand_src)
             if cdcl_nogoods is not None and cdcl_nogoods.check(scope_sha, csig) is not None:
                 nogoods_pruned += 1

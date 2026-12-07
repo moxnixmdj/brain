@@ -1467,3 +1467,88 @@ int32_t bart_filter_candidates_i32(
     return kept;
 }
 
+/* Phase AS2 (Study 26 — non-neural-program-search, Dec 2026):
+ * Flat-array C99 evaluator for ensembles of shallow decision trees (e.g. 64 depth-<=4 trees,
+ * 0 neural weights). Each tree `t` starts at node `tree_offsets[t]`.
+ * A node with `feat[u] < 0` is a leaf contributing `leaf[u]`; otherwise branches to
+ * `left[u]` if `X[row * n_feats + feat[u]] <= thresh[u]` else `right[u]`. */
+int32_t gbdt_score_batch_f64(
+    const double *X,
+    int32_t n_rows,
+    int32_t n_feats,
+    const int32_t *tree_offsets,
+    int32_t n_trees,
+    const int32_t *feat,
+    const double *thresh,
+    const int32_t *left,
+    const int32_t *right,
+    const double *leaf,
+    double base_score,
+    double learning_rate,
+    double *out_scores
+) {
+    if (!X || !out_scores || n_rows <= 0 || n_feats <= 0) return 0;
+    for (int32_t r = 0; r < n_rows; ++r) {
+        const double *xr = X + (size_t)r * (size_t)n_feats;
+        double acc = base_score;
+        for (int32_t t = 0; t < n_trees; ++t) {
+            int32_t u = tree_offsets[t];
+            int32_t guard = 0;
+            while (u >= 0 && guard < 32) {
+                int32_t f = feat[u];
+                if (f < 0) {
+                    acc += learning_rate * leaf[u];
+                    break;
+                }
+                double v = (f < n_feats) ? xr[f] : 0.0;
+                u = (v <= thresh[u]) ? left[u] : right[u];
+                ++guard;
+            }
+        }
+        out_scores[r] = acc;
+    }
+    return n_rows;
+}
+
+static double _zw_fast_sqrt(double x) {
+    if (x <= 0.0) return 0.0;
+    double g = (x >= 1.0) ? x : 1.0;
+    for (int k = 0; k < 24; ++k) {
+        double ng = 0.5 * (g + x / g);
+        if (ng == g) break;
+        g = ng;
+    }
+    return g;
+}
+
+/* Phase AS2 (Study 8): C99 batch cosine agreement between a target transformation residual
+ * vector `res[dim]` and `n_ops` auto-probed operator effect descriptors `ops[n_ops * dim]`. */
+int32_t residual_cosine_batch_f64(
+    const double *res,
+    const double *ops,
+    int32_t n_ops,
+    int32_t dim,
+    double *out_sim
+) {
+    if (!res || !ops || !out_sim || n_ops <= 0 || dim <= 0) return 0;
+    double rnorm = 0.0;
+    for (int32_t d = 0; d < dim; ++d) rnorm += res[d] * res[d];
+    rnorm = _zw_fast_sqrt(rnorm);
+    if (rnorm <= 1e-12) {
+        for (int32_t i = 0; i < n_ops; ++i) out_sim[i] = 0.0;
+        return n_ops;
+    }
+    for (int32_t i = 0; i < n_ops; ++i) {
+        const double *oi = ops + (size_t)i * (size_t)dim;
+        double dot = 0.0, onorm = 0.0;
+        for (int32_t d = 0; d < dim; ++d) {
+            dot += res[d] * oi[d];
+            onorm += oi[d] * oi[d];
+        }
+        onorm = _zw_fast_sqrt(onorm);
+        out_sim[i] = (onorm > 1e-12) ? (dot / (rnorm * onorm)) : 0.0;
+    }
+    return n_ops;
+}
+
+

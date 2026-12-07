@@ -33051,12 +33051,12 @@
   "routing_tokens": 4116,
   "skills": 18,
   "source_index_entry_points": 581,
-  "source_index_modules": 2361
+  "source_index_modules": 2362
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "bd9b651bff8bae0d32c9810a7bc97c375cc4ad3b1342f548716b555416aa81cd"
+  "value": "45896ec02cd5c8e532350525d18916bb613e18087223be03e2680b5ec07a603f"
  },
  "engines": [
   {
@@ -96538,7 +96538,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "97d2e44555984b12bae68926e35112fc9bd73f7a5469d92c2085832e608aa3ae",
+   "sha256": "7e6afc1e9b1c012909c1420713d6d5231c5a0f1f3a7edd183785785e3816f038",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171440,7 +171440,7 @@
   "included_source_count": 2576,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "80618b3b50845d501c0afcf9b7b873509ec54e1b3a6c89c6b7e77eb7b1505491"
+  "source_tree_digest": "03eee9476b0ecbd5b42054243000099902917244494b9b28f0a56d79020029d6"
  },
  "research_index": [
   {
@@ -352551,9 +352551,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_accel.py",
-   "sha256": "6237253656f21c3700f5a312b4a2f618431706f5435e878c30d7e92d514d887b",
+   "sha256": "106b15bf0a03975c8f650fb636060202c7ec7c2a74468af1e960baa43985ded4",
    "summary": "Zero-weight C99 accelerator bridge + Dual Suffix-Array infini-gram prior.",
-   "symbol_count": 55,
+   "symbol_count": 57,
    "symbols": [
     "ACEDeltaPlaybook",
     "ASTDiffFMIndex",
@@ -352916,6 +352916,84 @@
     "v1": 1,
     "world": 1,
     "zero-weight": 1,
+    "zw": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
+   "id": "source:canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
+   "sha256": "063dd9ff8d753f48d10e1f409cbde9d0804dcef6a0c0cbea6dd1258c505640cd",
+   "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
+   "symbol_count": 24,
+   "symbols": [
+    "DBSPBiTemporalMemory",
+    "ResidualOperatorGuide",
+    "SafeNumericActionModelLearner",
+    "SkillDroidReplayBank",
+    "TinyBoostedTreeScorer",
+    "_freeze_val",
+    "_gauss_jordan_solve",
+    "_get_core_fast_lib",
+    "_is_sorted_seq",
+    "_mean_vec",
+    "_run_tests_ok",
+    "_safe_len",
+    "_tokenize_plain",
+    "batch_union_find_c99",
+    "bmove_index_query_c99",
+    "bridge_angelic_force_expressions",
+    "bridge_failing_run_relation",
+    "extract_transform_features",
+    "flat_arena_hash_freq_c99",
+    "generate_self_play_bugs",
+    "ochiai_sbfl_c99",
+    "ppr_graph_rank_c99",
+    "run_ssr_self_play_warmup",
+    "synthesize_guided_chain"
+   ],
+   "terms": {
+    "0.00": 1,
+    "batch_union_find_c99": 1,
+    "bmove_index_query_c99": 1,
+    "bridge_angelic_force_expressions": 1,
+    "bridge_failing_run_relation": 1,
+    "calls": 1,
+    "dbspbitemporalmemory": 1,
+    "engines": 1,
+    "extract_transform_features": 1,
+    "flat_arena_hash_freq_c99": 1,
+    "freeze_val": 1,
+    "gauss_jordan_solve": 1,
+    "generate_self_play_bugs": 1,
+    "get_core_fast_lib": 1,
+    "is_sorted_seq": 1,
+    "mean_vec": 1,
+    "neural": 1,
+    "nsam": 1,
+    "ochiai_sbfl_c99": 1,
+    "phase": 2,
+    "ppr_graph_rank_c99": 1,
+    "re": 1,
+    "residual": 1,
+    "residualoperatorguide": 1,
+    "run_ssr_self_play_warmup": 1,
+    "run_tests_ok": 1,
+    "safe_len": 1,
+    "safenumericactionmodellearner": 1,
+    "skilldroidreplaybank": 1,
+    "ssr": 1,
+    "strict": 1,
+    "synthesize_guided_chain": 1,
+    "tinyboostedtreescorer": 1,
+    "tokenize_plain": 1,
+    "unified": 1,
+    "v1": 1,
+    "weights": 1,
     "zw": 1
    }
   },
@@ -429152,7 +429230,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "97d2e44555984b12bae68926e35112fc9bd73f7a5469d92c2085832e608aa3ae",
+   "sha256": "7e6afc1e9b1c012909c1420713d6d5231c5a0f1f3a7edd183785785e3816f038",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 44,
    "symbols": [
