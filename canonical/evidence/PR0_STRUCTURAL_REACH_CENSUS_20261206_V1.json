@@ -1,0 +1,575 @@
+{
+  "authority": "NONE__PRODUCER_READ_ONLY_SANDBOX_MEASUREMENT",
+  "clean_room_audit": {
+    "git_porcelain_unchanged": true,
+    "tracked_state_hashes_unchanged": true,
+    "tracked_state_sha256": {
+      "canonical/astra_runtime/state/CONCEPT_LIBRARY_V1.json": "080ab645a6c7a338372c22fd0ef505e3781dca8567b45c03bff6dccf8cd514b3",
+      "canonical/astra_runtime/state/futamura_rung0_laws_v1.json": "ee85eabb717c0b2e0500fbe8aafe14932a677e17d6af02374d9b5933abb16f74"
+    }
+  },
+  "estitch_baseline": {
+    "floor_met": false,
+    "heldout_macro_reuse": {
+      "evaluated_on_unseen": 20,
+      "heldout_macro_reuse_rate": 0.875,
+      "macros_learned": 16,
+      "macros_matching_any_heldout_subterm": 14,
+      "trained_on": 20
+    },
+    "required_speed_floor": "1000 real functions in < 1000 ms AND >= 10x held-out search-eval reduction",
+    "scaling": [
+      {
+        "functions": 5,
+        "macros_learned": 32,
+        "node_compression_ratio": 2.913,
+        "train_depth_collapse_k": 2.703,
+        "wall_ms": 845.31
+      },
+      {
+        "functions": 15,
+        "macros_learned": 26,
+        "node_compression_ratio": 3.123,
+        "train_depth_collapse_k": 2.534,
+        "wall_ms": 2271.44
+      },
+      {
+        "functions": 40,
+        "macros_learned": 32,
+        "node_compression_ratio": 2.774,
+        "train_depth_collapse_k": 2.457,
+        "wall_ms": 12545.95
+      },
+      {
+        "completed_within_15s": false,
+        "functions": 100,
+        "wall_ms_lower_bound": 15000
+      }
+    ],
+    "total_swe_kernel_functions": 6372
+  },
+  "external_benchmarks_status": "UNMEASURED (SWE-bench Pro V2, Terminal-Bench 4.1, OSWorld 2.0/Verified, ARC-AGI-3, HLE)",
+  "gui_grounding": {
+    "current_grounding_reach": 0.541667,
+    "current_name_role_unambiguous_first_step": 13,
+    "floor_met_first_step_grounding": false,
+    "full_dom_attribute_grounding_reach": 0.583333,
+    "full_dom_attribute_unambiguous_first_step": 14,
+    "full_dom_cp95_lower_bound": 0.396785,
+    "max_min_subgoals": 3,
+    "note": "First-step unambiguous grounding on observable DOM attributes; full multi-step end-state verification requires live DOM execution.",
+    "per_task": {
+      "click-color": {
+        "current_name_role_grounded": false,
+        "current_target": null,
+        "full_attr_target": "idx_4",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 1,
+        "observed_frames": 1,
+        "utterance": "Click on the black colored box."
+      },
+      "click-shape": {
+        "current_name_role_grounded": false,
+        "current_target": null,
+        "full_attr_target": null,
+        "full_dom_attribute_grounded": false,
+        "min_subgoals": 1,
+        "observed_frames": 1,
+        "utterance": "Click on a triangle"
+      },
+      "click-test": {
+        "current_name_role_grounded": true,
+        "current_target": "subbtn",
+        "full_attr_target": "subbtn",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 1,
+        "observed_frames": 1,
+        "utterance": "Click the button."
+      },
+      "count-shape": {
+        "current_name_role_grounded": false,
+        "current_target": null,
+        "full_attr_target": null,
+        "full_dom_attribute_grounded": false,
+        "min_subgoals": 1,
+        "observed_frames": 1,
+        "utterance": "How many large blue items are there?"
+      },
+      "daily-calendar": {
+        "current_name_role_grounded": false,
+        "current_target": null,
+        "full_attr_target": "randomEvent0",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 3,
+        "observed_frames": 1,
+        "utterance": "Create a 90 mins event named \"Party\", between 12PM and 4PM."
+      },
+      "drag-box": {
+        "current_name_role_grounded": false,
+        "current_target": null,
+        "full_attr_target": null,
+        "full_dom_attribute_grounded": false,
+        "min_subgoals": 1,
+        "observed_frames": 1,
+        "utterance": "Drag the smaller box so that it is completely inside the larger box."
+      },
+      "drag-circle": {
+        "current_name_role_grounded": false,
+        "current_target": null,
+        "full_attr_target": null,
+        "full_dom_attribute_grounded": false,
+        "min_subgoals": 2,
+        "observed_frames": 1,
+        "utterance": "Drag the circle down then press Submit."
+      },
+      "drag-cube": {
+        "current_name_role_grounded": true,
+        "current_target": "idx_17",
+        "full_attr_target": "idx_17",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 1,
+        "observed_frames": 1,
+        "utterance": "Move the cube around so that \"6\" is the active side facing the user."
+      },
+      "drag-items": {
+        "current_name_role_grounded": true,
+        "current_target": "idx_12",
+        "full_attr_target": "idx_12",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 1,
+        "observed_frames": 1,
+        "utterance": "Drag Milissent to the 1st position."
+      },
+      "drag-items-grid": {
+        "current_name_role_grounded": true,
+        "current_target": "idx_13",
+        "full_attr_target": null,
+        "full_dom_attribute_grounded": false,
+        "min_subgoals": 1,
+        "observed_frames": 1,
+        "utterance": "Drag Winna to the bottom right."
+      },
+      "drag-shapes": {
+        "current_name_role_grounded": false,
+        "current_target": null,
+        "full_attr_target": null,
+        "full_dom_attribute_grounded": false,
+        "min_subgoals": 1,
+        "observed_frames": 1,
+        "utterance": "Drag all triangles into the black box."
+      },
+      "drag-shapes-2": {
+        "current_name_role_grounded": false,
+        "current_target": null,
+        "full_attr_target": "idx_6",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 2,
+        "observed_frames": 1,
+        "utterance": "Drag all blue shapes into the left box, and everything else into the right box."
+      },
+      "drag-single-shape": {
+        "current_name_role_grounded": true,
+        "current_target": "subbtn",
+        "full_attr_target": "subbtn",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 2,
+        "observed_frames": 1,
+        "utterance": "Drag the item down then press Submit."
+      },
+      "email-inbox": {
+        "current_name_role_grounded": false,
+        "current_target": null,
+        "full_attr_target": null,
+        "full_dom_attribute_grounded": false,
+        "min_subgoals": 3,
+        "observed_frames": 3,
+        "utterance": "Find the email by Enrichetta and reply to them with the text \"Egestas duis.\"."
+      },
+      "email-inbox-delete": {
+        "current_name_role_grounded": true,
+        "current_target": "idx_9",
+        "full_attr_target": "idx_9",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 2,
+        "observed_frames": 1,
+        "utterance": "Find the email by Enrichetta and click the trash icon to delete it."
+      },
+      "email-inbox-forward": {
+        "current_name_role_grounded": true,
+        "current_target": "idx_9",
+        "full_attr_target": "idx_9",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 2,
+        "observed_frames": 2,
+        "utterance": "Find the email by Enrichetta and forward that email to Roz."
+      },
+      "email-inbox-important": {
+        "current_name_role_grounded": true,
+        "current_target": "idx_9",
+        "full_attr_target": "idx_9",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 2,
+        "observed_frames": 1,
+        "utterance": "Find the email by Enrichetta and click the star icon to mark it as important."
+      },
+      "email-inbox-noscroll": {
+        "current_name_role_grounded": true,
+        "current_target": "idx_9",
+        "full_attr_target": "idx_9",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 2,
+        "observed_frames": 1,
+        "utterance": "Find the email by Enrichetta and forward that email to Roz."
+      },
+      "email-inbox-reply": {
+        "current_name_role_grounded": true,
+        "current_target": "idx_9",
+        "full_attr_target": "idx_9",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 3,
+        "observed_frames": 3,
+        "utterance": "Find the email by Enrichetta and reply to them with the text \"Felis massa ac nulla.\"."
+      },
+      "highlight-text": {
+        "current_name_role_grounded": true,
+        "current_target": "subbtn",
+        "full_attr_target": "subbtn",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 2,
+        "observed_frames": 1,
+        "utterance": "Highlight the text in the paragraph below and click submit."
+      },
+      "hover-shape": {
+        "current_name_role_grounded": false,
+        "current_target": null,
+        "full_attr_target": null,
+        "full_dom_attribute_grounded": false,
+        "min_subgoals": 1,
+        "observed_frames": 1,
+        "utterance": "Keep the mouse hovered over the colored square."
+      },
+      "identify-shape": {
+        "current_name_role_grounded": false,
+        "current_target": null,
+        "full_attr_target": null,
+        "full_dom_attribute_grounded": false,
+        "min_subgoals": 1,
+        "observed_frames": 1,
+        "utterance": "Click the button that best describes the figure below."
+      },
+      "number-checkboxes": {
+        "current_name_role_grounded": true,
+        "current_target": "subbtn",
+        "full_attr_target": "subbtn",
+        "full_dom_attribute_grounded": true,
+        "min_subgoals": 2,
+        "observed_frames": 1,
+        "utterance": "Draw the number \"8\" in the checkboxes using the example on the right and press Submit when finished."
+      },
+      "phone-book": {
+        "current_name_role_grounded": true,
+        "current_target": "idx_11",
+        "full_attr_target": null,
+        "full_dom_attribute_grounded": false,
+        "min_subgoals": 2,
+        "observed_frames": 1,
+        "utterance": "Find Larissa in the contact book and click on their email."
+      }
+    },
+    "required_grounding_floor": 0.995,
+    "subgoal_horizon_floor_le_20": true,
+    "tasks": 24,
+    "total_interactive_elements_across_frames": 398
+  },
+  "head_commit": "a6e8fbcee7a0265cb12204d106c1f9c3a8b2d525",
+  "memory_policy": "OFF (cold zero-memory)",
+  "nl_math_grounding": {
+    "bootstrap_with_grounded_doctests": {
+      "doctest_pairs_harvested": 84,
+      "pairs_harvested": 65,
+      "rules_induced": 179,
+      "wall_ms": 282.83
+    },
+    "latex_grounding_floor_met": false,
+    "leave_one_function_out_unseen_name_parse": {
+      "cp95_lower_bound": 0.444507,
+      "hits": 26,
+      "reach": 0.577778,
+      "total": 45
+    },
+    "math_formal_surface_grounding": {
+      "English-matched": {
+        "answered": 4,
+        "total": 4
+      },
+      "LaTeX": {
+        "answered": 0,
+        "total": 4
+      }
+    },
+    "required_grounding_floor": 0.98,
+    "retained_functions": 75,
+    "summary_only_rules_induced": 0,
+    "summary_pairs": 65
+  },
+  "schema": "BRAIN_PR0_STRUCTURAL_REACH_CENSUS_V1",
+  "swe_live_upstream": {
+    "cases": [
+      {
+        "case": "bits_capacity",
+        "engines": {
+          "angelic_full": {
+            "pristine_post_rc": 0,
+            "status": "VERIFIED",
+            "test_file_untouched": true,
+            "verified": true,
+            "wall_s": 15.803
+          },
+          "angelic_sliced": {
+            "pristine_post_rc": 0,
+            "status": "VERIFIED",
+            "test_file_untouched": true,
+            "verified": true,
+            "wall_s": 9.377
+          },
+          "cascade_futamura_then_sliced_angelic": {
+            "verified": true,
+            "wall_s": 1.535
+          },
+          "futamura": {
+            "pristine_post_rc": 0,
+            "status": "VERIFIED",
+            "test_file_untouched": true,
+            "verified": true,
+            "wall_s": 1.535
+          },
+          "harness_toy_swapper": {
+            "status": "no_patch_found",
+            "verified": false,
+            "wall_s": 0.0334
+          }
+        },
+        "fixture_gold_after_rc": 0,
+        "fixture_pre_rc": 1,
+        "fixture_valid": true
+      },
+      {
+        "case": "unit_boundary",
+        "engines": {
+          "angelic_full": {
+            "pristine_post_rc": 0,
+            "status": "VERIFIED",
+            "test_file_untouched": true,
+            "verified": true,
+            "wall_s": 7.439
+          },
+          "angelic_sliced": {
+            "pristine_post_rc": 0,
+            "status": "VERIFIED",
+            "test_file_untouched": true,
+            "verified": true,
+            "wall_s": 7.075
+          },
+          "cascade_futamura_then_sliced_angelic": {
+            "verified": true,
+            "wall_s": 1.067
+          },
+          "futamura": {
+            "pristine_post_rc": 0,
+            "status": "VERIFIED",
+            "test_file_untouched": true,
+            "verified": true,
+            "wall_s": 1.067
+          },
+          "harness_toy_swapper": {
+            "status": "unlocalized",
+            "verified": false,
+            "wall_s": 0.0095
+          }
+        },
+        "fixture_gold_after_rc": 0,
+        "fixture_pre_rc": 1,
+        "fixture_valid": true
+      },
+      {
+        "case": "ichunked_zero",
+        "engines": {
+          "angelic_full": {
+            "pristine_post_rc": 0,
+            "status": "VERIFIED",
+            "test_file_untouched": true,
+            "verified": true,
+            "wall_s": 19.542
+          },
+          "angelic_sliced": {
+            "pristine_post_rc": 0,
+            "status": "VERIFIED",
+            "test_file_untouched": true,
+            "verified": true,
+            "wall_s": 3.937
+          },
+          "cascade_futamura_then_sliced_angelic": {
+            "verified": true,
+            "wall_s": 53.987
+          },
+          "futamura": {
+            "status": "TIMEOUT_50S",
+            "verified": false,
+            "wall_s": 50.05
+          },
+          "harness_toy_swapper": {
+            "status": "NOT_RUN_CLASS_SUITE_REQUIRES_PACKAGE",
+            "verified": false,
+            "wall_s": 0.0
+          }
+        },
+        "fixture_gold_after_rc": 0,
+        "fixture_pre_rc": 1,
+        "fixture_valid": true
+      },
+      {
+        "case": "chunked_even_zero",
+        "engines": {
+          "angelic_full": {
+            "pristine_post_rc": 0,
+            "status": "VERIFIED",
+            "test_file_untouched": true,
+            "verified": true,
+            "wall_s": 19.225
+          },
+          "angelic_sliced": {
+            "pristine_post_rc": 0,
+            "status": "VERIFIED",
+            "test_file_untouched": true,
+            "verified": true,
+            "wall_s": 8.588
+          },
+          "cascade_futamura_then_sliced_angelic": {
+            "verified": true,
+            "wall_s": 58.639
+          },
+          "futamura": {
+            "status": "TIMEOUT_50S",
+            "verified": false,
+            "wall_s": 50.051
+          },
+          "harness_toy_swapper": {
+            "status": "NOT_RUN_CLASS_SUITE_REQUIRES_PACKAGE",
+            "verified": false,
+            "wall_s": 0.0
+          }
+        },
+        "fixture_gold_after_rc": 0,
+        "fixture_pre_rc": 1,
+        "fixture_valid": true
+      }
+    ],
+    "external_benchmarks_status": "UNMEASURED (requires locked external Docker/VM harnesses)",
+    "totals": {
+      "angelic_full": {
+        "cp95_lower_bound": 0.472871,
+        "total": 4,
+        "verified": 4,
+        "wall_s_sum": 62.009
+      },
+      "angelic_sliced": {
+        "cp95_lower_bound": 0.472871,
+        "total": 4,
+        "verified": 4,
+        "wall_s_sum": 28.977
+      },
+      "cascade_futamura_then_sliced_angelic": {
+        "cp95_lower_bound": 0.472871,
+        "total": 4,
+        "verified": 4,
+        "wall_s_sum": 115.228
+      },
+      "futamura": {
+        "cp95_lower_bound": 0.097611,
+        "total": 4,
+        "verified": 2,
+        "wall_s_sum": 102.703
+      },
+      "harness_toy_swapper": {
+        "cp95_lower_bound": 0.0,
+        "total": 4,
+        "verified": 0,
+        "wall_s_sum": 0.043
+      }
+    }
+  },
+  "swe_structural": {
+    "comment_or_whitespace_only_hunks_excluded": 8,
+    "cp95_lower_bound": 0.616539,
+    "floor_met": false,
+    "hunk_edit_class_counts": {
+      "arithmetic_binop": 6,
+      "attribute_or_subscript_access": 32,
+      "boolean_logic": 8,
+      "comment_or_whitespace_only": 8,
+      "exception_lattice": 23,
+      "expression_resynthesis": 75,
+      "guard_insertion": 29,
+      "import_or_rename_propagation": 65,
+      "iterator_or_type_coercion": 7,
+      "literal_constant": 62,
+      "multi_statement_algorithm_or_new_helper": 122,
+      "none_or_falsey_guard": 19,
+      "regex_or_string_anchor": 16,
+      "relop_boundary": 5,
+      "signature_or_callsite_contract": 47,
+      "unparsed_multiline_structural_edit": 39
+    },
+    "hunks_inside_current_local_single_site_vocabulary": 305,
+    "multifile_non_test_python_commits": 40,
+    "non_test_python_commits": 195,
+    "non_test_python_executable_hunks": 466,
+    "non_test_python_hunks_all": 474,
+    "note": "Expressibility upper bound ONLY: a hunk counts as inside vocabulary iff every algebraic edit class it needs is a single-site/local relational operator in on-disk engines. It is NOT a verified repair rate.",
+    "per_repo": {
+      "pallets/click": {
+        "commits": 90,
+        "covered_hunks": 85,
+        "non_test_py_hunks": 152
+      },
+      "pallets/itsdangerous": {
+        "commits": 71,
+        "covered_hunks": 53,
+        "non_test_py_hunks": 73
+      },
+      "pallets/markupsafe": {
+        "commits": 85,
+        "covered_hunks": 41,
+        "non_test_py_hunks": 54
+      },
+      "pypa/packaging": {
+        "commits": 90,
+        "covered_hunks": 87,
+        "non_test_py_hunks": 120
+      },
+      "pypa/pyproject-hooks": {
+        "commits": 57,
+        "covered_hunks": 39,
+        "non_test_py_hunks": 67
+      }
+    },
+    "required_floor": 0.995,
+    "source": "canonical/tests/fixtures/systematic_edit_corpus_v1.jsonl",
+    "structural_expressibility_upper_bound": 0.654506,
+    "total_changed_files_across_all_commits": 760,
+    "total_upstream_commits": 393,
+    "uncovered_by_repo_and_class": {
+      "pallets/click:multi_statement_algorithm_or_new_helper": 45,
+      "pallets/click:unparsed_multiline_structural_edit": 22,
+      "pallets/itsdangerous:multi_statement_algorithm_or_new_helper": 16,
+      "pallets/itsdangerous:unparsed_multiline_structural_edit": 4,
+      "pallets/markupsafe:multi_statement_algorithm_or_new_helper": 12,
+      "pallets/markupsafe:unparsed_multiline_structural_edit": 1,
+      "pypa/packaging:multi_statement_algorithm_or_new_helper": 25,
+      "pypa/packaging:unparsed_multiline_structural_edit": 8,
+      "pypa/pyproject-hooks:multi_statement_algorithm_or_new_helper": 24,
+      "pypa/pyproject-hooks:unparsed_multiline_structural_edit": 4
+    }
+  },
+  "wall_s": 246.782
+}

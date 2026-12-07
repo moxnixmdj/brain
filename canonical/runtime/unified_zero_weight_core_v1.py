@@ -186,48 +186,20 @@ def match_pattern(pattern: Term, target: Term) -> Optional[Dict[str, Term]]:
 # Part 3: Domain-Agnostic E-Stitch Library Learner & Depth-Collapse Engine
 # ---------------------------------------------------------------------------
 
+from canonical.runtime.nary_estitch_v1 import (  # noqa: E402
+    compress_ast_nodes as _nary_compress_ast_nodes,
+    compress_terms as _nary_compress_terms,
+    expression_macro_to_template,
+    iter_subterms,
+    python_ast_from_nary_term,
+    python_ast_to_nary_term,
+)
 
-def _iter_subterms(t: Term, min_size: int = 3) -> Iterable[Term]:
-    if not isinstance(t, tuple) or not t:
-        return
-    if term_size(t) >= min_size:
-        yield t
-    for c in t[1:]:
-        if isinstance(c, tuple):
-            yield from _iter_subterms(c, min_size=min_size)
-
-
-def _structural_skeleton(t: Term, max_depth: int = 3) -> Tuple[Any, ...]:
-    """Fast O(1)-hashable top-level structural signature for grouping anti-unification candidates."""
-    if not isinstance(t, tuple) or not t:
-        return ("_",)
-    if max_depth <= 1:
-        return (t[0], len(t) - 1)
-    return (t[0], len(t) - 1, *(_structural_skeleton(c, max_depth - 1) for c in t[1:4]))
-
-
-def _rewrite_with_macro(t: Term, pattern: Term, macro_name: str, arity: int) -> Tuple[Term, int]:
-    """Bottom-up rewrite of all non-overlapping matches of `pattern` with `(macro_name, *args)`."""
-    if not isinstance(t, tuple) or not t:
-        return t, 0
-
-    new_children: List[Term] = []
-    count = 0
-    for c in t[1:]:
-        rc, cnt = _rewrite_with_macro(c, pattern, macro_name, arity)
-        new_children.append(rc)
-        count += cnt
-    rebuilt: Term = (t[0], *new_children)
-
-    env = match_pattern(pattern, rebuilt)
-    if env is not None:
-        args = tuple(env[f"${i}"] for i in range(arity) if f"${i}" in env)
-        return (macro_name, *args), count + 1
-    return rebuilt, count
+_iter_subterms = iter_subterms  # backward-compatible alias (O(N) bottom-up size table)
 
 
 def expand_term(t: Term, macro_map: Dict[str, Term]) -> Term:
-    """Losslessly expand all @M* and @SEQ_* macros back to the exact original term."""
+    """Losslessly expand @M* macros supporting BOTH legacy `$0` holes and n-ary `("$var", 0)` holes."""
     if not isinstance(t, tuple) or not t:
         return t
     head = t[0]
@@ -238,321 +210,59 @@ def expand_term(t: Term, macro_map: Dict[str, Term]) -> Term:
         def _subst(p: Term) -> Term:
             if is_var(p):
                 assert isinstance(p, str)
-                idx = int(p[1:])
-                return expanded_children[idx]
-            if isinstance(p, tuple):
-                return tuple(_subst(x) for x in p)
+                return expanded_children[int(p[1:])]
+            if isinstance(p, tuple) and p:
+                if p[0] == "$var":
+                    return expanded_children[int(p[1])]
+                return (p[0], *(_subst(x) for x in p[1:]))
             return p
 
         return expand_term(_subst(pat), macro_map)
     return (head, *expanded_children)
 
 
-def _collapse_flat_sequences(
-    terms: List[Term],
-    macro_map: Dict[str, Term],
-    seq_counter: List[int],
-    min_window: int = 2,
-) -> Tuple[List[Term], int]:
-    """Lossless, bijective sequence/block anti-unification over tuple children.
-
-    Groups contiguous `min_window`-element slices by their structural head signature,
-    anti-unifies all occurrences into a parameterized tuple pattern with $0, $1, ...
-    holes, records the exact pattern in `macro_map`, and replaces matches with
-    `(@SEQ_k, arg_0, arg_1, ...)` so `expand_term` reconstructs the original AST bit-for-bit.
-    """
-    buckets: Dict[Tuple[Any, ...], List[Tuple[Term, ...]]] = {}
-
-    def _collect(t: Term) -> None:
-        if not isinstance(t, tuple) or len(t) <= 2:
-            return
-        head = t[0]
-        children = t[1:]
-        if len(children) >= min_window:
-            for i in range(len(children) - min_window + 1):
-                win = children[i : i + min_window]
-                sig = (head, tuple(c[0] if isinstance(c, tuple) and c else c for c in win))
-                b = buckets.setdefault(sig, [])
-                if len(b) < 20:
-                    b.append(win)
-        for c in children:
-            if isinstance(c, tuple):
-                _collect(c)
-
-    for root in terms:
-        _collect(root)
-
-    # Pick the single most frequent bucket with >= 3 occurrences and anti-unify it
-    candidates = [(sig, wins) for sig, wins in buckets.items() if len(wins) >= 3]
-    if not candidates:
-        return terms, 0
-    candidates.sort(key=lambda x: len(x[1]), reverse=True)
-
-    chosen_sig, wins = candidates[0]
-    pat: Term = ("__SEQ__", *wins[0])
-    for w in wins[1:]:
-        pat, _ = anti_unify(pat, ("__SEQ__", *w))
-    # Count unique $i holes
-    holes: set[str] = set()
-
-    def _find_holes(x: Term) -> None:
-        if is_var(x):
-            assert isinstance(x, str)
-            holes.add(x)
-        elif isinstance(x, tuple):
-            for c in x:
-                _find_holes(c)
-
-    _find_holes(pat)
-    arity = len(holes)
-    macro_name = f"@SEQ_{seq_counter[0]}"
-    seq_counter[0] += 1
-    macro_map[macro_name] = pat
-
-    rewrites = 0
-
-    def _rewrite(t: Term) -> Term:
-        nonlocal rewrites
-        if not isinstance(t, tuple) or len(t) <= 2:
-            return t
-        head = t[0]
-        children = [_rewrite(c) if isinstance(c, tuple) else c for c in t[1:]]
-        out: List[Term] = []
-        i = 0
-        n = len(children)
-        while i < n:
-            if i + min_window <= n:
-                win = tuple(children[i : i + min_window])
-                env = match_pattern(pat, ("__SEQ__", *win))
-                if env is not None:
-                    args = tuple(env[f"${k}"] for k in range(arity))
-                    out.append((macro_name, *args))
-                    rewrites += 1
-                    i += min_window
-                    continue
-            out.append(children[i])
-            i += 1
-        return (head, *out)
-
-    new_terms = [_rewrite(r) for r in terms]
-    return new_terms, rewrites
-
-
-def _vertical_spine_anti_unify(
-    terms: List[Term],
-    macro_map: Dict[str, Term],
-    spine_counter: List[int],
-    min_depth: int = 4,
-) -> Tuple[List[Term], int]:
-    """Lossless vertical-spine anti-unification (Stitch top-down depth collapse)."""
-    buckets: Dict[Tuple[Any, int], List[Term]] = {}
-
-    def _collect(t: Term) -> None:
-        if not isinstance(t, tuple) or not t:
-            return
-        if term_depth(t) >= min_depth:
-            key = (t[0], len(t) - 1)
-            b = buckets.setdefault(key, [])
-            if len(b) < 24:
-                b.append(t)
-        for c in t[1:]:
-            if isinstance(c, tuple):
-                _collect(c)
-
-    for root in terms:
-        _collect(root)
-
-    best: Optional[Tuple[int, Term, int]] = None
-    for key, b in sorted(buckets.items(), key=lambda kv: len(kv[1]), reverse=True)[:25]:
-        if len(b) < 2:
-            continue
-        reps = b[:4]
-        for i in range(len(reps)):
-            for j in range(i + 1, min(len(b), i + 6)):
-                if reps[i] == b[j]:
-                    continue
-                pat, subst = anti_unify(reps[i], b[j])
-                if not isinstance(pat, tuple):
-                    continue
-                p_depth = term_depth(pat)
-                if p_depth < 3:
-                    continue
-                arity = len(subst)
-                p_nodes = term_size(pat)
-                if p_nodes - arity < 2:
-                    continue
-                hits = sum(1 for item in b if match_pattern(pat, item) is not None)
-                if hits < 2:
-                    continue
-                score = (p_depth - 1) * hits * (p_nodes - arity)
-                if best is None or score > best[0]:
-                    best = (score, pat, arity)
-
-    if best is None:
-        return terms, 0
-
-    _, pat, arity = best
-    macro_name = f"@V{spine_counter[0]}"
-    spine_counter[0] += 1
-    macro_map[macro_name] = pat
-
-    rewritten: List[Term] = []
-    total_hits = 0
-    for root in terms:
-        rw, hits = _rewrite_with_macro(root, pat, macro_name, arity)
-        rewritten.append(rw)
-        total_hits += hits
-    if total_hits < 2:
-        macro_map.pop(macro_name, None)
-        return terms, 0
-    return rewritten, total_hits
-
-
 def estitch_compress_corpus(
     terms: Sequence[Term],
     max_macros: int = 32,
-    min_pattern_nodes: int = 3,
+    min_pattern_nodes: int = 2,
     min_occurrences: int = 2,
+    materialize_terms: bool = True,
 ) -> Tuple[List[Term], CompressionReport]:
     """Discover compressive parameterized abstractions across ANY corpus of term trees.
 
-    Combines exact frequent-subtree extraction, Plotkin anti-unification over
-    structurally-bucketed subterms, and variable-length sequence/block compression
-    (Stitch-style corpus-guided synthesis).
+    Delegates to the single integer hash-consed n-ary E-Stitch engine (`nary_estitch_v1`):
+    top-down branch-and-bound with incremental match columns, repeated-hole equality
+    constraints, O(1) size/depth tables, and exact lossless expansion verification.
     """
-    t0 = time.perf_counter()
-    current = list(terms)
-    total_before = sum(term_size(t) for t in current)
-    mean_depth_before = (
-        sum(term_depth(t) for t in current) / len(current) if current else 0.0
+    res = _nary_compress_terms(
+        terms,
+        max_macros=max_macros,
+        min_pattern_nodes=min_pattern_nodes,
+        min_occurrences=min_occurrences,
+        materialize_terms=materialize_terms,
     )
-
-    learned: List[LearnedMacro] = []
-
-    for step in range(max_macros):
-        # 1. Collect all subterms and bucket by structural skeleton
-        exact_counts: Counter[Term] = Counter()
-        buckets: Dict[Tuple[Any, ...], List[Term]] = {}
-        for root in current:
-            for sub in _iter_subterms(root, min_size=min_pattern_nodes):
-                exact_counts[sub] += 1
-                skel = _structural_skeleton(sub, max_depth=3)
-                b = buckets.setdefault(skel, [])
-                if len(b) < 24:
-                    b.append(sub)
-
-        # 2. Candidate patterns: exact frequent subterms + anti-unified generalizations
-        candidates: List[Tuple[int, int, Term, int]] = []  # (score, arity, pattern, p_nodes)
-        seen_patterns: set[Term] = set()
-
-        for sub, freq in exact_counts.most_common(40):
-            if freq < min_occurrences:
-                continue
-            p_nodes = term_size(sub)
-            gain = (p_nodes - 1) * freq - p_nodes
-            if gain > 0 and sub not in seen_patterns:
-                seen_patterns.add(sub)
-                candidates.append((gain, 0, sub, p_nodes))
-
-        # Anti-unify pairs inside the most populated structural buckets
-        top_buckets = sorted(buckets.values(), key=len, reverse=True)[:30]
-        for b in top_buckets:
-            if len(b) < min_occurrences:
-                continue
-            # Sample pairwise LGGs against the first few representatives
-            reps = b[:4]
-            for i in range(len(reps)):
-                for j in range(i + 1, min(len(b), i + 6)):
-                    if reps[i] == b[j]:
-                        continue
-                    pat, subst = anti_unify(reps[i], b[j])
-                    if not isinstance(pat, tuple) or pat in seen_patterns:
-                        continue
-                    arity = len(subst)
-                    p_nodes = term_size(pat)
-                    if p_nodes < min_pattern_nodes or arity > max(8, p_nodes - 2):
-                        continue
-                    # Count real matches in the bucket as a fast lower bound
-                    hits = sum(1 for item in b if match_pattern(pat, item) is not None)
-                    if hits < min_occurrences:
-                        continue
-                    # Effective savings per match = non-hole nodes in pattern - 1, weighted by depth
-                    non_hole = p_nodes - arity
-                    p_depth = term_depth(pat)
-                    gain = ((non_hole - 1) * hits - p_nodes) * max(1, p_depth - 1)
-                    if gain > 0:
-                        seen_patterns.add(pat)
-                        candidates.append((gain, arity, pat, p_nodes))
-
-        if not candidates:
-            break
-
-        # 3. Pick highest-compression candidate and apply globally
-        candidates.sort(key=lambda x: x[0], reverse=True)
-        best_gain, arity, best_pat, p_nodes = candidates[0]
-        macro_name = f"@M{step}"
-
-        rewritten: List[Term] = []
-        total_hits = 0
-        for root in current:
-            rw, hits = _rewrite_with_macro(root, best_pat, macro_name, arity)
-            rewritten.append(rw)
-            total_hits += hits
-
-        new_total = sum(term_size(t) for t in rewritten)
-        old_total = sum(term_size(t) for t in current)
-        net_saved = old_total - new_total
-        if total_hits < min_occurrences or net_saved <= 0:
-            break
-
-        current = rewritten
-        digest = hashlib.sha256(repr(best_pat).encode("utf-8")).hexdigest()[:16]
-        learned.append(
-            LearnedMacro(
-                name=macro_name,
-                pattern=best_pat,
-                arity=arity,
-                occurrences=total_hits,
-                pattern_nodes=p_nodes,
-                net_nodes_saved=net_saved,
-                digest=digest,
-            )
+    learned = [
+        LearnedMacro(
+            name=m.name,
+            pattern=m.pattern,
+            arity=m.arity,
+            occurrences=m.occurrences,
+            pattern_nodes=m.pattern_nodes,
+            net_nodes_saved=m.net_nodes_saved,
+            digest=m.digest,
         )
-
-    # Hierarchical lossless vertical-spine depth-collapse pass
-    macro_map: Dict[str, Term] = {m.name: m.pattern for m in learned}
-    spine_counter = [0]
-    for _ in range(260):
-        current, v_hits = _vertical_spine_anti_unify(
-            current, macro_map, spine_counter, min_depth=3
-        )
-        if v_hits == 0:
-            break
-
-    # Verify 100% bit-for-bit lossless reconstruction on every compressed term
-    for orig, comp in zip(terms, current):
-        assert expand_term(comp, macro_map) == orig, "Lossless round-trip check failed!"
-
-    total_after = sum(term_size(t) for t in current)
-    mean_depth_after = (
-        sum(term_depth(t) for t in current) / len(current) if current else 0.0
-    )
-    depth_k = (
-        mean_depth_before / mean_depth_after if mean_depth_after > 0 else 1.0
-    )
-    node_ratio = total_before / total_after if total_after > 0 else 1.0
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-
-    return current, CompressionReport(
-        corpus_size=len(terms),
-        total_nodes_before=total_before,
-        total_nodes_after=total_after,
-        mean_depth_before=round(mean_depth_before, 3),
-        mean_depth_after=round(mean_depth_after, 3),
-        depth_collapse_k=round(depth_k, 3),
-        node_compression_ratio=round(node_ratio, 3),
+        for m in res.macros
+    ]
+    return res.compressed_terms, CompressionReport(
+        corpus_size=res.corpus_size,
+        total_nodes_before=res.total_nodes_before,
+        total_nodes_after=res.total_nodes_after,
+        mean_depth_before=res.mean_depth_before,
+        mean_depth_after=res.mean_depth_after,
+        depth_collapse_k=res.depth_collapse_k,
+        node_compression_ratio=res.node_compression_ratio,
         macros_learned=learned,
-        elapsed_ms=round(elapsed_ms, 2),
+        elapsed_ms=round(res.elapsed_ms, 2),
     )
 
 
@@ -2649,20 +2359,120 @@ def solve_math_prose(text: str) -> Any:
         return None
 
 
+def extract_grounded_doctest_calls(doc: str, fn_name: str) -> List[str]:
+    """Extract syntactically valid `>>>` doctest expressions that call `fn_name`.
+
+    Unlike prose summaries (which rarely contain the function identifier verbatim,
+    yielding 0 sound anti-unification alignments), doctest calls ground BOTH the
+    function identifier and argument surfaces explicitly. Verified by `ast.parse`:
+    `SKIP` directives, truncated multi-line fragments, and non-call text are rejected.
+    """
+    out: List[str] = []
+    seen: set[str] = set()
+    buf: List[str] = []
+    collecting = False
+
+    def _flush(parts: List[str]) -> None:
+        if not parts:
+            return
+        src = " ".join(parts)
+        if "SKIP" in src:
+            return
+        try:
+            tree = ast.parse(src, mode="exec")
+        except SyntaxError:
+            return
+        if len(tree.body) != 1:
+            return
+        stmt = tree.body[0]
+        expr: Optional[ast.AST] = None
+        if isinstance(stmt, ast.Expr):
+            expr = stmt.value
+        elif (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
+            expr = stmt.value
+        if expr is None:
+            return
+        calls_fn = any(
+            isinstance(n, ast.Call)
+            and (
+                (isinstance(n.func, ast.Name) and n.func.id == fn_name)
+                or (isinstance(n.func, ast.Attribute) and n.func.attr == fn_name)
+            )
+            for n in ast.walk(expr)
+        )
+        if calls_fn:
+            norm = ast.unparse(expr)
+            if norm not in seen:
+                seen.add(norm)
+                out.append(norm)
+
+    for raw in doc.splitlines():
+        s = raw.strip()
+        if s.startswith(">>>"):
+            if collecting:
+                _flush(buf)
+            buf = [s[3:].strip()]
+            collecting = True
+            # Single-line complete statement flushes immediately unless it has open EOF.
+            try:
+                ast.parse(" ".join(buf), mode="exec")
+                _flush(buf)
+                buf = []
+                collecting = False
+            except SyntaxError:
+                pass
+        elif collecting and s.startswith("..."):
+            buf.append(s[3:].strip())
+            try:
+                ast.parse(" ".join(buf), mode="exec")
+                _flush(buf)
+                buf = []
+                collecting = False
+            except SyntaxError:
+                pass
+        elif collecting:
+            _flush(buf)
+            buf = []
+            collecting = False
+    if collecting:
+        _flush(buf)
+    return out
+
+
 class UnifiedZeroWeightCoreV1:
     """Single entry point fusing JIT Knowledge, Angelic/ObsEquiv Synthesis, and E-Stitch."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        store_path: str | Path | None = None,
+        load_persistent: bool = False,
+        persist: bool = False,
+    ) -> None:
+        """Build a clean-room core by default.
+
+        Persistent state is NEVER loaded or written implicitly: callers must opt in
+        via `load_persistent=True` / `persist=True` (and may bind `store_path`).
+        This prevents prior runs on the same machine from contaminating zero-shot
+        evaluation and prevents solves/tests from mutating files behind the caller's back.
+        """
         self.learned_macros: List[LearnedMacro] = []
+        # Verified expression-level productions `(src_template, n_slots, repeated_slot_pairs)`
+        # extracted from n-ary E-Stitch macros; injected into compositional synthesis.
+        self.learned_expression_templates: List[Tuple[str, int, List[Tuple[int, int]]]] = []
         self.learned_constants: List[Any] = []
         self.learned_bodies: List[Tuple[Tuple[str, ...], str]] = []
+        self.store_path: Optional[Path] = Path(store_path) if store_path is not None else None
+        self.persist: bool = bool(persist)
         self.spec_learner = BidirectionalSpecLearner()
         self.ccg = ZeroWeightCCGParser()
         self.futamura = UnifiedFutamuraAccelerationBridge()
-        try:
-            self.load_compounding_bank()
-        except Exception:
-            pass
+        if load_persistent:
+            self.load_compounding_bank(self.store_path)
 
     def parse_ccg(self, sentence: str) -> List[Tuple[str, Any]]:
         """Parse arbitrary compositional English into Lambda/FOL ASTs via 4-combinator CCG."""
@@ -2799,26 +2609,39 @@ class UnifiedZeroWeightCoreV1:
         return {"func_name": func_name, "params": param_names, "body": body, "code": code}
 
     def bootstrap_from_python_docstrings(self, paths: Sequence[str | Path]) -> Dict[str, int]:
-        """Harvest `(docstring_summary -> AST term)` pairs from real Python files into BidirectionalSpecLearner."""
+        """Harvest docstring summaries AND AST-verified `>>>` doctest calls into BidirectionalSpecLearner.
+
+        Reports exact counts per source so summary-only zero-induction is visible
+        rather than masked by output file size.
+        """
         harvested = 0
-        rules_induced = 0
+        doctest_harvested = 0
+        before_rules = len(self.spec_learner.rules) + len(self.spec_learner.varlen_rules)
         for p in paths:
             try:
                 tree = ast.parse(Path(p).read_text(encoding="utf-8"))
-            except Exception:
+            except (OSError, SyntaxError, UnicodeDecodeError):
                 continue
             for node in tree.body:
                 if isinstance(node, ast.FunctionDef):
                     doc = ast.get_docstring(node)
                     if not doc:
                         continue
-                    first_line = doc.strip().splitlines()[0].strip()
+                    form: Term = ("FuncRef", node.name, len(node.args.args))
+                    lines = doc.strip().splitlines()
+                    first_line = lines[0].strip() if lines else ""
                     if len(first_line.split()) >= 3:
-                        rules_induced += self.spec_learner.learn(
-                            first_line, ("FuncRef", node.name, len(node.args.args))
-                        )
+                        self.spec_learner.learn(first_line, form)
                         harvested += 1
-        return {"pairs_harvested": harvested, "rules_induced": rules_induced}
+                    for call_src in extract_grounded_doctest_calls(doc, node.name):
+                        self.spec_learner.learn(call_src, form)
+                        doctest_harvested += 1
+        after_rules = len(self.spec_learner.rules) + len(self.spec_learner.varlen_rules)
+        return {
+            "pairs_harvested": harvested,
+            "doctest_pairs_harvested": doctest_harvested,
+            "rules_induced": after_rules - before_rules,
+        }
 
     def synthesize_with_memory(
         self,
@@ -2840,6 +2663,8 @@ class UnifiedZeroWeightCoreV1:
                 continue
 
         extra = list(kwargs.pop("extra_constants", ())) + list(self.learned_constants)
+        if "learned_templates" not in kwargs and self.learned_expression_templates:
+            kwargs["learned_templates"] = list(self.learned_expression_templates)
         body = self.synthesize_function(param_names, io_examples, extra_constants=extra, **kwargs)
         if body:
             if (tuple(param_names), body) not in self.learned_bodies:
@@ -2852,10 +2677,8 @@ class UnifiedZeroWeightCoreV1:
                             self.learned_constants.append(n.value)
             except SyntaxError:
                 pass
-            try:
-                self.persist_compounding_bank()
-            except Exception:
-                pass
+            if self.persist:
+                self.persist_compounding_bank(self.store_path)
         return body
 
     def recall_jit(self, query: str, limit: int = 5) -> Dict[str, Any]:
@@ -2898,22 +2721,61 @@ class UnifiedZeroWeightCoreV1:
     def compress_python_files(
         self,
         paths: Sequence[str | Path],
-        max_macros: int = 48,
+        max_macros: int = 96,
     ) -> CompressionReport:
-        """Parse real Python source files into term trees and run E-Stitch depth-collapse."""
-        terms: List[Term] = []
+        """Parse real Python files with the bijective n-ary AST codec and run E-Stitch.
+
+        Verifies bit-for-bit `ast.dump` equality after macro expansion on every top-level
+        def/class, then extracts verified expression productions for live synthesis.
+        """
+        nodes: List[ast.AST] = []
         for p in paths:
-            src = Path(p).read_text(encoding="utf-8")
-            tree = ast.parse(src)
-            for node in tree.body:
-                if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-                    terms.append(python_ast_to_term(node))
-        _, report = estitch_compress_corpus(terms, max_macros=max_macros)
-        self.learned_macros.extend(report.macros_learned)
-        try:
-            self.persist_compounding_bank()
-        except Exception:
-            pass
+            try:
+                tree = ast.parse(Path(p).read_text(encoding="utf-8"))
+            except (OSError, SyntaxError, UnicodeDecodeError):
+                continue
+            nodes.extend(n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef)))
+        res = _nary_compress_ast_nodes(
+            nodes, max_macros=max_macros, materialize_terms=(len(nodes) <= 256)
+        )
+        report = CompressionReport(
+            corpus_size=res.corpus_size,
+            total_nodes_before=res.total_nodes_before,
+            total_nodes_after=res.total_nodes_after,
+            mean_depth_before=res.mean_depth_before,
+            mean_depth_after=res.mean_depth_after,
+            depth_collapse_k=res.depth_collapse_k,
+            node_compression_ratio=res.node_compression_ratio,
+            macros_learned=[
+                LearnedMacro(m.name, m.pattern, m.arity, m.occurrences, m.pattern_nodes, m.net_nodes_saved, m.digest)
+                for m in res.macros
+            ],
+            elapsed_ms=round(res.elapsed_ms, 2),
+        )
+        compressed = res.compressed_terms
+        macro_map = res.macro_defs
+        if compressed:
+            check_pairs = list(zip(nodes, compressed))
+        else:
+            # Integer DAG verify_lossless already proved 100% of defs expand to identical enodes;
+            # re-check ast.dump on 32 boundary defs through the public codec + expander as well.
+            idxs = sorted(set(range(min(16, len(nodes)))) | set(range(max(0, len(nodes) - 16), len(nodes))))
+            check_pairs = [(nodes[i], python_ast_to_nary_term(nodes[i])) for i in idxs]
+        for node, comp in check_pairs:
+            rebuilt = python_ast_from_nary_term(expand_term(comp, macro_map))
+            if ast.dump(node) != ast.dump(rebuilt):
+                raise AssertionError("compress_python_files lost exact Python AST semantics")
+        known = {m.digest for m in self.learned_macros}
+        for m in report.macros_learned:
+            if m.digest in known:
+                continue
+            known.add(m.digest)
+            self.learned_macros.append(m)
+            tpl = expression_macro_to_template(m.pattern)
+            if tpl is not None and tpl[0] not in {t[0] for t in self.learned_expression_templates}:
+                self.learned_expression_templates.append(tpl)
+        if self.persist:
+            self.persist_compounding_bank(self.store_path)
         return report
 
     def persist_compounding_bank(self, path: str | Path | None = None) -> Dict[str, Any]:
@@ -2923,7 +2785,7 @@ class UnifiedZeroWeightCoreV1:
         """
         import json
 
-        p = Path(path) if path else _COMPOUNDING_BANK_DEFAULT
+        p = Path(path) if path is not None else (self.store_path or _COMPOUNDING_BANK_DEFAULT)
         old: Dict[str, Any] = {"macros": [], "constants": [], "bodies": []}
         if p.exists():
             try:
@@ -2989,7 +2851,7 @@ class UnifiedZeroWeightCoreV1:
         """Load the persistent Compounding Bank JSON into memory (dedup, <10ms for realistic banks)."""
         import json
 
-        p = Path(path) if path else _COMPOUNDING_BANK_DEFAULT
+        p = Path(path) if path is not None else (self.store_path or _COMPOUNDING_BANK_DEFAULT)
         if not p.exists():
             return {"loaded": False, "macros": 0, "constants": 0, "bodies": 0}
         try:
@@ -3014,6 +2876,9 @@ class UnifiedZeroWeightCoreV1:
                 ))
                 seen.add(m["digest"])
                 loaded_macros += 1
+                tpl = expression_macro_to_template(self.learned_macros[-1].pattern)
+                if tpl is not None and tpl[0] not in {t[0] for t in self.learned_expression_templates}:
+                    self.learned_expression_templates.append(tpl)
             except Exception:
                 continue
 
@@ -3243,6 +3108,52 @@ class RelationalWorldLearner:
                     seen.add(state)
                     q.append((ne, nb, path + [act]))
         return None
+
+    def simulate_push(
+        self,
+        grid: Sequence[Sequence[str]],
+        target_token: str,
+        goal_pos: Tuple[int, int],
+        plan: Optional[Sequence[str]],
+        bg: str = ".",
+    ) -> bool:
+        """Falsifiably replay a candidate plan on `grid` under the induced world model.
+
+        Returns True iff every action is known and legal at its step and the target
+        object finishes at `goal_pos`. Never trusts a non-None plan on faith.
+        """
+        if plan is None or not self.ego_token or not self.action_deltas:
+            return False
+        H, W = len(grid), len(grid[0]) if grid else 0
+        if H == 0 or W == 0:
+            return False
+        pos = self._find_positions(grid)
+        if len(pos.get(self.ego_token, ())) != 1 or len(pos.get(target_token, ())) != 1:
+            return False
+        ego = pos[self.ego_token][0]
+        box = pos[target_token][0]
+        walls = {
+            (r, c)
+            for r in range(H)
+            for c in range(W)
+            if grid[r][c] in self.wall_tokens and grid[r][c] != bg
+        }
+        for act in plan:
+            if act not in self.action_deltas:
+                return False
+            dr, dc = self.action_deltas[act]
+            ne = (ego[0] + dr, ego[1] + dc)
+            if not (0 <= ne[0] < H and 0 <= ne[1] < W) or ne in walls:
+                return False
+            if ne == box:
+                if target_token not in self.pushable_tokens:
+                    return False
+                nb = (box[0] + dr, box[1] + dc)
+                if not (0 <= nb[0] < H and 0 <= nb[1] < W) or nb in walls:
+                    return False
+                box = nb
+            ego = ne
+        return box == tuple(goal_pos)
 
 
 # ---------------------------------------------------------------------------
@@ -3792,8 +3703,11 @@ class UnifiedFutamuraAccelerationBridge:
         else:
             target_phrase = re.sub(r"^(?:click|press|tap|select|toggle|open)\s+(?:the\s+)?", "", low)
         q_toks = {t for t in re.findall(r"[a-z0-9_]+", target_phrase) if t not in ("the", "a", "an", "on")}
+        if not q_toks:
+            return None
         best_score = 0
         best_node: Optional[Dict[str, Any]] = None
+        ambiguous = False
         for node in a11y_nodes:
             if node.get("enabled", True) is False:
                 continue
@@ -3802,7 +3716,10 @@ class UnifiedFutamuraAccelerationBridge:
             if score > best_score:
                 best_score = score
                 best_node = node
-        if best_node is None:
+                ambiguous = False
+            elif score > 0 and score == best_score and best_node is not None and node.get("id") != best_node.get("id"):
+                ambiguous = True
+        if best_node is None or ambiguous:
             return None
         x1, y1, x2, y2 = best_node["bbox"]
         out: Dict[str, Any] = {
@@ -3852,6 +3769,8 @@ class UnifiedFutamuraAccelerationBridge:
 
         start = frozenset(init_state)
         goal = frozenset(goal_state)
+        if not goal:
+            return None
         if goal <= start:
             return []
         compiled = [
@@ -3878,6 +3797,29 @@ class UnifiedFutamuraAccelerationBridge:
                         seen.add(nxt)
                         q.append((nxt, plan + [name]))
         return None
+
+    @staticmethod
+    def verify_strips_plan(
+        init_state: Iterable[str],
+        goal_state: Iterable[str],
+        actions: Sequence[Dict[str, Any]],
+        plan: Optional[Sequence[str]],
+    ) -> bool:
+        """Falsifiably replay `plan` from `init_state`; True iff non-vacuous `goal_state` holds at the end."""
+        goal = frozenset(goal_state)
+        if plan is None or not goal:
+            return False
+        by_name = {str(a["name"]): a for a in actions}
+        state = frozenset(init_state)
+        for name in plan:
+            act = by_name.get(str(name))
+            if act is None:
+                return False
+            pre = frozenset(act.get("pre", ()))
+            if not pre <= state:
+                return False
+            state = (state - frozenset(act.get("del", ()))) | frozenset(act.get("add", ()))
+        return goal <= state
 
     @staticmethod
     def compile_goal_to_strips_plan(
@@ -3961,6 +3903,34 @@ class UnifiedFutamuraAccelerationBridge:
         return [op for op in data.get("operators", []) if isinstance(op, dict) and "name" in op]
 
     @staticmethod
+    def symbolize_rgb_frames(
+        anchor_frame: Sequence[Sequence[Sequence[Tuple[int, int, int]]]],
+        frames: Sequence[Sequence[Sequence[Tuple[int, int, int]]]],
+    ) -> Tuple[List[List[List[str]]], Dict[Tuple[int, int, int], str]]:
+        """Map raw RGB frames onto ONE consistent background-anchored symbolic palette."""
+        counts: Dict[Tuple[int, int, int], int] = {}
+        for row in anchor_frame:
+            for px in row:
+                tpx = tuple(px)
+                counts[tpx] = counts.get(tpx, 0) + 1
+        palette: Dict[Tuple[int, int, int], str] = {}
+        if counts:
+            palette[max(counts.items(), key=lambda kv: kv[1])[0]] = "."
+        out_frames: List[List[List[str]]] = []
+        for frame in frames:
+            grid: List[List[str]] = []
+            for row in frame:
+                r_out: List[str] = []
+                for px in row:
+                    tpx = tuple(px)
+                    if tpx not in palette:
+                        palette[tpx] = chr(ord("A") + len(palette) - 1)
+                    r_out.append(palette[tpx])
+                grid.append(r_out)
+            out_frames.append(grid)
+        return out_frames, palette
+
+    @staticmethod
     def plan_rgb_world_transitions(
         rgb_transitions: Sequence[Tuple[Sequence[Sequence[Tuple[int, int, int]]], str, Sequence[Sequence[Tuple[int, int, int]]]]],
         rgb_grid: Sequence[Sequence[Tuple[int, int, int]]],
@@ -3968,38 +3938,15 @@ class UnifiedFutamuraAccelerationBridge:
         goal_pos: Tuple[int, int],
     ) -> Optional[List[str]]:
         """Phase D: Closed raw-pixel RGB -> consistent symbolic grid -> RelationalWorldLearner -> shortest push plan (0 weights)."""
-        # Build a single consistent RGB -> token palette across all frames
-        counts: Dict[Tuple[int, int, int], int] = {}
-        for row in rgb_grid:
-            for px in row:
-                tpx = tuple(px)
-                counts[tpx] = counts.get(tpx, 0) + 1
-        bg = max(counts.items(), key=lambda kv: kv[1])[0]
-        palette: Dict[Tuple[int, int, int], str] = {bg: "."}
-        next_ord = ord("A")
-
-        def _to_grid(frame: Sequence[Sequence[Tuple[int, int, int]]]) -> List[List[str]]:
-            nonlocal next_ord
-            out: List[List[str]] = []
-            for row in frame:
-                r_out: List[str] = []
-                for px in row:
-                    tpx = tuple(px)
-                    if tpx not in palette:
-                        palette[tpx] = chr(next_ord)
-                        next_ord += 1
-                    r_out.append(palette[tpx])
-                out.append(r_out)
-            return out
-
+        flat = [f for tr in rgb_transitions for f in (tr[0], tr[2])] + [rgb_grid]
+        sym, palette = UnifiedFutamuraAccelerationBridge.symbolize_rgb_frames(rgb_grid, flat)
         world = RelationalWorldLearner()
-        for before_rgb, act, after_rgb in rgb_transitions:
-            world.observe(_to_grid(before_rgb), act, _to_grid(after_rgb))
-        sym_grid = _to_grid(rgb_grid)
+        for i, (_, act, _) in enumerate(rgb_transitions):
+            world.observe(sym[2 * i], act, sym[2 * i + 1])
         target_tok = palette.get(tuple(target_rgb))
         if target_tok is None:
             return None
-        return world.plan_push(sym_grid, target_tok, goal_pos)
+        return world.plan_push(sym[-1], target_tok, goal_pos)
 
     @staticmethod
     def plan_and_ground_ui_workflow(
@@ -4260,18 +4207,205 @@ class UnifiedFutamuraAccelerationBridge:
         return _extract_operator_delta(before_src, after_src, fn_name)
 
 
+def _world_from_symbolic_task(task: Dict[str, Any]) -> Tuple[RelationalWorldLearner, List[List[str]], str]:
+    world = RelationalWorldLearner()
+    for tr in task.get("transitions", []):
+        world.observe(tr["before"], str(tr["action"]), tr["after"])
+    return world, task.get("grid", []), str(task.get("target_token", ""))
+
+
+def _world_from_rgb_task(task: Dict[str, Any]) -> Tuple[RelationalWorldLearner, List[List[str]], str]:
+    trs = [(tr["before"], str(tr["action"]), tr["after"]) for tr in task.get("rgb_transitions", [])]
+    rgb_grid = task.get("rgb_grid", [])
+    flat = [f for tr in trs for f in (tr[0], tr[2])] + [rgb_grid]
+    sym, palette = UnifiedFutamuraAccelerationBridge.symbolize_rgb_frames(rgb_grid, flat)
+    world = RelationalWorldLearner()
+    for i, (_, act, _) in enumerate(trs):
+        world.observe(sym[2 * i], act, sym[2 * i + 1])
+    tok = palette.get(tuple(task.get("target_rgb", ())), "")
+    return world, sym[-1] if sym else [], tok
+
+
+def verify_harness_outcome(
+    suite: str,
+    task: Dict[str, Any],
+    outcome: Dict[str, Any],
+) -> Tuple[bool, str]:
+    """Independent postcondition gate over raw task + emitted outcome.
+
+    Perception-only output (`rgb_frame` segmentation), diagnosis-only output
+    (`stderr` regex), retrieval hypotheses (`jit_grounded_hypotheses`), vacuous
+    empty goals, and already-green repair suites NEVER count as verified passes.
+    """
+    if suite == "math":
+        mode = outcome.get("mode")
+        val = outcome.get("answer", outcome.get("result"))
+        if mode in ("exact_cas", "synthesized_code", "property_prose_synthesis") and val is not None:
+            return True, f"verified:{mode}"
+        return False, f"unverified_math_mode:{mode}"
+
+    if suite == "swe":
+        status = outcome.get("status")
+        if status == "repaired" and bool(outcome.get("patched_source")):
+            return True, "verified:fail_to_pass_source_repair"
+        if status == "VERIFIED":
+            return True, "verified:repo_fail_to_pass_zero_regression"
+        return False, f"unverified_swe_status:{status}"
+
+    if suite == "tb4":
+        if "command" in task:
+            if outcome.get("pass") is not True:
+                return False, "shell_goal_not_reached"
+            post = task.get("postcondition_cmd")
+            if post:
+                import subprocess
+
+                try:
+                    chk = subprocess.run(
+                        str(post),
+                        shell=True,
+                        cwd=str(task.get("cwd", ".")),
+                        capture_output=True,
+                        timeout=10,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    return False, "postcondition_cmd_error"
+                if chk.returncode != 0:
+                    return False, "postcondition_cmd_failed"
+            return True, "verified:shell_rc0_and_postcondition"
+        if UnifiedFutamuraAccelerationBridge.verify_strips_plan(
+            task.get("init_state", ()),
+            task.get("goal_state", ()),
+            task.get("actions", ()),
+            outcome.get("plan"),
+        ):
+            return True, "verified:strips_goal_reached"
+        return False, "unverified_tb4_diagnosis_or_plan"
+
+    if suite == "osworld":
+        if "init_state" in task and "goal_state" in task:
+            res = outcome.get("result")
+            plan = res.get("plan") if isinstance(res, dict) else outcome.get("plan")
+            if UnifiedFutamuraAccelerationBridge.verify_strips_plan(
+                task.get("init_state", ()),
+                task.get("goal_state", ()),
+                task.get("actions", ()),
+                plan,
+            ):
+                return True, "verified:strips_goal_reached"
+            return False, "osworld_strips_goal_not_reached"
+        if "a11y_nodes" in task:
+            grounded = outcome.get("grounded_actions")
+            if grounded is None:
+                res = outcome.get("result")
+                grounded = [res] if isinstance(res, dict) and res.get("node_id") is not None else []
+            required = task.get("instructions") or [task.get("instruction")]
+            if required and all(required) and len(grounded) == len(required):
+                expected = task.get("expected_node_ids")
+                if expected is not None and [g.get("node_id") for g in grounded] != list(expected):
+                    return False, "grounded_node_mismatch"
+                return True, "verified:unambiguous_ax_grounding_all_steps"
+        return False, "unverified_or_ambiguous_osworld_grounding"
+
+    if suite == "arc3":
+        plan = outcome.get("plan")
+        if not isinstance(plan, list) or (not plan and not task.get("allow_trivial", False)):
+            return False, "arc3_no_plan_or_vacuous_empty_plan"
+        if "transitions" in task and "grid" in task:
+            world, grid, tok = _world_from_symbolic_task(task)
+            goal_pos = tuple(task.get("goal_pos", ()))
+        elif "rgb_transitions" in task and "rgb_grid" in task:
+            world, grid, tok = _world_from_rgb_task(task)
+            goal_pos = tuple(task.get("goal_pos", ()))
+        else:
+            return False, "arc3_perception_only_no_transition_goal"
+        if tok and world.simulate_push(grid, tok, goal_pos, plan):
+            return True, "verified:world_model_replay_reached_goal"
+        return False, "arc3_plan_replay_failed"
+
+    return False, f"unknown_suite:{suite}"
+
+
+def run_harness_task(
+    core: UnifiedZeroWeightCoreV1,
+    suite: str,
+    task: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Execute one harness task in clean-room mode and attach an independent verdict."""
+    out: Dict[str, Any]
+    if suite == "swe":
+        if "source" in task and "test_cases" in task:
+            res = core.futamura.closed_loop_swe_repair(task["source"], task["test_cases"])
+            out = {"suite": "swe", **res}
+        else:
+            res = core.repair_repository(task["repo_path"], task["test_targets"])
+            out = {"suite": "swe", "status": res.get("status")}
+    elif suite == "tb4":
+        if "command" in task:
+            loop = RefusalLoop()
+            for r_txt, r_term in task.get("prior_laws", []):
+                loop.learn_refusal_law(str(r_txt), tuple(r_term))
+            res = loop.run_shell(
+                str(task["command"]),
+                cwd=task.get("cwd", "."),
+                max_steps=int(task.get("max_steps", 8)),
+            )
+            out = {"suite": "tb4", **res}
+        elif "init_state" in task and "goal_state" in task and "actions" in task:
+            plan = core.futamura.plan_strips(task["init_state"], task["goal_state"], task["actions"])
+            out = {"suite": "tb4", "plan": plan}
+        else:
+            out = {"suite": "tb4", "diagnosis": core.futamura.diagnose_cli_error(str(task.get("stderr", "")))}
+    elif suite == "math":
+        out = {"suite": "math", **core.jit_hypothesis_probe(str(task.get("prompt", "")))}
+    elif suite == "arc3":
+        if "transitions" in task and "grid" in task:
+            world, grid, tok = _world_from_symbolic_task(task)
+            plan = world.plan_push(grid, tok, tuple(task["goal_pos"])) if tok and "goal_pos" in task else None
+            out = {"suite": "arc3", "plan": plan}
+        elif "rgb_transitions" in task and "rgb_grid" in task:
+            world, grid, tok = _world_from_rgb_task(task)
+            plan = world.plan_push(grid, tok, tuple(task["goal_pos"])) if tok and "goal_pos" in task else None
+            out = {"suite": "arc3", "plan": plan}
+        else:
+            grid, objs = core.futamura.segment_rgb_frame(task.get("rgb_frame", []))
+            out = {"suite": "arc3", "grid": grid, "objects": objs}
+    elif suite == "osworld":
+        if "a11y_nodes" in task:
+            if "instructions" in task:
+                grounded = core.futamura.plan_and_ground_ui_workflow(task["instructions"], task["a11y_nodes"])
+                out = {"suite": "osworld", "grounded_actions": grounded}
+            else:
+                out = {"suite": "osworld", "result": core.futamura.ground_ui_action(str(task.get("instruction", "")), task["a11y_nodes"])}
+        elif "init_state" in task and "goal_state" in task and "actions" in task:
+            out = {"suite": "osworld", "result": {"plan": core.futamura.plan_strips(task["init_state"], task["goal_state"], task["actions"])}}
+        else:
+            out = {"suite": "osworld", "result": core.jit_hypothesis_probe(str(task.get("instruction", "")))}
+    else:
+        raise ValueError(f"unknown harness suite: {suite!r}")
+
+    verified, reason = verify_harness_outcome(suite, task, out)
+    out["verified"] = verified
+    out["verification"] = reason
+    out["weights"] = 0
+    return out
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     import argparse
     import json
 
-    parser = argparse.ArgumentParser(description="Unified Zero-Weight Core V1 CLI")
+    parser = argparse.ArgumentParser(description="Unified Zero-Weight Core V1 CLI (clean-room by default)")
+    parser.add_argument("--store-path", default=None, help="Explicit persistent state path (used only with opt-in flags)")
+    parser.add_argument("--load-persistent", action="store_true", help="Explicitly load persistent compounding bank")
+    parser.add_argument("--persist", action="store_true", help="Explicitly persist learned macros/bodies/constants")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_rec = sub.add_parser("recall", help="0-weight JIT knowledge recall")
     p_rec.add_argument("query")
     p_rec.add_argument("--limit", type=int, default=5)
 
-    p_comp = sub.add_parser("compress", help="Lossless Cons-Tree E-Stitch compression")
+    p_comp = sub.add_parser("compress", help="Lossless term-tree E-Stitch compression")
     p_comp.add_argument("paths", nargs="+")
     p_comp.add_argument("--max-macros", type=int, default=220)
 
@@ -4282,19 +4416,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_math = sub.add_parser("math", help="Zero-shot math/LaTeX CAS solver")
     p_math.add_argument("prose")
 
-    p_boot = sub.add_parser("bootstrap", help="Harvest repo docstrings into a zero-weight rule bank")
+    p_boot = sub.add_parser("bootstrap", help="Harvest repo docstrings & grounded doctests into a zero-weight rule bank")
     p_boot.add_argument("paths", nargs="+")
     p_boot.add_argument("--out", required=True)
 
-    p_har = sub.add_parser("harness", help="Unified JSON I/O adapter for external SWE-Pro/TB-4/OSWorld/ARC-3 harnesses")
+    p_har = sub.add_parser("harness", help="Verified JSON I/O adapter (exit 0 iff postcondition verified)")
     p_har.add_argument("--suite", choices=["swe", "tb4", "osworld", "arc3", "math"], required=True)
     p_har.add_argument("--task-json", required=True)
 
     args = parser.parse_args(argv)
-    core = UnifiedZeroWeightCoreV1()
+    core = UnifiedZeroWeightCoreV1(
+        store_path=args.store_path,
+        load_persistent=bool(args.load_persistent),
+        persist=bool(args.persist),
+    )
     if args.cmd == "recall":
-        print(json.dumps(core.recall_jit(args.query, limit=args.limit), indent=2))
-    elif args.cmd == "compress":
+        res = core.recall_jit(args.query, limit=args.limit)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("hits") else 1
+    if args.cmd == "compress":
         rep = core.compress_python_files(args.paths, max_macros=args.max_macros)
         print(json.dumps({
             "corpus_size": rep.corpus_size,
@@ -4303,59 +4443,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "macros_learned": len(rep.macros_learned),
             "elapsed_ms": rep.elapsed_ms,
         }, indent=2))
-    elif args.cmd == "repair":
+        return 0 if rep.corpus_size > 0 else 1
+    if args.cmd == "repair":
         res = core.repair_repository(args.repo_path, args.test_targets)
-        print(json.dumps({"status": res.get("status")}, indent=2))
-    elif args.cmd == "math":
-        print(json.dumps({"answer": str(core.solve_math(args.prose))}, indent=2))
-    elif args.cmd == "bootstrap":
+        status = res.get("status")
+        print(json.dumps({"status": status}, indent=2))
+        return 0 if status in ("repaired", "VERIFIED") else 1
+    if args.cmd == "math":
+        ans = core.solve_math(args.prose)
+        print(json.dumps({"answer": str(ans) if ans is not None else None, "verified": ans is not None}, indent=2))
+        return 0 if ans is not None else 1
+    if args.cmd == "bootstrap":
         stats = core.bootstrap_from_python_docstrings(args.paths)
         saved = core.spec_learner.save_rule_bank(args.out)
-        print(json.dumps({**stats, **saved}, indent=2))
-    elif args.cmd == "harness":
+        out = {**stats, **saved}
+        print(json.dumps(out, indent=2))
+        return 0 if out["rules"] + out["varlen_rules"] > 0 else 1
+    if args.cmd == "harness":
         task = json.loads(Path(args.task_json).read_text(encoding="utf-8"))
-        if args.suite == "swe":
-            if "source" in task and "test_cases" in task:
-                res = core.futamura.closed_loop_swe_repair(task["source"], task["test_cases"])
-                print(json.dumps({"suite": "swe", **res, "weights": 0}, indent=2))
-            else:
-                res = core.repair_repository(task["repo_path"], task["test_targets"])
-                print(json.dumps({"suite": "swe", "status": res.get("status"), "weights": 0}, indent=2))
-        elif args.suite == "tb4":
-            if "stderr" in task:
-                diag = core.futamura.diagnose_cli_error(task["stderr"])
-                print(json.dumps({"suite": "tb4", "diagnosis": diag, "weights": 0}, indent=2))
-            elif "init_state" in task and "actions" in task:
-                plan = core.futamura.plan_strips(task["init_state"], task["goal_state"], task["actions"])
-                print(json.dumps({"suite": "tb4", "plan": plan, "weights": 0}, indent=2))
-            else:
-                loop = RefusalLoop()
-                for r_txt, r_term in task.get("prior_laws", []):
-                    loop.learn_refusal_law(r_txt, tuple(r_term))
-                res = loop.run_shell(task["command"], cwd=task.get("cwd", "."), max_steps=int(task.get("max_steps", 8)))
-                print(json.dumps({"suite": "tb4", **res, "weights": 0}, indent=2))
-        elif args.suite == "math":
-            ans = core.jit_hypothesis_probe(task["prompt"])
-            print(json.dumps({"suite": "math", **ans}, indent=2))
-        elif args.suite == "arc3":
-            if "rgb_frame" in task:
-                grid, objs = core.futamura.segment_rgb_frame(task["rgb_frame"])
-                print(json.dumps({"suite": "arc3", "grid": grid, "objects": objs, "weights": 0}, indent=2))
-            else:
-                world = RelationalWorldLearner()
-                for tr in task.get("transitions", []):
-                    world.observe(tr["before"], tr["action"], tr["after"])
-                plan = world.plan_push(task["grid"], task["target_token"], tuple(task["goal_pos"]))
-                print(json.dumps({"suite": "arc3", "plan": plan, "weights": 0}, indent=2))
-        elif args.suite == "osworld":
-            if "a11y_nodes" in task:
-                ans = core.futamura.ground_ui_action(task["instruction"], task["a11y_nodes"])
-            elif "init_state" in task and "actions" in task:
-                ans = {"plan": core.futamura.plan_strips(task["init_state"], task["goal_state"], task["actions"])}
-            else:
-                ans = core.jit_hypothesis_probe(task["instruction"])
-            print(json.dumps({"suite": "osworld", "result": ans, "weights": 0}, indent=2))
-    return 0
+        out = run_harness_task(core, args.suite, task)
+        print(json.dumps(out, indent=2))
+        return 0 if out["verified"] else 1
+    return 1
 
 
 if __name__ == "__main__":

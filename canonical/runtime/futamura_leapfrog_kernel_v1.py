@@ -1163,14 +1163,19 @@ class ZeroOverheadCoWZygoteRepairEngine:
                     add_cand(f"L{ln}:boolop->{alt_cls.__name__}", splice_ast_byte_span(source, node, ast.unparse(ncopy)))
 
             elif isinstance(node, ast.Subscript):
-                # KeyError / IndexError safe access
-                if "KeyError" in witness_blob:
+                # KeyError / IndexError safe access (slice `d[a:b]` has no `.get` key)
+                if "KeyError" in witness_blob and not isinstance(node.slice, ast.Slice):
                     val_src = ast.unparse(node.value)
                     key_src = ast.unparse(node.slice)
                     for default_val in ("0", "None", "''"):
+                        repl = f"({val_src}).get({key_src}, {default_val})"
+                        try:
+                            ast.parse(repl, mode="eval")
+                        except SyntaxError:
+                            continue
                         add_cand(
                             f"L{ln}:dict_get_{default_val}",
-                            splice_ast_byte_span(source, node, f"{val_src}.get({key_src}, {default_val})"),
+                            splice_ast_byte_span(source, node, repl),
                         )
                 if "IndexError" in witness_blob and not isinstance(node.slice, ast.Slice):
                     val_src = ast.unparse(node.value)
@@ -1185,16 +1190,28 @@ class ZeroOverheadCoWZygoteRepairEngine:
                     )
 
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                # Off-by-one `range(n)` -> `range(n + 1)` or `range(n - 1)`
-                if node.func.id == "range" and len(node.args) in (1, 2):
+                # Off-by-one `range(n)` -> `range(n + 1)` or `range(n - 1)` (`range(*args)` has no scalar stop)
+                if (
+                    node.func.id == "range"
+                    and len(node.args) in (1, 2)
+                    and not any(isinstance(a, ast.Starred) for a in node.args)
+                ):
                     idx_stop = len(node.args) - 1
                     for delta in ("+ 1", "- 1"):
                         ncopy = copy.deepcopy(node)
                         stop_src = ast.unparse(ncopy.args[idx_stop])
-                        ncopy.args[idx_stop] = ast.parse(f"({stop_src}) {delta}", mode="eval").body
+                        try:
+                            ncopy.args[idx_stop] = ast.parse(f"({stop_src}) {delta}", mode="eval").body
+                        except SyntaxError:
+                            continue
                         add_cand(f"L{ln}:range_stop_{delta}", splice_ast_byte_span(source, node, ast.unparse(ncopy)))
                 # Empty min/max guard
-                if node.func.id in {"min", "max"} and len(node.args) == 1 and "ValueError" in witness_blob:
+                if (
+                    node.func.id in {"min", "max"}
+                    and len(node.args) == 1
+                    and not isinstance(node.args[0], ast.Starred)
+                    and "ValueError" in witness_blob
+                ):
                     arg_src = ast.unparse(node.args[0])
                     add_cand(
                         f"L{ln}:{node.func.id}_default_0",
@@ -1527,7 +1544,25 @@ class CompiledRung0Rule:
 class FutamuraSelfCompilingCascade:
     """4-Rung Self-Compiling Cascade that compiles verified Rung 1/2/3 wins back into `< 50 us` Rung 0."""
 
-    def __init__(self, *, persist_on_init: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        persist_on_init: bool | None = None,
+        persist: bool | None = None,
+        store_path: Path | None = None,
+    ) -> None:
+        """Build a cascade; clean-room in memory unless a store is explicitly named.
+
+        Persistence is enabled automatically only when `store_path` or
+        `BRAIN_FUTAMURA_STORE` is supplied (or `persist=True` / `persist_on_init=True`
+        is passed explicitly). Otherwise a fresh cascade never hydrates stale laws
+        from or writes laws into the checked-in repository state file.
+        """
+        explicit_store = store_path is not None or bool(os.environ.get("BRAIN_FUTAMURA_STORE"))
+        do_persist = explicit_store if persist is None else bool(persist)
+        do_hydrate = do_persist if persist_on_init is None else bool(persist_on_init)
+        self._persist: bool = do_persist
+        self._store_path: Path | None = Path(store_path) if store_path is not None else None
         self._rung0_by_key: dict[tuple[str, ...], list[CompiledRung0Rule]] = {}
         # Coarse (kind, operator) index so a rule can fire on a nested operand
         # whose exact signature differs from the learned one.
@@ -1543,7 +1578,7 @@ class FutamuraSelfCompilingCascade:
         self._persisted: dict[str, dict[str, Any]] = {}
         # Rule ids retired for cause; remembered so they are not re-armed.
         self._retired: set[str] = set()
-        if persist_on_init:
+        if do_hydrate:
             self._hydrate_persisted_laws()
 
     def _hydrate_persisted_laws(self) -> None:
@@ -1555,7 +1590,7 @@ class FutamuraSelfCompilingCascade:
         ordinary editable data, so a human can delete a bad law by hand and the
         next process simply will not have it.
         """
-        for row in load_rung0_rules():
+        for row in load_rung0_rules(self._store_path):
             try:
                 before_ast = ast.parse(str(row["before_template"]), mode="eval").body
                 after_ast = ast.parse(str(row["after_template"]), mode="eval").body
@@ -1593,8 +1628,13 @@ class FutamuraSelfCompilingCascade:
         """Rule ids that came from disk, as opposed to compiled this process."""
         return sorted(self._persisted)
 
-    def save_laws(self, path: Path | None = None) -> Path:
-        """Persist all non-quarantined laws with their observed counters."""
+    def save_laws(self, path: Path | None = None) -> Path | None:
+        """Persist all non-quarantined laws with their observed counters.
+
+        Explicit `path` always writes; otherwise writes only when persistence is enabled.
+        """
+        if path is None and not self._persist:
+            return None
         rows: list[dict[str, Any]] = [
             {
                 "rule_id": rule_id,
@@ -1624,7 +1664,7 @@ class FutamuraSelfCompilingCascade:
                 "rubin_tau_hat": float(rule.rubin_tau_hat) if rule else 0.0,
                 "quarantined": True,
             })
-        return save_rung0_rules(rows, path)
+        return save_rung0_rules(rows, path if path is not None else self._store_path)
 
     def _record_rule_outcome(self, rule: CompiledRung0Rule, passed: bool) -> None:
         """Record one replay outcome and retire the law if the evidence is against it."""
@@ -1639,10 +1679,11 @@ class FutamuraSelfCompilingCascade:
         if rate < self.RULE_RETIRE_SUCCESS_RATE:
             rule.quarantined = True
             self._retired.add(rule.rule_id)
-            try:
-                self.save_laws()
-            except OSError:
-                pass
+            if self._persist:
+                try:
+                    self.save_laws()
+                except OSError:
+                    pass
 
     def rule_count(self) -> int:
         return sum(1 for r in self._rules_by_id.values() if not r.quarantined)
@@ -1752,11 +1793,13 @@ class FutamuraSelfCompilingCascade:
         self._rules_by_id[rule_id] = rule
         self._rung0_by_key.setdefault(pkey, []).append(rule)
         self._rung0_by_bucket.setdefault(_template_bucket(rule.before_ast), []).append(rule)
-        # A law that dies with the interpreter is a cache, not a compilation.
-        try:
-            self.save_laws()
-        except OSError:
-            pass
+        # A law that dies with the interpreter is a cache, not a compilation --
+        # when persistence is explicitly enabled. Clean-room runs keep laws in memory only.
+        if self._persist:
+            try:
+                self.save_laws()
+            except OSError:
+                pass
         self.belief_bus.ingest_delta(
             record_id=rule_id,
             key="rung0_compiled_rule",
@@ -2938,8 +2981,19 @@ class MultifileFutamuraRepoSolver:
       so unseen isomorphic multi-file repos solve at Rung 0 with 0 search & 0 LLM calls.
     """
 
-    def __init__(self, *, cascade: FutamuraSelfCompilingCascade | None = None) -> None:
-        self.cascade = cascade or FutamuraSelfCompilingCascade()
+    def __init__(
+        self,
+        *,
+        cascade: FutamuraSelfCompilingCascade | None = None,
+        store_path: Path | None = None,
+        persist: bool = False,
+    ) -> None:
+        """Default solver is clean-room (in-memory laws only) unless `persist=True` or a cascade is supplied."""
+        self.cascade = cascade or FutamuraSelfCompilingCascade(
+            persist_on_init=persist,
+            persist=persist,
+            store_path=store_path,
+        )
 
     @staticmethod
     def _is_test_rel(rel: str, test_targets: Sequence[str]) -> bool:

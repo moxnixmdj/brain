@@ -59,14 +59,23 @@ def test_refusal_loop_multistep_shell(tmp_path: Path) -> None:
     assert res["stdout"] == "DEPLOY_OK:ok"
 
 
-def test_lossless_cons_tree_estitch_real_production_code() -> None:
+def test_lossless_nary_estitch_real_production_code() -> None:
+    """Bijective n-ary E-Stitch on 83 real Python defs (exact ast.dump verified inside).
+
+    The old >=2.0 / >=1.75 ratios measured binary `Cons` list-spine collapse on a lossy codec
+    that dropped `ctx`/`None` fields; n-ary `Seq` terms have no artificial list-spine depth.
+    """
     core = UnifiedZeroWeightCoreV1()
     paths = sorted(glob.glob("canonical/tests/fixtures/retained_repair_projects_v1/*.py"))
     assert len(paths) >= 4
     rep = core.compress_python_files(paths, max_macros=64)
     assert rep.corpus_size == 83
-    assert rep.node_compression_ratio >= 2.0
-    assert rep.depth_collapse_k >= 1.75
+    assert rep.total_nodes_after < rep.total_nodes_before
+    assert rep.node_compression_ratio >= 1.08
+    assert rep.depth_collapse_k > 1.0
+    assert rep.elapsed_ms < 1000.0
+    assert len(rep.macros_learned) >= 10
+    assert len(core.learned_expression_templates) >= 1
 
 
 def test_obsequiv_synthesis_unseen_specs() -> None:
@@ -413,48 +422,214 @@ def test_rule_bank_save_and_reload(tmp_path: Path) -> None:
     assert l2.parse("click the primary green save button") == ("Click", "primary green save")
 
 
-def test_cli_bootstrap_end_to_end(tmp_path: Path) -> None:
+def _run_cli_json(argv: list[str]) -> tuple[int, dict]:
+    import contextlib
+    import io
+    import json
     from canonical.runtime.unified_zero_weight_core_v1 import main
 
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = main(argv)
+    return rc, json.loads(buf.getvalue())
+
+
+def test_cli_bootstrap_end_to_end(tmp_path: Path) -> None:
     out_bank = tmp_path / "bootstrapped.json"
     paths = sorted(glob.glob("canonical/tests/fixtures/retained_repair_projects_v1/*.py"))
-    rc = main(["bootstrap", *paths, "--out", str(out_bank)])
+    rc, out = _run_cli_json(["bootstrap", *paths, "--out", str(out_bank)])
     assert rc == 0
-    assert out_bank.exists() and out_bank.stat().st_size > 50
+    assert out["pairs_harvested"] >= 20
+    assert out["doctest_pairs_harvested"] >= 20
+    assert out["rules_induced"] == out["rules"] + out["varlen_rules"] > 0
+
+    # Reload into a fresh learner (examples cache is NOT saved) and parse unseen-argument
+    # calls derived from real upstream doctests -- proving generalization, not file size.
+    fresh = BidirectionalSpecLearner()
+    assert fresh.load_rule_bank(out_bank) == out["rules_induced"]
+    assert fresh.parse("clamp(878.0, 0, 5)") == ("FuncRef", "clamp", 3)
+    assert fresh.parse("take(780, range(10))") == ("FuncRef", "take", 2)
+    assert fresh.parse("ceil(780.5, options=VALID_CABLE_CSA)") == ("FuncRef", "ceil", 2)
+    assert fresh.parse("floor(779.5, options=VALID_CABLE_CSA)") == ("FuncRef", "floor", 2)
 
 
 def test_cli_external_harness_adapter(tmp_path: Path) -> None:
     import json
-    from canonical.runtime.unified_zero_weight_core_v1 import main
 
-    task_file = tmp_path / "math_task.json"
-    task_file.write_text(json.dumps({"prompt": "Solve x^2 - 5x + 6 = 0"}), encoding="utf-8")
-    assert main(["harness", "--suite", "math", "--task-json", str(task_file)]) == 0
+    def _invoke(suite: str, task: dict) -> tuple[int, dict]:
+        f = tmp_path / f"{suite}_task.json"
+        f.write_text(json.dumps(task), encoding="utf-8")
+        return _run_cli_json(["harness", "--suite", suite, "--task-json", str(f)])
 
-    osw_file = tmp_path / "osworld_task.json"
-    osw_file.write_text(
-        json.dumps({
-            "instruction": "click the save button",
-            "a11y_nodes": [{"id": "b1", "role": "button", "name": "Save", "bbox": [0, 0, 100, 40]}],
-        }),
+    # --- Verified positive tasks (exit 0 AND verified=True) ---
+    rc, out = _invoke("math", {"prompt": "Solve x^2 - 5x + 6 = 0"})
+    assert rc == 0 and out["verified"] is True and out["answer"] == [2, 3]
+
+    rc, out = _invoke("osworld", {
+        "instructions": ["type hello world into search box", "click the save button"],
+        "a11y_nodes": [
+            {"id": "t1", "role": "textbox", "name": "Search Box", "bbox": [0, 0, 200, 30]},
+            {"id": "b1", "role": "button", "name": "Save", "bbox": [0, 40, 100, 80]},
+        ],
+        "expected_node_ids": ["t1", "b1"],
+    })
+    assert rc == 0 and out["verified"] is True and len(out["grounded_actions"]) == 2
+
+    devops_actions = [
+        {"name": "configure", "pre": ["src"], "add": ["configured"]},
+        {"name": "build", "pre": ["configured"], "add": ["built"]},
+        {"name": "serve", "pre": ["built"], "add": ["up"]},
+        {"name": "curl_check", "pre": ["up"], "add": ["verified"]},
+    ]
+    rc, out = _invoke("osworld", {"init_state": ["src"], "goal_state": ["verified"], "actions": devops_actions})
+    assert rc == 0 and out["verified"] is True and len(out["result"]["plan"]) == 4
+
+    rc, out = _invoke("swe", {"source": "def f(x):\n    return x < 5\n", "test_cases": ["assert f(5) is True"]})
+    assert rc == 0 and out["verified"] is True and out["status"] == "repaired"
+
+    script = tmp_path / "job.sh"
+    script.write_text(
+        '#!/bin/sh\nif [ -z "$DEPLOY_KEY" ]; then echo "ERROR: missing env var DEPLOY_KEY" >&2; exit 1; fi\n'
+        'printf "%s" "$DEPLOY_KEY" > result.txt\n',
         encoding="utf-8",
     )
-    assert main(["harness", "--suite", "osworld", "--task-json", str(osw_file)]) == 0
+    rc, out = _invoke("tb4", {
+        "command": "./job.sh",
+        "cwd": str(tmp_path),
+        "postcondition_cmd": "test \"$(cat result.txt)\" = ok",
+        "prior_laws": [
+            ["/bin/sh: 1: ./alpha.sh: Permission denied", ["ChmodX", "alpha.sh"]],
+            ["/bin/sh: 1: ./beta.sh: Permission denied", ["ChmodX", "beta.sh"]],
+            ["ERROR: missing env var FOO_A", ["SetEnv", "FOO_A", "ok"]],
+            ["ERROR: missing env var BAR_B", ["SetEnv", "BAR_B", "ok"]],
+        ],
+    })
+    assert rc == 0 and out["verified"] is True and out["pass"] is True
 
-    swe_file = tmp_path / "swe_task.json"
-    swe_file.write_text(
-        json.dumps({"source": "def f(x):\n    return x < 5\n", "test_cases": ["assert f(5) is True"]}),
+    rc, out = _invoke("tb4", {"init_state": ["src"], "goal_state": ["verified"], "actions": devops_actions})
+    assert rc == 0 and out["verified"] is True and len(out["plan"]) == 4
+
+    g0 = [list("....."), list(".@B.."), list("..#.."), list(".....")]
+    g1 = [list("....."), list("..@B."), list("..#.."), list(".....")]
+    gu = [list("....."), list(".@..."), list("....."), list(".....")]
+    gu1 = [list(".@..."), list("....."), list("....."), list(".....")]
+    rc, out = _invoke("arc3", {
+        "transitions": [
+            {"before": g0, "action": "R", "after": g1},
+            {"before": gu, "action": "U", "after": gu1},
+        ],
+        "grid": g0,
+        "target_token": "B",
+        "goal_pos": [1, 4],
+    })
+    assert rc == 0 and out["verified"] is True and out["plan"] == ["R", "R"]
+
+    BG, EGO, BOX = [0, 0, 0], [0, 255, 0], [255, 165, 0]
+    rgb0 = [[BG, BG, BG, BG], [EGO, BOX, BG, BG], [BG, BG, BG, BG]]
+    rgb1 = [[BG, BG, BG, BG], [BG, EGO, BOX, BG], [BG, BG, BG, BG]]
+    rc, out = _invoke("arc3", {
+        "rgb_transitions": [{"before": rgb0, "action": "R", "after": rgb1}],
+        "rgb_grid": rgb0,
+        "target_rgb": BOX,
+        "goal_pos": [1, 3],
+    })
+    assert rc == 0 and out["verified"] is True and out["plan"] == ["R", "R"]
+
+    # --- Unverified / incomplete / vacuous tasks MUST fail closed (non-zero exit, verified=False) ---
+    rc, out = _invoke("math", {"prompt": "How does law consolidation prevent false refutations?"})
+    assert rc != 0 and out["verified"] is False
+
+    rc, out = _invoke("tb4", {"stderr": "ModuleNotFoundError: No module named 'yaml'"})
+    assert rc != 0 and out["verified"] is False and out["diagnosis"] is not None
+
+    rc, out = _invoke("tb4", {"init_state": ["src"], "goal_state": [], "actions": devops_actions})
+    assert rc != 0 and out["verified"] is False
+
+    rc, out = _invoke("arc3", {"rgb_frame": [[[0, 0, 0], [255, 0, 0]], [[0, 0, 0], [0, 0, 0]]]})
+    assert rc != 0 and out["verified"] is False and len(out["objects"]) == 1
+
+    rc, out = _invoke("swe", {"source": "def f(x):\n    return x <= 5\n", "test_cases": ["assert f(5) is True"]})
+    assert rc != 0 and out["verified"] is False and out["status"] == "already_passing"
+
+    rc, out = _invoke("osworld", {
+        "instruction": "click the save button",
+        "a11y_nodes": [
+            {"id": "b1", "role": "button", "name": "Save", "bbox": [0, 0, 100, 40]},
+            {"id": "b2", "role": "button", "name": "Save", "bbox": [120, 0, 220, 40]},
+        ],
+    })
+    assert rc != 0 and out["verified"] is False and out["result"] is None
+
+
+def test_futamura_candidate_generator_starred_range_and_slice_keyerror_no_crash() -> None:
+    from canonical.runtime.futamura_leapfrog_kernel_v1 import ZeroOverheadCoWZygoteRepairEngine
+
+    eng = ZeroOverheadCoWZygoteRepairEngine()
+    src = (
+        "def consume(it, *args):\n"
+        "    for _ in range(*args):\n"
+        "        next(it)\n"
+        "    return it[1:2]\n"
+    )
+    cands = eng.synthesize_candidates(src, [2, 4], ["KeyError: 'x'", "IndexError", "ValueError"])
+    assert isinstance(cands, list)
+    for _, patched in cands:
+        import ast as _ast
+
+        _ast.parse(patched)
+
+
+def test_clean_room_state_isolation_and_no_tracked_drift(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import os
+    from canonical.runtime import futamura_leapfrog_kernel_v1 as fk
+    from canonical.runtime import unified_zero_weight_core_v1 as uzw
+
+    # 1. Default core NEVER reads or writes the default compounding bank.
+    default_bank = tmp_path / "default_compounding_bank.json"
+    poison = {"macros": [], "constants": [], "bodies": [{"params": ["x"], "body": "return 999"}]}
+    default_bank.write_text(json.dumps(poison), encoding="utf-8")
+    before_bytes = default_bank.read_bytes()
+    monkeypatch.setattr(uzw, "_COMPOUNDING_BANK_DEFAULT", default_bank)
+
+    core = UnifiedZeroWeightCoreV1()
+    assert core.learned_bodies == []
+    body = core.synthesize_with_memory(["x"], [((1,), 2), ((2,), 4), ((0,), 0)])
+    assert body is not None and "999" not in body
+    assert default_bank.read_bytes() == before_bytes, "implicit write to default bank"
+
+    # Explicit opt-in load sees the bank; explicit store_path + persist writes ONLY there.
+    loaded_core = UnifiedZeroWeightCoreV1(load_persistent=True)
+    assert (("x",), "return 999") in loaded_core.learned_bodies
+    custom_bank = tmp_path / "custom_bank.json"
+    writer = UnifiedZeroWeightCoreV1(store_path=custom_bank, persist=True)
+    writer.synthesize_with_memory(["x"], [((1,), 3), ((2,), 6)])
+    assert custom_bank.is_file()
+    assert default_bank.read_bytes() == before_bytes
+
+    # 2. Default MultifileFutamuraRepoSolver NEVER mutates the tracked Rung-0 store.
+    monkeypatch.delenv("BRAIN_FUTAMURA_STORE", raising=False)
+    tracked_store = fk.rung0_store_path()
+    tracked_before = tracked_store.read_bytes() if tracked_store.exists() else None
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (repo / "test_calc.py").write_text(
+        "from calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n",
         encoding="utf-8",
     )
-    assert main(["harness", "--suite", "swe", "--task-json", str(swe_file)]) == 0
+    solver = fk.MultifileFutamuraRepoSolver()
+    res = solver.solve(repo, ["test_calc.py"], apply_to_disk=False, timeout_s=10.0)
+    assert res["pass"] is True
+    tracked_after = tracked_store.read_bytes() if tracked_store.exists() else None
+    assert tracked_after == tracked_before, "clean-room solve mutated tracked Rung-0 store"
 
-    tb4_file = tmp_path / "tb4_task.json"
-    tb4_file.write_text(json.dumps({"stderr": "ModuleNotFoundError: No module named 'yaml'"}), encoding="utf-8")
-    assert main(["harness", "--suite", "tb4", "--task-json", str(tb4_file)]) == 0
-
-    arc_file = tmp_path / "arc3_task.json"
-    arc_file.write_text(json.dumps({"rgb_frame": [[[0, 0, 0], [255, 0, 0]], [[0, 0, 0], [0, 0, 0]]]}), encoding="utf-8")
-    assert main(["harness", "--suite", "arc3", "--task-json", str(arc_file)]) == 0
+    explicit_laws = tmp_path / "explicit_laws.json"
+    p_solver = fk.MultifileFutamuraRepoSolver(store_path=explicit_laws, persist=True)
+    res2 = p_solver.solve(repo, ["test_calc.py"], apply_to_disk=False, timeout_s=10.0)
+    assert res2["pass"] is True and explicit_laws.is_file()
+    assert os.environ.get("BRAIN_FUTAMURA_STORE") is None
 
 
 def test_ccg_semantic_parser_and_futamura_bridge(tmp_path: Path) -> None:

@@ -1619,7 +1619,8 @@ class CompoundingConceptLibrary:
         return can_write_memory()
 
     def _load(self) -> None:
-        if not self._can_read() or not self.state_path.is_file():
+        # Clean-room default: only an explicitly supplied `state_path` hydrates from disk.
+        if not self._explicit_path or not self._can_read() or not self.state_path.is_file():
             return
         try:
             doc = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -1641,7 +1642,8 @@ class CompoundingConceptLibrary:
             return
 
     def save(self) -> None:
-        if not self._can_write():
+        # Clean-room default: `state_path=None` is in-memory only; never mutate the checked-in store.
+        if not self._explicit_path or not self._can_write():
             return
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {

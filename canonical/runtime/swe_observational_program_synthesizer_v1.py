@@ -19,6 +19,7 @@ Implements two classical PL/SE synthesis algorithms with zero model calls ($0):
 from __future__ import annotations
 
 import ast
+import inspect
 import math
 import pathlib
 from typing import Any, Mapping, Sequence
@@ -37,7 +38,10 @@ _SAFE_EVAL_BUILTINS: dict[str, Any] = {
     "enumerate": enumerate,
     "float": float,
     "frozenset": frozenset,
+    "getattr": getattr,
+    "hasattr": hasattr,
     "int": int,
+    "isinstance": isinstance,
     "len": len,
     "list": list,
     "max": max,
@@ -90,6 +94,14 @@ def _sample_raw(raws: Sequence[Any]) -> Any:
     return None
 
 
+_LAST_SEARCH_STATS: dict[str, Any] = {"evals": 0, "macro_evals": 0, "macro_hit": False}
+
+
+def last_search_stats() -> dict[str, Any]:
+    """Exact row-evaluation counters for the most recent `synthesize_python_function_body` call."""
+    return dict(_LAST_SEARCH_STATS)
+
+
 def _eval_compiled(
     code_obj: Any,
     param_names: Sequence[str],
@@ -102,6 +114,7 @@ def _eval_compiled(
     builtins_ns = _SAFE_EVAL_BUILTINS if not extra_builtins else {**_SAFE_EVAL_BUILTINS, **extra_builtins}
     for row in inputs:
         env = dict(zip(param_names, row))
+        _LAST_SEARCH_STATS["evals"] += 1
         try:
             v = eval(code_obj, {"__builtins__": builtins_ns}, env)  # noqa: S307 - pure AST-constructed expression with closed builtins
         except (ZeroDivisionError, IndexError, KeyError, ValueError) as exc:
@@ -331,8 +344,12 @@ def synthesize_python_function_body(
     *,
     concept_library: Any | None = None,
     collect_admissible: bool = False,
+    learned_templates: Sequence[tuple[str, int, Sequence[tuple[int, int]]]] = (),
+    max_learned_templates: int = 32,
 ) -> str | None:
     """Synthesize minimal Python statement body (`return ...` or `if ...: return ...`) from I/O pairs."""
+    global _LAST_SEARCH_STATS
+    _LAST_SEARCH_STATS = {"evals": 0, "macro_evals": 0, "macro_hit": False}
     if not examples or not param_names:
         return None
     inputs = [tuple(ex[0]) for ex in examples]
@@ -488,7 +505,310 @@ def synthesize_python_function_body(
         return True
 
     param_set = set(param_names)
+
+    # Compile verified n-ary E-Stitch expression productions ONCE per call.
+    # Repeated holes (`{0} * {0}`) normalize to the same `__m{v}` slot, enforcing equality by
+    # construction. Templates with ungrounded free variable names from the training corpus are
+    # rejected unless those names are builtins or actual parameters of the target function.
+    import itertools as _it_macro
+    import re as _re_macro
+
+    def _hole_guard(tree: ast.AST) -> list[Any]:
+        guards: list[Any] = [None] * 32
+        seq_types = (str, list, tuple, set, dict)
+        iter_types = (list, tuple, set)
+        num_types = (int, float)
+
+        def _bind(vname: str, pred: Any) -> None:
+            idx = int(vname[3:])
+            prev = guards[idx]
+            guards[idx] = pred if prev is None else (lambda x, a=prev, b=pred: a(x) and b(x))
+
+        def _walk(child: ast.AST) -> None:
+            if isinstance(child, ast.Call) and isinstance(child.func, ast.Name):
+                fn = child.func.id
+                if fn in ("len", "sorted", "min", "max", "list", "set", "tuple", "reversed", "sum"):
+                    need = iter_types if fn == "sum" else seq_types
+                    for a in child.args:
+                        if isinstance(a, ast.Name) and a.id.startswith("__m"):
+                            _bind(a.id, lambda x, t=need, f=fn: isinstance(x, t) and (f != "sum" or not isinstance(x, str)))
+                elif fn == "abs":
+                    for a in child.args:
+                        if isinstance(a, ast.Name) and a.id.startswith("__m"):
+                            _bind(a.id, lambda x: isinstance(x, num_types) and not isinstance(x, bool))
+                elif fn == "str" and len(child.args) == 1 and isinstance(child.args[0], ast.Name):
+                    # `str(x)` on an all-str column is the identity; skip so it cannot create
+                    # fresh string constants that explode binary concatenation at weight 2.
+                    a0 = child.args[0]
+                    if a0.id.startswith("__m"):
+                        _bind(a0.id, lambda x: not isinstance(x, str))
+            elif isinstance(child, ast.Attribute) and isinstance(child.value, ast.Name) and child.value.id.startswith("__m"):
+                _bind(child.value.id, lambda x, a=child.attr: hasattr(x, a))
+            elif isinstance(child, ast.Subscript) and isinstance(child.value, ast.Name) and child.value.id.startswith("__m"):
+                _bind(child.value.id, lambda x: isinstance(x, (list, tuple, dict, str)))
+            for sub in ast.iter_child_nodes(child):
+                _walk(sub)
+
+        _walk(tree)
+        # Wrap per-value predicates into sound all-row screens: a candidate is viable iff at
+        # least one non-bottom input row satisfies every hole constraint (else 0 valid rows).
+        wrapped: list[Any] = []
+        for pred in guards:
+            if pred is None:
+                wrapped.append(None)
+            else:
+                wrapped.append(lambda raws, p=pred: any(x is not _BOT and p(x) for x in raws))
+        return wrapped
+
+    reads_param_cache: dict[str, bool] = {}
+
+    def _expr_reads_param(expr_s: str) -> bool:
+        hit = reads_param_cache.get(expr_s)
+        if hit is None:
+            if expr_s in param_set:
+                hit = True
+            else:
+                try:
+                    hit = any(
+                        isinstance(nd, ast.Name) and nd.id in param_set
+                        for nd in ast.walk(ast.parse(expr_s, mode="eval"))
+                    )
+                except SyntaxError:
+                    hit = False
+            reads_param_cache[expr_s] = hit
+        return hit
+
+    def _static_return_type(tree: ast.AST) -> type | None:
+        """Sound static return-type summary for top-down target-type ordering (None = dynamic)."""
+        if isinstance(tree, ast.Constant):
+            return type(tree.value)
+        if isinstance(tree, ast.Compare):
+            return bool
+        if isinstance(tree, ast.Tuple):
+            return tuple
+        if isinstance(tree, ast.List) or isinstance(tree, (ast.ListComp, ast.GeneratorExp)):
+            return list
+        if isinstance(tree, ast.Set) or isinstance(tree, ast.SetComp):
+            return set
+        if isinstance(tree, ast.Dict) or isinstance(tree, ast.DictComp):
+            return dict
+        if isinstance(tree, ast.JoinedStr):
+            return str
+        if isinstance(tree, ast.Call):
+            fname = tree.func.id if isinstance(tree.func, ast.Name) else None
+            fixed = {
+                "str": str, "len": int, "int": int, "float": float, "bool": bool,
+                "isinstance": bool, "hasattr": bool, "all": bool, "any": bool,
+                "list": list, "sorted": list, "tuple": tuple, "set": set,
+                "frozenset": frozenset, "dict": dict, "range": range, "zip": zip,
+                "enumerate": enumerate, "reversed": reversed,
+            }
+            if fname in fixed:
+                return fixed[fname]
+            if isinstance(tree.func, ast.Attribute):
+                if tree.func.attr in ("strip", "lstrip", "rstrip", "lower", "upper", "replace", "title", "capitalize", "casefold", "swapcase", "zfill"):
+                    return str
+                if tree.func.attr in ("split", "rsplit", "splitlines"):
+                    return list
+                if tree.func.attr in ("startswith", "endswith", "isdigit", "isalpha", "isalnum", "isspace", "islower", "isupper", "is_integer"):
+                    return bool
+                if tree.func.attr in ("count", "index", "find", "rfind", "bit_length"):
+                    return int
+                if tree.func.attr == "keys":
+                    return type({}.keys())
+                if tree.func.attr == "values":
+                    return type({}.values())
+                if tree.func.attr == "items":
+                    return type({}.items())
+        if isinstance(tree, ast.Subscript) and isinstance(tree.value, ast.Name) and tree.value.id in {
+            "list", "dict", "set", "tuple", "frozenset", "type",
+        }:
+            return type  # typing generic alias, never a runtime data value
+        return None
+
+    # (tmpl, code_t, norm_slots, k_vars, guards, static_ret_type)
+    compiled_macros: list[tuple[str, Any, list[int], int, list[Any], type | None]] = []
+    if learned_templates:
+        allowed_names = param_set | set(_SAFE_EVAL_BUILTINS)
+        seen_macro_src: set[str] = set()
+        for item in list(learned_templates)[:max_learned_templates]:
+            tmpl = str(item[0])
+            if tmpl in seen_macro_src:
+                continue
+            seen_macro_src.add(tmpl)
+            raw_slots = [int(x) for x in _re_macro.findall(r"\{(\d+)\}", tmpl)]
+            if not raw_slots or max(raw_slots) >= 16:
+                continue
+            var_map: dict[int, int] = {}
+            for s in raw_slots:
+                if s not in var_map:
+                    var_map[s] = len(var_map)
+            expr_t = _re_macro.sub(r"\{(\d+)\}", lambda m: f"__m{var_map[int(m.group(1))]}", tmpl)
+            try:
+                t_tree = ast.parse(expr_t, mode="eval").body
+            except SyntaxError:
+                continue
+            free_names = {
+                n.id for n in ast.walk(t_tree)
+                if isinstance(n, ast.Name) and not n.id.startswith("__m")
+            }
+            if not free_names.issubset(allowed_names):
+                continue
+            try:
+                code_t = compile(ast.Expression(t_tree), "<learned_macro>", "eval")
+            except SyntaxError:
+                continue
+            ret_ty = _static_return_type(t_tree)
+            if ret_ty is type:
+                continue
+            norm_slots = [var_map[s] for s in raw_slots]
+            compiled_macros.append((tmpl, code_t, norm_slots, len(var_map), _hole_guard(t_tree), ret_ty))
+
+    if compiled_macros and any("isinstance(" in m[0] or m[0].startswith("type(") for m in compiled_macros):
+        # Ground type-consuming productions (`isinstance(x, int)`) in the ACTUAL observed I/O types.
+        observed_types = {type(x).__name__ for row in inputs for x in row} | {
+            type(ex[1]).__name__ for ex in examples
+        }
+        for tname in sorted(observed_types):
+            if tname in _SAFE_EVAL_BUILTINS and tname not in param_set:
+                hit_t = _try_register(1, tname)
+                if hit_t is not None and not collect_admissible:
+                    return _finish(f"return {hit_t}")
+
+    def _weight_compositions(total: int, k: int) -> Any:
+        if k == 1:
+            if total >= 1:
+                yield (total,)
+            return
+        for first_w in range(1, total - k + 2):
+            for rest in _weight_compositions(total - first_w, k - 1):
+                yield (first_w, *rest)
+
+    def _eval_macro(
+        code_t: Any,
+        arg_raws: Sequence[list[Any]],
+        builtins_ns: Mapping[str, Any],
+    ) -> tuple[bool, tuple[Any, ...], list[Any]]:
+        sigs: list[Any] = []
+        raws: list[Any] = []
+        valid_count = 0
+        n_vars = len(arg_raws)
+        for r_idx, row in enumerate(inputs):
+            vals = [arg_raws[v][r_idx] for v in range(n_vars)]
+            if any(x is _BOT for x in vals):
+                sigs.append(("__BOT__", "upstream"))
+                raws.append(_BOT)
+                continue
+            env = dict(zip(param_names, row))
+            for v_i, val in enumerate(vals):
+                env[f"__m{v_i}"] = val
+            _LAST_SEARCH_STATS["evals"] += 1
+            _LAST_SEARCH_STATS["macro_evals"] += 1
+            try:
+                out = eval(code_t, {"__builtins__": builtins_ns}, env)  # noqa: S307 - closed compiled learned production
+            except (ZeroDivisionError, IndexError, KeyError, ValueError) as exc:
+                sigs.append(("__BOT__", type(exc).__name__))
+                raws.append(_BOT)
+                continue
+            except Exception:
+                return False, (), []
+            sigs.append(_freeze_val(out))
+            raws.append(out)
+            valid_count += 1
+        if valid_count == 0:
+            return False, (), []
+        return True, tuple(sigs), raws
+
+    expected_types = {type(v) for v in expected_raw}
+
+    def _run_macro_phase(w: int, mode: str) -> str | None:
+        """Enumerate learned productions at weight `w` for `mode` in {pre, cross}.
+
+        `pre`: static return type in `expected_types` (BUSTLE top-down filter, cap 32) plus
+               dynamic-return productions (params-first, <=64 combos, cap 8).
+        `cross`: static return type outside `expected_types` (params-first, <=64 combos, cap 8)
+                 seeds cross-type pipelines like `len(str(x))` without flooding the bank.
+        """
+        if not compiled_macros:
+            return None
+        macro_builtins = {**_SAFE_EVAL_BUILTINS, **concept_callables} if concept_callables else _SAFE_EVAL_BUILTINS
+        for tmpl, code_t, norm_slots, k_vars, guards, ret_ty in compiled_macros:
+            if ret_ty is None:
+                if mode != "pre":
+                    continue
+                cap_add, max_combos = 8, 32
+            elif ret_ty in expected_types:
+                if mode != "pre":
+                    continue
+                cap_add, max_combos = 32, 32
+            elif k_vars == 1:
+                # 1-hole cross-type adapters (`str(x)` feeding `len(str(x))`): append AFTER core
+                # at weight w so core entries keep their unpolluted order and bank headroom.
+                if mode != "post":
+                    continue
+                cap_add, max_combos = 4, 16
+            else:
+                # Multi-hole cross-type containers (`(a, b)`) explode under sequence unary ops:
+                # defer until AFTER core at this weight, only when core found no hit here.
+                if mode != "post":
+                    continue
+                cap_add, max_combos = 8, 64
+            overhead = 1 if k_vars == 1 else 0
+            if w - overhead < k_vars:
+                continue
+            added = 0
+            tried = 0
+            for comp in _weight_compositions(w - overhead, k_vars):
+                pools = []
+                ok_pools = True
+                for v_i, wv in enumerate(comp):
+                    g = guards[v_i]
+                    entries = by_weight.get(wv, [])
+                    if g is not None:
+                        entries = [(e_s, r_s) for e_s, r_s in entries if g(r_s)]
+                    entries.sort(key=lambda er: (er[0] not in param_set, len(er[0])))
+                    if not entries:
+                        ok_pools = False
+                        break
+                    pools.append(entries)
+                if not ok_pools:
+                    continue
+                for combo in _it_macro.product(*pools):
+                    arg_srcs = [c[0] for c in combo]
+                    if not any(_expr_reads_param(a_s) for a_s in arg_srcs):
+                        continue
+                    tried += 1
+                    arg_raws = [c[1] for c in combo]
+                    ok_m, sig_m, raws_m = _eval_macro(code_t, arg_raws, macro_builtins)
+                    if ok_m and not any(
+                        inspect.ismethod(x) or inspect.isbuiltin(x) or inspect.isfunction(x)
+                        for x in raws_m if x is not _BOT
+                    ):
+                        expr_src = tmpl.format(*arg_srcs)
+                        if sig_m == target_sig:
+                            _LAST_SEARCH_STATS["macro_hit"] = True
+                            if collect_admissible:
+                                _record(expr_src)
+                                continue
+                            return _finish(f"return {expr_src}")
+                        if sig_m not in seen_sigs and len(seen_sigs) < max_bank_size:
+                            seen_sigs[sig_m] = expr_src
+                            by_weight[w].append((expr_src, raws_m))
+                            added += 1
+                    if tried >= max_combos or len(seen_sigs) >= max_bank_size:
+                        break
+                if added >= cap_add or tried >= max_combos or len(seen_sigs) >= max_bank_size:
+                    break
+            if len(seen_sigs) >= max_bank_size:
+                break
+        return None
+
     for w in range(2, max_weight + 1):
+        # Grammar-consistent compositional weight: unary +1 (`len({0})`), multi-hole +0 (`min(a,b)`).
+        hit_pre = _run_macro_phase(w, "pre")
+        if hit_pre is not None and not collect_admissible:
+            return hit_pre
+
         # Learned Concept Library G_t application at weight 2 (atomic concept calls over parameters/constants)
         if ordered_concepts and w == 2:
             arg_pool = list(by_weight.get(1, []))
@@ -608,6 +928,11 @@ def synthesize_python_function_body(
                 if len(seen_sigs) >= max_bank_size:
                     break
 
+        if len(seen_sigs) < max_bank_size:
+            hit_post = _run_macro_phase(w, "post")
+            if hit_post is not None and not collect_admissible:
+                return hit_post
+
     # STUN Stage (Alur et al., CAV 2015): unify partial terms under synthesized predicates!
     # Anti-memorization Occam filter: reject constant expressions forged out of multi-op arithmetic
     # (e.g. `(1 + 2) * 2 == 6`) that read zero parameters and match only a single example.
@@ -725,8 +1050,8 @@ def synthesize_python_function_body(
         _add_pred(f"{p} == 1")
         _add_pred(f"{p} % 2 == 0")
     for sig, expr_src in seen_sigs.items():
-        if all(t == "bool" for t, _ in sig):
-            pmask = tuple(bool(v) for _, v in sig)
+        if all(isinstance(c, tuple) and len(c) == 2 and c[0] == "bool" for c in sig):
+            pmask = tuple(bool(c[1]) for c in sig)
             if any(pmask) and not all(pmask) and pmask not in seen_pmasks:
                 seen_pmasks.add(pmask)
                 predicates.append((expr_src, pmask))

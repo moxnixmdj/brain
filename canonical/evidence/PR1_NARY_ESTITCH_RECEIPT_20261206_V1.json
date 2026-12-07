@@ -1,0 +1,274 @@
+{
+  "base_commit": "a6e8fbcee7a0265cb12204d106c1f9c3a8b2d525",
+  "codec_bijection": {
+    "elapsed_ms": 28837.67,
+    "files_round_tripped_exact_ast_dump": 2552,
+    "files_skipped_preexisting_syntax_error": 1
+  },
+  "compression_retained_fixture": {
+    "depth_collapse_k": 1.038,
+    "elapsed_ms": 103.08,
+    "expression_templates": [
+      "{0}.len",
+      "{0}.val",
+      "{0} * {0}",
+      "{0}.popleft"
+    ],
+    "functions": 83,
+    "macros_learned": 29,
+    "node_compression_ratio": 1.132,
+    "note": "old >=2.0/>=1.75 thresholds measured lossy binary Cons-spine depth, not n-ary AST compression"
+  },
+  "compression_swe_kernel_functions": [
+    {
+      "depth_collapse_k": 1.03,
+      "elapsed_ms": 90.334,
+      "expansions_used": 1292,
+      "functions": 40,
+      "lossless_verified": true,
+      "macros_learned": 24,
+      "max_macros": 24,
+      "node_compression_ratio": 1.123,
+      "nodes_after": 9517,
+      "nodes_before": 10692
+    },
+    {
+      "depth_collapse_k": 1.046,
+      "elapsed_ms": 590.311,
+      "expansions_used": 9019,
+      "functions": 100,
+      "lossless_verified": true,
+      "macros_learned": 24,
+      "max_macros": 24,
+      "node_compression_ratio": 1.138,
+      "nodes_after": 34823,
+      "nodes_before": 39626
+    },
+    {
+      "depth_collapse_k": 1.054,
+      "elapsed_ms": 1864.798,
+      "expansions_used": 14086,
+      "functions": 500,
+      "lossless_verified": true,
+      "macros_learned": 24,
+      "max_macros": 24,
+      "node_compression_ratio": 1.121,
+      "nodes_after": 152090,
+      "nodes_before": 170462
+    },
+    {
+      "depth_collapse_k": 1.039,
+      "elapsed_ms": 3680.408,
+      "expansions_used": 7200,
+      "functions": 1000,
+      "lossless_verified": true,
+      "macros_learned": 12,
+      "max_macros": 12,
+      "node_compression_ratio": 1.081,
+      "nodes_after": 459272,
+      "nodes_before": 496389
+    },
+    {
+      "depth_collapse_k": 1.05,
+      "elapsed_ms": 5086.218,
+      "expansions_used": 14400,
+      "functions": 1000,
+      "lossless_verified": true,
+      "macros_learned": 24,
+      "max_macros": 24,
+      "node_compression_ratio": 1.115,
+      "nodes_after": 445284,
+      "nodes_before": 496389
+    }
+  ],
+  "date": "2026-12-06",
+  "grammar_induction_12_swe_kernel_files": {
+    "depth_collapse_k": 1.067,
+    "elapsed_ms": 2312.28,
+    "macros_learned": 96,
+    "node_compression_ratio": 1.22,
+    "pure_free_name_grounded_expression_templates": [
+      "({0}, {1})",
+      "isinstance({0}, {1})",
+      "str({0})",
+      "{0}.value",
+      "int({0})",
+      "{0}.func",
+      "{0}.args",
+      "({0}, {1}, {2})",
+      "{0}.id",
+      "{0}.name",
+      "{0}.lineno",
+      "{0} or {1}",
+      "{0} and {1}",
+      "getattr({0}, {1}, {2})",
+      "{0}.__name__",
+      "{0}.group",
+      "{0}.test",
+      "sorted({0})",
+      "{0}.body",
+      "{0}.targets[{1}]",
+      "{0}.path",
+      "{0}.rel_path",
+      "{0}.comparators[{1}]",
+      "{0}.write_text",
+      "{0}.end_lineno",
+      "{0}.kind"
+    ],
+    "top_level_defs": 149
+  },
+  "heldout_synthesis": {
+    "all_task_eval_reduction_x": 3.72,
+    "all_task_wall_speedup_x": 2.75,
+    "base_generalizing": 3,
+    "gate_10x_macro_scope_met": true,
+    "macro_generalizing": 8,
+    "macro_scope_eval_reduction_x": 16.78,
+    "tasks": [
+      {
+        "base_body": "return (a or b)",
+        "base_evals": 267,
+        "base_generalizes_unseen": true,
+        "base_wall_ms": 1.11,
+        "eval_reduction_x": 4.24,
+        "macro_body": "return a or b",
+        "macro_evals": 63,
+        "macro_generalizes_unseen": true,
+        "macro_governed_scope": false,
+        "macro_wall_ms": 1.37,
+        "task": "or_default"
+      },
+      {
+        "base_body": null,
+        "base_evals": 19069,
+        "base_generalizes_unseen": false,
+        "base_wall_ms": 76.01,
+        "eval_reduction_x": 373.9,
+        "macro_body": "return (x, y)",
+        "macro_evals": 51,
+        "macro_generalizes_unseen": true,
+        "macro_governed_scope": true,
+        "macro_wall_ms": 1.01,
+        "task": "tuple_pair"
+      },
+      {
+        "base_body": null,
+        "base_evals": 54741,
+        "base_generalizes_unseen": false,
+        "base_wall_ms": 238.87,
+        "eval_reduction_x": 13.79,
+        "macro_body": "return str(len(s))",
+        "macro_evals": 3969,
+        "macro_generalizes_unseen": true,
+        "macro_governed_scope": true,
+        "macro_wall_ms": 15.81,
+        "task": "str_of_len"
+      },
+      {
+        "base_body": "if not x:\n    return True\nreturn ((1 + 2) == x)",
+        "base_evals": 87540,
+        "base_generalizes_unseen": false,
+        "base_wall_ms": 280.65,
+        "eval_reduction_x": 1136.88,
+        "macro_body": "return isinstance(x, int)",
+        "macro_evals": 77,
+        "macro_generalizes_unseen": true,
+        "macro_governed_scope": true,
+        "macro_wall_ms": 1.23,
+        "task": "isinstance_int"
+      },
+      {
+        "base_body": null,
+        "base_evals": 54049,
+        "base_generalizes_unseen": false,
+        "base_wall_ms": 270.58,
+        "eval_reduction_x": 12.6,
+        "macro_body": "return getattr(obj, name, None)",
+        "macro_evals": 4290,
+        "macro_generalizes_unseen": true,
+        "macro_governed_scope": true,
+        "macro_wall_ms": 22.52,
+        "task": "getattr_def"
+      },
+      {
+        "base_body": "return ((s).strip()).lower()",
+        "base_evals": 3441,
+        "base_generalizes_unseen": true,
+        "base_wall_ms": 10.08,
+        "eval_reduction_x": 0.54,
+        "macro_body": "return ((s).strip()).lower()",
+        "macro_evals": 6379,
+        "macro_generalizes_unseen": true,
+        "macro_governed_scope": false,
+        "macro_wall_ms": 37.89,
+        "task": "strip_lower"
+      },
+      {
+        "base_body": "return ((d).get(k) or 0)",
+        "base_evals": 7479,
+        "base_generalizes_unseen": true,
+        "base_wall_ms": 27.41,
+        "eval_reduction_x": 0.16,
+        "macro_body": "return ((d).get(k) or 0)",
+        "macro_evals": 47706,
+        "macro_generalizes_unseen": true,
+        "macro_governed_scope": false,
+        "macro_wall_ms": 262.79,
+        "task": "dict_get_zero"
+      },
+      {
+        "base_body": "if x <= 0:\n    return 2\nelif x % 2 == 0:\n    return ((x // 100) + 2)\nreturn 1",
+        "base_evals": 29191,
+        "base_generalizes_unseen": false,
+        "base_wall_ms": 86.63,
+        "eval_reduction_x": 4.72,
+        "macro_body": "return len(str(x))",
+        "macro_evals": 6191,
+        "macro_generalizes_unseen": true,
+        "macro_governed_scope": true,
+        "macro_wall_ms": 18.31,
+        "task": "len_of_str"
+      }
+    ],
+    "total_tasks": 8
+  },
+  "latency_gate_status": {
+    "honest_verdict": "100f <1s MET; 1000f <1s NOT MET in pure Python at 12/24 macros (~20-30x faster than HEAD baseline); reported UNMET rather than weakening the gate",
+    "measured_1000f_12_macros_ms": 3680.408,
+    "measured_1000f_24_macros_ms": 5086.218,
+    "measured_100f_ms": 590.311,
+    "old_head_100f_ms": ">106000 (timeout in PR-0 probe)",
+    "target": "<1000 ms on 1000 real functions"
+  },
+  "memory_policy": "OFF",
+  "producer": "arena_agent_mode (single-producer sandbox measurement; NOT independent verification)",
+  "pytest_verification": {
+    "command": "pytest test_nary_estitch_v1 test_unified_zero_weight_core_v1 test_observation_refutation_v1 test_hypothesis_classes_v1 test_failure_attribution_v1 test_evidence_demand_v1 test_concept_lifecycle_v1 test_concept_totality_v1 wave36 wave37 wave38 test_route_memory_policy_v1",
+    "failed": 1,
+    "passed": 127,
+    "preexisting_head_failure": "test_evidence_demand_v1.py::test_default_synthesis_is_unchanged (reproduced identically on untouched HEAD; READ_WRITE test self-seeds tracked concept JSON)"
+  },
+  "repeated_hole_equality_discovery": {
+    "base_body": null,
+    "base_evals": 25404,
+    "base_generalizes_unseen": false,
+    "learned_templates": [
+      "{0} * {0}"
+    ],
+    "macro_body": "return (x * x + 1)",
+    "macro_evals": 9083,
+    "macro_generalizes_unseen": true,
+    "target": "f(x) = x*x + 1"
+  },
+  "schema": "PR1_NARY_ESTITCH_RECEIPT_20261206_V1",
+  "total_measurement_wall_s": 49.92,
+  "tracked_state_sha256_after": {
+    "canonical/astra_runtime/state/CONCEPT_LIBRARY_V1.json": "48884f875a8b04a52888431cf5f993bdc0dba6f226d3d0c215f1b8d2739ad43a",
+    "canonical/astra_runtime/state/futamura_rung0_laws_v1.json": "ee85eabb717c0b2e0500fbe8aafe14932a677e17d6af02374d9b5933abb16f74"
+  },
+  "tracked_state_sha256_before": {
+    "canonical/astra_runtime/state/CONCEPT_LIBRARY_V1.json": "48884f875a8b04a52888431cf5f993bdc0dba6f226d3d0c215f1b8d2739ad43a",
+    "canonical/astra_runtime/state/futamura_rung0_laws_v1.json": "ee85eabb717c0b2e0500fbe8aafe14932a677e17d6af02374d9b5933abb16f74"
+  },
+  "zero_tracked_state_drift": true
+}
