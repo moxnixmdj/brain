@@ -5176,6 +5176,105 @@ class UnifiedZeroWeightCoreV1:
                 return {"input": args, "output_a": ra, "output_b": rb, "distinguishes": True}
         return None
 
+    def solve_arc_gestalt_continual(
+        self,
+        train_pairs: Sequence[Mapping[str, Any]],
+        test_pairs: Sequence[Mapping[str, Any]],
+        *,
+        learn_macros: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase X4: Full excavated zero-LLM `ArcGestaltEStitchSolver` (`1,829L, re=0, net=0`)
+        with persistent E-Stitch continual macro compilation across tasks."""
+        from canonical.runtime.arc_gestalt_estitch_organ_v1 import ArcGestaltEStitchSolver
+
+        if not hasattr(self, "_arc_gestalt_solver") or self._arc_gestalt_solver is None:
+            self._arc_gestalt_solver = ArcGestaltEStitchSolver()
+        res = self._arc_gestalt_solver.solve_task(train_pairs, test_pairs, learn_macros=learn_macros)
+        return {
+            **dict(res),
+            "learned_macro_count": len(self._arc_gestalt_solver.learned_macros),
+            "weights": 0,
+        }
+
+    @staticmethod
+    def answer_cli_metamorphic(
+        kind: str,
+        target_file: str | Path,
+        *,
+        candidate_programs: Optional[Sequence[str]] = None,
+        min_agreement: int = 1,
+        timeout: float = 2.0,
+    ) -> Dict[str, Any]:
+        """Phase X4: Full excavated `metamorphic_cli_compiler_v1` table-free CLI behavioral solver (`re=0`)."""
+        from canonical.swe_kernel.metamorphic_cli_compiler_v1 import (
+            answer_query_by_metamorphic_signature,
+        )
+
+        return answer_query_by_metamorphic_signature(
+            kind,
+            target_file,
+            candidate_programs=candidate_programs,
+            min_agreement=min_agreement,
+            timeout=timeout,
+        )
+
+    @staticmethod
+    def expand_repo_context_by_imports(
+        repo_root: str | Path,
+        seed_files: Sequence[str],
+        *,
+        max_files: int = 10,
+        max_scan_files: int = 500,
+    ) -> Dict[str, Any]:
+        """Phase X5: Rule-based AST forward+reverse import-graph context expander (arXiv:2604.05481, 0 re.)."""
+        from canonical.runtime._zw_swe_terminal_ui import expand_repo_context_by_imports as _erx
+
+        return _erx(repo_root, seed_files, max_files=max_files, max_scan_files=max_scan_files)
+
+    def _get_skill_forge(self) -> Any:
+        if not hasattr(self, "_entity_skill_forge") or self._entity_skill_forge is None:
+            from canonical.runtime._zw_swe_terminal_ui import EntityJITSkillForge
+
+            self._entity_skill_forge = EntityJITSkillForge()
+        return self._entity_skill_forge
+
+    def record_entity_intervention(
+        self,
+        entity: str,
+        *,
+        outcome: str,
+        summary: str,
+        patch_expr: str = "",
+        failure_reason: str = "",
+        stmt_source: str = "",
+    ) -> Dict[str, Any]:
+        """Phase X5: Record verified success OR failed-patch pitfall in two-stage `EntityJITSkillForge`."""
+        return self._get_skill_forge().record(
+            entity,
+            outcome=outcome,
+            summary=summary,
+            patch_expr=patch_expr,
+            failure_reason=failure_reason,
+            stmt_source=stmt_source,
+        )
+
+    def retrieve_entity_jit_skills(
+        self,
+        entity: str,
+        *,
+        query_state: str = "",
+        stmt_source: str = "",
+        top_k: int = 5,
+    ) -> Dict[str, Any]:
+        """Phase X5: Progressive-disclosure JIT retrieval for accessed entity (successes + pitfalls)."""
+        return self._get_skill_forge().retrieve_for_entity(
+            entity, query_state=query_state, stmt_source=stmt_source, top_k=top_k
+        )
+
+    def retrieve_global_diagnostic_skills(self, issue_text: str, *, top_k: int = 5) -> List[Dict[str, Any]]:
+        """Phase X5: Macro-level diagnostic skill retrieval across repo entities (SkillForge M_ext)."""
+        return self._get_skill_forge().retrieve_global(issue_text, top_k=top_k)
+
     @staticmethod
     def groebner_basis_q(
         poly_strings: Sequence[str],

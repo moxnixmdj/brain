@@ -3317,7 +3317,641 @@ def angelic_interior_swe_repair(
                             "candidates_tried": probes_used,
                             "patched_source": cand_src,
                         }
+
+    # --- Class D (Phase X2): Universal live-traceback `except` tuple widening (0 hardcoded exc names!) ---
+    import builtins as _builtins
+    import inspect as _inspect
+
+    has_try = any(isinstance(nd, ast.Try) and nd.handlers for nd in ast.walk(tree))
+    if has_try:
+        try:
+            orig_co = compile(source, "<angel_orig>", "exec")
+        except SyntaxError:
+            orig_co = None
+        if orig_co is not None:
+            escaped_by_line: Dict[int, List[str]] = {}
+            mod_ns_names: set[str] = set()
+            for _, tc_obj in compiled_tests:
+                ns_t = dict(init_g)
+                try:
+                    exec(orig_co, ns_t, ns_t)
+                    mod_ns_names.update(k for k, v in ns_t.items() if isinstance(v, type) and issubclass(v, BaseException))
+                    probes_used += 1
+                    exec(tc_obj, ns_t, ns_t)
+                except AssertionError:
+                    pass
+                except Exception as exc:
+                    ename = type(exc).__name__
+                    if ename in mod_ns_names or hasattr(_builtins, ename):
+                        tb = exc.__traceback__
+                        while tb is not None:
+                            if tb.tb_frame.f_code.co_filename == "<angel_orig>":
+                                lst = escaped_by_line.setdefault(int(tb.tb_lineno), [])
+                                if ename not in lst:
+                                    lst.append(ename)
+                            tb = tb.tb_next
+            if escaped_by_line:
+                dup_t = copy.deepcopy(tree)
+                changed_t = False
+                hit_ln = 0
+                added_all: List[str] = []
+                for nd in ast.walk(dup_t):
+                    if isinstance(nd, ast.Try) and nd.handlers and nd.body:
+                        b_lo = int(getattr(nd.body[0], "lineno", 0) or 0)
+                        b_hi = int(getattr(nd.body[-1], "end_lineno", None) or getattr(nd.body[-1], "lineno", 0) or 0)
+                        needed: List[str] = []
+                        for eln, enames in escaped_by_line.items():
+                            if b_lo <= eln <= b_hi:
+                                for en in enames:
+                                    if en not in needed:
+                                        needed.append(en)
+                        if not needed:
+                            continue
+                        for h in nd.handlers:
+                            if h.type is None:
+                                continue
+                            if isinstance(h.type, ast.Name):
+                                cur = [h.type.id]
+                                add_here = [en for en in needed if en not in cur]
+                                if add_here:
+                                    h.type = ast.Tuple(
+                                        elts=[h.type] + [ast.Name(id=en, ctx=ast.Load()) for en in add_here],
+                                        ctx=ast.Load(),
+                                    )
+                                    changed_t = True
+                                    hit_ln = int(getattr(h, "lineno", b_lo) or b_lo)
+                                    added_all.extend(add_here)
+                                    break
+                            elif isinstance(h.type, ast.Tuple):
+                                cur = [e.id for e in h.type.elts if isinstance(e, ast.Name)]
+                                add_here = [en for en in needed if en not in cur]
+                                if add_here:
+                                    h.type.elts.extend(ast.Name(id=en, ctx=ast.Load()) for en in add_here)
+                                    changed_t = True
+                                    hit_ln = int(getattr(h, "lineno", b_lo) or b_lo)
+                                    added_all.extend(add_here)
+                                    break
+                if changed_t:
+                    try:
+                        ast.fix_missing_locations(dup_t)
+                        cand_t = ast.unparse(dup_t) + "\n"
+                        probes_used += 1
+                        if cand_t != source and _verify_full(cand_t):
+                            return {
+                                "status": "repaired",
+                                "fault_line": hit_ln,
+                                "repair_mode": "traceback_except_widen",
+                                "synthesized_expr": ",".join(dict.fromkeys(added_all)),
+                                "witnesses": len(added_all),
+                                "candidates_tried": probes_used,
+                                "patched_source": cand_t,
+                            }
+                    except Exception:
+                        pass
+
+    # --- Class E (Phase X3b): Universal missing `f`-string prefix on `{in_scope_var}` literals (0 regex!) ---
+    def _extract_brace_idents(s: str) -> List[str]:
+        out_id: List[str] = []
+        i, n = 0, len(s)
+        while i < n:
+            ch = s[i]
+            if ch == "{":
+                if i + 1 < n and s[i + 1] == "{":
+                    i += 2
+                    continue
+                j = s.find("}", i + 1)
+                if j < 0:
+                    return []
+                inner = s[i + 1 : j].strip()
+                # Allow optional `!r`/`!s`/`!a` and `:format_spec`
+                for sep in (":", "!"):
+                    if sep in inner:
+                        inner = inner.split(sep, 1)[0].strip()
+                if not inner or not inner.isidentifier():
+                    return []
+                if inner not in out_id:
+                    out_id.append(inner)
+                i = j + 1
+            elif ch == "}":
+                if i + 1 < n and s[i + 1] == "}":
+                    i += 2
+                    continue
+                return []
+            else:
+                i += 1
+        return out_id
+
+    # Avoid transforming strings whose immediate parent is `.format(...)`
+    format_str_ids: set[int] = set()
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.Call) and isinstance(nd.func, ast.Attribute) and nd.func.attr == "format":
+            if isinstance(nd.func.value, ast.Constant) and isinstance(nd.func.value.value, str):
+                format_str_ids.add(id(nd.func.value))
+
+    for fnd in ast.walk(tree):
+        if not isinstance(fnd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        scope_names: set[str] = {a.arg for a in fnd.args.args + fnd.args.kwonlyargs}
+        if fnd.args.vararg:
+            scope_names.add(fnd.args.vararg.arg)
+        if fnd.args.kwarg:
+            scope_names.add(fnd.args.kwarg.arg)
+        for sub in ast.walk(fnd):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                scope_names.add(sub.id)
+        for sub in ast.walk(fnd):
+            if (
+                isinstance(sub, ast.Constant)
+                and isinstance(sub.value, str)
+                and id(sub) not in format_str_ids
+                and "{" in sub.value
+                and len(sub.value) <= 256
+            ):
+                bids = _extract_brace_idents(sub.value)
+                if bids and all(b in scope_names for b in bids):
+                    tgt_ln = int(getattr(sub, "lineno", 0) or 0)
+                    tgt_col = int(getattr(sub, "col_offset", 0) or 0)
+                    tgt_val = sub.value
+                    try:
+                        f_ast = ast.parse("f" + repr(tgt_val), mode="eval").body
+                    except SyntaxError:
+                        continue
+                    dup_f = copy.deepcopy(tree)
+                    done_f = [False]
+
+                    class _PromF(ast.NodeTransformer):
+                        def visit_Constant(self, cn: ast.Constant) -> ast.AST:
+                            if (
+                                not done_f[0]
+                                and cn.value == tgt_val
+                                and int(getattr(cn, "lineno", 0) or 0) == tgt_ln
+                                and int(getattr(cn, "col_offset", 0) or 0) == tgt_col
+                            ):
+                                done_f[0] = True
+                                return copy.deepcopy(f_ast)
+                            return cn
+
+                    nt_f = _PromF().visit(dup_f)
+                    if done_f[0]:
+                        try:
+                            ast.fix_missing_locations(nt_f)
+                            cand_f = ast.unparse(nt_f) + "\n"
+                            probes_used += 1
+                            if cand_f != source and _verify_full(cand_f):
+                                return {
+                                    "status": "repaired",
+                                    "fault_line": tgt_ln,
+                                    "repair_mode": "ast_missing_fstring_prefix",
+                                    "synthesized_expr": "f" + repr(tgt_val),
+                                    "witnesses": len(bids),
+                                    "candidates_tried": probes_used,
+                                    "patched_source": cand_f,
+                                }
+                        except Exception:
+                            pass
+
+    # --- Class B2 & C (Phase X1 + X3a): Interior `str`/`list`/`tuple` backward witness (FlashMeta)
+    #     + Live runtime `dir(obj)` custom attribute & pure 0-arg method JIT introspection ---
+    def _extract_test_typed_literals(tc_src: str) -> Tuple[List[str], List[Any]]:
+        strs: List[str] = []
+        seqs: List[Any] = []
+        seen_s: set[str] = set()
+        try:
+            tt = ast.parse(tc_src)
+        except SyntaxError:
+            return strs, seqs
+        for nd in ast.walk(tt):
+            if isinstance(nd, ast.Constant) and isinstance(nd.value, str) and len(nd.value) <= 128:
+                if nd.value not in seen_s:
+                    seen_s.add(nd.value)
+                    strs.append(nd.value)
+            elif isinstance(nd, (ast.List, ast.Tuple)) and len(nd.elts) <= 16:
+                try:
+                    lv = ast.literal_eval(nd)
+                    if lv not in seqs:
+                        seqs.append(lv)
+                except Exception:
+                    pass
+        return strs, seqs
+
+    test_typed = [_extract_test_typed_literals(tc_s) for tc_s, _ in compiled_tests]
+    for site_idx, ln, tgt_name, orig_val in asgn_order[:max_sites]:
+        hook_call = ast.Call(
+            func=ast.Name(id="__zw_ax", ctx=ast.Load()),
+            args=[
+                ast.Call(func=ast.Name(id="locals", ctx=ast.Load()), args=[], keywords=[]),
+                copy.deepcopy(orig_val),
+            ],
+            keywords=[],
+        )
+        inst_src = _replace_expr_at(site_idx, hook_call, is_if_test=False)
+        if not inst_src:
+            continue
+        try:
+            inst_co = compile(inst_src, "<angel_x>", "exec")
+        except SyntaxError:
+            continue
+
+        str_w: List[Tuple[Dict[str, Any], str, str]] = []
+        str_fixed = 0
+        saw_seq_fail = False
+        live_obj_cands: List[str] = []
+        seen_obj_c: set[str] = set()
+        orig_code = ast.unparse(orig_val)
+
+        for (_, tc_obj), (t_strs, t_seqs) in zip(compiled_tests, test_typed):
+            raw_rec: List[Tuple[Dict[str, Any], Any]] = []
+
+            def _hx_base(locs: Dict[str, Any], ov: Any) -> Any:
+                if len(raw_rec) < 2:
+                    raw_rec.append((dict(locs), ov))
+                return ov
+
+            probes_used += 1
+            ok_b = _run_one(inst_co, tc_obj, "__zw_ax", _hx_base)
+            if len(raw_rec) != 1:
+                continue
+            raw_locs, ov0 = raw_rec[0]
+
+            if not ok_b and not live_obj_cands:
+                # X1: JIT inspect live user-defined runtime objects (`dir(obj)`, side-effect-safe deepcopy)
+                obj_cnt = 0
+                for vname, vval in sorted(raw_locs.items()):
+                    if vname.startswith("_") or vname == tgt_name:
+                        continue
+                    if isinstance(vval, (int, float, bool, str, bytes, type(None), list, tuple, dict, set)):
+                        continue
+                    if callable(vval):
+                        continue
+                    obj_cnt += 1
+                    if obj_cnt > 4:
+                        break
+                    for aname in dir(vval)[:48]:
+                        if aname.startswith("_"):
+                            continue
+                        try:
+                            av = getattr(vval, aname)
+                        except Exception:
+                            continue
+                        if callable(av):
+                            try:
+                                sig = _inspect.signature(av)
+                                req = [
+                                    p for p in sig.parameters.values()
+                                    if p.default is _inspect.Parameter.empty
+                                    and p.kind in (
+                                        _inspect.Parameter.POSITIONAL_ONLY,
+                                        _inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                        _inspect.Parameter.KEYWORD_ONLY,
+                                    )
+                                ]
+                                if req:
+                                    continue
+                                dup_obj = copy.deepcopy(vval)
+                                getattr(dup_obj, aname)()
+                                expr_s = f"{vname}.{aname}()"
+                            except Exception:
+                                continue
+                        else:
+                            expr_s = f"{vname}.{aname}"
+                        if expr_s != orig_code and expr_s not in seen_obj_c:
+                            seen_obj_c.add(expr_s)
+                            live_obj_cands.append(expr_s)
+
+            if isinstance(ov0, str):
+                s_env = {k: v for k, v in raw_locs.items() if isinstance(v, str) and not k.startswith("_") and k != tgt_name}
+                if ok_b:
+                    str_w.append((s_env, ov0, ov0))
+                else:
+                    for sv in list(reversed(t_strs))[:max_probes_per_test]:
+                        if sv == ov0:
+                            continue
+                        probes_used += 1
+                        if _run_one(inst_co, tc_obj, "__zw_ax", lambda _l, _o, _sv=sv: _sv):
+                            str_w.append((s_env, ov0, sv))
+                            str_fixed += 1
+                            break
+            elif isinstance(ov0, (list, tuple)) and not ok_b:
+                saw_seq_fail = True
+
+        # Try X1 live `dir(obj)` candidates first (exact runtime API grounding, 0 weights!)
+        for oc in live_obj_cands[:24]:
+            try:
+                o_ast = ast.parse(oc, mode="eval").body
+            except SyntaxError:
+                continue
+            cand_o = _replace_expr_at(site_idx, o_ast, is_if_test=False)
+            if cand_o and cand_o != source:
+                probes_used += 1
+                if _verify_full(cand_o):
+                    return {
+                        "status": "repaired",
+                        "fault_line": ln,
+                        "repair_mode": "angelic_live_obj_reflection",
+                        "synthesized_expr": oc,
+                        "witnesses": len(live_obj_cands),
+                        "candidates_tried": probes_used,
+                        "patched_source": cand_o,
+                    }
+
+        # Try X3a interior string synthesis via excavated `backward_witness_synthesizer_v1` (FlashMeta, re=0!)
+        if str_fixed >= 1 and len(str_w) >= 2:
+            bw_cands: List[str] = []
+            try:
+                from canonical.runtime.backward_witness_synthesizer_v1 import (
+                    WitnessExample,
+                    synthesize_function_return_fix,
+                )
+
+                s_vars = sorted(str_w[0][0].keys())
+                if s_vars and all(set(s_vars).issubset(e.keys()) for e, _, _ in str_w):
+                    stub_src = f"def _zw_bw({', '.join(s_vars)}):\n    return {orig_code}\n"
+                    w_objs = [WitnessExample(e, act, exp, act != exp) for e, act, exp in str_w]
+                    bw_res = synthesize_function_return_fix(stub_src, "_zw_bw", w_objs, max_depth=3)
+                    for item in bw_res.get("candidates", ())[:6]:
+                        se = item.get("synthesized_expression")
+                        if se and se not in bw_cands:
+                            bw_cands.append(str(se))
+            except Exception:
+                pass
+            for sc in bw_cands:
+                try:
+                    s_ast = ast.parse(sc, mode="eval").body
+                except SyntaxError:
+                    continue
+                cand_s = _replace_expr_at(site_idx, s_ast, is_if_test=False)
+                if cand_s and cand_s != source:
+                    probes_used += 1
+                    if _verify_full(cand_s):
+                        return {
+                            "status": "repaired",
+                            "fault_line": ln,
+                            "repair_mode": "angelic_interior_backward_witness",
+                            "synthesized_expr": sc,
+                            "witnesses": len(str_w),
+                            "candidates_tried": probes_used,
+                            "patched_source": cand_s,
+                        }
+
+        # Try X3a minimal type-preserving interior sequence transforms
+        if saw_seq_fail:
+            for seq_code in (
+                f"sorted({orig_code})",
+                f"sorted({orig_code}, reverse=True)",
+                f"list(reversed({orig_code}))",
+                f"list(dict.fromkeys({orig_code}))",
+                f"tuple({orig_code})",
+                f"list({orig_code})",
+                f"set({orig_code})",
+                f"({orig_code}).copy()",
+            ):
+                try:
+                    q_ast = ast.parse(seq_code, mode="eval").body
+                except SyntaxError:
+                    continue
+                cand_q = _replace_expr_at(site_idx, q_ast, is_if_test=False)
+                if cand_q and cand_q != source:
+                    probes_used += 1
+                    if _verify_full(cand_q):
+                        return {
+                            "status": "repaired",
+                            "fault_line": ln,
+                            "repair_mode": "angelic_interior_seq_transform",
+                            "synthesized_expr": seq_code,
+                            "witnesses": len(compiled_tests),
+                            "candidates_tried": probes_used,
+                            "patched_source": cand_q,
+                        }
     return None
+
+
+# ---------------------------------------------------------------------------
+# Phase X5: AST Import-Graph Rule-Based File Expander (`arXiv:2604.05481`: 15-17x lift)
+#   + `SkillForge` Two-Stage Entity-Scoped JIT Memory (`arXiv:2608.18933` + `JitSkill` `2611.01701`)
+# ---------------------------------------------------------------------------
+
+def expand_repo_context_by_imports(
+    repo_root: str | Path,
+    seed_files: Sequence[str],
+    *,
+    max_files: int = 10,
+    max_scan_files: int = 500,
+) -> Dict[str, Any]:
+    """Zero-regex forward+reverse Python AST import-graph expansion (arXiv:2604.05481).
+    Returns up to `max_files` ranked relevant files (seeds, direct imports, direct importers,
+    then 2-hop neighbors) in milliseconds without any neural tokens."""
+    root = Path(repo_root).resolve()
+    py_files: List[Path] = []
+    for p in sorted(root.rglob("*.py")):
+        parts = set(p.relative_to(root).parts)
+        if parts & {".git", "__pycache__", "node_modules", ".venv", "venv", "build", "dist"}:
+            continue
+        py_files.append(p)
+        if len(py_files) >= max_scan_files:
+            break
+
+    mod_to_rel: Dict[str, str] = {}
+    rel_set: set[str] = set()
+    for p in py_files:
+        rel = p.relative_to(root).as_posix()
+        rel_set.add(rel)
+        no_ext = rel[:-3] if rel.endswith(".py") else rel
+        mod = no_ext.replace("/", ".")
+        mod_to_rel[mod] = rel
+        if mod.endswith(".__init__"):
+            mod_to_rel[mod[: -len(".__init__")]] = rel
+        mod_to_rel.setdefault(p.stem, rel)
+
+    fwd: Dict[str, set[str]] = {r: set() for r in rel_set}
+    rev: Dict[str, set[str]] = {r: set() for r in rel_set}
+    for p in py_files:
+        rel = p.relative_to(root).as_posix()
+        pkg_parts = rel.split("/")[:-1]
+        try:
+            tr = ast.parse(p.read_text(encoding="utf-8", errors="ignore"))
+        except SyntaxError:
+            continue
+        targets: List[str] = []
+        for nd in ast.walk(tr):
+            if isinstance(nd, ast.Import):
+                for al in nd.names:
+                    targets.append(al.name)
+            elif isinstance(nd, ast.ImportFrom):
+                base = nd.module or ""
+                if nd.level and pkg_parts:
+                    up = pkg_parts[: max(0, len(pkg_parts) - nd.level + 1)]
+                    full = ".".join(up + ([base] if base else []))
+                    targets.append(full)
+                    for al in nd.names:
+                        if al.name != "*":
+                            targets.append(f"{full}.{al.name}" if full else al.name)
+                elif base:
+                    targets.append(base)
+                    for al in nd.names:
+                        if al.name != "*":
+                            targets.append(f"{base}.{al.name}")
+        for t in targets:
+            hit = mod_to_rel.get(t)
+            if hit is None and "." in t:
+                parts_t = t.split(".")
+                for k_i in range(1, len(parts_t)):
+                    sub_m = ".".join(parts_t[k_i:])
+                    hit = mod_to_rel.get(sub_m)
+                    if hit is not None:
+                        break
+                if hit is None:
+                    hit = mod_to_rel.get(t.rsplit(".", 1)[0])
+            if hit and hit != rel:
+                fwd[rel].add(hit)
+                rev[hit].add(rel)
+
+    norm_seeds: List[str] = []
+    for sf in seed_files:
+        sp = Path(sf)
+        rel_s = sp.resolve().relative_to(root).as_posix() if sp.is_absolute() else sf.replace("\\", "/").lstrip("./")
+        if rel_s in rel_set and rel_s not in norm_seeds:
+            norm_seeds.append(rel_s)
+
+    selected: List[str] = []
+    reasons: Dict[str, str] = {}
+    def _push(r: str, why: str) -> None:
+        if r not in reasons and len(selected) < max_files:
+            selected.append(r)
+            reasons[r] = why
+
+    for s in norm_seeds:
+        _push(s, "seed")
+    for s in norm_seeds:
+        for d in sorted(fwd.get(s, ())):
+            _push(d, f"imported_by:{s}")
+    for s in norm_seeds:
+        for u in sorted(rev.get(s, ())):
+            _push(u, f"imports:{s}")
+    # 2-hop frontier if budget remains
+    hop1 = list(selected)
+    for h in hop1:
+        for n in sorted(fwd.get(h, ()) | rev.get(h, ())):
+            _push(n, f"hop2:{h}")
+
+    return {
+        "files": selected,
+        "reasons": reasons,
+        "scanned_py": len(py_files),
+        "weights": 0,
+    }
+
+
+class EntityJITSkillForge:
+    """Zero-weight two-stage entity-scoped JIT skill store (SkillForge arXiv:2608.18933 + JitSkill 2611.01701).
+    Distills BOTH verified success interventions AND failed-patch pitfall contrasts, keyed by
+    entity/file path (micro JIT disclosure) + inverted tokens (macro diagnosis)."""
+
+    def __init__(self) -> None:
+        self.global_skills: List[Dict[str, Any]] = []
+        self.entity_interventions: Dict[str, List[Dict[str, Any]]] = {}
+
+    @staticmethod
+    def _tokens(text: str) -> set[str]:
+        out: set[str] = set()
+        buf: List[str] = []
+        for ch in text.lower():
+            if ch.isalnum() or ch == "_":
+                buf.append(ch)
+            elif buf:
+                tok = "".join(buf)
+                if len(tok) >= 2:
+                    out.add(tok)
+                buf.clear()
+        if buf:
+            tok = "".join(buf)
+            if len(tok) >= 2:
+                out.add(tok)
+        return out
+
+    def record(
+        self,
+        entity: str,
+        *,
+        outcome: str,
+        summary: str,
+        patch_expr: str = "",
+        failure_reason: str = "",
+        stmt_source: str = "",
+    ) -> Dict[str, Any]:
+        ent = entity.replace("\\", "/").lstrip("./")
+        ast_key: Tuple[str, ...] = ()
+        if stmt_source:
+            try:
+                from canonical.runtime.counterfactual_discr_tree_skill_router_v1 import (
+                    encode_stmt_preorder_keys,
+                )
+
+                ast_key = tuple(str(x) for x in encode_stmt_preorder_keys(ast.parse(stmt_source).body[0]))
+            except Exception:
+                ast_key = ()
+        rec = {
+            "entity": ent,
+            "outcome": "success" if outcome == "success" else "pitfall",
+            "summary": summary,
+            "patch_expr": patch_expr,
+            "failure_reason": failure_reason,
+            "ast_key": ast_key,
+            "tokens": sorted(self._tokens(f"{ent} {summary} {patch_expr} {failure_reason}")),
+        }
+        self.entity_interventions.setdefault(ent, []).append(rec)
+        self.global_skills.append(rec)
+        return {"entity": ent, "entity_count": len(self.entity_interventions[ent]), "total": len(self.global_skills)}
+
+    def retrieve_for_entity(
+        self,
+        entity: str,
+        *,
+        query_state: str = "",
+        stmt_source: str = "",
+        top_k: int = 5,
+    ) -> Dict[str, Any]:
+        """Progressive disclosure: inject local entity interventions (both successes & pitfalls)
+        ranked by current task-state overlap & AST preorder similarity."""
+        ent = entity.replace("\\", "/").lstrip("./")
+        q_toks = self._tokens(query_state)
+        q_ast: Tuple[str, ...] = ()
+        if stmt_source:
+            try:
+                from canonical.runtime.counterfactual_discr_tree_skill_router_v1 import (
+                    encode_stmt_preorder_keys,
+                )
+
+                q_ast = tuple(str(x) for x in encode_stmt_preorder_keys(ast.parse(stmt_source).body[0]))
+            except Exception:
+                q_ast = ()
+        pool = list(self.entity_interventions.get(ent, ()))
+
+        def _score(r: Dict[str, Any]) -> Tuple[int, int, int]:
+            ast_hit = 1 if (q_ast and r["ast_key"] == q_ast) else 0
+            tok_ov = len(q_toks & set(r["tokens"])) if q_toks else 0
+            pref_ok = 1 if r["outcome"] == "success" else 0
+            return (ast_hit, tok_ov, pref_ok)
+
+        ranked = sorted(pool, key=_score, reverse=True)[:top_k]
+        return {
+            "entity": ent,
+            "successes": [r for r in ranked if r["outcome"] == "success"],
+            "pitfalls": [r for r in ranked if r["outcome"] == "pitfall"],
+            "total_for_entity": len(pool),
+            "weights": 0,
+        }
+
+    def retrieve_global(self, issue_text: str, *, top_k: int = 5) -> List[Dict[str, Any]]:
+        q_toks = self._tokens(issue_text)
+        if not q_toks:
+            return self.global_skills[:top_k]
+        scored = [
+            (len(q_toks & set(r["tokens"])), r)
+            for r in self.global_skills
+        ]
+        scored = [x for x in scored if x[0] > 0]
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [r for _, r in scored[:top_k]]
 
 
 def _ident_stems(name: str) -> set[str]:
