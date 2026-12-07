@@ -468,17 +468,24 @@ def _vertical_spine_anti_unify(
     *,
     _state: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Term], int]:
-    """Lossless vertical-spine anti-unification with branch-and-bound & incremental per-tree cache."""
-    def _collect_one(t: Term, hset: set[Any], tb: Dict[Tuple[Any, ...], List[Tuple[int, Term]]]) -> int:
+    """Lossless vertical-spine anti-unification with branch-and-bound, `(head, arity)` index &
+    version-tagged per-skeleton memoization (Phase AH1 — bit-exact output, skips unchanged buckets)."""
+    def _collect_one(
+        t: Term,
+        hset: set[Any],
+        haset: set[Tuple[Any, int]],
+        tb: Dict[Tuple[Any, ...], List[Tuple[int, Term]]],
+    ) -> int:
         if type(t) is not tuple or len(t) <= 1:
             return 1
         head = t[0]
-        hset.add(head)
-        max_cd = 0
         ln = len(t)
+        hset.add(head)
+        haset.add((head, ln))
+        max_cd = 0
         for i in range(1, ln):
             c = t[i]
-            cd = _collect_one(c, hset, tb) if type(c) is tuple else 1
+            cd = _collect_one(c, hset, haset, tb) if type(c) is tuple else 1
             if cd > max_cd:
                 max_cd = cd
         d = 1 + max_cd
@@ -500,23 +507,33 @@ def _vertical_spine_anti_unify(
 
     if _state is not None and _state.get("init"):
         root_heads: List[set[Any]] = _state["root_heads"]
+        root_ha: List[set[Tuple[Any, int]]] = _state["root_ha"]
         tree_tb: List[Dict[Tuple[Any, ...], List[Tuple[int, Term]]]] = _state["tree_tb"]
         skel_trees: Dict[Tuple[Any, ...], set[int]] = _state["skel_trees"]
         skel_depth_sum: Dict[Tuple[Any, ...], int] = _state["skel_depth_sum"]
         skel_item_cnt: Dict[Tuple[Any, ...], int] = _state["skel_item_cnt"]
         head_trees: Dict[Any, set[int]] = _state["head_trees"]
+        ha_trees: Dict[Tuple[Any, int], set[int]] = _state["ha_trees"]
+        skel_ver: Dict[Tuple[Any, ...], int] = _state["skel_ver"]
+        skel_best: Dict[Tuple[Any, ...], Tuple[int, Optional[Tuple[int, Term, int]]]] = _state["skel_best"]
     else:
         root_heads = []
+        root_ha = []
         tree_tb = []
         skel_trees = {}
         skel_depth_sum = {}
         skel_item_cnt = {}
         head_trees = {}
+        ha_trees = {}
+        skel_ver = {}
+        skel_best = {}
         for ti, root in enumerate(terms):
             hs: set[Any] = set()
+            has: set[Tuple[Any, int]] = set()
             tb: Dict[Tuple[Any, ...], List[Tuple[int, Term]]] = {}
-            _collect_one(root, hs, tb)
+            _collect_one(root, hs, has, tb)
             root_heads.append(hs)
+            root_ha.append(has)
             tree_tb.append(tb)
             for sk, lst in tb.items():
                 st = skel_trees.get(sk)
@@ -526,21 +543,32 @@ def _vertical_spine_anti_unify(
                     st.add(ti)
                 skel_item_cnt[sk] = skel_item_cnt.get(sk, 0) + len(lst)
                 skel_depth_sum[sk] = skel_depth_sum.get(sk, 0) + sum(dd for dd, _ in lst)
+                skel_ver[sk] = 0
             for h in hs:
                 ht = head_trees.get(h)
                 if ht is None:
                     head_trees[h] = {ti}
                 else:
                     ht.add(ti)
+            for ha in has:
+                hat = ha_trees.get(ha)
+                if hat is None:
+                    ha_trees[ha] = {ti}
+                else:
+                    hat.add(ti)
         if _state is not None:
             _state.update({
                 "init": True,
                 "root_heads": root_heads,
+                "root_ha": root_ha,
                 "tree_tb": tree_tb,
                 "skel_trees": skel_trees,
                 "skel_depth_sum": skel_depth_sum,
                 "skel_item_cnt": skel_item_cnt,
                 "head_trees": head_trees,
+                "ha_trees": ha_trees,
+                "skel_ver": skel_ver,
+                "skel_best": skel_best,
             })
 
     cand_skels = [sk for sk, cnt in skel_item_cnt.items() if cnt >= 2]
@@ -550,51 +578,62 @@ def _vertical_spine_anti_unify(
 
     best: Optional[Tuple[int, Term, int]] = None
     best_score = 0
-    seen_vpats: set[Term] = set()
     for sk in cand_skels[:24]:
-        raw_b: List[Tuple[int, Term]] = []
-        for ti in skel_trees[sk]:
-            raw_b.extend(tree_tb[ti][sk])
-        raw_b.sort(key=lambda x: x[0], reverse=True)
-        if len(raw_b) > 28:
-            raw_b = raw_b[:28]
-        b = [t for _, t in raw_b]
-        nb = len(b)
-        reps_lim = 4 if nb > 4 else nb
-        for i in range(reps_lim):
-            ri = b[i]
-            j_end = i + 6 if (i + 6) < nb else nb
-            for j in range(i + 1, j_end):
-                bj = b[j]
-                if ri == bj:
-                    continue
-                pat, subst = anti_unify(ri, bj)
-                if type(pat) is not tuple or pat in seen_vpats:
-                    continue
-                seen_vpats.add(pat)
-                p_depth = term_depth(pat)
-                arity = len(subst)
-                p_nodes = term_size(pat)
-                non_hole = p_nodes - arity
-                if p_depth < 2 or (p_depth == 2 and non_hole < 3) or non_hole < 2:
-                    continue
-                if (non_hole - 1) * nb - p_nodes <= 0:
-                    continue
-                if (p_depth * p_depth) * nb * non_hole <= best_score:
-                    continue
-                hits = 0
-                for item in b:
-                    if match_pattern(pat, item) is not None:
-                        hits += 1
-                if hits < 2:
-                    continue
-                net_est = (non_hole - 1) * hits - p_nodes
-                if net_est <= 0:
-                    continue
-                score = (p_depth * p_depth) * hits * non_hole
-                if score > best_score:
-                    best_score = score
-                    best = (score, pat, arity)
+        ver_now = skel_ver.get(sk, 0)
+        cached = skel_best.get(sk)
+        if cached is not None and cached[0] == ver_now:
+            sk_cand = cached[1]
+        else:
+            raw_b: List[Tuple[int, Term]] = []
+            for ti in skel_trees[sk]:
+                raw_b.extend(tree_tb[ti][sk])
+            raw_b.sort(key=lambda x: x[0], reverse=True)
+            if len(raw_b) > 28:
+                raw_b = raw_b[:28]
+            b = [t for _, t in raw_b]
+            nb = len(b)
+            reps_lim = 4 if nb > 4 else nb
+            sk_cand = None
+            sk_best_sc = 0
+            seen_vpats: set[Term] = set()
+            for i in range(reps_lim):
+                ri = b[i]
+                j_end = i + 6 if (i + 6) < nb else nb
+                for j in range(i + 1, j_end):
+                    bj = b[j]
+                    if ri == bj:
+                        continue
+                    pat, subst = anti_unify(ri, bj)
+                    if type(pat) is not tuple or pat in seen_vpats:
+                        continue
+                    seen_vpats.add(pat)
+                    p_depth = term_depth(pat)
+                    arity = len(subst)
+                    p_nodes = term_size(pat)
+                    non_hole = p_nodes - arity
+                    if p_depth < 2 or (p_depth == 2 and non_hole < 3) or non_hole < 2:
+                        continue
+                    if (non_hole - 1) * nb - p_nodes <= 0:
+                        continue
+                    if (p_depth * p_depth) * nb * non_hole <= sk_best_sc:
+                        continue
+                    hits = 0
+                    for item in b:
+                        if match_pattern(pat, item) is not None:
+                            hits += 1
+                    if hits < 2:
+                        continue
+                    net_est = (non_hole - 1) * hits - p_nodes
+                    if net_est <= 0:
+                        continue
+                    score = (p_depth * p_depth) * hits * non_hole
+                    if score > sk_best_sc:
+                        sk_best_sc = score
+                        sk_cand = (score, pat, arity)
+            skel_best[sk] = (ver_now, sk_cand)
+        if sk_cand is not None and sk_cand[0] > best_score:
+            best_score = sk_cand[0]
+            best = sk_cand
 
     if best is None:
         return terms, 0
@@ -604,8 +643,8 @@ def _vertical_spine_anti_unify(
     spine_counter[0] += 1
     macro_map[macro_name] = pat
 
-    pat_head = pat[0] if pat else None
-    target_idxs = list(head_trees.get(pat_head, ())) if pat_head is not None else list(range(len(terms)))
+    pat_ha = (pat[0], len(pat)) if pat else None
+    target_idxs = list(ha_trees.get(pat_ha, ())) if pat_ha is not None else list(range(len(terms)))
     changed: List[Tuple[int, Term]] = []
     total_hits = 0
     for ti in target_idxs:
@@ -623,6 +662,7 @@ def _vertical_spine_anti_unify(
         if _state is not None:
             for sk, lst in tree_tb[ti].items():
                 skel_trees[sk].discard(ti)
+                skel_ver[sk] = skel_ver.get(sk, 0) + 1
                 nc = skel_item_cnt[sk] - len(lst)
                 if nc > 0:
                     skel_item_cnt[sk] = nc
@@ -630,12 +670,17 @@ def _vertical_spine_anti_unify(
                 else:
                     skel_item_cnt.pop(sk, None)
                     skel_depth_sum.pop(sk, None)
+                    skel_best.pop(sk, None)
             for h in root_heads[ti]:
                 head_trees[h].discard(ti)
+            for ha in root_ha[ti]:
+                ha_trees[ha].discard(ti)
             nhs: set[Any] = set()
+            nhas: set[Tuple[Any, int]] = set()
             ntb: Dict[Tuple[Any, ...], List[Tuple[int, Term]]] = {}
-            _collect_one(rw, nhs, ntb)
+            _collect_one(rw, nhs, nhas, ntb)
             root_heads[ti] = nhs
+            root_ha[ti] = nhas
             tree_tb[ti] = ntb
             for sk, lst in ntb.items():
                 st = skel_trees.get(sk)
@@ -645,12 +690,19 @@ def _vertical_spine_anti_unify(
                     st.add(ti)
                 skel_item_cnt[sk] = skel_item_cnt.get(sk, 0) + len(lst)
                 skel_depth_sum[sk] = skel_depth_sum.get(sk, 0) + sum(dd for dd, _ in lst)
+                skel_ver[sk] = skel_ver.get(sk, 0) + 1
             for h in nhs:
                 ht = head_trees.get(h)
                 if ht is None:
                     head_trees[h] = {ti}
                 else:
                     ht.add(ti)
+            for ha in nhas:
+                hat = ha_trees.get(ha)
+                if hat is None:
+                    ha_trees[ha] = {ti}
+                else:
+                    hat.add(ti)
     return rewritten, total_hits
 
 
@@ -5612,6 +5664,48 @@ class UnifiedZeroWeightCoreV1:
         from canonical.runtime._zw_swe_terminal_ui import induce_xtree_experience_skills
 
         return induce_xtree_experience_skills(trajectories, max_merges=max_merges, min_freq=min_freq)
+
+    @staticmethod
+    def synthesize_merlin_oriented(
+        param_names: Sequence[str],
+        examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+        *,
+        max_depth: int = 3,
+        max_programs: int = 4000,
+        constants: Optional[Sequence[Any]] = None,
+        use_oriented_metric: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AH2: `MERLIN` (POPL 2026, doi:10.1145/3776717) oriented-metric bottom-up
+        enumerative synthesis with adaptive ball pruning + exact OE (0 weights, $0.00)."""
+        from canonical.runtime._zw_swe_terminal_ui import synthesize_merlin_oriented_oe
+
+        return synthesize_merlin_oriented_oe(
+            param_names,
+            examples,
+            max_depth=max_depth,
+            max_programs=max_programs,
+            constants=constants,
+            use_oriented_metric=use_oriented_metric,
+        )
+
+    @staticmethod
+    def create_verified_skill_graph() -> Any:
+        """Phase AH3: `RELAI-VCL` regression-controlled skill admission + `Terminal-World`/`SkillSynth`
+        precondition->effect compositional workflow planner (0 weights, $0.00)."""
+        from canonical.runtime._zw_swe_terminal_ui import VerifiedSkillGraph
+
+        return VerifiedSkillGraph()
+
+    @staticmethod
+    def admit_one_shot_skill(
+        horizon_result: Dict[str, Any],
+        contract_result: Dict[str, Any],
+        victims: Sequence[Dict[str, Any]] = (),
+    ) -> Dict[str, Any]:
+        """Phase AH3 excavation: delegate to zero-regex `instant_one_shot_learning_v1.admit_before_persistence`."""
+        from canonical.swe_kernel.instant_one_shot_learning_v1 import admit_before_persistence
+
+        return admit_before_persistence(horizon_result, contract_result, victims)
 
     @staticmethod
     def run_terminal_repair_loop(
