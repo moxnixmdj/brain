@@ -3451,10 +3451,10 @@ class UnifiedZeroWeightCoreV1:
         base_graph: Sequence[Tuple[Any, ...]],
         target_graph: Sequence[Tuple[Any, ...]],
     ) -> Dict[str, Any]:
-        """Falkenhainer-Forbus-Gentner Structure-Mapping Engine analogy alignment."""
-        from canonical.runtime.fast_substrate_v1 import StructureMappingEngine
+        """Falkenhainer-Forbus-Gentner Structure-Mapping Engine analogy alignment (native zero-regex)."""
+        from canonical.runtime._zw_swe_terminal_ui import StructureMappingEngineNative
 
-        return StructureMappingEngine.align(base_graph, target_graph)
+        return StructureMappingEngineNative.align(base_graph, target_graph)
 
     def localize_issue(
         self,
@@ -4679,33 +4679,48 @@ class UnifiedZeroWeightCoreV1:
         if rules:
             from canonical.runtime._zw_swe_terminal_ui import apply_getafix_edit_rule
 
+            # Phase AD3: MemRL (arXiv:2601.03192v2) / CASCADE (arXiv:2605.06702) Q-value utility ranking
+            ranked_rules = sorted(
+                enumerate(rules),
+                key=lambda ir: (
+                    -float(ir[1].get("q_value", 0.5)),
+                    -int(ir[1].get("hits", 0)),
+                    ir[0],
+                ),
+            )
             t_gf = time.perf_counter()
-            for r_idx, rule in enumerate(rules):
+            gf_tried = 0
+            for r_idx, rule in ranked_rules:
                 try:
                     ap = apply_getafix_edit_rule(rule, source)
                 except Exception:
                     continue
                 if not ap.get("applied"):
                     continue
+                gf_tried += 1
                 cand_src = ap["patched_source"]
                 ns_gf: Dict[str, Any] = dict(base_globals or {})
+                rule["tries"] = int(rule.get("tries", 0)) + 1
+                q_prev = float(rule.get("q_value", 0.5))
                 try:
                     exec(compile(cand_src, "<getafix_replay>", "exec"), ns_gf, ns_gf)
-                    all_ok = True
                     for tc in test_cases:
                         exec(compile(tc, "<getafix_t>", "exec"), ns_gf, ns_gf)
-                    if all_ok and test_cases:
+                    if test_cases:
+                        rule["hits"] = int(rule.get("hits", 0)) + 1
+                        rule["q_value"] = round(q_prev + 0.4 * (1.0 - q_prev), 4)
                         return {
                             "status": "repaired",
                             "fault_line": 1,
                             "repair_mode": f"getafix_rule_replay[{r_idx}]",
                             "skill_induced": False,
-                            "candidates_tried": r_idx + 1,
+                            "candidates_tried": gf_tried,
                             "incremental_evals": 0,
                             "patched_source": cand_src,
                             "elapsed_ms": (time.perf_counter() - t_gf) * 1000.0,
                         }
                 except Exception:
+                    rule["q_value"] = round(q_prev + 0.4 * (0.0 - q_prev), 4)
                     continue
         return self.futamura.closed_loop_swe_repair(
             source,
@@ -7802,6 +7817,55 @@ class UnifiedFutamuraAccelerationBridge:
                             "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                         }
 
+        # Stage 0b (Phase AD2a): Semantic-type-guided unary builtin coercion on TypeError
+        # (POPL '26 dynamic type-mismatch refutation — minimum-diff 1-line wrap before synthesis)
+        _type_err_info: Optional[Tuple[str, List[int]]] = None
+        if isinstance(base_load_err, TypeError) and _base_code is not None:
+            _tl: List[int] = []
+            _tb = getattr(base_load_err, "__traceback__", None)
+            while _tb is not None:
+                if _tb.tb_frame.f_code.co_filename == _base_code.co_filename:
+                    _tl.append(int(_tb.tb_lineno))
+                _tb = _tb.tb_next
+            _type_err_info = (str(base_load_err), list(reversed(_tl)) or ranked[:3])
+        elif base_exc_type == "TypeError" and base_ns is not None and _base_code is not None:
+            for _, _c_tc in compiled_tests:
+                if _c_tc is None:
+                    continue
+                try:
+                    exec(_c_tc, dict(base_ns))
+                except TypeError as _te_m:
+                    _tl = []
+                    _tb = getattr(_te_m, "__traceback__", None)
+                    while _tb is not None:
+                        if _tb.tb_frame.f_code.co_filename == _base_code.co_filename:
+                            _tl.append(int(_tb.tb_lineno))
+                        _tb = _tb.tb_next
+                    _type_err_info = (str(_te_m), list(reversed(_tl)) or ranked[:3])
+                    break
+                except Exception:
+                    pass
+        if _type_err_info is not None:
+            from canonical.runtime._zw_swe_terminal_ui import generate_type_coercion_wrap_patches
+
+            _tmsg, _tlines = _type_err_info
+            for _tmode, _tsrc, _tln in generate_type_coercion_wrap_patches(
+                source, _tmsg, _tlines, max_candidates=24
+            ):
+                tried += 1
+                if _passes(_tsrc):
+                    _sk_ok = _induce_instant_skill(_tsrc, _tmode, _tln)
+                    return {
+                        "status": "repaired",
+                        "fault_line": _tln,
+                        "repair_mode": _tmode,
+                        "skill_induced": _sk_ok,
+                        "candidates_tried": tried,
+                        "incremental_evals": incremental_evals,
+                        "patched_source": _tsrc,
+                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                    }
+
         # Stage 0: Instant 1-shot warm skill replay (`instant_swe_skill_store_v1`, 0 weights)
         if skill_store is not None and _base_ast_fast is not None and skill_store.get("skills"):
             try:
@@ -8055,6 +8119,54 @@ class UnifiedFutamuraAccelerationBridge:
                 }
         except Exception:
             pass
+
+        # Stage 1e (Phase AD2b): Scope-typed 1-arg imported-callable wrapper with step-bounded guard
+        if base_ns is not None and ranked:
+            import sys as _sys_w
+            from canonical.runtime._zw_swe_terminal_ui import generate_inscope_unary_import_wraps
+
+            _w_cands = generate_inscope_unary_import_wraps(source, ranked, base_ns, max_candidates=72)
+            for _wmode, _wsrc, _wln in _w_cands:
+                tried += 1
+                _steps = [0]
+
+                class _StepLimit(BaseException):
+                    pass
+
+                def _step_guard(_frame: Any, _event: str, _arg: Any) -> Any:
+                    if _event == "line":
+                        _steps[0] += 1
+                        if _steps[0] > 40000:
+                            raise _StepLimit()
+                    return _step_guard
+
+                _prev_tr = _sys_w.gettrace()
+                _w_ok = False
+                try:
+                    _w_co = compile(_wsrc, "<swe_wrap>", "exec")
+                    _w_ns: Dict[str, Any] = dict(_init_globals)
+                    _sys_w.settrace(_step_guard)
+                    exec(_w_co, _w_ns, _w_ns)
+                    for _, _c_tc in compiled_tests:
+                        if _c_tc is not None:
+                            exec(_c_tc, _w_ns, _w_ns)
+                    _w_ok = bool(compiled_tests)
+                except (_StepLimit, Exception):
+                    _w_ok = False
+                finally:
+                    _sys_w.settrace(_prev_tr)
+                if _w_ok:
+                    _sk_ok = _induce_instant_skill(_wsrc, _wmode, _wln)
+                    return {
+                        "status": "repaired",
+                        "fault_line": _wln,
+                        "repair_mode": _wmode,
+                        "skill_induced": _sk_ok,
+                        "candidates_tried": tried,
+                        "incremental_evals": incremental_evals,
+                        "patched_source": _wsrc,
+                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                    }
 
         # Stage 2a: AngelicCEGIS guard abduction on failing single-function I/O examples (0 regex!)
         try:

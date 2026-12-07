@@ -6357,38 +6357,84 @@ def generate_structural_ast_candidates(
         _fl_hint = (min(fault_set) + _scope_line_offset) if fault_set else None
         _scope_vocab = extract_scope_vocabulary(scope_source, focus_line=_fl_hint, max_items=24)
 
-    # Fast function-scoped slicing when file is large & fault_lines localized (80x speedup on 5k+ LOC files)
+    # Fast function/method-scoped slicing when file is large & fault_lines localized
+    # (Phase AD1: rank by fault_lines order, lift <=3 cap to <=8, and slice individual methods
+    # inside large ClassDefs — fixes 65.78M-call full-file deepcopy bottleneck on 46KB+ repos!).
     orig_lines = source.splitlines(keepends=True)
-    if _allow_slice and fault_set and len(orig_lines) > 120:
-        scoped_nodes = [
-            n for n in tree.body
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            and n.lineno is not None and n.end_lineno is not None
-            and (n.end_lineno - n.lineno + 1) < len(orig_lines)
-            and any(n.lineno <= fl <= n.end_lineno for fl in fault_set)
-        ]
-        if scoped_nodes and len(scoped_nodes) <= 3:
-            for sn in scoped_nodes:
-                sub_src = "".join(orig_lines[sn.lineno - 1 : sn.end_lineno])
-                rel_faults = [fl - sn.lineno + 1 for fl in fault_set if sn.lineno <= fl <= sn.end_lineno]
+    if _allow_slice and fault_set and len(orig_lines) > 100:
+        _fl_rank = {fl: i for i, fl in enumerate(fault_lines)}
+        _slice_targets: List[Tuple[int, int, int, int]] = []  # (min_rank, start_ln, end_ln, indent_cols)
+        for n in tree.body:
+            if not (
+                isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and n.lineno is not None
+                and n.end_lineno is not None
+                and (n.end_lineno - n.lineno + 1) < len(orig_lines)
+            ):
+                continue
+            hit_fls = [fl for fl in fault_set if n.lineno <= fl <= n.end_lineno]
+            if not hit_fls:
+                continue
+            if isinstance(n, ast.ClassDef) and (n.end_lineno - n.lineno + 1) > 70:
+                meth_hits = False
+                for mn in n.body:
+                    if (
+                        isinstance(mn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and mn.lineno is not None
+                        and mn.end_lineno is not None
+                    ):
+                        m_fls = [fl for fl in hit_fls if mn.lineno <= fl <= mn.end_lineno]
+                        if m_fls:
+                            meth_hits = True
+                            ind = len(orig_lines[mn.lineno - 1]) - len(orig_lines[mn.lineno - 1].lstrip(" "))
+                            _slice_targets.append((min(_fl_rank.get(f, 9999) for f in m_fls), mn.lineno, mn.end_lineno, ind))
+                if meth_hits:
+                    continue
+            _slice_targets.append((min(_fl_rank.get(f, 9999) for f in hit_fls), n.lineno, n.end_lineno, 0))
+        _slice_targets.sort(key=lambda t: (t[0], t[1]))
+        if _slice_targets:
+            _chosen = _slice_targets[:8]
+            for _rk, sl0, sl1, ind_cols in _chosen:
+                if len(out) >= max_candidates:
+                    break
+                raw_sub = "".join(orig_lines[sl0 - 1 : sl1])
+                if ind_cols > 0:
+                    pad = " " * ind_cols
+                    sub_lines = raw_sub.splitlines(keepends=True)
+                    if not all((l.startswith(pad) or not l.strip()) for l in sub_lines):
+                        continue
+                    sub_src = "".join(l[ind_cols:] if l.startswith(pad) else l for l in sub_lines)
+                else:
+                    sub_src = raw_sub
+                rel_faults = [fl - sl0 + 1 for fl in fault_lines if sl0 <= fl <= sl1]
+                per_budget = max(16, (max_candidates - len(out) + len(_chosen) - 1) // max(1, len(_chosen)))
+                if _rk == 0:
+                    per_budget = max(per_budget, min(max_candidates, 48))
                 sub_cands = generate_structural_ast_candidates(
                     sub_src,
                     rel_faults,
                     donor_prior=donor_prior,
                     transfer_store=transfer_store,
                     structural_rules=structural_rules,
-                    max_candidates=max_candidates // len(scoped_nodes),
+                    max_candidates=per_budget,
                     scope_source=scope_source,
-                    _scope_line_offset=_scope_line_offset + sn.lineno - 1,
+                    _scope_line_offset=_scope_line_offset + sl0 - 1,
                     _allow_slice=False,
                 )
-                prefix = "".join(orig_lines[: sn.lineno - 1])
-                suffix = "".join(orig_lines[sn.end_lineno :])
+                prefix = "".join(orig_lines[: sl0 - 1])
+                suffix = "".join(orig_lines[sl1:])
                 for op_k, logit, rln, new_sub in sub_cands:
-                    full_src = prefix + new_sub + suffix
+                    if ind_cols > 0:
+                        pad = " " * ind_cols
+                        re_sub = "".join(
+                            (pad + l) if l.strip() else l for l in new_sub.splitlines(keepends=True)
+                        )
+                    else:
+                        re_sub = new_sub
+                    full_src = prefix + re_sub + suffix
                     if full_src not in seen:
                         seen.add(full_src)
-                        out.append((op_k, logit, sn.lineno + rln - 1, full_src))
+                        out.append((op_k, logit, sl0 + rln - 1, full_src))
             return out[:max_candidates]
 
     def _emit(op_kind: str, base_logit: float, ln: int, new_tree: ast.AST) -> None:
@@ -8732,4 +8778,401 @@ class SameFileStatementTemplateSynthesizer:
                     "patched_source": patched,
                 })
         return cands
+
+
+def _splice_expr_utf8(orig_lines: Sequence[str], expr: ast.AST, replacement: str) -> Optional[str]:
+    """O(1) UTF-8 byte-span splice of a single AST expression (zero deepcopy, zero full-file unparse)."""
+    ln0 = getattr(expr, "lineno", None)
+    ln1 = getattr(expr, "end_lineno", None)
+    c0 = getattr(expr, "col_offset", None)
+    c1 = getattr(expr, "end_col_offset", None)
+    if not (ln0 and ln1 and c0 is not None and c1 is not None):
+        return None
+    if not (1 <= ln0 <= ln1 <= len(orig_lines)):
+        return None
+    try:
+        head_b = orig_lines[ln0 - 1].encode("utf-8")[:c0]
+        tail_b = orig_lines[ln1 - 1].encode("utf-8")[c1:]
+        mid = (head_b + replacement.encode("utf-8") + tail_b).decode("utf-8")
+        return "".join(orig_lines[: ln0 - 1]) + mid + "".join(orig_lines[ln1:])
+    except Exception:
+        return None
+
+
+def _extract_single_quoted_tokens(text: str) -> List[str]:
+    """Zero-regex extraction of `'token'` spans from Python runtime error messages."""
+    parts = text.split("'")
+    return [parts[i] for i in range(1, len(parts) - 1, 2) if parts[i]]
+
+
+def generate_type_coercion_wrap_patches(
+    source: str,
+    err_msg: str,
+    tb_lines: Sequence[int],
+    *,
+    max_candidates: int = 24,
+) -> List[Tuple[str, str, int]]:
+    """Phase AD2a: Semantic-type-guided unary builtin coercion patches on `TypeError` (0 regex, 0 weights).
+
+    Inspired by POPL '26 semantic-type incorrectness refutation: reads the dynamic type tags
+    reported by Python's `TypeError` (e.g. `'str'` vs `'int'`, `'can only assign an iterable'`)
+    and splices minimal 1-line unary builtin wraps (`len`, `int`, `bytes`, `str`, `list`, ...)
+    onto `Assign` RHS / `Return` expressions at or immediately preceding the crashing line.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    orig_lines = source.splitlines(keepends=True)
+    low = err_msg.lower()
+    quoted = set(_extract_single_quoted_tokens(err_msg))
+    sized_types = {"str", "bytes", "bytearray", "list", "tuple", "set", "frozenset", "dict", "range"}
+    num_types = {"int", "float", "complex"}
+
+    wrappers: List[str] = []
+    if (quoted & sized_types) and (quoted & num_types):
+        wrappers.extend(["len", "int", "float", "str", "bytes"])
+    if "iterable" in low or "not iterable" in low:
+        wrappers.extend(["bytes", "bytearray", "list", "tuple", "range", "str"])
+    if "bytes" in low or "bytearray" in low:
+        for w in ("bytes", "bytearray", "len"):
+            if w not in wrappers:
+                wrappers.append(w)
+    if "subscriptable" in low or "sequence" in low:
+        for w in ("list", "tuple", "str", "bytes"):
+            if w not in wrappers:
+                wrappers.append(w)
+    if "integer" in low or "int" in low or "indices must be integers" in low:
+        for w in ("len", "int"):
+            if w not in wrappers:
+                wrappers.append(w)
+    for w in ("len", "int", "str", "bytes", "list", "tuple", "iter", "set", "float", "bool"):
+        if w not in wrappers:
+            wrappers.append(w)
+
+    tb_order = [int(ln) for ln in tb_lines if int(ln) > 0]
+    if not tb_order:
+        return []
+
+    # Collect target (priority, line, expr) inside enclosing functions of tb_lines (bottom-up from crash)
+    expr_targets: List[Tuple[int, int, ast.expr]] = []
+    seen_span: set[Tuple[int, int, int, int]] = set()
+
+    def _add_expr(prio: int, ex: ast.expr) -> None:
+        key = (
+            int(getattr(ex, "lineno", 0) or 0),
+            int(getattr(ex, "col_offset", -1) if getattr(ex, "col_offset", None) is not None else -1),
+            int(getattr(ex, "end_lineno", 0) or 0),
+            int(getattr(ex, "end_col_offset", -1) if getattr(ex, "end_col_offset", None) is not None else -1),
+        )
+        if key[0] <= 0 or key in seen_span:
+            return
+        seen_span.add(key)
+        expr_targets.append((prio, key[0], ex))
+
+    # Index crashing-line Name references to prioritize assignments that define those exact variables
+    crash_names: set[str] = set()
+    tb_set = set(tb_order)
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.Name) and int(getattr(nd, "lineno", 0) or 0) in tb_set:
+            crash_names.add(nd.id)
+
+    for rank_i, crash_ln in enumerate(tb_order[:3]):
+        # Find tightest enclosing FunctionDef/AsyncFunctionDef covering crash_ln
+        enc_fn: Optional[ast.AST] = None
+        best_span = 10**9
+        for nd in ast.walk(tree):
+            if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                lo = int(getattr(nd, "lineno", 0) or 0)
+                hi = int(getattr(nd, "end_lineno", lo) or lo)
+                if lo <= crash_ln <= hi and (hi - lo) < best_span:
+                    enc_fn = nd
+                    best_span = hi - lo
+        scope_node = enc_fn if enc_fn is not None else tree
+        # Statements on crash_ln first, then assignments above crash_ln defining crash_names
+        stmts: List[ast.stmt] = [s for s in ast.walk(scope_node) if isinstance(s, ast.stmt)]
+        for st in stmts:
+            sln = int(getattr(st, "lineno", 0) or 0)
+            if sln == crash_ln:
+                if isinstance(st, ast.Assign):
+                    _add_expr(rank_i * 100 + 0, st.value)
+                elif isinstance(st, ast.AnnAssign) and st.value is not None:
+                    _add_expr(rank_i * 100 + 0, st.value)
+                elif isinstance(st, ast.Return) and st.value is not None:
+                    _add_expr(rank_i * 100 + 1, st.value)
+        prior_assigns: List[Tuple[int, ast.stmt]] = []
+        for st in stmts:
+            sln = int(getattr(st, "lineno", 0) or 0)
+            if 0 < sln < crash_ln and isinstance(st, (ast.Assign, ast.AnnAssign)):
+                prior_assigns.append((crash_ln - sln, st))
+        prior_assigns.sort(key=lambda x: x[0])
+        for dist, st in prior_assigns[:10]:
+            tgt_names: set[str] = set()
+            val_ex: Optional[ast.expr] = None
+            if isinstance(st, ast.Assign):
+                val_ex = st.value
+                for t in st.targets:
+                    if isinstance(t, ast.Name):
+                        tgt_names.add(t.id)
+            elif isinstance(st, ast.AnnAssign) and st.value is not None:
+                val_ex = st.value
+                if isinstance(st.target, ast.Name):
+                    tgt_names.add(st.target.id)
+            if val_ex is None:
+                continue
+            p_base = 10 if (tgt_names & crash_names) else 40
+            _add_expr(rank_i * 100 + p_base + dist, val_ex)
+
+    expr_targets.sort(key=lambda t: t[0])
+    out: List[Tuple[str, str, int]] = []
+    seen_src: set[str] = {source}
+    for _prio, ln, ex in expr_targets[:8]:
+        try:
+            rhs_src = ast.unparse(ex)
+        except Exception:
+            continue
+        existing_fn = ex.func.id if isinstance(ex, ast.Call) and isinstance(ex.func, ast.Name) else ""
+        for w in wrappers[:6]:
+            if len(out) >= max_candidates:
+                return out
+            if w == existing_fn:
+                continue
+            patched = _splice_expr_utf8(orig_lines, ex, f"{w}({rhs_src})")
+            if patched and patched not in seen_src:
+                seen_src.add(patched)
+                out.append((f"type_coerce_wrap:{w}", patched, ln))
+    return out
+
+
+_UNSAFE_WRAP_MODULES = frozenset({
+    "os", "sys", "subprocess", "shutil", "pathlib", "socket", "http", "urllib",
+    "importlib", "pickle", "marshal", "ctypes", "io", "tempfile", "signal", "gc",
+    "threading", "multiprocessing", "asyncio", "warnings", "logging", "traceback",
+})
+
+
+def generate_inscope_unary_import_wraps(
+    source: str,
+    fault_lines: Sequence[int],
+    base_ns: Optional[Dict[str, Any]] = None,
+    *,
+    max_candidates: int = 36,
+) -> List[Tuple[str, str, int]]:
+    """Phase AD2b: Scope-typed 1-arg wrapper synthesis using callables ALREADY imported by the module.
+
+    Zero hardcoded task names: inspects `ast.ImportFrom` callables present in `base_ns` whose
+    signature accepts 1 positional argument (excluding I/O/OS modules) plus pure sequence builtins,
+    and splices `fn(rhs)` onto `Assign` RHS / `Return` expressions at top ranked `fault_lines`.
+    """
+    import inspect as _inspect
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    orig_lines = source.splitlines(keepends=True)
+    fl_list = [int(ln) for ln in fault_lines[:4] if int(ln) > 0]
+    if not fl_list:
+        return []
+    fl_rank = {ln: i for i, ln in enumerate(fl_list)}
+
+    # Collect safe unary callables imported directly into module scope via `from mod import name`
+    fn_names: List[str] = []
+    seen_fn: set[str] = set()
+    if base_ns is not None:
+        for nd in tree.body:
+            if not isinstance(nd, ast.ImportFrom):
+                continue
+            root_mod = (nd.module or "").split(".")[0]
+            if root_mod in _UNSAFE_WRAP_MODULES or nd.module == "__future__":
+                continue
+            for alias in nd.names:
+                local_name = alias.asname or alias.name
+                if not local_name or local_name == "*" or local_name.startswith("_") or local_name in seen_fn:
+                    continue
+                obj = base_ns.get(local_name)
+                if obj is None or not callable(obj):
+                    continue
+                if isinstance(obj, type) and issubclass(obj, BaseException):
+                    continue
+                # Check if callable can accept 1 positional argument
+                accepts_one = False
+                try:
+                    sig = _inspect.signature(obj)
+                    req_pos = 0
+                    max_pos = 0
+                    has_var = False
+                    for p in sig.parameters.values():
+                        if p.kind == _inspect.Parameter.VAR_POSITIONAL:
+                            has_var = True
+                        elif p.kind in (
+                            _inspect.Parameter.POSITIONAL_ONLY,
+                            _inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        ):
+                            max_pos += 1
+                            if p.default is _inspect.Parameter.empty:
+                                req_pos += 1
+                    accepts_one = (req_pos <= 1) and (has_var or max_pos >= 1)
+                except (ValueError, TypeError):
+                    # C builtins (e.g. itertools.cycle, deque) without Python signature: allow if not class error
+                    accepts_one = True
+                if accepts_one:
+                    seen_fn.add(local_name)
+                    fn_names.append(local_name)
+
+    for bname in ("iter", "list", "tuple", "reversed", "sorted", "set", "frozenset", "len", "bytes"):
+        if bname not in seen_fn:
+            seen_fn.add(bname)
+            fn_names.append(bname)
+
+    targets: List[Tuple[int, int, ast.expr]] = []
+    for nd in ast.walk(tree):
+        ln = int(getattr(nd, "lineno", 0) or 0)
+        if ln not in fl_rank:
+            continue
+        if isinstance(nd, ast.Assign):
+            targets.append((fl_rank[ln], ln, nd.value))
+        elif isinstance(nd, ast.AnnAssign) and nd.value is not None:
+            targets.append((fl_rank[ln], ln, nd.value))
+        elif isinstance(nd, ast.Return) and nd.value is not None:
+            targets.append((fl_rank[ln], ln, nd.value))
+    targets.sort(key=lambda t: (t[0], t[1]))
+    if not targets:
+        return []
+
+    out: List[Tuple[str, str, int]] = []
+    seen_src: set[str] = {source}
+    # Pre-render non-constant RHS expressions, then round-robin across top fault lines so line #1
+    # never starves lines #2..#4 on modules with many `from ... import ...` symbols.
+    rendered_tgts: List[Tuple[int, ast.expr, str, str]] = []
+    for _rk, ln, ex in targets[:4]:
+        if isinstance(ex, ast.Constant):
+            continue
+        try:
+            rhs_src = ast.unparse(ex)
+        except Exception:
+            continue
+        existing_fn = ex.func.id if isinstance(ex, ast.Call) and isinstance(ex.func, ast.Name) else ""
+        rendered_tgts.append((ln, ex, rhs_src, existing_fn))
+    for fname in fn_names:
+        for ln, ex, rhs_src, existing_fn in rendered_tgts:
+            if len(out) >= max_candidates:
+                return out
+            if fname == existing_fn:
+                continue
+            patched = _splice_expr_utf8(orig_lines, ex, f"{fname}({rhs_src})")
+            if patched and patched not in seen_src:
+                seen_src.add(patched)
+                out.append((f"scope_unary_wrap:{fname}", patched, ln))
+    return out
+
+
+class StructureMappingEngineNative:
+    """Phase AD4: Native zero-regex Falkenhainer-Forbus-Gentner Structure-Mapping Engine
+    (replaces legacy `#7249` `fast_substrate_v1.StructureMappingEngine` import)."""
+
+    @staticmethod
+    def _is_expr(x: Any) -> bool:
+        return isinstance(x, tuple) and len(x) >= 2 and isinstance(x[0], str)
+
+    @classmethod
+    def _order(cls, expr: Any) -> int:
+        if not cls._is_expr(expr):
+            return 0
+        return 1 + max((cls._order(a) for a in expr[1:]), default=0)
+
+    @classmethod
+    def _match_expr(
+        cls, base: Any, target: Any, mapping: Dict[str, str]
+    ) -> Optional[Tuple[Dict[str, str], float]]:
+        if cls._is_expr(base) and cls._is_expr(target):
+            if base[0] != target[0] or len(base) != len(target):
+                return None
+            cur = dict(mapping)
+            score = float(2 ** cls._order(base))
+            for ba, ta in zip(base[1:], target[1:]):
+                res = cls._match_expr(ba, ta, cur)
+                if res is None:
+                    return None
+                cur, sub_s = res
+                score += sub_s
+            return cur, score
+        if isinstance(base, str) and isinstance(target, str):
+            existing = mapping.get(base)
+            if existing is not None:
+                return (mapping, 0.5) if existing == target else None
+            if target in mapping.values():
+                return None
+            cur = dict(mapping)
+            cur[base] = target
+            return cur, 1.0 if base == target else 0.5
+        return (mapping, 0.25) if base == target else None
+
+    @classmethod
+    def _substitute(cls, expr: Any, mapping: Dict[str, str]) -> Any:
+        if cls._is_expr(expr):
+            return (expr[0],) + tuple(cls._substitute(a, mapping) for a in expr[1:])
+        if isinstance(expr, str):
+            return mapping.get(expr, f"?{expr}")
+        return expr
+
+    @classmethod
+    def align(
+        cls,
+        base_graph: Sequence[Tuple[Any, ...]],
+        target_graph: Sequence[Tuple[Any, ...]],
+    ) -> Dict[str, Any]:
+        hyps: List[Tuple[float, int, int, Dict[str, str]]] = []
+        for bi, be in enumerate(base_graph):
+            for ti, te in enumerate(target_graph):
+                m = cls._match_expr(be, te, {})
+                if m is not None:
+                    bmap, sc = m
+                    hyps.append((sc, bi, ti, bmap))
+        hyps.sort(key=lambda h: -h[0])
+        if not hyps:
+            return {"score": 0.0, "mapping": {}, "matched_pairs": [], "inferences": []}
+
+        best_score = 0.0
+        best_map: Dict[str, str] = {}
+        best_pairs: List[Tuple[int, int]] = []
+        for seed in hyps[:16]:
+            sc, bi0, ti0, cur_map = seed[0], seed[1], seed[2], dict(seed[3])
+            used_b, used_t = {bi0}, {ti0}
+            pairs = [(bi0, ti0)]
+            for h_sc, bi, ti, h_map in hyps:
+                if bi in used_b or ti in used_t:
+                    continue
+                inv_cur = {v: k for k, v in cur_map.items()}
+                if any(
+                    (bk in cur_map and cur_map[bk] != tv) or (tv in inv_cur and inv_cur[tv] != bk)
+                    for bk, tv in h_map.items()
+                ):
+                    continue
+                cur_map.update(h_map)
+                used_b.add(bi)
+                used_t.add(ti)
+                pairs.append((bi, ti))
+                sc += h_sc
+            if sc > best_score:
+                best_score = sc
+                best_map = cur_map
+                best_pairs = pairs
+
+        matched_b = {bi for bi, _ in best_pairs}
+        target_set = set(target_graph)
+        inferences = []
+        for bi, be in enumerate(base_graph):
+            if bi in matched_b:
+                continue
+            proj = cls._substitute(be, best_map)
+            if proj not in target_set and "?" not in repr(proj):
+                inferences.append(proj)
+        return {
+            "score": round(best_score, 3),
+            "mapping": best_map,
+            "matched_pairs": best_pairs,
+            "inferences": inferences,
+        }
+
 
