@@ -3747,17 +3747,38 @@ class UnifiedZeroWeightCoreV1:
         max_steps: int = 80,
         color_tolerance: int = 0,
         reset_fn: Optional[Callable[[], Any]] = None,
+        pretrained_schemas: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Delegate to OPINE-World + Kepler + latent-state-splitting autonomous grid controller,
-        falling back to Phase AO3 `MultiObjectActiveWorldSolver` on multi-object / resettable worlds."""
+        using Phase AP1 `FactorizedSTRIPSPlusWorldLearner` (lifted emulator + A*) on larger/goal
+        worlds and Phase AO3 `MultiObjectActiveWorldSolver` on small resettable worlds."""
+        if pretrained_schemas is not None and goals is not None:
+            lres = self.solve_arc3_lifted_world(
+                env_step, initial_frame, available_actions,
+                reset_fn=reset_fn, goals=goals, max_steps=max_steps,
+                pretrained_schemas=pretrained_schemas,
+            )
+            if lres.get("solved"):
+                return lres
         res = self.futamura.solve_grid_world_autonomous(
             env_step, initial_frame, available_actions,
             goals=goals, max_steps=max_steps, color_tolerance=color_tolerance,
         )
         if not res.get("solved") and reset_fn is not None:
             used = int(res.get("steps") or res.get("actions_taken_count") or 0)
-            rem = max(16, max_steps - used)
+            rem = max(24, max_steps - used)
             rg = reset_fn()
+            if goals is not None and isinstance(rg, (list, tuple)) and len(rg) >= 6:
+                lfb = self.solve_arc3_lifted_world(
+                    env_step, rg, available_actions,
+                    reset_fn=reset_fn, goals=goals, max_steps=rem,
+                    pretrained_schemas=pretrained_schemas,
+                )
+                if lfb.get("solved"):
+                    lfb["fallback_from"] = "opine_autonomous"
+                    return lfb
+                rg = reset_fn()
+                rem = max(16, rem - int(lfb.get("steps") or 0))
             fb = self.solve_arc3_active_world(
                 env_step, rg, available_actions,
                 reset_fn=reset_fn, goals=goals, max_steps=rem,
@@ -5662,6 +5683,128 @@ class UnifiedZeroWeightCoreV1:
 
         return ContrastiveOracleBootstrap(*args, **kwargs)
 
+    @staticmethod
+    def new_prolong_trace_log() -> Any:
+        """Phase AP1: Lossless append-only PRO-LONG programmatic trace log (arXiv:2607.20064)."""
+        from canonical.runtime._zw_swe_terminal_ui import ProLongTraceLog
+
+        return ProLongTraceLog()
+
+    @staticmethod
+    def new_lifted_world_learner(
+        *, pretrained_schemas: Optional[Dict[str, Any]] = None
+    ) -> Any:
+        """Phase AP1: Lifted STRIPS+ relational world learner & in-process A* emulator (arXiv:2605.18627)."""
+        from canonical.runtime._zw_swe_terminal_ui import FactorizedSTRIPSPlusWorldLearner
+
+        return FactorizedSTRIPSPlusWorldLearner(pretrained_schemas=pretrained_schemas)
+
+    @staticmethod
+    def solve_arc3_lifted_world(
+        env_step: Callable[[str], Tuple[Any, bool, Dict[str, Any]]],
+        initial_frame: Any,
+        available_actions: Sequence[str],
+        *,
+        reset_fn: Optional[Callable[[], Any]] = None,
+        goals: Optional[Dict[Any, Tuple[int, int]]] = None,
+        max_steps: int = 240,
+        max_resets: int = 16,
+        max_expansions: int = 24000,
+        pretrained_schemas: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Phase AP1: Solve interactive grid worlds via lifted STRIPS+ schema induction + A* emulator."""
+        from canonical.runtime._zw_swe_terminal_ui import FactorizedSTRIPSPlusWorldLearner
+
+        learner = FactorizedSTRIPSPlusWorldLearner(pretrained_schemas=pretrained_schemas)
+        return learner.solve_online(
+            env_step, initial_frame, available_actions,
+            reset_fn=reset_fn, goals=goals, max_steps=max_steps,
+            max_resets=max_resets, max_expansions=max_expansions,
+        )
+
+    @staticmethod
+    def synthesise_guard_from_traces(
+        source: str,
+        test_cases: Sequence[str],
+        *,
+        max_terms: int = 3,
+        max_candidates: int = 10,
+    ) -> List[Dict[str, Any]]:
+        """Phase AP2: Live trace-driven guard synthesis via excavated `distinction_creation_v1` (re=0)."""
+        from canonical.runtime._zw_swe_terminal_ui import synthesise_dynamic_trace_guard
+
+        return synthesise_dynamic_trace_guard(
+            source, test_cases, max_terms=max_terms, max_candidates=max_candidates
+        )
+
+    @staticmethod
+    def induce_data_driven_edit_basis(
+        pairs: Sequence[Tuple[str, str, str]],
+        *,
+        context_depth: int = 1,
+        max_templates_per_pair: int = 8,
+    ) -> Dict[str, Any]:
+        """Phase AP2: Excavated `induced_edit_basis_v1` (re=0) data-driven AST edit template induction."""
+        from canonical.swe_kernel.induced_edit_basis_v1 import (
+            induce_node_templates,
+            induce_templates,
+        )
+
+        et = induce_templates(pairs, context_depth=context_depth, max_templates_per_pair=max_templates_per_pair)
+        nt = induce_node_templates(pairs, context_depth=context_depth)
+        return {"edit_templates": et, "node_templates": nt, "edit_count": len(et), "node_count": len(nt), "weights": 0}
+
+    @staticmethod
+    def verify_skill_chain_composition(chain: Any) -> Dict[str, Any]:
+        """Phase AP2: Excavated `composition_verification_v1` (re=0) multi-step skill chain verification."""
+        from canonical.swe_kernel.composition_verification_v1 import identify_composition
+
+        return identify_composition(chain)
+
+    @staticmethod
+    def attribute_trace_credit(trace: Any, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        """Phase AP2: Excavated `credit_assignment_v1` (re=0) counterfactual trace credit assignment."""
+        from canonical.swe_kernel.credit_assignment_v1 import identify_credit
+
+        return identify_credit(trace, *args, **kwargs)
+
+    @staticmethod
+    def fast_ast_merkle_c99(
+        paths: Sequence[str | Path],
+        *,
+        binarize_lists: bool = False,
+        force_python: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AP3: C99 single-pass post-order size/height/heavy-child/Merkle hash-consing over real Python ASTs."""
+        from canonical.runtime._zw_accel import (
+            BalancedTopDAG,
+            fast_tree_stats_merkle,
+            flatten_tuple_tree_postorder,
+        )
+
+        trees = []
+        for p in paths:
+            src = Path(p).read_text(encoding="utf-8")
+            trees.append(BalancedTopDAG.ast_to_tuple(ast.parse(src), binarize_lists=binarize_lists))
+        forest = ("FOREST", *trees)
+        t_fl = time.perf_counter()
+        labs, off, ch = flatten_tuple_tree_postorder(forest)
+        flat_ms = (time.perf_counter() - t_fl) * 1000.0
+        st = fast_tree_stats_merkle(labs, off, ch, force_python=force_python)
+        return {
+            "files": len(trees),
+            "binarize_lists": binarize_lists,
+            "n_nodes": st["n_nodes"],
+            "unique_nodes": st["unique_nodes"],
+            "node_ratio": st["node_ratio"],
+            "root_height": st["root_height"],
+            "backend": st["backend"],
+            "flatten_ms": round(flat_ms, 3),
+            "kernel_ms": st.get("kernel_ms", 0.0),
+            "elapsed_ms": st["elapsed_ms"],
+            "weights": 0,
+        }
+
     def wake_sleep_compile_repo_skills(
         self,
         clean_modules: Sequence[Tuple[str, Sequence[str]]],
@@ -5798,11 +5941,13 @@ class UnifiedZeroWeightCoreV1:
 
         ablation: Dict[str, Any] = {"status": "skipped"}
         if run_paired_ablation and heldout_mutants:
-            cold_core = UnifiedZeroWeightCoreV1()
             cold_solved = warm_solved = 0
             cold_cands = warm_cands = 0
+            cold_ms = warm_ms = 0.0
             stage0_hits = 0
             for hsrc, htests in heldout_mutants:
+                # Fresh truly-cold core per held-out mutant (zero cross-mutant warm leak!)
+                cold_core = UnifiedZeroWeightCoreV1()
                 rc = cold_core.closed_loop_swe_repair_instant(hsrc, htests)
                 rw = self.closed_loop_swe_repair_instant(hsrc, htests)
                 if rc.get("status") == "repaired":
@@ -5813,6 +5958,8 @@ class UnifiedZeroWeightCoreV1:
                         stage0_hits += 1
                 cold_cands += int(rc.get("candidates_tried") or 0)
                 warm_cands += int(rw.get("candidates_tried") or 0)
+                cold_ms += float(rc.get("elapsed_ms") or 0.0)
+                warm_ms += float(rw.get("elapsed_ms") or 0.0)
             ablation = {
                 "status": "measured",
                 "heldout_n": len(heldout_mutants),
@@ -5820,6 +5967,8 @@ class UnifiedZeroWeightCoreV1:
                 "warm_solved": warm_solved,
                 "cold_candidates": cold_cands,
                 "warm_candidates": warm_cands,
+                "cold_elapsed_ms": round(cold_ms, 2),
+                "warm_elapsed_ms": round(warm_ms, 2),
                 "stage0_skill_hits": stage0_hits,
                 "candidate_delta": warm_cands - cold_cands,
             }
@@ -9125,25 +9274,31 @@ class UnifiedFutamuraAccelerationBridge:
                     }
 
         # Stage 0: Instant 1-shot warm skill replay (`instant_swe_skill_store_v1`, 0 weights)
+        # Phase AP3: globally rank Stage-0 proposals by fault-line rank + specificity + expression
+        # granularity, cap at 8, and memoize failed Stage-0 sources so Stage 1 never re-tests them.
+        _stage0_failed_srcs: set[str] = set()
         if skill_store is not None and _base_ast_fast is not None and skill_store.get("skills"):
             try:
                 from canonical.runtime.instant_swe_skill_store_v1 import propose_from_skills
 
                 _rank_set = set(ranked[: max(top_k_lines, 12)])
-                _seen_sk: set[str] = set()
-                _sk_nodes: List[Tuple[int, ast.AST]] = []
+                _rank_pos = {ln: i for i, ln in enumerate(ranked)}
+                _sk_nodes: List[Tuple[int, int, ast.AST]] = []
                 for _nd in ast.walk(_base_ast_fast):
                     _nln = getattr(_nd, "lineno", None)
                     if _nln and (not _rank_set or _nln in _rank_set) and isinstance(_nd, (ast.expr, ast.stmt)):
-                        _pri = ranked.index(_nln) if _nln in ranked else 999
-                        _sk_nodes.append((_pri, _nd))
-                _sk_nodes.sort(key=lambda pair: pair[0])
-                for _, _nd in _sk_nodes[:120]:
-                    _pos = "expr" if isinstance(_nd, ast.expr) else "stmt"
+                        _pri = _rank_pos.get(_nln, 999)
+                        _is_stmt = 0 if isinstance(_nd, ast.expr) else 1
+                        _sk_nodes.append((_pri, _is_stmt, _nd))
+                _sk_nodes.sort(key=lambda t: (t[0], t[1]))
+                _scored_sk: List[Tuple[Tuple[int, float, int, int], str, ast.AST, Any]] = []
+                _seen_sk: set[str] = set()
+                for _pri, _is_stmt, _nd in _sk_nodes[:96]:
+                    _pos = "expr" if _is_stmt == 0 else "stmt"
                     _props = propose_from_skills(
                         skill_store, _nd, ast_position=_pos, exception_type=base_exc_type
                     )
-                    for _pr in _props[:4]:
+                    for _pi, _pr in enumerate(_props[:3]):
                         _code = _pr.get("code")
                         if not isinstance(_code, str) or not _code.strip():
                             continue
@@ -9151,23 +9306,24 @@ class UnifiedFutamuraAccelerationBridge:
                         if not _psrc or _psrc == source or _psrc in _seen_sk:
                             continue
                         _seen_sk.add(_psrc)
-                        tried += 1
-                        if _passes(_psrc):
-                            return {
-                                "status": "repaired",
-                                "fault_line": int(getattr(_nd, "lineno", 1)),
-                                "repair_mode": "instant_skill_store",
-                                "skill_id": _pr.get("skill_id"),
-                                "candidates_tried": tried,
-                                "incremental_evals": incremental_evals,
-                                "nogoods_pruned": nogoods_pruned,
-                                "patched_source": _psrc,
-                                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
-                            }
-                        if len(_seen_sk) >= 24:
-                            break
-                    if len(_seen_sk) >= 24:
-                        break
+                        _conf = float(_pr.get("score") or _pr.get("success_count") or _pr.get("uses") or 1.0)
+                        _scored_sk.append(((_pri, -_conf, _is_stmt, _pi), _psrc, _nd, _pr.get("skill_id")))
+                _scored_sk.sort(key=lambda item: item[0])
+                for _, _psrc, _nd, _sid in _scored_sk[:8]:
+                    tried += 1
+                    if _passes(_psrc):
+                        return {
+                            "status": "repaired",
+                            "fault_line": int(getattr(_nd, "lineno", 1)),
+                            "repair_mode": "instant_skill_store",
+                            "skill_id": _sid,
+                            "candidates_tried": tried,
+                            "incremental_evals": incremental_evals,
+                            "nogoods_pruned": nogoods_pruned,
+                            "patched_source": _psrc,
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
+                    _stage0_failed_srcs.add(_psrc)
             except Exception:
                 pass
 
@@ -9179,6 +9335,8 @@ class UnifiedFutamuraAccelerationBridge:
             scope_source=(source if len(source) <= 40000 else None),
             max_candidates=160,
         )
+        if _stage0_failed_srcs:
+            raw_cands = [c for c in raw_cands if c[3] not in _stage0_failed_srcs]
         if jitrl is not None:
             raw_cands = [
                 (op, logit, ln, src)
@@ -9597,6 +9755,33 @@ class UnifiedFutamuraAccelerationBridge:
                                             pass
                             except Exception:
                                 pass
+
+        # Stage 2a2a2: Phase AP2 Live Trace-Driven Guard Synthesis (`distinction_creation_v1`, re=0)
+        # Handles string/bool equality conjunctions, numeric thresholds, `len(a) >= b`, `k not in cfg`,
+        # and BOTH `return <lit>` AND `raise <ExcType>()` early-exit guards with 0 hardcoded templates!
+        if tree is not None and len(source) <= 65536 and len(test_cases) >= 2:
+            try:
+                from canonical.runtime._zw_swe_terminal_ui import synthesise_dynamic_trace_guard
+
+                for dc_cand in synthesise_dynamic_trace_guard(source, test_cases, max_terms=3, max_candidates=10):
+                    psrc = dc_cand["patched_source"]
+                    tried += 1
+                    if _passes(psrc):
+                        _induce_instant_skill(psrc, "distinction_creation_trace_guard", dc_cand["fault_line"])
+                        return {
+                            "status": "repaired",
+                            "fault_line": dc_cand["fault_line"],
+                            "repair_mode": "distinction_creation_trace_guard",
+                            "guard_expr": dc_cand["guard_expr"],
+                            "action_stmt": dc_cand["action_stmt"],
+                            "next_probes": dc_cand.get("next_probes") or [],
+                            "candidates_tried": tried,
+                            "nogoods_pruned": nogoods_pruned,
+                            "patched_source": psrc,
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
+            except Exception:
+                pass
 
         # Stage 2a2b: Phase P2/Q Same-File & Cross-File AST Statement-Shape ADD Template Synthesizer
         # (`32.3%` same-file + `32.7%` repo-wide share; O(1) line-splice handles up to 300 KB, 0 regex!)

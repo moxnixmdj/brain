@@ -13519,6 +13519,1086 @@ class MultiObjectActiveWorldSolver:
         }
 
 
+# ---------------------------------------------------------------------------
+# Phase AP1: PRO-LONG Programmatic Trace Log (arXiv:2607.20064 — ARC Prize
+# 2026 1st-Place Paper) + SYNTH+ Lifted STRIPS+ Relational World Learner
+# (arXiv:2605.18627) + Tufa-style In-Process Emulator-Before-Move Planning
+# (0 neural weights, $0.00, pure stdlib, re=0).
+# ---------------------------------------------------------------------------
+
+class ProLongTraceLog:
+    """Lossless append-only programmatic memory log for long-horizon interactive worlds.
+
+    Inspired by PRO-LONG (Fox et al., arXiv:2607.20064):
+      - Write is O(|delta|), lossless, zero heuristic eviction.
+      - Read is exact programmatic querying over structured action/delta/outcome entries.
+    """
+
+    def __init__(self) -> None:
+        self.entries: List[Dict[str, Any]] = []
+
+    def append(
+        self,
+        *,
+        step: int,
+        action: str,
+        outcome: str,
+        deltas: Sequence[Tuple[int, int, Any, Any]],
+        score: float = 0.0,
+        level: int = 0,
+        attempt: int = 0,
+        note: str = "",
+    ) -> Dict[str, Any]:
+        rec = {
+            "step": int(step),
+            "level": int(level),
+            "attempt": int(attempt),
+            "action": str(action),
+            "outcome": str(outcome),
+            "score": float(score),
+            "delta_count": len(deltas),
+            "deltas": list(deltas),
+            "note": str(note),
+        }
+        self.entries.append(rec)
+        return rec
+
+    def query_by_action(self, action: str) -> List[Dict[str, Any]]:
+        return [e for e in self.entries if e["action"] == action]
+
+    def query_outcomes(self, outcome: str) -> List[Dict[str, Any]]:
+        return [e for e in self.entries if e["outcome"] == outcome]
+
+    def first_effect_of(self, action: str) -> Optional[Dict[str, Any]]:
+        for e in self.entries:
+            if e["action"] == action and e["delta_count"] > 0:
+                return e
+        return None
+
+    def changed_tokens_by_action(self) -> Dict[str, List[Any]]:
+        out: Dict[str, set[Any]] = {}
+        for e in self.entries:
+            bucket = out.setdefault(e["action"], set())
+            for _, _, old_v, new_v in e["deltas"]:
+                bucket.add(old_v)
+                bucket.add(new_v)
+        return {k: sorted(v, key=str) for k, v in out.items()}
+
+    def score_transitions(self) -> List[Dict[str, Any]]:
+        res: List[Dict[str, Any]] = []
+        prev: Optional[float] = None
+        for e in self.entries:
+            sc = e["score"]
+            if prev is not None and sc != prev:
+                res.append({"step": e["step"], "action": e["action"], "from": prev, "to": sc, "outcome": e["outcome"]})
+            prev = sc
+        return res
+
+    def replay_actions(self, *, attempt: Optional[int] = None) -> List[str]:
+        if attempt is None:
+            return [e["action"] for e in self.entries]
+        return [e["action"] for e in self.entries if e["attempt"] == attempt]
+
+    def export_text(self, max_entries: int = 200) -> str:
+        lines: List[str] = []
+        for e in self.entries[-max_entries:]:
+            lines.append(
+                f"[step={e['step']} lvl={e['level']} att={e['attempt']} score={e['score']}] "
+                f"act={e['action']} out={e['outcome']} deltas={e['delta_count']}"
+            )
+        return "\n".join(lines)
+
+
+class FactorizedSTRIPSPlusWorldLearner:
+    """Zero-weight lifted STRIPS+ relational world learner & in-process A* emulator.
+
+    Induces position-independent schemas directly from `(grid_t, action, grid_{t+1}, outcome)`
+    traces with parameterless action names (e.g. `U/D/L/R/ACT`):
+      - `action_vec[a] = (dr, dc)` (ego kinematic vector)
+      - `ego_token` (controlled avatar token)
+      - `bg_token` (empty/floor token)
+      - `wall_tokens` (blocking static tokens)
+      - `pushable_tokens` (2-body & chain Sokoban movable tokens)
+      - `collectible_tokens` (tokens picked up/consumed into inventory `holding`)
+      - `door_unlock_map[door_tok] = required_key_tok` (or `None` if unknown barrier)
+      - `hazard_tokens` (tokens observed to trigger `game_over` on entry)
+      - `switch_links[(sr, sc)] = tuple((tr, tc, new_tok), ...)` (remote cell toggle)
+
+    Learned schemas transfer **zero-shot** across grid sizes & layouts (e.g., learn on 5x5,
+    solve unseen 15x15 multi-object maze on the very first planned trajectory!).
+    """
+
+    def __init__(self, *, pretrained_schemas: Optional[Dict[str, Any]] = None) -> None:
+        self.ego_token: Optional[Any] = None
+        self.bg_token: Any = "."
+        self.action_vec: Dict[str, Tuple[int, int]] = {}
+        self.wall_tokens: set[Any] = set()
+        self.pushable_tokens: set[Any] = set()
+        self.collectible_tokens: set[Any] = set()
+        self.door_unlock_map: Dict[Any, Any] = {}
+        self.hazard_tokens: set[Any] = set()
+        self.known_noop_actions: set[str] = set()
+        self.action_obs_count: Dict[str, int] = {}
+        self.action_zero_states: Dict[str, set[int]] = {}
+        self.probed_state_actions: set[Tuple[int, str]] = set()
+        self.action_effect_count: Dict[str, int] = {}
+        self.switch_token_effects: Dict[Any, List[Tuple[Any, Any]]] = {}
+        self.schema_revisions: int = 0
+        self.log = ProLongTraceLog()
+        if pretrained_schemas:
+            self.load_schemas(pretrained_schemas)
+
+    def export_schemas(self) -> Dict[str, Any]:
+        return {
+            "ego_token": self.ego_token,
+            "bg_token": self.bg_token,
+            "action_vec": {k: list(v) for k, v in self.action_vec.items()},
+            "wall_tokens": sorted(self.wall_tokens, key=str),
+            "pushable_tokens": sorted(self.pushable_tokens, key=str),
+            "collectible_tokens": sorted(self.collectible_tokens, key=str),
+            "door_unlock_map": dict(self.door_unlock_map),
+            "hazard_tokens": sorted(self.hazard_tokens, key=str),
+            "known_noop_actions": sorted(self.known_noop_actions, key=str),
+            "schema_revisions": self.schema_revisions,
+        }
+
+    def load_schemas(self, data: Mapping[str, Any]) -> None:
+        if "ego_token" in data and data["ego_token"] is not None:
+            self.ego_token = data["ego_token"]
+        if "bg_token" in data:
+            self.bg_token = data["bg_token"]
+        for k, v in (data.get("action_vec") or {}).items():
+            self.action_vec[str(k)] = (int(v[0]), int(v[1]))
+        self.wall_tokens.update(data.get("wall_tokens") or ())
+        self.pushable_tokens.update(data.get("pushable_tokens") or ())
+        self.collectible_tokens.update(data.get("collectible_tokens") or ())
+        self.door_unlock_map.update(data.get("door_unlock_map") or {})
+        self.hazard_tokens.update(data.get("hazard_tokens") or ())
+        self.known_noop_actions.update(data.get("known_noop_actions") or ())
+
+    @staticmethod
+    def _canon(grid: Any) -> Tuple[Tuple[Any, ...], ...]:
+        return tuple(tuple(row) for row in grid)
+
+    @staticmethod
+    def _infer_bg(grid: Tuple[Tuple[Any, ...], ...]) -> Any:
+        freq: Dict[Any, int] = {}
+        for row in grid:
+            for c in row:
+                freq[c] = freq.get(c, 0) + 1
+        if "." in freq:
+            return "."
+        if 0 in freq and len(freq) > 1:
+            return 0
+        return max(freq, key=lambda k: freq[k]) if freq else "."
+
+    @staticmethod
+    def _diff(
+        g0: Tuple[Tuple[Any, ...], ...], g1: Tuple[Tuple[Any, ...], ...]
+    ) -> List[Tuple[int, int, Any, Any]]:
+        out: List[Tuple[int, int, Any, Any]] = []
+        h = min(len(g0), len(g1))
+        for r in range(h):
+            w = min(len(g0[r]), len(g1[r]))
+            r0, r1 = g0[r], g1[r]
+            for c in range(w):
+                if r0[c] != r1[c]:
+                    out.append((r, c, r0[c], r1[c]))
+        return out
+
+    @staticmethod
+    def _find_token(grid: Tuple[Tuple[Any, ...], ...], tok: Any) -> List[Tuple[int, int]]:
+        pts: List[Tuple[int, int]] = []
+        for r, row in enumerate(grid):
+            for c, v in enumerate(row):
+                if v == tok:
+                    pts.append((r, c))
+        return pts
+
+    def observe(
+        self,
+        g0: Tuple[Tuple[Any, ...], ...],
+        action: str,
+        g1: Tuple[Tuple[Any, ...], ...],
+        *,
+        outcome: str = "running",
+        holding: frozenset[Any] = frozenset(),
+        step: int = 0,
+        attempt: int = 0,
+        score: float = 0.0,
+    ) -> Tuple[List[Tuple[int, int, Any, Any]], Optional[Any]]:
+        """Update lifted STRIPS+ schemas in O(|delta|) from one real transition.
+
+        Returns `(deltas, newly_collected_token)`.
+        """
+        deltas = self._diff(g0, g1)
+        self.log.append(step=step, attempt=attempt, action=action, outcome=outcome, deltas=deltas, score=score)
+        self.action_obs_count[action] = self.action_obs_count.get(action, 0) + 1
+        collected_tok: Optional[Any] = None
+        h, w = len(g0), len(g0[0]) if g0 else 0
+
+        if not deltas:
+            gh = hash(g0)
+            self.probed_state_actions.add((gh, action))
+            zs = self.action_zero_states.setdefault(action, set())
+            zs.add(gh)
+            if self.ego_token is not None and action in self.action_vec:
+                ep = self._find_token(g0, self.ego_token)
+                if len(ep) == 1:
+                    er, ec = ep[0]
+                    dr, dc = self.action_vec[action]
+                    nr, nc = er + dr, ec + dc
+                    # Follow contiguous pushable chain so pushing a box into an unknown wall discovers the wall!
+                    while 0 <= nr < h and 0 <= nc < w and g0[nr][nc] in self.pushable_tokens:
+                        nr += dr
+                        nc += dc
+                    if 0 <= nr < h and 0 <= nc < w:
+                        tgt = g0[nr][nc]
+                        if tgt != self.bg_token and tgt not in self.pushable_tokens and tgt not in self.collectible_tokens:
+                            if tgt not in self.door_unlock_map and tgt not in self.wall_tokens:
+                                self.wall_tokens.add(tgt)
+                                self.schema_revisions += 1
+            elif len(zs) >= 5 and self.action_effect_count.get(action, 0) == 0:
+                self.known_noop_actions.add(action)
+            return deltas, None
+
+        self.action_effect_count[action] = self.action_effect_count.get(action, 0) + 1
+        self.known_noop_actions.discard(action)
+
+        # Case 1: 2-cell delta => ego movement, pickup, door unlock, or lethal step
+        if len(deltas) == 2:
+            (r0, c0, o0, n0), (r1, c1, o1, n1) = deltas
+            src_d = dst_d = None
+            if o0 == n1 and n0 == self.bg_token:
+                src_d, dst_d = (r0, c0, o0, n0), (r1, c1, o1, n1)
+            elif o1 == n0 and n1 == self.bg_token:
+                src_d, dst_d = (r1, c1, o1, n1), (r0, c0, o0, n0)
+            elif self.ego_token is not None:
+                if o0 == self.ego_token and n1 == self.ego_token:
+                    src_d, dst_d = (r0, c0, o0, n0), (r1, c1, o1, n1)
+                elif o1 == self.ego_token and n0 == self.ego_token:
+                    src_d, dst_d = (r1, c1, o1, n1), (r0, c0, o0, n0)
+            if src_d is not None and dst_d is not None:
+                sr, sc, mover, _ = src_d
+                tr, tc, stepped_on, _ = dst_d
+                vec = (tr - sr, tc - sc)
+                if self.ego_token is None and abs(vec[0]) + abs(vec[1]) == 1:
+                    self.ego_token = mover
+                    self.schema_revisions += 1
+                if mover == self.ego_token:
+                    if self.action_vec.get(action) != vec:
+                        self.action_vec[action] = vec
+                        self.schema_revisions += 1
+                    if outcome == "game_over" and stepped_on != self.bg_token:
+                        if stepped_on not in self.hazard_tokens:
+                            self.hazard_tokens.add(stepped_on)
+                            self.wall_tokens.discard(stepped_on)
+                            self.schema_revisions += 1
+                    elif stepped_on != self.bg_token and stepped_on != mover:
+                        if stepped_on in self.wall_tokens and holding:
+                            # Previously blocked us, now let us pass while holding an item => LOCKED DOOR!
+                            self.wall_tokens.discard(stepped_on)
+                            self.door_unlock_map[stepped_on] = next(iter(sorted(holding, key=str)))
+                            self.schema_revisions += 1
+                        elif stepped_on not in self.door_unlock_map:
+                            self.collectible_tokens.add(stepped_on)
+                            self.wall_tokens.discard(stepped_on)
+                            collected_tok = stepped_on
+                            self.schema_revisions += 1
+            elif outcome == "game_over" and self.ego_token is not None:
+                for rr, cc, ov, nv in deltas:
+                    if ov != self.ego_token and ov != self.bg_token:
+                        self.hazard_tokens.add(ov)
+                        self.schema_revisions += 1
+
+        # Case 2: >=3-cell collinear delta => 2-body / chain Sokoban push!
+        elif len(deltas) >= 3:
+            src_cell = None
+            for r, c, ov, nv in deltas:
+                if (self.ego_token is None or ov == self.ego_token) and nv == self.bg_token:
+                    src_cell = (r, c, ov)
+                    break
+            if src_cell is not None:
+                sr, sc, ego_t = src_cell
+                if self.ego_token is None:
+                    self.ego_token = ego_t
+                # Identify direction where ego moved
+                d_map = {(r, c): (ov, nv) for r, c, ov, nv in deltas}
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    nxt = (sr + dr, sc + dc)
+                    if nxt in d_map and d_map[nxt][1] == ego_t:
+                        self.action_vec[action] = (dr, dc)
+                        # Follow push chain
+                        cr, cc = nxt
+                        while (cr, cc) in d_map:
+                            pushed_tok = d_map[(cr, cc)][0]
+                            nn = (cr + dr, cc + dc)
+                            if pushed_tok != self.bg_token and pushed_tok != ego_t and nn in d_map and d_map[nn][1] == pushed_tok:
+                                if pushed_tok not in self.pushable_tokens:
+                                    self.pushable_tokens.add(pushed_tok)
+                                    self.wall_tokens.discard(pushed_tok)
+                                    self.schema_revisions += 1
+                                cr, cc = nn
+                            else:
+                                break
+                        break
+        return deltas, collected_tok
+
+    def _extract_factored_state(
+        self, grid: Tuple[Tuple[Any, ...], ...], holding: frozenset[Any] = frozenset()
+    ) -> Optional[Tuple[Tuple[int, int], Tuple[Tuple[Any, int, int], ...], Tuple[Tuple[Any, int, int], ...], Tuple[Tuple[Any, int, int], ...], frozenset[Any]]]:
+        if self.ego_token is None:
+            return None
+        ego_pos: Optional[Tuple[int, int]] = None
+        boxes: List[Tuple[Any, int, int]] = []
+        items: List[Tuple[Any, int, int]] = []
+        doors: List[Tuple[Any, int, int]] = []
+        for r, row in enumerate(grid):
+            for c, v in enumerate(row):
+                if v == self.ego_token:
+                    ego_pos = (r, c)
+                elif v in self.pushable_tokens:
+                    boxes.append((v, r, c))
+                elif v in self.collectible_tokens:
+                    items.append((v, r, c))
+                elif v in self.door_unlock_map:
+                    doors.append((v, r, c))
+        if ego_pos is None:
+            return None
+        boxes.sort()
+        items.sort()
+        doors.sort()
+        return (ego_pos, tuple(boxes), tuple(items), tuple(doors), holding)
+
+    def _static_walls(self, grid: Tuple[Tuple[Any, ...], ...]) -> set[Tuple[int, int]]:
+        ws: set[Tuple[int, int]] = set()
+        for r, row in enumerate(grid):
+            for c, v in enumerate(row):
+                if v in self.wall_tokens:
+                    ws.add((r, c))
+        return ws
+
+    def _static_hazards(self, grid: Tuple[Tuple[Any, ...], ...]) -> set[Tuple[int, int]]:
+        hz: set[Tuple[int, int]] = set()
+        for r, row in enumerate(grid):
+            for c, v in enumerate(row):
+                if v in self.hazard_tokens:
+                    hz.add((r, c))
+        return hz
+
+    def predict_factored(
+        self,
+        state: Tuple[Any, ...],
+        action: str,
+        *,
+        h: int,
+        w: int,
+        walls: set[Tuple[int, int]],
+        hazards: set[Tuple[int, int]],
+    ) -> Tuple[Tuple[Any, ...], bool]:
+        """Simulate one lifted STRIPS+ step inside the internal emulator (0 env calls)."""
+        vec = self.action_vec.get(action)
+        if vec is None:
+            return state, False
+        (er, ec), boxes, items, doors, holding = state
+        dr, dc = vec
+        nr, nc = er + dr, ec + dc
+        if not (0 <= nr < h and 0 <= nc < w) or (nr, nc) in walls:
+            return state, False
+        if (nr, nc) in hazards:
+            return state, True
+
+        door_pos = {(r, c): tok for tok, r, c in doors}
+        if (nr, nc) in door_pos:
+            dtok = door_pos[(nr, nc)]
+            req = self.door_unlock_map.get(dtok)
+            if req is not None and req not in holding:
+                return state, False
+            doors = tuple((t, r, c) for t, r, c in doors if (r, c) != (nr, nc))
+
+        box_pos = {(r, c): tok for tok, r, c in boxes}
+        if (nr, nc) in box_pos:
+            # Chain push check
+            chain: List[Tuple[int, int, Any]] = []
+            cr, cc = nr, nc
+            while (cr, cc) in box_pos:
+                chain.append((cr, cc, box_pos[(cr, cc)]))
+                cr += dr
+                cc += dc
+            if not (0 <= cr < h and 0 <= cc < w) or (cr, cc) in walls or (cr, cc) in hazards or (cr, cc) in door_pos:
+                return state, False
+            # Update pushed positions
+            for rr, cc2, _ in chain:
+                del box_pos[(rr, cc2)]
+            for rr, cc2, btok in chain:
+                box_pos[(rr + dr, cc2 + dc)] = btok
+            boxes = tuple(sorted((t, r, c) for (r, c), t in box_pos.items()))
+
+        item_pos = {(r, c): tok for tok, r, c in items}
+        if (nr, nc) in item_pos:
+            itok = item_pos[(nr, nc)]
+            holding = holding | {itok}
+            items = tuple((t, r, c) for t, r, c in items if (r, c) != (nr, nc))
+
+        return ((nr, nc), boxes, items, doors, holding), False
+
+    @staticmethod
+    def _is_box_corner_deadlock(
+        r: int, c: int, h: int, w: int, walls: set[Tuple[int, int]], goal_coords: set[Tuple[int, int]]
+    ) -> bool:
+        if (r, c) in goal_coords:
+            return False
+        up = (r - 1 < 0) or ((r - 1, c) in walls)
+        dn = (r + 1 >= h) or ((r + 1, c) in walls)
+        lt = (c - 1 < 0) or ((r, c - 1) in walls)
+        rt = (c + 1 >= w) or ((r, c + 1) in walls)
+        return (up or dn) and (lt or rt)
+
+    def plan_astar(
+        self,
+        grid: Tuple[Tuple[Any, ...], ...],
+        goals: Mapping[Any, Tuple[int, int]],
+        *,
+        holding: frozenset[Any] = frozenset(),
+        max_expansions: int = 8000,
+        weight: float = 1.5,
+    ) -> Optional[List[str]]:
+        """Weighted A* planner inside the induced lifted emulator (with box corner deadlock pruning)."""
+        import heapq as _hq
+
+        init = self._extract_factored_state(grid, holding)
+        if init is None or not self.action_vec:
+            return None
+        h, w = len(grid), len(grid[0]) if grid else 0
+        walls = self._static_walls(grid)
+        hazards = self._static_hazards(grid)
+        goal_coords = set(goals.values())
+        move_acts = list(self.action_vec.keys())
+
+        def _satisfies(st: Tuple[Any, ...]) -> bool:
+            ego_p, boxes, _, _, _ = st
+            for gtok, gpos in goals.items():
+                if gtok == self.ego_token:
+                    if ego_p != gpos:
+                        return False
+                else:
+                    if not any(t == gtok and (r, c) == gpos for t, r, c in boxes):
+                        return False
+            return True
+
+        def _heur(st: Tuple[Any, ...]) -> float:
+            (er, ec), boxes, items, doors, hold = st
+            hv = 0.0
+            for gtok, (gr, gc) in goals.items():
+                if gtok == self.ego_token:
+                    hv += abs(er - gr) + abs(ec - gc)
+                else:
+                    cands = [(abs(r - gr) + abs(c - gc), abs(er - r) + abs(ec - c)) for t, r, c in boxes if t == gtok]
+                    if not cands:
+                        return 1e6
+                    bd, ed = min(cands)
+                    hv += bd * 2.0 + (max(0, ed - 1) if bd > 0 else 0)
+            # Encourage picking up needed key if a locked door remains
+            if doors:
+                for dtok, _, _ in doors:
+                    req = self.door_unlock_map.get(dtok)
+                    if req is not None and req not in hold:
+                        kd = [abs(er - r) + abs(ec - c) for t, r, c in items if t == req]
+                        if kd:
+                            hv += min(kd) * 0.5
+            return hv
+
+        if _satisfies(init):
+            return []
+
+        pq: List[Tuple[float, int, Tuple[Any, ...]]] = [(weight * _heur(init), 0, init)]
+        best_g: Dict[Tuple[Any, ...], int] = {init: 0}
+        parent: Dict[Tuple[Any, ...], Tuple[Tuple[Any, ...], str]] = {}
+        expansions = 0
+        while pq and expansions < max_expansions:
+            _, g_cost, st = _hq.heappop(pq)
+            if g_cost > best_g.get(st, 10**9):
+                continue
+            expansions += 1
+            for act in move_acts:
+                nxt, lethal = self.predict_factored(st, act, h=h, w=w, walls=walls, hazards=hazards)
+                if lethal or nxt == st:
+                    continue
+                # Prune irreversible Sokoban corner deadlocks inside emulator
+                if nxt[1] != st[1]:
+                    dead = False
+                    for btok, br, bc in nxt[1]:
+                        if btok in goals and self._is_box_corner_deadlock(br, bc, h, w, walls, goal_coords):
+                            dead = True
+                            break
+                    if dead:
+                        continue
+                if _satisfies(nxt):
+                    path = [act]
+                    cur = st
+                    while cur in parent:
+                        cur, pa = parent[cur]
+                        path.append(pa)
+                    path.reverse()
+                    return path
+                ng = g_cost + 1
+                if ng < best_g.get(nxt, 10**9):
+                    best_g[nxt] = ng
+                    parent[nxt] = (st, act)
+                    _hq.heappush(pq, (ng + weight * _heur(nxt), ng, nxt))
+        return None
+
+    def solve_online(
+        self,
+        env_step: Callable[[str], Tuple[Any, bool, Dict[str, Any]]],
+        initial_frame: Any,
+        available_actions: Sequence[str],
+        *,
+        reset_fn: Optional[Callable[[], Any]] = None,
+        goals: Optional[Mapping[Any, Tuple[int, int]]] = None,
+        max_steps: int = 240,
+        max_resets: int = 16,
+        max_expansions: int = 8000,
+    ) -> Dict[str, Any]:
+        """Explore minimally -> induce lifted STRIPS+ emulator -> simulate A* plan -> revise on surprise."""
+        import time as _time
+
+        t0 = _time.perf_counter()
+        cur_g = self._canon(initial_frame)
+        self.bg_token = self._infer_bg(cur_g)
+        actions = list(available_actions)
+        holding: frozenset[Any] = frozenset()
+        steps = 0
+        resets_used = 0
+        attempt = 0
+        plan_queue: List[str] = []
+        plans_computed = 0
+        emulator_mismatches = 0
+        history: List[str] = []
+        h, w = len(cur_g), len(cur_g[0]) if cur_g else 0
+
+        def _do_reset() -> None:
+            nonlocal cur_g, holding, resets_used, attempt, plan_queue
+            if reset_fn is not None and resets_used < max_resets:
+                resets_used += 1
+                attempt += 1
+                cur_g = self._canon(reset_fn())
+                holding = frozenset()
+                plan_queue = []
+
+        # Helper: pick an active-information-gain action targeting unknown directions or adjacent unknown tokens
+        def _active_explore_action() -> Optional[str]:
+            gh = hash(cur_g)
+            # 1. Try any action whose directional vector isn't learned yet AND not already tried in THIS state!
+            for a in actions:
+                if a not in self.action_vec and a not in self.known_noop_actions and (gh, a) not in self.probed_state_actions:
+                    return a
+            # 2. If ego is known, navigate toward an unclassified token, OR an uncollected item when plan blocked,
+            #    OR an interior barrier token while holding an item (to discover locked doors)!
+            if self.ego_token is not None and self.action_vec:
+                ep = self._find_token(cur_g, self.ego_token)
+                if ep:
+                    er, ec = ep[0]
+                    # If some action vector is still unknown because we were cornered, step to an interior empty cell first!
+                    missing_vecs = [a for a in actions if a not in self.action_vec and a not in self.known_noop_actions]
+                    if missing_vecs:
+                        for a, (dr, dc) in self.action_vec.items():
+                            nr, nc = er + dr, ec + dc
+                            if 0 <= nr < h and 0 <= nc < w and cur_g[nr][nc] == self.bg_token:
+                                if (gh, a) not in self.probed_state_actions:
+                                    return a
+                    unknown_pts: List[Tuple[int, int]] = []
+                    for r in range(h):
+                        for c in range(w):
+                            v = cur_g[r][c]
+                            if v == self.bg_token or v == self.ego_token:
+                                continue
+                            if (
+                                v not in self.wall_tokens
+                                and v not in self.pushable_tokens
+                                and v not in self.collectible_tokens
+                                and v not in self.door_unlock_map
+                                and v not in self.hazard_tokens
+                            ):
+                                unknown_pts.append((r, c))
+                            elif v in self.collectible_tokens and v not in holding:
+                                unknown_pts.append((r, c))
+                            elif v in self.wall_tokens and holding:
+                                if 0 < r < h - 1 and 0 < c < w - 1:
+                                    # Lifted token re-probe: only need to re-test each distinct barrier token ONCE per holding set!
+                                    if (0, f"__tok_{v!r}_{sorted(holding, key=str)!r}") not in self.probed_state_actions:
+                                        unknown_pts.append((r, c))
+                    if unknown_pts:
+                        # Prefer non-wall unknown/collectible before interior wall re-probes, and rarer barrier tokens first
+                        tok_counts: Dict[Any, int] = {}
+                        for rr in range(h):
+                            for cc in range(w):
+                                tv = cur_g[rr][cc]
+                                tok_counts[tv] = tok_counts.get(tv, 0) + 1
+                        unknown_pts.sort(
+                            key=lambda pt: (
+                                1 if cur_g[pt[0]][pt[1]] in self.wall_tokens else 0,
+                                tok_counts.get(cur_g[pt[0]][pt[1]], 999),
+                                abs(pt[0] - er) + abs(pt[1] - ec),
+                            )
+                        )
+                        from collections import deque as _dq
+                        walls = self._static_walls(cur_g) | self._static_hazards(cur_g)
+                        for tr, tc in unknown_pts[:8]:
+                            for a, (dr, dc) in self.action_vec.items():
+                                if (er + dr, ec + dc) == (tr, tc):
+                                    tv = cur_g[tr][tc]
+                                    if tv in self.wall_tokens and holding:
+                                        self.probed_state_actions.add((0, f"__tok_{tv!r}_{sorted(holding, key=str)!r}"))
+                                    return a
+                            q = _dq([((er, ec), [])])
+                            vis = {(er, ec)}
+                            while q:
+                                (cr, cc), pth = q.popleft()
+                                for a, (dr, dc) in self.action_vec.items():
+                                    nr, nc = cr + dr, cc + dc
+                                    if (nr, nc) == (tr, tc):
+                                        return pth[0] if pth else a
+                                    if 0 <= nr < h and 0 <= nc < w and (nr, nc) not in vis and (nr, nc) not in walls:
+                                        if cur_g[nr][nc] == self.bg_token or cur_g[nr][nc] in self.collectible_tokens:
+                                            vis.add((nr, nc))
+                                            q.append(((nr, nc), pth + [a]))
+            # 3. Prefer any action not yet tried from this state, else round-robin among valid moves
+            cand_a = [a for a in actions if a in self.action_vec] or actions
+            for a in cand_a:
+                if (gh, a) not in self.probed_state_actions:
+                    return a
+            return cand_a[steps % len(cand_a)]
+
+        # Also check if a box got pushed into an unrecoverable corner during exploration
+        def _any_box_deadlocked() -> bool:
+            if not goals or not self.pushable_tokens:
+                return False
+            walls = self._static_walls(cur_g)
+            gcoords = set(goals.values())
+            for r in range(h):
+                for c in range(w):
+                    v = cur_g[r][c]
+                    if v in self.pushable_tokens and v in goals:
+                        if self._is_box_corner_deadlock(r, c, h, w, walls, gcoords):
+                            return True
+            return False
+
+        while steps < max_steps:
+            if not plan_queue and goals and self.ego_token is not None and len(self.action_vec) >= 2:
+                # Only compute full A* plan when all non-ego goal tokens are already classified as pushable (or ego goal)
+                need_push_probe = any(
+                    gtok != self.ego_token and gtok not in self.pushable_tokens for gtok in goals
+                )
+                if not need_push_probe:
+                    if _any_box_deadlocked() and reset_fn is not None and resets_used < max_resets:
+                        _do_reset()
+                    p = self.plan_astar(cur_g, goals, holding=holding, max_expansions=max_expansions)
+                    plans_computed += 1
+                    if p:
+                        plan_queue = list(p)
+                    elif p is None and _any_box_deadlocked() and reset_fn is not None and resets_used < max_resets:
+                        _do_reset()
+                        continue
+
+            using_plan = bool(plan_queue)
+            act = plan_queue.pop(0) if using_plan else _active_explore_action()
+            if act is None:
+                break
+
+            # Predict before moving (Tufa/OPINE-World emulator check!)
+            pred_state = None
+            if using_plan:
+                fs = self._extract_factored_state(cur_g, holding)
+                if fs is not None:
+                    pred_state, _ = self.predict_factored(
+                        fs, act, h=h, w=w, walls=self._static_walls(cur_g), hazards=self._static_hazards(cur_g)
+                    )
+
+            nxt_raw, done, info = env_step(act)
+            steps += 1
+            history.append(act)
+            nxt_g = self._canon(nxt_raw)
+            out_s = str((info or {}).get("outcome") or ("level_complete" if done else "running"))
+            sc_v = float((info or {}).get("score") or (1.0 if done else 0.0))
+            _, got_item = self.observe(cur_g, act, nxt_g, outcome=out_s, holding=holding, step=steps, attempt=attempt, score=sc_v)
+            if got_item is not None:
+                holding = holding | {got_item}
+            cur_g = nxt_g
+
+            if done or out_s == "level_complete":
+                return {
+                    "solved": True,
+                    "solver": "factorized_strips_plus_astar",
+                    "steps": steps,
+                    "resets_used": resets_used,
+                    "plans_computed": plans_computed,
+                    "emulator_mismatches": emulator_mismatches,
+                    "schema_revisions": self.schema_revisions,
+                    "schemas": self.export_schemas(),
+                    "log_entries": len(self.log.entries),
+                    "actions_taken": history,
+                    "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+                    "weights": 0,
+                }
+
+            if out_s == "game_over":
+                emulator_mismatches += int(using_plan)
+                _do_reset()
+                continue
+
+            if using_plan and pred_state is not None:
+                actual_fs = self._extract_factored_state(cur_g, holding)
+                if actual_fs != pred_state:
+                    emulator_mismatches += 1
+                    plan_queue = []  # Replan immediately using revised lifted schema!
+
+        return {
+            "solved": False,
+            "solver": "factorized_strips_plus_astar",
+            "steps": steps,
+            "resets_used": resets_used,
+            "plans_computed": plans_computed,
+            "emulator_mismatches": emulator_mismatches,
+            "schema_revisions": self.schema_revisions,
+            "schemas": self.export_schemas(),
+            "log_entries": len(self.log.entries),
+            "actions_taken": history,
+            "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+            "weights": 0,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Phase AP2: Live Trace-Driven Guard Synthesis via excavated
+# `canonical/swe_kernel/distinction_creation_v1.py` (937L, re=0, 0 weights).
+# Discovers minimal conjunctive Boolean guards across numeric, string, bool,
+# None, collection-length, pairwise difference, and containment features,
+# supporting BOTH early `return <expected>` AND `raise <ExcType>()` guards.
+# ---------------------------------------------------------------------------
+
+def _extract_test_expected_outcome(test_src: str, func_name: str) -> Optional[Tuple[str, str]]:
+    """Derive a generic early-exit outcome (`('return', repr)` or `('raise', ExcName)`) from a failing test AST."""
+    try:
+        t = ast.parse(test_src)
+    except SyntaxError:
+        return None
+    for node in ast.walk(t):
+        # 1. `assert fn(...) == <const>` or `assert fn(...) is <const>`
+        if isinstance(node, ast.Assert) and isinstance(node.test, ast.Compare) and len(node.test.ops) == 1:
+            op = node.test.ops[0]
+            lhs, rhs = node.test.left, node.test.comparators[0]
+            if isinstance(op, (ast.Eq, ast.Is)):
+                if isinstance(lhs, ast.Call) and isinstance(lhs.func, ast.Name) and lhs.func.id == func_name:
+                    try:
+                        val = ast.literal_eval(rhs)
+                        return ("return", repr(val))
+                    except Exception:
+                        pass
+                if isinstance(rhs, ast.Call) and isinstance(rhs.func, ast.Name) and rhs.func.id == func_name:
+                    try:
+                        val = ast.literal_eval(lhs)
+                        return ("return", repr(val))
+                    except Exception:
+                        pass
+        # 2. `try: fn(...) except ExcType:`
+        if isinstance(node, ast.Try) and node.handlers:
+            calls_fn = any(
+                isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == func_name
+                for st in node.body for n in ast.walk(st)
+            )
+            if calls_fn:
+                h0 = node.handlers[0]
+                if isinstance(h0.type, ast.Name):
+                    return ("raise", h0.type.id)
+        # 3. `with ...raises(ExcType):` / `assertRaises(ExcType)`
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("raises", "assertRaises"):
+            if node.args and isinstance(node.args[0], ast.Name):
+                return ("raise", node.args[0].id)
+    return None
+
+
+def _build_universal_trace_features(arg_map: Mapping[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str]]:
+    """Map concrete Python call arguments to universal algebraic features + Python expr strings."""
+    num_feats: Dict[str, Any] = {}
+    expr_map: Dict[str, str] = {}
+    num_exprs: List[Tuple[str, float, str]] = []
+    sized_names: List[Tuple[str, Any]] = []
+    scalar_names: List[Tuple[str, Any]] = []
+
+    for pname in sorted(arg_map.keys()):
+        if not pname.isidentifier() or pname.startswith("__"):
+            continue
+        val = arg_map[pname]
+        # Nullability
+        nk = f"__is_none__{pname}"
+        num_feats[nk] = 1 if val is None else 0
+        expr_map[nk] = f"({pname} is None)"
+        if isinstance(val, bool):
+            bk = f"__bool__{pname}"
+            num_feats[bk] = 1 if val else 0
+            expr_map[bk] = f"bool({pname})"
+            scalar_names.append((pname, val))
+        elif isinstance(val, (int, float)):
+            num_feats[pname] = val
+            expr_map[pname] = pname
+            num_exprs.append((pname, float(val), pname))
+            scalar_names.append((pname, val))
+        elif isinstance(val, str):
+            lk = f"__len__{pname}"
+            num_feats[lk] = len(val)
+            expr_map[lk] = f"len({pname})"
+            num_exprs.append((lk, float(len(val)), f"len({pname})"))
+            scalar_names.append((pname, val))
+        elif isinstance(val, (list, tuple, dict, set, frozenset)):
+            lk = f"__len__{pname}"
+            num_feats[lk] = len(val)
+            expr_map[lk] = f"len({pname})"
+            num_exprs.append((lk, float(len(val)), f"len({pname})"))
+            sized_names.append((pname, val))
+
+    # Pairwise numeric/length differences: captures `len(items) >= cap`, `a <= b`, `x > limit`
+    if len(num_exprs) <= 8:
+        for i in range(len(num_exprs)):
+            k1, v1, e1 = num_exprs[i]
+            for j in range(i + 1, len(num_exprs)):
+                k2, v2, e2 = num_exprs[j]
+                dk = f"__diff__{k1}__vs__{k2}"
+                dv = v1 - v2
+                num_feats[dk] = int(dv) if dv == int(dv) else dv
+                expr_map[dk] = f"({e1} - {e2})"
+
+    # Pairwise container membership: captures `k not in cfg`, `x in allowed`
+    for sname, sval in scalar_names[:6]:
+        for cname, cval in sized_names[:6]:
+            try:
+                inside = sval in cval
+            except TypeError:
+                continue
+            ik = f"__in__{sname}__in__{cname}"
+            num_feats[ik] = 1 if inside else 0
+            expr_map[ik] = f"({sname} in {cname})"
+
+    return num_feats, expr_map
+
+
+_DC_OP_TO_PY = {"lt": "<", "le": "<=", "gt": ">", "ge": ">=", "eq": "==", "ne": "!="}
+
+
+def _render_dc_guard_py(guard_obj: Mapping[str, Any], expr_map: Mapping[str, str]) -> Optional[str]:
+    atoms = guard_obj.get("atoms") or []
+    parts: List[str] = []
+    for at in atoms:
+        feat = str(at.get("feature") or "")
+        op = _DC_OP_TO_PY.get(str(at.get("op") or ""))
+        rhs = at.get("operand")
+        if not feat or op is None:
+            return None
+        py_e = expr_map.get(feat, feat)
+        # Clean idiomatic Python for boolean indicator features
+        if feat.startswith(("__is_none__", "__in__", "__bool__")):
+            if (op == "==" and rhs == 1) or (op == ">" and rhs == 0) or (op == ">=" and rhs == 1):
+                parts.append(py_e)
+                continue
+            if (op == "==" and rhs == 0) or (op == "<" and rhs == 1) or (op == "<=" and rhs == 0):
+                parts.append(f"(not {py_e})")
+                continue
+        if feat.startswith("__diff__") and rhs == 0 and py_e.startswith("(") and " - " in py_e and py_e.endswith(")"):
+            lhs_e, rhs_e = py_e[1:-1].split(" - ", 1)
+            parts.append(f"({lhs_e} {op} {rhs_e})")
+            continue
+        parts.append(f"({py_e} {op} {rhs!r})")
+    return " and ".join(parts) if parts else None
+
+
+def synthesise_dynamic_trace_guard(
+    source: str,
+    test_cases: Sequence[str],
+    *,
+    max_terms: int = 3,
+    max_candidates: int = 10,
+) -> List[Dict[str, Any]]:
+    """Synthesize minimal conjunctive early-exit guards from live pass/fail test traces.
+
+    Excavates `canonical.swe_kernel.distinction_creation_v1.synthesise_guard` (re=0, 0 weights)
+    and extends it with string/bool equality partitioning + exception-raising test extraction.
+    """
+    import sys as _sys
+    from canonical.swe_kernel.distinction_creation_v1 import synthesise_guard as _dc_synth
+
+    try:
+        base_tree = ast.parse(source)
+        src_co = compile(source, "<ap2_guard_src>", "exec")
+    except SyntaxError:
+        return []
+
+    top_funcs = {n.name: n for n in base_tree.body if isinstance(n, ast.FunctionDef)}
+    if not top_funcs:
+        return []
+
+    # Collect per-function passing vs failing call snapshots + failing test outcomes
+    pass_snaps: Dict[str, List[Dict[str, Any]]] = {fn: [] for fn in top_funcs}
+    fail_snaps: Dict[str, List[Tuple[Dict[str, Any], Optional[Tuple[str, str]]]]] = {fn: [] for fn in top_funcs}
+
+    for tc in test_cases:
+        try:
+            tco = compile(tc, "<ap2_guard_t>", "exec")
+        except SyntaxError:
+            continue
+        ns: Dict[str, Any] = {}
+        try:
+            exec(src_co, ns, ns)
+        except Exception:
+            return []
+        captured: List[Tuple[str, Dict[str, Any]]] = []
+        prev = _sys.gettrace()
+
+        def _tracer(frame: Any, event: str, arg: Any) -> Any:
+            if event == "call" and frame.f_code.co_filename == "<ap2_guard_src>":
+                fn = frame.f_code.co_name
+                if fn in top_funcs and len(captured) < 16:
+                    arg_names = frame.f_code.co_varnames[: frame.f_code.co_argcount]
+                    snap = {an: frame.f_locals.get(an) for an in arg_names if an in frame.f_locals}
+                    captured.append((fn, snap))
+            return None
+
+        passed = True
+        _sys.settrace(_tracer)
+        try:
+            exec(tco, ns, ns)
+        except Exception:
+            passed = False
+        finally:
+            _sys.settrace(prev)
+
+        for fn, snap in captured:
+            if passed:
+                pass_snaps[fn].append(snap)
+            else:
+                out_spec = _extract_test_expected_outcome(tc, fn)
+                fail_snaps[fn].append((snap, out_spec))
+
+    candidates: List[Dict[str, Any]] = []
+    seen_guards: set[Tuple[str, str, str]] = set()
+
+    for fn, f_entries in fail_snaps.items():
+        if not f_entries or not pass_snaps.get(fn):
+            continue
+        # Group failing calls by requested early-exit outcome (e.g. `return 'deny'` or `raise ValueError`)
+        by_out: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        for snap, out_spec in f_entries:
+            if out_spec is not None:
+                by_out.setdefault(out_spec, []).append(snap)
+        if not by_out:
+            continue
+
+        p_list = pass_snaps[fn]
+        fnode = top_funcs[fn]
+        for (okind, oval), flist in by_out.items():
+            # Build shared feature dicts & expr maps
+            expr_map: Dict[str, str] = {}
+            f_feats: List[Dict[str, Any]] = []
+            p_feats: List[Dict[str, Any]] = []
+            for s in flist:
+                fd, em = _build_universal_trace_features(s)
+                f_feats.append(fd)
+                expr_map.update(em)
+            for s in p_list:
+                pd, em = _build_universal_trace_features(s)
+                p_feats.append(pd)
+                expr_map.update(em)
+
+            guard_exprs: List[Tuple[str, List[Dict[str, Any]]]] = []
+            # 1. Direct numeric/null/len/diff/membership distinction via `distinction_creation_v1`
+            res_dc = _dc_synth(f_feats, p_feats, max_terms=max_terms)
+            if res_dc.get("status") == "PASS__GUARD_SYNTHESISED" and res_dc.get("guard"):
+                g_py = _render_dc_guard_py(res_dc["guard"], expr_map)
+                if g_py:
+                    guard_exprs.append((g_py, list(res_dc.get("next_probes") or [])))
+                for alt in (res_dc.get("alternatives") or [])[:2]:
+                    ag = _render_dc_guard_py(alt, expr_map)
+                    if ag and ag != g_py:
+                        guard_exprs.append((ag, []))
+
+            # 2. Symbolic categorical (str / bool) equality partition + `distinction_creation_v1` residual split
+            cat_atoms: List[Tuple[str, Any, str]] = []
+            common_keys = sorted(set(flist[0].keys()))
+            for k in common_keys:
+                fvals = [s.get(k) for s in flist]
+                if all(isinstance(v, (str, bool)) for v in fvals) and len(set(fvals)) == 1:
+                    cv = fvals[0]
+                    atom_py = f"({k} is {cv!r})" if isinstance(cv, bool) else f"({k} == {cv!r})"
+                    cat_atoms.append((k, cv, atom_py))
+
+            if cat_atoms:
+                # Single & 2-atom categorical conjunctions
+                for i in range(len(cat_atoms)):
+                    k1, v1, e1 = cat_atoms[i]
+                    rem_p = [p_feats[pi] for pi, ps in enumerate(p_list) if ps.get(k1) == v1]
+                    if not rem_p:
+                        guard_exprs.append((e1, []))
+                    else:
+                        sub = _dc_synth(f_feats, rem_p, max_terms=max(1, max_terms - 1))
+                        if sub.get("status") == "PASS__GUARD_SYNTHESISED" and sub.get("guard"):
+                            sg = _render_dc_guard_py(sub["guard"], expr_map)
+                            if sg:
+                                guard_exprs.append((f"{e1} and {sg}", list(sub.get("next_probes") or [])))
+                        for j in range(i + 1, len(cat_atoms)):
+                            k2, v2, e2 = cat_atoms[j]
+                            rem_p2 = [
+                                p_feats[pi] for pi, ps in enumerate(p_list)
+                                if ps.get(k1) == v1 and ps.get(k2) == v2
+                            ]
+                            if not rem_p2:
+                                guard_exprs.append((f"{e1} and {e2}", []))
+                            else:
+                                sub2 = _dc_synth(f_feats, rem_p2, max_terms=1)
+                                if sub2.get("status") == "PASS__GUARD_SYNTHESISED" and sub2.get("guard"):
+                                    sg2 = _render_dc_guard_py(sub2["guard"], expr_map)
+                                    if sg2:
+                                        guard_exprs.append((f"{e1} and {e2} and {sg2}", list(sub2.get("next_probes") or [])))
+
+            action_py = f"return {oval}" if okind == "return" else f"raise {oval}('guard_violation')"
+            for g_py, probes in guard_exprs:
+                sig = (fn, g_py, action_py)
+                if sig in seen_guards:
+                    continue
+                seen_guards.add(sig)
+                try:
+                    dup = ast.parse(source)
+                    g_stmt = ast.parse(f"if {g_py}:\n    {action_py}").body[0]
+                    for dn in dup.body:
+                        if isinstance(dn, ast.FunctionDef) and dn.name == fn:
+                            ins_i = (
+                                1
+                                if (
+                                    dn.body
+                                    and isinstance(dn.body[0], ast.Expr)
+                                    and isinstance(dn.body[0].value, ast.Constant)
+                                    and isinstance(dn.body[0].value.value, str)
+                                )
+                                else 0
+                            )
+                            dn.body.insert(ins_i, g_stmt)
+                            break
+                    ast.fix_missing_locations(dup)
+                    psrc = ast.unparse(dup) + "\n"
+                except Exception:
+                    continue
+                candidates.append({
+                    "function": fn,
+                    "fault_line": int(fnode.lineno),
+                    "guard_expr": g_py,
+                    "action_stmt": action_py,
+                    "patched_source": psrc,
+                    "next_probes": probes,
+                })
+                if len(candidates) >= max_candidates:
+                    return candidates
+    return candidates
+
+
+
 
 
 

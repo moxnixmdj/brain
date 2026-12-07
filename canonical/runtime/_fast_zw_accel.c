@@ -1303,3 +1303,95 @@ int32_t ast_shingle_jaccard_topk_u64(
     }
     return k_found;
 }
+
+/* =========================================================================
+ * Phase AP3: Single-pass C99 Post-Order Tree Stats + Heavy Child + Merkle
+ * Hash-Consing (Bille/Lohrey-Reh-Sieber Top-DAG & E-Stitch accelerator).
+ * ========================================================================= */
+static inline uint64_t _ap_splitmix64(uint64_t x) {
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+int32_t top_dag_count_dups_u64(
+    const uint64_t *hashes,
+    int32_t n,
+    int32_t *out_unique_ids
+) {
+    if (!hashes || n <= 0) return 0;
+    size_t cap = 16;
+    size_t need = (size_t)n * 2;
+    while (cap < need) cap <<= 1;
+    uint64_t *keys = (uint64_t *)calloc(cap, sizeof(uint64_t));
+    int32_t *vals = (int32_t *)malloc(cap * sizeof(int32_t));
+    if (!keys || !vals) {
+        free(keys);
+        free(vals);
+        return -1;
+    }
+    for (size_t i = 0; i < cap; i++) vals[i] = -1;
+    size_t mask = cap - 1;
+    int32_t next_id = 0;
+    for (int32_t i = 0; i < n; i++) {
+        uint64_t h = hashes[i];
+        if (h == 0) h = 0x517cc1b727220a95ULL;
+        size_t slot = (size_t)_ap_splitmix64(h) & mask;
+        while (vals[slot] != -1 && keys[slot] != h) {
+            slot = (slot + 1) & mask;
+        }
+        if (vals[slot] == -1) {
+            keys[slot] = h;
+            vals[slot] = next_id++;
+        }
+        if (out_unique_ids) out_unique_ids[i] = vals[slot];
+    }
+    free(keys);
+    free(vals);
+    return next_id;
+}
+
+int32_t tree_stats_merkle_i32(
+    const uint64_t *labels,
+    const int32_t *ch_off,
+    const int32_t *children,
+    int32_t n_nodes,
+    int32_t *out_size,
+    int32_t *out_height,
+    int32_t *out_heavy,
+    uint64_t *out_hash,
+    int32_t *out_unique_ids
+) {
+    if (!labels || !ch_off || n_nodes <= 0 || !out_size || !out_height || !out_heavy || !out_hash) {
+        return 0;
+    }
+    for (int32_t i = 0; i < n_nodes; i++) {
+        int32_t lo = ch_off[i];
+        int32_t hi = ch_off[i + 1];
+        int32_t arity = hi - lo;
+        int32_t sz = 1;
+        int32_t max_h = 0;
+        int32_t best_sz = -1;
+        int32_t best_k = -1;
+        uint64_t h = _ap_splitmix64(labels[i] ^ ((uint64_t)(uint32_t)arity * 0x9e3779b97f4a7c15ULL));
+        for (int32_t k = 0; k < arity; k++) {
+            int32_t cid = children[lo + k];
+            if (cid < 0 || cid >= i) continue;
+            int32_t csz = out_size[cid];
+            int32_t ch = out_height[cid];
+            sz += csz;
+            if (ch > max_h) max_h = ch;
+            if (csz > best_sz) {
+                best_sz = csz;
+                best_k = k;
+            }
+            h = _ap_splitmix64(h ^ (out_hash[cid] + 0x9e3779b97f4a7c15ULL + (uint64_t)(uint32_t)k));
+        }
+        out_size[i] = sz;
+        out_height[i] = max_h + 1;
+        out_heavy[i] = best_k;
+        out_hash[i] = h;
+    }
+    return top_dag_count_dups_u64(out_hash, n_nodes, out_unique_ids);
+}

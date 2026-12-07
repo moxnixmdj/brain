@@ -180,6 +180,17 @@ def get_c_accel() -> Optional[ctypes.CDLL]:
                     i32p, f64p,
                 ]
                 lib.ast_shingle_jaccard_topk_u64.restype = ctypes.c_int32
+            if hasattr(lib, "top_dag_count_dups_u64"):
+                u64p = ctypes.POINTER(ctypes.c_uint64)
+                lib.top_dag_count_dups_u64.argtypes = [u64p, ctypes.c_int32, i32p]
+                lib.top_dag_count_dups_u64.restype = ctypes.c_int32
+            if hasattr(lib, "tree_stats_merkle_i32"):
+                u64p = ctypes.POINTER(ctypes.c_uint64)
+                lib.tree_stats_merkle_i32.argtypes = [
+                    u64p, i32p, i32p, ctypes.c_int32,
+                    i32p, i32p, i32p, u64p, i32p,
+                ]
+                lib.tree_stats_merkle_i32.restype = ctypes.c_int32
         _LIB_CACHE = lib
     except Exception:
         _LIB_CACHE = None
@@ -4953,3 +4964,169 @@ def repair_slp_expand(slp: Mapping[str, Any]) -> Any:
     if kind == "str":
         return "".join(out)
     return out
+
+
+def _py_splitmix64(x: int) -> int:
+    x = (x + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return (x ^ (x >> 31)) & 0xFFFFFFFFFFFFFFFF
+
+
+def fast_tree_stats_merkle(
+    labels_u64: Sequence[int],
+    ch_off: Sequence[int],
+    children: Sequence[int],
+    *,
+    force_python: bool = False,
+) -> Dict[str, Any]:
+    """Phase AP3: Single-pass post-order subtree size, height, heavy-child & Merkle hash-consing.
+
+    Accelerated by C99 `tree_stats_merkle_i32` in `_fast_zw_accel.c` with bit-identical pure-Python fallback.
+    """
+    import time as _time
+
+    t0 = _time.perf_counter()
+    n = len(labels_u64)
+    if n == 0:
+        return {
+            "n_nodes": 0, "unique_nodes": 0, "root_height": 0, "root_size": 0,
+            "node_ratio": 1.0, "backend": "empty", "elapsed_ms": 0.0,
+            "sizes": [], "heights": [], "heavy": [], "hashes": [], "unique_ids": [],
+        }
+
+    lib = None if force_python else get_c_accel()
+    if lib is not None and hasattr(lib, "tree_stats_merkle_i32"):
+        import array as _arr
+
+        lab_a = _arr.array("Q", (int(x) & 0xFFFFFFFFFFFFFFFF for x in labels_u64))
+        off_a = _arr.array("i", ch_off)
+        ch_a = _arr.array("i", children) if children else _arr.array("i", [0])
+        out_sz = _arr.array("i", [0]) * n
+        out_h = _arr.array("i", [0]) * n
+        out_hv = _arr.array("i", [0]) * n
+        out_hs = _arr.array("Q", [0]) * n
+        out_uid = _arr.array("i", [0]) * n
+        t_c = _time.perf_counter()
+        uniq = int(lib.tree_stats_merkle_i32(
+            ctypes.cast(lab_a.buffer_info()[0], ctypes.POINTER(ctypes.c_uint64)),
+            ctypes.cast(off_a.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+            ctypes.cast(ch_a.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+            n,
+            ctypes.cast(out_sz.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+            ctypes.cast(out_h.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+            ctypes.cast(out_hv.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+            ctypes.cast(out_hs.buffer_info()[0], ctypes.POINTER(ctypes.c_uint64)),
+            ctypes.cast(out_uid.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+        ))
+        c_ms = (_time.perf_counter() - t_c) * 1000.0
+        if uniq >= 0:
+            return {
+                "n_nodes": n,
+                "unique_nodes": uniq,
+                "root_height": int(out_h[n - 1]),
+                "root_size": int(out_sz[n - 1]),
+                "node_ratio": round(n / max(1, uniq), 3),
+                "backend": "c99_merkle",
+                "kernel_ms": round(c_ms, 3),
+                "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+                "sizes": out_sz,
+                "heights": out_h,
+                "heavy": out_hv,
+                "hashes": out_hs,
+                "unique_ids": out_uid,
+            }
+
+    sizes = [0] * n
+    heights = [0] * n
+    heavy = [-1] * n
+    hashes = [0] * n
+    t_p = _time.perf_counter()
+    for i in range(n):
+        lo = ch_off[i]
+        hi = ch_off[i + 1]
+        arity = hi - lo
+        sz = 1
+        max_h = 0
+        best_sz = -1
+        best_k = -1
+        h = _py_splitmix64((int(labels_u64[i]) & 0xFFFFFFFFFFFFFFFF) ^ ((arity * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF))
+        for k in range(arity):
+            cid = children[lo + k]
+            if cid < 0 or cid >= i:
+                continue
+            csz = sizes[cid]
+            ch = heights[cid]
+            sz += csz
+            if ch > max_h:
+                max_h = ch
+            if csz > best_sz:
+                best_sz = csz
+                best_k = k
+            h = _py_splitmix64(h ^ ((hashes[cid] + 0x9E3779B97F4A7C15 + k) & 0xFFFFFFFFFFFFFFFF))
+        sizes[i] = sz
+        heights[i] = max_h + 1
+        heavy[i] = best_k
+        hashes[i] = h
+    seen: Dict[int, int] = {}
+    uids = [0] * n
+    for i, hv in enumerate(hashes):
+        hk = 0x517CC1B727220A95 if hv == 0 else hv
+        uid = seen.get(hk)
+        if uid is None:
+            uid = len(seen)
+            seen[hk] = uid
+        uids[i] = uid
+    p_ms = (_time.perf_counter() - t_p) * 1000.0
+    uniq = len(seen)
+    return {
+        "n_nodes": n,
+        "unique_nodes": uniq,
+        "root_height": heights[n - 1],
+        "root_size": sizes[n - 1],
+        "node_ratio": round(n / max(1, uniq), 3),
+        "backend": "python_merkle",
+        "kernel_ms": round(p_ms, 3),
+        "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+        "sizes": sizes,
+        "heights": heights,
+        "heavy": heavy,
+        "hashes": hashes,
+        "unique_ids": uids,
+    }
+
+
+def flatten_tuple_tree_postorder(root: Any) -> Tuple[List[int], List[int], List[int]]:
+    """Iteratively flatten a tuple tree `(label, c0, c1, ...)` into post-order flat arrays."""
+    lbl_id: Dict[Any, int] = {}
+    labels: List[int] = []
+    ch_off: List[int] = [0]
+    children: List[int] = []
+    node_idx: Dict[int, int] = {}
+    stack: List[Tuple[Any, bool]] = [(root, False)]
+    while stack:
+        nd, done = stack.pop()
+        if not done:
+            stack.append((nd, True))
+            if isinstance(nd, tuple) and len(nd) > 1:
+                for ch in reversed(nd[1:]):
+                    stack.append((ch, False))
+        else:
+            if isinstance(nd, tuple) and nd:
+                lbl = nd[0]
+                ch_seq = nd[1:]
+            else:
+                lbl = nd
+                ch_seq = ()
+            lid = lbl_id.get(lbl)
+            if lid is None:
+                lid = _fnv1a_64(repr(lbl).encode("utf-8", errors="replace"))
+                lbl_id[lbl] = lid
+            my_id = len(labels)
+            labels.append(lid)
+            for ch in ch_seq:
+                children.append(node_idx[id(ch)])
+            ch_off.append(len(children))
+            node_idx[id(nd)] = my_id
+    return labels, ch_off, children
+
