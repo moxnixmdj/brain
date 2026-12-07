@@ -3534,15 +3534,18 @@ class UnifiedZeroWeightCoreV1:
         traceback_text: str = "",
         top_k: int = 10,
     ) -> List[Dict[str, Any]]:
-        """4-signal zero-line multi-file SWE localization (handles zero-traceback issues)."""
-        from canonical.runtime.zero_weight_swe_v1 import RepoSymbolGraph, localize_zero_line
+        """Native zero-regex 4-signal zero-line multi-file SWE localization (handles zero-traceback issues)."""
+        from canonical.runtime._zw_swe_terminal_ui import (
+            RepoSymbolGraphNative,
+            localize_zero_line_native,
+        )
 
         graph = (
-            RepoSymbolGraph.from_files(repo_or_files)
+            RepoSymbolGraphNative.from_files(repo_or_files)
             if isinstance(repo_or_files, dict)
-            else RepoSymbolGraph.from_directory(repo_or_files)
+            else RepoSymbolGraphNative.from_directory(repo_or_files)
         )
-        return localize_zero_line(issue_text, graph, traceback_text=traceback_text, top_k=top_k)
+        return localize_zero_line_native(issue_text, graph, traceback_text=traceback_text, top_k=top_k)
 
     def create_opine_world_model(
         self,
@@ -5605,6 +5608,19 @@ class UnifiedZeroWeightCoreV1:
         return ProvenanceAGMMemory()
 
     @staticmethod
+    def induce_xtree_skills(
+        trajectories: Sequence[Sequence[str]],
+        *,
+        max_merges: int = 32,
+        min_freq: int = 2,
+    ) -> Dict[str, Any]:
+        """Phase AF3: `X-Tree` (arXiv:2609.32993) zero-LLM bottom-up hierarchical action-trajectory
+        tokenizer for continual skill discovery across SWE, TB-4.0, OSWorld, and ARC-3 (lossless)."""
+        from canonical.runtime._zw_swe_terminal_ui import induce_xtree_experience_skills
+
+        return induce_xtree_experience_skills(trajectories, max_merges=max_merges, min_freq=min_freq)
+
+    @staticmethod
     def run_terminal_repair_loop(
         cmd: Sequence[str] | str,
         *,
@@ -7568,6 +7584,7 @@ class UnifiedFutamuraAccelerationBridge:
         concept_library: Any = None,
         proposer: Optional[Callable[..., Any]] = None,
         max_pairwise: int = 120,
+        _allow_compound: bool = True,
     ) -> Dict[str, Any]:
         """Closed-loop zero-weight SWE repair:
         Symbol+assertion+Ochiai localization -> Stage 0 `instant_swe_skill_store_v1` warm replay ->
@@ -7920,9 +7937,11 @@ class UnifiedFutamuraAccelerationBridge:
             from canonical.runtime._zw_swe_terminal_ui import generate_type_coercion_wrap_patches
 
             _tmsg, _tlines = _type_err_info
-            for _tmode, _tsrc, _tln in generate_type_coercion_wrap_patches(
+            _t_cands = generate_type_coercion_wrap_patches(
                 source, _tmsg, _tlines, max_candidates=24
-            ):
+            )
+            _best_t_prog: Optional[Tuple[int, str, str, int]] = None
+            for _tmode, _tsrc, _tln in _t_cands:
                 tried += 1
                 if _passes(_tsrc):
                     _sk_ok = _induce_instant_skill(_tsrc, _tmode, _tln)
@@ -7934,6 +7953,45 @@ class UnifiedFutamuraAccelerationBridge:
                         "candidates_tried": tried,
                         "incremental_evals": incremental_evals,
                         "patched_source": _tsrc,
+                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                    }
+                # Phase AF1: Track best monotone partial-progress wrap for bounded 2-hunk recovery
+                if _allow_compound and len(_t_cands) > 0:
+                    try:
+                        _tp_ns = dict(_init_globals)
+                        exec(compile(_tsrc, "<af1_chk>", "exec"), _tp_ns, _tp_ns)
+                        _tp_ok = 0
+                        for _, _c_tc in compiled_tests:
+                            if _c_tc is None:
+                                continue
+                            try:
+                                exec(_c_tc, _tp_ns, _tp_ns)
+                                _tp_ok += 1
+                            except Exception:
+                                pass
+                        _gain = (_tp_ok > base_pass) or (base_load_err is not None and _tp_ok >= 0)
+                        if _gain and (_best_t_prog is None or _tp_ok > _best_t_prog[0]):
+                            _best_t_prog = (_tp_ok, _tmode, _tsrc, _tln)
+                    except Exception:
+                        pass
+            if _allow_compound and _best_t_prog is not None:
+                _, _bm, _bsrc, _bln = _best_t_prog
+                _sub_t = UnifiedFutamuraAccelerationBridge.closed_loop_swe_repair(
+                    _bsrc,
+                    test_cases,
+                    top_k_lines=min(top_k_lines, 8),
+                    base_globals=base_globals,
+                    _allow_compound=False,
+                )
+                if _sub_t.get("status") == "repaired":
+                    return {
+                        "status": "repaired",
+                        "fault_line": _bln,
+                        "repair_mode": f"ho2:{_bm}+{_sub_t.get('repair_mode', 'patch')}",
+                        "skill_induced": bool(_sub_t.get("skill_induced")),
+                        "candidates_tried": tried + int(_sub_t.get("candidates_tried", 0)),
+                        "incremental_evals": incremental_evals + int(_sub_t.get("incremental_evals", 0)),
+                        "patched_source": _sub_t["patched_source"],
                         "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                     }
 
@@ -8236,6 +8294,28 @@ class UnifiedFutamuraAccelerationBridge:
                         "candidates_tried": tried,
                         "incremental_evals": incremental_evals,
                         "patched_source": _wsrc,
+                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                    }
+
+        # Stage 1f (Phase AF2): DynaFix (arXiv:2512.24635v3) / DAIRA (arXiv:2603.22048v2)
+        # Live execution-frame same-type local identifier & object attribute substitution
+        if base_ns is not None and ranked:
+            from canonical.runtime._zw_swe_terminal_ui import generate_live_frame_ident_attr_patches
+
+            for _dmode, _dsrc, _dln in generate_live_frame_ident_attr_patches(
+                source, test_cases, ranked, base_globals=dict(_init_globals), max_candidates=32
+            ):
+                tried += 1
+                if _passes(_dsrc):
+                    _sk_ok = _induce_instant_skill(_dsrc, _dmode, _dln)
+                    return {
+                        "status": "repaired",
+                        "fault_line": _dln,
+                        "repair_mode": _dmode,
+                        "skill_induced": _sk_ok,
+                        "candidates_tried": tried,
+                        "incremental_evals": incremental_evals,
+                        "patched_source": _dsrc,
                         "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                     }
 

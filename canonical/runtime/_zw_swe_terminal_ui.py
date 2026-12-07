@@ -9586,4 +9586,791 @@ class SQLiteKnowledgeStoreNative:
         self.conn.close()
 
 
+# ---------------------------------------------------------------------------
+# Phase AF2: DynaFix (arXiv:2512.24635v3) / DAIRA (arXiv:2603.22048v2)
+#   Live Execution-Frame Same-Type Identifier & Attribute Substitution (0 regex, 0 weights)
+# ---------------------------------------------------------------------------
+
+def _type_compat_class(val: Any) -> str:
+    """Coarse runtime semantic type tag for safe live-frame variable/attribute substitution."""
+    if val is None:
+        return "none"
+    t = type(val)
+    if t is bool:
+        return "bool"
+    if t in (int, float):
+        return "num"
+    if t in (str, bytes, bytearray):
+        return t.__name__
+    if t in (list, tuple, set, frozenset, dict):
+        return t.__name__
+    if callable(val):
+        return "callable"
+    return f"obj:{t.__module__}.{t.__qualname__}"
+
+
+def _ident_overlap(a: str, b: str) -> float:
+    sa = {p for p in a.lower().split("_") if p}
+    sb = {p for p in b.lower().split("_") if p}
+    if not sa or not sb:
+        return 0.0
+    inter = len(sa & sb)
+    if inter:
+        return inter / max(len(sa), len(sb))
+    # Character prefix similarity fallback
+    pref = 0
+    for ca, cb in zip(a.lower(), b.lower()):
+        if ca == cb:
+            pref += 1
+        else:
+            break
+    return 0.5 * pref / max(len(a), len(b), 1)
+
+
+def generate_live_frame_ident_attr_patches(
+    source: str,
+    test_cases: Sequence[str],
+    fault_lines: Sequence[int],
+    *,
+    base_globals: Optional[Dict[str, Any]] = None,
+    max_candidates: int = 36,
+) -> List[Tuple[str, str, int]]:
+    """Phase AF2: Capture live `f_locals` types & object attributes at ranked `fault_lines` during
+    the first failing test (`sys.settrace`, step-capped), then emit O(1) UTF-8 byte-span spliced:
+      1. Same-type local identifier swaps (`TSSB-3M` #1 bug family: 16-18% of commits).
+      2. Same-type object attribute swaps & typo fixes (`TSSB-3M` #6: 7-8% of commits).
+      3. `obj.attr <-> local` same-type substitutions (e.g. `self.default -> default_value`).
+    """
+    import difflib as _difflib
+    import sys as _sys
+
+    try:
+        tree = ast.parse(source)
+        co = compile(source, "<dynafix_s>", "exec")
+    except SyntaxError:
+        return []
+    orig_lines = source.splitlines(keepends=True)
+    fl_list = [int(ln) for ln in fault_lines[:6] if int(ln) > 0]
+    if not fl_list:
+        return []
+    fl_set = set(fl_list)
+    fl_rank = {ln: i for i, ln in enumerate(fl_list)}
+
+    # Capture live local variable types & non-private object attribute types at fault_lines
+    line_locals: Dict[int, Dict[str, str]] = {}
+    line_obj_attrs: Dict[int, Dict[str, Dict[str, str]]] = {}
+    attr_err_hint: Optional[Tuple[int, str, str]] = None  # (line, missing_attr, type_name)
+
+    base_ns: Dict[str, Any] = dict(base_globals or {})
+    try:
+        exec(co, base_ns, base_ns)
+    except Exception:
+        return []
+
+    def _snapshot_frame(ln: int, locs: Dict[str, Any]) -> None:
+        if ln in line_locals:
+            return
+        lmap: Dict[str, str] = {}
+        amap: Dict[str, Dict[str, str]] = {}
+        for k, v in list(locs.items())[:32]:
+            if not k or k.startswith("__"):
+                continue
+            tk = _type_compat_class(v)
+            lmap[k] = tk
+            if tk.startswith("obj:"):
+                ad: Dict[str, str] = {}
+                inst_d = getattr(v, "__dict__", None)
+                if isinstance(inst_d, dict):
+                    for ak, av in list(inst_d.items())[:24]:
+                        if not ak.startswith("__") and not callable(av):
+                            ad[ak] = _type_compat_class(av)
+                else:
+                    for ak in dir(v)[:32]:
+                        if ak.startswith("_"):
+                            continue
+                        try:
+                            av = getattr(v, ak)
+                        except Exception:
+                            continue
+                        if not callable(av):
+                            ad[ak] = _type_compat_class(av)
+                if ad:
+                    amap[k] = ad
+        line_locals[ln] = lmap
+        if amap:
+            line_obj_attrs[ln] = amap
+
+    class _TraceCap(BaseException):
+        pass
+
+    for tc in test_cases:
+        try:
+            tco = compile(tc, "<dynafix_t>", "exec")
+        except SyntaxError:
+            continue
+        steps = [0]
+        prev_tr = _sys.gettrace()
+
+        def _tr(frame: Any, event: str, arg: Any) -> Any:
+            if event == "line":
+                steps[0] += 1
+                if steps[0] > 20000:
+                    raise _TraceCap()
+                if frame.f_code.co_filename == "<dynafix_s>":
+                    fln = int(frame.f_lineno)
+                    if fln in fl_set:
+                        _snapshot_frame(fln, frame.f_locals)
+            return _tr
+
+        ns_run = dict(base_ns)
+        failed = False
+        try:
+            _sys.settrace(_tr)
+            exec(tco, ns_run, ns_run)
+        except _TraceCap:
+            failed = True
+        except AttributeError as ae:
+            failed = True
+            q = _extract_single_quoted_tokens(str(ae))
+            tb = ae.__traceback__
+            last_ln = 0
+            last_locs: Optional[Dict[str, Any]] = None
+            while tb is not None:
+                if tb.tb_frame.f_code.co_filename == "<dynafix_s>":
+                    last_ln = int(tb.tb_lineno)
+                    last_locs = tb.tb_frame.f_locals
+                tb = tb.tb_next
+            if last_ln > 0 and last_locs is not None:
+                fl_set.add(last_ln)
+                fl_rank.setdefault(last_ln, -1)
+                _snapshot_frame(last_ln, last_locs)
+                if len(q) >= 2:
+                    attr_err_hint = (last_ln, q[1], q[0])
+        except Exception:
+            failed = True
+        finally:
+            _sys.settrace(prev_tr)
+        if failed and line_locals:
+            break
+
+    if not line_locals:
+        return []
+
+    scored: List[Tuple[float, str, str, int]] = []
+    seen_src: set[str] = {source}
+
+    def _push(sc: float, mode: str, ex: ast.expr, repl: str, ln: int) -> None:
+        patched = _splice_expr_utf8(orig_lines, ex, repl)
+        if patched and patched not in seen_src:
+            seen_src.add(patched)
+            scored.append((sc, mode, patched, ln))
+
+    # Avoid swapping the callee Name of a Call directly (handled by dual builtin / method swap)
+    call_funcs: set[int] = set()
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.Call):
+            call_funcs.add(id(nd.func))
+
+    for nd in ast.walk(tree):
+        ln = int(getattr(nd, "lineno", 0) or 0)
+        if ln not in line_locals:
+            continue
+        rk = fl_rank.get(ln, 5)
+        lmap = line_locals[ln]
+        amap = line_obj_attrs.get(ln, {})
+
+        # 1. Attribute swaps & AttributeError typo repair on live objects
+        if isinstance(nd, ast.Attribute) and isinstance(nd.ctx, ast.Load) and isinstance(nd.value, ast.Name):
+            obj_name = nd.value.id
+            cur_attr = nd.attr
+            attrs = amap.get(obj_name, {})
+            if attr_err_hint is not None and ln == attr_err_hint[0] and cur_attr == attr_err_hint[1]:
+                close = _difflib.get_close_matches(cur_attr, list(attrs.keys()), n=4, cutoff=0.45)
+                for ca in close:
+                    if ca != cur_attr:
+                        _push(10.0 + _ident_overlap(cur_attr, ca), "dynafix_attr_typo", nd, f"{obj_name}.{ca}", ln)
+            cur_t = attrs.get(cur_attr)
+            if cur_t is not None and id(nd) not in call_funcs:
+                for alt_a, alt_t in attrs.items():
+                    if alt_a != cur_attr and alt_t == cur_t:
+                        sc = 5.0 - 0.3 * rk + _ident_overlap(cur_attr, alt_a)
+                        _push(sc, "dynafix_attr_swap", nd, f"{obj_name}.{alt_a}", ln)
+                # 3. `self.attr` -> same-type local variable (e.g. `self.default` -> `default_value`)
+                for lv, lt in lmap.items():
+                    if lv != obj_name and lt == cur_t and lt != "callable":
+                        ov = _ident_overlap(cur_attr, lv)
+                        sc = 4.2 - 0.3 * rk + 1.5 * ov
+                        _push(sc, "dynafix_attr_to_local", nd, lv, ln)
+
+        # 2. Same-type local identifier swaps (Load context only, non-callee)
+        elif isinstance(nd, ast.Name) and isinstance(nd.ctx, ast.Load) and id(nd) not in call_funcs:
+            v = nd.id
+            vt = lmap.get(v)
+            if vt is None or vt in ("callable", "none"):
+                continue
+            for w, wt in lmap.items():
+                if w == v or wt != vt:
+                    continue
+                sc = 4.5 - 0.3 * rk + _ident_overlap(v, w)
+                _push(sc, "dynafix_ident_swap", nd, w, ln)
+
+    scored.sort(key=lambda x: (-x[0], x[3], x[1]))
+    return [(mode, psrc, ln) for _, mode, psrc, ln in scored[:max_candidates]]
+
+
+# ---------------------------------------------------------------------------
+# Phase AF3: X-Tree (arXiv:2609.32993, Oct 2026)
+#   Zero-LLM Bottom-Up Hierarchical Experience-Tree Tokenizer (SWE / TB / OSWorld / ARC)
+# ---------------------------------------------------------------------------
+
+def induce_xtree_experience_skills(
+    trajectories: Sequence[Sequence[str]],
+    *,
+    max_merges: int = 32,
+    min_freq: int = 2,
+) -> Dict[str, Any]:
+    """Deterministically tokenize recurring multi-step action spans into a hierarchical X-Tree
+    (BPE-style bottom-up merges, 0 LLM calls, 0 neural weights, 100% lossless round-trip)."""
+    seqs: List[List[str]] = [[str(tok) for tok in tr] for tr in trajectories if tr]
+    tokens_before = sum(len(s) for s in seqs)
+    if tokens_before == 0:
+        return {
+            "macros": {},
+            "macro_depths": {},
+            "encoded": [],
+            "tokens_before": 0,
+            "tokens_after": 0,
+            "compression_ratio": 1.0,
+            "max_hierarchy_depth": 0,
+            "lossless": True,
+            "weights": 0,
+            "spend_usd": 0.0,
+        }
+
+    macros: Dict[str, Tuple[str, str]] = {}
+    depths: Dict[str, int] = {}
+    freqs: Dict[str, int] = {}
+
+    for mid in range(max_merges):
+        pair_cnt: Dict[Tuple[str, str], int] = {}
+        for s in seqs:
+            i = 0
+            n = len(s)
+            while i + 1 < n:
+                pair = (s[i], s[i + 1])
+                pair_cnt[pair] = pair_cnt.get(pair, 0) + 1
+                # Non-overlapping count for identical adjacent tokens `(a, a)`
+                if s[i] == s[i + 1] and i + 2 < n and s[i + 2] == s[i]:
+                    i += 2
+                else:
+                    i += 1
+        best_pair: Optional[Tuple[str, str]] = None
+        best_f = 0
+        for pair, f in pair_cnt.items():
+            if f >= min_freq and (f > best_f or (f == best_f and (best_pair is None or pair < best_pair))):
+                best_f = f
+                best_pair = pair
+        if best_pair is None:
+            break
+        sym = f"X{mid}"
+        a, b = best_pair
+        new_seqs: List[List[str]] = []
+        actual_hits = 0
+        for s in seqs:
+            out_s: List[str] = []
+            i = 0
+            n = len(s)
+            while i < n:
+                if i + 1 < n and s[i] == a and s[i + 1] == b:
+                    out_s.append(sym)
+                    actual_hits += 1
+                    i += 2
+                else:
+                    out_s.append(s[i])
+                    i += 1
+            new_seqs.append(out_s)
+        if actual_hits < min_freq:
+            break
+        seqs = new_seqs
+        macros[sym] = (a, b)
+        depths[sym] = 1 + max(depths.get(a, 0), depths.get(b, 0))
+        freqs[sym] = actual_hits
+
+    tokens_after = sum(len(s) for s in seqs)
+    orig_clean = [[str(tok) for tok in tr] for tr in trajectories if tr]
+    lossless = all(expand_xtree_sequence(enc, macros) == orig for enc, orig in zip(seqs, orig_clean))
+    return {
+        "macros": {k: [v[0], v[1]] for k, v in macros.items()},
+        "macro_freqs": freqs,
+        "macro_depths": depths,
+        "encoded": seqs,
+        "tokens_before": tokens_before,
+        "tokens_after": tokens_after,
+        "dict_entries": len(macros),
+        "compression_ratio": round(tokens_before / max(tokens_after, 1), 4),
+        "mdl_tokens_after": tokens_after + 2 * len(macros),
+        "max_hierarchy_depth": max(depths.values(), default=0),
+        "lossless": lossless,
+        "weights": 0,
+        "spend_usd": 0.0,
+    }
+
+
+def expand_xtree_sequence(
+    encoded: Sequence[str],
+    macros: Dict[str, Sequence[str]],
+) -> List[str]:
+    """Losslessly expand an X-Tree tokenized action sequence back to primitive actions."""
+    out: List[str] = []
+    stack: List[str] = list(reversed(encoded))
+    while stack:
+        tok = stack.pop()
+        rhs = macros.get(tok)
+        if rhs is not None and len(rhs) == 2:
+            stack.append(rhs[1])
+            stack.append(rhs[0])
+        else:
+            out.append(tok)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Phase AF4: Native Zero-Regex `RepoSymbolGraphNative` + `localize_zero_line_native`
+#   (Eliminates the final `#7249` `zero_weight_swe_v1` import from `unified_zero_weight_core_v1.py`!)
+# ---------------------------------------------------------------------------
+
+_LOC_STOP_TOKENS = frozenset({
+    "the", "and", "for", "that", "this", "with", "from", "when", "then",
+    "have", "has", "not", "are", "was", "were", "will", "should", "would",
+    "could", "can", "into", "about", "after", "before", "where", "which",
+    "what", "does", "did", "been", "being", "also", "only", "just", "more",
+    "some", "any", "all", "none", "true", "false", "self", "cls", "def",
+    "class", "return", "import", "pass", "raise", "except", "try", "else",
+    "elif", "while", "break", "continue", "yield", "lambda", "assert",
+    "issue", "bug", "error", "fix", "fixed", "expected", "actual", "problem",
+})
+
+
+def _scan_py_idents_zero_regex(text: str) -> List[str]:
+    """Zero-regex scan of `[A-Za-z_][A-Za-z0-9_]*` identifiers."""
+    out: List[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            out.append(text[i:j])
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def split_ident_tokens_native(text: str) -> List[str]:
+    """Zero-regex CamelCase + snake_case identifier splitter."""
+    out: List[str] = []
+    for raw in _scan_py_idents_zero_regex(text):
+        low = raw.lower()
+        if len(low) >= 2 and low not in _LOC_STOP_TOKENS:
+            out.append(low)
+        # Split on `_` and lower/digit -> UPPER boundary
+        parts: List[str] = []
+        buf: List[str] = []
+        prev = ""
+        for ch in raw:
+            if ch == "_":
+                if buf:
+                    parts.append("".join(buf))
+                    buf.clear()
+            elif prev and (prev.islower() or prev.isdigit()) and ch.isupper():
+                if buf:
+                    parts.append("".join(buf))
+                    buf.clear()
+                buf.append(ch)
+            else:
+                buf.append(ch)
+            prev = ch
+        if buf:
+            parts.append("".join(buf))
+        if len(parts) > 1:
+            for p in parts:
+                pl = p.lower()
+                if len(pl) >= 2 and pl not in _LOC_STOP_TOKENS:
+                    out.append(pl)
+    return out
+
+
+def extract_code_mentions_native(issue_text: str) -> Tuple[set[str], set[str], List[Tuple[str, int]]]:
+    """Zero-regex extraction of `(exact_symbols, file_hints, traceback_frames)` from prose/tracebacks."""
+    tb_frames: List[Tuple[str, int]] = []
+    # Pattern 1: File "path/to/foo.py", line 123
+    needle = 'File "'
+    pos = 0
+    while True:
+        idx = issue_text.find(needle, pos)
+        if idx < 0:
+            break
+        q_end = issue_text.find('"', idx + len(needle))
+        if q_end < 0:
+            break
+        fpath = issue_text[idx + len(needle) : q_end]
+        pos = q_end + 1
+        if fpath.endswith(".py") and issue_text[q_end + 1 :].startswith(", line "):
+            d0 = q_end + 8
+            d1 = d0
+            while d1 < len(issue_text) and issue_text[d1].isdigit():
+                d1 += 1
+            if d1 > d0:
+                tb_frames.append((fpath, int(issue_text[d0:d1])))
+
+    file_hints: set[str] = set()
+    # Pattern 2: path/foo.py and path/foo.py:123
+    p_allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-\\")
+    n = len(issue_text)
+    i = 0
+    while i < n:
+        if issue_text[i] in p_allowed:
+            j = i + 1
+            while j < n and issue_text[j] in p_allowed:
+                j += 1
+            tok = issue_text[i:j].strip(".-")
+            if tok.endswith(".py") and len(tok) > 3:
+                file_hints.add(tok.replace("\\", "/"))
+                if j < n and issue_text[j] == ":":
+                    d0 = j + 1
+                    d1 = d0
+                    while d1 < n and issue_text[d1].isdigit():
+                        d1 += 1
+                    if d1 > d0:
+                        tb_frames.append((tok, int(issue_text[d0:d1])))
+            i = j
+        else:
+            i += 1
+
+    exact_syms: set[str] = set()
+    # Backticked inline code spans
+    bt_parts = issue_text.split("`")
+    for bi in range(1, len(bt_parts) - 1, 2):
+        snip = bt_parts[bi]
+        if "\n" in snip or not (2 <= len(snip) <= 120):
+            continue
+        cur_s: List[str] = []
+        for ch in snip + " ":
+            if ch.isalnum() or ch in "_.":
+                cur_s.append(ch)
+            else:
+                if cur_s:
+                    w = "".join(cur_s).strip(".")
+                    if len(w) >= 2 and (w[0].isalpha() or w[0] == "_"):
+                        exact_syms.add(w)
+                        if "." in w:
+                            for seg in w.split("."):
+                                if len(seg) >= 2:
+                                    exact_syms.add(seg)
+                    cur_s.clear()
+
+    # Dotted names, CamelCase, and snake_case outside backticks
+    cur_d: List[str] = []
+    for ch in issue_text + " ":
+        if ch.isalnum() or ch in "_.":
+            cur_d.append(ch)
+        else:
+            if cur_d:
+                w = "".join(cur_d).strip(".")
+                cur_d.clear()
+                if len(w) >= 3 and (w[0].isalpha() or w[0] == "_"):
+                    if "." in w and not w.endswith(".py"):
+                        segs = w.split(".")
+                        if all(s and (s[0].isalpha() or s[0] == "_") for s in segs):
+                            exact_syms.add(w)
+                            exact_syms.add(segs[-1])
+                    elif "_" in w and w[0].islower():
+                        exact_syms.add(w)
+                    elif w[0].isupper() and any(c.islower() for c in w) and any(c.isupper() for c in w[1:]):
+                        exact_syms.add(w)
+    return exact_syms, file_hints, tb_frames
+
+
+class RepoSymbolGraphNative:
+    """Native zero-regex multi-file Python AST symbol, call-graph, and BM25 index."""
+
+    def __init__(self) -> None:
+        from collections import Counter as _Counter, defaultdict as _dd
+
+        self.files: Dict[str, str] = {}
+        self.symbols: List[Dict[str, Any]] = []
+        self.by_name: Dict[str, List[int]] = _dd(list)
+        self.by_file: Dict[str, List[int]] = _dd(list)
+        self.imports: Dict[str, set[str]] = _dd(set)
+        self.reverse_imports: Dict[str, set[str]] = _dd(set)
+        self.callers: Dict[str, set[int]] = _dd(set)
+        self.df: Dict[str, int] = _Counter()
+        self.avg_dl: float = 1.0
+        self.all_idents: Dict[str, int] = _Counter()
+        self.all_literals: Dict[str, int] = _Counter()
+        self.file_idents: Dict[str, Dict[str, int]] = _dd(_Counter)
+        self.file_literals: Dict[str, Dict[str, int]] = _dd(_Counter)
+        self.stmt_bank: Dict[str, List[str]] = _dd(list)
+        self.suffix_index: Optional[SuffixArrayIndexNative] = None
+
+    @classmethod
+    def from_directory(cls, root: str | Path, max_files: int = 2000) -> "RepoSymbolGraphNative":
+        import os as _os
+
+        root_p = Path(root)
+        file_map: Dict[str, str] = {}
+        skip = {".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", "build", "dist"}
+        for dp, dnames, fnames in _os.walk(root_p):
+            dnames[:] = [d for d in sorted(dnames) if d not in skip]
+            for fn in sorted(fnames):
+                if not fn.endswith(".py"):
+                    continue
+                fp = Path(dp) / fn
+                rel = fp.relative_to(root_p).as_posix()
+                try:
+                    file_map[rel] = fp.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    continue
+                if len(file_map) >= max_files:
+                    break
+            if len(file_map) >= max_files:
+                break
+        return cls.from_files(file_map)
+
+    @classmethod
+    def from_files(cls, files: Dict[str, str], build_suffix: bool = False) -> "RepoSymbolGraphNative":
+        idx = cls()
+        for rel, src in files.items():
+            idx.add_file(rel, src)
+        idx.finalize(build_suffix=build_suffix)
+        return idx
+
+    def add_file(self, rel_path: str, src: str) -> None:
+        from collections import Counter as _Counter
+
+        norm = rel_path.replace("\\", "/")
+        self.files[norm] = src
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            eid = len(self.symbols)
+            self.symbols.append({
+                "file_path": norm, "qualname": norm, "name": Path(norm).stem, "kind": "module",
+                "lineno": 1, "end_lineno": max(1, src.count("\n") + 1),
+                "args": (), "calls": set(), "attrs": set(), "literals": set(),
+                "tokens": _Counter(split_ident_tokens_native(norm + " " + src)),
+            })
+            self.by_file[norm].append(eid)
+            return
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.imports[norm].add(alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                self.imports[norm].add(node.module)
+            elif isinstance(node, ast.Name):
+                self.all_idents[node.id] += 1
+                self.file_idents[norm][node.id] += 1
+            elif isinstance(node, ast.Attribute):
+                self.all_idents[node.attr] += 1
+                self.file_idents[norm][node.attr] += 1
+            elif isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float, bool)):
+                if not isinstance(node.value, str) or len(node.value) <= 64:
+                    rv = repr(node.value)
+                    self.all_literals[rv] += 1
+                    self.file_literals[norm][rv] += 1
+
+        def _visit_def(node: ast.AST, prefix: str = "") -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                kind = "class" if isinstance(node, ast.ClassDef) else ("method" if prefix else "function")
+                qn = f"{prefix}.{node.name}" if prefix else node.name
+                calls: set[str] = set()
+                attrs: set[str] = set()
+                lits: set[str] = set()
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Call):
+                        if isinstance(sub.func, ast.Name):
+                            calls.add(sub.func.id)
+                        elif isinstance(sub.func, ast.Attribute):
+                            calls.add(sub.func.attr)
+                    elif isinstance(sub, ast.Attribute):
+                        attrs.add(sub.attr)
+                    elif isinstance(sub, ast.Constant) and isinstance(sub.value, str) and len(sub.value) <= 80:
+                        lits.add(sub.value)
+                    if isinstance(sub, ast.stmt) and not isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        try:
+                            self.stmt_bank[norm].append(ast.unparse(sub))
+                        except Exception:
+                            pass
+                doc = ast.get_docstring(node) or ""
+                arg_names: Tuple[str, ...] = ()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    arg_names = tuple(a.arg for a in node.args.args + node.args.kwonlyargs)
+                bag_text = " ".join([norm, qn, doc, " ".join(arg_names), " ".join(calls), " ".join(attrs), " ".join(lits)])
+                eid = len(self.symbols)
+                self.symbols.append({
+                    "file_path": norm, "qualname": qn, "name": node.name, "kind": kind,
+                    "lineno": getattr(node, "lineno", 1),
+                    "end_lineno": getattr(node, "end_lineno", getattr(node, "lineno", 1)),
+                    "args": arg_names, "calls": calls, "attrs": attrs, "literals": lits,
+                    "tokens": _Counter(split_ident_tokens_native(bag_text)),
+                })
+                self.by_name[node.name].append(eid)
+                self.by_name[qn].append(eid)
+                self.by_file[norm].append(eid)
+                for c in calls:
+                    self.callers[c].add(eid)
+                if isinstance(node, ast.ClassDef):
+                    for child in node.body:
+                        _visit_def(child, qn)
+
+        for stmt in tree.body:
+            _visit_def(stmt)
+        if not self.by_file[norm]:
+            eid = len(self.symbols)
+            self.symbols.append({
+                "file_path": norm, "qualname": norm, "name": Path(norm).stem, "kind": "module",
+                "lineno": 1, "end_lineno": max(1, src.count("\n") + 1),
+                "args": (), "calls": set(), "attrs": set(), "literals": set(),
+                "tokens": _Counter(split_ident_tokens_native(norm + " " + src)),
+            })
+            self.by_file[norm].append(eid)
+
+    def finalize(self, build_suffix: bool = False) -> None:
+        self.df.clear()
+        total_len = 0
+        for e in self.symbols:
+            total_len += sum(e["tokens"].values())
+            for t in e["tokens"]:
+                self.df[t] += 1
+        self.avg_dl = (total_len / len(self.symbols)) if self.symbols else 1.0
+        mod_to_file: Dict[str, str] = {}
+        for fp in self.files:
+            mod = fp[:-3].replace("/", ".")
+            mod_to_file[mod] = fp
+            if mod.endswith(".__init__"):
+                mod_to_file[mod[:-9]] = fp
+            mod_to_file[Path(fp).stem] = fp
+        for fp, imps in self.imports.items():
+            for imp in imps:
+                target = mod_to_file.get(imp) or mod_to_file.get(imp.rsplit(".", 1)[-1])
+                if target and target != fp:
+                    self.reverse_imports[target].add(fp)
+        if build_suffix and self.files:
+            sa = SuffixArrayIndexNative()
+            toks_all: List[str] = []
+            for fp, src in sorted(self.files.items()):
+                toks_all.append(f"__FILE__:{fp}")
+                toks_all.extend(_scan_alnum_tokens_zero_regex(src, min_len=1))
+            sa.build(toks_all)
+            self.suffix_index = sa
+
+
+def localize_zero_line_native(
+    issue_text: str,
+    repo: RepoSymbolGraphNative,
+    traceback_text: str = "",
+    top_k: int = 10,
+) -> List[Dict[str, Any]]:
+    """Native zero-regex 4-signal multi-file localization (traceback + exact symbols + BM25 + graph)."""
+    import math as _math
+    from collections import Counter as _Counter, defaultdict as _dd
+
+    combined = f"{issue_text}\n{traceback_text}".strip()
+    exact_syms, file_hints, tb_frames = extract_code_mentions_native(combined)
+    q_toks = _Counter(split_ident_tokens_native(combined))
+    n_docs = max(1, len(repo.symbols))
+    k1, b = 1.5, 0.75
+
+    scores: Dict[int, float] = _dd(float)
+    reasons: Dict[int, List[str]] = _dd(list)
+
+    for tb_file, tb_line in tb_frames:
+        tb_norm = tb_file.replace("\\", "/")
+        for fp, eids in repo.by_file.items():
+            if tb_norm.endswith(fp) or fp.endswith(tb_norm) or Path(fp).name == Path(tb_norm).name:
+                for eid in eids:
+                    e = repo.symbols[eid]
+                    if e["lineno"] <= tb_line <= e["end_lineno"]:
+                        scores[eid] += 30.0
+                        reasons[eid].append(f"tb:{tb_line}")
+                    else:
+                        scores[eid] += 4.0
+
+    for fh in file_hints:
+        fh_name = Path(fh).name
+        for fp, eids in repo.by_file.items():
+            if fp == fh or fp.endswith(fh) or Path(fp).name == fh_name:
+                boost = 12.0 if fp.endswith(fh) else 6.0
+                for eid in eids:
+                    scores[eid] += boost
+                    reasons[eid].append(f"file:{fh_name}")
+
+    for sym in exact_syms:
+        if sym in repo.by_name:
+            hit_eids = repo.by_name[sym]
+            idf_sym = 1.0 + _math.log(1.0 + n_docs / max(1, len(hit_eids)))
+            for eid in hit_eids:
+                scores[eid] += 8.0 * idf_sym
+                reasons[eid].append(f"sym:{sym}")
+
+    for eid, e in enumerate(repo.symbols):
+        dl = sum(e["tokens"].values()) or 1
+        bm = 0.0
+        for t, qtf in q_toks.items():
+            tf = e["tokens"].get(t, 0)
+            if tf == 0:
+                continue
+            df_t = repo.df.get(t, 1)
+            idf = _math.log(1.0 + (n_docs - df_t + 0.5) / (df_t + 0.5))
+            num = tf * (k1 + 1.0)
+            den = tf + k1 * (1.0 - b + b * dl / max(1.0, repo.avg_dl))
+            bm += idf * (num / den) * (1.0 + 0.2 * min(qtf, 5))
+        if bm > 0:
+            scores[eid] += bm
+            if bm >= 3.0:
+                reasons[eid].append(f"bm25:{bm:.1f}")
+
+    seeds = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:8]
+    diffused: Dict[int, float] = _dd(float)
+    for eid, sc in seeds:
+        if sc <= 0:
+            continue
+        e = repo.symbols[eid]
+        for caller_id in repo.callers.get(e["name"], ()):
+            if caller_id != eid:
+                diffused[caller_id] += 0.22 * sc
+        for callee_name in e["calls"]:
+            for ceid in repo.by_name.get(callee_name, ())[:4]:
+                if ceid != eid:
+                    diffused[ceid] += 0.18 * sc
+    for eid, bonus in diffused.items():
+        scores[eid] += bonus
+        if bonus >= 1.5:
+            reasons[eid].append(f"graph:+{bonus:.1f}")
+
+    ranked = sorted(
+        scores.items(),
+        key=lambda kv: (-kv[1], repo.symbols[kv[0]]["file_path"], repo.symbols[kv[0]]["lineno"]),
+    )
+    out: List[Dict[str, Any]] = []
+    for eid, sc in ranked[:top_k]:
+        e = repo.symbols[eid]
+        out.append({
+            "file": e["file_path"],
+            "symbol": e["qualname"],
+            "kind": e["kind"],
+            "lineno": e["lineno"],
+            "end_lineno": e["end_lineno"],
+            "score": round(sc, 3),
+            "signals": sorted(set(reasons[eid]))[:5],
+        })
+    return out
+
+
+
 
