@@ -6855,11 +6855,76 @@ class UnifiedZeroWeightCoreV1:
         train_frac: float = 0.70,
         top_k: int = 20,
         max_eval: Optional[int] = None,
+        causal_online: bool = True,
+        use_blue_pencil: bool = True,
     ) -> Dict[str, Any]:
-        """Phase AV1: Live chronological non-circular eval on 393 real upstream diff entries."""
+        """Phase AV1 + AX1: Live chronological non-circular eval on 393 real upstream diffs."""
         from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_systematic_edit_corpus as _fn
 
-        return _fn(corpus_path, train_frac=train_frac, top_k=top_k, max_eval=max_eval)
+        return _fn(
+            corpus_path,
+            train_frac=train_frac,
+            top_k=top_k,
+            max_eval=max_eval,
+            causal_online=causal_online,
+            use_blue_pencil=use_blue_pencil,
+        )
+
+    # --- Phase AX unified loop facades (zero new standalone islands, 0-wt, 0 re.*) ---
+
+    @staticmethod
+    def run_unified_repair_pipeline(
+        source: str,
+        target_lines: Sequence[int] = (),
+        *,
+        donor_pairs: Sequence[Tuple[str, str]] = (),
+        edit_examples: Sequence[Tuple[str, str]] = (),
+        top_k: int = 20,
+        use_cmix_rerank: bool = True,
+        verify_isl_witnesses: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AX1: 4-stage unified zero-weight repair loop (ISL + dormant angelic/zipper/cegis + BluePencil + cmix)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import run_unified_repair_pipeline as _fn
+
+        return _fn(
+            source,
+            target_lines,
+            donor_pairs=donor_pairs,
+            edit_examples=edit_examples,
+            top_k=top_k,
+            use_cmix_rerank=use_cmix_rerank,
+            verify_isl_witnesses=verify_isl_witnesses,
+        )
+
+    @staticmethod
+    def evaluate_fail_to_pass_28_split(
+        corpus_path: str = "canonical/corpus/fail_to_pass_tasks_20261124_V1.json",
+        *,
+        top_k: int = 20,
+    ) -> Dict[str, Any]:
+        """Phase AX1: Aggregate-only dev(23) vs blind(5, unviewed) split on real fail-to-pass tasks."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_fail_to_pass_28_split as _fn
+
+        return _fn(corpus_path, top_k=top_k)
+
+    @staticmethod
+    def consolidate_incremental_facts(
+        chunks: Sequence[Any],
+        queries: Sequence[Any],
+        *,
+        derived_rules: Sequence[Tuple[str, Sequence[str], Any]] = (),
+    ) -> Dict[str, Any]:
+        """Phase AX3: DBSP Z-set + DAG cascade + NARS multi-hop conflict resolution & selective forgetting."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import consolidate_incremental_facts as _fn
+
+        return _fn(chunks, queries, derived_rules=derived_rules)
+
+    @staticmethod
+    def build_interactive_world_loop() -> Any:
+        """Phase AX5: Persistent cross-turn world loop (Monty + CondSAM + TwinGate + WebMCP + searchable history)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import UnifiedInteractiveWorldLoop
+
+        return UnifiedInteractiveWorldLoop()
 
     @staticmethod
     def evaluate_historical_repair_fixtures(

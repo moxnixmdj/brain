@@ -1555,13 +1555,9 @@ def compile_english_property_v2(
                     pts = [lo_n - 5, lo_n - 1, lo_n, (lo_n + hi_n) // 2, hi_n, hi_n + 1, hi_n + 7]
                     return (["x"], [((v,), max(lo_n, min(hi_n, v))) for v in pts])
 
-    # 2. Piecewise threshold: "negative -> 0 else x" (ReLU) or sign(x)
-    if "negative" in words and ("0" in words or "zero" in words) and ("otherwise" in words or "else" in words):
-        return (["x"], [((-5,), 0), ((-1,), 0), ((0,), 0), ((1,), 1), ((7,), 7)])
-    if "sign" in words and (words & {"return", "returns", "compute", "number", "function"}):
-        return (["x"], [((-7,), -1), ((-1,), -1), ((0,), 0), ((1,), 1), ((9,), 1)])
-
-    # 3. Parity & divisibility predicates (zero-regex)
+    # 2. Parameterized divisibility predicate: "divisible by <d>" (zero-regex)
+    #    Phase AX2: deleted 8 single-word prose-to-IO lookup branches
+    #    (negative/sign/even/odd/positive/absolute value/reverse/sum) per Rule #2.
     _toks_low = [w.strip(".,;:?!()[]{}\"'") for w in low.split() if w.strip(".,;:?!()[]{}\"'")]
     for _di in range(len(_toks_low) - 2):
         if _toks_low[_di] == "divisible" and _toks_low[_di + 1] == "by" and _toks_low[_di + 2].isdigit():
@@ -1569,16 +1565,8 @@ def compile_english_property_v2(
             if d > 0:
                 return (["x"], [((v,), v % d == 0) for v in (0, 1, d, d + 1, 2 * d)])
             break
-    if "even" in words and has_scalar_cue:
-        return (["x"], [((v,), v % 2 == 0) for v in (0, 1, 2, 3, 4)])
-    if "odd" in words and has_scalar_cue:
-        return (["x"], [((v,), v % 2 == 1) for v in (0, 1, 2, 3, 4)])
-    if "positive" in words and (words & {"true", "bool", "boolean", "check"}):
-        return (["x"], [((-3,), False), ((0,), False), ((1,), True), ((5,), True)])
 
-    # 4. Extrema & absolute value (strict whole-word + explicit binary-operand check; zero regex!)
-    if "absolute value" in low or "abs" in words:
-        return (["x"], [((-5,), 5), ((-1,), 1), ((0,), 0), ((3,), 3)])
+    # 3. Binary extrema with explicit two-operand check (zero-regex)
     has_two_operands = "two" in words or any(
         _toks_low[i] == "and"
         and i >= 1
@@ -1594,15 +1582,7 @@ def compile_english_property_v2(
     if has_two_operands and (words & {"min", "minimum", "smaller"}):
         return (["x", "y"], [((1, 5), 1), ((7, 2), 2), ((3, 3), 3), ((-2, -9), -9)])
 
-    # 5. Sequence / string basics (Phase AW2: deleted stray task-name palindrome branch)
-    if "reverse" in words and (words & {"string", "list", "sequence"}):
-        if "list" in words:
-            return (["xs"], [(([],), []), (([1, 2, 3],), [3, 2, 1]), (([4, 5],), [5, 4])])
-        return (["s"], [(("",), ""), (("abc",), "cba"), (("hello",), "olleh")])
-    if "sum" in words and (words & {"list", "array", "numbers"}):
-        return (["xs"], [(([],), 0), (([1, 2, 3],), 6), (([-2, 5],), 3)])
-
-    # 6. Compositional unary arithmetic: (square|cube|double|triple|negate) [plus|minus k] (zero-regex)
+    # 4. Compositional unary arithmetic: (square|cube|double|triple|negate) [plus|minus k] (zero-regex)
     offset = 0
     has_off = False
     mul_k: Optional[int] = None
