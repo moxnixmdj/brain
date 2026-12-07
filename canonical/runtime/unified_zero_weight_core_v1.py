@@ -6860,8 +6860,11 @@ class UnifiedZeroWeightCoreV1:
         use_jitrl: bool = True,
         jitrl_beta: float = 16.0,
         precision_gate: bool = False,
+        use_bipartite_getafix: bool = True,
+        edit_slots: int = 4,
+        cross_repo_only: bool = False,
     ) -> Dict[str, Any]:
-        """Phase AV1 + AX1 + AY2b: Live chronological non-circular eval on real upstream diffs."""
+        """Phase AV1 + AX1 + AY2b + AZ1: Live chronological non-circular eval on real upstream diffs."""
         from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_systematic_edit_corpus as _fn
 
         return _fn(
@@ -6874,9 +6877,12 @@ class UnifiedZeroWeightCoreV1:
             use_jitrl=use_jitrl,
             jitrl_beta=jitrl_beta,
             precision_gate=precision_gate,
+            use_bipartite_getafix=use_bipartite_getafix,
+            edit_slots=edit_slots,
+            cross_repo_only=cross_repo_only,
         )
 
-    # --- Phase AX unified loop facades (zero new standalone islands, 0-wt, 0 re.*) ---
+    # --- Phase AX/AY/AZ unified loop facades (zero new standalone islands, 0-wt, 0 re.*) ---
 
     @staticmethod
     def run_unified_repair_pipeline(
@@ -6886,11 +6892,19 @@ class UnifiedZeroWeightCoreV1:
         donor_pairs: Sequence[Tuple[str, str]] = (),
         edit_examples: Sequence[Tuple[str, str]] = (),
         instruction: str = "",
+        failing_output: str = "",
+        demand: Optional[Dict[str, Any]] = None,
+        oe_envs: Sequence[Dict[str, Any]] = (),
+        oe_targets: Sequence[Any] = (),
+        failed_patches: Sequence[str] = (),
+        evidence_checks: Sequence[Tuple[str, bool, float]] = (),
+        workspace_dir: Optional[str] = None,
+        residual_prior_fn: Any = None,
         top_k: int = 20,
         use_cmix_rerank: bool = True,
         verify_isl_witnesses: bool = False,
     ) -> Dict[str, Any]:
-        """Phase AX1 + AY2: 4-stage unified zero-weight repair loop bridging dormant swe_kernel engines + LZ78 + cmix."""
+        """Phase AX1 + AY2 + AZ2: 4-stage unified zero-weight repair loop bridging dormant swe_kernel/runtime/tools engines."""
         from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import run_unified_repair_pipeline as _fn
 
         return _fn(
@@ -6899,10 +6913,43 @@ class UnifiedZeroWeightCoreV1:
             donor_pairs=donor_pairs,
             edit_examples=edit_examples,
             instruction=instruction,
+            failing_output=failing_output,
+            demand=demand,
+            oe_envs=oe_envs,
+            oe_targets=oe_targets,
+            failed_patches=failed_patches,
+            evidence_checks=evidence_checks,
+            workspace_dir=workspace_dir,
+            residual_prior_fn=residual_prior_fn,
             top_k=top_k,
             use_cmix_rerank=use_cmix_rerank,
             verify_isl_witnesses=verify_isl_witnesses,
         )
+
+    @staticmethod
+    def iterated_width_search(
+        init_state: Any,
+        is_goal: Any,
+        successors_fn: Any,
+        *,
+        max_width: int = 2,
+        max_expansions: int = 2000,
+    ) -> Dict[str, Any]:
+        """Phase AZ3: Iterated Width IW(k) novelty-pruned factored search (Lipovetzky & Geffner)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import iterated_width_search as _fn
+
+        return _fn(init_state, is_goal, successors_fn, max_width=max_width, max_expansions=max_expansions)
+
+    @staticmethod
+    def audit_3factor_error_anatomy(
+        corpus_path: str = "canonical/tests/fixtures/systematic_edit_corpus_v1.jsonl",
+        *,
+        train_frac: float = 0.70,
+    ) -> Dict[str, Any]:
+        """Phase AZ5: Automated 3-factor P(x in G) error anatomy over chronological real-repo diffs."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import audit_3factor_error_anatomy as _fn
+
+        return _fn(corpus_path, train_frac=train_frac)
 
     @staticmethod
     def evaluate_fail_to_pass_28_split(
