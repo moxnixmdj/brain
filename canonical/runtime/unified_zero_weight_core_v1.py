@@ -1327,6 +1327,14 @@ class UnifiedZeroWeightCoreV1:
             self.ui_version_space_skills = _DVSSkillSet()
         except Exception:
             self.ui_version_space_skills = None
+        self.compile_away_stats: Dict[str, int] = {
+            "total_calls": 0,
+            "warm_skill_hits": 0,
+            "zero_weight_hits": 0,
+            "cold_proposer_calls": 0,
+            "cold_proposer_hits": 0,
+            "skills_compiled": 0,
+        }
         self.dbsp_memory: Any = None
         self.cdcl_nogoods: Any = None
         self.transfer_store: Any = None
@@ -4890,6 +4898,247 @@ class UnifiedZeroWeightCoreV1:
         }
 
     @staticmethod
+    def propose_scope_aware_repairs(
+        source: str,
+        fault_lines: Sequence[int] = (),
+        *,
+        scope_source: Optional[str] = None,
+        max_candidates: int = 80,
+    ) -> List[Dict[str, Any]]:
+        """Phase T1: Generate scope-aware algebraic AST repair candidates using surrounding
+        in-scope locals, `self.<attr>`, sibling guard atoms, and same-file string literals."""
+        from canonical.runtime._zw_swe_terminal_ui import generate_structural_ast_candidates
+
+        cands = generate_structural_ast_candidates(
+            source,
+            fault_lines,
+            scope_source=(scope_source if scope_source is not None else source),
+            max_candidates=max_candidates,
+        )
+        return [
+            {"op": op, "logit": round(float(lg), 4), "line": int(ln), "patched_source": ps}
+            for op, lg, ln, ps in cands
+        ]
+
+    @staticmethod
+    def synthesize_cogs_obsegraph(
+        examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+        *,
+        param_names: Optional[Sequence[str]] = None,
+        extra_constants: Sequence[Any] = (),
+        max_depth: int = 2,
+        max_terms: int = 1600,
+        oracle_fn: Optional[Callable[[Callable[..., Any]], Optional[Tuple[Tuple[Any, ...], Any]]]] = None,
+        max_cegis_rounds: int = 6,
+    ) -> Dict[str, Any]:
+        """Phase T2: Counterexample-Guided Observational Equivalence Graph (COGS, FMCAD 2026)
+        typed bottom-up synthesis backed by C99 `cogs_split_eclasses_u64` (0 neural weights)."""
+        from canonical.runtime._zw_accel import synthesize_cogs_obsegraph as _synth_cogs
+
+        return _synth_cogs(
+            examples,
+            param_names=param_names,
+            extra_constants=extra_constants,
+            max_depth=max_depth,
+            max_terms=max_terms,
+            oracle_fn=oracle_fn,
+            max_cegis_rounds=max_cegis_rounds,
+        )
+
+    def solve_swe_compile_away(
+        self,
+        source: str,
+        test_cases: Sequence[str],
+        *,
+        base_globals: Optional[Mapping[str, Any]] = None,
+        fm_index: Any = None,
+        entropy_threshold: float = 1.5,
+        cold_miss_proposer: Optional[Callable[[Dict[str, Any]], Sequence[str] | str | None]] = None,
+        max_candidates: int = 40,
+    ) -> Dict[str, Any]:
+        """Phase T3: Iter-5 Symbolic-First Compile-Away SWE Repair Cascade.
+
+        Strictly defaults to `cold_miss_proposer=None` ($0.00 spend, 0 network, 0 neural
+        weights, per `PROVIDER_INDEPENDENCE_POLICY.md` rule 8).
+
+        Cascade:
+          1. Stage 0 `instant_swe_skill_store_v1` warm replay (<1 ms, 0 proposer calls).
+          2. Full zero-weight `closed_loop_swe_repair` (Futamura incremental exec +
+             `sys.settrace` dynamic tracer + scope-aware AST + sibling template splice +
+             algebraic dual spans).
+          3. Nacrith-style Shannon-entropy gate (`H < entropy_threshold`) via `fm_index`.
+          4. ONLY when Layers 1-2 miss AND caller explicitly injects `cold_miss_proposer`,
+             emits a compact `KernelPath`-style concrete state-transition packet, verifies
+             every proposed patch against `test_cases`, and IMMEDIATELY compiles any passing
+             patch into `self.swe_skill_store` + `fm_index` so subsequent equivalent bugs
+             compile away to Layer 1 (<1 ms, 0 proposer calls).
+        """
+        t0 = time.perf_counter()
+        self.compile_away_stats["total_calls"] += 1
+
+        # Layers 1 + 2: instant skill store + full zero-weight repair loop
+        zw = self.closed_loop_swe_repair_instant(
+            source,
+            test_cases,
+            base_globals=base_globals,
+        )
+        status = str(zw.get("status") or "")
+        if status in ("repaired", "already_passing"):
+            is_warm = zw.get("repair_mode") == "instant_skill_store"
+            if is_warm:
+                self.compile_away_stats["warm_skill_hits"] += 1
+            else:
+                self.compile_away_stats["zero_weight_hits"] += 1
+            if zw.get("skill_induced"):
+                self.compile_away_stats["skills_compiled"] += 1
+            if fm_index is not None and status == "repaired" and zw.get("patched_source"):
+                try:
+                    fm_index.add_verified_edit(source, str(zw["patched_source"]), repo="live_zw")
+                except Exception:
+                    pass
+            return {
+                **zw,
+                "layer": "layer1_warm_skill" if is_warm else "layer2_zero_weight",
+                "proposer_calls": 0,
+                "spend_usd": 0.0,
+                "compile_away_stats": dict(self.compile_away_stats),
+            }
+
+        # Layer 3: KernelPath concrete state-transition trace + Nacrith entropy gate
+        trace_info = self.trace_state_transitions(source, test_cases, base_globals=base_globals, top_k=8)
+        ranked_lns = [int(r["line"]) for r in trace_info.get("ranked_lines", ())]
+        src_lines = source.splitlines()
+        focus_ln = ranked_lns[0] if ranked_lns else 1
+        focus_text = src_lines[focus_ln - 1] if 1 <= focus_ln <= len(src_lines) else ""
+        fm_gate: Dict[str, Any] = {
+            "entropy_bits": 99.0,
+            "confident": False,
+            "route": "cold_miss",
+            "candidates": [],
+        }
+        if fm_index is not None and focus_text.strip():
+            try:
+                fm_gate = fm_index.predict_next_shape_gated(
+                    focus_text, entropy_threshold=entropy_threshold
+                )
+            except Exception:
+                pass
+
+        # Build compact KernelPath-style packet (sliced around fault line)
+        lo = max(1, focus_ln - 20)
+        hi = min(len(src_lines), focus_ln + 20)
+        packet: Dict[str, Any] = {
+            "source": source,
+            "source_slice": "\n".join(f"{ln}: {src_lines[ln - 1]}" for ln in range(lo, hi + 1)),
+            "fault_lines": ranked_lns,
+            "focus_line": focus_ln,
+            "state_transitions": trace_info.get("state_transitions", [])[:24],
+            "fail_only_var_states": trace_info.get("fail_only_var_states", [])[:16],
+            "fm_gate": fm_gate,
+            "test_cases": list(test_cases),
+        }
+
+        # Default strict fail-closed $0 zero-weight mode when no proposer is injected
+        if cold_miss_proposer is None:
+            return {
+                **zw,
+                "layer": "layer3_cold_miss_abstained",
+                "proposer_calls": 0,
+                "spend_usd": 0.0,
+                "fm_gate": fm_gate,
+                "trace_summary": {
+                    "fault_lines": ranked_lns,
+                    "transitions": len(packet["state_transitions"]),
+                    "fail_only_var_states": len(packet["fail_only_var_states"]),
+                    "has_source_traceback": bool(trace_info.get("has_source_traceback")),
+                },
+                "compile_away_stats": dict(self.compile_away_stats),
+                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+            }
+
+        # Layer 4: Opt-in injected proposer -> EXACT verifier -> permanent 0-weight skill compile
+        self.compile_away_stats["cold_proposer_calls"] += 1
+        raw_out = cold_miss_proposer(packet)
+        if raw_out is None:
+            proposed: List[str] = []
+        elif isinstance(raw_out, str):
+            proposed = [raw_out]
+        else:
+            proposed = [str(x) for x in raw_out if isinstance(x, str)]
+
+        compiled_tests = []
+        for tc in test_cases:
+            try:
+                compiled_tests.append(compile(tc, "<ca_tc>", "exec"))
+            except SyntaxError:
+                pass
+
+        for psrc in proposed[:8]:
+            if not psrc or psrc == source:
+                continue
+            try:
+                pcode = compile(psrc, "<ca_cand>", "exec")
+            except SyntaxError:
+                continue
+            ns: Dict[str, Any] = {"__name__": "__main__"}
+            if base_globals:
+                ns.update(base_globals)
+            ok = True
+            try:
+                exec(pcode, ns, ns)
+                for ct in compiled_tests:
+                    exec(ct, dict(ns))
+            except Exception:
+                ok = False
+            if ok:
+                self.compile_away_stats["cold_proposer_hits"] += 1
+                skill_compiled = False
+                if self.swe_skill_store is not None:
+                    try:
+                        from canonical.runtime.instant_swe_skill_store_v1 import (
+                            induce_skill_from_verified_fix,
+                        )
+
+                        sk = induce_skill_from_verified_fix(
+                            self.swe_skill_store,
+                            before_source=source,
+                            after_source=psrc,
+                            failure_context={"exception_type": "AssertionError"},
+                            provenance={"origin": "compile_away_cold_proposer"},
+                        )
+                        if sk is not None:
+                            skill_compiled = True
+                            self.compile_away_stats["skills_compiled"] += 1
+                    except Exception:
+                        pass
+                if fm_index is not None:
+                    try:
+                        fm_index.add_verified_edit(source, psrc, repo="compile_away")
+                    except Exception:
+                        pass
+                return {
+                    "status": "repaired",
+                    "fault_line": focus_ln,
+                    "repair_mode": "cold_miss_proposer_verified",
+                    "layer": "layer4_cold_miss_compiled",
+                    "patched_source": psrc,
+                    "skill_induced": skill_compiled,
+                    "proposer_calls": 1,
+                    "fm_gate": fm_gate,
+                    "compile_away_stats": dict(self.compile_away_stats),
+                    "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                }
+
+        return {
+            "status": "no_patch_found",
+            "layer": "layer4_cold_miss_rejected",
+            "proposer_calls": 1,
+            "fm_gate": fm_gate,
+            "compile_away_stats": dict(self.compile_away_stats),
+            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+        }
+
+    @staticmethod
     def trace_state_transitions(
         source: str,
         test_cases: Sequence[str],
@@ -6729,7 +6978,12 @@ class UnifiedFutamuraAccelerationBridge:
                 pass
 
         raw_cands = generate_structural_ast_candidates(
-            source, ranked, donor_prior=donor_prior, transfer_store=transfer_store, max_candidates=160
+            source,
+            ranked,
+            donor_prior=donor_prior,
+            transfer_store=transfer_store,
+            scope_source=(source if len(source) <= 40000 else None),
+            max_candidates=160,
         )
         if jitrl is not None:
             raw_cands = [

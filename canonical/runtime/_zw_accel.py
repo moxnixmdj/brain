@@ -1920,6 +1920,263 @@ class COGSObsEGraph:
         return [t for _, t in hits]
 
 
+def synthesize_cogs_obsegraph(
+    examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+    *,
+    param_names: Optional[Sequence[str]] = None,
+    extra_constants: Sequence[Any] = (),
+    max_depth: int = 2,
+    max_terms: int = 1600,
+    oracle_fn: Optional[Callable[[Callable[..., Any]], Optional[Tuple[Tuple[Any, ...], Any]]]] = None,
+    max_cegis_rounds: int = 6,
+) -> Dict[str, Any]:
+    """Phase T2: Counterexample-Guided Observational Equivalence Graph (COGS, FMCAD 2026)
+    typed bottom-up program synthesizer backed by C99 `cogs_split_eclasses_u64`.
+
+    Supports `int`, `bool`, `str`, `list`, `dict` multi-argument functions + conditional
+    `body if pred else orelse` branching over synthesized boolean predicates, with zero
+    neural weights, zero hardcoded task templates, and zero regex.
+    """
+    if not examples:
+        return {"found": False, "expr": None, "eclasses": 0, "cegis_rounds": 0, "weights": 0}
+
+    import time as _time
+
+    t0 = _time.perf_counter()
+    ex_list: List[Tuple[Tuple[Any, ...], Any]] = [
+        (tuple(inp) if isinstance(inp, (tuple, list)) else (inp,), out)
+        for inp, out in examples
+    ]
+    arity = len(ex_list[0][0])
+    pnames = list(param_names) if param_names else [f"x{i}" for i in range(arity)]
+    if len(pnames) != arity:
+        pnames = [f"x{i}" for i in range(arity)]
+
+    def _ty(v: Any) -> str:
+        if isinstance(v, bool):
+            return "bool"
+        if isinstance(v, int):
+            return "int"
+        if isinstance(v, str):
+            return "str"
+        if isinstance(v, list):
+            return "list"
+        if isinstance(v, dict):
+            return "dict"
+        return "other"
+
+    def _safe_eval(fn_obj: Callable[..., Any], args: Tuple[Any, ...]) -> Tuple[bool, Any]:
+        try:
+            return True, fn_obj(*args)
+        except Exception:
+            return False, None
+
+    def _exact_match(obs: Sequence[Any], targets: Sequence[Any]) -> bool:
+        for a, b in zip(obs, targets):
+            if type(a) is not type(b) or a != b:
+                return False
+        return True
+
+    def _obs_key(ty: str, vals: Sequence[Any]) -> str:
+        return ty + ":" + repr(tuple(vals))
+
+    # Build a rich typed bank once (expr_str, ty, cost, callable)
+    bank_by_ty: Dict[str, List[Tuple[str, float, Callable[..., Any]]]] = {
+        "int": [], "bool": [], "str": [], "list": [], "dict": [], "other": []
+    }
+    seen_expr: set[str] = set()
+    seen_obs: set[str] = set()
+    cogs = COGSObsEGraph()
+
+    inputs0 = [e[0] for e in ex_list]
+    targets0 = [e[1] for e in ex_list]
+    target_ty = _ty(targets0[0])
+
+    def _register(expr: str, cost: float, fn_obj: Callable[..., Any]) -> Optional[str]:
+        if expr in seen_expr or len(cogs.terms) >= max_terms:
+            return None
+        vals: List[Any] = []
+        for inp in inputs0:
+            ok, v = _safe_eval(fn_obj, inp)
+            if not ok:
+                return None
+            vals.append(v)
+        ty = _ty(vals[0])
+        if any(_ty(v) != ty for v in vals[1:]):
+            return None
+        okey = _obs_key(ty, vals)
+        seen_expr.add(expr)
+        is_new_obs = okey not in seen_obs
+        if is_new_obs:
+            seen_obs.add(okey)
+            bank_by_ty[ty].append((expr, cost, fn_obj))
+            cogs.add_term((expr, ty, fn_obj), cost=cost, obs_vals=vals)
+            return ty
+        # COGS (FMCAD 2026): when a CEGIS oracle is attached, retain equivalent terms inside
+        # the same coarse e-class so later counterexamples can split them without re-search!
+        if oracle_fn is not None:
+            cogs.add_term((expr, ty, fn_obj), cost=cost, obs_vals=vals)
+            return ty
+        return None
+
+    # Depth 0: parameters & compact domain-independent constants (+ mined output/input constants)
+    for i, pn in enumerate(pnames):
+        _register(pn, 1.0, lambda *a, idx=i: a[idx])
+    int_consts: List[int] = [0, 1, 2, -1]
+    str_consts: List[str] = ["", " ", ",", ".", "_", "-", "/"]
+    for c in extra_constants:
+        if isinstance(c, int) and not isinstance(c, bool) and c not in int_consts:
+            int_consts.append(c)
+        elif isinstance(c, str) and c not in str_consts:
+            str_consts.append(c)
+    for ic in int_consts[:10]:
+        _register(repr(ic), 1.1, lambda *a, v=ic: v)
+    for sc in str_consts[:8]:
+        _register(repr(sc), 1.2, lambda *a, v=sc: v)
+    _register("True", 1.2, lambda *a: True)
+    _register("False", 1.2, lambda *a: False)
+
+    # Bottom-up typed observational-equivalence enumeration (depth 1 .. max_depth)
+    for _depth in range(1, max_depth + 1):
+        ints = list(bank_by_ty["int"])[:28]
+        strs = list(bank_by_ty["str"])[:18]
+        lsts = list(bank_by_ty["list"])[:14]
+        dcts = list(bank_by_ty["dict"])[:10]
+        bools = list(bank_by_ty["bool"])[:16]
+
+        # Unary primitives
+        for e, c, f in ints:
+            _register(f"abs({e})", c + 0.8, lambda *a, fn=f: abs(fn(*a)))
+            _register(f"(-({e}))", c + 0.8, lambda *a, fn=f: -fn(*a))
+        for e, c, f in strs:
+            _register(f"len({e})", c + 0.7, lambda *a, fn=f: len(fn(*a)))
+            _register(f"({e}).strip()", c + 0.7, lambda *a, fn=f: fn(*a).strip())
+            _register(f"({e}).lower()", c + 0.7, lambda *a, fn=f: fn(*a).lower())
+            _register(f"({e}).upper()", c + 0.7, lambda *a, fn=f: fn(*a).upper())
+            _register(f"({e})[::-1]", c + 0.8, lambda *a, fn=f: fn(*a)[::-1])
+            _register(f"({e}).split()", c + 0.9, lambda *a, fn=f: fn(*a).split())
+        for e, c, f in lsts:
+            _register(f"len({e})", c + 0.7, lambda *a, fn=f: len(fn(*a)))
+            _register(f"sum({e})", c + 0.8, lambda *a, fn=f: sum(fn(*a)))
+            _register(f"min({e})", c + 0.8, lambda *a, fn=f: min(fn(*a)))
+            _register(f"max({e})", c + 0.8, lambda *a, fn=f: max(fn(*a)))
+            _register(f"sorted({e})", c + 0.8, lambda *a, fn=f: sorted(fn(*a)))
+            _register(f"sorted(set({e}))", c + 1.0, lambda *a, fn=f: sorted(set(fn(*a))))
+            _register(f"list(reversed({e}))", c + 0.9, lambda *a, fn=f: list(reversed(fn(*a))))
+        for e, c, f in dcts:
+            _register(f"len({e})", c + 0.7, lambda *a, fn=f: len(fn(*a)))
+            _register(f"sorted({e}.keys())", c + 0.9, lambda *a, fn=f: sorted(fn(*a).keys()))
+            _register(f"list({e}.values())", c + 0.9, lambda *a, fn=f: list(fn(*a).values()))
+            _register(f"sum({e}.values())", c + 0.9, lambda *a, fn=f: sum(fn(*a).values()))
+        for e, c, f in bools:
+            _register(f"(not ({e}))", c + 0.6, lambda *a, fn=f: not fn(*a))
+
+        # Binary primitives (bounded for speed)
+        for i1, (e1, c1, f1) in enumerate(ints[:18]):
+            for i2, (e2, c2, f2) in enumerate(ints[:18]):
+                if len(cogs.terms) >= max_terms:
+                    break
+                if i1 <= i2:
+                    _register(f"({e1} + {e2})", c1 + c2 + 0.5, lambda *a, g=f1, h=f2: g(*a) + h(*a))
+                    _register(f"({e1} * {e2})", c1 + c2 + 0.6, lambda *a, g=f1, h=f2: g(*a) * h(*a))
+                    _register(f"min({e1}, {e2})", c1 + c2 + 0.7, lambda *a, g=f1, h=f2: min(g(*a), h(*a)))
+                    _register(f"max({e1}, {e2})", c1 + c2 + 0.7, lambda *a, g=f1, h=f2: max(g(*a), h(*a)))
+                    _register(f"({e1} == {e2})", c1 + c2 + 0.6, lambda *a, g=f1, h=f2: g(*a) == h(*a))
+                if i1 != i2:
+                    _register(f"({e1} - {e2})", c1 + c2 + 0.5, lambda *a, g=f1, h=f2: g(*a) - h(*a))
+                    _register(f"({e1} // {e2})", c1 + c2 + 0.8, lambda *a, g=f1, h=f2: g(*a) // h(*a))
+                    _register(f"({e1} % {e2})", c1 + c2 + 0.8, lambda *a, g=f1, h=f2: g(*a) % h(*a))
+                    _register(f"({e1} < {e2})", c1 + c2 + 0.6, lambda *a, g=f1, h=f2: g(*a) < h(*a))
+                    _register(f"({e1} <= {e2})", c1 + c2 + 0.6, lambda *a, g=f1, h=f2: g(*a) <= h(*a))
+
+        for e1, c1, f1 in strs[:10]:
+            for e2, c2, f2 in strs[:10]:
+                if len(cogs.terms) >= max_terms:
+                    break
+                if e1 != e2:
+                    _register(f"({e1} + {e2})", c1 + c2 + 0.5, lambda *a, g=f1, h=f2: g(*a) + h(*a))
+                    _register(f"({e1}).split({e2})", c1 + c2 + 0.8, lambda *a, g=f1, h=f2: g(*a).split(h(*a)))
+                    _register(f"({e2} in {e1})", c1 + c2 + 0.6, lambda *a, g=f1, h=f2: h(*a) in g(*a))
+            for el, cl, fl in lsts[:8]:
+                _register(f"({e1}).join({el})", c1 + cl + 0.8, lambda *a, g=f1, h=fl: g(*a).join(h(*a)))
+
+        for el, cl, fl in lsts[:10]:
+            for ei, ci, fi in ints[:10]:
+                _register(f"({el})[{ei}]", cl + ci + 0.7, lambda *a, g=fl, h=fi: g(*a)[h(*a)])
+
+        # CEGIS conditional synthesis `b1 if pred else b2` when direct term isn't found yet
+        if target_ty in ("int", "str", "list"):
+            cands_t = bank_by_ty[target_ty][:14]
+            preds = bank_by_ty["bool"][:18]
+            for pe, pc, pf in preds:
+                if len(cogs.terms) >= max_terms:
+                    break
+                for b1e, b1c, b1f in cands_t:
+                    for b2e, b2c, b2f in cands_t:
+                        if b1e == b2e or len(cogs.terms) >= max_terms:
+                            continue
+                        _register(
+                            f"({b1e} if {pe} else {b2e})",
+                            pc + b1c + b2c + 0.9,
+                            lambda *a, p=pf, t_fn=b1f, e_fn=b2f: t_fn(*a) if p(*a) else e_fn(*a),
+                        )
+
+    # CEGIS refinement loop via C99 `cogs_split_eclasses_u64`
+    # Seed `cogs.counterexamples` with initial inputs so `step_salt` aligns with `matching_class`!
+    cogs.counterexamples.extend(inputs0)
+    cur_targets = list(targets0)
+    cegis_rounds = 0
+    best_expr: Optional[str] = None
+    best_code: Optional[str] = None
+    for rnd in range(max(1, max_cegis_rounds)):
+        cegis_rounds = rnd + 1
+        hits = cogs.matching_class(cur_targets)
+        verified_hit: Optional[Tuple[str, str, Callable[..., Any]]] = None
+        for expr_s, ty_s, fn_o in hits:
+            vals_all: List[Any] = []
+            ok_all = True
+            for inp, _ in ex_list:
+                ok_v, vv = _safe_eval(fn_o, inp)
+                if not ok_v:
+                    ok_all = False
+                    break
+                vals_all.append(vv)
+            if ok_all and _exact_match(vals_all, cur_targets):
+                verified_hit = (expr_s, ty_s, fn_o)
+                break
+        if verified_hit is None:
+            break
+        expr_s, _, fn_o = verified_hit
+        code_s = f"def synthesized({', '.join(pnames)}):\n    return {expr_s}\n"
+        if oracle_fn is None:
+            best_expr = expr_s
+            best_code = code_s
+            break
+        cex = oracle_fn(fn_o)
+        if cex is None:
+            best_expr = expr_s
+            best_code = code_s
+            break
+        cex_in = tuple(cex[0]) if isinstance(cex[0], (tuple, list)) else (cex[0],)
+        cex_out = cex[1]
+        ex_list.append((cex_in, cex_out))
+        cur_targets.append(cex_out)
+        cogs.refine_counterexample(lambda item, ci: _safe_eval(item[2], ci)[1], cex_in)
+
+    return {
+        "found": best_expr is not None,
+        "expr": best_expr,
+        "source": best_code,
+        "terms_explored": len(cogs.terms),
+        "eclasses": cogs.class_count(),
+        "cogs_splits": cogs.num_splits,
+        "cegis_rounds": cegis_rounds,
+        "examples_used": len(ex_list),
+        "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 2),
+        "weights": 0,
+    }
+
+
 class ContractingSparseTsetlinMachine:
     """Zero-float Contracting Sparse Tsetlin Machine with absorbing automata states.
 

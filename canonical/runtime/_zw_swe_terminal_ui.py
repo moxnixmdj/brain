@@ -2089,6 +2089,114 @@ def trace_state_transitions_and_localize(
     }
 
 
+def extract_scope_vocabulary(
+    scope_source: str,
+    *,
+    focus_line: Optional[int] = None,
+    max_items: int = 32,
+) -> Dict[str, Any]:
+    """Phase T1: Zero-regex AST scope vocabulary extractor for enclosing function/class/file.
+
+    Harvests in-scope locals, `self.<attr>` names, recurring atomic guard expressions from
+    sibling `if`/`elif` conditions, and same-file short string constants.
+    """
+    try:
+        stree = ast.parse(scope_source)
+    except SyntaxError:
+        return {"locals": [], "self_attrs": [], "guard_exprs": [], "str_literals": []}
+
+    local_names: List[str] = []
+    seen_locals: set[str] = set()
+    self_attrs: List[str] = []
+    seen_attrs: set[str] = set()
+    guard_counts: Dict[str, int] = {}
+    str_lits: List[str] = []
+    seen_lits: set[str] = set()
+
+    # Locate enclosing function & class around focus_line if provided
+    encl_fn: Optional[ast.AST] = None
+    encl_cls: Optional[ast.AST] = None
+    if focus_line is not None and focus_line > 0:
+        for nd in ast.walk(stree):
+            s_ln = int(getattr(nd, "lineno", 0) or 0)
+            e_ln = int(getattr(nd, "end_lineno", s_ln) or s_ln)
+            if s_ln <= focus_line <= e_ln:
+                if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if encl_fn is None or s_ln >= int(getattr(encl_fn, "lineno", 0)):
+                        encl_fn = nd
+                elif isinstance(nd, ast.ClassDef):
+                    if encl_cls is None or s_ln >= int(getattr(encl_cls, "lineno", 0)):
+                        encl_cls = nd
+
+    fn_root = encl_fn if encl_fn is not None else stree
+    # Include locals of enclosing function first, then class/module locals if fault spanned multiple methods
+    scan_roots = [fn_root] if fn_root is stree else [fn_root, encl_cls or stree]
+    for sr in scan_roots:
+        for nd in ast.walk(sr):
+            if isinstance(nd, ast.arg) and nd.arg not in ("self", "cls") and nd.arg not in seen_locals:
+                seen_locals.add(nd.arg)
+                local_names.append(nd.arg)
+            elif isinstance(nd, ast.Name) and isinstance(nd.ctx, ast.Store) and nd.id not in seen_locals:
+                seen_locals.add(nd.id)
+                local_names.append(nd.id)
+            if len(local_names) >= max_items:
+                break
+        if len(local_names) >= max_items:
+            break
+
+    attr_root = encl_cls if encl_cls is not None else stree
+    for nd in ast.walk(attr_root):
+        if (
+            isinstance(nd, ast.Attribute)
+            and isinstance(nd.value, ast.Name)
+            and nd.value.id == "self"
+            and not nd.attr.startswith("__")
+            and nd.attr not in seen_attrs
+        ):
+            seen_attrs.add(nd.attr)
+            self_attrs.append(nd.attr)
+            if len(self_attrs) >= max_items:
+                break
+
+    def _collect_atoms(expr: ast.expr) -> None:
+        if isinstance(expr, ast.BoolOp):
+            for v in expr.values:
+                _collect_atoms(v)
+            return
+        try:
+            u = ast.unparse(expr).strip()
+        except Exception:
+            return
+        if 2 <= len(u) <= 48 and "\n" not in u:
+            guard_counts[u] = guard_counts.get(u, 0) + 1
+
+    for nd in ast.walk(attr_root):
+        if isinstance(nd, ast.If):
+            _collect_atoms(nd.test)
+        elif isinstance(nd, ast.Constant) and isinstance(nd.value, str):
+            sv = nd.value
+            if 1 <= len(sv) <= 40 and "\n" not in sv and sv not in seen_lits:
+                seen_lits.add(sv)
+                str_lits.append(sv)
+                if len(str_lits) >= max_items * 2:
+                    continue
+
+    top_guards = [
+        g for g, _ in sorted(guard_counts.items(), key=lambda kv: (-kv[1], len(kv[0]), kv[0]))[:max_items]
+    ]
+    return {
+        "locals": local_names[:max_items],
+        "self_attrs": self_attrs[:max_items],
+        "guard_exprs": top_guards,
+        "str_literals": str_lits[: max_items * 2],
+    }
+
+
+def _ident_stems(name: str) -> set[str]:
+    """Split snake_case identifier into lowercase non-trivial tokens (zero regex)."""
+    return {tok for tok in name.lower().split("_") if len(tok) >= 2}
+
+
 def generate_structural_ast_candidates(
     source: str,
     fault_lines: Sequence[int] = (),
@@ -2096,6 +2204,7 @@ def generate_structural_ast_candidates(
     donor_prior: Optional[ASTInfiniGramPrior] = None,
     transfer_store: Any = None,
     structural_rules: Sequence[Any] = (),
+    scope_source: Optional[str] = None,
     max_candidates: int = 120,
     _allow_slice: bool = True,
 ) -> List[Tuple[str, float, int, str]]:
@@ -2106,6 +2215,8 @@ def generate_structural_ast_candidates(
       2. Guard `ADD`itions (`if x is None:`, `if not x:`, `if x <= 0: raise ValueError(...)`, etc.)
          addressing the empirical 72.3% `ADD` fix taxonomy (`fix_vocabulary_taxonomy_20261124_V1.json`).
       3. Plastic-Surgery cross-file donor guards ranked by `ASTInfiniGramPrior`.
+      4. Scope-aware algebraic conjunction strengthening, same-stem local substitution, and
+         same-prefix string tuple expansion when `scope_source` is available (Phase T1).
     """
     try:
         tree = ast.parse(source)
@@ -2114,6 +2225,10 @@ def generate_structural_ast_candidates(
     fault_set = set(fault_lines)
     seen: set[str] = {source}
     out: List[Tuple[str, float, int, str]] = []
+    _scope_vocab: Optional[Dict[str, Any]] = None
+    if scope_source is not None:
+        _fl_hint = min(fault_set) if fault_set else None
+        _scope_vocab = extract_scope_vocabulary(scope_source, focus_line=_fl_hint, max_items=24)
 
     # Fast function-scoped slicing when file is large & fault_lines localized (80x speedup on 5k+ LOC files)
     orig_lines = source.splitlines(keepends=True)
@@ -2767,6 +2882,119 @@ def generate_structural_ast_candidates(
                 nt_pr = _clone_replace(nidx, _pass_recv)
                 if nt_pr is not None:
                     _emit("ast_pass_root_receiver", 1.1 + bonus, ln, nt_pr)
+
+        if _scope_vocab is not None:
+            # Phase T1(a): Scope-aware `if P:` -> `if P and <in-scope guard>:`
+            if isinstance(node, ast.If):
+                try:
+                    _cur_test_s = ast.unparse(node.test).strip()
+                except Exception:
+                    _cur_test_s = ""
+                _test_stems: set[str] = set()
+                _existing_attrs: set[str] = set()
+                for _sub in ast.walk(node.test):
+                    if isinstance(_sub, ast.Attribute):
+                        _existing_attrs.add(_sub.attr)
+                        _test_stems |= _ident_stems(_sub.attr)
+                    elif isinstance(_sub, ast.Name):
+                        _test_stems |= _ident_stems(_sub.id)
+                _scored_attrs: List[Tuple[int, str]] = []
+                for _sa in _scope_vocab["self_attrs"]:
+                    if _sa in _existing_attrs:
+                        continue
+                    _ov = len(_ident_stems(_sa) & _test_stems)
+                    _scored_attrs.append((_ov, _sa))
+                _scored_attrs.sort(key=lambda kv: (-kv[0], kv[1]))
+                _guard_cands: List[str] = []
+                for _ov, _sa in _scored_attrs[:4]:
+                    _guard_cands.append(f"self.{_sa} is not None")
+                    _guard_cands.append(f"not self.{_sa}")
+                for _ge in _scope_vocab["guard_exprs"][:6]:
+                    if _ge and _ge != _cur_test_s and _ge not in _cur_test_s and _ge not in _guard_cands:
+                        _guard_cands.append(_ge)
+                for _gc in _guard_cands[:8]:
+                    try:
+                        _gast = ast.parse(_gc, mode="eval").body
+                    except SyntaxError:
+                        continue
+                    def _conj_guard(n: ast.AST, ga: ast.expr = _gast) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.If)
+                        if isinstance(n.test, ast.BoolOp) and isinstance(n.test.op, ast.And):
+                            n.test.values.append(copy.deepcopy(ga))
+                        else:
+                            n.test = ast.BoolOp(op=ast.And(), values=[n.test, copy.deepcopy(ga)])
+                        return n
+                    nt_sg = _clone_replace(nidx, _conj_guard)
+                    if nt_sg is not None:
+                        _emit("ast_scope_guard_strengthen", 1.08 + bonus, ln, nt_sg)
+
+            # Phase T1(b): Same-stem `self.<attr>` <-> in-scope local variable substitution
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
+                if isinstance(node.ctx, ast.Load):
+                    _astems = _ident_stems(node.attr)
+                    if _astems:
+                        _loc_matches = [
+                            lv for lv in _scope_vocab["locals"]
+                            if lv != node.attr and (_ident_stems(lv) & _astems)
+                        ][:3]
+                        for _lv in _loc_matches:
+                            _t_ln = int(getattr(node, "lineno", 0) or 0)
+                            _t_col = int(getattr(node, "col_offset", 0) or 0)
+                            _dup = copy.deepcopy(tree)
+                            class _SubSelf(ast.NodeTransformer):
+                                done = False
+                                def visit_Attribute(self, an: ast.Attribute) -> ast.AST:
+                                    if (
+                                        not self.done
+                                        and getattr(an, "lineno", -1) == _t_ln
+                                        and getattr(an, "col_offset", -1) == _t_col
+                                        and isinstance(an.value, ast.Name)
+                                        and an.value.id == "self"
+                                    ):
+                                        self.done = True
+                                        return ast.Name(id=_lv, ctx=ast.Load())
+                                    return self.generic_visit(an)
+                            _tr = _SubSelf()
+                            _res_t = _tr.visit(_dup)
+                            if _tr.done and isinstance(_res_t, ast.Module):
+                                _emit("ast_scope_var_subst", 1.09 + bonus, ln, _res_t)
+
+            # Phase T1(c): Same-prefix/dunder string literal equality -> tuple membership
+            if (
+                isinstance(node, ast.Compare)
+                and len(node.ops) == 1
+                and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
+                and isinstance(node.comparators[0], ast.Constant)
+                and isinstance(node.comparators[0].value, str)
+            ):
+                _s0 = node.comparators[0].value
+                _is_dunder = _s0.startswith("__") and _s0.endswith("__") and len(_s0) >= 5
+                _pfx = _s0.split("_", 1)[0] if "_" in _s0 else _s0[:3]
+                _sibs: List[str] = []
+                for _sl in _scope_vocab["str_literals"]:
+                    if _sl == _s0:
+                        continue
+                    if _is_dunder and _sl.startswith("__") and _sl.endswith("__"):
+                        _sibs.append(_sl)
+                    elif not _is_dunder and len(_pfx) >= 3 and _sl.startswith(_pfx):
+                        _sibs.append(_sl)
+                    if len(_sibs) >= 3:
+                        break
+                for _s2 in _sibs:
+                    _pair_vals = tuple(sorted((_s0, _s2)))
+                    def _to_in_tuple(n: ast.AST, pv: Tuple[str, str] = _pair_vals) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Compare)
+                        n.ops = [ast.In() if isinstance(n.ops[0], ast.Eq) else ast.NotIn()]
+                        n.comparators = [
+                            ast.Tuple(
+                                elts=[ast.Constant(value=pv[0]), ast.Constant(value=pv[1])],
+                                ctx=ast.Load(),
+                            )
+                        ]
+                        return n
+                    nt_in = _clone_replace(nidx, _to_in_tuple)
+                    if nt_in is not None:
+                        _emit("ast_scope_in_tuple_expand", 1.06 + bonus, ln, nt_in)
 
         # Missing +1 / -1 on Return or Subscript integer indices
         if isinstance(node, ast.Return) and node.value is not None and prio == 0:
