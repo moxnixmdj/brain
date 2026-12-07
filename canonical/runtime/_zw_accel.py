@@ -1257,30 +1257,50 @@ class ASTDiffFMIndex:
         exclude_shas: Optional[Sequence[str] | set[str]] = None,
         max_records: int = 5000,
         append: bool = True,
+        records_key: Optional[str] = None,
+        dedup_commits: bool = True,
     ) -> Dict[str, Any]:
-        """Phase R2: Index real `(before, after)` fix-pair JSON corpora via exact `difflib`
-        line deltas, strictly skipping any commit SHA in `exclude_shas` (zero blind leakage)."""
+        """Phase R2/S2: Index real `(before, after)` or `(defective, repaired)` fix-pair JSON
+        corpora via exact `difflib` line deltas, strictly skipping any commit SHA in
+        `exclude_shas` (zero blind leakage) and deduplicating `(repo, sha[:12])`."""
         import difflib
         import json
 
         excl = {str(s)[:12].lower() for s in (exclude_shas or ()) if s}
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-        tasks = data.get("tasks", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        if isinstance(data, dict):
+            if records_key is not None:
+                tasks = data.get(records_key, [])
+            else:
+                tasks = data.get("tasks") or data.get("grammar") or []
+        else:
+            tasks = data if isinstance(data, list) else []
         if not append:
             self.records = []
+        seen_keys: set[Tuple[str, str]] = (
+            {(str(r.get("repo") or ""), str(r.get("commit") or "")[:12].lower()) for r in self.records}
+            if dedup_commits
+            else set()
+        )
         added_cnt = 0
         skipped_overlap = 0
+        skipped_dup = 0
         for i, obj in enumerate(tasks):
             if added_cnt >= max_records:
                 break
             if not isinstance(obj, dict):
                 continue
             sha = str(obj.get("sha") or obj.get("commit") or obj.get("id") or i)
-            if sha[:12].lower() in excl:
+            sha12 = sha[:12].lower()
+            if sha12 in excl:
                 skipped_overlap += 1
                 continue
-            bsrc = str(obj.get("before") or obj.get("before_source") or "")
-            asrc = str(obj.get("after") or obj.get("after_source") or "")
+            repo_s = str(obj.get("repo") or obj.get("project") or "unknown")
+            if dedup_commits and (repo_s, sha12) in seen_keys:
+                skipped_dup += 1
+                continue
+            bsrc = str(obj.get("before") or obj.get("before_source") or obj.get("defective") or "")
+            asrc = str(obj.get("after") or obj.get("after_source") or obj.get("repaired") or "")
             if not bsrc or not asrc or bsrc == asrc:
                 continue
             removed: List[str] = []
@@ -1297,15 +1317,17 @@ class ASTDiffFMIndex:
             if not removed and not added:
                 continue
             self.records.append({
-                "repo": str(obj.get("repo") or obj.get("project") or "unknown"),
+                "repo": repo_s,
                 "commit": sha[:16],
                 "removed_shapes": removed[:24],
                 "added_shapes": added[:24],
             })
+            seen_keys.add((repo_s, sha12))
             added_cnt += 1
         meta = self._rebuild_fm_from_records()
         meta["pairs_added"] = added_cnt
         meta["overlap_excluded"] = skipped_overlap
+        meta["duplicates_skipped"] = skipped_dup
         return meta
 
     def add_verified_edit(

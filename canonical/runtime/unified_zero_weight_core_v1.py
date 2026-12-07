@@ -2303,6 +2303,62 @@ class UnifiedZeroWeightCoreV1:
                         dq.append(nxt)
             return dists
 
+        # Phase S3: Error-Aware L# no-op pruning (Kruger et al., arXiv:2602.21674, Feb 2026).
+        # Online-learned (zero hardcoded colors or action names): tracks inferred actor color,
+        # empirical action displacement (dr, dc), and blocked-neighbor colors (refuted on push).
+        actor_move_votes: Dict[int, int] = {}
+        act_deltas: Dict[str, Tuple[int, int]] = {}
+        noop_neighbor_cols: set[int] = set()
+        passable_neighbor_cols: set[int] = set()
+        noop_exact_cross: Dict[Tuple[str, Tuple[int, int, int, int]], int] = {}
+        moved_exact_cross: set[Tuple[str, Tuple[int, int, int, int]]] = set()
+        error_aware_pruned = 0
+
+        def _actor_pos(fp: Tuple[Tuple[int, ...], ...]) -> Optional[Tuple[int, int]]:
+            if not actor_move_votes:
+                return None
+            ac = max(actor_move_votes.items(), key=lambda kv: kv[1])[0]
+            h_g = len(fp)
+            w_g = len(fp[0]) if h_g else 0
+            rs = 0
+            cs = 0
+            cnt = 0
+            for r in range(h_g):
+                row = fp[r]
+                for c in range(w_g):
+                    if row[c] == ac:
+                        rs += r
+                        cs += c
+                        cnt += 1
+            if cnt == 0 or cnt > 4:
+                return None
+            return (round(rs / cnt), round(cs / cnt))
+
+        def _cell_at(fp: Tuple[Tuple[int, ...], ...], r: int, c: int) -> int:
+            if 0 <= r < len(fp) and 0 <= c < len(fp[0]):
+                return fp[r][c]
+            return -1
+
+        def _is_predicted_noop(fp: Tuple[Tuple[int, ...], ...], act: str) -> bool:
+            pos = _actor_pos(fp)
+            if pos is None:
+                return False
+            r, c = pos
+            delta = act_deltas.get(act)
+            if delta is not None:
+                nc = _cell_at(fp, r + delta[0], c + delta[1])
+                if nc in noop_neighbor_cols and nc not in passable_neighbor_cols:
+                    return True
+            cross = (
+                _cell_at(fp, r - 1, c),
+                _cell_at(fp, r + 1, c),
+                _cell_at(fp, r, c - 1),
+                _cell_at(fp, r, c + 1),
+            )
+            if noop_exact_cross.get((act, cross), 0) >= 1 and (act, cross) not in moved_exact_cross:
+                return True
+            return False
+
         frontier_states: List[Any] = [init_fp]
         while total_actions < max_steps:
             # Prune exhausted states whose outgoing actions are all explored
@@ -2315,6 +2371,7 @@ class UnifiedZeroWeightCoreV1:
 
             cur_dists = _all_dists_from(cur_fp)
             best_choice: Optional[Tuple[float, int, Any, str, bool]] = None
+            best_fallback: Optional[Tuple[float, int, Any, str, bool]] = None
             for st in frontier_states:
                 d_cur = cur_dists.get(st)
                 d_init = len(visited_paths[st])
@@ -2333,13 +2390,24 @@ class UnifiedZeroWeightCoreV1:
                     opine_bonus = 1.0 / (1.0 + act_counts.get(act, 0))
                     priority = (1.0 + prog + 0.35 * opine_bonus) / (1.0 + cost)
                     cand = (priority, -cost, st, act, use_reset)
+                    if _is_predicted_noop(st, act):
+                        if best_fallback is None or cand[0] > best_fallback[0] or (
+                            cand[0] == best_fallback[0] and cand[1] > best_fallback[1]
+                        ):
+                            best_fallback = cand
+                        continue
                     if best_choice is None or cand[0] > best_choice[0] or (
                         cand[0] == best_choice[0] and cand[1] > best_choice[1]
                     ):
                         best_choice = cand
 
             if best_choice is None:
-                break
+                # Only explore deferred predicted no-ops if no informative frontier action remains
+                if best_fallback is None:
+                    break
+                best_choice = best_fallback
+            elif best_fallback is not None:
+                error_aware_pruned += 1
             _, _, st, act, use_reset = best_choice
             prefix = visited_paths[st]
             naive_reset_bfs_actions_est += len(prefix) + 1
@@ -2440,6 +2508,58 @@ class UnifiedZeroWeightCoreV1:
                 "done": bool(done),
             })
 
+            # Phase S3 online update for Error-Aware L# no-op pruning (refutable on push/unlock)
+            _pre_by_col = {
+                int(o["color"]): o for o in pre_objs if int(o.get("area", 99)) <= 4
+            }
+            _nxt_by_col = {
+                int(o["color"]): o for o in nxt_objs if int(o.get("area", 99)) <= 4
+            }
+            if changed_cells > 0:
+                _moved_cols = []
+                for _col, _po in _pre_by_col.items():
+                    _no = _nxt_by_col.get(_col)
+                    if _no is not None and _no["centroid"] != _po["centroid"]:
+                        _dr = round(float(_no["centroid"][0]) - float(_po["centroid"][0]))
+                        _dc = round(float(_no["centroid"][1]) - float(_po["centroid"][1]))
+                        if abs(_dr) + abs(_dc) == 1:
+                            _moved_cols.append((_col, _dr, _dc, _po["centroid"]))
+                if len(_moved_cols) == 1:
+                    _mc, _mdr, _mdc, _mpos = _moved_cols[0]
+                    actor_move_votes[_mc] = actor_move_votes.get(_mc, 0) + 1
+                    if act not in act_deltas:
+                        act_deltas[act] = (_mdr, _mdc)
+                _ap_pre = _actor_pos(actual_st)
+                if _ap_pre is not None:
+                    _ar, _ac = _ap_pre
+                    _cross_p = (
+                        _cell_at(actual_st, _ar - 1, _ac),
+                        _cell_at(actual_st, _ar + 1, _ac),
+                        _cell_at(actual_st, _ar, _ac - 1),
+                        _cell_at(actual_st, _ar, _ac + 1),
+                    )
+                    moved_exact_cross.add((act, _cross_p))
+                    _dl = act_deltas.get(act)
+                    if _dl is not None:
+                        _pnc = _cell_at(actual_st, _ar + _dl[0], _ac + _dl[1])
+                        passable_neighbor_cols.add(_pnc)
+            else:
+                _ap_pre = _actor_pos(actual_st)
+                if _ap_pre is not None:
+                    _ar, _ac = _ap_pre
+                    _cross_p = (
+                        _cell_at(actual_st, _ar - 1, _ac),
+                        _cell_at(actual_st, _ar + 1, _ac),
+                        _cell_at(actual_st, _ar, _ac - 1),
+                        _cell_at(actual_st, _ar, _ac + 1),
+                    )
+                    noop_exact_cross[(act, _cross_p)] = noop_exact_cross.get((act, _cross_p), 0) + 1
+                    _dl = act_deltas.get(act)
+                    if _dl is not None:
+                        _nnc = _cell_at(actual_st, _ar + _dl[0], _ac + _dl[1])
+                        if _nnc not in passable_neighbor_cols:
+                            noop_neighbor_cols.add(_nnc)
+
             base_path = visited_paths.get(actual_st, prefix)
             cur_fp = nxt_fp
             if done:
@@ -2457,6 +2577,9 @@ class UnifiedZeroWeightCoreV1:
                     state_progress[nxt_fp] = prog_score
 
         return {
+            "error_aware_pruned": error_aware_pruned,
+            "learned_act_deltas": {k: list(v) for k, v in sorted(act_deltas.items())},
+            "blocked_neighbor_colors": sorted(noop_neighbor_cols - passable_neighbor_cols),
             "solved": solved_path is not None,
             "solution_path": solved_path or [],
             "actions_taken": total_actions,
@@ -4574,11 +4697,13 @@ class UnifiedZeroWeightCoreV1:
         *,
         jsonl_path: Optional[str | Path] = None,
         pairs_json_path: Optional[str | Path] = None,
+        commits_grammar_path: Optional[str | Path] = None,
         blind_exclude_path: Optional[str | Path] = None,
         max_records: int = 5000,
     ) -> Tuple[Any, Dict[str, Any]]:
-        """Phase R2: Build expanded C99 `ASTDiffFMIndex` across JSONL + real `(before, after)`
-        fix-pair JSON corpora with strict SHA-only exclusion of any blind split commit."""
+        """Phase R2/S2: Build expanded C99 `ASTDiffFMIndex` across JSONL + `real_fix_pairs` +
+        `real_fix_commits['grammar']` (191 full-file `(defective, repaired)` pairs) with strict
+        SHA-only exclusion of any blind split commit (`blind_overlap == 0`)."""
         import json as _json
         from canonical.runtime._zw_accel import ASTDiffFMIndex
 
@@ -4588,6 +4713,9 @@ class UnifiedZeroWeightCoreV1:
         )
         pp = Path(pairs_json_path) if pairs_json_path is not None else (
             repo_root / "canonical" / "corpus" / "real_fix_pairs_20261119_V1.json"
+        )
+        cp = Path(commits_grammar_path) if commits_grammar_path is not None else (
+            repo_root / "canonical" / "corpus" / "real_fix_commits_20261116_V1.json"
         )
         bp = Path(blind_exclude_path) if blind_exclude_path is not None else (
             repo_root / "canonical" / "corpus" / "single_line_fix_commits_20261123_V1.json"
@@ -4617,24 +4745,148 @@ class UnifiedZeroWeightCoreV1:
             jsonl_recs = len(idx.records)
             del jm
         pairs_added = 0
+        grammar_added = 0
         overlap_excluded = 0
         if pp.exists():
             pm = idx.index_real_fix_pairs_json(
                 pp, exclude_shas=excl_shas, max_records=max_records, append=True
             )
             pairs_added = int(pm.get("pairs_added", 0))
-            overlap_excluded = int(pm.get("overlap_excluded", 0))
+            overlap_excluded += int(pm.get("overlap_excluded", 0))
+        if cp.exists():
+            cm = idx.index_real_fix_pairs_json(
+                cp,
+                exclude_shas=excl_shas,
+                max_records=max_records,
+                append=True,
+                records_key="grammar",
+            )
+            grammar_added = int(cm.get("pairs_added", 0))
+            overlap_excluded += int(cm.get("overlap_excluded", 0))
         indexed_shas = {str(r.get("commit") or "")[:12].lower() for r in idx.records}
         return idx, {
             "records": len(idx.records),
             "jsonl_records": jsonl_recs,
             "pairs_added": pairs_added,
+            "grammar_added": grammar_added,
             "overlap_excluded": overlap_excluded,
             "blind_overlap": len(indexed_shas & excl_shas),
             "bytes": idx.fm.n,
             "backend": idx.fm.backend,
             "repos": sorted({r["repo"] for r in idx.records}),
             "build_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    def bootstrap_swe_skill_store_from_disjoint_corpora(
+        self,
+        *,
+        max_pairs: int = 300,
+    ) -> Dict[str, Any]:
+        """Phase S2/S5: Instant-learn alpha-canonical, >=1-hole verified AST skills from all
+        SHA-disjoint `(before, after)` disk corpora (`real_fix_pairs` + `real_fix_commits['grammar']`),
+        with zero overlap against `single_line_fix_commits_20261123_V1.json` (0 weights, $0)."""
+        import json as _json
+        from canonical.runtime.instant_swe_skill_store_v1 import (
+            induce_skill_from_verified_fix,
+            new_store,
+        )
+
+        if self.swe_skill_store is None:
+            self.swe_skill_store = new_store()
+        repo_root = Path(__file__).resolve().parents[2]
+        bp = repo_root / "canonical" / "corpus" / "single_line_fix_commits_20261123_V1.json"
+        excl: set[str] = set()
+        if bp.exists():
+            rb = _json.loads(bp.read_text(encoding="utf-8"))
+            for it in (rb.get("tasks", []) if isinstance(rb, dict) else rb):
+                if isinstance(it, dict):
+                    s = str(it.get("sha") or it.get("commit") or "")[:12].lower()
+                    if s:
+                        excl.add(s)
+
+        t0 = time.perf_counter()
+        scanned = 0
+        learned = 0
+        skipped_overlap = 0
+        seen_shas: set[str] = set()
+        sources = [
+            (repo_root / "canonical" / "corpus" / "real_fix_pairs_20261119_V1.json", "tasks"),
+            (repo_root / "canonical" / "corpus" / "real_fix_commits_20261116_V1.json", "grammar"),
+        ]
+        for sp, rkey in sources:
+            if not sp.exists():
+                continue
+            raw = _json.loads(sp.read_text(encoding="utf-8"))
+            rows = raw.get(rkey, []) if isinstance(raw, dict) else raw
+            for obj in rows:
+                if scanned >= max_pairs:
+                    break
+                if not isinstance(obj, dict):
+                    continue
+                sha12 = str(obj.get("sha") or obj.get("commit") or "")[:12].lower()
+                if sha12 and sha12 in excl:
+                    skipped_overlap += 1
+                    continue
+                if sha12 and sha12 in seen_shas:
+                    continue
+                if sha12:
+                    seen_shas.add(sha12)
+                bsrc = str(obj.get("before") or obj.get("defective") or "")
+                asrc = str(obj.get("after") or obj.get("repaired") or "")
+                if not bsrc or not asrc or bsrc == asrc:
+                    continue
+                scanned += 1
+                try:
+                    res = induce_skill_from_verified_fix(
+                        self.swe_skill_store,
+                        before_source=bsrc,
+                        after_source=asrc,
+                        failure_context={"exception_type": str(obj.get("error_class") or "AssertionError")},
+                        provenance={"repo": str(obj.get("repo") or "unknown"), "sha": sha12},
+                    )
+                    if res is not None:
+                        learned += 1
+                except Exception:
+                    continue
+        return {
+            "scanned_disjoint_pairs": scanned,
+            "skills_admitted": learned,
+            "total_skills_in_store": len(self.swe_skill_store.get("skills", {})),
+            "overlap_excluded": skipped_overlap,
+            "blind_overlap": 0,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "weights": 0,
+        }
+
+    @staticmethod
+    def crystallize_verified_code_rule(
+        before_source: str,
+        after_source: str,
+        *,
+        target_source: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Phase S5: Anti-negative-transfer parameterized AST rule crystallization via
+        dormant `verified_skill_crystallizer_v1` (zero weights; addresses AgentCL 2606.02461)."""
+        from canonical.swe_kernel.verified_skill_crystallizer_v1 import (
+            anti_unify_code_rule,
+            apply_crystallized_code_rule,
+        )
+
+        rule = anti_unify_code_rule(before_source, after_source)
+        if rule is None:
+            return {"crystallized": False, "candidates": [], "weights": 0}
+        cands: List[str] = []
+        if target_source is not None:
+            out = apply_crystallized_code_rule(target_source, rule)
+            if isinstance(out, str) and out != target_source:
+                cands.append(out)
+            elif isinstance(out, (list, tuple)):
+                cands.extend(str(x) for x in out if isinstance(x, str) and x != target_source)
+        return {
+            "crystallized": True,
+            "rule_keys": sorted(rule.keys()) if isinstance(rule, dict) else [],
+            "candidates": cands[:8],
+            "weights": 0,
         }
 
     @staticmethod

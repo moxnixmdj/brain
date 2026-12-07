@@ -2636,6 +2636,138 @@ def generate_structural_ast_candidates(
             if nt is not None:
                 _emit("ast_const_bool", 1.2 + bonus, ln, nt)
 
+        # Phase S4: Pure general algebraic Python AST operators (0 task templates, 0 regex)
+        # (a) Type-guard strengthening: `if x == <lit>:` -> `if isinstance(x, T) and x == <lit>:`
+        if (
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and len(node.test.ops) == 1
+            and isinstance(node.test.ops[0], (ast.Eq, ast.NotEq))
+            and isinstance(node.test.comparators[0], ast.Constant)
+            and not isinstance(node.test.comparators[0].value, (bool, type(None)))
+            and isinstance(node.test.comparators[0].value, (str, bytes, int, float))
+            and isinstance(node.test.left, (ast.Name, ast.Attribute, ast.Subscript))
+        ):
+            _tname = type(node.test.comparators[0].value).__name__
+            def _add_isinstance_guard(n: ast.AST, tn: str = _tname) -> Optional[ast.AST]:
+                assert isinstance(n, ast.If) and isinstance(n.test, ast.Compare)
+                chk = ast.Call(
+                    func=ast.Name(id="isinstance", ctx=ast.Load()),
+                    args=[copy.deepcopy(n.test.left), ast.Name(id=tn, ctx=ast.Load())],
+                    keywords=[],
+                )
+                n.test = ast.BoolOp(op=ast.And(), values=[chk, n.test])
+                return n
+            nt_ig = _clone_replace(nidx, _add_isinstance_guard)
+            if nt_ig is not None:
+                _emit("ast_type_guard_eq", 1.15 + bonus, ln, nt_ig)
+
+        # (b) Conditional empty-container guard: `v = [e]` -> `v = [e] if e else []` (and tuple/set)
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, (ast.List, ast.Tuple, ast.Set))
+            and len(node.value.elts) == 1
+            and isinstance(node.value.elts[0], (ast.Name, ast.Attribute, ast.Subscript))
+        ):
+            def _cond_container(n: ast.AST) -> Optional[ast.AST]:
+                assert isinstance(n, ast.Assign) and isinstance(n.value, (ast.List, ast.Tuple, ast.Set))
+                elt = copy.deepcopy(n.value.elts[0])
+                if isinstance(n.value, ast.List):
+                    empty_c: ast.expr = ast.List(elts=[], ctx=ast.Load())
+                elif isinstance(n.value, ast.Tuple):
+                    empty_c = ast.Tuple(elts=[], ctx=ast.Load())
+                else:
+                    empty_c = ast.Call(func=ast.Name(id="set", ctx=ast.Load()), args=[], keywords=[])
+                n.value = ast.IfExp(test=elt, body=n.value, orelse=empty_c)
+                return n
+            nt_cc = _clone_replace(nidx, _cond_container)
+            if nt_cc is not None:
+                _emit("ast_cond_empty_container", 1.15 + bonus, ln, nt_cc)
+
+        # (c) Format placeholder repr conversion: `'{name}'` -> `{name!r}` (zero regex)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "'{" in node.value and "}'" in node.value:
+            _sv = node.value
+            _pos = 0
+            _parts: List[str] = []
+            _changed_fmt = False
+            while _pos < len(_sv):
+                _st = _sv.find("'{", _pos)
+                if _st < 0:
+                    _parts.append(_sv[_pos:])
+                    break
+                _en = _sv.find("}'", _st + 2)
+                if _en < 0:
+                    _parts.append(_sv[_pos:])
+                    break
+                _inner = _sv[_st + 2 : _en]
+                if _inner and all(c.isalnum() or c in "_." for c in _inner):
+                    _parts.append(_sv[_pos:_st])
+                    _parts.append("{" + _inner + "!r}")
+                    _pos = _en + 2
+                    _changed_fmt = True
+                else:
+                    _parts.append(_sv[_pos : _st + 2])
+                    _pos = _st + 2
+            if _changed_fmt:
+                _new_sv = "".join(_parts)
+                def _fmt_repr(n: ast.AST, ns: str = _new_sv) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.Constant)
+                    n.value = ns
+                    return n
+                nt_fr = _clone_replace(nidx, _fmt_repr)
+                if nt_fr is not None:
+                    _emit("ast_format_repr_conv", 1.15 + bonus, ln, nt_fr)
+
+        # (d) Same-statement `<obj>_<attr>` -> `<obj>.<attr>` attribute dereference normalization
+        if isinstance(node, (ast.Return, ast.Assign)):
+            _loaded_names = {
+                sub.id for sub in ast.walk(node)
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load)
+            }
+            for _cand_nm in sorted(_loaded_names):
+                if "_" not in _cand_nm or _cand_nm.startswith("_"):
+                    continue
+                _head, _, _tail = _cand_nm.partition("_")
+                if _head in _loaded_names and _tail and _tail.isidentifier():
+                    def _u_to_attr(n: ast.AST, old_nm: str = _cand_nm, hd: str = _head, tl: str = _tail) -> Optional[ast.AST]:
+                        class _R(ast.NodeTransformer):
+                            def visit_Name(self, sn: ast.Name) -> ast.AST:
+                                if sn.id == old_nm and isinstance(sn.ctx, ast.Load):
+                                    return ast.Attribute(
+                                        value=ast.Name(id=hd, ctx=ast.Load()),
+                                        attr=tl,
+                                        ctx=ast.Load(),
+                                    )
+                                return sn
+                        return _R().visit(n)
+                    nt_ua = _clone_replace(nidx, _u_to_attr)
+                    if nt_ua is not None:
+                        _emit("ast_underscore_to_attr", 1.12 + bonus, ln, nt_ua)
+
+        # (e) Chained-receiver pass-through: `root.x.m(*args)` -> `root.x.m(*args, root)`
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Attribute)
+            and not node.keywords
+        ):
+            _cur_r: ast.expr = node.func.value
+            while isinstance(_cur_r, ast.Attribute):
+                _cur_r = _cur_r.value
+            if (
+                isinstance(_cur_r, ast.Name)
+                and _cur_r.id not in ("self", "cls")
+                and all(not (isinstance(a, ast.Name) and a.id == _cur_r.id) for a in node.args)
+            ):
+                _root_id = _cur_r.id
+                def _pass_recv(n: ast.AST, rid: str = _root_id) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.Call)
+                    n.args.append(ast.Name(id=rid, ctx=ast.Load()))
+                    return n
+                nt_pr = _clone_replace(nidx, _pass_recv)
+                if nt_pr is not None:
+                    _emit("ast_pass_root_receiver", 1.1 + bonus, ln, nt_pr)
+
         # Missing +1 / -1 on Return or Subscript integer indices
         if isinstance(node, ast.Return) and node.value is not None and prio == 0:
             if not (isinstance(node.value, ast.Constant) and isinstance(node.value.value, (bool, str, type(None)))):

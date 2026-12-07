@@ -644,9 +644,11 @@ def _changed_region(
             elif b_val != a_val:
                 scalar_diff = True
         if not scalar_diff and len(diff_children) == 1:
-            deeper = _descend(diff_children[0][0], diff_children[0][1])
-            if deeper is not None:
-                return deeper
+            cb, ca = diff_children[0]
+            if isinstance(cb, (ast.expr, ast.stmt)) and isinstance(ca, (ast.expr, ast.stmt)):
+                deeper = _descend(cb, ca)
+                if deeper is not None:
+                    return deeper
         return (b_node, a_node)
 
     pair = _descend(b_tree, a_tree)
