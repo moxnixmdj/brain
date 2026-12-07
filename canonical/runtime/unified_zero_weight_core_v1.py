@@ -234,22 +234,41 @@ def anti_unify(t1: Term, t2: Term) -> Tuple[Term, Dict[str, Tuple[Term, Term]]]:
     """
     subst: Dict[str, Tuple[Term, Term]] = {}
     pair_to_var: Dict[Tuple[Term, Term], str] = {}
+    _tuple = tuple
+    _type = type
+    _len = len
+    _str = str
 
     def _lgg(a: Term, b: Term) -> Term:
         if a is b or a == b:
             return a
-        if type(a) is tuple and type(b) is tuple:
-            la = len(a)
-            if la == len(b) and la > 0:
-                if a[0] == b[0]:
-                    return tuple([a[0]] + [_lgg(a[i], b[i]) for i in range(1, la)])
-                if type(a[0]) is not str and type(b[0]) is not str:
-                    return tuple([_lgg(a[i], b[i]) for i in range(la)])
+        if _type(a) is _tuple and _type(b) is _tuple:
+            la = _len(a)
+            if la == _len(b) and la > 0:
+                a0 = a[0]
+                if a0 == b[0]:
+                    if la == 2:
+                        return (a0, _lgg(a[1], b[1]))
+                    if la == 3:
+                        return (a0, _lgg(a[1], b[1]), _lgg(a[2], b[2]))
+                    if la == 4:
+                        return (a0, _lgg(a[1], b[1]), _lgg(a[2], b[2]), _lgg(a[3], b[3]))
+                    if la == 5:
+                        return (a0, _lgg(a[1], b[1]), _lgg(a[2], b[2]), _lgg(a[3], b[3]), _lgg(a[4], b[4]))
+                    out = [a0]
+                    for i in range(1, la):
+                        out.append(_lgg(a[i], b[i]))
+                    return _tuple(out)
+                if _type(a0) is not _str and _type(b[0]) is not _str:
+                    out2 = []
+                    for i in range(la):
+                        out2.append(_lgg(a[i], b[i]))
+                    return _tuple(out2)
         key = (a, b)
         prev = pair_to_var.get(key)
         if prev is not None:
             return prev
-        var = f"${len(pair_to_var)}"
+        var = f"${_len(pair_to_var)}"
         pair_to_var[key] = var
         subst[var] = key
         return var
@@ -258,34 +277,116 @@ def anti_unify(t1: Term, t2: Term) -> Tuple[Term, Dict[str, Tuple[Term, Term]]]:
     return pattern, subst
 
 
+def _match_rec(p: Term, t: Term, env: Dict[str, Term]) -> bool:
+    """Module-level recursive pattern matcher (avoids per-call closure allocation)."""
+    tp = type(p)
+    if tp is tuple:
+        if type(t) is not tuple:
+            return False
+        lp = len(p)
+        if lp != len(t) or (lp and p[0] != t[0]):
+            return False
+        for i in range(1, lp):
+            if not _match_rec(p[i], t[i], env):
+                return False
+        return True
+    if tp is str and p and p[0] == "$":
+        prev = env.get(p)
+        if prev is not None or p in env:
+            return prev == t
+        env[p] = t
+        return True
+    return p == t
+
+
+def _match_linear_rec(p: Term, t: Term) -> bool:
+    """Zero-dict recursive check for linear patterns (every `$i` appears once)."""
+    tp = type(p)
+    if tp is tuple:
+        if type(t) is not tuple:
+            return False
+        lp = len(p)
+        if lp != len(t) or (lp and p[0] != t[0]):
+            return False
+        for i in range(1, lp):
+            if not _match_linear_rec(p[i], t[i]):
+                return False
+        return True
+    if tp is str and p and p[0] == "$":
+        return True
+    return p == t
+
+
+def _pattern_is_linear(pat: Term) -> bool:
+    """Return True iff every `$i` hole in `pat` appears at most once."""
+    seen: set[str] = set()
+    stack = [pat]
+    while stack:
+        cur = stack.pop()
+        tc = type(cur)
+        if tc is tuple:
+            for i in range(1, len(cur)):
+                stack.append(cur[i])
+        elif tc is str and cur and cur[0] == "$":
+            if cur in seen:
+                return False
+            seen.add(cur)
+    return True
+
+
+def _pattern_req_head_arities(pat: Term) -> List[Tuple[Any, int]]:
+    """Collect all non-variable `(head, len)` pairs inside `pat` (necessary condition for any match)."""
+    req: List[Tuple[Any, int]] = []
+    seen: set[Tuple[Any, int]] = set()
+    stack = [pat]
+    while stack:
+        cur = stack.pop()
+        if type(cur) is tuple and len(cur) > 1:
+            ha = (cur[0], len(cur))
+            if ha not in seen:
+                seen.add(ha)
+                req.append(ha)
+            for i in range(1, len(cur)):
+                c = cur[i]
+                if type(c) is tuple and len(c) > 1:
+                    stack.append(c)
+    return req
+
+
+def _intersect_ha_trees(
+    pat: Term,
+    ha_index: Dict[Tuple[Any, int], set[int]],
+    n_trees: int,
+) -> List[int]:
+    """Return sorted tree indices containing EVERY non-variable `(head, len)` node in `pat`.
+    Sound & complete necessary filter — 100% bit-exact vs scanning all trees."""
+    if type(pat) is not tuple or not pat:
+        return list(range(n_trees))
+    req = _pattern_req_head_arities(pat)
+    if not req:
+        ha0 = (pat[0], len(pat))
+        s0 = ha_index.get(ha0)
+        return sorted(s0) if s0 else []
+    sets: List[set[int]] = []
+    for ha in req:
+        s = ha_index.get(ha)
+        if not s:
+            return []
+        sets.append(s)
+    if len(sets) == 1:
+        return sorted(sets[0])
+    sets.sort(key=len)
+    acc = sets[0].intersection(*sets[1:])
+    return sorted(acc)
+
+
 def match_pattern(pattern: Term, target: Term) -> Optional[Dict[str, Term]]:
-    """Match a generalized pattern (with $0, $1, ... holes) against a target term (zero-genexpr fast path)."""
+    """Match a generalized pattern (with $0, $1, ... holes) against a target term (zero-closure fast path)."""
     if type(pattern) is tuple:
         if type(target) is not tuple or len(pattern) != len(target) or (pattern and pattern[0] != target[0]):
             return None
     env: Dict[str, Term] = {}
-
-    def _match(p: Term, t: Term) -> bool:
-        tp = type(p)
-        if tp is tuple:
-            if type(t) is not tuple:
-                return False
-            lp = len(p)
-            if lp != len(t) or (lp and p[0] != t[0]):
-                return False
-            for i in range(1, lp):
-                if not _match(p[i], t[i]):
-                    return False
-            return True
-        if tp is str and p and p[0] == "$":
-            prev = env.get(p)
-            if prev is not None or p in env:
-                return prev == t
-            env[p] = t
-            return True
-        return p == t
-
-    return env if _match(pattern, target) else None
+    return env if _match_rec(pattern, target, env) else None
 
 
 # ---------------------------------------------------------------------------
@@ -313,39 +414,43 @@ def _structural_skeleton(t: Term, max_depth: int = 3) -> Tuple[Any, ...]:
 
 
 def _rewrite_with_macro(t: Term, pattern: Term, macro_name: str, arity: int) -> Tuple[Term, int]:
-    """Bottom-up rewrite of all non-overlapping matches of `pattern` with `(macro_name, *args)` (copy-on-write)."""
+    """Bottom-up rewrite of all non-overlapping matches of `pattern` with `(macro_name, *args)`.
+    Phase AL1: single-return identity copy-on-write (zero `(node, 0)` tuple allocations)."""
     pat_is_tup = type(pattern) is tuple
     pat_len = len(pattern) if pat_is_tup else -1
     pat_head = pattern[0] if (pat_is_tup and pat_len > 0) else None
     var_keys = tuple(f"${i}" for i in range(arity))
+    _tuple = tuple
+    _type = type
+    _len = len
+    _mr = _match_rec
+    total_count = 0
 
-    def _rw(node: Term) -> Tuple[Term, int]:
-        if type(node) is not tuple or not node:
-            return node, 0
-        ln = len(node)
-        changed = False
-        count = 0
+    def _rw(node: Term) -> Term:
+        nonlocal total_count
+        ln = _len(node)
         new_children: Optional[List[Term]] = None
         for i in range(1, ln):
             c = node[i]
-            if type(c) is tuple and c:
-                rc, cnt = _rw(c)
-                if cnt:
-                    if not changed:
+            if _type(c) is _tuple and c:
+                rc = _rw(c)
+                if rc is not c:
+                    if new_children is None:
                         new_children = list(node)
-                        changed = True
-                    new_children[i] = rc  # type: ignore[index]
-                    count += cnt
-        rebuilt: Term = tuple(new_children) if changed else node
-        if pat_is_tup and (len(rebuilt) != pat_len or (pat_len and rebuilt[0] != pat_head)):
-            return rebuilt, count
-        env = match_pattern(pattern, rebuilt)
-        if env is not None:
-            args = tuple(env[k] for k in var_keys if k in env)
-            return (macro_name, *args), count + 1
-        return rebuilt, count
+                    new_children[i] = rc
+        rebuilt: Term = _tuple(new_children) if new_children is not None else node
+        if pat_is_tup and (ln != pat_len or (pat_len and rebuilt[0] != pat_head)):
+            return rebuilt
+        env: Dict[str, Term] = {}
+        if _mr(pattern, rebuilt, env):
+            total_count += 1
+            return (macro_name, *(env[k] for k in var_keys if k in env))
+        return rebuilt
 
-    return _rw(t)
+    if _type(t) is not _tuple or not t:
+        return t, 0
+    out = _rw(t)
+    return out, total_count
 
 
 def expand_term(t: Term, macro_map: Dict[str, Term]) -> Term:
@@ -476,34 +581,56 @@ def _vertical_spine_anti_unify(
         haset: set[Tuple[Any, int]],
         tb: Dict[Tuple[Any, ...], List[Tuple[int, Term]]],
     ) -> int:
-        if type(t) is not tuple or len(t) <= 1:
+        _tuple = tuple
+        _type = type
+        _len = len
+        _hadd = hset.add
+        _haadd = haset.add
+        _tbget = tb.get
+
+        def _rec(nd: Term) -> int:
+            ln = _len(nd)
+            if ln <= 1:
+                return 1
+            head = nd[0]
+            _hadd(head)
+            _haadd((head, ln))
+            max_cd = 0
+            for i in range(1, ln):
+                c = nd[i]
+                cd = _rec(c) if _type(c) is _tuple else 1
+                if cd > max_cd:
+                    max_cd = cd
+            d = 1 + max_cd
+            if d >= min_depth:
+                c1 = nd[1]
+                t1 = c1[0] if (_type(c1) is _tuple and c1) else _type(c1)
+                if ln == 2:
+                    ctags: Tuple[Any, ...] = (t1,)
+                elif ln == 3:
+                    c2 = nd[2]
+                    ctags = (t1, c2[0] if (_type(c2) is _tuple and c2) else _type(c2))
+                else:
+                    c2 = nd[2]
+                    c3 = nd[3]
+                    ctags = (
+                        t1,
+                        c2[0] if (_type(c2) is _tuple and c2) else _type(c2),
+                        c3[0] if (_type(c3) is _tuple and c3) else _type(c3),
+                    )
+                skel2 = (head, ln - 1, ctags)
+                b = _tbget(skel2)
+                if b is None:
+                    tb[skel2] = [(d, nd)]
+                elif _len(b) < 16:
+                    b.append((d, nd))
+                elif d > b[-1][0]:
+                    b[-1] = (d, nd)
+            return d
+
+        if _type(t) is not _tuple:
             return 1
-        head = t[0]
-        ln = len(t)
-        hset.add(head)
-        haset.add((head, ln))
-        max_cd = 0
-        for i in range(1, ln):
-            c = t[i]
-            cd = _collect_one(c, hset, haset, tb) if type(c) is tuple else 1
-            if cd > max_cd:
-                max_cd = cd
-        d = 1 + max_cd
-        if d >= min_depth:
-            lim = ln if ln < 4 else 4
-            skel2 = (
-                head,
-                ln - 1,
-                tuple([t[j][0] if (type(t[j]) is tuple and t[j]) else type(t[j]) for j in range(1, lim)]),
-            )
-            b = tb.get(skel2)
-            if b is None:
-                tb[skel2] = [(d, t)]
-            elif len(b) < 16:
-                b.append((d, t))
-            elif d > b[-1][0]:
-                b[-1] = (d, t)
-        return d
+        return _rec(t)
 
     if _state is not None and _state.get("init"):
         root_heads: List[set[Any]] = _state["root_heads"]
@@ -615,18 +742,26 @@ def _vertical_spine_anti_unify(
                         continue
                     if (non_hole - 1) * nb - p_nodes <= 0:
                         continue
-                    if (p_depth * p_depth) * nb * non_hole <= sk_best_sc:
+                    w_pd = (p_depth * p_depth) * non_hole
+                    if w_pd * nb <= sk_best_sc:
                         continue
+                    min_h = max(2, p_nodes // (non_hole - 1) + 1, sk_best_sc // w_pd + 1)
                     hits = 0
-                    for item in b:
-                        if match_pattern(pat, item) is not None:
-                            hits += 1
-                    if hits < 2:
+                    if _pattern_is_linear(pat):
+                        for idx_it in range(nb):
+                            if hits + (nb - idx_it) < min_h:
+                                break
+                            if _match_linear_rec(pat, b[idx_it]):
+                                hits += 1
+                    else:
+                        for idx_it in range(nb):
+                            if hits + (nb - idx_it) < min_h:
+                                break
+                            if _match_rec(pat, b[idx_it], {}):
+                                hits += 1
+                    if hits < min_h:
                         continue
-                    net_est = (non_hole - 1) * hits - p_nodes
-                    if net_est <= 0:
-                        continue
-                    score = (p_depth * p_depth) * hits * non_hole
+                    score = w_pd * hits
                     if score > sk_best_sc:
                         sk_best_sc = score
                         sk_cand = (score, pat, arity)
@@ -643,8 +778,7 @@ def _vertical_spine_anti_unify(
     spine_counter[0] += 1
     macro_map[macro_name] = pat
 
-    pat_ha = (pat[0], len(pat)) if pat else None
-    target_idxs = list(ha_trees.get(pat_ha, ())) if pat_ha is not None else list(range(len(terms)))
+    target_idxs = _intersect_ha_trees(pat, ha_trees, len(terms))
     changed: List[Tuple[int, Term]] = []
     total_hits = 0
     for ti in target_idxs:
@@ -716,37 +850,74 @@ def _collect_subterms_single_pass(
     size_map: Optional[Dict[Term, int]] = None,
     head_arities: Optional[set[Tuple[Any, int]]] = None,
 ) -> int:
-    """Single-pass bottom-up subterm collector recording sizes, head symbols & `(head, arity)`."""
+    """Single-pass bottom-up subterm collector recording sizes, head symbols & `(head, arity)`.
+    Phase AL1: tight 1-arg inner walker + unrolled 1..4-child skeleton tuples (zero listcomps)."""
     if type(root) is not tuple or not root:
         return 1
-    head = root[0]
-    ln = len(root)
-    if heads is not None:
-        heads.add(head)
-    if head_arities is not None:
-        head_arities.add((head, ln))
-    sz = 1
-    for i in range(1, ln):
-        c = root[i]
-        if type(c) is tuple:
-            sz += _collect_subterms_single_pass(
-                c, min_size, exact_counts, buckets, max_bucket, heads, size_map, head_arities
-            )
-        else:
-            sz += 1
-    if sz >= min_size:
-        exact_counts[root] += 1
-        if size_map is not None:
-            size_map[root] = sz
-        lim = ln if ln < 5 else 5
-        c_tags = [root[j][0] if (type(root[j]) is tuple and root[j]) else type(root[j]) for j in range(1, lim)]
-        skel = (head, ln - 1, tuple(c_tags))
-        b = buckets.get(skel)
-        if b is None:
-            buckets[skel] = [root]
-        elif len(b) < max_bucket:
-            b.append(root)
-    return sz
+    _tuple = tuple
+    _type = type
+    _len = len
+    _hadd = heads.add if heads is not None else None
+    _haadd = head_arities.add if head_arities is not None else None
+    _bget = buckets.get
+    _ec = exact_counts
+    _smap = size_map
+
+    def _walk(nd: Term) -> int:
+        ln = _len(nd)
+        if ln == 0:
+            return 1
+        head = nd[0]
+        if _hadd is not None:
+            _hadd(head)
+        if _haadd is not None:
+            _haadd((head, ln))
+        sz = 1
+        for i in range(1, ln):
+            c = nd[i]
+            if _type(c) is _tuple:
+                sz += _walk(c)
+            else:
+                sz += 1
+        if sz >= min_size:
+            _ec[nd] += 1
+            if _smap is not None:
+                _smap[nd] = sz
+            if ln == 1:
+                ctags: Tuple[Any, ...] = ()
+            elif ln == 2:
+                c1 = nd[1]
+                ctags = (c1[0] if (_type(c1) is _tuple and c1) else _type(c1),)
+            elif ln == 3:
+                c1, c2 = nd[1], nd[2]
+                ctags = (
+                    c1[0] if (_type(c1) is _tuple and c1) else _type(c1),
+                    c2[0] if (_type(c2) is _tuple and c2) else _type(c2),
+                )
+            elif ln == 4:
+                c1, c2, c3 = nd[1], nd[2], nd[3]
+                ctags = (
+                    c1[0] if (_type(c1) is _tuple and c1) else _type(c1),
+                    c2[0] if (_type(c2) is _tuple and c2) else _type(c2),
+                    c3[0] if (_type(c3) is _tuple and c3) else _type(c3),
+                )
+            else:
+                c1, c2, c3, c4 = nd[1], nd[2], nd[3], nd[4]
+                ctags = (
+                    c1[0] if (_type(c1) is _tuple and c1) else _type(c1),
+                    c2[0] if (_type(c2) is _tuple and c2) else _type(c2),
+                    c3[0] if (_type(c3) is _tuple and c3) else _type(c3),
+                    c4[0] if (_type(c4) is _tuple and c4) else _type(c4),
+                )
+            skel = (head, ln - 1, ctags)
+            b = _bget(skel)
+            if b is None:
+                buckets[skel] = [nd]
+            elif _len(b) < max_bucket:
+                b.append(nd)
+        return sz
+
+    return _walk(root)
 
 
 def estitch_compress_corpus(
@@ -881,10 +1052,19 @@ def estitch_compress_corpus(
                                 size_map[pat] = p_nodes
                             if p_nodes < min_pattern_nodes or arity > max(8, p_nodes - 2):
                                 continue
-                            hits = sum(1 for item in b if match_pattern(pat, item) is not None)
+                            non_hole = p_nodes - arity
+                            if _pattern_is_linear(pat):
+                                hits = 0
+                                for item in b:
+                                    if _match_linear_rec(pat, item):
+                                        hits += 1
+                            else:
+                                hits = 0
+                                for item in b:
+                                    if _match_rec(pat, item, {}):
+                                        hits += 1
                             if hits < min_occurrences:
                                 continue
-                            non_hole = p_nodes - arity
                             p_depth = term_depth(pat)
                             gain = ((non_hole - 1) * hits - p_nodes) * max(1, p_depth - 1)
                             if gain > 0:
@@ -904,8 +1084,7 @@ def estitch_compress_corpus(
         _, arity, best_pat, p_nodes = candidates[0]
         macro_name = f"@M{step}"
 
-        pat_ha_m = (best_pat[0], len(best_pat)) if (type(best_pat) is tuple and best_pat) else None
-        target_idxs = list(ha_trees_m.get(pat_ha_m, ())) if pat_ha_m is not None else list(range(n_trees))
+        target_idxs = _intersect_ha_trees(best_pat, ha_trees_m, n_trees)
         updates: List[Tuple[int, Term]] = []
         total_hits = 0
         for ti in target_idxs:
@@ -5940,6 +6119,20 @@ class UnifiedZeroWeightCoreV1:
         return WhiteboxTraceAbductionOEKernel()
 
     @staticmethod
+    def compute_causal_dual_slice(
+        source: str,
+        test_source: str,
+        *,
+        failing_line: Optional[int] = None,
+        max_trace_events: int = 8000,
+    ) -> Dict[str, Any]:
+        """Phase AL2: CausalRepair dual-slicing (`arXiv:2608.10613`, Aug 2026) combining
+        static backward test AST def-use slice with dynamic `sys.settrace` backward source slice."""
+        from canonical.runtime._zw_swe_terminal_ui import compute_causal_dual_slice as _cds
+
+        return _cds(source, test_source, failing_line=failing_line, max_trace_events=max_trace_events)
+
+    @staticmethod
     def run_terminal_repair_loop(
         cmd: Sequence[str] | str,
         *,
@@ -5950,9 +6143,11 @@ class UnifiedZeroWeightCoreV1:
         allow_fs_repairs: bool = True,
         runner: Optional[Callable[[Sequence[str] | str, Dict[str, str], Path], Tuple[int, str, str]]] = None,
         guard_store: Optional[Any] = None,
+        skill_graph: Optional[Any] = None,
     ) -> Dict[str, Any]:
-        """Phase AA2: Closed-loop iterative stderr refusal -> diagnosis -> safe repair -> verify
-        executor with online `GEARGuardStore` compilation (0 weights, 0 regex)."""
+        """Phase AA2 + AL4: Closed-loop iterative stderr refusal -> diagnosis -> safe repair -> verify
+        executor with online `GEARGuardStore` compilation & optional `VerifiedSkillGraph` auto-admission
+        (0 weights, 0 regex)."""
         from canonical.runtime._zw_swe_terminal_ui import run_terminal_repair_loop
 
         return run_terminal_repair_loop(
@@ -5964,6 +6159,7 @@ class UnifiedZeroWeightCoreV1:
             allow_fs_repairs=allow_fs_repairs,
             runner=runner,
             guard_store=guard_store,
+            skill_graph=skill_graph,
         )
 
     @staticmethod
@@ -8049,18 +8245,41 @@ class UnifiedFutamuraAccelerationBridge:
         except SyntaxError:
             _base_ast_fast = None
         incremental_evals = 0
+        tce_pruned = 0
         _last_mask = 0
+        _seen_tce_fail: Dict[Any, Tuple[int, int]] = {}
+        _code_type = type(compile("0", "<t>", "eval"))
+
+        def _fast_tce_key(co: Any) -> Tuple[Any, ...]:
+            ck = []
+            for cv in co.co_consts:
+                if type(cv) is _code_type:
+                    ck.append(_fast_tce_key(cv))
+                else:
+                    ck.append((type(cv), cv) if type(cv) in (int, float, bool, str, bytes, type(None)) else repr(cv))
+            return (co.co_code, tuple(ck), co.co_names, co.co_varnames, co.co_argcount, co.co_flags)
 
         def _cand_sig(cand_src: str) -> str:
             return hashlib.sha256(cand_src.encode("utf-8")).hexdigest()[:20]
 
         def _eval_full(cand_src: str) -> Tuple[bool, int]:
-            nonlocal _last_mask
+            nonlocal _last_mask, tce_pruned
             _last_mask = 0
             ns: Dict[str, Any] = dict(_init_globals)
             try:
-                exec(compile(cand_src, "<cand>", "exec"), ns, ns)
+                _cc = compile(cand_src, "<cand>", "exec")
             except Exception:
+                return False, 0
+            _tk = _fast_tce_key(_cc)
+            _prev = _seen_tce_fail.get(_tk)
+            if _prev is not None:
+                tce_pruned += 1
+                _last_mask = _prev[1]
+                return False, _prev[0]
+            try:
+                exec(_cc, ns, ns)
+            except Exception:
+                _seen_tce_fail[_tk] = (0, 0)
                 return False, 0
             passed_n = 0
             pmask = 0
@@ -8074,7 +8293,10 @@ class UnifiedFutamuraAccelerationBridge:
                 except Exception:
                     pass
             _last_mask = pmask
-            return passed_n == len(test_cases), passed_n
+            ok_all = passed_n == len(test_cases)
+            if not ok_all:
+                _seen_tce_fail[_tk] = (passed_n, pmask)
+            return ok_all, passed_n
 
         def _eval_count(cand_src: str) -> Tuple[bool, int]:
             nonlocal incremental_evals, _last_mask

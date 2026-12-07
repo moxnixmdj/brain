@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "2fd1dec8809e7d1730c6fb2fb8e49d07127d9d9095d70a034e2b13ada74af6c9"
+  "value": "c835b09ae859a5099c02c025e099ddfcdaaff4bf86174fb5ac4d3c5fdb3b5fcc"
  },
  "engines": [
   {
@@ -93825,7 +93825,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "7fa026459377304248ebb64e32fcec2210b92a50641f536221af9acb96f1ff00",
+   "sha256": "500785b758037a127fa1de125c3c524e9771cb21f81f77574f09983b2e09fc7c",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -96390,7 +96390,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "675c370740d48c06e431c77a21a77d4c3ef9a13d6fae3b538989db9fe03ac73e",
+   "sha256": "fc544e11058feeb072f735e341e3d45900e3aaf82f90c953f8fe9eb0874291cc",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171228,7 +171228,7 @@
   "included_source_count": 2571,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "87eac3db7e6430032c584488dbe46b06c02244ce7f4eaaba86615da1963df54a"
+  "source_tree_digest": "7d4ca96e82f80e72454f521d07b2bd21d497955f9336fd312b4db60fa555024c"
  },
  "research_index": [
   {
@@ -352665,9 +352665,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "7fa026459377304248ebb64e32fcec2210b92a50641f536221af9acb96f1ff00",
+   "sha256": "500785b758037a127fa1de125c3c524e9771cb21f81f77574f09983b2e09fc7c",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
-   "symbol_count": 124,
+   "symbol_count": 127,
    "symbols": [
     "EntityJITSkillForge",
     "FalsifiableRelationalWorldModel",
@@ -428818,9 +428818,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "675c370740d48c06e431c77a21a77d4c3ef9a13d6fae3b538989db9fe03ac73e",
+   "sha256": "fc544e11058feeb072f735e341e3d45900e3aaf82f90c953f8fe9eb0874291cc",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
-   "symbol_count": 38,
+   "symbol_count": 43,
    "symbols": [
     "BidirectionalSpecLearner",
     "CCGCategory",
@@ -428835,33 +428835,35 @@
     "ZeroWeightCCGParser",
     "_collapse_flat_sequences",
     "_collect_subterms_single_pass",
+    "_intersect_ha_trees",
     "_iter_subterms",
     "_json_to_term",
     "_lcs_anchors",
+    "_match_linear_rec",
+    "_match_rec",
     "_match_varlen_tokens",
+    "_pattern_is_linear",
+    "_pattern_req_head_arities",
     "_rewrite_with_macro",
-    "_structural_skeleton",
-    "_term_mdl_bits",
-    "_term_to_json",
-    "_varlen_anti_unify_tokens",
-    "_vertical_spine_anti_unify",
-    "anti_unify"
+    "_structural_skeleton"
    ],
    "terms": {
     "anti_unify": 1,
     "collapse_flat_sequences": 1,
-    "collect_subterms_single_pass": 1,
     "compressionreport": 1,
     "core": 2,
-    "estitch_compress_corpus": 1,
     "expand_term": 1,
     "intelligence": 1,
+    "intersect_ha_trees": 1,
     "is_var": 1,
     "iter_subterms": 1,
     "json_to_term": 1,
-    "lcs_anchors": 1,
     "learnedmacro": 1,
+    "match_linear_rec": 1,
     "match_pattern": 1,
+    "match_rec": 1,
+    "pattern_is_linear": 1,
+    "pattern_req_head_arities": 1,
     "python_ast_to_raw_term": 1,
     "python_ast_to_term": 1,
     "rewrite_with_macro": 1,
@@ -428871,10 +428873,8 @@
     "term_size": 1,
     "term_to_json": 1,
     "to_cons_tree": 1,
-    "tokenize_surface": 1,
     "unified": 2,
     "v1": 2,
-    "varlen_anti_unify_tokens": 1,
     "vertical_spine_anti_unify": 1,
     "weight": 1,
     "zero": 1,

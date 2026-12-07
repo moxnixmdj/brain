@@ -12040,6 +12040,295 @@ def deduplicate_patches_tce(
     }
 
 
+# ---------------------------------------------------------------------------
+# Phase AL2: CausalRepair Dual-Slicing (arXiv:2608.10613, Aug 2026)
+#   Builds a minimal causal context from:
+#     (1) Static backward AST def-use slice of the failing test (keeping only
+#         the failing assertion and setup statements whose definitions reach it).
+#     (2) Dynamic backward trace def-use slice of the source via `sys.settrace`
+#         (keeping only executed statements whose definitions/control-flow feed
+#         the executed return/raising/failing lines).
+#   Zero neural weights, $0.00, 0 regex.
+# ---------------------------------------------------------------------------
+
+def _stmt_defs_uses(node: ast.AST) -> Tuple[set[str], set[str]]:
+    """Collect assigned (`Store`/`Del`/def/import/arg) and read (`Load`) identifiers in an AST subtree."""
+    defs: set[str] = set()
+    uses: set[str] = set()
+    for nd in ast.walk(node):
+        if isinstance(nd, ast.Name):
+            if isinstance(nd.ctx, (ast.Store, ast.Del)):
+                defs.add(nd.id)
+            else:
+                uses.add(nd.id)
+        elif isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defs.add(nd.name)
+            if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for arg in (
+                    list(nd.args.posonlyargs)
+                    + list(nd.args.args)
+                    + list(nd.args.kwonlyargs)
+                    + ([nd.args.vararg] if nd.args.vararg else [])
+                    + ([nd.args.kwarg] if nd.args.kwarg else [])
+                ):
+                    defs.add(arg.arg)
+        elif isinstance(nd, ast.Import):
+            for al in nd.names:
+                defs.add(al.asname or al.name.split(".")[0])
+        elif isinstance(nd, ast.ImportFrom):
+            for al in nd.names:
+                if al.name != "*":
+                    defs.add(al.asname or al.name)
+        elif isinstance(nd, ast.Attribute) and isinstance(nd.ctx, ast.Store):
+            if isinstance(nd.value, ast.Name):
+                defs.add(f"{nd.value.id}.{nd.attr}")
+                uses.add(nd.value.id)
+        elif isinstance(nd, ast.Attribute) and isinstance(nd.ctx, ast.Load):
+            if isinstance(nd.value, ast.Name):
+                uses.add(f"{nd.value.id}.{nd.attr}")
+        elif isinstance(nd, ast.AugAssign) and isinstance(nd.target, ast.Name):
+            defs.add(nd.target.id)
+            uses.add(nd.target.id)
+    return defs, uses
+
+
+def static_backward_test_slice(
+    test_source: str,
+    *,
+    failing_line: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Static backward AST def-use slice of a Python test snippet around `failing_line`
+    (defaults to the last `assert` / statement when `failing_line` is None)."""
+    src_lines = test_source.splitlines()
+    try:
+        tree = ast.parse(test_source)
+    except SyntaxError:
+        return {"kept_lines": list(range(1, len(src_lines) + 1)), "sliced_source": test_source, "seed_vars": [], "weights": 0}
+
+    stmts = list(tree.body)
+    if not stmts:
+        return {"kept_lines": [], "sliced_source": "", "seed_vars": [], "weights": 0}
+
+    # Unwrap single `def test_...():` function body if the test wraps statements inside one def
+    wrapper_lines: List[int] = []
+    if len(stmts) == 1 and isinstance(stmts[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+        fn = stmts[0]
+        wrapper_lines.append(int(fn.lineno))
+        stmts = list(fn.body)
+
+    target_idx = len(stmts) - 1
+    if failing_line is not None and failing_line > 0:
+        for i, st in enumerate(stmts):
+            s0 = int(getattr(st, "lineno", 0) or 0)
+            s1 = int(getattr(st, "end_lineno", s0) or s0)
+            if s0 <= failing_line <= s1:
+                target_idx = i
+                break
+    else:
+        for i in range(len(stmts) - 1, -1, -1):
+            if isinstance(stmts[i], ast.Assert):
+                target_idx = i
+                break
+
+    needed_idx = {target_idx}
+    _, needed_vars = _stmt_defs_uses(stmts[target_idx])
+    seed_vars = sorted(needed_vars)
+    # Also include mutating method calls like `xs.append(...)` on needed containers
+    for i in range(target_idx - 1, -1, -1):
+        st = stmts[i]
+        s_defs, s_uses = _stmt_defs_uses(st)
+        is_mut_call = False
+        if isinstance(st, ast.Expr) and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Attribute):
+            recv = st.value.func.value
+            if isinstance(recv, ast.Name) and recv.id in needed_vars:
+                is_mut_call = True
+        if (s_defs & needed_vars) or is_mut_call:
+            needed_idx.add(i)
+            needed_vars |= s_uses
+
+    kept_set: set[int] = set(wrapper_lines)
+    for i in sorted(needed_idx):
+        st = stmts[i]
+        s0 = int(getattr(st, "lineno", 1) or 1)
+        s1 = int(getattr(st, "end_lineno", s0) or s0)
+        for ln in range(s0, s1 + 1):
+            kept_set.add(ln)
+    kept_lines = sorted(ln for ln in kept_set if 1 <= ln <= len(src_lines))
+    sliced = "\n".join(src_lines[ln - 1] for ln in kept_lines) + ("\n" if kept_lines else "")
+    return {
+        "kept_lines": kept_lines,
+        "total_lines": len(src_lines),
+        "sliced_source": sliced,
+        "seed_vars": seed_vars,
+        "weights": 0,
+    }
+
+
+def compute_causal_dual_slice(
+    source: str,
+    test_source: str,
+    *,
+    failing_line: Optional[int] = None,
+    max_trace_events: int = 8000,
+) -> Dict[str, Any]:
+    """CausalRepair dual-slicing (`arXiv:2608.10613`):
+      1. Runs `test_source` against `source` under `sys.settrace` to record exact dynamic
+         executed source lines & the failing test line/exception.
+      2. Computes static backward AST slice of the failing test.
+      3. Computes dynamic backward def-use + enclosing-control slice over executed source lines.
+    Returns minimal causal line set excluding unexecuted & causally irrelevant decoy statements."""
+    import sys as _sys
+    import traceback as _tb
+
+    src_lines = source.splitlines()
+    executed_seq: List[int] = []
+    exc_info: Optional[str] = None
+    auto_fail_line = failing_line
+    raise_src_line: Optional[int] = None
+
+    try:
+        src_co = compile(source, "<causal_src>", "exec")
+        tst_co = compile(test_source, "<causal_tst>", "exec")
+    except SyntaxError as se:
+        return {
+            "status": "syntax_error",
+            "error": str(se),
+            "test_slice": static_backward_test_slice(test_source, failing_line=failing_line),
+            "executed_source_lines": [],
+            "causal_source_lines": [],
+            "sliced_source": source,
+            "weights": 0,
+        }
+
+    ns: Dict[str, Any] = {}
+    exec(src_co, ns, ns)
+
+    def _tracer(frame: Any, event: str, arg: Any) -> Any:
+        if len(executed_seq) >= max_trace_events:
+            return None
+        if event == "line" and frame.f_code.co_filename == "<causal_src>":
+            executed_seq.append(int(frame.f_lineno))
+        return _tracer
+
+    prev_trace = _sys.gettrace()
+    passed = True
+    try:
+        _sys.settrace(_tracer)
+        exec(tst_co, ns, ns)
+    except BaseException as exc:
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        passed = False
+        exc_info = f"{type(exc).__name__}: {exc}"
+        frames = _tb.extract_tb(exc.__traceback__)
+        for fr in reversed(frames):
+            if fr.filename == "<causal_src>" and raise_src_line is None:
+                raise_src_line = int(fr.lineno or 0) or None
+            if fr.filename == "<causal_tst>" and auto_fail_line is None:
+                auto_fail_line = int(fr.lineno or 0) or None
+    finally:
+        _sys.settrace(prev_trace)
+
+    test_slice = static_backward_test_slice(test_source, failing_line=auto_fail_line)
+    exec_unique = sorted(set(executed_seq))
+
+    # Build per-line AST def/use + parent control-header map for source
+    line_defs: Dict[int, set[str]] = {}
+    line_uses: Dict[int, set[str]] = {}
+    ctrl_parents: Dict[int, set[int]] = {}
+    ret_lines: set[int] = set()
+    try:
+        stree = ast.parse(source)
+
+        def _index_ctrl(nd: ast.AST, active_ctrl: Tuple[int, ...]) -> None:
+            ln0 = int(getattr(nd, "lineno", 0) or 0)
+            if isinstance(nd, ast.stmt) and ln0 > 0:
+                if active_ctrl:
+                    ctrl_parents.setdefault(ln0, set()).update(active_ctrl)
+                if isinstance(nd, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                    hdr = nd.test if isinstance(nd, (ast.If, ast.While)) else nd.iter
+                    d_h, u_h = _stmt_defs_uses(hdr)
+                    if isinstance(nd, (ast.For, ast.AsyncFor)):
+                        td, tu = _stmt_defs_uses(nd.target)
+                        d_h |= td
+                        u_h |= tu
+                    line_defs.setdefault(ln0, set()).update(d_h)
+                    line_uses.setdefault(ln0, set()).update(u_h)
+                    nxt = active_ctrl + (ln0,)
+                    for ch in getattr(nd, "body", ()):
+                        _index_ctrl(ch, nxt)
+                    for ch in getattr(nd, "orelse", ()):
+                        _index_ctrl(ch, nxt)
+                    return
+                if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    d_f, u_f = _stmt_defs_uses(nd.args if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)) else nd)
+                    line_defs.setdefault(ln0, set()).update(d_f)
+                    line_uses.setdefault(ln0, set()).update(u_f)
+                    for ch in nd.body:
+                        _index_ctrl(ch, active_ctrl)
+                    return
+                if isinstance(nd, (ast.Return, ast.Raise, ast.Yield)):
+                    ret_lines.add(ln0)
+                if isinstance(nd, (ast.Try, ast.With, ast.AsyncWith)):
+                    for ch in ast.iter_child_nodes(nd):
+                        if isinstance(ch, ast.stmt):
+                            _index_ctrl(ch, active_ctrl)
+                        elif isinstance(ch, ast.ExceptHandler):
+                            for ech in ch.body:
+                                _index_ctrl(ech, active_ctrl)
+                    return
+                ds, us = _stmt_defs_uses(nd)
+                line_defs.setdefault(ln0, set()).update(ds)
+                line_uses.setdefault(ln0, set()).update(us)
+                return
+            for ch in ast.iter_child_nodes(nd):
+                _index_ctrl(ch, active_ctrl)
+
+        _index_ctrl(stree, ())
+    except SyntaxError:
+        pass
+
+    # Backward dynamic slice walking executed trace in reverse from return/raise/last executed line
+    causal_set: set[int] = set()
+    needed_vars: set[str] = set()
+    if raise_src_line is not None:
+        causal_set.add(raise_src_line)
+        needed_vars |= line_uses.get(raise_src_line, set())
+        for cp in ctrl_parents.get(raise_src_line, ()):
+            causal_set.add(cp)
+            needed_vars |= line_uses.get(cp, set())
+    for ln in reversed(executed_seq):
+        if ln in ret_lines or (not causal_set and ln == executed_seq[-1]):
+            causal_set.add(ln)
+            needed_vars |= line_uses.get(ln, set())
+            for cp in ctrl_parents.get(ln, ()):
+                causal_set.add(cp)
+                needed_vars |= line_uses.get(cp, set())
+        elif line_defs.get(ln, set()) & needed_vars:
+            causal_set.add(ln)
+            needed_vars |= line_uses.get(ln, set())
+            for cp in ctrl_parents.get(ln, ()):
+                causal_set.add(cp)
+                needed_vars |= line_uses.get(cp, set())
+
+    causal_lines = sorted(ln for ln in causal_set if 1 <= ln <= len(src_lines))
+    sliced_src = "\n".join(f"{ln}: {src_lines[ln - 1]}" for ln in causal_lines)
+    non_empty_src = sum(1 for l in src_lines if l.strip())
+    reduction = round(1.0 - (len(causal_lines) / max(1, non_empty_src)), 4)
+    return {
+        "status": "passed" if passed else "failed",
+        "error": exc_info,
+        "failing_test_line": auto_fail_line,
+        "test_slice": test_slice,
+        "executed_source_lines": exec_unique,
+        "causal_source_lines": causal_lines,
+        "sliced_source": sliced_src,
+        "source_line_reduction": reduction,
+        "weights": 0,
+    }
+
+
+
 
 
 
