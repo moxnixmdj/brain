@@ -2222,9 +2222,196 @@ def _solve_higher_math_and_physics(text: str) -> Any:
     return _solve_equation_graph(t, tl)
 
 
+def _eval_sexpr_exact_q(e: SExpr, env: Dict[str, Fraction]) -> Optional[Fraction]:
+    """Exact rational evaluation of an `SExpr` over `Fraction` (zero floats, zero regex)."""
+    if isinstance(e, SNum):
+        return e.val
+    if isinstance(e, SVar):
+        return env.get(e.name)
+    if isinstance(e, SAdd):
+        tot = Fraction(0)
+        for a in e.args:
+            v = _eval_sexpr_exact_q(a, env)
+            if v is None:
+                return None
+            tot += v
+        return tot
+    if isinstance(e, SMul):
+        prod = Fraction(1)
+        for a in e.args:
+            v = _eval_sexpr_exact_q(a, env)
+            if v is None:
+                return None
+            prod *= v
+        return prod
+    if isinstance(e, SPow):
+        bv = _eval_sexpr_exact_q(e.base, env)
+        ev = _eval_sexpr_exact_q(e.exp, env)
+        if bv is None or ev is None or ev.denominator != 1:
+            return None
+        ei = int(ev.numerator)
+        if abs(ei) > 200 or (bv == 0 and ei < 0):
+            return None
+        return bv ** ei
+    return None
+
+
+def _fmt_exact_q(val: Fraction) -> Union[int, str]:
+    return int(val.numerator) if val.denominator == 1 else f"{val.numerator}/{val.denominator}"
+
+
+def _extract_nonneg_ints_scan(s: str) -> List[int]:
+    out: List[int] = []
+    i, n = 0, len(s)
+    while i < n:
+        if s[i].isdigit() or (s[i] == "-" and i + 1 < n and s[i + 1].isdigit()):
+            j = i + 1
+            while j < n and s[j].isdigit():
+                j += 1
+            out.append(int(s[i:j]))
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def _solve_sum_prod_combinatorics_q(text: str, *, _allow_and_split: bool = True) -> Any:
+    """Phase Z2: Exact zero-regex finite summation, finite product, combinatorics (comb/perm),
+    factorial expressions, and compound `and` multi-query math over `Fraction`."""
+    raw = text.strip().rstrip("?.")
+    if raw.endswith("!") and (len(raw) < 2 or not raw[-2].isdigit()):
+        raw = raw.rstrip("!").strip()
+    low = raw.lower()
+    for pfx in ("compute ", "evaluate ", "calculate ", "find ", "what is ", "solve "):
+        if low.startswith(pfx):
+            raw = raw[len(pfx) :].strip()
+            low = raw.lower()
+
+    # 1. Exact finite sum / product: `sum of <expr> for <var> from <a> to <b>`
+    for kw, is_sum in (("sum of ", True), ("product of ", False), ("prod of ", False)):
+        if kw in low and " for " in low and " from " in low and " to " in low:
+            idx_k = low.find(kw) + len(kw)
+            idx_for = low.find(" for ", idx_k)
+            idx_from = low.find(" from ", idx_for)
+            idx_to = low.find(" to ", idx_from)
+            if idx_k < idx_for < idx_from < idx_to:
+                expr_s = raw[idx_k:idx_for].strip()
+                var_s = raw[idx_for + 5 : idx_from].strip()
+                a_s = raw[idx_from + 6 : idx_to].strip()
+                b_s = raw[idx_to + 4 :].strip().split()[0]
+                if var_s.isidentifier():
+                    try:
+                        ai, bi = int(a_s), int(b_s)
+                    except ValueError:
+                        ai, bi = 1, 0
+                    if ai <= bi and (bi - ai) <= 100_000:
+                        try:
+                            se = sym_parse(expr_s)
+                        except Exception:
+                            se = None
+                        if se is not None:
+                            acc = Fraction(0) if is_sum else Fraction(1)
+                            ok_all = True
+                            for kv in range(ai, bi + 1):
+                                val = _eval_sexpr_exact_q(se, {var_s: Fraction(kv)})
+                                if val is None:
+                                    ok_all = False
+                                    break
+                                acc = (acc + val) if is_sum else (acc * val)
+                            if ok_all:
+                                return _fmt_exact_q(acc)
+
+    # 2. Exact combinatorics: binomial(n,k), comb(n,k), C(n,k), perm(n,k), P(n,k), prose
+    for fn_lbl, is_comb in (
+        ("binomial(", True),
+        ("comb(", True),
+        ("c(", True),
+        ("perm(", False),
+        ("p(", False),
+    ):
+        if low.startswith(fn_lbl) and raw.endswith(")"):
+            inner = raw[len(fn_lbl) : -1]
+            parts = [p.strip() for p in inner.split(",")]
+            if len(parts) == 2:
+                try:
+                    ni, ki = int(parts[0]), int(parts[1])
+                    if 0 <= ki <= ni <= 5000:
+                        return math.comb(ni, ki) if is_comb else math.perm(ni, ki)
+                except ValueError:
+                    pass
+
+    if "choose " in low and " from " in low:
+        nums = _extract_nonneg_ints_scan(low)
+        if len(nums) == 2 and 0 <= nums[0] <= nums[1] <= 5000:
+            return math.comb(nums[1], nums[0])
+    if " choose " in low:
+        nums = _extract_nonneg_ints_scan(low)
+        if len(nums) == 2 and 0 <= nums[1] <= nums[0] <= 5000:
+            return math.comb(nums[0], nums[1])
+    if "permutation" in low:
+        nums = _extract_nonneg_ints_scan(low)
+        if len(nums) == 2 and 0 <= nums[1] <= nums[0] <= 5000:
+            return math.perm(nums[0], nums[1])
+        if len(nums) == 1 and 0 <= nums[0] <= 500:
+            return math.factorial(nums[0])
+    if "combination" in low:
+        nums = _extract_nonneg_ints_scan(low)
+        if len(nums) == 2 and 0 <= nums[1] <= nums[0] <= 5000:
+            return math.comb(nums[0], nums[1])
+
+    # 3. Exact postfix integer factorial expansion: `5!`, `10! / (3! * 7!)`
+    if "!" in raw and "!=" not in raw:
+        out_chars: List[str] = []
+        i, n = 0, len(raw)
+        replaced_fact = False
+        while i < n:
+            if raw[i].isdigit():
+                j = i
+                while j < n and raw[j].isdigit():
+                    j += 1
+                if j < n and raw[j] == "!":
+                    nv = int(raw[i:j])
+                    if 0 <= nv <= 500:
+                        out_chars.append(str(math.factorial(nv)))
+                        replaced_fact = True
+                        i = j + 1
+                        continue
+                out_chars.append(raw[i:j])
+                i = j
+            else:
+                out_chars.append(raw[i])
+                i += 1
+        if replaced_fact:
+            expanded = "".join(out_chars)
+            try:
+                ev = _eval_sexpr_exact_q(sym_parse(expanded), {})
+                if ev is not None:
+                    return _fmt_exact_q(ev)
+            except Exception:
+                pass
+
+    # 4. Compound `and` multi-query when neither clause is part of a system of equations
+    if _allow_and_split and " and " in low and "=" not in raw and " mod " not in low:
+        parts = [p.strip() for p in raw.split(" and ") if p.strip()]
+        if 2 <= len(parts) <= 4:
+            sub_ans: List[Any] = []
+            for p_sub in parts:
+                sa = solve_math_prose_v2(p_sub)
+                if sa is None:
+                    sa = _solve_sum_prod_combinatorics_q(p_sub, _allow_and_split=False)
+                if sa is None:
+                    sub_ans = []
+                    break
+                sub_ans.append(sa)
+            if len(sub_ans) == len(parts):
+                return sub_ans
+    return None
+
+
 def solve_math_prose_v2(text: str) -> Any:
     """Unified zero-weight CAS: higher math/ODE/groups/eigen/physics -> Pratt symbolic calculus ->
-    exact discrete algorithms -> compositional word problems -> `hle_exact_cas_solver_v1` -> Pratt arithmetic."""
+    exact discrete algorithms -> finite sum/prod/combinatorics/factorial -> compositional word problems ->
+    `hle_exact_cas_solver_v1` -> Pratt arithmetic."""
     # 0. Exact 2nd-order ODEs, finite group orders, 2x2 eigenvalues, dimensional/scaling physics laws
     hm = _solve_higher_math_and_physics(text)
     if hm is not None:
@@ -2242,6 +2429,11 @@ def solve_math_prose_v2(text: str) -> Any:
     disc = solve_discrete_math_algorithms(text)
     if disc is not None:
         return disc
+
+    # 2b. Phase Z2: Exact Q finite sum/product, combinatorics (comb/perm), factorial & multi-query
+    spc = _solve_sum_prod_combinatorics_q(text)
+    if spc is not None:
+        return spc
 
     # 3. Compositional quantitative word-problem relation solver (kinematics, work, %, compound)
     wp = solve_word_problem(text)

@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "22aad8394b9462189179db0c6a252cf6a4ba5e56564c455c54ce01ff494d2ac9"
+  "value": "ebb863592b4adfaa3fda629a8c1b327bef24568a1fcab783fb8b4ea34e7b2385"
  },
  "engines": [
   {
@@ -93825,7 +93825,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "ebc979523990c364f0898a4c05c1dbdfbff00221d5f744a5bb34389abd49f3c6",
+   "sha256": "8a8bf209787efc9bd126b6bd4fcd9b81fd32cadf4690ffd2a6670d6291ddeca7",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -96390,7 +96390,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "a2498e78f8ebd61471ab5495db39442d047e6f7d6b71754fd2500ad6af6dc4d8",
+   "sha256": "e26f15d15eb5ed909dd874a5a7fbafe96e60806bfd9e220a926ea73b3bb0ae47",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171228,7 +171228,7 @@
   "included_source_count": 2571,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "6b89357e8c2c8fde0d88e5cfffa81154472116a0e39cfe6e21dd3a20721039ac"
+  "source_tree_digest": "4998b9dfff28fcaca21360c85d344a82a925d2a404f5324c5af3c37d7b343e52"
  },
  "research_index": [
   {
@@ -352665,14 +352665,16 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "ebc979523990c364f0898a4c05c1dbdfbff00221d5f744a5bb34389abd49f3c6",
+   "sha256": "8a8bf209787efc9bd126b6bd4fcd9b81fd32cadf4690ffd2a6670d6291ddeca7",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
-   "symbol_count": 62,
+   "symbol_count": 64,
    "symbols": [
     "EntityJITSkillForge",
+    "FalsifiableRelationalWorldModel",
     "GEARGuard",
     "GEARGuardStore",
     "JitRLAdvantageRanker",
+    "ProvenanceAGMMemory",
     "SameFileStatementTemplateSynthesizer",
     "_abstract_runtime_tag",
     "_alpha_shape",
@@ -352690,9 +352692,7 @@
     "_infer_cmake_pkg",
     "_instantiate_stmt_template",
     "_is_docstring_stmt",
-    "_is_multi_method_or_stateful_spec",
-    "_minimal_line_hunk",
-    "_node_context_str"
+    "_is_multi_method_or_stateful_spec"
    ],
    "terms": {
     "abstract_runtime_tag": 1,
@@ -352743,9 +352743,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_symbolic_math.py",
-   "sha256": "8461ded0015fbe77bb23c8f7160106f9e9c46a010c001227d3f8501891b0dee8",
+   "sha256": "231b1fd66245b69074a2bfd1ebc3ac595c8097b2c0bdee0b9f0777691bad161c",
    "summary": "Zero-weight compositional Pratt Math/LaTeX Parser, Symbolic Calculus & Word-Problem CAS.",
-   "symbol_count": 56,
+   "symbol_count": 60,
    "symbols": [
     "SAdd",
     "SCall",
@@ -352756,6 +352756,9 @@
     "_PrattParser",
     "_Tok",
     "_as_linear",
+    "_eval_sexpr_exact_q",
+    "_extract_nonneg_ints_scan",
+    "_fmt_exact_q",
     "_fmt_frac",
     "_fmt_ode_exp",
     "_fmt_ode_num",
@@ -352767,10 +352770,7 @@
     "_mp_clean",
     "_mp_key",
     "_mp_lt",
-    "_mp_monic",
-    "_mp_mul",
-    "_mp_mul_term",
-    "_parse_float_token"
+    "_mp_monic"
    ],
    "terms": {
     "as_linear": 1,
@@ -428818,7 +428818,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "a2498e78f8ebd61471ab5495db39442d047e6f7d6b71754fd2500ad6af6dc4d8",
+   "sha256": "e26f15d15eb5ed909dd874a5a7fbafe96e60806bfd9e220a926ea73b3bb0ae47",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 38,
    "symbols": [

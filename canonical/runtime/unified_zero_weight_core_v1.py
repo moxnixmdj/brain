@@ -5384,6 +5384,43 @@ class UnifiedZeroWeightCoreV1:
         }
 
     @staticmethod
+    def create_agm_provenance_memory() -> Any:
+        """Phase Z1: `Kumiho` (arXiv:2603.17244) provenance-tracked AGM belief base with
+        universal quantifier contraction (`∀x: cond(x) => ¬forbid(x)`) & immutable Supersedes edges."""
+        from canonical.runtime._zw_swe_terminal_ui import ProvenanceAGMMemory
+
+        return ProvenanceAGMMemory()
+
+    @staticmethod
+    def create_falsifiable_world_model(*, ego: Any = "P", empty: Any = ".") -> Any:
+        """Phase Z3: `OPINE-World` (arXiv:2607.01531v4, Dec 2026) + `Twin` falsifiable multi-object
+        relational world model with epistemic uncertainty S_B, 100% replay gate & BFS planner."""
+        from canonical.runtime._zw_swe_terminal_ui import FalsifiableRelationalWorldModel
+
+        return FalsifiableRelationalWorldModel(ego=ego, empty=empty)
+
+    def save_skill_forge(self, path: str | Path) -> Dict[str, Any]:
+        """Phase Z4: Persist `EntityJITSkillForge` (+ AST preorder keys) losslessly to JSON."""
+        return self._get_skill_forge().save_json(path)
+
+    def load_skill_forge(self, path: str | Path) -> Dict[str, Any]:
+        """Phase Z4: Load `EntityJITSkillForge` from JSON and re-hydrate `AstDiscrTree` O(depth) index."""
+        from canonical.runtime._zw_swe_terminal_ui import EntityJITSkillForge
+        from canonical.runtime.counterfactual_discr_tree_skill_router_v1 import AstDiscrTree
+
+        sf = EntityJITSkillForge.load_json(path)
+        self._entity_skill_forge = sf
+        tree = AstDiscrTree()
+        reindexed = 0
+        for rec in sf.global_skills:
+            ak = rec.get("ast_key")
+            if ak:
+                tree.insert(tuple(ak), {"entity": rec["entity"], "outcome": rec["outcome"], "summary": rec["summary"], "patch_expr": rec["patch_expr"]})
+                reindexed += 1
+        self._skill_discr_tree = tree
+        return {"loaded": len(sf.global_skills), "reindexed_discrtree": reindexed, "weights": 0}
+
+    @staticmethod
     def groebner_basis_q(
         poly_strings: Sequence[str],
         vars_order: Sequence[str],

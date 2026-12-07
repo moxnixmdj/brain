@@ -4387,6 +4387,456 @@ class EntityJITSkillForge:
         scored.sort(key=lambda x: x[0], reverse=True)
         return [r for _, r in scored[:top_k]]
 
+    def to_dict(self) -> Dict[str, Any]:
+        """Phase Z4: Lossless JSON-serializable snapshot of all global + entity-scoped skills."""
+        return {
+            "schema": "BRAIN_ENTITY_JIT_SKILLFORGE_V1",
+            "records": [
+                {
+                    "entity": r["entity"],
+                    "outcome": r["outcome"],
+                    "summary": r["summary"],
+                    "patch_expr": r["patch_expr"],
+                    "failure_reason": r["failure_reason"],
+                    "ast_key": list(r["ast_key"]),
+                    "tokens": list(r["tokens"]),
+                }
+                for r in self.global_skills
+            ],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "EntityJITSkillForge":
+        sf = cls()
+        for r in data.get("records", ()):
+            rec = {
+                "entity": str(r.get("entity", "")),
+                "outcome": "success" if r.get("outcome") == "success" else "pitfall",
+                "summary": str(r.get("summary", "")),
+                "patch_expr": str(r.get("patch_expr", "")),
+                "failure_reason": str(r.get("failure_reason", "")),
+                "ast_key": tuple(str(x) for x in r.get("ast_key", ())),
+                "tokens": [str(x) for x in r.get("tokens", ())],
+            }
+            sf.entity_interventions.setdefault(rec["entity"], []).append(rec)
+            sf.global_skills.append(rec)
+        return sf
+
+    def save_json(self, path: str | Path) -> Dict[str, Any]:
+        import json as _json
+
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = _json.dumps(self.to_dict(), indent=1, sort_keys=True)
+        p.write_text(payload, encoding="utf-8")
+        return {"path": str(p), "records": len(self.global_skills), "bytes": len(payload.encode("utf-8"))}
+
+    @classmethod
+    def load_json(cls, path: str | Path) -> "EntityJITSkillForge":
+        import json as _json
+
+        return cls.from_dict(_json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+# ---------------------------------------------------------------------------
+# Phase Z1: Provenance-Tracked AGM Belief Revision + Universal Quantifier Contraction
+#   (`Kumiho` arXiv:2603.17244 — 93.3% LoCoMo-Plus + Doyle/de Kleer ATMS Provenance)
+# ---------------------------------------------------------------------------
+
+class ProvenanceAGMMemory:
+    """Immutable versioned belief base satisfying AGM postulates (K*2-K*6, Relevance,
+    Core-Retainment) with explicit `(author, authority, evidence, supersedes)` provenance edges
+    AND first-order universal quantifier contraction (`∀x: cond(x) => ¬forbid(x)`)."""
+
+    def __init__(self) -> None:
+        self._seq: int = 0
+        self.revisions: List[Dict[str, Any]] = []
+        self.active: Dict[Tuple[str, str, str], int] = {}
+        self.supersedes: List[Tuple[int, int, str]] = []  # (new_rev_id, old_rev_id, reason)
+        self.constraints: List[Dict[str, Any]] = []
+
+    def _next_id(self) -> int:
+        self._seq += 1
+        return self._seq
+
+    def _violates_constraint(
+        self, subj: str, rel: str, obj: str, authority: int
+    ) -> Optional[Dict[str, Any]]:
+        for c in self.constraints:
+            if not c["active"]:
+                continue
+            if c["forbid_rel"] == rel and (c["forbid_obj"] is None or c["forbid_obj"] == obj):
+                if self.holds(subj, c["cond_rel"], c["cond_obj"]):
+                    if authority <= c["authority"]:
+                        return c
+        return None
+
+    def revise(
+        self,
+        subj: str,
+        rel: str,
+        obj: str,
+        *,
+        author: str = "system",
+        authority: int = 1,
+        evidence: str = "",
+        functional: bool = False,
+    ) -> Dict[str, Any]:
+        """AGM belief revision K * (subj, rel, obj) with immutable Supersedes edges."""
+        s, r, o = subj.strip().lower(), rel.strip().lower(), obj.strip().lower()
+        blocked = self._violates_constraint(s, r, o, authority)
+        if blocked is not None:
+            rid = self._next_id()
+            self.revisions.append({
+                "id": rid, "kind": "rejected_by_constraint", "triple": (s, r, o),
+                "author": author, "authority": authority, "evidence": evidence,
+                "blocked_by": blocked["id"],
+            })
+            return {"status": "rejected_by_constraint", "rev_id": rid, "constraint_id": blocked["id"]}
+
+        # Check functional relation conflict (e.g., lives_in has one current value)
+        superseded: List[int] = []
+        if functional:
+            for (es, er, eo), old_id in list(self.active.items()):
+                if es == s and er == r and eo != o:
+                    old_rev = self.revisions[old_id - 1]
+                    if authority < old_rev["authority"]:
+                        rid = self._next_id()
+                        self.revisions.append({
+                            "id": rid, "kind": "outranked", "triple": (s, r, o),
+                            "author": author, "authority": authority, "evidence": evidence,
+                            "outranked_by": old_id,
+                        })
+                        return {"status": "outranked", "rev_id": rid, "winner_rev_id": old_id}
+                    del self.active[(es, er, eo)]
+                    superseded.append(old_id)
+
+        key = (s, r, o)
+        if key in self.active:
+            old_id = self.active[key]
+            superseded.append(old_id)
+
+        rid = self._next_id()
+        self.revisions.append({
+            "id": rid, "kind": "assert", "triple": key,
+            "author": author, "authority": authority, "evidence": evidence,
+        })
+        self.active[key] = rid
+        for oid in superseded:
+            self.supersedes.append((rid, oid, f"revised_by:{author}"))
+
+        # If adding membership `cond_rel(s, cond_obj)`, retroactively apply active universal prohibitions
+        cascaded: List[Tuple[str, str, str]] = []
+        for c in self.constraints:
+            if c["active"] and c["cond_rel"] == r and c["cond_obj"] == o:
+                cascaded.extend(self._enforce_constraint_on(c, s))
+        return {"status": "accepted", "rev_id": rid, "superseded": superseded, "cascaded_retractions": cascaded}
+
+    def _enforce_constraint_on(self, c: Dict[str, Any], subj: str) -> List[Tuple[str, str, str]]:
+        removed: List[Tuple[str, str, str]] = []
+        for (es, er, eo), old_id in list(self.active.items()):
+            if es == subj and er == c["forbid_rel"] and (c["forbid_obj"] is None or c["forbid_obj"] == eo):
+                if c["authority"] >= self.revisions[old_id - 1]["authority"]:
+                    del self.active[(es, er, eo)]
+                    self.supersedes.append((c["id"], old_id, f"universal_constraint:{c['id']}"))
+                    removed.append((es, er, eo))
+        return removed
+
+    def contract(
+        self, subj: str, rel: str, obj: str, *, author: str = "system", evidence: str = ""
+    ) -> Dict[str, Any]:
+        """Minimal-change AGM contraction K - (subj, rel, obj) preserving immutable history."""
+        key = (subj.strip().lower(), rel.strip().lower(), obj.strip().lower())
+        if key not in self.active:
+            return {"status": "vacuous", "removed": False}
+        old_id = self.active.pop(key)
+        rid = self._next_id()
+        self.revisions.append({
+            "id": rid, "kind": "retract", "triple": key,
+            "author": author, "authority": 0, "evidence": evidence,
+        })
+        self.supersedes.append((rid, old_id, f"contracted_by:{author}"))
+        return {"status": "contracted", "removed": True, "rev_id": rid, "superseded": old_id}
+
+    def add_universal_prohibition(
+        self,
+        cond_rel: str,
+        cond_obj: str,
+        forbid_rel: str,
+        forbid_obj: Optional[str] = None,
+        *,
+        author: str = "policy",
+        authority: int = 5,
+        evidence: str = "",
+    ) -> Dict[str, Any]:
+        """First-order universal quantifier AGM contraction:
+        `∀x: cond_rel(x, cond_obj) => ¬forbid_rel(x, forbid_obj)`.
+        Immediately retracts all inconsistent ground facts (incl. transitive sub-group members
+        via `subteam_of`/`part_of`) and blocks lower/equal-authority future violations."""
+        cr, co = cond_rel.strip().lower(), cond_obj.strip().lower()
+        fr = forbid_rel.strip().lower()
+        fo = forbid_obj.strip().lower() if forbid_obj is not None else None
+        rid = self._next_id()
+        c_rec = {
+            "id": rid, "active": True,
+            "cond_rel": cr, "cond_obj": co, "forbid_rel": fr, "forbid_obj": fo,
+            "author": author, "authority": authority, "evidence": evidence,
+        }
+        self.revisions.append({"id": rid, "kind": "universal_prohibition", **c_rec})
+        self.constraints.append(c_rec)
+
+        # Transitive closure over group hierarchy (`subteam_of` / `part_of`)
+        groups: set[str] = {co}
+        changed = True
+        while changed:
+            changed = False
+            for (es, er, eo) in self.active:
+                if er in ("subteam_of", "part_of", "subclass_of") and eo in groups and es not in groups:
+                    groups.add(es)
+                    changed = True
+
+        retracted: List[Tuple[str, str, str]] = []
+        for (es, er, eo) in list(self.active.keys()):
+            if er == cr and eo in groups:
+                retracted.extend(self._enforce_constraint_on(c_rec, es))
+        return {"constraint_id": rid, "retracted": retracted, "groups_matched": sorted(groups)}
+
+    def holds(self, subj: str, rel: str, obj: str) -> bool:
+        s, r, o = subj.strip().lower(), rel.strip().lower(), obj.strip().lower()
+        if (s, r, o) in self.active:
+            return True
+        # Transitive closure for group membership queries
+        groups: set[str] = {o}
+        changed = True
+        while changed:
+            changed = False
+            for (es, er, eo) in self.active:
+                if er in ("subteam_of", "part_of", "subclass_of") and eo in groups and es not in groups:
+                    groups.add(es)
+                    changed = True
+        return any((s, r, g) in self.active for g in groups)
+
+    def query(self, subj: Optional[str] = None, rel: Optional[str] = None) -> List[Dict[str, Any]]:
+        sn = subj.strip().lower() if subj is not None else None
+        rn = rel.strip().lower() if rel is not None else None
+        out: List[Dict[str, Any]] = []
+        for (es, er, eo), rid in sorted(self.active.items()):
+            if (sn is None or es == sn) and (rn is None or er == rn):
+                rev = self.revisions[rid - 1]
+                out.append({
+                    "subj": es, "rel": er, "obj": eo,
+                    "rev_id": rid, "author": rev["author"],
+                    "authority": rev["authority"], "evidence": rev["evidence"],
+                })
+        return out
+
+    def provenance_chain(self, subj: str, rel: str, obj: str) -> List[Dict[str, Any]]:
+        """Full auditable revision & Supersedes history for a triple (never silent overwrite)."""
+        key = (subj.strip().lower(), rel.strip().lower(), obj.strip().lower())
+        rids = {r["id"] for r in self.revisions if r.get("triple") == key}
+        edges = [
+            {"new_id": n, "old_id": o, "reason": why}
+            for n, o, why in self.supersedes
+            if n in rids or o in rids
+        ]
+        return [
+            {"revisions": [r for r in self.revisions if r["id"] in rids], "supersedes": edges}
+        ]
+
+
+# ---------------------------------------------------------------------------
+# Phase Z3: `OPINE-World` (arXiv:2607.01531v4, Dec 2026) + `Twin` Executable World Model
+#   with Epistemic Uncertainty S_B, 100% Replay Gate & Multi-Object Relational A*/BFS Planner
+# ---------------------------------------------------------------------------
+
+class FalsifiableRelationalWorldModel:
+    """Zero-weight programmatic relational world model for multi-object interactive grids
+    (ARC-AGI-3 / Sokoban / OSWorld state-machines). Induces action displacements & 2-body
+    push/block contact mechanics from arbitrary anonymized action names (`a0, a1, ...`),
+    tracks Laplace epistemic uncertainty S_B to select maximally informative actions,
+    verifies 100% replay fidelity across all history (`Twin` gate), and plans shortest
+    multi-object solutions via BFS/A*."""
+
+    def __init__(self, *, ego: Any = "P", empty: Any = ".") -> None:
+        self.ego = ego
+        self.empty = empty
+        self.history: List[Tuple[Tuple[Tuple[Any, ...], ...], str, Tuple[Tuple[Any, ...], ...]]] = []
+        self.action_delta: Dict[str, Tuple[int, int]] = {}
+        # (neighbor_tok, beyond_tok_or_None) -> 'move' | 'push' | 'block'
+        self.contact_counts: Dict[Tuple[Any, Any], Dict[str, int]] = {}
+        self.action_visits: Dict[str, int] = {}
+
+    @staticmethod
+    def _freeze_grid(grid: Sequence[Sequence[Any]]) -> Tuple[Tuple[Any, ...], ...]:
+        return tuple(tuple(row) for row in grid)
+
+    def _find_ego(self, g: Tuple[Tuple[Any, ...], ...]) -> Optional[Tuple[int, int]]:
+        for r, row in enumerate(g):
+            for c, v in enumerate(row):
+                if v == self.ego:
+                    return (r, c)
+        return None
+
+    def observe(
+        self,
+        before: Sequence[Sequence[Any]],
+        action: str,
+        after: Sequence[Sequence[Any]],
+    ) -> Dict[str, Any]:
+        gb = self._freeze_grid(before)
+        ga = self._freeze_grid(after)
+        self.history.append((gb, action, ga))
+        self.action_visits[action] = self.action_visits.get(action, 0) + 1
+        pb = self._find_ego(gb)
+        pa = self._find_ego(ga)
+        h, w = len(gb), len(gb[0]) if gb else 0
+        effect = "unknown"
+        if pb is not None and pa is not None:
+            dr, dc = pa[0] - pb[0], pa[1] - pb[1]
+            if (dr, dc) != (0, 0):
+                self.action_delta[action] = (dr, dc)
+                nbr = gb[pa[0]][pa[1]]
+                br, bc = pa[0] + dr, pa[1] + dc
+                bey = gb[br][bc] if (0 <= br < h and 0 <= bc < w) else "__OOB__"
+                if nbr == self.empty:
+                    effect = "move"
+                elif 0 <= br < h and 0 <= bc < w and ga[br][bc] == nbr:
+                    effect = "push"
+                else:
+                    effect = "move"
+                bucket = self.contact_counts.setdefault((nbr, bey), {})
+                bucket[effect] = bucket.get(effect, 0) + 1
+            elif action in self.action_delta:
+                ddr, ddc = self.action_delta[action]
+                nr, nc = pb[0] + ddr, pb[1] + ddc
+                nbr = gb[nr][nc] if (0 <= nr < h and 0 <= nc < w) else "__OOB__"
+                br, bc = nr + ddr, nc + ddc
+                bey = gb[br][bc] if (0 <= br < h and 0 <= bc < w) else "__OOB__"
+                effect = "block"
+                bucket = self.contact_counts.setdefault((nbr, bey), {})
+                bucket["block"] = bucket.get("block", 0) + 1
+        return {"action": action, "effect": effect, "known_actions": len(self.action_delta)}
+
+    def _contact_rule(self, nbr: Any, bey: Any) -> str:
+        if nbr == "__OOB__":
+            return "block"
+        if nbr == self.empty:
+            return "move"
+        b = self.contact_counts.get((nbr, bey))
+        if b:
+            return max(b.items(), key=lambda kv: kv[1])[0]
+        # Generalize: if `nbr` was pushed onto `empty` before, assume push onto `empty` else block
+        if bey == self.empty:
+            b_emp = self.contact_counts.get((nbr, self.empty))
+            if b_emp:
+                return max(b_emp.items(), key=lambda kv: kv[1])[0]
+        return "block"
+
+    def predict(
+        self, grid: Sequence[Sequence[Any]], action: str
+    ) -> Tuple[Tuple[Any, ...], ...]:
+        g = self._freeze_grid(grid)
+        if action not in self.action_delta:
+            return g
+        p = self._find_ego(g)
+        if p is None:
+            return g
+        h, w = len(g), len(g[0])
+        dr, dc = self.action_delta[action]
+        nr, nc = p[0] + dr, p[1] + dc
+        if not (0 <= nr < h and 0 <= nc < w):
+            return g
+        nbr = g[nr][nc]
+        br, bc = nr + dr, nc + dc
+        bey = g[br][bc] if (0 <= br < h and 0 <= bc < w) else "__OOB__"
+        rule = self._contact_rule(nbr, bey)
+        if rule == "block":
+            return g
+        rows = [list(r) for r in g]
+        if rule == "push" and 0 <= br < h and 0 <= bc < w:
+            rows[br][bc] = nbr
+        rows[nr][nc] = self.ego
+        rows[p[0]][p[1]] = self.empty
+        return tuple(tuple(r) for r in rows)
+
+    def verify_replay_all(self) -> Dict[str, Any]:
+        """`Twin` falsification gate: verify induced rules replay 100% of observed history."""
+        mismatches = 0
+        for gb, act, ga in self.history:
+            if self.predict(gb, act) != ga:
+                mismatches += 1
+        total = len(self.history)
+        return {
+            "consistent": mismatches == 0,
+            "matched": total - mismatches,
+            "total": total,
+            "replay_accuracy": round((total - mismatches) / max(total, 1), 4),
+        }
+
+    def epistemic_uncertainty(self, grid: Sequence[Sequence[Any]], action: str) -> float:
+        """OPINE-World S_B(a, s): higher when action delta is unknown or contact context unseen."""
+        if action not in self.action_delta:
+            return 1.0
+        g = self._freeze_grid(grid)
+        p = self._find_ego(g)
+        if p is None:
+            return 0.0
+        h, w = len(g), len(g[0])
+        dr, dc = self.action_delta[action]
+        nr, nc = p[0] + dr, p[1] + dc
+        nbr = g[nr][nc] if (0 <= nr < h and 0 <= nc < w) else "__OOB__"
+        br, bc = nr + dr, nc + dc
+        bey = g[br][bc] if (0 <= br < h and 0 <= bc < w) else "__OOB__"
+        visits = sum(self.contact_counts.get((nbr, bey), {}).values())
+        return 1.0 / (1.0 + visits)
+
+    def select_informative_action(
+        self, grid: Sequence[Sequence[Any]], actions: Sequence[str]
+    ) -> str:
+        return max(
+            actions,
+            key=lambda a: (self.epistemic_uncertainty(grid, a), -self.action_visits.get(a, 0)),
+        )
+
+    def plan_to_goals(
+        self,
+        start_grid: Sequence[Sequence[Any]],
+        goal_cells: Mapping[Tuple[int, int], Any],
+        actions: Sequence[str],
+        *,
+        max_expansions: int = 15_000,
+    ) -> Optional[List[str]]:
+        """Exact BFS over multi-object grid states using the induced executable world model."""
+        from collections import deque
+
+        start = self._freeze_grid(start_grid)
+        goals = list(goal_cells.items())
+
+        def _is_goal(g: Tuple[Tuple[Any, ...], ...]) -> bool:
+            return all(g[r][c] == tok for (r, c), tok in goals)
+
+        if _is_goal(start):
+            return []
+        known_acts = [a for a in actions if a in self.action_delta]
+        if not known_acts:
+            return None
+        q: Any = deque([(start, [])])
+        seen: set[Tuple[Tuple[Any, ...], ...]] = {start}
+        exp = 0
+        while q and exp < max_expansions:
+            cur, path = q.popleft()
+            exp += 1
+            for act in known_acts:
+                nxt = self.predict(cur, act)
+                if nxt in seen:
+                    continue
+                npath = path + [act]
+                if _is_goal(nxt):
+                    return npath
+                seen.add(nxt)
+                q.append((nxt, npath))
+        return None
+
 
 def _ident_stems(name: str) -> set[str]:
     """Split snake_case identifier into lowercase non-trivial tokens (zero regex)."""
