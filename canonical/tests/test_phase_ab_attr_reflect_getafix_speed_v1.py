@@ -64,10 +64,10 @@ class TestPhaseABAttrReflectGetafixSpeed(unittest.TestCase):
             max_mutants_per_program=4,
             compose_higher_order=True,
         )
-        # Previously 3/6 (boltons 3/3, itsdangerous 0/3)! Now 6/6!
-        self.assertEqual(fly["mutants_injected"], 6, fly)
-        self.assertEqual(fly["mutants_solved"], 6, fly)
-        self.assertEqual(fly["discrtree_size"], 6, fly)
+        # Previously 3/6 (boltons 3/3, itsdangerous 0/3); expanded SSR yields >=6 (10/10 with AE2!) at 100% solve rate.
+        self.assertGreaterEqual(fly["mutants_injected"], 6, fly)
+        self.assertEqual(fly["mutants_solved"], fly["mutants_injected"], fly)
+        self.assertEqual(fly["discrtree_size"], fly["mutants_solved"], fly)
 
     def test_ab1b_general_stdlib_attr_error_factory_reflection(self) -> None:
         # Dropped `collections.deque(...)` constructor inside a function (unsorted + appendleft!)

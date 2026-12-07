@@ -4586,9 +4586,10 @@ def _generate_ssr_fault_mutants_inner(
     executed_lines: Optional[set[int]] = None,
 ) -> List[Dict[str, Any]]:
     raw_cands: List[Tuple[str, int, str]] = []
+    ext_cands: List[Tuple[str, int, str]] = []
     seen_s: set[str] = {clean_source}
 
-    def _emit_m(kind: str, ln: int, tr_m: ast.AST) -> None:
+    def _emit_m(kind: str, ln: int, tr_m: ast.AST, *, extended: bool = False) -> None:
         try:
             ast.fix_missing_locations(tr_m)
             s_m = ast.unparse(tr_m) + "\n"
@@ -4596,7 +4597,7 @@ def _generate_ssr_fault_mutants_inner(
             return
         if s_m not in seen_s:
             seen_s.add(s_m)
-            raw_cands.append((kind, ln, s_m))
+            (ext_cands if extended else raw_cands).append((kind, ln, s_m))
 
     cmp_flip: Dict[type, type] = {
         ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt,
@@ -4641,6 +4642,43 @@ def _generate_ssr_fault_mutants_inner(
             assert isinstance(tgt, ast.Assign) and isinstance(tgt.value, ast.Call)
             tgt.value = tgt.value.args[0]
             _emit_m("drop_unary_call", ln, dup)
+        elif isinstance(nd, ast.Compare) and len(nd.ops) == 1 and isinstance(nd.ops[0], (ast.In, ast.NotIn, ast.Is, ast.IsNot)):
+            if len(ext_cands) < max_mutants * 3:
+                dup = copy.deepcopy(base_tree)
+                tgt = list(ast.walk(dup))[idx]
+                assert isinstance(tgt, ast.Compare)
+                op0 = tgt.ops[0]
+                if isinstance(op0, ast.In):
+                    tgt.ops[0] = ast.NotIn()
+                elif isinstance(op0, ast.NotIn):
+                    tgt.ops[0] = ast.In()
+                elif isinstance(op0, ast.Is):
+                    tgt.ops[0] = ast.IsNot()
+                else:
+                    tgt.ops[0] = ast.Is()
+                _emit_m("flip_in_is", ln, dup, extended=True)
+        elif isinstance(nd, ast.Call) and len(nd.args) >= 2 and not any(isinstance(a, ast.Starred) for a in nd.args[:2]):
+            if len(ext_cands) < max_mutants * 3:
+                try:
+                    a0_s, a1_s = ast.unparse(nd.args[0]), ast.unparse(nd.args[1])
+                except Exception:
+                    a0_s = a1_s = ""
+                if a0_s and a0_s != a1_s:
+                    dup = copy.deepcopy(base_tree)
+                    tgt = list(ast.walk(dup))[idx]
+                    assert isinstance(tgt, ast.Call)
+                    tgt.args[0], tgt.args[1] = tgt.args[1], tgt.args[0]
+                    _emit_m("swap_call_args", ln, dup, extended=True)
+        elif isinstance(nd, ast.Call) and any(isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, bool) for kw in nd.keywords):
+            if len(ext_cands) < max_mutants * 3:
+                for ki, kw in enumerate(nd.keywords):
+                    if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, bool):
+                        dup = copy.deepcopy(base_tree)
+                        tgt = list(ast.walk(dup))[idx]
+                        assert isinstance(tgt, ast.Call)
+                        tgt.keywords[ki].value = ast.Constant(value=not kw.value.value)
+                        _emit_m("flip_kwarg_bool", ln, dup, extended=True)
+                        break
         elif isinstance(nd, ast.Assign) and isinstance(nd.value, ast.JoinedStr):
             # Demote simple f-string to plain string containing `{var}`
             parts: List[str] = []
@@ -4661,7 +4699,7 @@ def _generate_ssr_fault_mutants_inner(
                 _emit_m("drop_fstring_prefix", ln, dup)
 
     valid: List[Dict[str, Any]] = []
-    for kind, ln, s_m in raw_cands:
+    for kind, ln, s_m in raw_cands + ext_cands:
         pc = _pass_count(s_m)
         if 0 <= pc < n_tests:
             valid.append({
@@ -6601,6 +6639,46 @@ def generate_structural_ast_candidates(
                 nt_b = _clone_replace(nidx, _swap_builtin)
                 if nt_b is not None:
                     _emit("ast_dual_builtin_swap", 2.15 + bonus, ln, nt_b)
+
+        # Phase AE1: BugProbe (SCAM '26, arXiv:2609.17844) adjacent positional arg swap
+        # + TSSB-3M (arXiv:2201.12046) boolean keyword flip & optional keyword drop (0 templates!)
+        if isinstance(node, ast.Call):
+            if len(node.args) >= 2:
+                for ai in range(min(len(node.args) - 1, 2)):
+                    a_l, a_r = node.args[ai], node.args[ai + 1]
+                    if isinstance(a_l, ast.Starred) or isinstance(a_r, ast.Starred):
+                        continue
+                    try:
+                        if ast.unparse(a_l) == ast.unparse(a_r):
+                            continue
+                    except Exception:
+                        continue
+                    def _swap_args(n: ast.AST, i0: int = ai) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Call)
+                        n.args[i0], n.args[i0 + 1] = n.args[i0 + 1], n.args[i0]
+                        return n
+                    nt_as = _clone_replace(nidx, _swap_args)
+                    if nt_as is not None:
+                        _emit("ast_call_arg_swap", 1.95 + bonus, ln, nt_as)
+            for ki, kw in enumerate(node.keywords[:3]):
+                if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, bool):
+                    def _flip_kwb(n: ast.AST, k_idx: int = ki) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Call)
+                        cv = n.keywords[k_idx].value
+                        assert isinstance(cv, ast.Constant) and isinstance(cv.value, bool)
+                        n.keywords[k_idx].value = ast.Constant(value=not cv.value)
+                        return n
+                    nt_kb = _clone_replace(nidx, _flip_kwb)
+                    if nt_kb is not None:
+                        _emit("ast_kwarg_bool_flip", 2.05 + bonus, ln, nt_kb)
+                if kw.arg is not None and prio == 0:
+                    def _drop_kw(n: ast.AST, k_idx: int = ki) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Call)
+                        del n.keywords[k_idx]
+                        return n
+                    nt_dk = _clone_replace(nidx, _drop_kw)
+                    if nt_dk is not None:
+                        _emit("ast_call_drop_kwarg", 1.45 + bonus, ln, nt_dk)
 
         # Safe dict indexing `d[k]` -> `d.get(k)` (load context only) & slice bound off-by-one `s[a:b±1]`
         if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
@@ -9174,5 +9252,338 @@ class StructureMappingEngineNative:
             "matched_pairs": best_pairs,
             "inferences": inferences,
         }
+
+
+def _scan_alnum_tokens_zero_regex(text: str, min_len: int = 2) -> List[str]:
+    """Pure-Python zero-regex `[A-Za-z0-9_]+` tokenizer."""
+    toks: List[str] = []
+    buf: List[str] = []
+    for ch in text:
+        if ch.isalnum() or ch == "_":
+            buf.append(ch)
+        else:
+            if len(buf) >= min_len:
+                toks.append("".join(buf))
+            buf.clear()
+    if len(buf) >= min_len:
+        toks.append("".join(buf))
+    return toks
+
+
+class SuffixArrayIndexNative:
+    """Phase AE4: Native zero-regex unbounded n-gram suffix-array index with selective back-off
+    interpolation (eliminates legacy `#7249` `fast_substrate_v1.SuffixArrayIndex` import)."""
+
+    def __init__(self, tokens: Sequence[str] = ()) -> None:
+        self.tokens: List[str] = list(tokens)
+        self.vocab: Dict[str, int] = {}
+        self.inv_vocab: List[str] = []
+        self.ids: List[int] = []
+        self.sa: List[int] = []
+        if self.tokens:
+            self.build(self.tokens)
+
+    def build(self, tokens: Sequence[str]) -> None:
+        self.tokens = list(tokens)
+        self.vocab.clear()
+        self.inv_vocab.clear()
+        ids: List[int] = []
+        for tok in self.tokens:
+            tid = self.vocab.get(tok)
+            if tid is None:
+                tid = len(self.inv_vocab)
+                self.vocab[tok] = tid
+                self.inv_vocab.append(tok)
+            ids.append(tid)
+        self.ids = ids
+        n = len(ids)
+        if n == 0:
+            self.sa = []
+            return
+        sa = list(range(n))
+        rank = list(ids)
+        tmp = [0] * n
+        k = 1
+        while k < n:
+            sa.sort(key=lambda i: (rank[i], rank[i + k] if i + k < n else -1))
+            tmp[sa[0]] = 0
+            for idx in range(1, n):
+                prev_i, cur_i = sa[idx - 1], sa[idx]
+                same = rank[prev_i] == rank[cur_i] and (
+                    (rank[prev_i + k] if prev_i + k < n else -1)
+                    == (rank[cur_i + k] if cur_i + k < n else -1)
+                )
+                tmp[cur_i] = tmp[prev_i] if same else tmp[prev_i] + 1
+            rank, tmp = tmp, rank
+            if rank[sa[-1]] == n - 1:
+                break
+            k <<= 1
+        self.sa = sa
+
+    def _range_for_ids(self, q_ids: Sequence[int]) -> Tuple[int, int]:
+        n = len(self.ids)
+        m = len(q_ids)
+        if m == 0 or n == 0:
+            return 0, n
+        lo, hi = 0, n
+        for pos in range(m):
+            target = q_ids[pos]
+            l, r = lo, hi
+            while l < r:
+                mid = (l + r) // 2
+                si = self.sa[mid] + pos
+                val = self.ids[si] if si < n else -1
+                if val < target:
+                    l = mid + 1
+                else:
+                    r = mid
+            new_lo = l
+            l, r = new_lo, hi
+            while l < r:
+                mid = (l + r) // 2
+                si = self.sa[mid] + pos
+                val = self.ids[si] if si < n else -1
+                if val <= target:
+                    l = mid + 1
+                else:
+                    r = mid
+            lo, hi = new_lo, l
+            if lo >= hi:
+                return lo, lo
+        return lo, hi
+
+    def count(self, ngram: Sequence[str]) -> int:
+        q_ids: List[int] = []
+        for tok in ngram:
+            tid = self.vocab.get(tok)
+            if tid is None:
+                return 0
+            q_ids.append(tid)
+        lo, hi = self._range_for_ids(q_ids)
+        return hi - lo
+
+    def next_token_distribution(
+        self,
+        prefix: Sequence[str],
+        *,
+        max_backoff_orders: int = 4,
+        top_k: int = 8,
+        sample_cap: int = 2048,
+    ) -> Tuple[int, List[Tuple[str, float]]]:
+        from collections import Counter as _Counter, defaultdict as _dd
+
+        n = len(self.ids)
+        if n == 0:
+            return 0, []
+        eff_n = 0
+        blended: Dict[int, float] = _dd(float)
+        total_w = 0.0
+        orders_used = 0
+        start_len = len(prefix)
+        for length in range(start_len, -1, -1):
+            sub = prefix[start_len - length :]
+            q_ids: List[int] = []
+            missing = False
+            for tok in sub:
+                tid = self.vocab.get(tok)
+                if tid is None:
+                    missing = True
+                    break
+                q_ids.append(tid)
+            if missing:
+                continue
+            lo, hi = self._range_for_ids(q_ids)
+            span = hi - lo
+            if span == 0:
+                continue
+            if eff_n == 0:
+                eff_n = length + 1
+            step = max(1, span // sample_cap)
+            counts: _Counter[int] = _Counter()
+            for pos in range(lo, hi, step):
+                nxt_idx = self.sa[pos] + length
+                if nxt_idx < n:
+                    counts[self.ids[nxt_idx]] += 1
+            denom = sum(counts.values())
+            if denom == 0:
+                continue
+            w = float(2 ** min(length, 16)) * (1.0 - 0.5 / (denom + 1.0))
+            for tid, c in counts.items():
+                blended[tid] += w * (c / denom)
+            total_w += w
+            orders_used += 1
+            if orders_used >= max_backoff_orders and denom >= 4:
+                break
+        if total_w <= 0:
+            return 0, []
+        ranked = sorted(blended.items(), key=lambda kv: (-kv[1], kv[0]))[:top_k]
+        return eff_n, [(self.inv_vocab[tid], prob / total_w) for tid, prob in ranked]
+
+    def save(self, path: str | Path) -> Dict[str, Any]:
+        import json as _json
+
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"inv_vocab": self.inv_vocab, "ids": self.ids, "sa": self.sa}
+        p.write_text(_json.dumps(payload), encoding="utf-8")
+        return {"path": str(p), "tokens": len(self.ids), "vocab": len(self.inv_vocab)}
+
+    @classmethod
+    def load(cls, path: str | Path) -> "SuffixArrayIndexNative":
+        import json as _json
+
+        data = _json.loads(Path(path).read_text(encoding="utf-8"))
+        inst = cls()
+        inst.inv_vocab = list(data.get("inv_vocab", []))
+        inst.vocab = {tok: i for i, tok in enumerate(inst.inv_vocab)}
+        inst.ids = list(data.get("ids", []))
+        inst.sa = list(data.get("sa", []))
+        inst.tokens = [inst.inv_vocab[i] for i in inst.ids]
+        return inst
+
+
+class SQLiteKnowledgeStoreNative:
+    """Phase AE4: Native zero-regex SQLite FTS5 BM25 + indexed SPO triple store with exact
+    multi-hop BFS (eliminates the final legacy `#7249` `fast_substrate_v1` kernel import!)."""
+
+    def __init__(self, db_path: str | Path = ":memory:") -> None:
+        import sqlite3 as _sqlite3
+
+        self.db_path = str(db_path)
+        self.conn = _sqlite3.connect(self.db_path)
+        if self.db_path != ":memory:":
+            self.conn.execute("PRAGMA journal_mode=WAL")
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self.conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS docs (
+                doc_id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL
+            );
+            CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
+                doc_id UNINDEXED, title, body, tokenize='porter unicode61'
+            );
+            CREATE TABLE IF NOT EXISTS triples (
+                subj TEXT NOT NULL,
+                pred TEXT NOT NULL,
+                obj TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'local',
+                PRIMARY KEY (subj, pred, obj)
+            );
+            CREATE INDEX IF NOT EXISTS idx_triples_s ON triples(subj);
+            CREATE INDEX IF NOT EXISTS idx_triples_o ON triples(obj);
+            CREATE INDEX IF NOT EXISTS idx_triples_p ON triples(pred);
+            """
+        )
+        self.conn.commit()
+
+    def add_document(self, doc_id: str, title: str, body: str, source: str = "local") -> None:
+        cur = self.conn.execute("SELECT 1 FROM docs WHERE doc_id = ?", (doc_id,))
+        if cur.fetchone():
+            self.conn.execute("DELETE FROM docs_fts WHERE doc_id = ?", (doc_id,))
+        self.conn.execute(
+            "INSERT OR REPLACE INTO docs (doc_id, source, title, body) VALUES (?, ?, ?, ?)",
+            (doc_id, source, title, body),
+        )
+        self.conn.execute(
+            "INSERT INTO docs_fts (doc_id, title, body) VALUES (?, ?, ?)",
+            (doc_id, title, body),
+        )
+
+    def add_documents_bulk(self, rows: Sequence[Tuple[str, str, str, str]]) -> int:
+        count = 0
+        for doc_id, title, body, source in rows:
+            self.add_document(doc_id, title, body, source)
+            count += 1
+        self.conn.commit()
+        return count
+
+    def add_triples(self, rows: Sequence[Tuple[str, str, str, str]]) -> int:
+        batch = [(s.lower(), p.lower(), o.lower(), src) for s, p, o, src in rows]
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO triples (subj, pred, obj, source) VALUES (?, ?, ?, ?)",
+            batch,
+        )
+        self.conn.commit()
+        return len(batch)
+
+    def search_docs(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        toks = _scan_alnum_tokens_zero_regex(query, min_len=2)
+        if not toks:
+            return []
+        fts_q = " OR ".join(f'"{t}"' for t in toks[:12])
+        rows = self.conn.execute(
+            """
+            SELECT d.doc_id, d.source, d.title, d.body, bm25(docs_fts) AS rank
+            FROM docs_fts f
+            JOIN docs d ON d.doc_id = f.doc_id
+            WHERE docs_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+            """,
+            (fts_q, int(limit)),
+        ).fetchall()
+        return [
+            {"doc_id": r[0], "source": r[1], "title": r[2], "body": r[3], "bm25": float(r[4])}
+            for r in rows
+        ]
+
+    def query_triples(
+        self,
+        subj: Optional[str] = None,
+        pred: Optional[str] = None,
+        obj: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Tuple[str, str, str, str]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if subj is not None:
+            clauses.append("subj = ?")
+            params.append(subj.lower())
+        if pred is not None:
+            clauses.append("pred = ?")
+            params.append(pred.lower())
+        if obj is not None:
+            clauses.append("obj = ?")
+            params.append(obj.lower())
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(int(limit))
+        return list(
+            self.conn.execute(
+                f"SELECT subj, pred, obj, source FROM triples {where} LIMIT ?",
+                params,
+            ).fetchall()
+        )
+
+    def multihop_path(
+        self, start: str, target: str, max_hops: int = 3
+    ) -> Optional[List[Tuple[str, str, str]]]:
+        s0, tgt = start.lower(), target.lower()
+        if s0 == tgt:
+            return []
+        frontier: List[Tuple[str, List[Tuple[str, str, str]]]] = [(s0, [])]
+        visited = {s0}
+        for _ in range(max_hops):
+            nxt_frontier: List[Tuple[str, List[Tuple[str, str, str]]]] = []
+            for cur, path in frontier:
+                for s, p, o, _ in self.query_triples(subj=cur, limit=64):
+                    new_path = path + [(s, p, o)]
+                    if o == tgt:
+                        return new_path
+                    if o not in visited:
+                        visited.add(o)
+                        nxt_frontier.append((o, new_path))
+            frontier = nxt_frontier
+            if not frontier:
+                break
+        return None
+
+    def close(self) -> None:
+        self.conn.close()
+
 
 

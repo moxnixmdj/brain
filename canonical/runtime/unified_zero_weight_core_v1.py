@@ -906,6 +906,77 @@ def estitch_compress_corpus(
         if v_hits == 0:
             break
 
+    # Phase AE3: Lossless TreeRePair vertical parent-child digram folding (Lohrey-Maneth-Mennicke),
+    # stored under `@V*` so EVERY macro is fully billed in `true_mdl_nodes` AND `_term_mdl_bits`!
+    if max_spine_rounds > 0 and current:
+        _tr_rounds = min(64, max_spine_rounds)
+        for _ in range(_tr_rounds):
+            _dg_cnt: Dict[Tuple[Any, int, int, Any, int], int] = {}
+
+            def _scan_dg(t: Term) -> None:
+                if type(t) is not tuple or len(t) <= 1:
+                    return
+                pa = len(t) - 1
+                ph = t[0]
+                for ci in range(1, len(t)):
+                    c = t[ci]
+                    if type(c) is tuple and c:
+                        ca = len(c) - 1
+                        if pa <= 24 and ca <= 24:
+                            k_dg = (ph, pa, ci, c[0], ca)
+                            _dg_cnt[k_dg] = _dg_cnt.get(k_dg, 0) + 1
+                        _scan_dg(c)
+
+            for _rt in current:
+                _scan_dg(_rt)
+            _best_dg: Optional[Tuple[Any, int, int, Any, int]] = None
+            _best_gain = 0
+            for _dg, _fr in _dg_cnt.items():
+                _pn = _dg[1] + _dg[4] + 1
+                _g = _fr - _pn
+                if _fr >= max(5, _pn + 2) and _g > _best_gain:
+                    _best_gain = _g
+                    _best_dg = _dg
+            if _best_dg is None:
+                break
+            _ph, _pa, _ci, _ch, _ca = _best_dg
+            _mname = f"@V{spine_counter[0]}"
+            _hi = 0
+            _pargs: List[Any] = []
+            for _i in range(1, _pa + 1):
+                if _i == _ci:
+                    _pargs.append((_ch,) + tuple(f"${_hi + _j}" for _j in range(_ca)))
+                    _hi += _ca
+                else:
+                    _pargs.append(f"${_hi}")
+                    _hi += 1
+            _pat_dg: Term = (_ph,) + tuple(_pargs)
+            _dhits = [0]
+
+            def _rw_dg(t: Term) -> Term:
+                if type(t) is not tuple or len(t) <= 1:
+                    return t
+                nc = tuple(_rw_dg(t[i]) for i in range(1, len(t)))
+                if t[0] == _ph and len(nc) == _pa:
+                    c = nc[_ci - 1]
+                    if type(c) is tuple and c and c[0] == _ch and (len(c) - 1) == _ca:
+                        _dhits[0] += 1
+                        fl: List[Any] = []
+                        for i in range(_pa):
+                            if i == _ci - 1:
+                                fl.extend(c[1:])
+                            else:
+                                fl.append(nc[i])
+                        return (_mname,) + tuple(fl)
+                return (t[0],) + nc
+
+            _nxt_cur = [_rw_dg(_r) for _r in current]
+            if _dhits[0] <= _pa + _ca + 2:
+                break
+            spine_counter[0] += 1
+            macro_map[_mname] = _pat_dg
+            current = _nxt_cur
+
     # Verify 100% bit-for-bit lossless reconstruction on every compressed term
     for orig, comp in zip(terms, current):
         assert expand_term(comp, macro_map) == orig, "Lossless round-trip check failed!"
@@ -3433,16 +3504,16 @@ class UnifiedZeroWeightCoreV1:
         return self.reason_english(context, question, three_valued=True)
 
     def get_knowledge_store(self, db_path: str | Path = ":memory:") -> Any:
-        """Return a SQLite FTS5 + SPO triple knowledge store (with multihop BFS)."""
-        from canonical.runtime.fast_substrate_v1 import SQLiteKnowledgeStore
+        """Return a native zero-regex SQLite FTS5 + SPO triple knowledge store (with multihop BFS)."""
+        from canonical.runtime._zw_swe_terminal_ui import SQLiteKnowledgeStoreNative
 
-        return SQLiteKnowledgeStore(db_path)
+        return SQLiteKnowledgeStoreNative(db_path)
 
     def build_suffix_index(self, tokens: Sequence[str]) -> Any:
-        """Build an Infini-gram-style suffix-array n-gram index in RAM."""
-        from canonical.runtime.fast_substrate_v1 import SuffixArrayIndex
+        """Build a native zero-regex Infini-gram-style suffix-array n-gram index in RAM."""
+        from canonical.runtime._zw_swe_terminal_ui import SuffixArrayIndexNative
 
-        sa = SuffixArrayIndex()
+        sa = SuffixArrayIndexNative()
         sa.build(tokens)
         return sa
 
