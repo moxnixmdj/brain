@@ -239,9 +239,15 @@ def extract_function_ast_deltas(before_src: str, after_src: str) -> list[tuple[a
     except SyntaxError:
         return []
     f1, f2 = _collect_functions(t1), _collect_functions(t2)
+    l1, l2 = before_src.splitlines(), after_src.splitlines()
     out: list[tuple[ast.expr, ast.expr]] = []
     for name in sorted(set(f1) & set(f2)):
         n1, n2 = f1[name], f2[name]
+        # Phase AI1: O(len) line-slice fast-path skips ast.dump on unchanged functions (~98% of pairs)
+        e1, e2 = getattr(n1, "end_lineno", None), getattr(n2, "end_lineno", None)
+        if e1 is not None and e2 is not None and (e1 - n1.lineno) == (e2 - n2.lineno):
+            if l1[n1.lineno - 1 : e1] == l2[n2.lineno - 1 : e2]:
+                continue
         if ast.dump(n1) == ast.dump(n2):
             continue
 

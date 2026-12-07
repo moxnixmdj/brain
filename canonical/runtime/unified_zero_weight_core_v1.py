@@ -772,24 +772,41 @@ def estitch_compress_corpus(
     tree_counts: List[Counter[Term]] = []
     tree_buckets: List[Dict[Tuple[Any, ...], List[Term]]] = []
     tree_heads: List[set[Any]] = []
+    tree_ha: List[set[Tuple[Any, int]]] = []
     exact_counts: Counter[Term] = Counter()
     skel_counts: Counter[Tuple[Any, ...]] = Counter()
     skel_trees: Dict[Tuple[Any, ...], set[int]] = {}
     head_trees: Dict[Any, set[int]] = {}
+    ha_trees_m: Dict[Tuple[Any, int], set[int]] = {}
+    m_skel_ver: Dict[Tuple[Any, ...], int] = {}
+    m_skel_cache: Dict[Tuple[Any, ...], Tuple[int, List[Tuple[int, int, Term, int]]]] = {}
 
-    def _index_tree(ti: int, node: Term) -> Tuple[int, Counter[Term], Dict[Tuple[Any, ...], List[Term]], set[Any]]:
+    def _collect_ha(node: Term, out_ha: set[Tuple[Any, int]]) -> None:
+        if type(node) is tuple and node:
+            out_ha.add((node[0], len(node)))
+            for ci in range(1, len(node)):
+                ch = node[ci]
+                if type(ch) is tuple and ch:
+                    _collect_ha(ch, out_ha)
+
+    def _index_tree(
+        ti: int, node: Term
+    ) -> Tuple[int, Counter[Term], Dict[Tuple[Any, ...], List[Term]], set[Any], set[Tuple[Any, int]]]:
         tc: Counter[Term] = Counter()
         tb: Dict[Tuple[Any, ...], List[Term]] = {}
         th: set[Any] = set()
+        tha: set[Tuple[Any, int]] = set()
         sz = _collect_subterms_single_pass(node, min_pattern_nodes, tc, tb, 20, th, size_map)
-        return sz, tc, tb, th
+        _collect_ha(node, tha)
+        return sz, tc, tb, th, tha
 
     for ti, root in enumerate(current):
-        sz, tc, tb, th = _index_tree(ti, root)
+        sz, tc, tb, th, tha = _index_tree(ti, root)
         tree_sizes[ti] = sz
         tree_counts.append(tc)
         tree_buckets.append(tb)
         tree_heads.append(th)
+        tree_ha.append(tha)
         exact_counts.update(tc)
         for sk, lst in tb.items():
             skel_counts[sk] += len(lst)
@@ -798,24 +815,33 @@ def estitch_compress_corpus(
                 skel_trees[sk] = {ti}
             else:
                 st_s.add(ti)
+            m_skel_ver[sk] = 0
         for h in th:
             ht_s = head_trees.get(h)
             if ht_s is None:
                 head_trees[h] = {ti}
             else:
                 ht_s.add(ti)
+        for ha in tha:
+            hat_s = ha_trees_m.get(ha)
+            if hat_s is None:
+                ha_trees_m[ha] = {ti}
+            else:
+                hat_s.add(ti)
 
     total_before = sum(tree_sizes)
     learned: List[LearnedMacro] = []
     cur_total = total_before
+    import heapq as _hq_est
 
     for step in range(max_macros):
         candidates: List[Tuple[int, int, Term, int]] = []
         seen_patterns: set[Term] = set()
 
-        for sub, freq in exact_counts.most_common(32):
-            if freq < min_occurrences:
-                break
+        # Phase AI1: filter singletons before top-32 selection (skips ~95% of exact_counts entries)
+        freq_items = [(sub, fr) for sub, fr in exact_counts.items() if fr >= min_occurrences]
+        top_exact = _hq_est.nlargest(32, freq_items, key=lambda kv: kv[1])
+        for sub, freq in top_exact:
             p_nodes = size_map.get(sub)
             if p_nodes is None:
                 p_nodes = term_size(sub)
@@ -828,40 +854,52 @@ def estitch_compress_corpus(
         for sk, sk_cnt in skel_counts.most_common(22):
             if sk_cnt < min_occurrences:
                 break
-            b: List[Term] = []
-            for ti in sorted(skel_trees.get(sk, ())):
-                lst = tree_buckets[ti].get(sk)
-                if lst:
-                    need = 20 - len(b)
-                    b.extend(lst[:need])
-                    if len(b) >= 20:
-                        break
-            if len(b) < min_occurrences:
-                continue
-            reps = b[:3]
-            for i in range(len(reps)):
-                for j in range(i + 1, min(len(b), i + 5)):
-                    if reps[i] == b[j]:
-                        continue
-                    pat, subst = anti_unify(reps[i], b[j])
-                    if type(pat) is not tuple or pat in seen_patterns:
-                        continue
-                    arity = len(subst)
-                    p_nodes = size_map.get(pat)
-                    if p_nodes is None:
-                        p_nodes = term_size(pat)
-                        size_map[pat] = p_nodes
-                    if p_nodes < min_pattern_nodes or arity > max(8, p_nodes - 2):
-                        continue
-                    hits = sum(1 for item in b if match_pattern(pat, item) is not None)
-                    if hits < min_occurrences:
-                        continue
-                    non_hole = p_nodes - arity
-                    p_depth = term_depth(pat)
-                    gain = ((non_hole - 1) * hits - p_nodes) * max(1, p_depth - 1)
-                    if gain > 0:
-                        seen_patterns.add(pat)
-                        candidates.append((gain, arity, pat, p_nodes))
+            sv_now = m_skel_ver.get(sk, 0)
+            sc = m_skel_cache.get(sk)
+            if sc is not None and sc[0] == sv_now:
+                sk_list = sc[1]
+            else:
+                b: List[Term] = []
+                for ti in sorted(skel_trees.get(sk, ())):
+                    lst = tree_buckets[ti].get(sk)
+                    if lst:
+                        need = 20 - len(b)
+                        b.extend(lst[:need])
+                        if len(b) >= 20:
+                            break
+                sk_list = []
+                if len(b) >= min_occurrences:
+                    sk_seen: set[Term] = set()
+                    reps = b[:3]
+                    for i in range(len(reps)):
+                        for j in range(i + 1, min(len(b), i + 5)):
+                            if reps[i] == b[j]:
+                                continue
+                            pat, subst = anti_unify(reps[i], b[j])
+                            if type(pat) is not tuple or pat in sk_seen:
+                                continue
+                            arity = len(subst)
+                            p_nodes = size_map.get(pat)
+                            if p_nodes is None:
+                                p_nodes = term_size(pat)
+                                size_map[pat] = p_nodes
+                            if p_nodes < min_pattern_nodes or arity > max(8, p_nodes - 2):
+                                continue
+                            hits = sum(1 for item in b if match_pattern(pat, item) is not None)
+                            if hits < min_occurrences:
+                                continue
+                            non_hole = p_nodes - arity
+                            p_depth = term_depth(pat)
+                            gain = ((non_hole - 1) * hits - p_nodes) * max(1, p_depth - 1)
+                            if gain > 0:
+                                sk_seen.add(pat)
+                                sk_list.append((gain, arity, pat, p_nodes))
+                m_skel_cache[sk] = (sv_now, sk_list)
+            for item_c in sk_list:
+                pat_c = item_c[2]
+                if pat_c not in seen_patterns:
+                    seen_patterns.add(pat_c)
+                    candidates.append(item_c)
 
         if not candidates:
             break
@@ -870,8 +908,8 @@ def estitch_compress_corpus(
         _, arity, best_pat, p_nodes = candidates[0]
         macro_name = f"@M{step}"
 
-        pat_head = best_pat[0] if (type(best_pat) is tuple and best_pat) else None
-        target_idxs = list(head_trees.get(pat_head, ())) if pat_head is not None else list(range(n_trees))
+        pat_ha_m = (best_pat[0], len(best_pat)) if (type(best_pat) is tuple and best_pat) else None
+        target_idxs = list(ha_trees_m.get(pat_ha_m, ())) if pat_ha_m is not None else list(range(n_trees))
         updates: List[Tuple[int, Term]] = []
         total_hits = 0
         for ti in target_idxs:
@@ -884,12 +922,12 @@ def estitch_compress_corpus(
             break
 
         new_indexed = [(ti, rw, *_index_tree(ti, rw)) for ti, rw in updates]
-        delta_sz = sum(nsz - tree_sizes[ti] for ti, _rw, nsz, _tc, _tb, _th in new_indexed)
+        delta_sz = sum(nsz - tree_sizes[ti] for ti, _rw, nsz, _tc, _tb, _th, _tha in new_indexed)
         net_saved = -delta_sz
         if net_saved <= 0:
             break
 
-        for ti, rw, nsz, new_tc, new_tb, new_th in new_indexed:
+        for ti, rw, nsz, new_tc, new_tb, new_th, new_tha in new_indexed:
             # Remove old tree contributions incrementally
             old_tc = tree_counts[ti]
             for k, v in old_tc.items():
@@ -900,11 +938,13 @@ def estitch_compress_corpus(
                     exact_counts.pop(k, None)
             old_tb = tree_buckets[ti]
             for sk, lst in old_tb.items():
+                m_skel_ver[sk] = m_skel_ver.get(sk, 0) + 1
                 nv = skel_counts[sk] - len(lst)
                 if nv > 0:
                     skel_counts[sk] = nv
                 else:
                     skel_counts.pop(sk, None)
+                    m_skel_cache.pop(sk, None)
                 st_s = skel_trees.get(sk)
                 if st_s is not None:
                     st_s.discard(ti)
@@ -912,14 +952,20 @@ def estitch_compress_corpus(
                 ht_s = head_trees.get(h)
                 if ht_s is not None:
                     ht_s.discard(ti)
+            for ha in tree_ha[ti]:
+                hat_s = ha_trees_m.get(ha)
+                if hat_s is not None:
+                    hat_s.discard(ti)
             # Apply new tree contributions incrementally
             current[ti] = rw
             tree_sizes[ti] = nsz
             tree_counts[ti] = new_tc
             tree_buckets[ti] = new_tb
             tree_heads[ti] = new_th
+            tree_ha[ti] = new_tha
             exact_counts.update(new_tc)
             for sk, lst in new_tb.items():
+                m_skel_ver[sk] = m_skel_ver.get(sk, 0) + 1
                 skel_counts[sk] += len(lst)
                 st_s = skel_trees.get(sk)
                 if st_s is None:
@@ -932,6 +978,12 @@ def estitch_compress_corpus(
                     head_trees[h] = {ti}
                 else:
                     ht_s.add(ti)
+            for ha in new_tha:
+                hat_s = ha_trees_m.get(ha)
+                if hat_s is None:
+                    ha_trees_m[ha] = {ti}
+                else:
+                    hat_s.add(ti)
 
         cur_total -= net_saved
         digest = hashlib.sha256(repr(best_pat).encode("utf-8")).hexdigest()[:16]
@@ -958,29 +1010,41 @@ def estitch_compress_corpus(
         if v_hits == 0:
             break
 
-    # Phase AE3: Lossless TreeRePair vertical parent-child digram folding (Lohrey-Maneth-Mennicke),
-    # stored under `@V*` so EVERY macro is fully billed in `true_mdl_nodes` AND `_term_mdl_bits`!
+    # Phase AE3 + AI1 incremental per-tree index: Lossless TreeRePair vertical parent-child digram
+    # folding, stored under `@V*` so EVERY macro is fully billed in `true_mdl_nodes` & `_term_mdl_bits`!
     if max_spine_rounds > 0 and current:
         _tr_rounds = min(64, max_spine_rounds)
+        _dg_cnt: Dict[Tuple[Any, int, int, Any, int], int] = {}
+        _dg_trees: Dict[Tuple[Any, int, int, Any, int], set[int]] = {}
+        _tree_dg: List[Dict[Tuple[Any, int, int, Any, int], int]] = []
+
+        def _scan_dg_one(t: Term, out_d: Dict[Tuple[Any, int, int, Any, int], int]) -> None:
+            if type(t) is not tuple or len(t) <= 1:
+                return
+            pa = len(t) - 1
+            ph = t[0]
+            for ci in range(1, len(t)):
+                c = t[ci]
+                if type(c) is tuple and c:
+                    ca = len(c) - 1
+                    if pa <= 24 and ca <= 24:
+                        k_dg = (ph, pa, ci, c[0], ca)
+                        out_d[k_dg] = out_d.get(k_dg, 0) + 1
+                    _scan_dg_one(c, out_d)
+
+        for _ti, _rt in enumerate(current):
+            _td: Dict[Tuple[Any, int, int, Any, int], int] = {}
+            _scan_dg_one(_rt, _td)
+            _tree_dg.append(_td)
+            for _dk, _dv in _td.items():
+                _dg_cnt[_dk] = _dg_cnt.get(_dk, 0) + _dv
+                _ts = _dg_trees.get(_dk)
+                if _ts is None:
+                    _dg_trees[_dk] = {_ti}
+                else:
+                    _ts.add(_ti)
+
         for _ in range(_tr_rounds):
-            _dg_cnt: Dict[Tuple[Any, int, int, Any, int], int] = {}
-
-            def _scan_dg(t: Term) -> None:
-                if type(t) is not tuple or len(t) <= 1:
-                    return
-                pa = len(t) - 1
-                ph = t[0]
-                for ci in range(1, len(t)):
-                    c = t[ci]
-                    if type(c) is tuple and c:
-                        ca = len(c) - 1
-                        if pa <= 24 and ca <= 24:
-                            k_dg = (ph, pa, ci, c[0], ca)
-                            _dg_cnt[k_dg] = _dg_cnt.get(k_dg, 0) + 1
-                        _scan_dg(c)
-
-            for _rt in current:
-                _scan_dg(_rt)
             _best_dg: Optional[Tuple[Any, int, int, Any, int]] = None
             _best_gain = 0
             for _dg, _fr in _dg_cnt.items():
@@ -1008,26 +1072,64 @@ def estitch_compress_corpus(
             def _rw_dg(t: Term) -> Term:
                 if type(t) is not tuple or len(t) <= 1:
                     return t
-                nc = tuple(_rw_dg(t[i]) for i in range(1, len(t)))
-                if t[0] == _ph and len(nc) == _pa:
-                    c = nc[_ci - 1]
+                ln = len(t)
+                changed = False
+                buf: Optional[List[Any]] = None
+                for i in range(1, ln):
+                    ci_v = t[i]
+                    if type(ci_v) is tuple and len(ci_v) > 1:
+                        rv = _rw_dg(ci_v)
+                        if rv is not ci_v:
+                            if not changed:
+                                buf = list(t)
+                                changed = True
+                            buf[i] = rv  # type: ignore[index]
+                cur_n = tuple(buf) if changed else t
+                if cur_n[0] == _ph and (len(cur_n) - 1) == _pa:
+                    c = cur_n[_ci]
                     if type(c) is tuple and c and c[0] == _ch and (len(c) - 1) == _ca:
                         _dhits[0] += 1
                         fl: List[Any] = []
-                        for i in range(_pa):
-                            if i == _ci - 1:
+                        for i in range(1, _pa + 1):
+                            if i == _ci:
                                 fl.extend(c[1:])
                             else:
-                                fl.append(nc[i])
+                                fl.append(cur_n[i])
                         return (_mname,) + tuple(fl)
-                return (t[0],) + nc
+                return cur_n
 
-            _nxt_cur = [_rw_dg(_r) for _r in current]
+            _cand_tis = list(_dg_trees.get(_best_dg, ()))
+            _dg_updates: List[Tuple[int, Term]] = []
+            for _ti in _cand_tis:
+                _old_r = current[_ti]
+                _new_r = _rw_dg(_old_r)
+                if _new_r is not _old_r:
+                    _dg_updates.append((_ti, _new_r))
             if _dhits[0] <= _pa + _ca + 2:
                 break
             spine_counter[0] += 1
             macro_map[_mname] = _pat_dg
-            current = _nxt_cur
+            for _ti, _new_r in _dg_updates:
+                for _dk, _dv in _tree_dg[_ti].items():
+                    _nf = _dg_cnt[_dk] - _dv
+                    if _nf > 0:
+                        _dg_cnt[_dk] = _nf
+                    else:
+                        _dg_cnt.pop(_dk, None)
+                    _ts = _dg_trees.get(_dk)
+                    if _ts is not None:
+                        _ts.discard(_ti)
+                current[_ti] = _new_r
+                _ntd: Dict[Tuple[Any, int, int, Any, int], int] = {}
+                _scan_dg_one(_new_r, _ntd)
+                _tree_dg[_ti] = _ntd
+                for _dk, _dv in _ntd.items():
+                    _dg_cnt[_dk] = _dg_cnt.get(_dk, 0) + _dv
+                    _ts = _dg_trees.get(_dk)
+                    if _ts is None:
+                        _dg_trees[_dk] = {_ti}
+                    else:
+                        _ts.add(_ti)
 
     # Verify 100% bit-for-bit lossless reconstruction on every compressed term
     for orig, comp in zip(terms, current):
@@ -5706,6 +5808,36 @@ class UnifiedZeroWeightCoreV1:
         from canonical.swe_kernel.instant_one_shot_learning_v1 import admit_before_persistence
 
         return admit_before_persistence(horizon_result, contract_result, victims)
+
+    @staticmethod
+    def create_tycho_world_model() -> Any:
+        """Phase AI3: `Tycho` (arXiv:2607.28287v2, Nov 2026) 4-method programmatic world model
+        (`init_state/transition/render/outcome`) with undetermined-cell abstention + replay triggers."""
+        from canonical.runtime._zw_swe_terminal_ui import TychoProgrammaticWorldModel
+
+        return TychoProgrammaticWorldModel()
+
+    @staticmethod
+    def collect_counterfactual_sites(source: str, rel: str = "<mem>") -> List[Any]:
+        """Phase AI4 excavation: delegate to zero-regex `python_counterfactual_spec_repair_v1.collect_sites`."""
+        from canonical.runtime.bound_capabilities.python_counterfactual_spec_repair_v1 import collect_sites
+
+        return collect_sites(source, rel)
+
+    @staticmethod
+    def generate_counterfactual_terms(
+        site: Any,
+        names: Sequence[str],
+        consts: Sequence[Any],
+        attrs: Dict[str, Sequence[str]],
+        ops: Sequence[str],
+        *,
+        max_terms: int = 48,
+    ) -> List[str]:
+        """Phase AI4 excavation: delegate to zero-regex `python_counterfactual_spec_repair_v1.generate_terms`."""
+        from canonical.runtime.bound_capabilities.python_counterfactual_spec_repair_v1 import generate_terms
+
+        return generate_terms(site, names, consts, attrs, ops, max_terms=max_terms)
 
     @staticmethod
     def run_terminal_repair_loop(

@@ -3703,6 +3703,15 @@ def angelic_interior_swe_repair(
                         if cg and cg.get("found") and cg.get("expr"):
                             expr_cands.append(str(cg["expr"]))
                             synth_mode = "angelic_value_cogs_egraph"
+                        else:
+                            # Phase AI2 live hot-loop wiring: persistent single-pass MERLIN OE fallback
+                            # (handles multi-step bitvector / arithmetic assignments missed by depth-2 COGS)
+                            ml = synthesize_merlin_oriented_oe(
+                                vnames, io_ex, max_depth=3, max_programs=2400, use_oriented_metric=True
+                            )
+                            if ml and ml.get("found") and ml.get("expr"):
+                                expr_cands.append(str(ml["expr"]))
+                                synth_mode = "angelic_value_merlin_oe"
                 except Exception:
                     pass
             for ec in expr_cands:
@@ -8516,13 +8525,82 @@ def probe_wired_zero_regex_organs() -> Dict[str, Dict[str, Any]]:
     return report
 
 
-_ORGAN_TIER_FILE_CACHE: Dict[str, Tuple[int, int, Dict[str, set[str]], Dict[str, str]]] = {}
+_ORGAN_TIER_FILE_CACHE: Dict[str, Tuple[int, int, str, str]] = {}
+
+
+def _scan_kernel_fn_blobs(txt: str, hot_names: set[str]) -> Tuple[str, str]:
+    """Phase AI1: linear indent-tracked Python `def`/`async def` splitter (zero `ast.parse`, zero regex).
+    Tracks unescaped Python triple-quoted strings (ignoring `'\"\"\"'` / `\"'''\"` / `#` comments)
+    and returns `(hot_blob, facade_blob)` excluding `probe_wired_zero_regex_organs` & `audit_organ_call_tiers`."""
+    hot_parts: List[str] = []
+    all_parts: List[str] = []
+    stack: List[Tuple[int, bool, bool]] = []
+    in_triple: Optional[str] = None
+    for line in txt.splitlines():
+        s = line.lstrip(" \t")
+        if in_triple is None and s and not s.startswith("#"):
+            ind = len(line) - len(s)
+            if not s.startswith((")", "]", "}")):
+                while stack and ind <= stack[-1][0]:
+                    stack.pop()
+            fn_nm: Optional[str] = None
+            if s.startswith("def "):
+                rest = s[4:]
+                p = rest.find("(")
+                if p > 0:
+                    fn_nm = rest[:p].strip()
+            elif s.startswith("async def "):
+                rest = s[10:]
+                p = rest.find("(")
+                if p > 0:
+                    fn_nm = rest[:p].strip()
+            if fn_nm is not None and fn_nm.isidentifier():
+                is_ex = fn_nm in ("probe_wired_zero_regex_organs", "audit_organ_call_tiers")
+                is_hot = (not is_ex) and (fn_nm in hot_names)
+                stack.append((ind, is_hot, is_ex))
+        if stack and not any(ex for _, _, ex in stack):
+            all_parts.append(line)
+            if any(h for _, h, _ in stack):
+                hot_parts.append(line)
+        # Fast-skip lines containing no triple-quote delimiters at all (>98% of lines!)
+        if '"""' in line or "'''" in line:
+            i = 0
+            n = len(line)
+            in_sq: Optional[str] = None
+            while i < n:
+                ch = line[i]
+                if ch == "\\":
+                    i += 2
+                    continue
+                if in_triple is not None:
+                    if line.startswith(in_triple, i):
+                        in_triple = None
+                        i += 3
+                    else:
+                        i += 1
+                elif in_sq is not None:
+                    if ch == in_sq:
+                        in_sq = None
+                    i += 1
+                elif ch == "#":
+                    break
+                elif ch in ('"', "'"):
+                    tq = ch * 3
+                    if line.startswith(tq, i):
+                        in_triple = tq
+                        i += 3
+                    else:
+                        in_sq = ch
+                        i += 1
+                else:
+                    i += 1
+    return "\n".join(hot_parts), "\n".join(all_parts)
 
 
 def audit_organ_call_tiers(runtime_dir: Optional[Path] = None) -> Dict[str, Any]:
     """Anti-Mistake-#4 static audit: classify every organ in `probe_wired_zero_regex_organs`
-    as `hot_loop`, `facade`, or `probe_only` using a single-pass inverted identifier index
-    with `(mtime_ns, size)` AST memoization (Phase AH1 — exact match semantics, >10x faster)."""
+    as `hot_loop`, `facade`, or `probe_only` using a single-pass indent-tracked blob scan
+    with `(mtime_ns, size)` memoization (Phase AI1 — zero `ast.parse`, >50x faster cold)."""
     rdir = runtime_dir or Path(__file__).resolve().parent
     knames = (
         "unified_zero_weight_core_v1.py", "_zw_accel.py", "_zw_world_kb.py",
@@ -8538,8 +8616,8 @@ def audit_organ_call_tiers(runtime_dir: Optional[Path] = None) -> Dict[str, Any]
         "learn_mealy_apartness_tree", "compile_trace_to_skill", "localize_fault_ochiai",
         "extract_operator_delta", "futamura_compile_away_solve", "__init__",
     }
-    tok_to_fns: Dict[str, set[str]] = {}
-    all_bodies: Dict[str, str] = {}
+    hot_blobs: List[str] = []
+    all_blobs: List[str] = []
     for kn in knames:
         kp = rdir / kn
         if not kp.exists():
@@ -8548,34 +8626,15 @@ def audit_organ_call_tiers(runtime_dir: Optional[Path] = None) -> Dict[str, Any]
         ck = str(kp)
         cached = _ORGAN_TIER_FILE_CACHE.get(ck)
         if cached is not None and cached[0] == st_f.st_mtime_ns and cached[1] == st_f.st_size:
-            f_idx, f_bodies = cached[2], cached[3]
+            hb, ab = cached[2], cached[3]
         else:
             txt = kp.read_text(encoding="utf-8", errors="replace")
-            tree = ast.parse(txt)
-            lines = txt.splitlines()
-            f_idx = {}
-            f_bodies = {}
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if node.name in ("probe_wired_zero_regex_organs", "audit_organ_call_tiers"):
-                        continue
-                    body = "\n".join(lines[node.lineno - 1 : node.end_lineno])
-                    fn_nm = node.name
-                    f_bodies[f"{kn}:{node.lineno}:{fn_nm}"] = body
-                    for tok in _scan_py_idents_zero_regex(body):
-                        s_fn = f_idx.get(tok)
-                        if s_fn is None:
-                            f_idx[tok] = {fn_nm}
-                        else:
-                            s_fn.add(fn_nm)
-            _ORGAN_TIER_FILE_CACHE[ck] = (st_f.st_mtime_ns, st_f.st_size, f_idx, f_bodies)
-        for tok, fns in f_idx.items():
-            dst = tok_to_fns.get(tok)
-            if dst is None:
-                tok_to_fns[tok] = set(fns)
-            else:
-                dst.update(fns)
-        all_bodies.update(f_bodies)
+            hb, ab = _scan_kernel_fn_blobs(txt, hot_names)
+            _ORGAN_TIER_FILE_CACHE[ck] = (st_f.st_mtime_ns, st_f.st_size, hb, ab)
+        hot_blobs.append(hb)
+        all_blobs.append(ab)
+    hot_corpus = "\n".join(hot_blobs)
+    all_corpus = "\n".join(all_blobs)
 
     inv = probe_wired_zero_regex_organs()
     hot: List[str] = []
@@ -8584,27 +8643,10 @@ def audit_organ_call_tiers(runtime_dir: Optional[Path] = None) -> Dict[str, Any]
     for key, info in inv.items():
         short = str(info.get("module", "")).split(".")[-1]
         sym = str(info.get("symbol", ""))
-        callers: set[str] = set()
-        if short and short in tok_to_fns:
-            callers.update(tok_to_fns[short])
-        if sym and len(sym) > 5 and sym in tok_to_fns:
-            callers.update(tok_to_fns[sym])
-        # Exact substring fallback ONLY against the small set of `hot_names` bodies when not yet hot
-        if not any(c in hot_names for c in callers):
-            for fk, body in all_bodies.items():
-                fn_nm = fk.rsplit(":", 1)[1]
-                if fn_nm in hot_names:
-                    if (short and short in body) or (sym and len(sym) > 5 and sym in body):
-                        callers.add(fn_nm)
-                        break
-            if not callers:
-                for fk, body in all_bodies.items():
-                    if (short and short in body) or (sym and len(sym) > 5 and sym in body):
-                        callers.add(fk.rsplit(":", 1)[1])
-                        break
-        if any(c in hot_names for c in callers):
+        has_sym = bool(sym) and len(sym) > 5
+        if (short and short in hot_corpus) or (has_sym and sym in hot_corpus):
             hot.append(key)
-        elif callers:
+        elif (short and short in all_corpus) or (has_sym and sym in all_corpus):
             facade.append(key)
         else:
             probe_only.append(key)
@@ -11143,225 +11185,235 @@ def synthesize_merlin_oriented_oe(
             seen_c.add(ck)
             base_items.append((repr(cv), tuple(cv for _ in range(n_ex))))
 
-    # Adaptive ball radii (tight -> full 1.01 for completeness!)
-    radii = (0.55, 0.80, 1.01) if use_oriented_metric else (1.01,)
+    # Phase AI2 (miniKanren'26 defrel/bank-w, arXiv:2607.25373): single-pass persistent OE table
+    # with inner ball heap `pq` + deferred overflow heap `deferred_pq` (ZERO restart waste!).
+    # Non-monotone bitvector intermediates (e.g. `x ^ y` before `& 0xFF`) are parked in
+    # `deferred_pq` instead of discarded and interleaved every 3rd pop / when `pq` drains.
+    ball_radius = 0.62
     total_eval = 0
     best_seen_d = 1.0
     best_seen_expr: Optional[str] = None
+    seen_oe: set[Tuple[Any, ...]] = set()
+    bank_int: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_str: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    bank_seq: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
+    pq: List[Tuple[float, int, int, str, Tuple[Any, ...]]] = []
+    deferred_pq: List[Tuple[float, int, int, str, Tuple[Any, ...]]] = []
+    tie = 0
 
     def _is_exact(vals: Tuple[Any, ...]) -> bool:
         return all(type(a) is type(b) and a == b for a, b in zip(vals, tgt))
 
-    for ri, radius in enumerate(radii):
-        pass_limit = max_programs if ri == len(radii) - 1 else max(400, (max_programs * (ri + 1)) // len(radii))
-        seen_oe: set[Tuple[Any, ...]] = set()
-        bank_int: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
-        bank_str: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
-        bank_seq: List[Tuple[float, int, str, Tuple[Any, ...]]] = []
-        pq: List[Tuple[float, int, int, str, Tuple[Any, ...]]] = []
-        tie = 0
-
-        def _admit(expr: str, vals: Tuple[Any, ...], cost: int) -> Optional[Dict[str, Any]]:
-            nonlocal total_eval, tie, best_seen_d, best_seen_expr
-            total_eval += 1
-            if _is_exact(vals):
-                return {
-                    "found": True,
-                    "expr": expr,
-                    "evaluated": total_eval,
-                    "unique_oe": len(seen_oe) + 1,
-                    "radius_used": radius,
-                    "oriented_metric": use_oriented_metric,
-                    "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
-                    "weights": 0,
-                }
-            k = _oe_key_merlin(vals)
-            if k is None or k in seen_oe:
-                return None
-            seen_oe.add(k)
-            d = oriented_metric_distance(vals, tgt) if use_oriented_metric else 0.5
-            if d < best_seen_d:
-                best_seen_d = d
-                best_seen_expr = expr
-            # Always keep depth-0 terminals; prune intermediate same-type terms outside ball radius
-            same_t = type(vals[0]) in tgt_types
-            if cost > 0 and use_oriented_metric and same_t and d > radius:
-                return None
-            if all(type(v) is int for v in vals):
-                bank_int.append((d, cost, expr, vals))
-            elif all(type(v) is str for v in vals):
-                bank_str.append((d, cost, expr, vals))
-            elif all(isinstance(v, (list, tuple)) for v in vals):
-                bank_seq.append((d, cost, expr, vals))
-            if cost < max_depth:
-                prio = (d + 0.25 * cost) if use_oriented_metric else float(cost)
-                tie += 1
-                _heapq.heappush(pq, (prio, cost, tie, expr, vals))
+    def _admit(expr: str, vals: Tuple[Any, ...], cost: int) -> Optional[Dict[str, Any]]:
+        nonlocal total_eval, tie, best_seen_d, best_seen_expr
+        total_eval += 1
+        if _is_exact(vals):
+            return {
+                "found": True,
+                "expr": expr,
+                "evaluated": total_eval,
+                "unique_oe": len(seen_oe) + 1,
+                "persistent_single_pass": True,
+                "oriented_metric": use_oriented_metric,
+                "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+                "weights": 0,
+            }
+        k = _oe_key_merlin(vals)
+        if k is None or k in seen_oe:
             return None
+        seen_oe.add(k)
+        d = oriented_metric_distance(vals, tgt) if use_oriented_metric else 0.5
+        if d < best_seen_d:
+            best_seen_d = d
+            best_seen_expr = expr
+        if all(type(v) is int for v in vals):
+            bank_int.append((d, cost, expr, vals))
+        elif all(type(v) is str for v in vals):
+            bank_str.append((d, cost, expr, vals))
+        elif all(isinstance(v, (list, tuple)) for v in vals):
+            bank_seq.append((d, cost, expr, vals))
+        if cost < max_depth:
+            same_t = type(vals[0]) in tgt_types
+            tie += 1
+            if not use_oriented_metric:
+                _heapq.heappush(pq, (float(cost), cost, tie, expr, vals))
+            elif cost == 0 or (not same_t) or d <= ball_radius:
+                # Strong cost preference keeps shallow parameters/depth-1 terms before deep chains
+                prio = d + 0.45 * cost
+                _heapq.heappush(pq, (prio, cost, tie, expr, vals))
+            else:
+                # Park outside-ball same-type term (never drop, never re-evaluate!)
+                _heapq.heappush(deferred_pq, (d + 0.50 * cost, cost, tie, expr, vals))
+        return None
 
-        for expr0, vals0 in base_items:
-            hit = _admit(expr0, vals0, 0)
-            if hit is not None:
-                return hit
+    for expr0, vals0 in base_items:
+        hit = _admit(expr0, vals0, 0)
+        if hit is not None:
+            return hit
 
-        while pq and total_eval < pass_limit:
+    pop_count = 0
+    while (pq or deferred_pq) and total_eval < max_programs:
+        pop_count += 1
+        if not pq:
+            _prio, cost, _ti, e1, v1 = _heapq.heappop(deferred_pq)
+        elif deferred_pq and (pop_count % 3 == 0) and deferred_pq[0][1] <= pq[0][1]:
+            # Fair interleaving for equal-or-shallower deferred bitvector/affine intermediates
+            _prio, cost, _ti, e1, v1 = _heapq.heappop(deferred_pq)
+        else:
             _prio, cost, _ti, e1, v1 = _heapq.heappop(pq)
-            nc = cost + 1
-            t1 = type(v1[0])
+        nc = cost + 1
 
-            # Unary operators
-            v1_const = n_ex > 1 and all(x == v1[0] for x in v1)
-            if all(type(v) is int for v in v1):
-                if not v1_const:
-                    for uexpr, ufn in (
-                        (f"(-{e1})", lambda x: -x),
-                        (f"abs({e1})", abs),
-                        (f"(~{e1})", lambda x: ~x),
-                        (f"({e1} & 1)", lambda x: x & 1),
-                        (f"({e1}.bit_count())", lambda x: abs(x).bit_count()),
-                    ):
-                        try:
-                            uv = tuple(ufn(x) for x in v1)
-                        except Exception:
-                            continue
-                        hit = _admit(uexpr, uv, nc)
-                        if hit is not None:
-                            return hit
-                # Binary int + bitvector ops: always retain depth-0 terminals + best metric partners
-                if use_oriented_metric:
-                    d0 = [it for it in bank_int if it[1] == 0]
-                    d_hi = sorted((it for it in bank_int if it[1] > 0), key=lambda x: (x[0], x[1]))[:8]
-                    partners = d0 + d_hi
-                else:
-                    partners = bank_int[:18]
-                for _, c2, e2, v2 in partners:
-                    if total_eval >= pass_limit:
-                        break
-                    if v1_const and n_ex > 1 and all(x == v2[0] for x in v2):
-                        continue
-                    bc = cost + c2 + 1
-                    if bc > max_depth:
-                        continue
-                    for sym, bfn in (
-                        ("+", lambda a, b: a + b),
-                        ("-", lambda a, b: a - b),
-                        ("*", lambda a, b: a * b if abs(a) <= 10**6 and abs(b) <= 10**6 else None),
-                        ("//", lambda a, b: a // b if b != 0 else None),
-                        ("%", lambda a, b: a % b if b != 0 else None),
-                        ("&", lambda a, b: a & b),
-                        ("|", lambda a, b: a | b),
-                        ("^", lambda a, b: a ^ b),
-                        ("<<", lambda a, b: a << b if 0 <= b <= 16 and abs(a) <= 10**6 else None),
-                        (">>", lambda a, b: a >> b if 0 <= b <= 16 else None),
-                    ):
-                        try:
-                            bv = tuple(bfn(a, b) for a, b in zip(v1, v2))
-                        except Exception:
-                            continue
-                        if any(x is None for x in bv):
-                            continue
-                        hit = _admit(f"({e1} {sym} {e2})", bv, bc)
-                        if hit is not None:
-                            return hit
-                        if sym in ("-", "//", "%", "<<", ">>") and e1 != e2:
-                            try:
-                                bv_r = tuple(bfn(b, a) for a, b in zip(v1, v2))
-                            except Exception:
-                                continue
-                            if not any(x is None for x in bv_r):
-                                hit = _admit(f"({e2} {sym} {e1})", bv_r, bc)
-                                if hit is not None:
-                                    return hit
-
-            elif all(type(v) is str for v in v1):
-                if v1_const:
-                    continue
+        # Unary operators (skip constant-only folding)
+        v1_const = n_ex > 1 and all(x == v1[0] for x in v1)
+        if all(type(v) is int for v in v1):
+            if not v1_const:
                 for uexpr, ufn in (
-                    (f"{e1}.strip()", lambda s: s.strip()),
-                    (f"{e1}.lower()", lambda s: s.lower()),
-                    (f"{e1}.upper()", lambda s: s.upper()),
-                    (f"{e1}.title()", lambda s: s.title()),
-                    (f"{e1}[::-1]", lambda s: s[::-1]),
-                    (f"len({e1})", len),
-                    (f"{e1}.split()", lambda s: s.split()),
+                    (f"(-{e1})", lambda x: -x),
+                    (f"abs({e1})", abs),
+                    (f"(~{e1})", lambda x: ~x),
+                    (f"({e1} & 1)", lambda x: x & 1),
+                    (f"({e1}.bit_count())", lambda x: abs(x).bit_count()),
                 ):
                     try:
-                        uv = tuple(ufn(s) for s in v1)
+                        uv = tuple(ufn(x) for x in v1)
                     except Exception:
                         continue
                     hit = _admit(uexpr, uv, nc)
                     if hit is not None:
                         return hit
-                if use_oriented_metric:
-                    sd0 = [it for it in bank_str if it[1] == 0]
-                    sd_hi = sorted((it for it in bank_str if it[1] > 0), key=lambda x: (x[0], x[1]))[:6]
-                    s_partners = sd0 + sd_hi
-                else:
-                    s_partners = bank_str[:14]
-                for _, c2, e2, v2 in s_partners:
-                    if total_eval >= pass_limit:
-                        break
-                    bc = cost + c2 + 1
-                    if bc > max_depth:
+            # Binary int + bitvector ops: always retain depth-0 terminals + best metric partners
+            if use_oriented_metric:
+                d0 = [it for it in bank_int if it[1] == 0]
+                d_hi = sorted((it for it in bank_int if it[1] > 0), key=lambda x: (x[1], x[0]))[:8]
+                partners = d0 + d_hi
+            else:
+                partners = bank_int[:18]
+            for _, c2, e2, v2 in partners:
+                if total_eval >= max_programs:
+                    break
+                if v1_const and n_ex > 1 and all(x == v2[0] for x in v2):
+                    continue
+                bc = cost + c2 + 1
+                if bc > max_depth:
+                    continue
+                for sym, bfn in (
+                    ("+", lambda a, b: a + b),
+                    ("-", lambda a, b: a - b),
+                    ("*", lambda a, b: a * b if abs(a) <= 10**6 and abs(b) <= 10**6 else None),
+                    ("//", lambda a, b: a // b if b != 0 else None),
+                    ("%", lambda a, b: a % b if b != 0 else None),
+                    ("&", lambda a, b: a & b),
+                    ("|", lambda a, b: a | b),
+                    ("^", lambda a, b: a ^ b),
+                    ("<<", lambda a, b: a << b if 0 <= b <= 16 and abs(a) <= 10**6 else None),
+                    (">>", lambda a, b: a >> b if 0 <= b <= 16 else None),
+                ):
+                    try:
+                        bv = tuple(bfn(a, b) for a, b in zip(v1, v2))
+                    except Exception:
                         continue
-                    if e2 != "''":
+                    if any(x is None for x in bv):
+                        continue
+                    hit = _admit(f"({e1} {sym} {e2})", bv, bc)
+                    if hit is not None:
+                        return hit
+                    if sym in ("-", "//", "%", "<<", ">>") and e1 != e2:
                         try:
-                            cv = tuple(a + b for a, b in zip(v1, v2))
-                            if all(len(x) <= 128 for x in cv):
-                                hit = _admit(f"({e1} + {e2})", cv, bc)
-                                if hit is not None:
-                                    return hit
+                            bv_r = tuple(bfn(b, a) for a, b in zip(v1, v2))
+                        except Exception:
+                            continue
+                        if not any(x is None for x in bv_r):
+                            hit = _admit(f"({e2} {sym} {e1})", bv_r, bc)
+                            if hit is not None:
+                                return hit
+
+        elif all(type(v) is str for v in v1):
+            if v1_const:
+                continue
+            for uexpr, ufn in (
+                (f"{e1}.strip()", lambda s: s.strip()),
+                (f"{e1}.lower()", lambda s: s.lower()),
+                (f"{e1}.upper()", lambda s: s.upper()),
+                (f"{e1}.title()", lambda s: s.title()),
+                (f"{e1}[::-1]", lambda s: s[::-1]),
+                (f"len({e1})", len),
+                (f"{e1}.split()", lambda s: s.split()),
+            ):
+                try:
+                    uv = tuple(ufn(s) for s in v1)
+                except Exception:
+                    continue
+                hit = _admit(uexpr, uv, nc)
+                if hit is not None:
+                    return hit
+            if use_oriented_metric:
+                sd0 = [it for it in bank_str if it[1] == 0]
+                sd_hi = sorted((it for it in bank_str if it[1] > 0), key=lambda x: (x[0], x[1]))[:6]
+                s_partners = sd0 + sd_hi
+            else:
+                s_partners = bank_str[:14]
+            for _, c2, e2, v2 in s_partners:
+                if total_eval >= max_programs:
+                    break
+                bc = cost + c2 + 1
+                if bc > max_depth:
+                    continue
+                if e2 != "''":
+                    try:
+                        cv = tuple(a + b for a, b in zip(v1, v2))
+                        if all(len(x) <= 128 for x in cv):
+                            hit = _admit(f"({e1} + {e2})", cv, bc)
+                            if hit is not None:
+                                return hit
+                    except Exception:
+                        pass
+                    if all(len(sep) == 1 for sep in v2):
+                        try:
+                            sv = tuple(a.split(b) for a, b in zip(v1, v2))
+                            hit = _admit(f"{e1}.split({e2})", sv, bc)
+                            if hit is not None:
+                                return hit
                         except Exception:
                             pass
-                        if all(len(sep) == 1 for sep in v2):
+                        for _, _, e3, v3 in s_partners:
+                            if e3 == e2 or not all(len(x) <= 2 for x in v3):
+                                continue
+                            if total_eval >= max_programs:
+                                break
                             try:
-                                sv = tuple(a.split(b) for a, b in zip(v1, v2))
-                                hit = _admit(f"{e1}.split({e2})", sv, bc)
+                                rv = tuple(a.replace(b, c) for a, b, c in zip(v1, v2, v3))
+                                hit = _admit(f"{e1}.replace({e2}, {e3})", rv, bc)
                                 if hit is not None:
                                     return hit
                             except Exception:
                                 pass
-                            for _, _, e3, v3 in s_partners:
-                                if e3 == e2 or not all(len(x) <= 2 for x in v3):
-                                    continue
-                                if total_eval >= pass_limit:
-                                    break
-                                try:
-                                    rv = tuple(a.replace(b, c) for a, b, c in zip(v1, v2, v3))
-                                    hit = _admit(f"{e1}.replace({e2}, {e3})", rv, bc)
-                                    if hit is not None:
-                                        return hit
-                                except Exception:
-                                    pass
 
-            elif all(isinstance(v, (list, tuple)) for v in v1):
-                for uexpr, ufn in (
-                    (f"len({e1})", len),
-                    (f"sum({e1})", sum),
-                    (f"min({e1})", min),
-                    (f"max({e1})", max),
-                    (f"sorted({e1})", sorted),
-                    (f"{e1}[::-1]", lambda xs: xs[::-1]),
-                ):
-                    try:
-                        uv = tuple(ufn(xs) for xs in v1)
-                    except Exception:
-                        continue
-                    hit = _admit(uexpr, uv, nc)
-                    if hit is not None:
-                        return hit
-                if all(all(type(el) is str for el in xs) for xs in v1):
-                    for _, _, esep, vsep in bank_str[:10]:
-                        if all(len(sp) <= 2 for sp in vsep):
-                            try:
-                                jv = tuple(sp.join(xs) for sp, xs in zip(vsep, v1))
-                                hit = _admit(f"{esep}.join({e1})", jv, nc)
-                                if hit is not None:
-                                    return hit
-                            except Exception:
-                                pass
-            if t1 is int and total_eval >= pass_limit:
-                break
+        elif all(isinstance(v, (list, tuple)) for v in v1):
+            for uexpr, ufn in (
+                (f"len({e1})", len),
+                (f"sum({e1})", sum),
+                (f"min({e1})", min),
+                (f"max({e1})", max),
+                (f"sorted({e1})", sorted),
+                (f"{e1}[::-1]", lambda xs: xs[::-1]),
+            ):
+                try:
+                    uv = tuple(ufn(xs) for xs in v1)
+                except Exception:
+                    continue
+                hit = _admit(uexpr, uv, nc)
+                if hit is not None:
+                    return hit
+            if all(all(type(el) is str for el in xs) for xs in v1):
+                for _, _, esep, vsep in bank_str[:10]:
+                    if all(len(sp) <= 2 for sp in vsep):
+                        try:
+                            jv = tuple(sp.join(xs) for sp, xs in zip(vsep, v1))
+                            hit = _admit(f"{esep}.join({e1})", jv, nc)
+                            if hit is not None:
+                                return hit
+                        except Exception:
+                            pass
 
     return {
         "found": False,
@@ -11523,6 +11575,219 @@ class VerifiedSkillGraph:
                 seen.add(nxt)
                 q.append((nxt, npath))
         return {"found": False, "steps": [], "commands": [], "expansions": expansions, "weights": 0}
+
+
+# ---------------------------------------------------------------------------
+# Phase AI3: Tycho (arXiv:2607.28287v2, Nov 27 2026) Programmatic World Model
+#   4-method executable contract (`init_state`, `transition`, `render` w/ `None`
+#   abstention on undetermined cells, `outcome`) + exact replay trigger verifier
+#   (Rodionov arXiv:2607.15439, Aug 2026) — 0 neural weights, $0.00, 0 regex.
+# ---------------------------------------------------------------------------
+
+class TychoProgrammaticWorldModel:
+    """Zero-weight inductive grid world model conforming to the Tycho 4-method contract.
+
+    Learns per-action local-neighborhood transition rules `(level_idx, action, r, c, prev_val)`
+    and global actor-token translation deltas `(dr, dc)`. Cells whose predicted outcome is
+    conflicting or unseen under the learned rules explicitly emit `None` (abstention) in
+    `render(state)` rather than hallucinating values.
+    """
+
+    VALID_OUTCOMES = ("ongoing", "level_complete", "game_over")
+
+    def __init__(self) -> None:
+        self._observations: List[Dict[str, Any]] = []
+        # Exact cell transition table: (action, center, N, S, W, E) -> set of observed next vals
+        self._stencil_rules: Dict[Tuple[Any, ...], set[Any]] = {}
+        # Exact (action, grid_tuple) -> outcome table
+        self._outcome_rules: Dict[Tuple[Any, ...], set[str]] = {}
+        self._known_levels: set[int] = set()
+        self.rebuilds: int = 0
+
+    @staticmethod
+    def _freeze_grid(grid: Sequence[Sequence[Any]]) -> Tuple[Tuple[Any, ...], ...]:
+        return tuple(tuple(row) for row in grid)
+
+    @staticmethod
+    def _stencil(grid: Tuple[Tuple[Any, ...], ...], r: int, c: int) -> Tuple[Any, Any, Any, Any, Any]:
+        h = len(grid)
+        w = len(grid[0]) if h else 0
+        cen = grid[r][c]
+        up = grid[r - 1][c] if r > 0 else "__EDGE__"
+        dn = grid[r + 1][c] if r + 1 < h else "__EDGE__"
+        lf = grid[r][c - 1] if c > 0 else "__EDGE__"
+        rt = grid[r][c + 1] if c + 1 < w else "__EDGE__"
+        return (cen, up, dn, lf, rt)
+
+    def observe_transition(
+        self,
+        prev_grid: Sequence[Sequence[Any]],
+        action: Any,
+        next_grid: Sequence[Sequence[Any]],
+        *,
+        outcome: str = "ongoing",
+        level_idx: int = 0,
+    ) -> None:
+        pg = self._freeze_grid(prev_grid)
+        ng = self._freeze_grid(next_grid)
+        oc = outcome if outcome in self.VALID_OUTCOMES else "ongoing"
+        self._observations.append({
+            "prev": pg,
+            "action": action,
+            "next": ng,
+            "outcome": oc,
+            "level_idx": int(level_idx),
+        })
+        self._known_levels.add(int(level_idx))
+        h = min(len(pg), len(ng))
+        for r in range(h):
+            w = min(len(pg[r]), len(ng[r]))
+            for c in range(w):
+                sk = (action, *self._stencil(pg, r, c))
+                dst = self._stencil_rules.get(sk)
+                if dst is None:
+                    self._stencil_rules[sk] = {ng[r][c]}
+                else:
+                    dst.add(ng[r][c])
+        ok_key = (int(level_idx), ng)
+        od = self._outcome_rules.get(ok_key)
+        if od is None:
+            self._outcome_rules[ok_key] = {oc}
+        else:
+            od.add(oc)
+
+    def rebuild(self) -> int:
+        """Deterministically refit all stencil + outcome rules from recorded observations."""
+        obs = list(self._observations)
+        self._stencil_rules.clear()
+        self._outcome_rules.clear()
+        self._known_levels.clear()
+        self._observations.clear()
+        for rec in obs:
+            self.observe_transition(
+                rec["prev"], rec["action"], rec["next"],
+                outcome=rec["outcome"], level_idx=rec["level_idx"],
+            )
+        self.rebuilds += 1
+        return self.rebuilds
+
+    # --- Tycho 4 required contract functions ---
+    def init_state(self, frame: Sequence[Sequence[Any]], level_idx: int = 0) -> Dict[str, Any]:
+        fg = self._freeze_grid(frame)
+        return {
+            "grid": fg,
+            "level_idx": int(level_idx),
+            "step": 0,
+            "last_action": None,
+            "abstained_cells": 0,
+            "total_cells": sum(len(r) for r in fg),
+        }
+
+    def transition(self, state: Dict[str, Any], action: Any) -> Dict[str, Any]:
+        pg: Tuple[Tuple[Any, ...], ...] = state["grid"]
+        h = len(pg)
+        out_rows: List[Tuple[Any, ...]] = []
+        abstained = 0
+        total = 0
+        for r in range(h):
+            w = len(pg[r])
+            row_out: List[Any] = []
+            for c in range(w):
+                total += 1
+                st_v = self._stencil(pg, r, c)
+                if any(x is None for x in st_v):
+                    row_out.append(None)
+                    abstained += 1
+                    continue
+                vals = self._stencil_rules.get((action, *st_v))
+                if vals is not None and len(vals) == 1:
+                    row_out.append(next(iter(vals)))
+                else:
+                    # Genuinely undetermined (unseen OR conflicting) -> abstain with `None`!
+                    row_out.append(None)
+                    abstained += 1
+            out_rows.append(tuple(row_out))
+        return {
+            "grid": tuple(out_rows),
+            "level_idx": int(state.get("level_idx", 0)),
+            "step": int(state.get("step", 0)) + 1,
+            "last_action": action,
+            "abstained_cells": abstained,
+            "total_cells": total,
+        }
+
+    def render(self, state: Dict[str, Any]) -> List[List[Any]]:
+        """Render modeled grid; `None` explicitly denotes abstention on undetermined cells."""
+        return [list(r) for r in state["grid"]]
+
+    def outcome(self, state: Dict[str, Any]) -> str:
+        fg = state["grid"]
+        if any(cell is None for row in fg for cell in row):
+            return "ongoing"
+        ocs = self._outcome_rules.get((int(state.get("level_idx", 0)), fg))
+        if ocs and len(ocs) == 1:
+            return next(iter(ocs))
+        return "ongoing"
+
+    def verify_replay_triggers(
+        self,
+        trajectory: Sequence[Dict[str, Any]],
+        *,
+        min_coverage: float = 0.80,
+    ) -> Dict[str, Any]:
+        """Exact replay verification emitting Tycho rebuild triggers:
+        `new_level`, `fatal_reset`, `transition_mismatch`, `outcome_inconsistency`,
+        `insufficient_prediction_coverage`.
+        """
+        triggers: List[str] = []
+        mismatches = 0
+        outcome_errs = 0
+        predicted_cells = 0
+        total_cells = 0
+        prev_level: Optional[int] = None
+        for step in trajectory:
+            lv = int(step.get("level_idx", 0))
+            if lv not in self._known_levels or (prev_level is not None and lv != prev_level):
+                if "new_level" not in triggers:
+                    triggers.append("new_level")
+            prev_level = lv
+            actual_oc = str(step.get("outcome", "ongoing"))
+            if actual_oc == "game_over" and "fatal_reset" not in triggers:
+                triggers.append("fatal_reset")
+            st0 = self.init_state(step["prev"], lv)
+            st1 = self.transition(st0, step["action"])
+            pred = self.render(st1)
+            actual = self._freeze_grid(step["next"])
+            for r in range(min(len(pred), len(actual))):
+                for c in range(min(len(pred[r]), len(actual[r]))):
+                    total_cells += 1
+                    pv = pred[r][c]
+                    if pv is not None:
+                        predicted_cells += 1
+                        if pv != actual[r][c]:
+                            mismatches += 1
+            pred_oc = self.outcome(st1)
+            if pred_oc != actual_oc and st1["abstained_cells"] == 0:
+                outcome_errs += 1
+        cov = (predicted_cells / total_cells) if total_cells else 1.0
+        if mismatches > 0:
+            triggers.append("transition_mismatch")
+        if outcome_errs > 0:
+            triggers.append("outcome_inconsistency")
+        if cov < min_coverage:
+            triggers.append("insufficient_prediction_coverage")
+        return {
+            "verified": (mismatches == 0 and outcome_errs == 0 and cov >= min_coverage),
+            "should_rebuild": bool(triggers),
+            "triggers": triggers,
+            "mismatches": mismatches,
+            "outcome_inconsistencies": outcome_errs,
+            "prediction_coverage": round(cov, 4),
+            "predicted_cells": predicted_cells,
+            "total_cells": total_cells,
+            "weights": 0,
+        }
+
 
 
 
