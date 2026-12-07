@@ -25,7 +25,7 @@ import sys
 import tempfile
 import unittest
 
-from canonical.runtime import unified_zero_weight_core_v1 as ucore
+from canonical.runtime import unified_zero_weight_core_p56_v1 as ucore
 from canonical.runtime import zero_weight_engines_v2 as eng
 from canonical.runtime import zero_weight_primitives_v1 as zwp
 from canonical.tests import retained_repair_curriculum_v1 as rc

@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from fractions import Fraction
 
-from canonical.runtime import unified_zero_weight_core_v1 as core_mod
+from canonical.runtime import unified_zero_weight_core_p56_v1 as core_mod
 from canonical.runtime import zero_weight_engines_v2 as e2
 from canonical.runtime import zero_weight_primitives_v1 as zwp
 

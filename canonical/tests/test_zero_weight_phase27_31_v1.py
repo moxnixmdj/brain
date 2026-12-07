@@ -16,7 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from canonical.runtime import unified_zero_weight_core_v1 as ucore
+from canonical.runtime import unified_zero_weight_core_p56_v1 as ucore
 from canonical.runtime import zero_weight_engines_v2 as eng
 from canonical.runtime import zero_weight_primitives_v1 as zwp
 from canonical.runtime import zero_weight_synthesis_v3 as v3
@@ -79,7 +79,7 @@ class TestPhase27To31ZeroWeight(unittest.TestCase):
     def test_03_flex_arity_slotted_estitch_heterogeneous_collapse(self) -> None:
         # 5-file 40-def heterogeneous AST corpus: causal ablation enable_flex_slots ON vs OFF
         files = [
-            ROOT / "canonical/runtime/unified_zero_weight_core_v1.py",
+            ROOT / "canonical/runtime/unified_zero_weight_core_p56_v1.py",
             ROOT / "canonical/runtime/zero_weight_primitives_v1.py",
             ROOT / "canonical/runtime/zero_weight_engines_v2.py",
             ROOT / "canonical/runtime/futamura_leapfrog_kernel_v1.py",
@@ -437,7 +437,7 @@ class TestPhase27To31ZeroWeight(unittest.TestCase):
                 "cegis_candidates": ["def compute(x):\n    return x * 4 + 1\n"],
             }), encoding="utf-8")
             p_zw = subprocess.run(
-                [sys.executable, "-B", "-m", "canonical.runtime.unified_zero_weight_core_v1", "harness", "--suite", "swe", "--task-json", str(tj)],
+                [sys.executable, "-B", "-m", "canonical.runtime.unified_zero_weight_core_p56_v1", "harness", "--suite", "swe", "--task-json", str(tj)],
                 cwd=str(ROOT), capture_output=True, text=True, timeout=15,
             )
             self.assertEqual(p_zw.returncode, 0)
@@ -446,7 +446,7 @@ class TestPhase27To31ZeroWeight(unittest.TestCase):
             self.assertNotEqual(out_zw["status"], "repaired")
 
             p_cg = subprocess.run(
-                [sys.executable, "-B", "-m", "canonical.runtime.unified_zero_weight_core_v1", "harness", "--suite", "swe", "--task-json", str(tj), "--mode", "super-analysis-cegis"],
+                [sys.executable, "-B", "-m", "canonical.runtime.unified_zero_weight_core_p56_v1", "harness", "--suite", "swe", "--task-json", str(tj), "--mode", "super-analysis-cegis"],
                 cwd=str(ROOT), capture_output=True, text=True, timeout=15,
             )
             self.assertEqual(p_cg.returncode, 0)

@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from canonical.runtime.unified_zero_weight_core_v1 import (
+from canonical.runtime.unified_zero_weight_core_p56_v1 import (
     UnifiedZeroWeightCoreV1,
     estitch_compress_corpus,
     expand_term,

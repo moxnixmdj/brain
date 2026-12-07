@@ -5676,7 +5676,7 @@ def levin_schedule_candidates(
     return {"solved": False, "tested": tested, "order": order, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 def wake_sleep_precompile_repo(repo_root: pathlib.Path, out_bundle_path: pathlib.Path, *, max_files: int = 12, max_funcs: int = 32, prior_edit_pairs: Sequence[Tuple[str, str, str]] = (), use_egraph_canon: bool = True) -> Dict[str, Any]:
     """Zero-weight offline Wake-Sleep instant-learning precompiler writing a compact JSON bundle."""
-    import canonical.runtime.unified_zero_weight_core_v1 as core_mod
+    import canonical.runtime.unified_zero_weight_core_p56_v1 as core_mod
     t0, root = time.perf_counter(), pathlib.Path(repo_root)
     py_files = sorted(p for p in root.rglob("*.py") if ".git" not in p.parts and "__pycache__" not in p.parts and not p.name.startswith("test_"))[:max_files]
     terms, tokens = [], []

@@ -13,7 +13,7 @@ import tempfile
 import time
 import unittest
 
-import canonical.runtime.unified_zero_weight_core_v1 as core_mod
+import canonical.runtime.unified_zero_weight_core_p56_v1 as core_mod
 from canonical.runtime import zero_weight_engines_v2 as eng
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -429,7 +429,7 @@ class TestPhase17To21ZeroWeight(unittest.TestCase):
             self.assertGreaterEqual(loaded["macros_learned"], 5)
 
         # Two-stage MDL Slotted E-Stitch >= 3.0x on BOTH 40-def and 74-def (B12) real Python ASTs!
-        src = (REPO_ROOT / "canonical" / "runtime" / "unified_zero_weight_core_v1.py").read_text(encoding="utf-8")
+        src = (REPO_ROOT / "canonical" / "runtime" / "unified_zero_weight_core_p56_v1.py").read_text(encoding="utf-8")
         t74 = [
             core_mod.python_ast_to_term(n)
             for n in ast.walk(ast.parse(src))

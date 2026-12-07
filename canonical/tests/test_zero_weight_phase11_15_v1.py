@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-import canonical.runtime.unified_zero_weight_core_v1 as core_mod
+import canonical.runtime.unified_zero_weight_core_p56_v1 as core_mod
 from canonical.runtime import zero_weight_engines_v2 as eng
 from canonical.runtime import zero_weight_primitives_v1 as zwp
 
@@ -22,7 +22,7 @@ class TestPhase11To15ZeroWeight(unittest.TestCase):
         self.core = core_mod.UnifiedZeroWeightCoreV1()
 
     def test_01_slotted_estitch_depth_lossless_and_mdl(self) -> None:
-        src = (REPO_ROOT / "canonical" / "runtime" / "unified_zero_weight_core_v1.py").read_text(
+        src = (REPO_ROOT / "canonical" / "runtime" / "unified_zero_weight_core_p56_v1.py").read_text(
             encoding="utf-8"
         )
         terms = [

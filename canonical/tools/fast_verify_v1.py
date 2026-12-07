@@ -16,7 +16,7 @@ import unittest
 
 TOP_MODS = (
     "canonical.tests.test_unified_zero_weight_core_v1",
-    "canonical.tests.test_zero_weight_upgrades_v1",
+    "canonical.tests.test_zero_weight_upgrades_p56_v1",
 )
 UNIT_MODS = (
     "canonical.tests.test_zero_weight_phase6_10_v1",
