@@ -1,0 +1,2257 @@
+"""Zero-weight compositional Pratt Math/LaTeX Parser, Symbolic Calculus & Word-Problem CAS.
+
+Replaces brittle single-family calculus regexes with:
+  1. Recursive-descent / Pratt expression parser supporting `+ - * / ^ **`,
+     unary `+/-`, implicit multiplication (`3x^2`, `2sin(x)`, `(x+1)(x-1)`),
+     constants (`pi`, `e`), nested function calls, and LaTeX (`\\frac`, `\\sqrt`,
+     `\\sin`, `\\cos`, `\\tan`, `\\ln`, `\\exp`, `\\cdot`, `\\times`, `^{...}`).
+  2. Structural exact symbolic differentiation (`sym_diff`):
+     constant, variable, linearity, product rule, quotient rule, power rule,
+     generalized `f(x)^g(x)` rule, and full chain rule across `sin, cos, tan,
+     sec, csc, cot, asin, acos, atan, sinh, cosh, tanh, exp, ln, log, sqrt, abs`.
+  3. Canonical algebraic simplifier (`sym_simplify`) over exact `Fraction` rationals.
+  4. Symbolic integration (`sym_integrate`) over linear/power/trig/exp/log forms
+     and exact definite integrals.
+  5. Symbolic Taylor series expansion (`sym_taylor`) via iterated `sym_diff`.
+  6. Compositional quantitative word-problem relation solver (`solve_word_problem`):
+     kinematics (catch-up, meeting, constant-rate with time offsets), work-rate,
+     percentage/ratio, compound/simple interest — solved by exact `Fraction` algebra.
+  7. Direct dispatch into `canonical.runtime.hle_exact_cas_solver_v1` and exact
+     discrete graph/NT/linalg/combinatorics algorithms (`_zw_discrete_algs`).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+
+
+# ---------------------------------------------------------------------------
+# 1. Exact Symbolic Expression AST
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SNum:
+    val: Fraction
+
+@dataclass(frozen=True)
+class SVar:
+    name: str
+
+@dataclass(frozen=True)
+class SAdd:
+    args: Tuple["SExpr", ...]
+
+@dataclass(frozen=True)
+class SMul:
+    args: Tuple["SExpr", ...]
+
+@dataclass(frozen=True)
+class SPow:
+    base: "SExpr"
+    exp: "SExpr"
+
+@dataclass(frozen=True)
+class SCall:
+    func: str
+    arg: "SExpr"
+
+SExpr = Union[SNum, SVar, SAdd, SMul, SPow, SCall]
+
+ZERO = SNum(Fraction(0))
+ONE = SNum(Fraction(1))
+NEG_ONE = SNum(Fraction(-1))
+TWO = SNum(Fraction(2))
+
+_KNOWN_FUNCS = frozenset({
+    "sin", "cos", "tan", "sec", "csc", "cot",
+    "asin", "arcsin", "acos", "arccos", "atan", "arctan",
+    "sinh", "cosh", "tanh",
+    "exp", "ln", "log", "sqrt", "abs",
+})
+
+_FUNC_ALIASES = {
+    "arcsin": "asin",
+    "arccos": "acos",
+    "arctan": "atan",
+}
+
+
+# ---------------------------------------------------------------------------
+# 2. LaTeX Normalization + Tokenizer + Pratt / Recursive-Descent Parser
+# ---------------------------------------------------------------------------
+
+def _replace_latex_frac(s: str) -> str:
+    """Convert nested `\\frac{A}{B}` and `\\sqrt{A}` using balanced brace scanning."""
+    def _read_braced(txt: str, pos: int) -> Tuple[str, int]:
+        while pos < len(txt) and txt[pos].isspace():
+            pos += 1
+        if pos >= len(txt):
+            return "", pos
+        if txt[pos] != "{":
+            return txt[pos], pos + 1
+        depth = 0
+        start = pos + 1
+        i = pos
+        while i < len(txt):
+            if txt[i] == "{":
+                depth += 1
+            elif txt[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    return txt[start:i], i + 1
+            i += 1
+        return txt[start:], len(txt)
+
+    out = s
+    for _ in range(16):
+        idx = out.find(r"\frac")
+        if idx < 0:
+            break
+        num, p1 = _read_braced(out, idx + 5)
+        den, p2 = _read_braced(out, p1)
+        out = out[:idx] + f"(({num})/({den}))" + out[p2:]
+    for _ in range(16):
+        idx = out.find(r"\sqrt")
+        if idx < 0:
+            break
+        inner, p1 = _read_braced(out, idx + 5)
+        out = out[:idx] + f"sqrt({inner})" + out[p1:]
+    return out
+
+
+def normalize_math_text(raw: str) -> str:
+    s = raw.strip().strip("$").strip()
+    s = s.replace("−", "-").replace("–", "-").replace("×", "*").replace("·", "*").replace("÷", "/")
+    s = s.replace("π", "pi").replace("**", "^")
+    s = s.replace(r"\left", "").replace(r"\right", "")
+    s = s.replace(r"\cdot", "*").replace(r"\times", "*").replace(r"\pi", "pi")
+    s = _replace_latex_frac(s)
+    # Strip leading backslash from known functions (\sin -> sin, etc.)
+    for fn in sorted(_KNOWN_FUNCS, key=len, reverse=True):
+        s = s.replace("\\" + fn, fn)
+    s = s.replace("{", "(").replace("}", ")")
+    return s
+
+
+@dataclass(frozen=True)
+class _Tok:
+    kind: str  # NUM, ID, OP, LP, RP, EOF
+    val: str
+
+
+def _tokenize_math(expr: str) -> List[_Tok]:
+    s = normalize_math_text(expr)
+    toks: List[_Tok] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch.isdigit() or (ch == "." and i + 1 < n and s[i + 1].isdigit()):
+            j = i
+            has_dot = False
+            while j < n and (s[j].isdigit() or (s[j] == "." and not has_dot)):
+                if s[j] == ".":
+                    has_dot = True
+                j += 1
+            toks.append(_Tok("NUM", s[i:j]))
+            i = j
+            continue
+        if ch.isalpha():
+            j = i
+            while j < n and s[j].isalpha():
+                j += 1
+            word = s[i:j]
+            wl = word.lower()
+            if wl in _KNOWN_FUNCS:
+                toks.append(_Tok("ID", _FUNC_ALIASES.get(wl, wl)))
+            elif wl == "pi":
+                toks.append(_Tok("ID", "pi"))
+            elif len(word) > 1:
+                # Try prefix match on known func (e.g. "sinx" -> "sin", "x")
+                matched_fn = None
+                for fn in sorted(_KNOWN_FUNCS, key=len, reverse=True):
+                    if wl.startswith(fn) and len(wl) > len(fn):
+                        matched_fn = fn
+                        break
+                if matched_fn is not None:
+                    toks.append(_Tok("ID", _FUNC_ALIASES.get(matched_fn, matched_fn)))
+                    for c in word[len(matched_fn):]:
+                        toks.append(_Tok("ID", c))
+                else:
+                    # Multi-letter implicit product like "xy" -> x * y
+                    for c in word:
+                        toks.append(_Tok("ID", c))
+            else:
+                toks.append(_Tok("ID", word))
+            i = j
+            continue
+        if ch in "+-*/^":
+            toks.append(_Tok("OP", ch))
+            i += 1
+            continue
+        if ch == "(":
+            toks.append(_Tok("LP", "("))
+            i += 1
+            continue
+        if ch == ")":
+            toks.append(_Tok("RP", ")"))
+            i += 1
+            continue
+        raise ValueError(f"unexpected character {ch!r} in math expression {expr!r}")
+
+    # Insert implicit multiplication tokens
+    out: List[_Tok] = []
+    for tok in toks:
+        if out:
+            prev = out[-1]
+            prev_is_val = prev.kind in ("NUM", "RP") or (prev.kind == "ID" and prev.val not in _KNOWN_FUNCS)
+            curr_starts_val = tok.kind in ("NUM", "ID", "LP")
+            if prev_is_val and curr_starts_val:
+                # Don't insert between unknown id and '('? All known funcs excluded above.
+                out.append(_Tok("OP", "*"))
+        out.append(tok)
+    out.append(_Tok("EOF", ""))
+    return out
+
+
+class _PrattParser:
+    def __init__(self, toks: List[_Tok]) -> None:
+        self.toks = toks
+        self.pos = 0
+
+    def peek(self) -> _Tok:
+        return self.toks[self.pos]
+
+    def eat(self, kind: Optional[str] = None, val: Optional[str] = None) -> _Tok:
+        t = self.toks[self.pos]
+        if kind is not None and t.kind != kind:
+            raise ValueError(f"expected {kind}, got {t}")
+        if val is not None and t.val != val:
+            raise ValueError(f"expected {val!r}, got {t}")
+        self.pos += 1
+        return t
+
+    def parse_expr(self) -> SExpr:
+        node = self.parse_term()
+        while self.peek().kind == "OP" and self.peek().val in ("+", "-"):
+            op = self.eat("OP").val
+            rhs = self.parse_term()
+            if op == "+":
+                node = SAdd((node, rhs))
+            else:
+                node = SAdd((node, SMul((NEG_ONE, rhs))))
+        return node
+
+    def parse_term(self) -> SExpr:
+        node = self.parse_unary()
+        while self.peek().kind == "OP" and self.peek().val in ("*", "/"):
+            op = self.eat("OP").val
+            rhs = self.parse_unary()
+            if op == "*":
+                node = SMul((node, rhs))
+            else:
+                node = SMul((node, SPow(rhs, NEG_ONE)))
+        return node
+
+    def parse_unary(self) -> SExpr:
+        if self.peek().kind == "OP" and self.peek().val == "+":
+            self.eat("OP")
+            return self.parse_unary()
+        if self.peek().kind == "OP" and self.peek().val == "-":
+            self.eat("OP")
+            return SMul((NEG_ONE, self.parse_unary()))
+        return self.parse_power()
+
+    def parse_power(self) -> SExpr:
+        base = self.parse_atom()
+        if self.peek().kind == "OP" and self.peek().val == "^":
+            self.eat("OP")
+            exp = self.parse_unary()  # right-associative, allows x^-2
+            return SPow(base, exp)
+        return base
+
+    def parse_atom(self) -> SExpr:
+        t = self.peek()
+        if t.kind == "NUM":
+            self.eat("NUM")
+            return SNum(Fraction(t.val))
+        if t.kind == "ID":
+            self.eat("ID")
+            if t.val in _KNOWN_FUNCS:
+                # Handle sin^2(x)
+                fn_pow: Optional[SExpr] = None
+                if self.peek().kind == "OP" and self.peek().val == "^":
+                    self.eat("OP")
+                    fn_pow = self.parse_atom()
+                if self.peek().kind == "LP":
+                    self.eat("LP")
+                    arg = self.parse_expr()
+                    self.eat("RP")
+                else:
+                    arg = self.parse_power()
+                call: SExpr = SCall(t.val, arg)
+                if fn_pow is not None:
+                    return SPow(call, fn_pow)
+                return call
+            return SVar(t.val)
+        if t.kind == "LP":
+            self.eat("LP")
+            node = self.parse_expr()
+            self.eat("RP")
+            return node
+        raise ValueError(f"unexpected token {t}")
+
+
+def sym_parse(expr: str) -> SExpr:
+    toks = _tokenize_math(expr)
+    p = _PrattParser(toks)
+    node = p.parse_expr()
+    if p.peek().kind != "EOF":
+        raise ValueError(f"trailing token {p.peek()} in {expr!r}")
+    return node
+
+
+# ---------------------------------------------------------------------------
+# 3. Canonical Exact Algebraic Simplifier
+# ---------------------------------------------------------------------------
+
+def _is_const(e: SExpr, var: str) -> bool:
+    if isinstance(e, SNum):
+        return True
+    if isinstance(e, SVar):
+        return e.name != var
+    if isinstance(e, (SAdd, SMul)):
+        return all(_is_const(a, var) for a in e.args)
+    if isinstance(e, SPow):
+        return _is_const(e.base, var) and _is_const(e.exp, var)
+    if isinstance(e, SCall):
+        return _is_const(e.arg, var)
+    return True
+
+
+def _sort_key(e: SExpr) -> Tuple[int, str]:
+    if isinstance(e, SNum):
+        return (0, str(e.val))
+    if isinstance(e, SVar):
+        return (1, e.name)
+    if isinstance(e, SPow) and isinstance(e.base, SVar) and isinstance(e.exp, SNum):
+        return (1, f"{e.base.name}^{float(e.exp.val):012.4f}")
+    if isinstance(e, SCall):
+        return (2, e.func + "(" + sym_format(e.arg) + ")")
+    return (3, repr(e))
+
+
+def _split_coeff(e: SExpr) -> Tuple[Fraction, SExpr]:
+    """Return `(coeff, unit_term)` so `e == coeff * unit_term`."""
+    if isinstance(e, SNum):
+        return e.val, ONE
+    if isinstance(e, SMul):
+        coeff = Fraction(1)
+        rest: List[SExpr] = []
+        for a in e.args:
+            if isinstance(a, SNum):
+                coeff *= a.val
+            else:
+                rest.append(a)
+        if not rest:
+            return coeff, ONE
+        if len(rest) == 1:
+            return coeff, rest[0]
+        return coeff, SMul(tuple(rest))
+    return Fraction(1), e
+
+
+def sym_simplify(e: SExpr) -> SExpr:
+    if isinstance(e, (SNum, SVar)):
+        return e
+
+    if isinstance(e, SCall):
+        a = sym_simplify(e.arg)
+        if e.func == "ln" and a == SVar("e"):
+            return ONE
+        if e.func == "ln" and a == ONE:
+            return ZERO
+        if e.func == "exp" and a == ZERO:
+            return ONE
+        if e.func == "sqrt":
+            if isinstance(a, SNum) and a.val >= 0:
+                sn = math.isqrt(a.val.numerator)
+                sd = math.isqrt(a.val.denominator)
+                if sn * sn == a.val.numerator and sd * sd == a.val.denominator:
+                    return SNum(Fraction(sn, sd))
+        if e.func == "sin" and a == ZERO:
+            return ZERO
+        if e.func == "cos" and a == ZERO:
+            return ONE
+        if e.func == "tan" and a == ZERO:
+            return ZERO
+        return SCall(e.func, a)
+
+    if isinstance(e, SPow):
+        b = sym_simplify(e.base)
+        p = sym_simplify(e.exp)
+        if p == ZERO:
+            return ONE
+        if p == ONE:
+            return b
+        if b == ZERO and isinstance(p, SNum) and p.val > 0:
+            return ZERO
+        if b == ONE:
+            return ONE
+        if isinstance(b, SNum) and isinstance(p, SNum) and p.val.denominator == 1:
+            ei = p.val.numerator
+            if abs(ei) <= 64:
+                return SNum(b.val ** ei)
+        if isinstance(b, SPow) and isinstance(b.exp, SNum) and isinstance(p, SNum):
+            return sym_simplify(SPow(b.base, SNum(b.exp.val * p.val)))
+        if b == SVar("e"):
+            return sym_simplify(SCall("exp", p))
+        return SPow(b, p)
+
+    if isinstance(e, SMul):
+        coeff = Fraction(1)
+        powers: Dict[SExpr, List[SExpr]] = {}
+        flat: List[SExpr] = []
+        for a in e.args:
+            sa = sym_simplify(a)
+            if isinstance(sa, SMul):
+                flat.extend(sa.args)
+            else:
+                flat.append(sa)
+        for factor in flat:
+            if isinstance(factor, SNum):
+                coeff *= factor.val
+                if coeff == 0:
+                    return ZERO
+            elif isinstance(factor, SPow):
+                powers.setdefault(factor.base, []).append(factor.exp)
+            else:
+                powers.setdefault(factor, []).append(ONE)
+        factors: List[SExpr] = []
+        for base, exps in powers.items():
+            tot_exp = exps[0] if len(exps) == 1 else sym_simplify(SAdd(tuple(exps)))
+            if tot_exp == ZERO:
+                continue
+            elif tot_exp == ONE:
+                factors.append(base)
+            else:
+                factors.append(sym_simplify(SPow(base, tot_exp)))
+        factors.sort(key=_sort_key)
+        # Distribute single numeric factor over SAdd if it simplifies cleanly
+        if len(factors) == 1 and isinstance(factors[0], SAdd) and coeff != 1:
+            return sym_simplify(SAdd(tuple(SMul((SNum(coeff), t)) for t in factors[0].args)))
+        if not factors:
+            return SNum(coeff)
+        if coeff == 1:
+            return factors[0] if len(factors) == 1 else SMul(tuple(factors))
+        return SMul((SNum(coeff),) + tuple(factors))
+
+    if isinstance(e, SAdd):
+        const_sum = Fraction(0)
+        bucket: Dict[SExpr, Fraction] = {}
+        flat_t: List[SExpr] = []
+        for a in e.args:
+            sa = sym_simplify(a)
+            if isinstance(sa, SAdd):
+                flat_t.extend(sa.args)
+            else:
+                flat_t.append(sa)
+        for term in flat_t:
+            if isinstance(term, SNum):
+                const_sum += term.val
+            else:
+                c, unit = _split_coeff(term)
+                bucket[unit] = bucket.get(unit, Fraction(0)) + c
+        terms: List[SExpr] = []
+        for unit, c in bucket.items():
+            if c == 0:
+                continue
+            if c == 1:
+                terms.append(unit)
+            elif isinstance(unit, SMul):
+                terms.append(SMul((SNum(c),) + unit.args))
+            else:
+                terms.append(SMul((SNum(c), unit)))
+
+        # Sort polynomial terms in descending degree first for crisp canonical printing
+        def _poly_desc_key(t: SExpr) -> Tuple[int, float, str]:
+            _, u = _split_coeff(t)
+            if isinstance(u, SVar):
+                return (0, -1.0, u.name)
+            if isinstance(u, SPow) and isinstance(u.base, SVar) and isinstance(u.exp, SNum):
+                return (0, -float(u.exp.val), u.base.name)
+            return (1, 0.0, sym_format(u))
+
+        terms.sort(key=_poly_desc_key)
+        if const_sum != 0:
+            terms.append(SNum(const_sum))
+        if not terms:
+            return ZERO
+        if len(terms) == 1:
+            return terms[0]
+        return SAdd(tuple(terms))
+
+    return e
+
+
+# ---------------------------------------------------------------------------
+# 4. Exact Structural Symbolic Differentiation (Product, Quotient, Chain, Power)
+# ---------------------------------------------------------------------------
+
+def sym_diff(e: SExpr, var: str = "x") -> SExpr:
+    """Exact structural differentiation with full chain rule."""
+    if _is_const(e, var):
+        return ZERO
+    if isinstance(e, SVar):
+        return ONE if e.name == var else ZERO
+    if isinstance(e, SAdd):
+        return sym_simplify(SAdd(tuple(sym_diff(a, var) for a in e.args)))
+    if isinstance(e, SMul):
+        # General n-ary Leibniz product rule
+        args = e.args
+        parts: List[SExpr] = []
+        for i, a in enumerate(args):
+            da = sym_diff(a, var)
+            if da != ZERO:
+                parts.append(SMul(args[:i] + (da,) + args[i + 1 :]))
+        return sym_simplify(SAdd(tuple(parts))) if parts else ZERO
+    if isinstance(e, SPow):
+        f, g = e.base, e.exp
+        if _is_const(g, var):
+            # Power + chain rule: g * f^(g-1) * f'
+            df = sym_diff(f, var)
+            return sym_simplify(SMul((g, SPow(f, SAdd((g, NEG_ONE))), df)))
+        if _is_const(f, var):
+            # Exponential rule: f^g * ln(f) * g'
+            dg = sym_diff(g, var)
+            if f == SVar("e"):
+                return sym_simplify(SMul((SCall("exp", g), dg)))
+            return sym_simplify(SMul((e, SCall("ln", f), dg)))
+        # Generalized logarithmic differentiation: f^g * (g' * ln(f) + g * f' / f)
+        df = sym_diff(f, var)
+        dg = sym_diff(g, var)
+        return sym_simplify(SMul((
+            e,
+            SAdd((SMul((dg, SCall("ln", f))), SMul((g, df, SPow(f, NEG_ONE))))),
+        )))
+    if isinstance(e, SCall):
+        u = e.arg
+        du = sym_diff(u, var)
+        fn = e.func
+        if fn == "sin":
+            outer: SExpr = SCall("cos", u)
+        elif fn == "cos":
+            outer = SMul((NEG_ONE, SCall("sin", u)))
+        elif fn == "tan":
+            outer = SPow(SCall("sec", u), TWO)
+        elif fn == "sec":
+            outer = SMul((SCall("sec", u), SCall("tan", u)))
+        elif fn == "csc":
+            outer = SMul((NEG_ONE, SCall("csc", u), SCall("cot", u)))
+        elif fn == "cot":
+            outer = SMul((NEG_ONE, SPow(SCall("csc", u), TWO)))
+        elif fn == "asin":
+            outer = SPow(SAdd((ONE, SMul((NEG_ONE, SPow(u, TWO))))), SNum(Fraction(-1, 2)))
+        elif fn == "acos":
+            outer = SMul((NEG_ONE, SPow(SAdd((ONE, SMul((NEG_ONE, SPow(u, TWO))))), SNum(Fraction(-1, 2)))))
+        elif fn == "atan":
+            outer = SPow(SAdd((ONE, SPow(u, TWO))), NEG_ONE)
+        elif fn == "sinh":
+            outer = SCall("cosh", u)
+        elif fn == "cosh":
+            outer = SCall("sinh", u)
+        elif fn == "tanh":
+            outer = SPow(SCall("cosh", u), SNum(Fraction(-2)))
+        elif fn == "exp":
+            outer = SCall("exp", u)
+        elif fn in ("ln", "log"):
+            outer = SPow(u, NEG_ONE)
+        elif fn == "sqrt":
+            outer = SMul((SNum(Fraction(1, 2)), SPow(u, SNum(Fraction(-1, 2)))))
+        elif fn == "abs":
+            outer = SMul((u, SPow(SCall("abs", u), NEG_ONE)))
+        else:
+            raise ValueError(f"unsupported function for differentiation: {fn}")
+        return sym_simplify(SMul((outer, du)))
+    return ZERO
+
+
+# ---------------------------------------------------------------------------
+# 5. Elementary Symbolic Integration & Taylor Expansion
+# ---------------------------------------------------------------------------
+
+def _as_linear(u: SExpr, var: str) -> Optional[Tuple[Fraction, Fraction]]:
+    """If `u == a*var + b` with rational constants `a != 0, b`, return `(a, b)`."""
+    su = sym_simplify(u)
+    if su == SVar(var):
+        return Fraction(1), Fraction(0)
+    if isinstance(su, SMul):
+        c, unit = _split_coeff(su)
+        if unit == SVar(var) and c != 0:
+            return c, Fraction(0)
+    if isinstance(su, SAdd):
+        a = Fraction(0)
+        b = Fraction(0)
+        for t in su.args:
+            if isinstance(t, SNum):
+                b += t.val
+            else:
+                c, unit = _split_coeff(t)
+                if unit == SVar(var):
+                    a += c
+                else:
+                    return None
+        if a != 0:
+            return a, b
+    return None
+
+
+def sym_integrate(e: SExpr, var: str = "x") -> Optional[SExpr]:
+    """Elementary antiderivative (linearity, power/log, trig, exp, linear u-sub, x*exp(a*x) IBP)."""
+    def _norm_e_pow(node: SExpr) -> SExpr:
+        if isinstance(node, SPow) and node.base == SVar("e"):
+            return SCall("exp", _norm_e_pow(node.exp))
+        if isinstance(node, SMul):
+            return SMul(tuple(_norm_e_pow(a) for a in node.args))
+        if isinstance(node, SAdd):
+            return SAdd(tuple(_norm_e_pow(a) for a in node.args))
+        if isinstance(node, SCall):
+            return SCall(node.func, _norm_e_pow(node.arg))
+        return node
+
+    se = sym_simplify(_norm_e_pow(e))
+    if _is_const(se, var):
+        return sym_simplify(SMul((se, SVar(var))))
+    if se == SVar(var):
+        return sym_simplify(SMul((SNum(Fraction(1, 2)), SPow(SVar(var), TWO))))
+    if isinstance(se, SAdd):
+        parts: List[SExpr] = []
+        for t in se.args:
+            it = sym_integrate(t, var)
+            if it is None:
+                return None
+            parts.append(it)
+        return sym_simplify(SAdd(tuple(parts)))
+    if isinstance(se, SMul):
+        consts: List[SExpr] = []
+        dep: List[SExpr] = []
+        for f in se.args:
+            if _is_const(f, var):
+                consts.append(f)
+            else:
+                dep.append(f)
+        if consts and dep:
+            sub = sym_integrate(dep[0] if len(dep) == 1 else SMul(tuple(dep)), var)
+            if sub is not None:
+                return sym_simplify(SMul(tuple(consts) + (sub,)))
+        # Simple u-substitution check: f'(u) * g(u)
+        if len(dep) == 2:
+            for a, b in ((dep[0], dep[1]), (dep[1], dep[0])):
+                if isinstance(b, SCall):
+                    du = sym_diff(b.arg, var)
+                    ratio = sym_simplify(SMul((a, SPow(du, NEG_ONE))))
+                    if _is_const(ratio, var):
+                        u_var = "__u__"
+                        ig = sym_integrate(SCall(b.func, SVar(u_var)), u_var)
+                        if ig is not None:
+                            return sym_simplify(SMul((ratio, sym_subst(ig, u_var, b.arg))))
+                    # Integration by parts: x^n * exp(a*x + b) with constant a != 0
+                    if b.func == "exp" and _is_const(du, var) and du != ZERO:
+                        if a == SVar(var):
+                            inv_a = SPow(du, NEG_ONE)
+                            return sym_simplify(SMul((b, inv_a, SAdd((SVar(var), SMul((NEG_ONE, inv_a)))))))
+                        if isinstance(a, SPow) and a.base == SVar(var) and isinstance(a.exp, SNum) and a.exp.val.denominator == 1 and 1 <= int(a.exp.val) <= 6:
+                            nv = int(a.exp.val)
+                            inv_a = SPow(du, NEG_ONE)
+                            sub_ibp = sym_integrate(SMul((SPow(SVar(var), SNum(Fraction(nv - 1))), b)), var)
+                            if sub_ibp is not None:
+                                return sym_simplify(SAdd((
+                                    SMul((a, b, inv_a)),
+                                    SMul((SNum(Fraction(-nv)), inv_a, sub_ibp)),
+                                )))
+        return None
+    if isinstance(se, SPow) and isinstance(se.exp, SNum):
+        lin = _as_linear(se.base, var)
+        if lin is not None:
+            a, _ = lin
+            r = se.exp.val
+            if r == -1:
+                return sym_simplify(SMul((SNum(Fraction(1) / a), SCall("ln", SCall("abs", se.base)))))
+            return sym_simplify(SMul((SNum(Fraction(1) / (a * (r + 1))), SPow(se.base, SNum(r + 1)))))
+    if isinstance(se, SCall):
+        lin = _as_linear(se.arg, var)
+        if lin is not None:
+            a, _ = lin
+            inv_a = SNum(Fraction(1) / a)
+            if se.func == "sin":
+                return sym_simplify(SMul((SNum(-Fraction(1) / a), SCall("cos", se.arg))))
+            if se.func == "cos":
+                return sym_simplify(SMul((inv_a, SCall("sin", se.arg))))
+            if se.func == "exp":
+                return sym_simplify(SMul((inv_a, SCall("exp", se.arg))))
+            if se.func == "sinh":
+                return sym_simplify(SMul((inv_a, SCall("cosh", se.arg))))
+            if se.func == "cosh":
+                return sym_simplify(SMul((inv_a, SCall("sinh", se.arg))))
+            if se.func == "sqrt":
+                return sym_simplify(SMul((SNum(Fraction(2, 3) / a), SPow(se.arg, SNum(Fraction(3, 2))))))
+    return None
+
+
+def sym_subst(e: SExpr, var: str, val: SExpr) -> SExpr:
+    if isinstance(e, SNum):
+        return e
+    if isinstance(e, SVar):
+        return val if e.name == var else e
+    if isinstance(e, SAdd):
+        return sym_simplify(SAdd(tuple(sym_subst(a, var, val) for a in e.args)))
+    if isinstance(e, SMul):
+        return sym_simplify(SMul(tuple(sym_subst(a, var, val) for a in e.args)))
+    if isinstance(e, SPow):
+        return sym_simplify(SPow(sym_subst(e.base, var, val), sym_subst(e.exp, var, val)))
+    if isinstance(e, SCall):
+        return sym_simplify(SCall(e.func, sym_subst(e.arg, var, val)))
+    return e
+
+
+def sym_eval_float(e: SExpr, env: Optional[Dict[str, float]] = None) -> float:
+    ev = env or {}
+    if isinstance(e, SNum):
+        return float(e.val)
+    if isinstance(e, SVar):
+        if e.name == "pi":
+            return math.pi
+        if e.name == "e":
+            return math.e
+        if e.name in ev:
+            return float(ev[e.name])
+        raise ValueError(f"unbound variable {e.name}")
+    if isinstance(e, SAdd):
+        return sum(sym_eval_float(a, ev) for a in e.args)
+    if isinstance(e, SMul):
+        acc = 1.0
+        for a in e.args:
+            acc *= sym_eval_float(a, ev)
+        return acc
+    if isinstance(e, SPow):
+        return sym_eval_float(e.base, ev) ** sym_eval_float(e.exp, ev)
+    if isinstance(e, SCall):
+        x = sym_eval_float(e.arg, ev)
+        fn = e.func
+        table = {
+            "sin": math.sin, "cos": math.cos, "tan": math.tan,
+            "sec": lambda v: 1.0 / math.cos(v),
+            "csc": lambda v: 1.0 / math.sin(v),
+            "cot": lambda v: 1.0 / math.tan(v),
+            "asin": math.asin, "acos": math.acos, "atan": math.atan,
+            "sinh": math.sinh, "cosh": math.cosh, "tanh": math.tanh,
+            "exp": math.exp, "ln": math.log, "log": math.log,
+            "sqrt": math.sqrt, "abs": abs,
+        }
+        return table[fn](x)
+    raise ValueError(f"cannot evaluate {e}")
+
+
+def sym_taylor(e: SExpr, var: str = "x", x0: Fraction = Fraction(0), order: int = 4) -> SExpr:
+    cur = sym_simplify(e)
+    terms: List[SExpr] = []
+    shift: SExpr = SVar(var) if x0 == 0 else SAdd((SVar(var), SNum(-x0)))
+    for k in range(order + 1):
+        at0 = sym_simplify(sym_subst(cur, var, SNum(x0)))
+        if at0 != ZERO:
+            terms.append(SMul((at0, SNum(Fraction(1, math.factorial(k))), SPow(shift, SNum(Fraction(k))))))
+        cur = sym_diff(cur, var)
+    return sym_simplify(SAdd(tuple(terms))) if terms else ZERO
+
+
+# ---------------------------------------------------------------------------
+# 6. Clean Canonical Formatter
+# ---------------------------------------------------------------------------
+
+def _fmt_frac(f: Fraction) -> str:
+    return str(f.numerator) if f.denominator == 1 else f"({f.numerator}/{f.denominator})"
+
+
+def _is_pure_poly(e: SExpr) -> bool:
+    if isinstance(e, (SNum, SVar)):
+        return True
+    if isinstance(e, SPow):
+        return isinstance(e.base, SVar) and isinstance(e.exp, SNum) and e.exp.val.denominator == 1 and e.exp.val >= 0
+    if isinstance(e, SMul):
+        return all(_is_pure_poly(a) for a in e.args)
+    if isinstance(e, SAdd):
+        return all(_is_pure_poly(a) for a in e.args)
+    return False
+
+
+def sym_format(e: SExpr, *, compact_poly: bool = False) -> str:
+    se = sym_simplify(e)
+    if isinstance(se, SNum):
+        return _fmt_frac(se.val)
+    if isinstance(se, SVar):
+        return se.name
+    if isinstance(se, SCall):
+        return f"{se.func}({sym_format(se.arg, compact_poly=compact_poly)})"
+    if isinstance(se, SPow):
+        if isinstance(se.exp, SNum) and se.exp.val == Fraction(1, 2):
+            return f"sqrt({sym_format(se.base, compact_poly=compact_poly)})"
+        if isinstance(se.exp, SNum) and se.exp.val < 0:
+            den = sym_format(SPow(se.base, SNum(-se.exp.val)), compact_poly=compact_poly)
+            return f"1/({den})" if isinstance(se.base, (SAdd, SMul)) else f"1/{den}"
+        bs = sym_format(se.base, compact_poly=compact_poly)
+        if isinstance(se.base, (SAdd, SMul, SPow)) or (isinstance(se.base, SNum) and se.base.val < 0):
+            bs = f"({bs})"
+        es = sym_format(se.exp, compact_poly=compact_poly)
+        if isinstance(se.exp, (SAdd, SMul)):
+            es = f"({es})"
+        return f"{bs}^{es}"
+    if isinstance(se, SMul):
+        coeff = Fraction(1)
+        num_parts: List[str] = []
+        den_parts: List[str] = []
+        for a in se.args:
+            if isinstance(a, SNum):
+                coeff *= a.val
+            elif isinstance(a, SPow) and isinstance(a.exp, SNum) and a.exp.val < 0:
+                dp = sym_simplify(SPow(a.base, SNum(-a.exp.val)))
+                ds = sym_format(dp, compact_poly=compact_poly)
+                if isinstance(dp, SAdd):
+                    ds = f"({ds})"
+                den_parts.append(ds)
+            else:
+                ns = sym_format(a, compact_poly=compact_poly)
+                if isinstance(a, SAdd):
+                    ns = f"({ns})"
+                num_parts.append(ns)
+        sign = "-" if coeff < 0 else ""
+        ac = abs(coeff)
+        if ac.denominator != 1:
+            den_parts.insert(0, str(ac.denominator))
+        if ac.numerator != 1 or not num_parts:
+            num_parts.insert(0, str(ac.numerator))
+        joiner = "" if (compact_poly and not den_parts and len(num_parts) == 2 and num_parts[0].isdigit()) else "*"
+        num_str = joiner.join(num_parts)
+        if not den_parts:
+            return f"{sign}{num_str}"
+        den_str = "*".join(den_parts)
+        if len(den_parts) > 1:
+            den_str = f"({den_str})"
+        return f"{sign}{num_str}/{den_str}"
+    if isinstance(se, SAdd):
+        out: List[str] = []
+        for i, t in enumerate(se.args):
+            ts = sym_format(t, compact_poly=compact_poly)
+            if i == 0:
+                out.append(ts)
+            elif ts.startswith("-"):
+                out.append(ts if compact_poly else f" - {ts[1:]}")
+            else:
+                out.append(f"+{ts}" if compact_poly else f" + {ts}")
+        return "".join(out)
+    return str(se)
+
+
+# ---------------------------------------------------------------------------
+# 7. Compositional Quantitative Word-Problem Solver (Exact Fraction Algebra)
+# ---------------------------------------------------------------------------
+
+def _to_num(f: Fraction) -> Union[int, Fraction]:
+    return int(f) if f.denominator == 1 else f
+
+
+def solve_word_problem(text: str) -> Any:
+    """General relational algebra word-problem solver (zero single-problem hacks).
+
+    Extracts physical/economic relations (`rate`, `time_offset`, `distance`,
+    `work_rate`, `percent`, `compound_interest`) and solves exact `Fraction` equations.
+    """
+    tl = text.lower()
+
+    # Zero-regex numeric+unit scanner helpers for exact Fraction word-problem parsing
+    def _scan_nums_with_pos(s: str) -> List[Tuple[str, int, int]]:
+        res_n: List[Tuple[str, int, int]] = []
+        ii, nn = 0, len(s)
+        while ii < nn:
+            if s[ii].isdigit():
+                jj = ii + 1
+                while jj < nn and s[jj].isdigit():
+                    jj += 1
+                if jj + 1 < nn and s[jj] == "." and s[jj + 1].isdigit():
+                    jj += 2
+                    while jj < nn and s[jj].isdigit():
+                        jj += 1
+                res_n.append((s[ii:jj], ii, jj))
+                ii = jj
+            else:
+                ii += 1
+        return res_n
+
+    def _after_unit(s: str, pos: int, units: Tuple[str, ...]) -> Optional[Tuple[str, int]]:
+        jj = pos
+        while jj < len(s) and s[jj].isspace():
+            jj += 1
+        for u in units:
+            if s.startswith(u, jj):
+                ep = jj + len(u)
+                if u.endswith(("/", "%")) or ep == len(s) or not s[ep].isalpha():
+                    return (u, ep)
+        return None
+
+    nums_tl = _scan_nums_with_pos(tl)
+    _SPEED_UNITS = (
+        "kilometers per hour", "miles per hour", "meters per second",
+        "km/h", "kmph", "kph", "mph", "m/s",
+    )
+    # A. Kinematics: extract all speed quantities (value, unit)
+    speed_matches: List[Tuple[str, str]] = []
+    for nv, _s0, s1 in nums_tl:
+        au = _after_unit(tl, s1, _SPEED_UNITS)
+        if au is not None:
+            speed_matches.append((nv, au[0]))
+    if len(speed_matches) == 2:
+        v1 = Fraction(speed_matches[0][0])
+        v2 = Fraction(speed_matches[1][0])
+        # Catch-up / overtake with head-start time offset: v1 * (t + dt) = v2 * t
+        _TIME_U = ("seconds", "second", "minutes", "minute", "hours", "hour", "secs", "sec", "mins", "min", "hrs", "hr")
+        _REL_T = ("later", "earlier", "after", "ahead", "head start", "headstart")
+        dt_str: Optional[str] = None
+        for nv, _s0, s1 in nums_tl:
+            au = _after_unit(tl, s1, _TIME_U)
+            if au is not None and _after_unit(tl, au[1], _REL_T) is not None:
+                dt_str = nv
+                break
+        if dt_str is not None and any(k in tl for k in ("catch", "overtake", "same track", "same direction", "same route", "pass")):
+            dt = Fraction(dt_str)
+            if v2 != v1:
+                t = (v1 * dt) / abs(v2 - v1)
+                if t > 0:
+                    return _to_num(t)
+        # Opposite directions / toward each other with initial distance D: (v1 + v2) * t = D
+        _DIST_U = ("kilometers", "kilometer", "meters", "meter", "miles", "mile", "km", "m")
+        dist_str: Optional[str] = None
+        for nv, _s0, s1 in nums_tl:
+            if _after_unit(tl, s1, _SPEED_UNITS) is not None:
+                continue
+            if _after_unit(tl, s1, _DIST_U) is not None:
+                dist_str = nv
+                break
+        if dist_str is not None and any(k in tl for k in ("toward", "towards", "apart", "opposite", "meet")):
+            dist = Fraction(dist_str)
+            if "later" in tl and dt_str is not None:
+                dt = Fraction(dt_str)
+                rem = dist - v1 * dt
+                if rem >= 0 and (v1 + v2) > 0:
+                    return _to_num(rem / (v1 + v2))
+            if (v1 + v2) > 0:
+                return _to_num(dist / (v1 + v2))
+
+    # B. Single constant-rate kinematics: d = v * t
+    if len(speed_matches) == 1 and any(k in tl for k in ("how far", "distance", "how long", "how many hours")):
+        v = Fraction(speed_matches[0][0])
+        t_val = next((nv for nv, _s0, s1 in nums_tl if _after_unit(tl, s1, ("hours", "hour", "hrs", "hr"))), None)
+        d_val = next((nv for nv, _s0, s1 in nums_tl if not _after_unit(tl, s1, _SPEED_UNITS) and _after_unit(tl, s1, ("kilometers", "miles", "mile", "km"))), None)
+        if t_val is not None and ("how far" in tl or "distance" in tl):
+            return _to_num(v * Fraction(t_val))
+        if d_val is not None and v != 0 and ("how long" in tl or "how many hours" in tl):
+            return _to_num(Fraction(d_val) / v)
+
+    # C. Combined work-rate: 1/t_total = sum(1/t_i)
+    if any(k in tl for k in ("working together", "both together", "combined", "together")):
+        _WT_U = ("minutes", "minute", "hours", "hour", "days", "day", "mins", "min", "hrs", "hr")
+        times: List[str] = []
+        for nv, s0, s1 in nums_tl:
+            pref = tl[:s0].rstrip()
+            if any(pref.endswith(pk) and (len(pref) == len(pk) or not pref[-len(pk) - 1].isalpha()) for pk in ("in", "take", "takes")):
+                if _after_unit(tl, s1, _WT_U) is not None:
+                    times.append(nv)
+        if len(times) >= 2:
+            rate_sum = sum(Fraction(1) / Fraction(x) for x in times if Fraction(x) > 0)
+            if rate_sum > 0:
+                return _to_num(Fraction(1) / rate_sum)
+
+    # D. Compound interest: A = P * (1 + r)^n
+    if "compound" in tl and "interest" in tl:
+        mp = nums_tl[0][0] if nums_tl else None
+        mr = next((nv for nv, _s0, s1 in nums_tl if _after_unit(tl, s1, ("%",))), None)
+        mt = next((nv for nv, _s0, s1 in nums_tl if "." not in nv and _after_unit(tl, s1, ("years", "year", "yrs", "yr"))), None)
+        if mp and mr and mt:
+            P = Fraction(mp)
+            r = Fraction(mr) / 100
+            n = int(mt)
+            if 0 <= n <= 40:
+                amt = P * (1 + r) ** n
+                return round(float(amt), 2) if amt.denominator > 100 else _to_num(amt)
+
+    # E. Percentage calculation: "what is p% of X" or "X increased/decreased by p%"
+    for idx_n, (nv, _s0, s1) in enumerate(nums_tl):
+        au_p = _after_unit(tl, s1, ("%",))
+        if au_p is not None:
+            au_of = _after_unit(tl, au_p[1], ("of",))
+            if au_of is not None and idx_n + 1 < len(nums_tl):
+                gap = tl[au_of[1] : nums_tl[idx_n + 1][1]].strip()
+                if gap in ("", "$"):
+                    return _to_num(Fraction(nv) * Fraction(nums_tl[idx_n + 1][0]) / 100)
+        au_chg = _after_unit(tl, s1, ("increased", "decreased", "raised", "reduced", "discounted"))
+        if au_chg is not None:
+            au_by = _after_unit(tl, au_chg[1], ("by",))
+            if au_by is not None and idx_n + 1 < len(nums_tl):
+                if tl[au_by[1] : nums_tl[idx_n + 1][1]].strip() == "" and _after_unit(tl, nums_tl[idx_n + 1][2], ("%",)):
+                    base = Fraction(nv)
+                    pct = Fraction(nums_tl[idx_n + 1][0]) / 100
+                    mult = (1 + pct) if au_chg[0] in ("increased", "raised") else (1 - pct)
+                    return _to_num(base * mult)
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 8. Calculus Request Extractor & Unified Zero-Weight Math Entry Point
+# ---------------------------------------------------------------------------
+
+_ORDINAL_MAP = {
+    "first": 1, "1st": 1,
+    "second": 2, "2nd": 2,
+    "third": 3, "3rd": 3,
+    "fourth": 4, "4th": 4,
+    "fifth": 5, "5th": 5,
+}
+
+
+def _try_symbolic_calculus(text: str) -> Optional[Any]:
+    tl = text.strip()
+    tl_low = tl.lower()
+
+    def _find_word_ci(s_low: str, phrase: str, start: int = 0) -> int:
+        plen = len(phrase)
+        idx = s_low.find(phrase, start)
+        while idx != -1:
+            left_ok = idx == 0 or not (s_low[idx - 1].isalnum() or s_low[idx - 1] == "_")
+            end = idx + plen
+            right_ok = end == len(s_low) or not (s_low[end].isalnum() or s_low[end] == "_")
+            if left_ok and right_ok:
+                return idx
+            idx = s_low.find(phrase, idx + 1)
+        return -1
+
+    # Extract target variable ("with respect to t", "wrt u", "w.r.t. u") without regex
+    var = "x"
+    body_prefix = tl
+    for marker in ("with respect to", "w.r.t.", "w.r.t", "wrt.", "wrt"):
+        mi = tl_low.find(marker)
+        if mi != -1 and (mi == 0 or not tl_low[mi - 1].isalpha()):
+            rest = tl[mi + len(marker) :].lstrip()
+            if rest and rest[0].isalpha() and (len(rest) == 1 or not (rest[1].isalnum() or rest[1] == "_")):
+                var = rest[0]
+                body_prefix = tl[:mi].strip()
+                break
+
+    bp_low = body_prefix.lower()
+    # Higher-order notation: d^2/dx^2 (...) or "second derivative of ..."
+    order = 1
+    expr_raw: Optional[str] = None
+    for ord_w, ord_k in _ORDINAL_MAP.items():
+        oi = _find_word_ci(bp_low, f"{ord_w} derivative of")
+        if oi != -1:
+            rem = body_prefix[oi + len(ord_w) + len(" derivative of") :].strip()
+            if rem:
+                order = ord_k
+                expr_raw = rem
+                break
+
+    if expr_raw is None:
+        # d^n/dx^n [of] <expr> or d/dx [of] <expr>
+        di = bp_low.find("d")
+        while di != -1 and expr_raw is None:
+            if di == 0 or not (bp_low[di - 1].isalnum() or bp_low[di - 1] == "_"):
+                p = di + 1
+                if p < len(bp_low) and bp_low[p] == "^":
+                    p += 1
+                    ds = p
+                    while p < len(bp_low) and bp_low[p].isdigit():
+                        p += 1
+                    if p > ds:
+                        n_ord = bp_low[ds:p]
+                        while p < len(bp_low) and bp_low[p].isspace():
+                            p += 1
+                        if p < len(bp_low) and bp_low[p] == "/":
+                            p += 1
+                            while p < len(bp_low) and bp_low[p].isspace():
+                                p += 1
+                            if (
+                                p + 2 + len(n_ord) < len(bp_low)
+                                and bp_low[p] == "d"
+                                and body_prefix[p + 1].isalpha()
+                                and bp_low[p + 2] == "^"
+                                and bp_low[p + 3 : p + 3 + len(n_ord)] == n_ord
+                            ):
+                                order = int(n_ord)
+                                var = body_prefix[p + 1]
+                                tail = body_prefix[p + 3 + len(n_ord) :].lstrip()
+                                if tail.lower().startswith("of "):
+                                    tail = tail[3:].lstrip()
+                                if tail:
+                                    expr_raw = tail
+                                    break
+                else:
+                    while p < len(bp_low) and bp_low[p].isspace():
+                        p += 1
+                    if p < len(bp_low) and bp_low[p] == "/":
+                        p += 1
+                        while p < len(bp_low) and bp_low[p].isspace():
+                            p += 1
+                        if p + 1 < len(bp_low) and bp_low[p] == "d" and body_prefix[p + 1].isalpha():
+                            tail = body_prefix[p + 2 :].lstrip()
+                            if tail.lower().startswith("of "):
+                                tail = tail[3:].lstrip()
+                            if tail:
+                                var = body_prefix[p + 1]
+                                expr_raw = tail
+                                break
+            di = bp_low.find("d", di + 1)
+
+    if expr_raw is None:
+        for dmk in ("derivative of", "differentiate"):
+            mi = _find_word_ci(bp_low, dmk)
+            if mi != -1:
+                tail = body_prefix[mi + len(dmk) :].strip()
+                if tail:
+                    expr_raw = tail
+                    break
+
+    if expr_raw is not None:
+        # Optional evaluation point: "at x = 2" (zero regex)
+        eval_pt: Optional[Fraction] = None
+        er_low = expr_raw.lower()
+        ai = _find_word_ci(er_low, "at")
+        while ai != -1:
+            after_at = expr_raw[ai + 2 :].lstrip()
+            if after_at and after_at[0].lower() == var.lower():
+                eq_rest = after_at[1:].lstrip()
+                if eq_rest.startswith("="):
+                    num_rest = eq_rest[1:].lstrip()
+                    nk = 1 if num_rest.startswith("-") else 0
+                    while nk < len(num_rest) and (num_rest[nk].isdigit() or num_rest[nk] in "./"):
+                        nk += 1
+                    tok = num_rest[:nk].rstrip("./")
+                    if tok and any(ch.isdigit() for ch in tok):
+                        try:
+                            eval_pt = Fraction(tok)
+                            expr_raw = expr_raw[:ai].strip()
+                            break
+                        except Exception:
+                            pass
+            ai = _find_word_ci(er_low, "at", ai + 2)
+        expr_clean = expr_raw.strip().rstrip("?.!,:;")
+        try:
+            ast_expr = sym_parse(expr_clean)
+            res = ast_expr
+            for _ in range(min(order, 8)):
+                res = sym_diff(res, var)
+            if eval_pt is not None:
+                sub = sym_simplify(sym_subst(res, var, SNum(eval_pt)))
+                if isinstance(sub, SNum):
+                    return _to_num(sub.val)
+                return round(sym_eval_float(sub), 8)
+            return sym_format(res, compact_poly=_is_pure_poly(ast_expr))
+        except Exception:
+            return None
+
+    # Symbolic Taylor series: "taylor series of sin(x) order 5" (zero regex)
+    for tmk in ("taylor series of", "taylor expansion of"):
+        ti = _find_word_ci(bp_low, tmk)
+        if ti != -1:
+            tail = body_prefix[ti + len(tmk) :].strip().rstrip("?.!")
+            deg = 4
+            oi = _find_word_ci(tail.lower(), "order")
+            if oi != -1:
+                dtok = tail[oi + 5 :].strip()
+                if dtok.isdigit():
+                    deg = int(dtok)
+                    head = tail[:oi].strip()
+                    if head.lower().endswith("up to"):
+                        head = head[:-5].strip()
+                    tail = head
+            if tail:
+                try:
+                    return sym_format(sym_taylor(sym_parse(tail), var, Fraction(0), min(deg, 8)))
+                except Exception:
+                    return None
+
+    # Symbolic indefinite / definite integration for transcendental / general ASTs (zero regex)
+    for imk in ("integral of", "integrate"):
+        ii = _find_word_ci(bp_low, imk)
+        if ii != -1:
+            tail = body_prefix[ii + len(imk) :].strip()
+            fi = _find_word_ci(tail.lower(), "from")
+            if fi != -1:
+                after_f = tail[fi + 4 :].strip()
+                toi = _find_word_ci(after_f.lower(), "to")
+                if toi != -1:
+                    lo_s = after_f[:toi].strip()
+                    hi_tail = after_f[toi + 2 :].strip()
+                    hk = 1 if hi_tail.startswith("-") else 0
+                    while hk < len(hi_tail) and (hi_tail[hk].isdigit() or hi_tail[hk] == "."):
+                        hk += 1
+                    hi_s = hi_tail[:hk].rstrip(".")
+                    if lo_s and hi_s:
+                        try:
+                            _lo_f, _hi_f = Fraction(lo_s), Fraction(hi_s)
+                        except Exception:
+                            _lo_f = _hi_f = None
+                        if _lo_f is not None and _hi_f is not None:
+                            expr_clean = tail[:fi].strip()
+                            if len(expr_clean) >= 2 and expr_clean[-2] == "d" and expr_clean[-1].isalpha():
+                                expr_clean = expr_clean[:-2].rstrip()
+                            try:
+                                parsed = sym_parse(expr_clean)
+                                if not _is_pure_poly(parsed):
+                                    anti = sym_integrate(parsed, var)
+                                    if anti is not None:
+                                        va = sym_simplify(sym_subst(anti, var, SNum(_lo_f)))
+                                        vb = sym_simplify(sym_subst(anti, var, SNum(_hi_f)))
+                                        diff_v = sym_simplify(SAdd((vb, SMul((NEG_ONE, va)))))
+                                        if isinstance(diff_v, SNum):
+                                            return _to_num(diff_v.val)
+                                        return round(sym_eval_float(diff_v), 8)
+                            except Exception:
+                                pass
+
+    for ind_mk in ("indefinite integral of", "antiderivative of", "integrate"):
+        indi = _find_word_ci(bp_low, ind_mk)
+        if indi != -1:
+            expr_clean = body_prefix[indi + len(ind_mk) :].strip().rstrip("?.!,")
+            if len(expr_clean) >= 2 and expr_clean[-2] == "d" and expr_clean[-1].isalpha():
+                expr_clean = expr_clean[:-2].rstrip()
+            if expr_clean:
+                try:
+                    parsed = sym_parse(expr_clean)
+                    if not _is_pure_poly(parsed):
+                        anti = sym_integrate(parsed, var)
+                        if anti is not None:
+                            return sym_format(anti)
+                except Exception:
+                    pass
+            break
+
+    return None
+
+
+def _fmt_ode_num(v: float) -> str:
+    if abs(v - round(v)) < 1e-9:
+        return str(int(round(v)))
+    fr = Fraction(v).limit_denominator(1000)
+    if abs(float(fr) - v) < 1e-9 and fr.denominator <= 64:
+        return f"({fr.numerator}/{fr.denominator})"
+    return f"{v:.6g}"
+
+
+def _fmt_ode_exp(r: float) -> str:
+    if abs(r) < 1e-10:
+        return "1"
+    if abs(r - 1.0) < 1e-10:
+        return "e^x"
+    if abs(r + 1.0) < 1e-10:
+        return "e^(-x)"
+    return f"e^({_fmt_ode_num(r)}x)"
+
+
+def _solve_3x3_real_eigenvalues(mat: List[List[Any]]) -> Optional[List[Any]]:
+    """Exact real eigenvalues of a 3x3 matrix via depressed cubic (Viète trigonometric / Cardano)."""
+    a, b, c = float(mat[0][0]), float(mat[0][1]), float(mat[0][2])
+    d, e, f = float(mat[1][0]), float(mat[1][1]), float(mat[1][2])
+    g, h, k = float(mat[2][0]), float(mat[2][1]), float(mat[2][2])
+    # Characteristic poly: l^3 - tr*l^2 + c1*l - det = 0
+    tr = a + e + k
+    c1 = (a * e - b * d) + (a * k - c * g) + (e * k - f * h)
+    det = a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g)
+    # Substitute l = t + tr/3 -> t^3 + p*t + q = 0
+    shift = tr / 3.0
+    p = c1 - (tr * tr) / 3.0
+    q = (-2.0 * tr ** 3) / 27.0 + (tr * c1) / 3.0 - det
+    disc = (q * 0.5) ** 2 + (p / 3.0) ** 3
+
+    def _det_shift(lam: float) -> float:
+        a0, e0, k0 = a - lam, e - lam, k - lam
+        return a0 * (e0 * k0 - f * h) - b * (d * k0 - f * g) + c * (d * h - e0 * g)
+
+    roots: List[float]
+    if disc <= 1e-11:
+        if abs(p) < 1e-13:
+            roots = [shift, shift, shift]
+        else:
+            r_mag = 2.0 * math.sqrt(max(0.0, -p / 3.0))
+            arg = max(-1.0, min(1.0, (3.0 * q) / (p * r_mag)))
+            phi = math.acos(arg) / 3.0
+            roots = [
+                shift + r_mag * math.cos(phi - 2.0 * math.pi * m / 3.0)
+                for m in (0, 1, 2)
+            ]
+    else:
+        return None  # complex conjugate pair present; fail closed for real-eigen list
+
+    # Verify residual |det(A - lam*I)| small relative to matrix norm
+    scale = max(1.0, max(abs(x) for row in mat for x in row) ** 3)
+    if any(abs(_det_shift(r)) > 1e-5 * scale for r in roots):
+        return None
+    roots.sort()
+    return [int(round(x)) if abs(x - round(x)) < 1e-8 else round(x, 8) for x in roots]
+
+
+# Declarative Symbolic Equation-Graph (replaces hardcoded physics `if` branches!).
+# Each entry: (name, domain_tags, lhs_var, fn(env)->float, defaults, discrete_sym_or_None, scaling_var_or_None, alias_map)
+_EQUATION_GRAPH: Tuple[Dict[str, Any], ...] = (
+    {
+        "name": "quantum_harmonic_oscillator",
+        "tags": ("harmonic oscillator", "qho"),
+        "lhs": "E",
+        "discrete_sym": "E",
+        "discrete_allow_zero": True,
+        "ratio_fn": lambda n: n + 0.5,
+        "vars": ("E", "n", "hbar", "omega"),
+        "defaults": {"hbar": 1.054571817e-34},
+        "eval_lhs": lambda v: (v["n"] + 0.5) * v["hbar"] * v["omega"],
+        "aliases": {"w": "omega"},
+    },
+    {
+        "name": "infinite_square_well",
+        "tags": ("infinite square well", "particle in a box", "1d box", "infinite potential well"),
+        "lhs": "E",
+        "discrete_sym": "E",
+        "discrete_allow_zero": False,
+        "ratio_fn": lambda n: float(n * n),
+        "scale_var": "L",
+        "scale_exp": -2.0,
+        "vars": ("E", "n", "h", "m", "L"),
+        "defaults": {"h": 6.62607015e-34},
+        "eval_lhs": lambda v: (v["n"] ** 2) * (v["h"] ** 2) / (8.0 * v["m"] * (v["L"] ** 2)),
+        "aliases": {"length": "L", "width": "L", "mass": "m"},
+    },
+    {
+        "name": "bohr_hydrogen",
+        "tags": ("bohr", "hydrogen atom", "rydberg"),
+        "lhs": "E",
+        "discrete_sym": "E",
+        "discrete_allow_zero": False,
+        "ratio_fn": lambda n: 1.0 / float(n * n),
+        "vars": ("E", "n"),
+        "defaults": {},
+        "eval_lhs": lambda v: -13.605693122994 / (v["n"] ** 2),
+        "aliases": {},
+    },
+    {
+        "name": "stefan_boltzmann",
+        "tags": ("stefan-boltzmann", "stefan boltzmann", "stefan", "blackbody"),
+        "lhs": "P",
+        "discrete_sym": ("P", "L", "I"),
+        "discrete_allow_zero": False,
+        "ratio_fn": lambda t: float(t) ** 4,
+        "scale_var": "T",
+        "scale_exp": 4.0,
+        "vars": ("P", "sigma", "A", "T"),
+        "defaults": {"sigma": 5.670374419e-8},
+        "eval_lhs": lambda v: v["sigma"] * v["A"] * (v["T"] ** 4),
+        "aliases": {"temperature": "T", "temp": "T", "area": "A", "power": "P"},
+    },
+    {
+        "name": "inverse_square_force",
+        "tags": ("coulomb", "gravitational force", "inverse square", "newton's law of gravitation"),
+        "lhs": "F",
+        "scale_var": "r",
+        "scale_exp": -2.0,
+        "vars": ("F", "k", "q1", "q2", "r"),
+        "defaults": {"k": 8.9875517923e9},
+        "eval_lhs": lambda v: v["k"] * v["q1"] * v["q2"] / (v["r"] ** 2),
+        "aliases": {"distance": "r", "radius": "r", "separation": "r"},
+    },
+    {
+        "name": "kepler_third_law",
+        "tags": ("kepler",),
+        "lhs": "T",
+        "scale_var": "a",
+        "scale_exp": 1.5,
+        "vars": ("T", "a"),
+        "defaults": {},
+        "eval_lhs": lambda v: v["a"] ** 1.5,
+        "aliases": {"semi-major": "a", "radius": "a", "orbit": "a", "period": "T"},
+    },
+    {
+        "name": "henderson_hasselbalch",
+        "tags": ("henderson-hasselbalch", "henderson hasselbalch", "buffer", "pka", "conjugate base"),
+        "lhs": "pH",
+        "vars": ("pH", "pKa", "base", "acid"),
+        "defaults": {},
+        "eval_lhs": lambda v: v["pKa"] + math.log10(v["base"] / v["acid"]),
+        "aliases": {
+            "ph": "pH", "pka": "pKa", "a-": "base", "a": "base", "[a-]": "base",
+            "conjugate_base": "base", "salt": "base", "acetate": "base",
+            "ha": "acid", "[ha]": "acid", "weak_acid": "acid", "acetic": "acid",
+        },
+    },
+    {
+        "name": "ideal_gas",
+        "tags": ("ideal gas", "pv=nrt", "pv = nrt"),
+        "lhs": "P",
+        "vars": ("P", "V", "n", "R", "T"),
+        "defaults": {"R": 8.314462618},
+        "eval_lhs": lambda v: v["n"] * v["R"] * v["T"] / v["V"],
+        "aliases": {"pressure": "P", "volume": "V", "moles": "n", "temperature": "T", "temp": "T"},
+    },
+    {
+        "name": "nernst_equation",
+        "tags": ("nernst", "cell potential"),
+        "lhs": "E",
+        "vars": ("E", "E0", "R", "T", "n", "F", "Q"),
+        "defaults": {"R": 8.314462618, "F": 96485.33212, "T": 298.15},
+        "eval_lhs": lambda v: v["E0"] - (v["R"] * v["T"] / (v["n"] * v["F"])) * math.log(v["Q"]),
+        "aliases": {"e0": "E0", "q": "Q", "temp": "T", "temperature": "T"},
+    },
+    {
+        "name": "simple_pendulum",
+        "tags": ("pendulum",),
+        "lhs": "T",
+        "scale_var": "L",
+        "scale_exp": 0.5,
+        "vars": ("T", "L", "g"),
+        "defaults": {"g": 9.80665},
+        "eval_lhs": lambda v: 2.0 * math.pi * math.sqrt(v["L"] / v["g"]),
+        "aliases": {"length": "L", "period": "T", "gravity": "g"},
+    },
+    {
+        "name": "kinetic_energy",
+        "tags": ("kinetic energy",),
+        "lhs": "K",
+        "scale_var": "v",
+        "scale_exp": 2.0,
+        "vars": ("K", "m", "v"),
+        "defaults": {},
+        "eval_lhs": lambda v: 0.5 * v["m"] * (v["v"] ** 2),
+        "aliases": {"mass": "m", "velocity": "v", "speed": "v", "ke": "K"},
+    },
+    {
+        "name": "beer_lambert",
+        "tags": ("beer-lambert", "beer lambert", "absorbance"),
+        "lhs": "A",
+        "vars": ("A", "eps", "l", "c"),
+        "defaults": {},
+        "eval_lhs": lambda v: v["eps"] * v["l"] * v["c"],
+        "aliases": {"absorbance": "A", "epsilon": "eps", "path_length": "l", "concentration": "c"},
+    },
+    {
+        "name": "shannon_hartley",
+        "tags": ("shannon-hartley", "shannon hartley", "channel capacity"),
+        "lhs": "C",
+        "vars": ("C", "B", "snr"),
+        "defaults": {},
+        "eval_lhs": lambda v: v["B"] * math.log2(1.0 + v["snr"]),
+        "aliases": {"bandwidth": "B", "capacity": "C", "s/n": "snr"},
+    },
+    {
+        "name": "lorentz_factor",
+        "tags": ("lorentz factor", "time dilation"),
+        "lhs": "gamma",
+        "vars": ("gamma", "beta"),
+        "defaults": {},
+        "eval_lhs": lambda v: 1.0 / math.sqrt(1.0 - v["beta"] ** 2),
+        "aliases": {"v/c": "beta"},
+    },
+    {
+        "name": "arrhenius",
+        "tags": ("arrhenius",),
+        "lhs": "k",
+        "vars": ("k", "A", "Ea", "R", "T"),
+        "defaults": {"R": 8.314462618},
+        "eval_lhs": lambda v: v["A"] * math.exp(-v["Ea"] / (v["R"] * v["T"])),
+        "aliases": {"ea": "Ea", "temp": "T", "temperature": "T"},
+    },
+)
+
+
+def _parse_float_token(s: str, pos: int) -> Optional[Tuple[str, int]]:
+    """Zero-regex signed scientific float scanner starting at `pos`."""
+    n = len(s)
+    i = pos
+    if i < n and s[i] in "+-":
+        i += 1
+    d0 = i
+    while i < n and s[i].isdigit():
+        i += 1
+    if i < n and s[i] == ".":
+        i += 1
+        while i < n and s[i].isdigit():
+            i += 1
+    if i == d0 or (i == d0 + 1 and s[d0] == "."):
+        return None
+    if i < n and s[i] in "eE":
+        ei = i + 1
+        if ei < n and s[ei] in "+-":
+            ei += 1
+        ed = ei
+        while ei < n and s[ei].isdigit():
+            ei += 1
+        if ei > ed:
+            i = ei
+    return (s[pos:i], i)
+
+
+def _scan_ratio_pair(text: str) -> Optional[Tuple[str, int, str, int]]:
+    """Zero-regex scanner for discrete level ratio `X_n1 / X_n2` or `X_{n1}/X_{n2}`."""
+    n = len(text)
+    i = 0
+    while i < n:
+        if text[i].isalpha() and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            s1 = text[i]
+            j = i + 1
+            if j < n and text[j] == "_":
+                j += 1
+            if j < n and text[j] == "{":
+                j += 1
+            d0 = j
+            while j < n and text[j].isdigit():
+                j += 1
+            if j > d0:
+                n1 = int(text[d0:j])
+                if j < n and text[j] == "}":
+                    j += 1
+                while j < n and text[j].isspace():
+                    j += 1
+                if j < n and text[j] == "/":
+                    j += 1
+                    while j < n and text[j].isspace():
+                        j += 1
+                    if j < n and text[j].isalpha():
+                        s2 = text[j]
+                        j += 1
+                        if j < n and text[j] == "_":
+                            j += 1
+                        if j < n and text[j] == "{":
+                            j += 1
+                        e0 = j
+                        while j < n and text[j].isdigit():
+                            j += 1
+                        if j > e0:
+                            return (s1, n1, s2, int(text[e0:j]))
+        i += 1
+    return None
+
+
+def _scan_scale_factor(tl: str) -> Optional[float]:
+    """Zero-regex scanner for `doubles`, `triples`, `quadruples`, `halves`, `increases by a factor of F`."""
+    words_f = (("doubles", 2.0), ("double", 2.0), ("triples", 3.0), ("triple", 3.0),
+               ("quadruples", 4.0), ("quadruple", 4.0), ("halves", 0.5), ("halve", 0.5))
+    n = len(tl)
+    for w, fv in words_f:
+        idx = tl.find(w)
+        while idx != -1:
+            lok = idx == 0 or not (tl[idx - 1].isalnum() or tl[idx - 1] == "_")
+            end = idx + len(w)
+            rok = end == n or not (tl[end].isalnum() or tl[end] == "_")
+            if lok and rok:
+                return fv
+            idx = tl.find(w, idx + 1)
+    for phrase in ("increases by a factor of", "increase by a factor of"):
+        idx = tl.find(phrase)
+        if idx != -1:
+            j = idx + len(phrase)
+            while j < n and tl[j].isspace():
+                j += 1
+            ft = _parse_float_token(tl, j)
+            if ft is not None and not ft[0].startswith(("+", "-")):
+                return float(ft[0])
+    return None
+
+
+def _solve_equation_graph(text: str, tl: str) -> Any:
+    """General declarative equation-graph solver (0 regexes):
+    1. Exact discrete level ratios `X_n1 / X_n2`
+    2. Exact power-law scaling via declared exponents (`doubles`, `triples`, factor `f`)
+    3. Exact forward evaluation OR numerical secant/bisection inversion for ANY single unknown!
+    """
+    ratio_pair = _scan_ratio_pair(text)
+    scale_f = _scan_scale_factor(tl)
+    # Extract `var = value`, `var of value`, `var is value` & concentration brackets `[A-] = 0.2 M`
+    assigns_raw: Dict[str, float] = {}
+    nt = len(text)
+    ii = 0
+    while ii < nt:
+        ch = text[ii]
+        if (ch == "[" and ii + 1 < nt and text[ii + 1].isalpha()) or (
+            ch.isalpha() and (ii == 0 or not (text[ii - 1].isalnum() or text[ii - 1] in "_[/-"))
+        ):
+            st = ii
+            jj = ii + 1
+            if ch == "[":
+                jj += 1
+            while jj < nt and (text[jj].isalnum() or text[jj] in "_/-"):
+                jj += 1
+            if ch == "[" and jj < nt and text[jj] == "]":
+                jj += 1
+            key_tok = text[st:jj]
+            kk = jj
+            while kk < nt and text[kk].isspace():
+                kk += 1
+            sep_len = 0
+            if kk < nt and text[kk] == "=":
+                sep_len = 1
+            elif text[kk : kk + 2].lower() in ("of", "is") and (
+                kk + 2 == nt or text[kk + 2].isspace()
+            ):
+                sep_len = 2
+            if sep_len:
+                vv = kk + sep_len
+                while vv < nt and text[vv].isspace():
+                    vv += 1
+                ft = _parse_float_token(text, vv)
+                if ft is not None:
+                    k_low = key_tok.strip().lower()
+                    try:
+                        fv = float(ft[0])
+                        assigns_raw[k_low] = fv
+                        if k_low.startswith("[") and k_low.endswith("]"):
+                            assigns_raw[k_low[1:-1]] = fv
+                    except ValueError:
+                        pass
+                    ii = ft[1]
+                    continue
+            ii = jj
+            continue
+        ii += 1
+    # Also handle `<num> M <species>` chemistry concentration phrases (zero regex)
+    _CHEM_ADJ = ("weak", "conjugate", "sodium", "potassium")
+    _CHEM_SP = ("acetate", "acetic", "base", "acid", "salt", "ha", "a-")
+    ii = 0
+    ntl = len(tl)
+    while ii < ntl:
+        if tl[ii].isdigit():
+            ft = _parse_float_token(tl, ii)
+            if ft is not None:
+                jj = ft[1]
+                while jj < ntl and tl[jj].isspace():
+                    jj += 1
+                if jj < ntl and tl[jj] == "m" and (jj + 1 == ntl or not (tl[jj + 1].isalnum() or tl[jj + 1] == "_")):
+                    kk = jj + 1
+                    while kk < ntl and tl[kk].isspace():
+                        kk += 1
+                    for adj in _CHEM_ADJ:
+                        if tl.startswith(adj, kk) and kk + len(adj) < ntl and tl[kk + len(adj)].isspace():
+                            kk += len(adj)
+                            while kk < ntl and tl[kk].isspace():
+                                kk += 1
+                            break
+                    for sp in _CHEM_SP:
+                        if tl.startswith(sp, kk):
+                            ep = kk + len(sp)
+                            if sp.endswith("-") or ep == ntl or not (tl[ep].isalnum() or tl[ep] == "_"):
+                                assigns_raw.setdefault(sp, float(ft[0]))
+                                break
+                ii = ft[1]
+                continue
+        ii += 1
+
+    def _clean_num(val: float) -> Any:
+        if not math.isfinite(val):
+            return None
+        if abs(val - round(val)) < 1e-10:
+            return int(round(val))
+        return round(val, 6)
+
+    for law in _EQUATION_GRAPH:
+        if not any(tag in tl for tag in law["tags"]):
+            continue
+        # Mode 1: discrete ratio X_n1 / X_n2
+        if ratio_pair is not None and "ratio_fn" in law and ratio_pair[0].lower() == ratio_pair[2].lower():
+            ds = law.get("discrete_sym")
+            allowed_syms = (ds,) if isinstance(ds, str) else tuple(ds or ())
+            if ratio_pair[0].upper() in allowed_syms:
+                n1, n2 = ratio_pair[1], ratio_pair[3]
+                if law.get("discrete_allow_zero") or (n1 > 0 and n2 > 0):
+                    rfn = law["ratio_fn"]
+                    d2 = rfn(n2)
+                    if abs(d2) > 1e-15:
+                        return _clean_num(rfn(n1) / d2)
+        # Mode 2: exact power-law scaling
+        if scale_f is not None and "scale_exp" in law:
+            if law["name"] == "kepler_third_law" and not any(k in tl for k in ("semi-major", "radius", "orbit")):
+                pass
+            else:
+                return _clean_num(scale_f ** float(law["scale_exp"]))
+        # Mode 3: bind known variables (explicit overrides defaults) and solve for unique unknown
+        env: Dict[str, float] = dict(law.get("defaults", {}))
+        aliases: Dict[str, str] = law.get("aliases", {})
+        var_low = {vn.lower(): vn for vn in law["vars"]}
+        for rk, rv in assigns_raw.items():
+            if rk in aliases:
+                env[aliases[rk]] = rv
+            elif rk in var_low:
+                env[var_low[rk]] = rv
+        # Special phrase: "ratio [A-]/[HA] = r" or "base to acid ratio of r"
+        if law["name"] == "henderson_hasselbalch" and "base" not in env and "acid" not in env:
+            ri = tl.find("ratio")
+            if ri != -1:
+                rj = ri + 5
+                while rj < ntl and tl[rj].isspace():
+                    rj += 1
+                for pref in ("of ", "is ", "="):
+                    if tl.startswith(pref, rj):
+                        rj += len(pref)
+                        while rj < ntl and tl[rj].isspace():
+                            rj += 1
+                ft = _parse_float_token(tl, rj)
+                if ft is not None and not ft[0].startswith(("+", "-")):
+                    env["base"] = float(ft[0])
+                    env["acid"] = 1.0
+        missing = [vn for vn in law["vars"] if vn not in env]
+        lhs_v = law["lhs"]
+        if missing == [lhs_v]:
+            try:
+                return _clean_num(float(law["eval_lhs"](env)))
+            except (ZeroDivisionError, ValueError, OverflowError):
+                return None
+        # Invert for a single RHS unknown via bracketed bisection when LHS is given!
+        if len(missing) == 1 and lhs_v in env:
+            unk = missing[0]
+            target = env[lhs_v]
+            def _res(x: float) -> Optional[float]:
+                try:
+                    trial = dict(env)
+                    trial[unk] = x
+                    v = float(law["eval_lhs"](trial))
+                    return (v - target) if math.isfinite(v) else None
+                except (ZeroDivisionError, ValueError, OverflowError):
+                    return None
+            # Positive domain logarithmic grid search for sign change
+            grid = [10.0 ** (k * 0.25) for k in range(-24, 32)]
+            if target < 0 or unk in ("pKa", "E0"):
+                grid = [-100.0, -20.0, -5.0, 0.0, 2.0, 5.0, 10.0, 15.0, 25.0, 100.0] + grid
+            for g1, g2 in zip(grid, grid[1:]):
+                r1, r2 = _res(g1), _res(g2)
+                if r1 is None or r2 is None:
+                    continue
+                if abs(r1) < 1e-12:
+                    return _clean_num(g1)
+                if r1 * r2 < 0:
+                    lo, hi, flo = g1, g2, r1
+                    for _ in range(80):
+                        mid = 0.5 * (lo + hi)
+                        fm = _res(mid)
+                        if fm is None:
+                            break
+                        if abs(fm) < 1e-12 or abs(hi - lo) < 1e-12 * max(1.0, abs(mid)):
+                            return _clean_num(mid)
+                        if flo * fm <= 0:
+                            hi = mid
+                        else:
+                            lo, flo = mid, fm
+                    return _clean_num(0.5 * (lo + hi))
+    return None
+
+
+def _solve_higher_math_and_physics(text: str) -> Any:
+    """Exact general solvers for 2nd-order linear ODEs (homogeneous & non-homogeneous with
+    undetermined coefficients + resonance), finite groups, 2x2 & 3x3 real matrix eigenvalues,
+    and a declarative symbolic equation-graph solver (0 weights, 0 task templates)."""
+    t = text.strip()
+    tl = t.lower()
+
+    # 1. Exact 2nd-order constant-coefficient linear ODE (homogeneous OR non-homogeneous, 0 regexes):
+    #    `a y'' + b y' + c y = rhs` (exp, poly, sin/cos forcing, resonance s=0,1,2, optional IVP)
+    ode_norm = t.replace("d^2y/dx^2", "y''").replace("d2y/dx2", "y''").replace("d^2y/dt^2", "y''")
+    ode_norm = ode_norm.replace("dy/dx", "y'").replace("dy/dt", "y'")
+
+    def _parse_ode_2nd(s: str) -> Optional[Tuple[Optional[str], Optional[str], Optional[str], str]]:
+        idx_pp = s.find("y''")
+        if idx_pp == -1:
+            return None
+        # Backward scan optional coefficient before y''
+        p = idx_pp - 1
+        while p >= 0 and s[p].isspace():
+            p -= 1
+        if p >= 0 and s[p] == "*":
+            p -= 1
+        while p >= 0 and s[p].isspace():
+            p -= 1
+        c1_end = p + 1
+        while p >= 0 and (s[p].isdigit() or s[p] == "."):
+            p -= 1
+        while p >= 0 and s[p].isspace():
+            p -= 1
+        if p >= 0 and s[p] in "+-":
+            p -= 1
+        a_s = s[p + 1 : c1_end].strip()
+        # Forward scan until '='
+        eq_i = s.find("=", idx_pp + 3)
+        if eq_i == -1:
+            return None
+        mid = "".join(s[idx_pp + 3 : eq_i].split())
+        b_s: Optional[str] = None
+        c_s: Optional[str] = None
+        k = 0
+        if mid:
+            yp_i = mid.find("y'")
+            if yp_i != -1:
+                b_raw = mid[:yp_i].rstrip("*")
+                if b_raw and b_raw[0] in "+-":
+                    b_s = b_raw
+                    k = yp_i + 2
+                else:
+                    return None
+            rem_m = mid[k:]
+            if rem_m:
+                if rem_m.endswith("y") and not rem_m.endswith("y'"):
+                    c_raw = rem_m[:-1].rstrip("*")
+                    if c_raw and c_raw[0] in "+-":
+                        c_s = c_raw
+                    else:
+                        return None
+                else:
+                    return None
+        end_r = eq_i + 1
+        while end_r < len(s) and s[end_r] not in ",;?\n":
+            end_r += 1
+        rhs_s = s[eq_i + 1 : end_r].strip()
+        if not rhs_s:
+            return None
+        return (a_s, b_s, c_s, rhs_s)
+
+    def _is_plain_num_str(s: str) -> bool:
+        if not s:
+            return False
+        q = 1 if s[0] in "+-" else 0
+        dots = 0
+        digs = 0
+        for ch in s[q:]:
+            if ch.isdigit():
+                digs += 1
+            elif ch == "." and dots == 0:
+                dots += 1
+            else:
+                return False
+        return digs > 0
+
+    def _parse_exp_forcing(rc: str) -> Optional[Tuple[str, str]]:
+        rl = rc.lower()
+        for mk in ("e^", "exp"):
+            mi = rl.find(mk)
+            if mi != -1:
+                pref = rl[:mi].rstrip("*")
+                if pref and pref not in ("+", "-") and not _is_plain_num_str(pref):
+                    continue
+                body = rl[mi + len(mk) :]
+                if body.startswith("(") and body.endswith(")"):
+                    body = body[1:-1]
+                elif body.startswith("(") or body.endswith(")"):
+                    body = body.strip("()")
+                if body and body[-1] in ("x", "t"):
+                    m_raw = body[:-1].rstrip("*")
+                    if m_raw in ("", "+", "-") or _is_plain_num_str(m_raw):
+                        return (pref, m_raw)
+        return None
+
+    def _parse_trig_forcing(rc: str) -> Optional[Tuple[str, str, str]]:
+        rl = rc.lower()
+        for fn in ("cos(", "sin("):
+            mi = rl.find(fn)
+            if mi != -1 and rl.endswith(")"):
+                pref = rl[:mi].rstrip("*")
+                if pref and pref not in ("+", "-") and not _is_plain_num_str(pref):
+                    continue
+                inner = rl[mi + 4 : -1]
+                if inner and inner[-1] in ("x", "t"):
+                    w_raw = inner[:-1].rstrip("*")
+                    if w_raw in ("", "+", "-") or _is_plain_num_str(w_raw):
+                        return (pref, fn[:3], w_raw)
+        return None
+
+    ode_parsed = _parse_ode_2nd(ode_norm)
+    if ode_parsed is not None:
+        def _coef(s: Optional[str], default: float = 0.0) -> float:
+            if s is None:
+                return default
+            c_s = "".join(s.split())
+            if c_s in ("", "+"):
+                return 1.0
+            if c_s == "-":
+                return -1.0
+            return float(c_s)
+
+        try:
+            a = _coef(ode_parsed[0], 1.0)
+            b = _coef(ode_parsed[1], 0.0)
+            c = _coef(ode_parsed[2], 0.0)
+        except ValueError:
+            a = b = c = 0.0
+        rhs_raw = ode_parsed[3].strip().rstrip(".")
+        rhs_c = "".join(rhs_raw.split()).replace("**", "^")
+        if abs(a) > 1e-12:
+            # Strip trailing English words like "with y(0)=..."
+            for sep in ("with", "given", "where", "subject"):
+                idx = rhs_raw.lower().find(f" {sep} ")
+                if idx >= 0:
+                    rhs_raw = rhs_raw[:idx].strip()
+                    rhs_c = "".join(rhs_raw.split()).replace("**", "^")
+
+            # Particular solution y_p(x), y_p(0), y_p'(0)
+            yp_str: Optional[str] = ""
+            yp0, ypp0 = 0.0, 0.0
+            if rhs_c == "0":
+                yp_str = ""
+            else:
+                p_exp = _parse_exp_forcing(rhs_c)
+                p_const = _is_plain_num_str(rhs_c)
+                p_trig = _parse_trig_forcing(rhs_c)
+                if p_exp is not None:
+                    k_f = _coef(p_exp[0], 1.0)
+                    m_f = _coef(p_exp[1], 1.0)
+                    p_m = a * m_f * m_f + b * m_f + c
+                    dp_m = 2.0 * a * m_f + b
+                    if abs(p_m) > 1e-10:
+                        amp = k_f / p_m
+                        yp_str = f"{_fmt_ode_num(amp)}*{_fmt_ode_exp(m_f)}"
+                        yp0, ypp0 = amp, amp * m_f
+                    elif abs(dp_m) > 1e-10:
+                        amp = k_f / dp_m
+                        yp_str = f"{_fmt_ode_num(amp)}*x*{_fmt_ode_exp(m_f)}"
+                        yp0, ypp0 = 0.0, amp
+                    else:
+                        amp = k_f / (2.0 * a)
+                        yp_str = f"{_fmt_ode_num(amp)}*x^2*{_fmt_ode_exp(m_f)}"
+                        yp0, ypp0 = 0.0, 0.0
+                elif p_const:
+                    k_f = float(rhs_c)
+                    if abs(c) > 1e-10:
+                        amp = k_f / c
+                        yp_str = _fmt_ode_num(amp)
+                        yp0, ypp0 = amp, 0.0
+                    elif abs(b) > 1e-10:
+                        amp = k_f / b
+                        yp_str = f"{_fmt_ode_num(amp)}*x"
+                        yp0, ypp0 = 0.0, amp
+                    else:
+                        amp = k_f / (2.0 * a)
+                        yp_str = f"{_fmt_ode_num(amp)}*x^2"
+                        yp0, ypp0 = 0.0, 0.0
+                elif p_trig is not None:
+                    k_f = _coef(p_trig[0], 1.0)
+                    fn_t = p_trig[1].lower()
+                    w = _coef(p_trig[2], 1.0)
+                    re_p = c - a * w * w
+                    im_p = b * w
+                    denom = re_p * re_p + im_p * im_p
+                    if denom > 1e-10:
+                        # Solve (re_p A + im_p B) cos + (-im_p A + re_p B) sin = k*(cos or sin)
+                        if fn_t == "cos":
+                            A_t, B_t = k_f * re_p / denom, k_f * im_p / denom
+                        else:
+                            A_t, B_t = -k_f * im_p / denom, k_f * re_p / denom
+                        w_s = "" if abs(w - 1.0) < 1e-10 else _fmt_ode_num(w)
+                        parts_t = []
+                        if abs(A_t) > 1e-10:
+                            parts_t.append(f"{_fmt_ode_num(A_t)}*cos({w_s}x)")
+                        if abs(B_t) > 1e-10:
+                            parts_t.append(f"{_fmt_ode_num(B_t)}*sin({w_s}x)")
+                        yp_str = " + ".join(parts_t) if parts_t else "0"
+                        yp0, ypp0 = A_t, B_t * w
+                    elif abs(w) > 1e-10:
+                        w_s = "" if abs(w - 1.0) < 1e-10 else _fmt_ode_num(w)
+                        # Undamped resonance (b=0, c=a*w^2)
+                        if fn_t == "cos":
+                            amp = k_f / (2.0 * a * w)
+                            yp_str = f"{_fmt_ode_num(amp)}*x*sin({w_s}x)"
+                            yp0, ypp0 = 0.0, 0.0
+                        else:
+                            amp = -k_f / (2.0 * a * w)
+                            yp_str = f"{_fmt_ode_num(amp)}*x*cos({w_s}x)"
+                            yp0, ypp0 = 0.0, amp
+                    else:
+                        yp_str = None
+                else:
+                    yp_str = None
+
+            def _scan_ivp_val(src: str, tag: str) -> Optional[float]:
+                ti = src.find(tag)
+                if ti == -1:
+                    return None
+                pj = ti + len(tag)
+                while pj < len(src) and src[pj].isspace():
+                    pj += 1
+                if pj >= len(src) or src[pj] != "=":
+                    return None
+                pj += 1
+                while pj < len(src) and src[pj].isspace():
+                    pj += 1
+                ft = _parse_float_token(src, pj)
+                return float(ft[0]) if ft is not None else None
+
+            if yp_str is not None:
+                disc = b * b - 4.0 * a * c
+                v_y0 = _scan_ivp_val(t, "y(0)")
+                v_yp0 = _scan_ivp_val(t, "y'(0)")
+                suffix = f" + {yp_str}" if yp_str else ""
+                if disc > 1e-10:
+                    sd = math.sqrt(disc)
+                    r1, r2 = sorted([(-b - sd) / (2.0 * a), (-b + sd) / (2.0 * a)])
+                    if v_y0 is not None and v_yp0 is not None:
+                        y0, yp_iv = v_y0 - yp0, v_yp0 - ypp0
+                        c2 = (yp_iv - r1 * y0) / (r2 - r1)
+                        c1 = y0 - c2
+                        return f"y(x) = {_fmt_ode_num(c1)}*{_fmt_ode_exp(r1)} + {_fmt_ode_num(c2)}*{_fmt_ode_exp(r2)}{suffix}"
+                    return f"y(x) = C1*{_fmt_ode_exp(r1)} + C2*{_fmt_ode_exp(r2)}{suffix}"
+                elif abs(disc) <= 1e-10:
+                    r0 = -b / (2.0 * a)
+                    if v_y0 is not None and v_yp0 is not None:
+                        y0, yp_iv = v_y0 - yp0, v_yp0 - ypp0
+                        c1, c2 = y0, yp_iv - r0 * y0
+                        return f"y(x) = ({_fmt_ode_num(c1)} + {_fmt_ode_num(c2)}*x)*{_fmt_ode_exp(r0)}{suffix}"
+                    return f"y(x) = (C1 + C2*x)*{_fmt_ode_exp(r0)}{suffix}"
+                else:
+                    alpha = -b / (2.0 * a)
+                    beta = math.sqrt(-disc) / (2.0 * a)
+                    osc = f"(C1*cos({_fmt_ode_num(beta)}x) + C2*sin({_fmt_ode_num(beta)}x))"
+                    if v_y0 is not None and v_yp0 is not None:
+                        y0, yp_iv = v_y0 - yp0, v_yp0 - ypp0
+                        c1 = y0
+                        c2 = (yp_iv - alpha * c1) / beta
+                        osc = f"({_fmt_ode_num(c1)}*cos({_fmt_ode_num(beta)}x) + {_fmt_ode_num(c2)}*sin({_fmt_ode_num(beta)}x))"
+                    if abs(alpha) < 1e-10:
+                        return f"y(x) = {osc}{suffix}"
+                    return f"y(x) = {_fmt_ode_exp(alpha)}*{osc}{suffix}"
+
+    # 2. Exact finite group orders (0 regexes): |S_n|, |A_n|, |D_n|, |Z_n|, |GL(n, q)|, |SL(n, q)|, |PSL(n, q)|
+    if any(k in tl for k in ("group", "order of", "alternating", "symmetric", "dihedral", "cyclic", "gl(", "sl(", "psl(")) or "|" in t:
+        def _single_group_order(expr: str) -> Optional[int]:
+            e = expr.strip().strip("|").replace("{", "").replace("}", "")
+            eu = "".join(e.upper().split())
+            proj = False
+            if eu.startswith("P") and eu[1:3] in ("GL", "SL"):
+                proj = True
+                eu = eu[1:]
+            if eu.startswith(("GL(", "SL(")) and eu.endswith(")"):
+                kind = eu[0]
+                inner = eu[3:-1]
+                if "," in inner:
+                    ns, qs = inner.split(",", 1)
+                    if qs.startswith("F_"):
+                        qs = qs[2:]
+                    elif qs.startswith("F"):
+                        qs = qs[1:]
+                    elif qs.startswith("GF(") and qs.endswith(")"):
+                        qs = qs[3:-1]
+                    if ns.isdigit() and qs.isdigit():
+                        n, q = int(ns), int(qs)
+                        if 1 <= n <= 20 and 2 <= q <= 10**6:
+                            gl = 1
+                            qn = q ** n
+                            for i in range(n):
+                                gl *= (qn - (q ** i))
+                            if kind == "G":
+                                return gl // (q - 1) if proj else gl
+                            sl = gl // (q - 1)
+                            return sl // math.gcd(n, q - 1) if proj else sl
+            e_s = e.replace("_", "")
+            if len(e_s) >= 2 and e_s[0] in "SADZC" and e_s[1:].isdigit():
+                fam, n = e_s[0], int(e_s[1:])
+                if fam == "S" and 0 <= n <= 100:
+                    return math.factorial(n)
+                if fam == "A" and 1 <= n <= 100:
+                    return 1 if n < 2 else math.factorial(n) // 2
+                if fam == "D" and 1 <= n <= 10**9:
+                    return 2 * n
+                if fam in ("Z", "C") and 1 <= n <= 10**12:
+                    return n
+            return None
+
+        for fam_w, code in (("alternating", "A"), ("symmetric", "S"), ("dihedral", "D"), ("cyclic", "Z")):
+            ph = f"{fam_w} group"
+            pi = tl.find(ph)
+            if pi != -1 and (pi == 0 or not tl[pi - 1].isalpha()):
+                rest_g = t[pi + len(ph) :].lstrip()
+                rl_g = rest_g.lower()
+                n_str = ""
+                for kw_g in ("of degree ", "of order "):
+                    if rl_g.startswith(kw_g):
+                        tail_g = rest_g[len(kw_g) :].lstrip()
+                        while len(n_str) < len(tail_g) and tail_g[len(n_str)].isdigit():
+                            n_str += tail_g[len(n_str)]
+                        break
+                if not n_str and rest_g and rest_g[0].isupper():
+                    tail_g = rest_g[1:].lstrip("_{")
+                    while len(n_str) < len(tail_g) and tail_g[len(n_str)].isdigit():
+                        n_str += tail_g[len(n_str)]
+                if n_str:
+                    nv_g = int(n_str)
+                    if "subgroup" in tl:
+                        if code == "Z" and 1 <= nv_g <= 10**12:
+                            d_cnt, rem_n, p_f = 1, nv_g, 2
+                            while p_f * p_f <= rem_n:
+                                e_f = 0
+                                while rem_n % p_f == 0:
+                                    rem_n //= p_f
+                                    e_f += 1
+                                if e_f:
+                                    d_cnt *= (e_f + 1)
+                                p_f += 1 if p_f == 2 else 2
+                            if rem_n > 1:
+                                d_cnt *= 2
+                            return d_cnt
+                        continue
+                    if "generator" in tl or "automorphism" in tl or "conjugacy" in tl:
+                        continue
+                    if any(w in tl for w in ("order", "size", "how many elements", "cardinality", "|")):
+                        return _single_group_order(f"{code}_{nv_g}")
+
+        # Scan direct product after `|` or `order of [the group]`
+        prod_raw: Optional[str] = None
+        if "|" in t:
+            b0 = t.find("|")
+            b1 = t.find("|", b0 + 1)
+            prod_raw = t[b0 + 1 : b1] if b1 > b0 else t[b0 + 1 :]
+        else:
+            for mk_g in ("order of the group ", "order of "):
+                mi = tl.find(mk_g)
+                if mi != -1:
+                    prod_raw = t[mi + len(mk_g) :].strip().rstrip("?.!,:;")
+                    break
+        if prod_raw:
+            raw_p = prod_raw.strip().replace("\\times", "×").replace(" x ", "×")
+            # Split product factors without breaking inside `(...)`
+            parts: List[str] = []
+            cur_p: List[str] = []
+            depth_p = 0
+            for ch in raw_p:
+                if ch == "(":
+                    depth_p += 1
+                    cur_p.append(ch)
+                elif ch == ")":
+                    depth_p = max(0, depth_p - 1)
+                    cur_p.append(ch)
+                elif ch in ("×", "x") and depth_p == 0 and "".join(cur_p).strip():
+                    parts.append("".join(cur_p).strip())
+                    cur_p = []
+                elif ch in ("?", ".", ",", ";") and depth_p == 0:
+                    break
+                else:
+                    cur_p.append(ch)
+            if "".join(cur_p).strip():
+                parts.append("".join(cur_p).strip())
+            # Trim trailing English words from the last token if needed
+            cleaned_parts: List[str] = []
+            for pt in parts:
+                if "(" in pt and ")" in pt:
+                    cleaned_parts.append(pt[: pt.rfind(")") + 1].strip())
+                else:
+                    cleaned_parts.append(pt.split()[0] if pt.split() else "")
+            parts = [pt for pt in cleaned_parts if pt]
+            prod = 1
+            ok = bool(parts)
+            for pt in parts:
+                gv = _single_group_order(pt)
+                if gv is None:
+                    ok = False
+                    break
+                prod *= gv
+            if ok and parts:
+                return prod
+
+    # 3. Exact 2x2 & 3x3 real matrix eigenvalues: `eigenvalues of [[...]]`
+    if "eigenvalue" in tl and "[" in t:
+        s_idx = t.find("[")
+        depth = 0
+        e_idx = -1
+        for k in range(s_idx, len(t)):
+            if t[k] == "[":
+                depth += 1
+            elif t[k] == "]":
+                depth -= 1
+                if depth == 0:
+                    e_idx = k + 1
+                    break
+        if e_idx > s_idx:
+            try:
+                import ast as _ast
+                mat = _ast.literal_eval(t[s_idx:e_idx])
+                if isinstance(mat, list) and len(mat) == 2 and all(isinstance(r, list) and len(r) == 2 for r in mat):
+                    a, b = float(mat[0][0]), float(mat[0][1])
+                    c, d = float(mat[1][0]), float(mat[1][1])
+                    tr = a + d
+                    det = a * d - b * c
+                    disc = tr * tr - 4.0 * det
+                    if disc >= -1e-12:
+                        sd = math.sqrt(max(0.0, disc))
+                        l1, l2 = sorted([(tr - sd) / 2.0, (tr + sd) / 2.0])
+                        return [int(round(x)) if abs(x - round(x)) < 1e-10 else round(x, 8) for x in (l1, l2)]
+                if isinstance(mat, list) and len(mat) == 3 and all(isinstance(r, list) and len(r) == 3 for r in mat):
+                    return _solve_3x3_real_eigenvalues(mat)
+            except Exception:
+                pass
+
+    # 4. General declarative symbolic equation-graph solver (ratios, scaling, forward eval & inversion)
+    return _solve_equation_graph(t, tl)
+
+
+def solve_math_prose_v2(text: str) -> Any:
+    """Unified zero-weight CAS: higher math/ODE/groups/eigen/physics -> Pratt symbolic calculus ->
+    exact discrete algorithms -> compositional word problems -> `hle_exact_cas_solver_v1` -> Pratt arithmetic."""
+    # 0. Exact 2nd-order ODEs, finite group orders, 2x2 eigenvalues, dimensional/scaling physics laws
+    hm = _solve_higher_math_and_physics(text)
+    if hm is not None:
+        return hm
+
+    # 1. Genuine Pratt AST symbolic calculus (handles sin(x^2), product/quotient/chain, LaTeX, Taylor, poly)
+    calc = _try_symbolic_calculus(text)
+    if calc is not None:
+        return calc
+
+
+    # 2. Exact discrete/graph/NT/linalg/combinatorics algorithm library
+    from canonical.runtime._zw_discrete_algs import solve_discrete_math_algorithms
+
+    disc = solve_discrete_math_algorithms(text)
+    if disc is not None:
+        return disc
+
+    # 3. Compositional quantitative word-problem relation solver (kinematics, work, %, compound)
+    wp = solve_word_problem(text)
+    if wp is not None:
+        return wp
+
+    # 4. Dormant zero-weight HLE exact CAS solver organ
+    try:
+        from canonical.runtime.hle_exact_cas_solver_v1 import propose as hle_propose
+
+        hp = hle_propose(task_id="zw_inline", question=text)
+        if isinstance(hp, dict) and hp.get("status") == "solved" and hp.get("answer") not in (None, ""):
+            from canonical.runtime._zw_accel import is_signed_int
+
+            ans = str(hp["answer"]).strip()
+            if is_signed_int(ans):
+                return int(ans)
+            return ans
+    except Exception:
+        pass
+
+    # 5. Safe Pratt numeric / LaTeX expression evaluator (only when expression has math tokens)
+    cleaned = text.strip().rstrip("?.!")
+    for prefix in ("compute ", "evaluate ", "calculate ", "simplify ", "what is "):
+        if cleaned.lower().startswith(prefix):
+            cleaned = cleaned[len(prefix) :].strip()
+            break
+    if cleaned and any(ch in cleaned for ch in "+-*/^\\(") and len(cleaned) <= 180:
+        try:
+            e = sym_simplify(sym_parse(cleaned))
+            if isinstance(e, SNum):
+                return _to_num(e.val)
+            # Only evaluate numerically if purely constant (no free symbols besides pi/e)
+            val = sym_eval_float(e)
+            if math.isfinite(val):
+                if abs(val - round(val)) < 1e-11:
+                    return int(round(val))
+                return round(val, 10)
+        except Exception:
+            pass
+
+    return None

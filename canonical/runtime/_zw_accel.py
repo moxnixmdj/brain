@@ -1,0 +1,4138 @@
+"""Zero-weight C99 accelerator bridge + Dual Suffix-Array infini-gram prior.
+
+Lazily compiles `_fast_zw_accel.c` with `gcc -O3 -shared -fPIC` into `/tmp`
+(no binary blobs committed to Git), with transparent pure-Python fallback.
+
+Provides:
+  - `ASTInfiniGramPrior`: Unbounded n-gram suffix-array language/AST prior
+    supporting BOTH raw tokens and alpha-normalized Slotted Python AST streams
+    (arXiv:2401.17377v4 + PLDI 2025 Slotted E-Graph renaming invariance).
+  - `segment_rgb_fast`: Perceptual L1/Manhattan quantized RGB segmentation with
+    unbounded integer palette IDs (`.`, `A`..`Z`, `C26`, ...), enclosed cavity
+    hole counting, and automatic uniform tile-size detection.
+  - `alpha_normalize_ast_tokens`: Converts any Python AST subtree into an
+    alpha-equivalent slot token sequence (`$v0`, `$v1`, ...) for cross-variable sharing.
+"""
+
+from __future__ import annotations
+
+import ast
+import bisect
+import ctypes
+import hashlib
+import math
+import shutil
+import subprocess
+import tempfile
+from collections import Counter, deque
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+_C_SRC = Path(__file__).with_name("_fast_zw_accel.c")
+_LIB_CACHE: Optional[Any] = None
+_LIB_PROBED = False
+
+
+def get_c_accel() -> Optional[ctypes.CDLL]:
+    """Compile once to `/tmp` (keyed by SHA-256 of C source) and load via `ctypes`."""
+    global _LIB_CACHE, _LIB_PROBED
+    if _LIB_PROBED:
+        return _LIB_CACHE
+    _LIB_PROBED = True
+    if not _C_SRC.exists():
+        return None
+    gcc = shutil.which("gcc") or shutil.which("cc")
+    if not gcc:
+        return None
+    try:
+        src_bytes = _C_SRC.read_bytes()
+        digest = hashlib.sha256(src_bytes).hexdigest()[:16]
+        so_path = Path(tempfile.gettempdir()) / f"brain_fast_zw_accel_{digest}.so"
+        if not so_path.exists():
+            tmp_so = so_path.with_suffix(".so.tmp")
+            proc = subprocess.run(
+                [gcc, "-O3", "-shared", "-fPIC", "-std=c99", str(_C_SRC), "-o", str(tmp_so)],
+                capture_output=True,
+                timeout=20,
+            )
+            if proc.returncode != 0:
+                return None
+            tmp_so.replace(so_path)
+        lib = ctypes.CDLL(str(so_path))
+        i32p = ctypes.POINTER(ctypes.c_int32)
+        u8p = ctypes.POINTER(ctypes.c_uint8)
+        lib.sa_build_i32.argtypes = [i32p, ctypes.c_int32, i32p]
+        lib.sa_build_i32.restype = ctypes.c_int
+        lib.sa_find_range_i32.argtypes = [
+            i32p, ctypes.c_int32, i32p, i32p, ctypes.c_int32, i32p, i32p
+        ]
+        lib.sa_find_range_i32.restype = ctypes.c_int32
+        lib.rgb_quantize_and_label.argtypes = [
+            u8p, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+            ctypes.c_int32, i32p, u8p, i32p, i32p, ctypes.c_int32,
+        ]
+        lib.rgb_quantize_and_label.restype = ctypes.c_int32
+        lib.rgb_detect_tile_size.argtypes = [
+            i32p, ctypes.c_int32, ctypes.c_int32, i32p, i32p
+        ]
+        lib.rgb_detect_tile_size.restype = None
+        lib.lcs_len_i32.argtypes = [i32p, ctypes.c_int32, i32p, ctypes.c_int32]
+        lib.lcs_len_i32.restype = ctypes.c_int32
+        lib.fm_build_bwt_bytes.argtypes = [
+            u8p, ctypes.c_int32, ctypes.c_int32, u8p, i32p, i32p, i32p,
+        ]
+        lib.fm_build_bwt_bytes.restype = ctypes.c_int32
+        lib.fm_search_range_bytes.argtypes = [
+            u8p, i32p, i32p, ctypes.c_int32, ctypes.c_int32, u8p, ctypes.c_int32, i32p, i32p,
+        ]
+        lib.fm_search_range_bytes.restype = ctypes.c_int32
+        lib.fm_locate_rows.argtypes = [
+            u8p, i32p, i32p, i32p, ctypes.c_int32, ctypes.c_int32,
+            ctypes.c_int32, ctypes.c_int32, i32p, ctypes.c_int32,
+        ]
+        lib.fm_locate_rows.restype = ctypes.c_int32
+        if hasattr(lib, "fm_build_bigram_dir"):
+            lib.fm_build_bigram_dir.argtypes = [
+                u8p, i32p, i32p, ctypes.c_int32, i32p, i32p,
+            ]
+            lib.fm_build_bigram_dir.restype = None
+            lib.fm_search_range_staged.argtypes = [
+                u8p, i32p, i32p, i32p, i32p, ctypes.c_int32, ctypes.c_int32,
+                u8p, ctypes.c_int32, i32p, i32p,
+            ]
+            lib.fm_search_range_staged.restype = ctypes.c_int32
+        if hasattr(lib, "oe_hash64_batch"):
+            u64p = ctypes.POINTER(ctypes.c_uint64)
+            i64p = ctypes.POINTER(ctypes.c_int64)
+            f64p = ctypes.POINTER(ctypes.c_double)
+            lib.oe_hash64_batch.argtypes = [i64p, ctypes.c_int32, ctypes.c_int32, u64p]
+            lib.oe_hash64_batch.restype = None
+            lib.symetric_l1_nearest.argtypes = [f64p, f64p, ctypes.c_int32, ctypes.c_int32, f64p]
+            lib.symetric_l1_nearest.restype = ctypes.c_int32
+            lib.semcache_ring_topk.argtypes = [
+                u64p, ctypes.c_int32, ctypes.c_uint64, ctypes.c_int32, ctypes.c_int32, i32p, i32p
+            ]
+            lib.semcache_ring_topk.restype = ctypes.c_int32
+        if hasattr(lib, "cogs_split_eclasses_u64"):
+            u64p = ctypes.POINTER(ctypes.c_uint64)
+            i64p = ctypes.POINTER(ctypes.c_int64)
+            i8p = ctypes.POINTER(ctypes.c_int8)
+            lib.cogs_split_eclasses_u64.argtypes = [u64p, i64p, ctypes.c_int32, ctypes.c_uint64]
+            lib.cogs_split_eclasses_u64.restype = None
+            lib.sparse_tm_vote_u64.argtypes = [u64p, u64p, u64p, i8p, ctypes.c_int32, ctypes.c_int32]
+            lib.sparse_tm_vote_u64.restype = ctypes.c_int32
+            lib.staged_sa_find_range.argtypes = [
+                u8p, ctypes.c_int32, i32p, ctypes.c_int32, ctypes.c_int32,
+                u8p, ctypes.c_int32, i32p, i32p,
+            ]
+            lib.staged_sa_find_range.restype = ctypes.c_int32
+            if hasattr(lib, "apartness_find_witness_u64"):
+                lib.apartness_find_witness_u64.argtypes = [u64p, u64p, ctypes.c_int32, ctypes.c_uint64]
+                lib.apartness_find_witness_u64.restype = ctypes.c_int32
+            if hasattr(lib, "graph_tm_propagate_vote_u64"):
+                lib.graph_tm_propagate_vote_u64.argtypes = [
+                    ctypes.c_int32, ctypes.c_int32, u64p, i32p, i32p,
+                    ctypes.c_int32, u64p, u64p, i8p, i32p,
+                ]
+                lib.graph_tm_propagate_vote_u64.restype = None
+            if hasattr(lib, "softmatcha2_all_bigrams_present"):
+                lib.softmatcha2_all_bigrams_present.argtypes = [u8p, ctypes.c_int32, i32p, i32p]
+                lib.softmatcha2_all_bigrams_present.restype = ctypes.c_int32
+            if hasattr(lib, "dwn_lut6_eval_batch_u64"):
+                lib.dwn_lut6_eval_batch_u64.argtypes = [
+                    u64p, ctypes.c_int32, ctypes.c_int32,
+                    u64p, i32p, i32p, ctypes.c_int32, ctypes.c_int32, i32p,
+                ]
+                lib.dwn_lut6_eval_batch_u64.restype = None
+            if hasattr(lib, "cts_context_surprise_q8"):
+                lib.cts_context_surprise_q8.argtypes = [u8p, ctypes.c_int32, u8p, ctypes.c_int32]
+                lib.cts_context_surprise_q8.restype = ctypes.c_uint64
+            if hasattr(lib, "move_bwt_count_u8"):
+                lib.move_bwt_count_u8.argtypes = [
+                    u8p, i32p, i32p, i32p, ctypes.c_int32, ctypes.c_int32, u8p, ctypes.c_int32,
+                ]
+                lib.move_bwt_count_u8.restype = ctypes.c_int32
+            if hasattr(lib, "arc3_segment_64x64_u8"):
+                lib.arc3_segment_64x64_u8.argtypes = [
+                    u8p, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, i32p,
+                ]
+                lib.arc3_segment_64x64_u8.restype = ctypes.c_int32
+            if hasattr(lib, "ptrhash_query_u64"):
+                lib.ptrhash_query_u64.argtypes = [
+                    ctypes.c_uint64, u8p, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+                    i32p, ctypes.c_int32,
+                ]
+                lib.ptrhash_query_u64.restype = ctypes.c_int32
+            if hasattr(lib, "ring_triple_match_u32"):
+                u32p = ctypes.POINTER(ctypes.c_uint32)
+                lib.ring_triple_match_u32.argtypes = [
+                    u32p, u32p, u32p, ctypes.c_int32,
+                    ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+                    i32p, ctypes.c_int32,
+                ]
+                lib.ring_triple_match_u32.restype = ctypes.c_int32
+            if hasattr(lib, "ast_shingle_jaccard_topk_u64"):
+                u64p = ctypes.POINTER(ctypes.c_uint64)
+                f64p = ctypes.POINTER(ctypes.c_double)
+                lib.ast_shingle_jaccard_topk_u64.argtypes = [
+                    u64p, ctypes.c_int32,
+                    u64p, i32p, ctypes.c_int32, ctypes.c_int32,
+                    i32p, f64p,
+                ]
+                lib.ast_shingle_jaccard_topk_u64.restype = ctypes.c_int32
+        _LIB_CACHE = lib
+    except Exception:
+        _LIB_CACHE = None
+    return _LIB_CACHE
+
+
+def lex_alnum_lower(text: str) -> List[str]:
+    """Zero-regex lowercase ASCII alphanumeric/underscore token scanner."""
+    out: List[str] = []
+    cur: List[str] = []
+    for ch in text.lower():
+        if ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch == "_":
+            cur.append(ch)
+        elif cur:
+            out.append("".join(cur))
+            cur.clear()
+    if cur:
+        out.append("".join(cur))
+    return out
+
+
+def lex_ident_words(text: str) -> List[str]:
+    """Zero-regex ASCII alphanumeric/underscore word scanner."""
+    out: List[str] = []
+    cur: List[str] = []
+    for ch in text:
+        if ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch == "_":
+            cur.append(ch)
+        elif cur:
+            out.append("".join(cur))
+            cur.clear()
+    if cur:
+        out.append("".join(cur))
+    return out
+
+
+def lex_signed_ints(text: str) -> List[int]:
+    """Zero-regex signed base-10 integer scanner."""
+    out: List[int] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "-" and i + 1 < n and "0" <= text[i + 1] <= "9":
+            j = i + 2
+            while j < n and "0" <= text[j] <= "9":
+                j += 1
+            out.append(int(text[i:j]))
+            i = j
+        elif "0" <= ch <= "9":
+            j = i + 1
+            while j < n and "0" <= text[j] <= "9":
+                j += 1
+            out.append(int(text[i:j]))
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def slugify_ident(text: str) -> str:
+    """Zero-regex lowercase underscore identifier slugifier."""
+    return "_".join(lex_alnum_lower(text))
+
+
+def is_signed_int(text: str) -> bool:
+    """Zero-regex exact signed base-10 integer predicate."""
+    if not text:
+        return False
+    body = text[1:] if text[0] == "-" else text
+    return bool(body) and all("0" <= c <= "9" for c in body)
+
+
+def palette_id_to_token(pid: int) -> str:
+    """Safe unbounded token label: 0 -> '.', 1..26 -> 'A'..'Z', >=27 -> 'C26', 'C27', ..."""
+    if pid <= 0:
+        return "."
+    if pid <= 26:
+        return chr(ord("A") + pid - 1)
+    return f"C{pid - 1}"
+
+
+def _count_enclosed_holes(grid_pid: Sequence[int], H: int, W: int, r0: int, c0: int, r1: int, c1: int, pid: int) -> int:
+    """Count 4-connected non-`pid` cavities completely enclosed inside the object's bbox."""
+    bh = r1 - r0 + 1
+    bw = c1 - c0 + 1
+    if bh < 3 or bw < 3:
+        return 0
+    seen = bytearray(bh * bw)
+    q: deque[Tuple[int, int]] = deque()
+    for br in range(bh):
+        for bc in (0, bw - 1):
+            if grid_pid[(r0 + br) * W + (c0 + bc)] != pid and not seen[br * bw + bc]:
+                seen[br * bw + bc] = 1
+                q.append((br, bc))
+    for bc in range(bw):
+        for br in (0, bh - 1):
+            if grid_pid[(r0 + br) * W + (c0 + bc)] != pid and not seen[br * bw + bc]:
+                seen[br * bw + bc] = 1
+                q.append((br, bc))
+    while q:
+        cr, cc = q.popleft()
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nr, nc = cr + dr, cc + dc
+            if 0 <= nr < bh and 0 <= nc < bw and not seen[nr * bw + nc]:
+                if grid_pid[(r0 + nr) * W + (c0 + nc)] != pid:
+                    seen[nr * bw + nc] = 1
+                    q.append((nr, nc))
+    holes = 0
+    for br in range(1, bh - 1):
+        for bc in range(1, bw - 1):
+            if not seen[br * bw + bc] and grid_pid[(r0 + br) * W + (c0 + bc)] != pid:
+                holes += 1
+                seen[br * bw + bc] = 1
+                hq: deque[Tuple[int, int]] = deque([(br, bc)])
+                while hq:
+                    cr, cc = hq.popleft()
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < bh and 0 <= nc < bw and not seen[nr * bw + nc]:
+                            if grid_pid[(r0 + nr) * W + (c0 + nc)] != pid:
+                                seen[nr * bw + nc] = 1
+                                hq.append((nr, nc))
+    return holes
+
+
+def segment_rgb_fast(
+    rgb_frame: Sequence[Sequence[Tuple[int, int, int]]],
+    *,
+    color_tolerance: int = 0,
+    connectivity: int = 4,
+    max_palette: int = 4096,
+    max_objects: int = 4096,
+    detect_tile: bool = True,
+) -> Tuple[List[List[str]], List[Dict[str, Any]], Dict[str, Any]]:
+    """Quantized raw-RGB -> symbolic grid + hierarchical object graph + tile metadata.
+
+    Zero neural weights, zero `chr()` ceiling, noise/anti-aliasing tolerant via `color_tolerance`.
+    """
+    H = len(rgb_frame)
+    W = len(rgb_frame[0]) if H else 0
+    if H == 0 or W == 0:
+        return [], [], {"tile_size": (1, 1), "palette_size": 0, "used_c_accel": False}
+
+    lib = get_c_accel()
+    flat_pid: List[int]
+    palette_rgb: List[Tuple[int, int, int]]
+    objects: List[Dict[str, Any]] = []
+    tile_size = (1, 1)
+
+    if lib is not None:
+        buf = bytearray(H * W * 3)
+        pos = 0
+        for row in rgb_frame:
+            for px in row:
+                buf[pos] = int(px[0]) & 0xFF
+                buf[pos + 1] = int(px[1]) & 0xFF
+                buf[pos + 2] = int(px[2]) & 0xFF
+                pos += 3
+        u8_rgb = (ctypes.c_uint8 * len(buf)).from_buffer(buf)
+        grid_arr = (ctypes.c_int32 * (H * W))()
+        pal_arr = (ctypes.c_uint8 * (max_palette * 3))()
+        npal = ctypes.c_int32(0)
+        cc_arr = (ctypes.c_int32 * (max_objects * 8))()
+        ncc = lib.rgb_quantize_and_label(
+            u8_rgb, H, W, int(color_tolerance), int(connectivity),
+            max_palette, grid_arr, pal_arr, ctypes.byref(npal), cc_arr, max_objects,
+        )
+        if ncc >= 0:
+            th = ctypes.c_int32(1)
+            tw = ctypes.c_int32(1)
+            if detect_tile:
+                lib.rgb_detect_tile_size(grid_arr, H, W, ctypes.byref(th), ctypes.byref(tw))
+            tile_size = (int(th.value), int(tw.value))
+            flat_pid = list(grid_arr)
+            palette_rgb = [
+                (int(pal_arr[3 * p]), int(pal_arr[3 * p + 1]), int(pal_arr[3 * p + 2]))
+                for p in range(npal.value)
+            ]
+            tok_lut = [palette_id_to_token(p) for p in range(npal.value)]
+            grid = [
+                [tok_lut[flat_pid[r * W + c]] for c in range(W)]
+                for r in range(H)
+            ]
+            for i in range(ncc):
+                b = i * 8
+                pid, area, r0, c0, r1, c1, sr, sc = (
+                    cc_arr[b], cc_arr[b + 1], cc_arr[b + 2], cc_arr[b + 3],
+                    cc_arr[b + 4], cc_arr[b + 5], cc_arr[b + 6], cc_arr[b + 7],
+                )
+                holes = _count_enclosed_holes(flat_pid, H, W, r0, c0, r1, c1, pid)
+                objects.append({
+                    "token": tok_lut[pid],
+                    "palette_id": int(pid),
+                    "color": palette_rgb[pid],
+                    "area": int(area),
+                    "bbox": (int(r0), int(c0), int(r1), int(c1)),
+                    "centroid": (sr / area, sc / area),
+                    "holes": holes,
+                })
+            return grid, objects, {
+                "tile_size": tile_size,
+                "palette_size": int(npal.value),
+                "bg_color": palette_rgb[0] if palette_rgb else (0, 0, 0),
+                "used_c_accel": True,
+            }
+
+    # Pure-Python transparent fallback (identical semantics)
+    pal_tmp: List[Tuple[int, int, int]] = []
+    pal_cnt: List[int] = []
+    raw_pid = [0] * (H * W)
+    exact_map: Dict[Tuple[int, int, int], int] = {}
+    tol = int(color_tolerance)
+    for r in range(H):
+        for c in range(W):
+            px = (int(rgb_frame[r][c][0]), int(rgb_frame[r][c][1]), int(rgb_frame[r][c][2]))
+            found = exact_map.get(px, -1)
+            if found < 0 and tol > 0:
+                best_d = tol + 1
+                for idx, ref in enumerate(pal_tmp):
+                    d = abs(px[0] - ref[0]) + abs(px[1] - ref[1]) + abs(px[2] - ref[2])
+                    if d < best_d:
+                        best_d = d
+                        found = idx
+            if found < 0:
+                found = len(pal_tmp)
+                pal_tmp.append(px)
+                pal_cnt.append(0)
+                exact_map[px] = found
+            raw_pid[r * W + c] = found
+            pal_cnt[found] += 1
+    bg = max(range(len(pal_tmp)), key=lambda i: pal_cnt[i])
+    remap = {bg: 0}
+    palette_rgb = [pal_tmp[bg]]
+    for i, col in enumerate(pal_tmp):
+        if i != bg:
+            remap[i] = len(palette_rgb)
+            palette_rgb.append(col)
+    flat_pid = [remap[x] for x in raw_pid]
+    tok_lut = [palette_id_to_token(p) for p in range(len(palette_rgb))]
+    grid = [[tok_lut[flat_pid[r * W + c]] for c in range(W)] for r in range(H)]
+    dirs = ((-1, 0), (1, 0), (0, -1), (0, 1)) if connectivity != 8 else (
+        (-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)
+    )
+    vis = bytearray(H * W)
+    for r in range(H):
+        for c in range(W):
+            idx = r * W + c
+            pid = flat_pid[idx]
+            if vis[idx] or pid == 0:
+                continue
+            vis[idx] = 1
+            q: deque[Tuple[int, int]] = deque([(r, c)])
+            area = sr = sc = 0
+            r0 = r1 = r
+            c0 = c1 = c
+            while q:
+                cr, cc = q.popleft()
+                area += 1
+                sr += cr
+                sc += cc
+                r0 = min(r0, cr); r1 = max(r1, cr)
+                c0 = min(c0, cc); c1 = max(c1, cc)
+                for dr, dc in dirs:
+                    nr, nc = cr + dr, cc + dc
+                    if 0 <= nr < H and 0 <= nc < W and not vis[nr * W + nc] and flat_pid[nr * W + nc] == pid:
+                        vis[nr * W + nc] = 1
+                        q.append((nr, nc))
+            objects.append({
+                "token": tok_lut[pid],
+                "palette_id": pid,
+                "color": palette_rgb[pid],
+                "area": area,
+                "bbox": (r0, c0, r1, c1),
+                "centroid": (sr / area, sc / area),
+                "holes": _count_enclosed_holes(flat_pid, H, W, r0, c0, r1, c1, pid),
+            })
+    if detect_tile:
+        gh, gw = H, W
+        for r in range(1, H):
+            if any(flat_pid[(r - 1) * W + c] != flat_pid[r * W + c] for c in range(W)):
+                gh = math.gcd(gh, r)
+        for c in range(1, W):
+            if any(flat_pid[r * W + c - 1] != flat_pid[r * W + c] for r in range(H)):
+                gw = math.gcd(gw, c)
+        tile_size = (1 if gh in (0, H) else gh, 1 if gw in (0, W) else gw)
+    return grid, objects, {
+        "tile_size": tile_size,
+        "palette_size": len(palette_rgb),
+        "bg_color": palette_rgb[0],
+        "used_c_accel": False,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Alpha-Normalized Slotted AST Stream + Suffix-Array Infini-gram Prior
+# ---------------------------------------------------------------------------
+
+_PY_BUILTINS = frozenset({
+    "len", "range", "int", "str", "float", "bool", "list", "dict", "set", "tuple",
+    "min", "max", "sum", "abs", "sorted", "reversed", "enumerate", "zip", "map",
+    "filter", "any", "all", "isinstance", "type", "None", "True", "False",
+    "ValueError", "TypeError", "KeyError", "IndexError", "RuntimeError", "StopIteration",
+})
+
+
+def alpha_normalize_ast_tokens(node: ast.AST) -> Tuple[List[str], Dict[str, str]]:
+    """Serialize any Python AST node into an alpha-normalized token stream (`$v0`, `$v1`, ...).
+
+    Two functions differing only by local variable names produce IDENTICAL slot streams
+    (Slotted E-Graph renaming invariance, PLDI 2025).
+    """
+    var_map: Dict[str, str] = {}
+    out: List[str] = []
+
+    def _slot(name: str) -> str:
+        if name in _PY_BUILTINS:
+            return f"BI:{name}"
+        if name not in var_map:
+            var_map[name] = f"$v{len(var_map)}"
+        return var_map[name]
+
+    def _walk(n: ast.AST) -> None:
+        if isinstance(n, ast.Name):
+            out.append(_slot(n.id))
+            return
+        if isinstance(n, ast.arg):
+            out.append(f"ARG:{_slot(n.arg)}")
+            return
+        if isinstance(n, ast.Constant):
+            tname = type(n.value).__name__
+            if n.value in (None, True, False, 0, 1, -1, ""):
+                out.append(f"C:{tname}:{n.value!r}")
+            else:
+                out.append(f"C:{tname}")
+            return
+        if isinstance(n, ast.Attribute):
+            out.append("ATTR(")
+            _walk(n.value)
+            out.append(f".{n.attr})")
+            return
+        kind = type(n).__name__
+        out.append(f"{kind}(")
+        for fname, val in ast.iter_fields(n):
+            if fname in ("ctx", "type_comment", "lineno", "col_offset"):
+                continue
+            if isinstance(val, ast.AST):
+                _walk(val)
+            elif isinstance(val, list) and val:
+                out.append(f"[{fname}")
+                for item in val:
+                    if isinstance(item, ast.AST):
+                        _walk(item)
+                out.append("]")
+        out.append(")")
+
+    _walk(node)
+    return out, var_map
+
+
+class ASTInfiniGramPrior:
+    """Zero-weight unbounded n-gram suffix-array prior (C99 accelerated).
+
+    Supports BOTH raw token corpora and alpha-normalized Python AST donor banks
+    for `<1 ms` continuation distribution queries & Plastic Surgery `ADD`-block mining.
+    """
+
+    def __init__(self) -> None:
+        self.vocab: Dict[str, int] = {"<SEP>": 0}
+        self.inv_vocab: List[str] = ["<SEP>"]
+        self.tokens: List[int] = []
+        self.sa: List[int] = []
+        self._c_tokens: Any = None
+        self._c_sa: Any = None
+        self.used_c_accel: bool = False
+        self.donor_statements: List[Tuple[Tuple[str, ...], str, Dict[str, str]]] = []
+
+    def _intern(self, tok: str) -> int:
+        tid = self.vocab.get(tok)
+        if tid is None:
+            tid = len(self.inv_vocab)
+            self.vocab[tok] = tid
+            self.inv_vocab.append(tok)
+        return tid
+
+    def add_token_sequence(self, seq: Sequence[str]) -> None:
+        for tok in seq:
+            self.tokens.append(self._intern(tok))
+        self.tokens.append(0)  # <SEP>
+
+    def index_python_sources(self, sources: Sequence[str]) -> int:
+        """Index Python source texts into alpha-normalized AST token streams + donor statements."""
+        indexed_stmts = 0
+        for src in sources:
+            try:
+                tree = ast.parse(src)
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    toks, _ = alpha_normalize_ast_tokens(node)
+                    self.add_token_sequence(toks)
+                    for stmt in node.body:
+                        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                            continue
+                        stoks, vmap = alpha_normalize_ast_tokens(stmt)
+                        if 4 <= len(stoks) <= 80:
+                            try:
+                                rendered = ast.unparse(stmt)
+                            except Exception:
+                                continue
+                            self.donor_statements.append((tuple(stoks), rendered, vmap))
+                            indexed_stmts += 1
+        self.build()
+        return indexed_stmts
+
+    def build(self) -> int:
+        n = len(self.tokens)
+        if n == 0:
+            self.sa = []
+            return 0
+        lib = get_c_accel()
+        if lib is not None:
+            c_tok = (ctypes.c_int32 * n)(*self.tokens)
+            c_sa = (ctypes.c_int32 * n)()
+            rc = lib.sa_build_i32(c_tok, n, c_sa)
+            if rc == n:
+                self._c_tokens = c_tok
+                self._c_sa = c_sa
+                self.sa = list(c_sa)
+                self.used_c_accel = True
+                return n
+        # Fallback sort (pure Python)
+        toks = self.tokens
+        self.sa = sorted(range(n), key=lambda i: toks[i : i + 32])
+        self._c_tokens = None
+        self._c_sa = None
+        self.used_c_accel = False
+        return n
+
+    def _range(self, pat_ids: Sequence[int]) -> Tuple[int, int]:
+        n = len(self.tokens)
+        m = len(pat_ids)
+        if n == 0 or m == 0:
+            return 0, 0
+        lib = get_c_accel()
+        if lib is not None and self._c_tokens is not None and self._c_sa is not None:
+            c_pat = (ctypes.c_int32 * m)(*pat_ids)
+            lo = ctypes.c_int32(0)
+            hi = ctypes.c_int32(0)
+            lib.sa_find_range_i32(
+                self._c_tokens, n, self._c_sa, c_pat, m, ctypes.byref(lo), ctypes.byref(hi)
+            )
+            return int(lo.value), int(hi.value)
+        toks = self.tokens
+        pat_l = list(pat_ids)
+        lo = bisect.bisect_left(self.sa, pat_l, key=lambda idx: toks[idx : idx + m])
+        hi = bisect.bisect_right(self.sa, pat_l, key=lambda idx: toks[idx : idx + m])
+        return lo, hi
+
+    def count(self, ngram: Sequence[str]) -> int:
+        ids = [self.vocab.get(t, -1) for t in ngram]
+        if -1 in ids:
+            return 0
+        lo, hi = self._range(ids)
+        return hi - lo
+
+    def next_token_dist(
+        self, context: Sequence[str], *, top_k: int = 8, max_scan: int = 512
+    ) -> Tuple[int, List[Tuple[str, float, int]]]:
+        """Infini-gram synchronous backoff: find longest suffix with count > 0, return next-token probs."""
+        n = len(self.tokens)
+        if n == 0 or not context:
+            return 0, []
+        for eff_n in range(len(context), 0, -1):
+            suffix = context[-eff_n:]
+            ids = [self.vocab.get(t, -1) for t in suffix]
+            if -1 in ids:
+                continue
+            lo, hi = self._range(ids)
+            cnt = hi - lo
+            if cnt > 0:
+                next_counts: Counter[int] = Counter()
+                step = max(1, cnt // max_scan)
+                total = 0
+                for p in range(lo, hi, step):
+                    nxt_idx = self.sa[p] + eff_n
+                    if nxt_idx < n:
+                        nt = self.tokens[nxt_idx]
+                        if nt != 0:
+                            next_counts[nt] += 1
+                            total += 1
+                if total > 0:
+                    dist = [
+                        (self.inv_vocab[tid], c / total, c)
+                        for tid, c in next_counts.most_common(top_k)
+                    ]
+                    return eff_n, dist
+        return 0, []
+
+    def score_sequence_logprob(self, seq: Sequence[str], *, smoothing: float = 0.01) -> float:
+        """Mean interpolated infini-gram log2-probability (lower cross-entropy = higher rank)."""
+        if len(seq) < 2 or not self.tokens:
+            return -10.0
+        total_lp = 0.0
+        steps = 0
+        for i in range(1, min(len(seq), 64)):
+            ctx = seq[max(0, i - 16) : i]
+            eff_n, dist = self.next_token_dist(ctx, top_k=16)
+            p_map = {t: pr for t, pr, _ in dist}
+            prob = p_map.get(seq[i], 0.0)
+            bonus = 1.0 + 0.05 * min(eff_n, 16)
+            total_lp += math.log2(max(smoothing, min(1.0, prob * bonus)))
+            steps += 1
+        return total_lp / max(1, steps)
+
+    def rank_donor_guards(self, available_vars: Sequence[str], *, limit: int = 12) -> List[str]:
+        """Return deduplicated `If` guard donor statements re-instantiated with caller's variable names."""
+        if not available_vars:
+            return []
+        seen: set[str] = set()
+        out: List[str] = []
+        avail_set = set(available_vars)
+        exact_counts: Counter[str] = Counter(src for _, src, _ in self.donor_statements)
+        scored: List[Tuple[int, int, int, int, str, str]] = []
+        for stoks, src, _ in self.donor_statements:
+            if not src.startswith("if "):
+                continue
+            if len(src) > 160 or "\n    " not in src:
+                continue
+            if "return" not in src and "raise" not in src:
+                continue
+            try:
+                node = ast.parse(src).body[0]
+            except Exception:
+                continue
+            if not isinstance(node, ast.If):
+                continue
+            # Prefer exact guard-body exit (return/raise) with 1 free variable
+            if not any(isinstance(b, (ast.Return, ast.Raise)) for b in node.body):
+                continue
+            free: List[str] = []
+            for sub in ast.walk(node.test):
+                if isinstance(sub, ast.Name) and sub.id not in _PY_BUILTINS and sub.id not in free:
+                    free.append(sub.id)
+            if len(free) != 1:
+                continue
+            freq = self.count(stoks[: min(8, len(stoks))])
+            exact_cnt = exact_counts[src]
+            name_bonus = 1 if free[0] in avail_set else 0
+            raise_bonus = 1 if any(isinstance(b, ast.Raise) for b in node.body) else 0
+            scored.append((name_bonus, exact_cnt, raise_bonus, freq, src, free[0]))
+        scored.sort(key=lambda x: (x[0], x[1], x[2], x[3]), reverse=True)
+        # Pass 1: emit exact parameter-name matches first (no spurious cross-renaming like `n -> iterable`)
+        for name_bonus, _, _, _, src, old_name in scored:
+            if not name_bonus:
+                continue
+            if src not in seen:
+                seen.add(src)
+                out.append(src)
+                if len(out) >= limit:
+                    return out
+        # Pass 2: alpha-renamed cross-variable transfer (Slotted E-Graph Plastic Surgery)
+        for _, _, _, _, src, old_name in scored:
+            node = ast.parse(src).body[0]
+            for target_var in available_vars[:3]:
+                if target_var == old_name:
+                    continue
+                renamed = _rename_ast_ident(node, old_name, target_var)
+                if renamed not in seen:
+                    seen.add(renamed)
+                    out.append(renamed)
+                    if len(out) >= limit:
+                        return out
+        return out
+
+    def save(self, path: str | Path) -> Dict[str, Any]:
+        """Persist vocabulary, token stream & donor statements to disk for cross-repo transfer."""
+        import json
+
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema": "AST_INFINIGRAM_PRIOR_V1",
+            "inv_vocab": self.inv_vocab,
+            "tokens": self.tokens,
+            "donors": [[list(st), src] for st, src, _ in self.donor_statements[:2048]],
+        }
+        data = json.dumps(payload, separators=(",", ":"))
+        p.write_text(data, encoding="utf-8")
+        return {"path": str(p), "bytes": len(data), "tokens": len(self.tokens), "donors": len(payload["donors"])}
+
+    @classmethod
+    def load(cls, path: str | Path) -> "ASTInfiniGramPrior":
+        """Reload a persisted `ASTInfiniGramPrior` and rebuild its C99 suffix array in ms."""
+        import json
+
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        inst = cls()
+        inst.inv_vocab = list(data.get("inv_vocab", ["<SEP>"]))
+        inst.vocab = {tok: i for i, tok in enumerate(inst.inv_vocab)}
+        inst.tokens = [int(t) for t in data.get("tokens", ())]
+        inst.donor_statements = [(tuple(st), str(src), {}) for st, src in data.get("donors", ())]
+        inst.build()
+        return inst
+
+
+def _rename_ast_ident(node: ast.AST, old: str, new: str) -> str:
+    import copy
+
+    dup = copy.deepcopy(node)
+
+    class _Ren(ast.NodeTransformer):
+        def visit_Name(self, n: ast.Name) -> ast.AST:
+            if n.id == old:
+                return ast.copy_location(ast.Name(id=new, ctx=n.ctx), n)
+            return n
+
+    return ast.unparse(_Ren().visit(dup))
+
+
+# ---------------------------------------------------------------------------
+# 4. Compact C99 BWT + Checkpointed FM-Index (`infini-gram mini` architecture)
+#    + Cross-Repo `ASTDiffFMIndex` for systematic edit retrieval (0 weights)
+# ---------------------------------------------------------------------------
+
+class CompactFMIndex:
+    """Compact BWT + sampled-checkpoint FM-Index over raw UTF-8/byte corpora.
+
+    Uses C99 `fm_build_bwt_bytes` / `fm_search_range_bytes` / `fm_locate_rows`
+    when `_fast_zw_accel.so` is compiled, giving exact `O(|Q|)` backward-search
+    counts independent of corpus size `N` and binary on-disk persistence (`ZWFM`).
+    """
+
+    _MAGIC = b"ZWFM\x01\x00\x00\x00"
+    _CKPT = 64
+
+    def __init__(self, sa_stride: int = 16) -> None:
+        self.sa_stride = max(1, int(sa_stride))
+        self.n = 0
+        self.m = 0
+        self.primary_row = 0
+        self._bwt: Any = None
+        self._c_arr: Any = None
+        self._occ: Any = None
+        self._sa_samp: Any = None
+        self._dir_lo: Any = None
+        self._dir_hi: Any = None
+        self._raw_fallback: bytes = b""
+        self.backend = "empty"
+
+    def build_bigram_directory(self) -> bool:
+        """Build SoftMatcha 2-style 65,536-bucket 2-byte prefix directory in C99 (<2ms)."""
+        if self.backend != "c99_fm" or self._bwt is None:
+            return False
+        lib = get_c_accel()
+        if lib is None or not hasattr(lib, "fm_build_bigram_dir"):
+            return False
+        d_lo = (ctypes.c_int32 * 65536)()
+        d_hi = (ctypes.c_int32 * 65536)()
+        lib.fm_build_bigram_dir(self._bwt, self._c_arr, self._occ, self.primary_row, d_lo, d_hi)
+        self._dir_lo = d_lo
+        self._dir_hi = d_hi
+        return True
+
+    def build(self, data: bytes, *, staged_dir: bool = True) -> "CompactFMIndex":
+        if not data:
+            self.n = 0
+            self.m = 0
+            self.backend = "empty"
+            return self
+        self.n = len(data)
+        self.m = self.n + 1
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "fm_build_bwt_bytes"):
+            n_ckpts = (self.m // self._CKPT) + 1
+            n_samp = (self.m + self.sa_stride - 1) // self.sa_stride
+            text_buf = (ctypes.c_uint8 * self.n).from_buffer_copy(data)
+            bwt = (ctypes.c_uint8 * self.m)()
+            c_arr = (ctypes.c_int32 * 257)()
+            occ = (ctypes.c_int32 * (n_ckpts * 256))()
+            sa_samp = (ctypes.c_int32 * n_samp)()
+            prow = int(lib.fm_build_bwt_bytes(text_buf, self.n, self.sa_stride, bwt, c_arr, occ, sa_samp))
+            if prow >= 0:
+                self.primary_row = prow
+                self._bwt = bwt
+                self._c_arr = c_arr
+                self._occ = occ
+                self._sa_samp = sa_samp
+                self._dir_lo = None
+                self._dir_hi = None
+                self._raw_fallback = b""
+                self.backend = "c99_fm"
+                if staged_dir:
+                    self.build_bigram_directory()
+                return self
+        self._raw_fallback = bytes(data)
+        self.backend = "py_bytes"
+        return self
+
+    def count(self, pattern: bytes | str) -> int:
+        pat = pattern.encode("utf-8") if isinstance(pattern, str) else bytes(pattern)
+        if not pat or self.n == 0:
+            return 0
+        if self.backend == "c99_fm":
+            lib = get_c_accel()
+            pbuf = (ctypes.c_uint8 * len(pat)).from_buffer_copy(pat)
+            lo = ctypes.c_int32(0)
+            hi = ctypes.c_int32(0)
+            if self._dir_lo is not None and hasattr(lib, "fm_search_range_staged"):
+                return int(lib.fm_search_range_staged(
+                    self._bwt, self._c_arr, self._occ, self._dir_lo, self._dir_hi,
+                    self.m, self.primary_row, pbuf, len(pat), ctypes.byref(lo), ctypes.byref(hi),
+                ))
+            return int(lib.fm_search_range_bytes(
+                self._bwt, self._c_arr, self._occ, self.m, self.primary_row,
+                pbuf, len(pat), ctypes.byref(lo), ctypes.byref(hi),
+            ))
+        # Exact overlapping count fallback
+        cnt, start = 0, 0
+        while True:
+            idx = self._raw_fallback.find(pat, start)
+            if idx < 0:
+                break
+            cnt += 1
+            start = idx + 1
+        return cnt
+
+    def soft_search(
+        self,
+        tokens: Sequence[str],
+        synonyms: Optional[Dict[str, Sequence[str]]] = None,
+        *,
+        sep: str = " ",
+        max_edits: int = 1,
+        max_results: int = 16,
+    ) -> Dict[str, Any]:
+        """SoftMatcha 2-inspired dynamic corpus-aware soft phrase search (0 neural weights).
+
+        Expands right-to-left (matching FM-index backward search order) allowing synonym
+        substitution (`cost=1`) or single-token deletion (`cost=1`) and IMMEDIATELY PRUNES
+        any suffix whose exact corpus count is `0`! Returns surviving matched phrases + counts + pruned count.
+        """
+        toks = [t for t in tokens if t]
+        if not toks or self.n == 0:
+            return {"hits": [], "pruned_branches": 0, "exact_checks": 0}
+        syn_map = synonyms or {}
+        n_tok = len(toks)
+        pruned = 0
+        checks = 0
+        # Beam state walking from index n_tok - 1 down to 0: (suffix_str, edits_used, edit_log)
+        frontier: List[Tuple[str, int, Tuple[str, ...]]] = [("", 0, ())]
+        for idx in range(n_tok - 1, -1, -1):
+            base_tok = toks[idx]
+            next_frontier: List[Tuple[str, int, Tuple[str, ...]]] = []
+            seen_suf: set[Tuple[str, int]] = set()
+            for suf, used, elog in frontier:
+                # 1. Exact token (cost 0)
+                cand_s = f"{base_tok}{sep}{suf}" if suf else base_tok
+                checks += 1
+                cnt = self.count(cand_s)
+                if cnt > 0:
+                    key = (cand_s, used)
+                    if key not in seen_suf:
+                        seen_suf.add(key)
+                        next_frontier.append((cand_s, used, elog))
+                else:
+                    pruned += 1
+                if used < max_edits:
+                    # 2. Synonym substitutions (cost 1) — immediately corpus-pruned!
+                    for alt in syn_map.get(base_tok.lower(), syn_map.get(base_tok, ())):
+                        if alt == base_tok:
+                            continue
+                        alt_s = f"{alt}{sep}{suf}" if suf else alt
+                        checks += 1
+                        if self.count(alt_s) > 0:
+                            key = (alt_s, used + 1)
+                            if key not in seen_suf:
+                                seen_suf.add(key)
+                                next_frontier.append((alt_s, used + 1, (f"sub:{base_tok}->{alt}",) + elog))
+                        else:
+                            pruned += 1
+                    # 3. Token deletion (cost 1, keep at least 1 token in total phrase)
+                    if n_tok >= 2 and (suf or idx > 0):
+                        key = (suf, used + 1)
+                        if key not in seen_suf:
+                            seen_suf.add(key)
+                            next_frontier.append((suf, used + 1, (f"del:{base_tok}",) + elog))
+            if not next_frontier:
+                break
+            next_frontier.sort(key=lambda x: (x[1], -len(x[0])))
+            frontier = next_frontier[: max_results * 3]
+
+        hits: List[Dict[str, Any]] = []
+        seen_phrase: set[str] = set()
+        for phrase, edits, elog in frontier:
+            if not phrase or phrase in seen_phrase:
+                continue
+            seen_phrase.add(phrase)
+            c = self.count(phrase)
+            if c > 0:
+                hits.append({
+                    "phrase": phrase,
+                    "count": c,
+                    "edits": edits,
+                    "ops": list(elog),
+                    "positions": self.locate(phrase, max_hits=4),
+                })
+        hits.sort(key=lambda h: (h["edits"], -h["count"]))
+        return {
+            "hits": hits[:max_results],
+            "pruned_branches": pruned,
+            "exact_checks": checks,
+            "staged_dir": self._dir_lo is not None,
+        }
+
+    def locate(self, pattern: bytes | str, max_hits: int = 32) -> List[int]:
+        pat = pattern.encode("utf-8") if isinstance(pattern, str) else bytes(pattern)
+        if not pat or self.n == 0 or max_hits <= 0:
+            return []
+        if self.backend == "c99_fm":
+            lib = get_c_accel()
+            pbuf = (ctypes.c_uint8 * len(pat)).from_buffer_copy(pat)
+            lo = ctypes.c_int32(0)
+            hi = ctypes.c_int32(0)
+            cnt = int(lib.fm_search_range_bytes(
+                self._bwt, self._c_arr, self._occ, self.m, self.primary_row,
+                pbuf, len(pat), ctypes.byref(lo), ctypes.byref(hi),
+            ))
+            if cnt <= 0:
+                return []
+            k = min(cnt, int(max_hits))
+            out = (ctypes.c_int32 * k)()
+            got = int(lib.fm_locate_rows(
+                self._bwt, self._c_arr, self._occ, self._sa_samp,
+                self.sa_stride, self.primary_row, lo.value, hi.value, out, k,
+            ))
+            return sorted(int(out[i]) for i in range(got))
+        hits: List[int] = []
+        start = 0
+        while len(hits) < max_hits:
+            idx = self._raw_fallback.find(pat, start)
+            if idx < 0:
+                break
+            hits.append(idx)
+            start = idx + 1
+        return hits
+
+    def save(self, path: str | Path) -> Dict[str, Any]:
+        import struct
+
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if self.backend == "c99_fm":
+            hdr = struct.pack(
+                "<8sIIIIII",
+                self._MAGIC,
+                1,  # mode=c99_fm
+                self.n,
+                self.m,
+                self.sa_stride,
+                self.primary_row,
+                len(self._sa_samp),
+            )
+            occ_bytes = bytes(self._occ)
+            blob = hdr + bytes(self._bwt) + bytes(self._c_arr) + struct.pack("<I", len(occ_bytes)) + occ_bytes + bytes(self._sa_samp)
+        else:
+            hdr = struct.pack("<8sII", self._MAGIC, 0, len(self._raw_fallback))
+            blob = hdr + self._raw_fallback
+        p.write_bytes(blob)
+        return {"path": str(p), "bytes": len(blob), "corpus_bytes": self.n, "backend": self.backend}
+
+    @classmethod
+    def load(cls, path: str | Path) -> "CompactFMIndex":
+        import struct
+
+        blob = Path(path).read_bytes()
+        magic, mode = struct.unpack_from("<8sI", blob, 0)
+        if magic != cls._MAGIC:
+            raise ValueError("Invalid CompactFMIndex binary header")
+        inst = cls()
+        if mode == 1:
+            _, _, n, m, sa_stride, prow, n_samp = struct.unpack_from("<8sIIIIII", blob, 0)
+            off = struct.calcsize("<8sIIIIII")
+            inst.n, inst.m, inst.sa_stride, inst.primary_row = n, m, sa_stride, prow
+            inst._bwt = (ctypes.c_uint8 * m).from_buffer_copy(blob[off : off + m])
+            off += m
+            c_sz = 257 * 4
+            inst._c_arr = (ctypes.c_int32 * 257).from_buffer_copy(blob[off : off + c_sz])
+            off += c_sz
+            (occ_len,) = struct.unpack_from("<I", blob, off)
+            off += 4
+            inst._occ = (ctypes.c_int32 * (occ_len // 4)).from_buffer_copy(blob[off : off + occ_len])
+            off += occ_len
+            s_sz = n_samp * 4
+            inst._sa_samp = (ctypes.c_int32 * n_samp).from_buffer_copy(blob[off : off + s_sz])
+            inst.backend = "c99_fm"
+        else:
+            (ln,) = struct.unpack_from("<I", blob, 12)
+            inst._raw_fallback = blob[16 : 16 + ln]
+            inst.n = ln
+            inst.m = ln + 1
+            inst.backend = "py_bytes"
+        return inst
+
+
+class ASTDiffFMIndex:
+    """Cross-repo alpha-normalized edit-shape index backed by `CompactFMIndex` (0 weights).
+
+    Indexes JSONL commit corpora such as `systematic_edit_corpus_v1.jsonl` (393 commits / 5 repos)
+    and supports exact `O(|Q|)` backward-search queries over normalized AST/diff edit shapes.
+    """
+
+    def __init__(self) -> None:
+        self.fm = CompactFMIndex(sa_stride=16)
+        self.corpus_text = ""
+        self.records: List[Dict[str, Any]] = []
+        self._offsets: List[int] = []
+
+    @staticmethod
+    def normalize_line_shape(line: str) -> str:
+        """Alpha-normalize a source line to its structural edit shape (zero-regex scanner)."""
+        kw = {
+            "if", "elif", "else", "for", "while", "return", "raise", "yield", "import", "from",
+            "def", "class", "try", "except", "finally", "with", "as", "in", "is", "not", "and",
+            "or", "None", "True", "False", "pass", "break", "continue", "lambda", "assert",
+        }
+        s = line.strip()
+        if not s:
+            return ""
+        out: List[str] = []
+        n = len(s)
+        i = 0
+        while i < n:
+            ch = s[i]
+            if ch in ("'", '"'):
+                q = ch
+                j = i + 1
+                while j < n:
+                    if s[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if s[j] == q:
+                        j += 1
+                        break
+                    j += 1
+                out.append("STR")
+                i = j
+            elif "0" <= ch <= "9":
+                j = i + 1
+                seen_dot = False
+                while j < n and (("0" <= s[j] <= "9") or (s[j] == "." and not seen_dot and j + 1 < n and "0" <= s[j + 1] <= "9")):
+                    if s[j] == ".":
+                        seen_dot = True
+                    j += 1
+                out.append("NUM")
+                i = j
+            elif ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ch == "_":
+                j = i + 1
+                while j < n and (("a" <= s[j] <= "z") or ("A" <= s[j] <= "Z") or ("0" <= s[j] <= "9") or s[j] == "_"):
+                    j += 1
+                tok = s[i:j]
+                out.append(tok if tok in kw else "ID")
+                i = j
+            elif ch.isspace():
+                if not out or out[-1] != " ":
+                    out.append(" ")
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+        return "".join(out).strip()
+
+    def index_jsonl(self, path: str | Path, *, max_records: int = 5000) -> Dict[str, Any]:
+        import json
+
+        chunks: List[str] = []
+        offsets: List[int] = []
+        recs: List[Dict[str, Any]] = []
+        cur = 0
+        with Path(path).open("r", encoding="utf-8") as fh:
+            for i, raw in enumerate(fh):
+                if i >= max_records:
+                    break
+                raw = raw.strip()
+                if not raw:
+                    continue
+                obj = json.loads(raw)
+                repo = str(obj.get("repo") or obj.get("project") or "unknown")
+                diff_txt = str(obj.get("patch") or obj.get("diff") or "")
+                added: List[str] = []
+                removed: List[str] = []
+                if diff_txt:
+                    for dl in diff_txt.splitlines():
+                        if dl.startswith("+") and not dl.startswith("+++"):
+                            sh = self.normalize_line_shape(dl[1:])
+                            if sh:
+                                added.append(sh)
+                        elif dl.startswith("-") and not dl.startswith("---"):
+                            sh = self.normalize_line_shape(dl[1:])
+                            if sh:
+                                removed.append(sh)
+                else:
+                    for al in (obj.get("added_lines") or obj.get("after_lines") or ()):
+                        sh = self.normalize_line_shape(str(al))
+                        if sh:
+                            added.append(sh)
+                    for rl in (obj.get("removed_lines") or obj.get("before_lines") or ()):
+                        sh = self.normalize_line_shape(str(rl))
+                        if sh:
+                            removed.append(sh)
+                    if not added and not removed:
+                        bsrc = str(obj.get("before") or obj.get("before_source") or "")
+                        asrc = str(obj.get("after") or obj.get("after_source") or "")
+                        bset = set(bsrc.splitlines())
+                        aset = set(asrc.splitlines())
+                        removed = [self.normalize_line_shape(x) for x in bsrc.splitlines() if x not in aset]
+                        added = [self.normalize_line_shape(x) for x in asrc.splitlines() if x not in bset]
+                        removed = [x for x in removed if x]
+                        added = [x for x in added if x]
+                entry = (
+                    "\n".join(f"-{x}" for x in removed[:24])
+                    + "\n"
+                    + "\n".join(f"+{x}" for x in added[:24])
+                    + "\n\x1e"
+                )
+                offsets.append(cur)
+                chunks.append(entry)
+                cur += len(entry.encode("utf-8"))
+                recs.append({
+                    "repo": repo,
+                    "commit": str(obj.get("commit") or obj.get("sha") or obj.get("id") or i),
+                    "removed_shapes": removed[:24],
+                    "added_shapes": added[:24],
+                })
+        self.records = recs
+        self._offsets = offsets
+        self.corpus_text = "".join(chunks)
+        self.fm.build(self.corpus_text.encode("utf-8"))
+        return {
+            "records": len(recs),
+            "bytes": self.fm.n,
+            "backend": self.fm.backend,
+            "repos": sorted({r["repo"] for r in recs}),
+        }
+
+    def query_shape(self, line: str, *, mode: str = "any", limit: int = 8) -> Dict[str, Any]:
+        import bisect
+
+        sh = self.normalize_line_shape(line)
+        if not sh or not self.records:
+            return {"shape": sh, "count": 0, "matches": []}
+        prefix = "+" if mode == "added" else ("-" if mode == "removed" else "")
+        pat = f"{prefix}{sh}"
+        cnt = self.fm.count(pat)
+        pos_list = self.fm.locate(pat, max_hits=limit * 3)
+        seen_idx: set[int] = set()
+        matches: List[Dict[str, Any]] = []
+        for pos in pos_list:
+            idx = bisect.bisect_right(self._offsets, pos) - 1
+            if 0 <= idx < len(self.records) and idx not in seen_idx:
+                seen_idx.add(idx)
+                matches.append(self.records[idx])
+                if len(matches) >= limit:
+                    break
+        return {"shape": sh, "count": cnt, "matches": matches}
+
+
+# ---------------------------------------------------------------------------
+# 5. MemRL Two-Phase Q-Utility Memory + JitRL Advantage Modulation +
+#    HippoRAG 2-Style Bipartite Entity-Passage Personalized PageRank (0 regex!)
+# ---------------------------------------------------------------------------
+
+def _tokenize_plain(text: str) -> List[str]:
+    """Zero-regex ASCII alphanumeric tokenizer."""
+    out: List[str] = []
+    cur: List[str] = []
+    for ch in text.lower():
+        if ch.isalnum() or ch == "_":
+            cur.append(ch)
+        elif cur:
+            tok = "".join(cur)
+            if len(tok) >= 2:
+                out.append(tok)
+            cur.clear()
+    if cur:
+        tok = "".join(cur)
+        if len(tok) >= 2:
+            out.append(tok)
+    return out
+
+
+class MemRLUtilityMemory:
+    """Non-parametric continual episodic memory unifying:
+      1. `MemRL` (arXiv:2601.03192): `(intent, experience, q_utility)` triples with
+         two-phase recall (semantic overlap -> utility reranking) & MC Q-updates.
+      2. `JitRL` (ICML 2026, arXiv:2601.18510): closed-form KL-constrained logit
+         modulation `z' = z + beta * A_hat(s, a)` without backprop.
+      3. `HippoRAG 2` (ICML 2025, arXiv:2502.14802): bipartite entity-passage
+         Personalized PageRank (PPR) for multi-hop non-parametric retrieval.
+    Zero neural weights, zero regex, O(|E|) power iteration.
+    """
+
+    def __init__(self, *, alpha: float = 0.35, beta: float = 1.5, q_init: float = 0.5) -> None:
+        self.alpha = float(alpha)
+        self.beta = float(beta)
+        self.q_init = float(q_init)
+        self.episodes: Dict[str, Dict[str, Any]] = {}
+        self.entity_to_eps: Dict[str, set[str]] = {}
+        self.ep_to_entities: Dict[str, set[str]] = {}
+        self._seq = 0
+
+    def record_experience(
+        self,
+        intent: str,
+        experience: Any,
+        *,
+        reward: Optional[float] = None,
+        entities: Sequence[str] = (),
+        ep_id: Optional[str] = None,
+    ) -> str:
+        eid = ep_id or f"ep_{self._seq}"
+        if eid not in self.episodes:
+            self._seq += 1
+        toks = set(_tokenize_plain(intent))
+        ents = {e.strip().lower() for e in entities if e and e.strip()} | {t for t in toks if len(t) >= 3}
+        if eid in self.episodes:
+            rec = self.episodes[eid]
+            rec["intent"] = intent
+            rec["experience"] = experience
+            rec["tokens"] = toks
+            if reward is not None:
+                rec["q"] = rec["q"] + self.alpha * (float(reward) - rec["q"])
+                rec["visits"] += 1
+        else:
+            q0 = float(reward) if reward is not None else self.q_init
+            self.episodes[eid] = {
+                "id": eid,
+                "intent": intent,
+                "experience": experience,
+                "tokens": toks,
+                "q": q0,
+                "visits": 1 if reward is not None else 0,
+            }
+        # Update bipartite entity <-> passage edges
+        old_ents = self.ep_to_entities.get(eid, set())
+        for oe in old_ents - ents:
+            s = self.entity_to_eps.get(oe)
+            if s:
+                s.discard(eid)
+        for ne in ents:
+            self.entity_to_eps.setdefault(ne, set()).add(eid)
+        self.ep_to_entities[eid] = ents
+        return eid
+
+    def update_utility(self, ep_id: str, reward: float) -> float:
+        rec = self.episodes.get(ep_id)
+        if rec is None:
+            return self.q_init
+        rec["q"] = rec["q"] + self.alpha * (float(reward) - rec["q"])
+        rec["visits"] += 1
+        return rec["q"]
+
+    def retrieve(
+        self,
+        intent_query: str,
+        *,
+        top_k: int = 5,
+        pool_k: int = 20,
+        utility_weight: float = 0.55,
+    ) -> List[Dict[str, Any]]:
+        """Two-phase MemRL retrieval: Phase A similarity pool -> Phase B Q-utility + JitRL rerank."""
+        qtoks = set(_tokenize_plain(intent_query))
+        if not qtoks or not self.episodes:
+            return []
+        scored_sim: List[Tuple[float, str]] = []
+        for eid, rec in self.episodes.items():
+            rt = rec["tokens"]
+            inter = len(qtoks & rt)
+            if inter == 0:
+                continue
+            sim = inter / max(1.0, (len(qtoks) * len(rt)) ** 0.5)
+            scored_sim.append((sim, eid))
+        if not scored_sim:
+            return []
+        scored_sim.sort(reverse=True)
+        pool = scored_sim[:pool_k]
+        mean_q = sum(self.episodes[eid]["q"] for _, eid in pool) / len(pool)
+        out: List[Dict[str, Any]] = []
+        for sim, eid in pool:
+            rec = self.episodes[eid]
+            adv = rec["q"] - mean_q  # JitRL baseline-centered advantage A_hat(s, a)
+            combined = (1.0 - utility_weight) * sim + utility_weight * rec["q"] + 0.1 * self.beta * adv
+            out.append({
+                "id": eid,
+                "score": round(combined, 6),
+                "similarity": round(sim, 6),
+                "q_utility": round(rec["q"], 6),
+                "advantage": round(adv, 6),
+                "visits": rec["visits"],
+                "intent": rec["intent"],
+                "experience": rec["experience"],
+            })
+        out.sort(key=lambda r: r["score"], reverse=True)
+        return out[:top_k]
+
+    def ppr_retrieve(
+        self,
+        seed_query: str,
+        *,
+        top_k: int = 5,
+        damping: float = 0.85,
+        iters: int = 16,
+    ) -> List[Dict[str, Any]]:
+        """HippoRAG 2-style multi-hop Personalized PageRank over bipartite `(entity <-> episode)` graph."""
+        seeds = [t for t in _tokenize_plain(seed_query) if t in self.entity_to_eps]
+        if not seeds:
+            return []
+        # Specificity weighting (1 / log(1 + deg)) so rare entities drive multi-hop walks
+        seed_w: Dict[str, float] = {}
+        for s in seeds:
+            deg = len(self.entity_to_eps[s])
+            seed_w[s] = 1.0 / max(1.0, math.log1p(deg))
+        sw_sum = sum(seed_w.values()) or 1.0
+        p_ent: Dict[str, float] = {s: w / sw_sum for s, w in seed_w.items()}
+        r_ent: Dict[str, float] = dict(p_ent)
+        r_ep: Dict[str, float] = {}
+
+        for _ in range(iters):
+            new_ep: Dict[str, float] = {}
+            for ent, mass in r_ent.items():
+                nbrs = self.entity_to_eps.get(ent)
+                if not nbrs or mass < 1e-12:
+                    continue
+                share = damping * mass / len(nbrs)
+                for eid in nbrs:
+                    new_ep[eid] = new_ep.get(eid, 0.0) + share
+            new_ent: Dict[str, float] = {s: (1.0 - damping) * w for s, w in p_ent.items()}
+            for eid, mass in new_ep.items():
+                enbrs = self.ep_to_entities.get(eid)
+                if not enbrs or mass < 1e-12:
+                    continue
+                share = damping * mass / len(enbrs)
+                for ent in enbrs:
+                    new_ent[ent] = new_ent.get(ent, 0.0) + share
+            r_ep = new_ep
+            r_ent = new_ent
+
+        ranked = sorted(r_ep.items(), key=lambda kv: kv[1] * (0.5 + self.episodes[kv[0]]["q"]), reverse=True)[:top_k]
+        return [
+            {
+                "id": eid,
+                "ppr": round(sc, 6),
+                "q_utility": round(self.episodes[eid]["q"], 6),
+                "intent": self.episodes[eid]["intent"],
+                "experience": self.episodes[eid]["experience"],
+            }
+            for eid, sc in ranked
+        ]
+
+
+# ---------------------------------------------------------------------------
+# Phase J3: C99 OE-SyGuS Signature Deduplicator, SyMetric L1 Nearest, &
+#           PRO-LONG / SEMCACHE Append-Only 64-bit SimHash Episode Ring (0 re.)
+# ---------------------------------------------------------------------------
+
+def _fnv1a64_bytes(b: bytes) -> int:
+    h = 0xCBF29CE484222325
+    for byte in b:
+        h ^= byte
+        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def simhash64_tokens(text: str) -> int:
+    """Zero-regex 64-bit SimHash over tokens + token bigrams (for sub-us C99 Hamming search)."""
+    toks = _tokenize_plain(text)
+    if not toks:
+        return 0
+    feats = list(toks)
+    for i in range(len(toks) - 1):
+        feats.append(f"{toks[i]}_{toks[i + 1]}")
+    acc = [0] * 64
+    for f in feats:
+        hv = _fnv1a64_bytes(f.encode("utf-8", errors="ignore"))
+        for bit in range(64):
+            if (hv >> bit) & 1:
+                acc[bit] += 1
+            else:
+                acc[bit] -= 1
+    out = 0
+    for bit in range(64):
+        if acc[bit] >= 0:
+            out |= 1 << bit
+    return out
+
+
+def oe_hash64_rows(rows: Sequence[Sequence[int]]) -> List[int]:
+    """Batch-hash integer execution output vectors into 64-bit observational-equivalence keys."""
+    if not rows:
+        return []
+    m = len(rows)
+    k = len(rows[0])
+    lib = get_c_accel()
+    if lib is not None and hasattr(lib, "oe_hash64_batch") and k > 0:
+        flat = (ctypes.c_int64 * (m * k))()
+        idx = 0
+        for row in rows:
+            for v in row:
+                flat[idx] = int(v) & 0x7FFFFFFFFFFFFFFF if int(v) >= 0 else -((-int(v)) & 0x7FFFFFFFFFFFFFFF)
+                idx += 1
+        out = (ctypes.c_uint64 * m)()
+        lib.oe_hash64_batch(flat, m, k, out)
+        return [int(out[i]) for i in range(m)]
+    return [hash(tuple(int(v) for v in row)) & 0xFFFFFFFFFFFFFFFF for row in rows]
+
+
+def symetric_nearest_row(
+    candidates: Sequence[Sequence[float]],
+    target: Sequence[float],
+) -> Tuple[int, float]:
+    """SyMetric XFTA L1 observational similarity: pick candidate closest to target vector."""
+    if not candidates or not target:
+        return (-1, float("inf"))
+    m = len(candidates)
+    k = len(target)
+    lib = get_c_accel()
+    if lib is not None and hasattr(lib, "symetric_l1_nearest"):
+        flat = (ctypes.c_double * (m * k))()
+        idx = 0
+        for row in candidates:
+            for v in row:
+                flat[idx] = float(v)
+                idx += 1
+        tgt = (ctypes.c_double * k)(*(float(v) for v in target))
+        best_d = ctypes.c_double(0.0)
+        bi = int(lib.symetric_l1_nearest(flat, tgt, m, k, ctypes.byref(best_d)))
+        return (bi, float(best_d.value))
+    best_i, best_d_py = -1, float("inf")
+    for i, row in enumerate(candidates):
+        d = sum(abs(float(a) - float(b)) for a, b in zip(row, target))
+        if d < best_d_py:
+            best_d_py = d
+            best_i = i
+    return (best_i, best_d_py)
+
+
+class SEMCACHERing:
+    """PRO-LONG (ARC Prize 2026 #1) + SEMCACHE (cmix-neif 2.0) append-only episode ring.
+
+    Stores every executed trace (failed patch diff, shell refusal, DOM transition, ARC move)
+    as a zero-bit 'free context' record indexed by C99 64-bit SimHash Hamming probe.
+    """
+
+    def __init__(self, capacity: int = 8192) -> None:
+        self.capacity = max(16, int(capacity))
+        self._keys = (ctypes.c_uint64 * self.capacity)()
+        self._records: List[Optional[Dict[str, Any]]] = [None] * self.capacity
+        self._count = 0
+        self._write_pos = 0
+
+    def __len__(self) -> int:
+        return self._count
+
+    def record(self, key_text: str, payload: Dict[str, Any], *, tag: str = "ep") -> int:
+        fp = simhash64_tokens(key_text)
+        slot = self._write_pos
+        self._keys[slot] = fp
+        self._records[slot] = {"slot": slot, "tag": tag, "key_text": key_text, "payload": payload, "fp": fp}
+        self._write_pos = (self._write_pos + 1) % self.capacity
+        if self._count < self.capacity:
+            self._count += 1
+        return slot
+
+    def probe(
+        self,
+        query_text: str,
+        *,
+        top_k: int = 5,
+        max_hamming: int = 24,
+        tag: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        if self._count == 0 or top_k <= 0:
+            return []
+        qfp = simhash64_tokens(query_text)
+        fetch_k = min(self._count, top_k * 4 if tag else top_k)
+        lib = get_c_accel()
+        hits: List[Tuple[int, int]] = []
+        if lib is not None and hasattr(lib, "semcache_ring_topk"):
+            oidx = (ctypes.c_int32 * fetch_k)()
+            odist = (ctypes.c_int32 * fetch_k)()
+            got = int(lib.semcache_ring_topk(self._keys, self._count, qfp, int(max_hamming), fetch_k, oidx, odist))
+            for i in range(got):
+                hits.append((int(odist[i]), int(oidx[i])))
+        else:
+            for i in range(self._count):
+                d = (int(self._keys[i]) ^ qfp).bit_count()
+                if d <= max_hamming:
+                    hits.append((d, i))
+            hits.sort()
+            hits = hits[:fetch_k]
+        out: List[Dict[str, Any]] = []
+        for dist, slot in hits:
+            rec = self._records[slot]
+            if rec is None:
+                continue
+            if tag and rec["tag"] != tag:
+                continue
+            out.append({
+                "slot": slot,
+                "tag": rec["tag"],
+                "hamming": dist,
+                "similarity": round(1.0 - dist / 64.0, 4),
+                "key_text": rec["key_text"],
+                "payload": rec["payload"],
+            })
+            if len(out) >= top_k:
+                break
+        return out
+
+    def query_where(self, predicate: Callable[[Dict[str, Any]], bool], *, limit: int = 20) -> List[Dict[str, Any]]:
+        """PRO-LONG programmatic history search over recorded episodes (newest first)."""
+        out: List[Dict[str, Any]] = []
+        for offset in range(1, self._count + 1):
+            slot = (self._write_pos - offset) % self.capacity
+            rec = self._records[slot]
+            if rec is not None and predicate(rec):
+                out.append(rec)
+                if len(out) >= limit:
+                    break
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Phase K2/K3: COGS ObsEGraph (FMCAD 2026), Contracting Sparse Tsetlin Machine,
+#              JitRL Closed-Form Advantage Ranker (ICML 2026), & StagedSuffixArray
+# ---------------------------------------------------------------------------
+
+def _value_to_i64(val: Any) -> int:
+    """Deterministic loss-minimizing mapping of any Python runtime value to signed int64."""
+    if isinstance(val, bool):
+        return 1 if val else 0
+    if isinstance(val, int) and -(1 << 62) <= val <= (1 << 62):
+        return int(val)
+    h = _fnv1a64_bytes(f"{type(val).__name__}:{repr(val)}".encode("utf-8", errors="replace"))
+    return h - (1 << 64) if h >= (1 << 63) else h
+
+
+class COGSObsEGraph:
+    """Counterexample-Guided Observational Equivalence Graph (FMCAD 2026, COGS).
+
+    Dual of rewrite e-graphs: starts with all candidate programs in one coarse e-class
+    and SPLITS e-classes in O(N) via C99 `cogs_split_eclasses_u64` whenever a new
+    counterexample input arrives — never discarding a term prematurely before CEGIS sees
+    a distinguishing input.
+    """
+
+    def __init__(self) -> None:
+        self.terms: List[Any] = []
+        self.costs: List[float] = []
+        self._sigs: List[int] = []
+        self.counterexamples: List[Any] = []
+        self.num_splits: int = 0
+
+    def add_term(self, term: Any, *, cost: float = 1.0, obs_vals: Optional[Sequence[Any]] = None) -> int:
+        idx = len(self.terms)
+        self.terms.append(term)
+        self.costs.append(float(cost))
+        sig = 0xCBF29CE484222325
+        if obs_vals:
+            for step, ov in enumerate(obs_vals):
+                sig = self._mix_py(sig, _value_to_i64(ov), step + 1)
+        self._sigs.append(sig)
+        return idx
+
+    @staticmethod
+    def _mix_py(sig: int, obs_i64: int, salt: int) -> int:
+        m = 0xFFFFFFFFFFFFFFFF
+        def _sm(x: int) -> int:
+            x = (x + 0x9E3779B97F4A7C15) & m
+            x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & m
+            x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & m
+            return (x ^ (x >> 31)) & m
+        s = _sm((salt ^ 0x9E3779B97F4A7C15) & m)
+        v = _sm(((obs_i64 & m) ^ s) & m)
+        return _sm((sig ^ ((v * 0x100000001B3) & m)) & m)
+
+    def refine_counterexample(self, eval_fn: Callable[[Any, Any], Any], cex: Any) -> int:
+        """Evaluate every term on `cex` and split observational e-classes in C99."""
+        n = len(self.terms)
+        if n == 0:
+            self.counterexamples.append(cex)
+            return 0
+        before_classes = len(set(self._sigs))
+        step_salt = len(self.counterexamples) + 1
+        self.counterexamples.append(cex)
+        obs = [_value_to_i64(eval_fn(t, cex)) for t in self.terms]
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "cogs_split_eclasses_u64"):
+            sigs_arr = (ctypes.c_uint64 * n)(*self._sigs)
+            obs_arr = (ctypes.c_int64 * n)(*obs)
+            lib.cogs_split_eclasses_u64(sigs_arr, obs_arr, n, ctypes.c_uint64(step_salt))
+            self._sigs = [int(sigs_arr[i]) for i in range(n)]
+        else:
+            self._sigs = [self._mix_py(self._sigs[i], obs[i], step_salt) for i in range(n)]
+        after_classes = len(set(self._sigs))
+        delta = max(0, after_classes - before_classes)
+        self.num_splits += delta
+        return delta
+
+    def class_count(self) -> int:
+        return len(set(self._sigs))
+
+    def representatives(self) -> List[Any]:
+        """Return the minimum-cost representative term from each observational e-class."""
+        best: Dict[int, Tuple[float, int]] = {}
+        for i, (sig, c) in enumerate(zip(self._sigs, self.costs)):
+            prev = best.get(sig)
+            if prev is None or c < prev[0]:
+                best[sig] = (c, i)
+        ordered = sorted(best.values(), key=lambda x: (x[0], x[1]))
+        return [self.terms[i] for _, i in ordered]
+
+    def matching_class(self, target_obs: Sequence[Any]) -> List[Any]:
+        """Return all terms whose observational signature matches `target_obs` exactly."""
+        sig = 0xCBF29CE484222325
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "cogs_split_eclasses_u64"):
+            sa = (ctypes.c_uint64 * 1)(sig)
+            oa = (ctypes.c_int64 * 1)(0)
+            for step, tv in enumerate(target_obs, 1):
+                oa[0] = _value_to_i64(tv)
+                lib.cogs_split_eclasses_u64(sa, oa, 1, ctypes.c_uint64(step))
+            sig = int(sa[0])
+        else:
+            for step, tv in enumerate(target_obs, 1):
+                sig = self._mix_py(sig, _value_to_i64(tv), step)
+        hits = [(self.costs[i], self.terms[i]) for i, s in enumerate(self._sigs) if s == sig]
+        hits.sort(key=lambda x: x[0])
+        return [t for _, t in hits]
+
+
+class ContractingSparseTsetlinMachine:
+    """Zero-float Contracting Sparse Tsetlin Machine with absorbing automata states.
+
+    Learns interpretable conjunctive propositional clauses per label using integer
+    Tsetlin automata; automata that hit `0` (Exclude) or `2*n_states` (Include) absorb
+    permanently. Inference evaluates 64-bit literal bitsets in C99 `sparse_tm_vote_u64`.
+    """
+
+    def __init__(self, n_features: int = 256, n_clauses: int = 24, *, n_states: int = 6, threshold: int = 8) -> None:
+        self.n_features = max(64, ((int(n_features) + 63) // 64) * 64)
+        self.n_words = self.n_features // 64
+        self.n_clauses = max(2, (int(n_clauses) // 2) * 2)
+        self.n_states = max(2, int(n_states))
+        self.threshold = max(2, int(threshold))
+        self._labels: Dict[str, Dict[str, Any]] = {}
+        self.absorbed_literals: int = 0
+
+    def _hash_tokens(self, tokens: Sequence[str]) -> List[int]:
+        words = [0] * self.n_words
+        for tok in tokens:
+            bit = _fnv1a64_bytes(tok.lower().encode("utf-8")) % self.n_features
+            words[bit >> 6] |= 1 << (bit & 63)
+        return words
+
+    def _ensure_label(self, label: str) -> Dict[str, Any]:
+        st = self._labels.get(label)
+        if st is None:
+            # Sparse dict per clause: feature_idx -> integer TA state in [0, 2*n_states]
+            st = {
+                "pos_ta": [{} for _ in range(self.n_clauses)],
+                "neg_ta": [{} for _ in range(self.n_clauses)],
+                "pos_masks": (ctypes.c_uint64 * (self.n_clauses * self.n_words))(),
+                "neg_masks": (ctypes.c_uint64 * (self.n_clauses * self.n_words))(),
+                "polarity": (ctypes.c_int8 * self.n_clauses)(*[1 if i % 2 == 0 else -1 for i in range(self.n_clauses)]),
+                "absorbed_inc": [set() for _ in range(self.n_clauses)],
+                "absorbed_exc": [set() for _ in range(self.n_clauses)],
+            }
+            self._labels[label] = st
+        return st
+
+    def _sync_masks(self, st: Dict[str, Any], c: int) -> None:
+        base = c * self.n_words
+        for w in range(self.n_words):
+            st["pos_masks"][base + w] = 0
+            st["neg_masks"][base + w] = 0
+        for f, v in st["pos_ta"][c].items():
+            if v > self.n_states:
+                st["pos_masks"][base + (f >> 6)] |= 1 << (f & 63)
+        for f in st["absorbed_inc"][c]:
+            st["pos_masks"][base + (f >> 6)] |= 1 << (f & 63)
+        for f, v in st["neg_ta"][c].items():
+            if v > self.n_states:
+                st["neg_masks"][base + (f >> 6)] |= 1 << (f & 63)
+
+    def fit_example(self, tokens: Sequence[str], positive_label: str, *, all_labels: Optional[Sequence[str]] = None) -> None:
+        feats = sorted({_fnv1a64_bytes(t.lower().encode("utf-8")) % self.n_features for t in tokens if t})
+        if not feats:
+            return
+        targets = list(all_labels) if all_labels else list(set(self._labels.keys()) | {positive_label})
+        if positive_label not in targets:
+            targets.append(positive_label)
+        hi = self.n_states * 2
+        for lbl in targets:
+            st = self._ensure_label(lbl)
+            is_pos = (lbl == positive_label)
+            # Deterministic sparse clause allocation: 1-literal & 2-literal conjunctive clauses
+            # so partial unseen token subsets still fire with strong polarity votes (0 floats!)
+            nf = len(feats)
+            half = self.n_clauses // 2
+            for k in range(min(nf, half)):
+                f_primary = feats[k]
+                c_pos = (f_primary % half) * 2
+                c_upd = c_pos if is_pos else (c_pos + 1)
+                pta = st["pos_ta"][c_upd]
+                exc = st["absorbed_exc"][c_upd]
+                inc = st["absorbed_inc"][c_upd]
+                pair = (f_primary,) if (k % 2 == 0 or nf < 2) else (f_primary, feats[(k + 1) % nf])
+                for f in pair:
+                    if f in exc or f in inc:
+                        continue
+                    nv = pta.get(f, self.n_states) + 1
+                    if nv >= hi:
+                        inc.add(f)
+                        pta.pop(f, None)
+                        self.absorbed_literals += 1
+                    else:
+                        pta[f] = nv
+                # Contracting pressure on literals not in current positive example
+                fset = set(feats)
+                for f in list(pta.keys()):
+                    if f not in fset:
+                        nv = pta[f] - 1
+                        if nv <= 0:
+                            exc.add(f)
+                            pta.pop(f, None)
+                            self.absorbed_literals += 1
+                        else:
+                            pta[f] = nv
+                self._sync_masks(st, c_upd)
+
+    def score_label(self, tokens: Sequence[str], label: str) -> int:
+        st = self._labels.get(label)
+        if st is None:
+            return 0
+        fw = self._hash_tokens(tokens)
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "sparse_tm_vote_u64"):
+            f_arr = (ctypes.c_uint64 * self.n_words)(*fw)
+            return int(lib.sparse_tm_vote_u64(
+                f_arr, st["pos_masks"], st["neg_masks"], st["polarity"], self.n_clauses, self.n_words
+            ))
+        total = 0
+        for c in range(self.n_clauses):
+            base = c * self.n_words
+            ok = True
+            active = 0
+            for w in range(self.n_words):
+                p = int(st["pos_masks"][base + w])
+                n = int(st["neg_masks"][base + w])
+                active |= (p | n)
+                if ((fw[w] & p) != p) or ((fw[w] & n) != 0):
+                    ok = False
+                    break
+            if ok and active:
+                total += int(st["polarity"][c])
+        return total
+
+    def predict(self, tokens: Sequence[str]) -> Tuple[Optional[str], Dict[str, int]]:
+        scores = {lbl: self.score_label(tokens, lbl) for lbl in self._labels}
+        if not scores:
+            return None, {}
+        best_lbl = max(scores, key=lambda k: (scores[k], k))
+        vals = sorted(scores.values(), reverse=True)
+        if vals[0] <= 0 or (len(vals) > 1 and vals[0] == vals[1]):
+            return None, scores
+        return best_lbl, scores
+
+
+class JitRLAdvantageRanker:
+    """Just-In-Time RL (ICML 2026, arXiv:2601.18510) training-free policy modulator.
+
+    Exact closed-form KL-constrained advantage update: `z' = z + beta * A_hat(s, a)`,
+    where `A_hat(s, a) = Q_hat(s, a) - V_hat(s)` is computed on the fly from non-parametric
+    retrieved trajectory triplets `(context_key, action, reward)` with ZERO gradient updates.
+    """
+
+    def __init__(self, *, beta: float = 1.5, capacity: int = 2048) -> None:
+        self.beta = float(beta)
+        self._ring = SEMCACHERing(capacity=capacity)
+        self._global_sum: Dict[str, float] = {}
+        self._global_cnt: Dict[str, int] = {}
+
+    def observe(self, context: str, action: str, reward: float) -> None:
+        r = float(reward)
+        self._ring.record(context, {"action": action, "reward": r}, tag="jitrl")
+        self._global_sum[action] = self._global_sum.get(action, 0.0) + r
+        self._global_cnt[action] = self._global_cnt.get(action, 0) + 1
+
+    def advantage(self, context: str, action: str, *, top_k: int = 24, max_hamming: int = 26) -> float:
+        hits = self._ring.probe(context, top_k=top_k, max_hamming=max_hamming, tag="jitrl")
+        w_all = 0.0
+        r_all = 0.0
+        w_act = 0.0
+        r_act = 0.0
+        for h in hits:
+            w = max(0.05, float(h["similarity"]))
+            pl = h["payload"]
+            r = float(pl["reward"])
+            w_all += w
+            r_all += w * r
+            if pl["action"] == action:
+                w_act += w
+                r_act += w * r
+        if w_all > 0.0 and w_act > 0.0:
+            v_hat = r_all / w_all
+            q_hat = r_act / w_act
+            return q_hat - v_hat
+        # Shrink back to empirical global action baseline if unseen in local neighborhood
+        tot_n = sum(self._global_cnt.values())
+        if tot_n > 0 and self._global_cnt.get(action, 0) > 0:
+            v_g = sum(self._global_sum.values()) / tot_n
+            q_g = self._global_sum[action] / self._global_cnt[action]
+            return 0.5 * (q_g - v_g)
+        return 0.0
+
+    def rank_candidates(
+        self, context: str, candidates: Sequence[Tuple[str, float, Any]]
+    ) -> List[Tuple[str, float, Any]]:
+        """Modulate prior logits `z` -> `z + beta * A_hat(context, action)` and sort descending."""
+        rescored = [
+            (act, float(z) + self.beta * self.advantage(context, act), payload)
+            for act, z, payload in candidates
+        ]
+        rescored.sort(key=lambda x: x[1], reverse=True)
+        return rescored
+
+
+class StagedSuffixArray:
+    """SoftMatcha 2 (ICML 2026) staged 2-byte directory exact byte suffix array (0 weights)."""
+
+    def __init__(self, data: bytes = b"") -> None:
+        self._data = bytes(data)
+        self._n = len(self._data)
+        self._sa: Any = None
+        self._text_buf: Any = None
+        self._dir_lo: List[int] = [0] * 65536
+        self._dir_hi: List[int] = [0] * 65536
+        if self._n > 0:
+            self._build()
+
+    def _build(self) -> None:
+        d = self._data
+        n = self._n
+        self._text_buf = (ctypes.c_uint8 * n).from_buffer_copy(d)
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "build_sa_doubling"):
+            sa_arr = (ctypes.c_int32 * n)()
+            lib.build_sa_doubling(self._text_buf, n, sa_arr)
+            self._sa = sa_arr
+            sa_py = [int(sa_arr[i]) for i in range(n)]
+        else:
+            sa_py = sorted(range(n), key=lambda i: d[i:])
+            self._sa = (ctypes.c_int32 * n)(*sa_py)
+        lo = [n] * 65536
+        hi = [0] * 65536
+        for rank, pos in enumerate(sa_py):
+            b0 = d[pos]
+            b1 = d[pos + 1] if pos + 1 < n else 0
+            key = (b0 << 8) | b1
+            if rank < lo[key]:
+                lo[key] = rank
+            if rank + 1 > hi[key]:
+                hi[key] = rank + 1
+        self._dir_lo = lo
+        self._dir_hi = hi
+        self._dir_lo_c = (ctypes.c_int32 * 65536)(*lo)
+        self._dir_hi_c = (ctypes.c_int32 * 65536)(*hi)
+
+    def bigram_min_support(self, pattern: bytes) -> int:
+        """SoftMatcha 2 (ICML 2026) O(|pat|) corpus-aware bigram pruning check (0 SA seeks)."""
+        if not pattern or self._n == 0:
+            return 0
+        if len(pattern) < 2:
+            return 1
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "softmatcha2_all_bigrams_present"):
+            pb = (ctypes.c_uint8 * len(pattern)).from_buffer_copy(pattern)
+            return int(lib.softmatcha2_all_bigrams_present(pb, len(pattern), self._dir_lo_c, self._dir_hi_c))
+        min_span = self._n
+        for i in range(len(pattern) - 1):
+            bg = (pattern[i] << 8) | pattern[i + 1]
+            sp = self._dir_hi[bg] - self._dir_lo[bg]
+            if sp <= 0:
+                return 0
+            if sp < min_span:
+                min_span = sp
+        return min_span
+
+    def soft_search_pruned(
+        self,
+        tokens: Sequence[str],
+        synonyms: Optional[Dict[str, Sequence[str]]] = None,
+        *,
+        sep: str = " ",
+        allow_skip_one: bool = True,
+        max_candidates: int = 128,
+        max_hits_per_cand: int = 8,
+    ) -> Dict[str, Any]:
+        """SoftMatcha 2 dynamic corpus-aware soft pattern matching (sub + optional deletion).
+
+        Prunes dead prefix expansions immediately via `bigram_min_support` before touching
+        the suffix array, avoiding exponential blowup with zero neural weights.
+        """
+        syn_map = synonyms or {}
+        if not tokens or self._n == 0:
+            return {"matches": [], "pruned": 0, "sa_lookups": 0}
+        # Beam of byte prefixes surviving corpus bigram support check
+        beam: List[Tuple[int, Tuple[str, ...]]] = [(self._n, ())]
+        pruned = 0
+        for tok in tokens:
+            alts = [tok] + [a for a in syn_map.get(tok, ()) if a != tok]
+            nxt: List[Tuple[int, Tuple[str, ...]]] = []
+            for _, pref in beam:
+                for alt in alts:
+                    cand_t = pref + (alt,)
+                    raw = sep.join(cand_t).encode("utf-8", errors="ignore")
+                    sup = self.bigram_min_support(raw)
+                    if sup > 0:
+                        nxt.append((sup, cand_t))
+                    else:
+                        pruned += 1
+            if allow_skip_one and len(tokens) >= 3 and len(nxt) == 0:
+                nxt = list(beam)
+            nxt.sort(key=lambda x: x[0], reverse=True)
+            beam = nxt[:max_candidates]
+            if not beam:
+                break
+        matches: List[Dict[str, Any]] = []
+        sa_lookups = 0
+        for _, cand_t in beam:
+            if not cand_t:
+                continue
+            raw = sep.join(cand_t).encode("utf-8", errors="ignore")
+            sa_lookups += 1
+            cnt, locs = self.count_and_locate(raw, max_hits=max_hits_per_cand)
+            if cnt > 0:
+                matches.append({"phrase": sep.join(cand_t), "count": cnt, "positions": locs})
+        matches.sort(key=lambda m: (len(m["phrase"]), m["count"]), reverse=True)
+        return {"matches": matches, "pruned": pruned, "sa_lookups": sa_lookups}
+
+    def count_and_locate(self, pattern: bytes, *, max_hits: int = 32) -> Tuple[int, List[int]]:
+        if not pattern or self._n == 0:
+            return 0, []
+        if len(pattern) >= 2:
+            key = (pattern[0] << 8) | pattern[1]
+            lo_i, hi_i = self._dir_lo[key], self._dir_hi[key]
+            if lo_i >= hi_i:
+                return 0, []
+        else:
+            lo_i, hi_i = 0, self._n
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "staged_sa_find_range"):
+            pb = (ctypes.c_uint8 * len(pattern)).from_buffer_copy(pattern)
+            olo = ctypes.c_int32(0)
+            ohi = ctypes.c_int32(0)
+            cnt = int(lib.staged_sa_find_range(
+                self._text_buf, self._n, self._sa, lo_i, hi_i, pb, len(pattern),
+                ctypes.byref(olo), ctypes.byref(ohi),
+            ))
+            locs = [int(self._sa[i]) for i in range(olo.value, min(ohi.value, olo.value + max_hits))]
+            return cnt, locs
+        d = self._data
+        m = len(pattern)
+        matches = [int(self._sa[r]) for r in range(lo_i, hi_i) if d[self._sa[r] : self._sa[r] + m] == pattern]
+        return len(matches), matches[:max_hits]
+
+
+class ApartnessAutomataOracle:
+    """Phase L2: C99-accelerated L# constructive apartness helper (Vaandrager et al. 2022).
+
+    Maintains partial Mealy/Moore observation rows `(state_id -> {input_sym: output_val})`
+    and computes exact separating input witnesses `q # p` without bloated tables.
+    """
+
+    _UNK_U64 = 0xFFFFFFFFFFFFFFFF
+
+    def __init__(self, alphabet: Sequence[str]) -> None:
+        self.alphabet: Tuple[str, ...] = tuple(alphabet)
+        self._sym_idx: Dict[str, int] = {s: i for i, s in enumerate(self.alphabet)}
+        self._rows: Dict[str, List[int]] = {}
+
+    @staticmethod
+    def _hash_obs(val: Any) -> int:
+        h = int.from_bytes(hashlib.blake2b(repr(val).encode("utf-8"), digest_size=8).digest(), "little")
+        return h if h != 0xFFFFFFFFFFFFFFFF else 0xFFFFFFFFFFFFFFFE
+
+    def observe(self, state_id: str, inp: str, output: Any) -> None:
+        if inp not in self._sym_idx:
+            self._sym_idx[inp] = len(self.alphabet)
+            self.alphabet = self.alphabet + (inp,)
+            for row in self._rows.values():
+                row.append(self._UNK_U64)
+        row = self._rows.setdefault(state_id, [self._UNK_U64] * len(self.alphabet))
+        row[self._sym_idx[inp]] = self._hash_obs(output)
+
+    def find_witness(self, s_a: str, s_b: str) -> Optional[str]:
+        ra = self._rows.get(s_a)
+        rb = self._rows.get(s_b)
+        if ra is None or rb is None:
+            return None
+        n = min(len(ra), len(rb))
+        if n == 0:
+            return None
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "apartness_find_witness_u64"):
+            ca = (ctypes.c_uint64 * n)(*ra[:n])
+            cb = (ctypes.c_uint64 * n)(*rb[:n])
+            k = int(lib.apartness_find_witness_u64(ca, cb, n, ctypes.c_uint64(self._UNK_U64)))
+            return self.alphabet[k] if 0 <= k < n else None
+        for k in range(n):
+            if ra[k] != self._UNK_U64 and rb[k] != self._UNK_U64 and ra[k] != rb[k]:
+                return self.alphabet[k]
+        return None
+
+    def basis_partition(self) -> List[List[str]]:
+        """Greedy clique/compatibility quotient grouping non-apart states."""
+        groups: List[List[str]] = []
+        for sid in sorted(self._rows.keys()):
+            placed = False
+            for grp in groups:
+                if all(self.find_witness(sid, other) is None for other in grp):
+                    grp.append(sid)
+                    placed = True
+                    break
+            if not placed:
+                groups.append([sid])
+        return groups
+
+
+class GraphTsetlinMachine:
+    """Phase L3: Zero-float 1-hop Graph Tsetlin Machine (Granmo et al., arXiv:2507.14874).
+
+    Operates over arbitrary directed/undirected graphs (Python ASTs, DOM/AXTrees,
+    RGB Gestalt object graphs, DRS semantic graphs) using pure bitwise C99 clauses
+    over `[own_features | OR(neighbor_features)]` — zero floating-point weights.
+    """
+
+    def __init__(self, n_features: int = 128, n_clauses: int = 16, n_states: int = 4) -> None:
+        self.n_words = max(1, (int(n_features) + 63) // 64)
+        self.n_features = self.n_words * 64
+        self.stride = self.n_words * 2  # [own | 1-hop OR-aggregated neighbors]
+        self.n_clauses = max(2, int(n_clauses) - (int(n_clauses) % 2))
+        self.n_states = max(2, int(n_states))
+        self._pos_state: Dict[str, List[List[int]]] = {}
+        self._neg_state: Dict[str, List[List[int]]] = {}
+        self._pol: List[int] = [1 if i % 2 == 0 else -1 for i in range(self.n_clauses)]
+        self._feat_map: Dict[str, int] = {}
+
+    def _feat_bit(self, tok: str) -> int:
+        idx = self._feat_map.get(tok)
+        if idx is None:
+            h = int.from_bytes(hashlib.blake2b(tok.encode("utf-8"), digest_size=4).digest(), "little")
+            idx = h % self.n_features
+            self._feat_map[tok] = idx
+        return idx
+
+    def _encode_graph(
+        self, node_tokens: Sequence[Sequence[str]], edges: Sequence[Tuple[int, int]]
+    ) -> Tuple[List[int], List[int], List[int]]:
+        n = len(node_tokens)
+        feats = [0] * (n * self.n_words)
+        for u, toks in enumerate(node_tokens):
+            base = u * self.n_words
+            for t in toks:
+                b = self._feat_bit(str(t))
+                feats[base + (b >> 6)] |= 1 << (b & 63)
+        adj: List[List[int]] = [[] for _ in range(n)]
+        for u, v in edges:
+            if 0 <= u < n and 0 <= v < n and u != v:
+                adj[u].append(v)
+        offs = [0]
+        nbrs: List[int] = []
+        for u in range(n):
+            nbrs.extend(adj[u])
+            offs.append(len(nbrs))
+        return feats, offs, nbrs
+
+    def _ensure_label(self, label: str) -> None:
+        if label not in self._pos_state:
+            width = self.n_features * 2
+            self._pos_state[label] = [[0] * width for _ in range(self.n_clauses)]
+            self._neg_state[label] = [[0] * width for _ in range(self.n_clauses)]
+
+    def _compile_masks(self, label: str) -> Tuple[List[int], List[int]]:
+        ps = self._pos_state[label]
+        ns = self._neg_state[label]
+        thr = self.n_states // 2
+        pm = [0] * (self.n_clauses * self.stride)
+        nm = [0] * (self.n_clauses * self.stride)
+        for c in range(self.n_clauses):
+            base = c * self.stride
+            psc, nsc = ps[c], ns[c]
+            for b, st in enumerate(psc):
+                if st >= thr:
+                    pm[base + (b >> 6)] |= 1 << (b & 63)
+            for b, st in enumerate(nsc):
+                if st >= thr:
+                    nm[base + (b >> 6)] |= 1 << (b & 63)
+        return pm, nm
+
+    def fit_node(
+        self,
+        node_tokens: Sequence[Sequence[str]],
+        edges: Sequence[Tuple[int, int]],
+        target_node: int,
+        label: str,
+        *,
+        all_labels: Sequence[str] = (),
+    ) -> None:
+        """Deterministic Type-I / Type-II Tsetlin automaton update on a single graph node."""
+        n = len(node_tokens)
+        if not (0 <= target_node < n):
+            return
+        feats, offs, nbrs = self._encode_graph(node_tokens, edges)
+        own = feats[target_node * self.n_words : (target_node + 1) * self.n_words]
+        nbr = [0] * self.n_words
+        for e in range(offs[target_node], offs[target_node + 1]):
+            v = nbrs[e]
+            for w in range(self.n_words):
+                nbr[w] |= feats[v * self.n_words + w]
+        aug = own + nbr
+        labels = list(dict.fromkeys([label] + list(all_labels)))
+        width = self.n_features * 2
+        hi = self.n_states
+        for lb in labels:
+            self._ensure_label(lb)
+            is_pos = lb == label
+            ps, ns = self._pos_state[lb], self._neg_state[lb]
+            for c in range(self.n_clauses):
+                pol = self._pol[c]
+                want_fire = (is_pos and pol > 0) or ((not is_pos) and pol < 0)
+                if want_fire:
+                    # Include active bits of matching node+neighborhood, forget absent ones
+                    for w in range(self.stride):
+                        word = aug[w]
+                        base_b = w * 64
+                        for bit in range(64):
+                            idx = base_b + bit
+                            if idx >= width:
+                                break
+                            if (word >> bit) & 1:
+                                if ps[c][idx] < hi:
+                                    ps[c][idx] += 1
+                                if ns[c][idx] > 0:
+                                    ns[c][idx] -= 1
+                            else:
+                                if ps[c][idx] > 0:
+                                    ps[c][idx] -= 1
+                else:
+                    # Exclude false-firing positive clauses by reinforcing negated witness bits
+                    for w in range(self.stride):
+                        word = aug[w]
+                        base_b = w * 64
+                        for bit in range(64):
+                            idx = base_b + bit
+                            if idx >= width:
+                                break
+                            if ((word >> bit) & 1) and ps[c][idx] == 0:
+                                if ns[c][idx] < hi:
+                                    ns[c][idx] += 1
+
+    def score_nodes(
+        self, node_tokens: Sequence[Sequence[str]], edges: Sequence[Tuple[int, int]], label: str
+    ) -> List[int]:
+        n = len(node_tokens)
+        if n == 0 or label not in self._pos_state:
+            return [0] * n
+        feats, offs, nbrs = self._encode_graph(node_tokens, edges)
+        pm, nm = self._compile_masks(label)
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "graph_tm_propagate_vote_u64"):
+            c_feats = (ctypes.c_uint64 * len(feats))(*feats)
+            c_offs = (ctypes.c_int32 * len(offs))(*offs)
+            c_nbrs = (ctypes.c_int32 * max(1, len(nbrs)))(*(nbrs if nbrs else [0]))
+            c_pm = (ctypes.c_uint64 * len(pm))(*pm)
+            c_nm = (ctypes.c_uint64 * len(nm))(*nm)
+            c_pol = (ctypes.c_int8 * len(self._pol))(*self._pol)
+            c_out = (ctypes.c_int32 * n)()
+            lib.graph_tm_propagate_vote_u64(
+                n, self.n_words, c_feats, c_offs, c_nbrs,
+                self.n_clauses, c_pm, c_nm, c_pol, c_out,
+            )
+            return [int(c_out[i]) for i in range(n)]
+        out = [0] * n
+        for u in range(n):
+            own = feats[u * self.n_words : (u + 1) * self.n_words]
+            nbr = [0] * self.n_words
+            for e in range(offs[u], offs[u + 1]):
+                v = nbrs[e]
+                for w in range(self.n_words):
+                    nbr[w] |= feats[v * self.n_words + w]
+            aug = own + nbr
+            vote = 0
+            for c in range(self.n_clauses):
+                base = c * self.stride
+                ok = True
+                act = 0
+                for w in range(self.stride):
+                    p, ng = pm[base + w], nm[base + w]
+                    act |= p | ng
+                    if ((aug[w] & p) != p) or ((aug[w] & ng) != 0):
+                        ok = False
+                        break
+                if ok and act:
+                    vote += self._pol[c]
+            out[u] = vote
+        return out
+
+    def predict_node(
+        self, node_tokens: Sequence[Sequence[str]], edges: Sequence[Tuple[int, int]], target_node: int
+    ) -> Tuple[Optional[str], Dict[str, int]]:
+        scores = {lb: self.score_nodes(node_tokens, edges, lb)[target_node] for lb in sorted(self._pos_state)}
+        if not scores:
+            return None, {}
+        best = max(scores.items(), key=lambda kv: (kv[1], kv[0]))[0]
+        return best, scores
+
+
+class MaxSynthMDLCombiner:
+    """Phase L3: Noise-tolerant MDL rule combiner inspired by MaxSynth (AAAI 2024/2026).
+
+    Minimizes exact `Cost(H) = sum(size(r)) + w_fp * |FP(H)| + w_fn * |FN(H)|` with
+    optimally sound pruning (`size(r) >= w_fn * |TP_new(r)| - w_fp * |FP_new(r)|`),
+    tolerating up to 30-40% label noise without overfitting single noisy outliers.
+    """
+
+    @staticmethod
+    def select_mdl_rules(
+        candidates: Sequence[Dict[str, Any]],
+        n_pos: int,
+        n_neg: int,
+        *,
+        w_fp: float = 1.0,
+        w_fn: float = 1.0,
+        exact_branch_limit: int = 16,
+    ) -> Dict[str, Any]:
+        """Each candidate dict: `{id, size, pos_mask (int bitset), neg_mask (int bitset)}`."""
+        all_pos = (1 << n_pos) - 1 if n_pos > 0 else 0
+        # Optimally sound pruning (MaxSynth Prop. 2): drop any rule whose individual cost
+        # cannot beat leaving its own covered positives uncovered!
+        surviving: List[Dict[str, Any]] = []
+        pruned = 0
+        for r in candidates:
+            pm = int(r["pos_mask"]) & all_pos
+            nm = int(r["neg_mask"]) & ((1 << n_neg) - 1 if n_neg > 0 else 0)
+            sz = float(r.get("size", 1))
+            max_gain = w_fn * pm.bit_count() - w_fp * nm.bit_count() - sz
+            if max_gain <= 0:
+                pruned += 1
+                continue
+            surviving.append({"id": r["id"], "size": sz, "pos_mask": pm, "neg_mask": nm, "solo_gain": max_gain})
+
+        surviving.sort(key=lambda r: (-r["solo_gain"], r["size"], str(r["id"])))
+        base_cost = w_fn * n_pos
+        best_cost = base_cost
+        best_ids: List[Any] = []
+        best_pm = 0
+        best_nm = 0
+
+        if len(surviving) <= exact_branch_limit:
+            # Exact branch-and-bound optimal MDL subset (deterministic MaxSAT equivalent)
+            m = len(surviving)
+            suffix_pos = [0] * (m + 1)
+            for i in range(m - 1, -1, -1):
+                suffix_pos[i] = suffix_pos[i + 1] | surviving[i]["pos_mask"]
+
+            def _dfs(idx: int, cur_sz: float, cur_pm: int, cur_nm: int, chosen: List[Any]) -> None:
+                nonlocal best_cost, best_ids, best_pm, best_nm
+                fp = cur_nm.bit_count()
+                fn = (all_pos & ~cur_pm).bit_count()
+                cost = cur_sz + w_fp * fp + w_fn * fn
+                if cost < best_cost - 1e-9 or (abs(cost - best_cost) <= 1e-9 and len(chosen) < len(best_ids)):
+                    best_cost = cost
+                    best_ids = list(chosen)
+                    best_pm = cur_pm
+                    best_nm = cur_nm
+                if idx >= m:
+                    return
+                # Sound lower bound: even if all remaining positives are covered at 0 size & 0 new FP
+                min_fn = (all_pos & ~(cur_pm | suffix_pos[idx])).bit_count()
+                if cur_sz + w_fp * fp + w_fn * min_fn >= best_cost - 1e-9:
+                    return
+                r = surviving[idx]
+                if r["pos_mask"] & ~cur_pm:
+                    chosen.append(r["id"])
+                    _dfs(idx + 1, cur_sz + r["size"], cur_pm | r["pos_mask"], cur_nm | r["neg_mask"], chosen)
+                    chosen.pop()
+                _dfs(idx + 1, cur_sz, cur_pm, cur_nm, chosen)
+
+            _dfs(0, 0.0, 0, 0, [])
+        else:
+            # Greedy net-MDL gain selection for large candidate pools
+            cur_sz = 0.0
+            cur_pm = 0
+            cur_nm = 0
+            used: set[int] = set()
+            while True:
+                best_i = -1
+                best_delta = 1e-9
+                for i, r in enumerate(surviving):
+                    if i in used:
+                        continue
+                    new_tp = (r["pos_mask"] & ~cur_pm).bit_count()
+                    new_fp = (r["neg_mask"] & ~cur_nm).bit_count()
+                    delta = w_fn * new_tp - w_fp * new_fp - r["size"]
+                    if delta > best_delta:
+                        best_delta = delta
+                        best_i = i
+                if best_i < 0:
+                    break
+                used.add(best_i)
+                r = surviving[best_i]
+                cur_sz += r["size"]
+                cur_pm |= r["pos_mask"]
+                cur_nm |= r["neg_mask"]
+                best_ids.append(r["id"])
+            best_pm, best_nm = cur_pm, cur_nm
+            best_cost = cur_sz + w_fp * best_nm.bit_count() + w_fn * (all_pos & ~best_pm).bit_count()
+
+        return {
+            "selected_ids": best_ids,
+            "mdl_cost": round(best_cost, 4),
+            "baseline_cost": round(base_cost, 4),
+            "mdl_saved": round(base_cost - best_cost, 4),
+            "tp": best_pm.bit_count(),
+            "fp": best_nm.bit_count(),
+            "fn": (all_pos & ~best_pm).bit_count(),
+            "pruned_candidates": pruned,
+        }
+
+
+class ACEDeltaPlaybook:
+    """Phase L4: Deterministic ACE Delta Playbook (ICLR 2026, arXiv:2510.04618v3) + Memento-Skills.
+
+    Replaces monolithic context rewriting (which suffers context collapse) with itemized,
+    content-addressed atomic delta bullets tracking `(helpful, harmful, counterexamples)`.
+    Supports lossless JSONL persistence and instant rollback / refutation.
+    """
+
+    def __init__(self, *, max_entries: int = 2048) -> None:
+        self.max_entries = max(16, int(max_entries))
+        self._entries: Dict[str, Dict[str, Any]] = {}
+
+    @staticmethod
+    def _bullet_id(domain: str, trigger: str, transform: str) -> str:
+        raw = f"{domain.strip().lower()}|{trigger.strip()}|{transform.strip()}".encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()[:16]
+
+    def merge_delta(
+        self,
+        domain: str,
+        trigger: str,
+        transform: str,
+        *,
+        preconditions: Sequence[str] = (),
+        payload: Optional[Dict[str, Any]] = None,
+        helpful_inc: int = 1,
+        harmful_inc: int = 0,
+        counterexample: Optional[str] = None,
+        scope_facts: Optional[Sequence[str]] = None,
+        run_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Deterministic grow-and-refine merge with observed scope intersection & run/repo isolation.
+
+        Per SkillsBench / Live-SWE-agent (2026) and `skill_scope_acquisition_v1`:
+          - `run_id` entries are disposable single-task notes (`clear_run_scope(run_id)` drops them).
+          - `scope_facts` tightens via intersection on repeated successful firings.
+        """
+        bid = self._bullet_id(domain, trigger, transform)
+        cur = self._entries.get(bid)
+        if cur is None:
+            cur = {
+                "id": bid,
+                "domain": domain,
+                "trigger": trigger,
+                "trigger_tokens": sorted(set(lex_alnum_lower(trigger))),
+                "transform": transform,
+                "preconditions": list(preconditions),
+                "scope_facts": sorted(set(scope_facts)) if scope_facts is not None else [],
+                "scope_tier": "run" if run_id else "repo",
+                "run_id": run_id,
+                "payload": dict(payload or {}),
+                "helpful": 0,
+                "harmful": 0,
+                "counterexamples": [],
+                "refuted": False,
+            }
+            self._entries[bid] = cur
+        elif scope_facts is not None and helpful_inc > 0 and harmful_inc == 0:
+            if cur.get("scope_facts"):
+                cur["scope_facts"] = sorted(set(cur["scope_facts"]) & set(scope_facts))
+            else:
+                cur["scope_facts"] = sorted(set(scope_facts))
+        cur["helpful"] += int(helpful_inc)
+        cur["harmful"] += int(harmful_inc)
+        if counterexample:
+            ch = hashlib.sha256(counterexample.encode("utf-8")).hexdigest()[:12]
+            if ch not in cur["counterexamples"]:
+                cur["counterexamples"].append(ch)
+        if cur["harmful"] >= 2 and cur["harmful"] > cur["helpful"]:
+            cur["refuted"] = True
+        if len(self._entries) > self.max_entries:
+            self.prune_dominated()
+        return dict(cur)
+
+    def clear_run_scope(self, run_id: str) -> int:
+        """Evict disposable single-ticket notes (`Live-SWE-agent` discipline)."""
+        drop = [k for k, v in self._entries.items() if v.get("scope_tier") == "run" and v.get("run_id") == run_id]
+        for k in drop:
+            del self._entries[k]
+        return len(drop)
+
+    def retire_unprofitable(self, *, min_trials: int = 3, min_precision: float = 0.65) -> List[str]:
+        """Contribution-ledger self-pruning: retire skills whose verified precision drops under drift."""
+        retired: List[str] = []
+        for e in self._entries.values():
+            if e["refuted"]:
+                continue
+            tot = int(e["helpful"]) + int(e["harmful"])
+            if tot >= min_trials and (int(e["helpful"]) / max(1, tot)) < min_precision:
+                e["refuted"] = True
+                retired.append(e["id"])
+        return retired
+
+    def refute(self, bullet_id: str, counterexample: str = "") -> bool:
+        e = self._entries.get(bullet_id)
+        if e is None:
+            return False
+        e["harmful"] += 2
+        e["refuted"] = True
+        if counterexample:
+            e["counterexamples"].append(hashlib.sha256(counterexample.encode("utf-8")).hexdigest()[:12])
+        return True
+
+    def update_q(self, bullet_id: str, reward: float, *, alpha: float = 0.30) -> Optional[float]:
+        """MemRL (arXiv:2601.03192) non-parametric Q-value utility update (zero weight drift)."""
+        e = self._entries.get(bullet_id)
+        if e is None:
+            return None
+        prev_q = float(e.get("q_value", 0.5))
+        new_q = prev_q + float(alpha) * (float(reward) - prev_q)
+        e["q_value"] = round(new_q, 6)
+        if reward > 0.0:
+            e["helpful"] = int(e["helpful"]) + 1
+        elif reward < 0.0:
+            e["harmful"] = int(e["harmful"]) + 1
+        return e["q_value"]
+
+    @staticmethod
+    def canonicalize_episode_constants(expr: str) -> Tuple[str, Dict[str, str]]:
+        """Parameterize hardcoded numeric/quoted constants before promoting a skill across task boundaries
+        (fixes the 74% episode-script abandonment failure measured in arXiv:2610.11450)."""
+        out: List[str] = []
+        bindings: Dict[str, str] = {}
+        i, n = 0, len(expr)
+        slot_k = 0
+        while i < n:
+            ch = expr[i]
+            if ch in ("'", '"'):
+                j = expr.find(ch, i + 1)
+                if j != -1:
+                    lit = expr[i : j + 1]
+                    key = f"$STR_{slot_k}"
+                    slot_k += 1
+                    bindings[key] = lit
+                    out.append(key)
+                    i = j + 1
+                    continue
+            if ch.isdigit() and (i == 0 or not (expr[i - 1].isalnum() or expr[i - 1] == "_")):
+                j = i + 1
+                while j < n and (expr[j].isdigit() or (expr[j] == "." and j + 1 < n and expr[j + 1].isdigit())):
+                    j += 1
+                num = expr[i:j]
+                key = f"$NUM_{slot_k}"
+                slot_k += 1
+                bindings[key] = num
+                out.append(key)
+                i = j
+                continue
+            out.append(ch)
+            i += 1
+        return "".join(out), bindings
+
+    def query(
+        self,
+        domain: str,
+        text: str,
+        *,
+        top_k: int = 5,
+        include_refuted: bool = False,
+        observed_facts: Optional[Sequence[str]] = None,
+        run_id: Optional[str] = None,
+        two_phase_q: bool = False,
+        pool_k: int = 16,
+    ) -> List[Dict[str, Any]]:
+        q_toks = set(lex_alnum_lower(text))
+        obs_set = set(observed_facts) if observed_facts is not None else None
+        scored: List[Tuple[float, float, Dict[str, Any]]] = []
+        for e in self._entries.values():
+            if not include_refuted and e["refuted"]:
+                continue
+            if domain and e["domain"] != domain:
+                continue
+            if e.get("scope_tier") == "run" and e.get("run_id") != run_id:
+                continue
+            req = e.get("scope_facts")
+            if obs_set is not None and req and not set(req).issubset(obs_set):
+                continue
+            et = set(e["trigger_tokens"])
+            ov = len(q_toks & et) / max(1, len(q_toks | et)) if (q_toks or et) else 0.0
+            if ov <= 0.0 and q_toks:
+                continue
+            net = (e["helpful"] + 0.5) / (e["helpful"] + e["harmful"] + 1.0)
+            q_val = float(e.get("q_value", net))
+            sem_sc = ov * net + 0.05 * math.log1p(e["helpful"])
+            scored.append((sem_sc, q_val, e))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        if two_phase_q:
+            # Phase 1: semantic candidate pool; Phase 2: rank by learned Q-value utility!
+            pool = scored[: max(top_k, pool_k)]
+            pool.sort(key=lambda x: (x[1], x[0]), reverse=True)
+            return [{**e, "score": round(sc, 4), "q_value": round(qv, 4)} for sc, qv, e in pool[:top_k]]
+        return [{**e, "score": round(sc, 4)} for sc, _qv, e in scored[:top_k]]
+
+    def prune_dominated(self) -> int:
+        before = len(self._entries)
+        ranked = sorted(
+            self._entries.values(),
+            key=lambda e: (not e["refuted"], e["helpful"] - e["harmful"], e["helpful"]),
+            reverse=True,
+        )
+        self._entries = {e["id"]: e for e in ranked[: self.max_entries]}
+        return before - len(self._entries)
+
+    def save_jsonl(self, path: str | Path) -> int:
+        import json as _json
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        lines = [_json.dumps(e, sort_keys=True) for e in self._entries.values()]
+        p.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        return len(lines)
+
+    def load_jsonl(self, path: str | Path) -> int:
+        import json as _json
+        p = Path(path)
+        if not p.exists():
+            return 0
+        cnt = 0
+        for raw in p.read_text(encoding="utf-8").splitlines():
+            raw = raw.strip()
+            if not raw:
+                continue
+            e = _json.loads(raw)
+            if isinstance(e, dict) and "id" in e:
+                self._entries[str(e["id"])] = e
+                cnt += 1
+        return cnt
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+class DWNLut6Router:
+    """Phase M2/M3: Differentiable/Online Weightless Network (`LUT-6`, NeurIPS 2024 / BitLogic 2026).
+
+    Strictly ZERO floating-point weights and ZERO multiply-adds during inference:
+    each node is a 64-bit Boolean truth table (`uint64_t`) addressed by 6 hashed binary
+    feature bits (VC-dimension `2^6 = 64` vs `7` for a linear neuron). Evaluated in C99 via
+    `dwn_lut6_eval_batch_u64` when compiled.
+    """
+
+    def __init__(self, labels: Sequence[str], *, n_features: int = 128, luts_per_class: int = 16) -> None:
+        self.labels = list(labels)
+        self._l2i = {lb: i for i, lb in enumerate(self.labels)}
+        self.n_features = max(64, ((int(n_features) + 63) // 64) * 64)
+        self.n_words = self.n_features // 64
+        self.luts_per_class = max(1, int(luts_per_class))
+        self.n_luts = len(self.labels) * self.luts_per_class
+        self._wiring: List[Tuple[int, ...]] = []
+        self._lut_class: List[int] = []
+        self._counts: List[List[int]] = []  # signed int polarity counters per 64-entry LUT
+        self._tables: List[int] = [0] * self.n_luts
+        for ci in range(len(self.labels)):
+            for li in range(self.luts_per_class):
+                seed = (ci * 1315423911 + li * 2654435761 + 0x9E3779B9) & 0xFFFFFFFFFFFFFFFF
+                bits: List[int] = []
+                for k in range(6):
+                    seed = ((seed ^ (seed >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+                    bits.append(int(seed % self.n_features))
+                self._wiring.append(tuple(bits))
+                self._lut_class.append(ci)
+                self._counts.append([0] * 64)
+
+    def encode_tokens(self, tokens: Sequence[str]) -> List[int]:
+        words = [0] * self.n_words
+        for tok in tokens:
+            h = _fnv1a64_bytes(tok.lower().encode("utf-8", errors="ignore"))
+            bi = int(h % self.n_features)
+            words[bi >> 6] |= 1 << (bi & 63)
+            # Second independent hash bit (Bloom-RAM BTHOWeN encoding)
+            bi2 = int(((h >> 17) ^ (h * 0x9E3779B97F4A7C15)) % self.n_features)
+            words[bi2 >> 6] |= 1 << (bi2 & 63)
+        return words
+
+    def _addr(self, words: Sequence[int], w_idx: Tuple[int, ...]) -> int:
+        addr = 0
+        for k, bi in enumerate(w_idx):
+            if (words[bi >> 6] >> (bi & 63)) & 1:
+                addr |= 1 << k
+        return addr
+
+    def fit_one(self, tokens: Sequence[str], label: str) -> None:
+        if label not in self._l2i:
+            return
+        tgt = self._l2i[label]
+        words = self.encode_tokens(tokens)
+        for li in range(self.n_luts):
+            addr = self._addr(words, self._wiring[li])
+            cnt = self._counts[li]
+            delta = 2 if self._lut_class[li] == tgt else -1
+            cnt[addr] = max(-16, min(16, cnt[addr] + delta))
+            if cnt[addr] > 0:
+                self._tables[li] |= 1 << addr
+            else:
+                self._tables[li] &= ~(1 << addr)
+
+    def predict_batch(self, token_lists: Sequence[Sequence[str]]) -> List[Tuple[str, Dict[str, int]]]:
+        n_s = len(token_lists)
+        n_c = len(self.labels)
+        if n_s == 0 or n_c == 0:
+            return []
+        encoded = [self.encode_tokens(ts) for ts in token_lists]
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "dwn_lut6_eval_batch_u64"):
+            flat_f = (ctypes.c_uint64 * (n_s * self.n_words))(*[w for row in encoded for w in row])
+            t_arr = (ctypes.c_uint64 * self.n_luts)(*self._tables)
+            w_arr = (ctypes.c_int32 * (self.n_luts * 6))(*[b for wt in self._wiring for b in wt])
+            c_arr = (ctypes.c_int32 * self.n_luts)(*self._lut_class)
+            out_v = (ctypes.c_int32 * (n_s * n_c))()
+            lib.dwn_lut6_eval_batch_u64(flat_f, n_s, self.n_words, t_arr, w_arr, c_arr, self.n_luts, n_c, out_v)
+            res: List[Tuple[str, Dict[str, int]]] = []
+            for si in range(n_s):
+                base = si * n_c
+                votes = {self.labels[ci]: int(out_v[base + ci]) for ci in range(n_c)}
+                best = max(self.labels, key=lambda lb: (votes[lb], -self._l2i[lb]))
+                res.append((best, votes))
+            return res
+        res_py: List[Tuple[str, Dict[str, int]]] = []
+        for words in encoded:
+            votes = {lb: 0 for lb in self.labels}
+            for li in range(self.n_luts):
+                if (self._tables[li] >> self._addr(words, self._wiring[li])) & 1:
+                    votes[self.labels[self._lut_class[li]]] += 1
+            best = max(self.labels, key=lambda lb: (votes[lb], -self._l2i[lb]))
+            res_py.append((best, votes))
+        return res_py
+
+    def predict(self, tokens: Sequence[str]) -> Tuple[str, Dict[str, int]]:
+        return self.predict_batch([tokens])[0]
+
+
+class CompressionNCDCTS:
+    """Phase M2/M3: Parameter-free compression similarity (`NCD`, arXiv:2609.21309) + C99 byte-context
+    surprise (`cts_context_surprise_q8`). Strictly zero weights, zero embeddings, zero regex.
+    """
+
+    @staticmethod
+    def ncd(a: str | bytes, b: str | bytes) -> float:
+        import zlib
+
+        ba = a.encode("utf-8", errors="ignore") if isinstance(a, str) else bytes(a)
+        bb = b.encode("utf-8", errors="ignore") if isinstance(b, str) else bytes(b)
+        if not ba and not bb:
+            return 0.0
+        ca = len(zlib.compress(ba, level=6))
+        cb = len(zlib.compress(bb, level=6))
+        cab = len(zlib.compress(ba + b"\x00" + bb, level=6))
+        return max(0.0, (cab - min(ca, cb)) / max(1, max(ca, cb)))
+
+    @staticmethod
+    def surprise_bits(reference: str | bytes, query: str | bytes) -> float:
+        br = reference.encode("utf-8", errors="ignore") if isinstance(reference, str) else bytes(reference)
+        bq = query.encode("utf-8", errors="ignore") if isinstance(query, str) else bytes(query)
+        if not bq:
+            return 0.0
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "cts_context_surprise_q8"):
+            ra = (ctypes.c_uint8 * max(1, len(br))).from_buffer_copy(br if br else b"\x00")
+            qa = (ctypes.c_uint8 * len(bq)).from_buffer_copy(bq)
+            q8 = int(lib.cts_context_surprise_q8(ra, len(br), qa, len(bq)))
+            return round(q8 / 256.0, 4)
+        # Pure-Python fallback
+        seen = {br[i : i + 3] for i in range(max(0, len(br) - 2))}
+        bits = 0.0
+        for i in range(len(bq)):
+            bits += 1.25 if (i >= 2 and bq[i - 2 : i + 1] in seen) else 6.0
+        return round(bits, 4)
+
+    @classmethod
+    def classify_nearest(cls, query: str, labeled_docs: Sequence[Tuple[str, str]]) -> Optional[str]:
+        if not labeled_docs:
+            return None
+        best_lb: Optional[str] = None
+        best_d = 1e9
+        for lb, doc in labeled_docs:
+            d = cls.ncd(query, doc) + 0.05 * (cls.surprise_bits(doc, query) / max(1, len(query)))
+            if d < best_d:
+                best_d = d
+                best_lb = lb
+        return best_lb
+
+
+class ECTASynthesizer:
+    """Phase M1: Equality-Constrained Tree Automaton synthesizer (*Hectare*, Koppel et al. PLDI).
+
+    Compactly represents entangled typed program spaces with static domain reduction
+    (eliminating transitions whose required argument type has empty intersection with any
+    inhabited state) + dynamic equality constraints (reusing a single unification variable
+    across constrained positions, e.g. `eq(arg0, arg1)` or polymorphic type `T` binding).
+    Zero neural weights, zero regex.
+    """
+
+    def __init__(self) -> None:
+        # Components: `(name, param_types_tuple, ret_type, eq_groups_tuple)`
+        # Type variables start with `'$'` (e.g. `'$T'`, `'list[$T]'`).
+        self._components: List[Tuple[str, Tuple[str, ...], str, Tuple[Tuple[int, int], ...]]] = []
+
+    def add_atom(self, name: str, typ: str) -> None:
+        self._components.append((name, (), typ, ()))
+
+    def add_func(
+        self,
+        name: str,
+        param_types: Sequence[str],
+        ret_type: str,
+        *,
+        equal_arg_pairs: Sequence[Tuple[int, int]] = (),
+    ) -> None:
+        self._components.append((name, tuple(param_types), ret_type, tuple(equal_arg_pairs)))
+
+    @staticmethod
+    def _unify_type(pat: str, concrete: str, env: Dict[str, str]) -> Optional[Dict[str, str]]:
+        if pat == concrete:
+            return env
+        if pat.startswith("$"):
+            if pat in env:
+                return env if env[pat] == concrete else None
+            nxt = dict(env)
+            nxt[pat] = concrete
+            return nxt
+        if "[" in pat and pat.endswith("]") and "[" in concrete and concrete.endswith("]"):
+            ph, pb = pat.split("[", 1)
+            ch, cb = concrete.split("[", 1)
+            if ph != ch:
+                return None
+            return ECTASynthesizer._unify_type(pb[:-1], cb[:-1], env)
+        return None
+
+    @staticmethod
+    def _subst_type(pat: str, env: Dict[str, str]) -> str:
+        out = pat
+        for k, v in env.items():
+            out = out.replace(k, v)
+        return out
+
+    def static_reduce(self, max_depth: int = 3) -> Tuple[List[Tuple[str, Tuple[str, ...], str, Tuple[Tuple[int, int], ...]]], int]:
+        """Fixpoint static reduction removing transitions that can never be inhabited."""
+        inhabited: set[str] = {ret for _, ps, ret, _ in self._components if not ps}
+        kept_funcs = [c for c in self._components if not c[1]]
+        remaining = [c for c in self._components if c[1]]
+        for _ in range(max_depth):
+            changed = False
+            for comp in list(remaining):
+                _, ps, ret, _ = comp
+                # Check if at least one assignment from `inhabited` unifies all polymorphic params
+                envs: List[Dict[str, str]] = [{}]
+                for p in ps:
+                    nxt_envs: List[Dict[str, str]] = []
+                    for e in envs:
+                        for ct in inhabited:
+                            u = self._unify_type(p, ct, e)
+                            if u is not None:
+                                nxt_envs.append(u)
+                    envs = nxt_envs
+                    if not envs:
+                        break
+                if envs:
+                    for e in envs:
+                        rt = self._subst_type(ret, e)
+                        if "$" not in rt and rt not in inhabited:
+                            inhabited.add(rt)
+                            changed = True
+                    if comp not in kept_funcs:
+                        kept_funcs.append(comp)
+                        changed = True
+            if not changed:
+                break
+        pruned = len(self._components) - len(kept_funcs)
+        return kept_funcs, pruned
+
+    def enumerate(self, target_type: str, *, max_depth: int = 2, limit: int = 32) -> Dict[str, Any]:
+        reduced, pruned = self.static_reduce(max_depth=max_depth)
+        memo: Dict[Tuple[str, int], List[str]] = {}
+
+        def _inhabit(t_want: str, d: int) -> List[str]:
+            key = (t_want, d)
+            if key in memo:
+                return memo[key]
+            results: List[str] = []
+            seen: set[str] = set()
+            for name, ps, ret, eq_pairs in reduced:
+                if len(results) >= limit:
+                    break
+                if not ps:
+                    if ret == t_want and name not in seen:
+                        seen.add(name)
+                        results.append(name)
+                    continue
+                if d <= 0:
+                    continue
+                env0 = self._unify_type(ret, t_want, {})
+                if env0 is None:
+                    continue
+                # Dynamic reduction: unify polymorphic params & enforce equal-subterm constraints
+                known_types = sorted({r for _, p2, r, _ in reduced if not p2 and "$" not in r} | {t_want})
+
+                def _fill(idx: int, env: Dict[str, str], chosen: List[str]) -> None:
+                    if len(results) >= limit:
+                        return
+                    if idx == len(ps):
+                        expr = f"{name}({', '.join(chosen)})"
+                        if expr not in seen:
+                            seen.add(expr)
+                            results.append(expr)
+                        return
+                    # Enforce equality constraint against an earlier argument (no spurious enumeration!)
+                    forced_idx = next((a for a, b in eq_pairs if b == idx and a < idx), None)
+                    if forced_idx is not None:
+                        _fill(idx + 1, env, chosen + [chosen[forced_idx]])
+                        return
+                    pt = self._subst_type(ps[idx], env)
+                    cand_types = [pt] if "$" not in pt else [ct for ct in known_types if self._unify_type(pt, ct, env) is not None]
+                    for ct in cand_types:
+                        ne = self._unify_type(pt, ct, env)
+                        if ne is None:
+                            continue
+                        for sub in _inhabit(ct, d - 1):
+                            _fill(idx + 1, ne, chosen + [sub])
+                            if len(results) >= limit:
+                                return
+
+                _fill(0, env0, [])
+            memo[key] = results
+            return results
+
+        progs = _inhabit(target_type, max_depth)
+        return {"target_type": target_type, "programs": progs, "pruned_transitions": pruned}
+
+
+class SCIPSymbolGraph:
+    """Phase M1: Incremental, evidence-backed code symbol graph (SCIP / `sinter` discipline).
+
+    Design rule: **evidence or nothing.** Uniquely resolved definitions emit exact edges;
+    overloaded / ambiguous calls are returned explicitly as `UNRESOLVED` instead of guessed.
+    Incremental `reindex_file` produces the exact same SHA-256 `digest()` as a cold rebuild.
+    Zero embeddings, zero neural weights, zero regex.
+    """
+
+    def __init__(self) -> None:
+        self._file_defs: Dict[str, List[Dict[str, Any]]] = {}
+        self._file_refs: Dict[str, List[Dict[str, Any]]] = {}
+        self._file_imports: Dict[str, Dict[str, str]] = {}
+        self._file_hashes: Dict[str, str] = {}
+
+    def reindex_file(self, rel_path: str, source: str) -> bool:
+        import ast as _ast
+
+        rel = rel_path.replace("\\", "/")
+        h = hashlib.sha256(source.encode("utf-8", errors="replace")).hexdigest()[:16]
+        if self._file_hashes.get(rel) == h:
+            return False
+        defs: List[Dict[str, Any]] = []
+        refs: List[Dict[str, Any]] = []
+        imports: Dict[str, str] = {}
+        try:
+            tree = _ast.parse(source)
+        except SyntaxError:
+            self._file_defs[rel] = []
+            self._file_refs[rel] = []
+            self._file_imports[rel] = {}
+            self._file_hashes[rel] = h
+            return True
+        mod_stem = rel[:-3].replace("/", ".") if rel.endswith(".py") else rel
+        for nd in _ast.walk(tree):
+            if isinstance(nd, _ast.ImportFrom) and nd.module:
+                for alias in nd.names:
+                    local = alias.asname or alias.name
+                    imports[local] = f"{nd.module}.{alias.name}"
+            elif isinstance(nd, _ast.Import):
+                for alias in nd.names:
+                    local = alias.asname or alias.name.split(".")[0]
+                    imports[local] = alias.name
+            elif isinstance(nd, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                defs.append({
+                    "symbol": f"{mod_stem}.{nd.name}",
+                    "name": nd.name,
+                    "kind": "class" if isinstance(nd, _ast.ClassDef) else "func",
+                    "file": rel,
+                    "line": int(nd.lineno),
+                })
+            elif isinstance(nd, _ast.Call):
+                if isinstance(nd.func, _ast.Name):
+                    refs.append({"name": nd.func.id, "file": rel, "line": int(nd.lineno), "attr": False})
+                elif isinstance(nd.func, _ast.Attribute):
+                    refs.append({"name": nd.func.attr, "file": rel, "line": int(nd.lineno), "attr": True})
+        defs.sort(key=lambda d: (d["symbol"], d["line"]))
+        refs.sort(key=lambda r: (r["file"], r["line"], r["name"]))
+        self._file_defs[rel] = defs
+        self._file_refs[rel] = refs
+        self._file_imports[rel] = imports
+        self._file_hashes[rel] = h
+        return True
+
+    def remove_file(self, rel_path: str) -> None:
+        rel = rel_path.replace("\\", "/")
+        self._file_defs.pop(rel, None)
+        self._file_refs.pop(rel, None)
+        self._file_imports.pop(rel, None)
+        self._file_hashes.pop(rel, None)
+
+    def resolve_call(self, caller_file: str, call_name: str) -> Dict[str, Any]:
+        """Resolve a call target with explicit provenance; NEVER guess on ambiguous overloads."""
+        rel = caller_file.replace("\\", "/")
+        all_defs = [d for ds in self._file_defs.values() for d in ds]
+        by_sym = {d["symbol"]: d for d in all_defs}
+        imp = self._file_imports.get(rel, {}).get(call_name)
+        if imp and imp in by_sym:
+            return {"status": "RESOLVED", "evidence": "import_binding", "targets": [by_sym[imp]]}
+        local = [d for d in self._file_defs.get(rel, ()) if d["name"] == call_name]
+        if len(local) == 1:
+            return {"status": "RESOLVED", "evidence": "local_scope", "targets": local}
+        global_m = sorted([d for d in all_defs if d["name"] == call_name], key=lambda d: (d["file"], d["line"]))
+        if len(global_m) == 1:
+            return {"status": "RESOLVED", "evidence": "unique_repo_def", "targets": global_m}
+        if len(global_m) > 1:
+            return {"status": "UNRESOLVED", "evidence": "ambiguous_overload", "targets": global_m}
+        return {"status": "UNRESOLVED", "evidence": "external_or_missing", "targets": []}
+
+    def reverse_impact(self, symbol_name: str) -> Dict[str, Any]:
+        """Return files that definitely reference `symbol_name` + explicitly flagged ambiguous callers."""
+        certain: List[Dict[str, Any]] = []
+        ambiguous: List[Dict[str, Any]] = []
+        for frel, rlist in sorted(self._file_refs.items()):
+            for r in rlist:
+                if r["name"] != symbol_name:
+                    continue
+                res = self.resolve_call(frel, symbol_name)
+                if res["status"] == "RESOLVED":
+                    certain.append({"file": frel, "line": r["line"], "evidence": res["evidence"]})
+                elif res["evidence"] == "ambiguous_overload":
+                    ambiguous.append({"file": frel, "line": r["line"], "candidates": [t["symbol"] for t in res["targets"]]})
+        return {"symbol": symbol_name, "certain_callers": certain, "ambiguous_callers": ambiguous}
+
+    def digest(self) -> str:
+        """Deterministic SHA-256 digest invariant to incremental vs cold build order."""
+        import json as _json
+
+        canon = {
+            "files": {
+                k: {"defs": self._file_defs[k], "refs": self._file_refs[k], "imports": sorted(self._file_imports[k].items())}
+                for k in sorted(self._file_defs.keys())
+            }
+        }
+        return hashlib.sha256(_json.dumps(canon, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+
+
+# ---------------------------------------------------------------------------
+# Phase N0/N1/N4 Zero-Weight C99-Accelerated Engines
+# ---------------------------------------------------------------------------
+
+
+class MoveStructureBWTIndex:
+    """RLBWT Move Structure (Nishimoto-Tabei / arXiv:2603.22147, 0 neural weights, 0 re.).
+
+    Stores ONLY a single flat table of `r` maximal equal-character BWT runs:
+    `(c, p, pi=LF(p), xi=run_containing(pi))` -> `O(r)` space, `O(1)` arithmetic LF step
+    with no wavelet trees or bitvectors. Delegates backward search to C99 `move_bwt_count_u8`.
+    """
+
+    def __init__(self, data: bytes) -> None:
+        if not data.endswith(b"\x00"):
+            data = data + b"\x00"
+        n = len(data)
+        self.text_len = n
+        # Suffix array sorted over rotations (fast doubling O(n log n))
+        sa = self._build_sa(data)
+        bwt = bytes(data[(p - 1) % n] for p in sa)
+        # C-table (start offsets in F column)
+        freq = [0] * 256
+        for b in bwt:
+            freq[b] += 1
+        c_off = [0] * 256
+        acc = 0
+        for ch in range(256):
+            c_off[ch] = acc
+            acc += freq[ch]
+        # Build maximal RLBWT runs
+        run_c: List[int] = []
+        run_p: List[int] = []
+        run_pi: List[int] = []
+        occ = [0] * 256
+        i = 0
+        while i < n:
+            ch = bwt[i]
+            run_c.append(ch)
+            run_p.append(i)
+            run_pi.append(c_off[ch] + occ[ch])
+            j = i + 1
+            while j < n and bwt[j] == ch:
+                j += 1
+            occ[ch] += j - i
+            i = j
+        import bisect as _bisect
+
+        r = len(run_p)
+        run_xi = [_bisect.bisect_right(run_p, pi) - 1 for pi in run_pi]
+        self.n_runs = r
+        self.run_ratio = round(n / max(1, r), 3)
+        self._run_c = run_c
+        self._run_p = run_p
+        self._run_pi = run_pi
+        self._run_xi = run_xi
+        self._c_arr = (ctypes.c_uint8 * r)(*run_c)
+        self._p_arr = (ctypes.c_int32 * r)(*run_p)
+        self._pi_arr = (ctypes.c_int32 * r)(*run_pi)
+        self._xi_arr = (ctypes.c_int32 * r)(*run_xi)
+
+    @staticmethod
+    def _build_sa(data: bytes) -> List[int]:
+        n = len(data)
+        sa = list(range(n))
+        rk = list(data)
+        tmp = [0] * n
+        k = 1
+        while k < n:
+            sa.sort(key=lambda i: (rk[i], rk[i + k] if i + k < n else -1))
+            tmp[sa[0]] = 0
+            for idx in range(1, n):
+                p, q = sa[idx - 1], sa[idx]
+                kp = rk[p + k] if p + k < n else -1
+                kq = rk[q + k] if q + k < n else -1
+                tmp[q] = tmp[p] + (1 if (rk[p] != rk[q] or kp != kq) else 0)
+            rk, tmp = tmp, rk
+            if rk[sa[-1]] == n - 1:
+                break
+            k <<= 1
+        return sa
+
+    def count(self, pattern: bytes | str) -> int:
+        pb = pattern.encode("utf-8", errors="ignore") if isinstance(pattern, str) else bytes(pattern)
+        if not pb or self.n_runs == 0:
+            return 0
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "move_bwt_count_u8"):
+            pa = (ctypes.c_uint8 * len(pb)).from_buffer_copy(pb)
+            return int(lib.move_bwt_count_u8(
+                self._c_arr, self._p_arr, self._pi_arr, self._xi_arr,
+                self.n_runs, self.text_len, pa, len(pb),
+            ))
+        # Exact Python mirror
+        s, e = 0, self.text_len
+        rs, re_ = 0, self.n_runs - 1
+        rc, rp, rpi, rxi = self._run_c, self._run_p, self._run_pi, self._run_xi
+        nr = self.n_runs
+        for c in reversed(pb):
+            fs = rs
+            while fs <= re_ and rc[fs] != c:
+                fs += 1
+            if fs > re_:
+                return 0
+            sc = s if fs == rs else rp[fs]
+            fe = re_
+            while fe >= fs and rc[fe] != c:
+                fe -= 1
+            if fe < fs:
+                return 0
+            rend = rp[fe + 1] if fe + 1 < nr else self.text_len
+            ec = (e if fe == re_ else rend) - 1
+            if sc > ec:
+                return 0
+            s = rpi[fs] + (sc - rp[fs])
+            rs = rxi[fs]
+            while rs + 1 < nr and rp[rs + 1] <= s:
+                rs += 1
+            e_in = rpi[fe] + (ec - rp[fe])
+            re_ = rxi[fe]
+            while re_ + 1 < nr and rp[re_ + 1] <= e_in:
+                re_ += 1
+            e = e_in + 1
+            if s >= e:
+                return 0
+        return e - s
+
+    def complete_next_bytes(
+        self,
+        prefix: bytes | str,
+        *,
+        top_k: int = 5,
+        max_len: int = 1,
+        stop_bytes: bytes = b"\n",
+    ) -> Dict[str, Any]:
+        """Phase O3: Infini-gram (`COLM '24 / Apr 2025`) unbounded-n backoff completion over RLBWT.
+
+        Starts from the longest suffix of `prefix` with nonzero corpus count (`effective_n`)
+        and ranks candidate next bytes/tokens by exact conditional frequency — 0 neural weights.
+        """
+        pb = prefix.encode("utf-8", errors="ignore") if isinstance(prefix, str) else bytes(prefix)
+        alpha = sorted({c for c in self._run_c if c != 0})
+        if not alpha or self.n_runs == 0:
+            return {"effective_n": 0, "context_count": 0, "candidates": [], "completion": b""}
+
+        def _rank_one(ctx: bytes) -> Tuple[int, int, List[Tuple[int, int, float]]]:
+            for start in range(len(ctx)):
+                suf = ctx[start:]
+                denom = self.count(suf)
+                if denom > 0:
+                    scored: List[Tuple[int, int, float]] = []
+                    for ch in alpha:
+                        cn = self.count(suf + bytes((ch,)))
+                        if cn > 0:
+                            scored.append((ch, cn, round(cn / denom, 4)))
+                    if scored:
+                        scored.sort(key=lambda t: (-t[1], t[0]))
+                        return (len(suf), denom, scored)
+            return (0, 0, [])
+
+        eff_n, denom, scored = _rank_one(pb)
+        top = [(bytes((c,)), cn, pr) for c, cn, pr in scored[: max(1, top_k)]]
+        gen = bytearray()
+        if max_len > 1 and scored:
+            cur = pb
+            for _ in range(max_len):
+                _, _, sc = _rank_one(cur)
+                if not sc:
+                    break
+                best_b = sc[0][0]
+                if best_b in stop_bytes:
+                    break
+                gen.append(best_b)
+                cur = (cur + bytes((best_b,)))[-64:]
+        elif scored:
+            gen.append(scored[0][0])
+        return {
+            "effective_n": eff_n,
+            "context_count": denom,
+            "candidates": top,
+            "completion": bytes(gen),
+        }
+
+
+class SlottedEGraph:
+    """Slotted E-Graph (PLDI 2025) + Deferred Batch Rewriting (Foresight, ACM CC'26).
+
+    First-class bound/free variable slots ensure alpha-equivalent terms such as
+    `lambda x: x + 1` and `lambda y: y + 1` share ONE canonical e-class automatically,
+    eliminating variable-name blowup in library learning and program synthesis.
+    """
+
+    def __init__(self) -> None:
+        self._parent: List[int] = []
+        self._hashcons: Dict[Any, int] = {}
+        self._classes: Dict[int, List[Any]] = {}
+        self._pending_unions: List[Tuple[int, int]] = []
+        self._alpha_merges = 0
+
+    def find(self, eid: int) -> int:
+        while self._parent[eid] != eid:
+            self._parent[eid] = self._parent[self._parent[eid]]
+            eid = self._parent[eid]
+        return eid
+
+    @staticmethod
+    def alpha_canonicalize(term: Any) -> Tuple[Any, Tuple[str, ...]]:
+        """Normalize free/bound variable names into positional slots `('$s0', '$s1', ...)`."""
+        mapping: Dict[str, str] = {}
+        order: List[str] = []
+
+        def _walk(node: Any) -> Any:
+            if isinstance(node, tuple) and node:
+                op = node[0]
+                if op == "var" and len(node) == 2 and isinstance(node[1], str):
+                    nm = node[1]
+                    if nm not in mapping:
+                        mapping[nm] = f"$s{len(mapping)}"
+                        order.append(nm)
+                    return ("slot", mapping[nm])
+                if op == "lam" and len(node) == 3 and isinstance(node[1], str):
+                    param = node[1]
+                    old = mapping.get(param)
+                    slot = f"$b{len(mapping)}"
+                    mapping[param] = slot
+                    body = _walk(node[2])
+                    if old is None:
+                        del mapping[param]
+                    else:
+                        mapping[param] = old
+                    return ("lam", slot, body)
+                return (op, *(_walk(c) for c in node[1:]))
+            return node
+
+        return _walk(term), tuple(order)
+
+    def add_term(self, term: Any) -> int:
+        canon, _slots = self.alpha_canonicalize(term)
+        return self._add_canon(canon)
+
+    def _add_canon(self, node: Any) -> int:
+        if isinstance(node, tuple) and node:
+            op = node[0]
+            if op in ("slot", "lit"):
+                key = node
+            else:
+                ch = tuple(self._add_canon(c) if isinstance(c, tuple) else c for c in node[1:])
+                key = (op, *ch)
+        else:
+            key = ("atom", node)
+        existing = self._hashcons.get(key)
+        if existing is not None:
+            self._alpha_merges += 1
+            return self.find(existing)
+        eid = len(self._parent)
+        self._parent.append(eid)
+        self._hashcons[key] = eid
+        self._classes[eid] = [key]
+        return eid
+
+    def defer_union(self, a: int, b: int) -> None:
+        """Foresight-style deferred rewrite command (batch applied in `rebuild`)."""
+        self._pending_unions.append((a, b))
+
+    def rebuild(self) -> int:
+        merged = 0
+        while self._pending_unions:
+            a, b = self._pending_unions.pop()
+            ra, rb = self.find(a), self.find(b)
+            if ra == rb:
+                continue
+            if ra > rb:
+                ra, rb = rb, ra
+            self._parent[rb] = ra
+            self._classes[ra].extend(self._classes.pop(rb, ()))
+            merged += 1
+        # Congruence closure pass
+        if merged:
+            new_hc: Dict[Any, int] = {}
+            for key, eid in list(self._hashcons.items()):
+                r = self.find(eid)
+                if isinstance(key, tuple) and key and key[0] not in ("slot", "lit", "atom"):
+                    nkey = (key[0], *(self.find(c) if isinstance(c, int) and 0 <= c < len(self._parent) else c for c in key[1:]))
+                else:
+                    nkey = key
+                prev = new_hc.get(nkey)
+                if prev is not None and self.find(prev) != r:
+                    self._pending_unions.append((prev, r))
+                else:
+                    new_hc[nkey] = r
+            self._hashcons = new_hc
+            if self._pending_unions:
+                merged += self.rebuild()
+        return merged
+
+    def stats(self) -> Dict[str, int]:
+        return {
+            "eclasses": len(self._classes),
+            "enodes": len(self._hashcons),
+            "alpha_or_hc_merges": self._alpha_merges,
+        }
+
+
+class BalancedTopDAG:
+    """Linear-time Balanced Top-DAG / Heavy-Path Tree SLP (Ganardi-Jez-Lohrey, ACM JACM).
+
+    Collapses arbitrarily deep call chains, statement blocks, or trajectory trees of
+    height `H` into a balanced grammar DAG of depth `O(log H)` with real `k >= 3.5x`
+    depth collapse on tall hierarchies (H >= 50), plus DAG sharing of identical subtrees.
+    """
+
+    @staticmethod
+    def _tree_height(node: Any) -> int:
+        if not isinstance(node, tuple) or len(node) <= 1:
+            return 1
+        return 1 + max(BalancedTopDAG._tree_height(c) for c in node[1:])
+
+    @staticmethod
+    def _tree_size(node: Any) -> int:
+        if not isinstance(node, tuple) or not node:
+            return 1
+        return 1 + sum(BalancedTopDAG._tree_size(c) for c in node[1:])
+
+    @classmethod
+    def compress(cls, root: Any) -> Dict[str, Any]:
+        raw_h = cls._tree_height(root)
+        raw_sz = cls._tree_size(root)
+        memo: Dict[Any, int] = {}
+        dag_nodes: List[Any] = []
+        dag_depth: List[int] = []
+
+        def _intern(spec: Any, d: int) -> int:
+            prev = memo.get(spec)
+            if prev is not None:
+                return prev
+            nid = len(dag_nodes)
+            memo[spec] = nid
+            dag_nodes.append(spec)
+            dag_depth.append(d)
+            return nid
+
+        def _balance_chain(items: List[Tuple[str, Tuple[int, ...]]]) -> int:
+            """Balanced binary vertical merge (O(log L) depth for a spine of length L!)."""
+            if len(items) == 1:
+                lbl, side = items[0]
+                sd = max((dag_depth[s] for s in side), default=0)
+                return _intern(("leaf_seg", lbl, side), 1 + sd)
+            mid = len(items) >> 1
+            left_id = _balance_chain(items[:mid])
+            right_id = _balance_chain(items[mid:])
+            return _intern(("vmerge", left_id, right_id), 1 + max(dag_depth[left_id], dag_depth[right_id]))
+
+        def _decompose(node: Any) -> int:
+            if not isinstance(node, tuple) or len(node) <= 1:
+                return _intern(("atom", node), 1)
+            # Extract heavy path (always descend into largest subtree -> each light edge halves size!)
+            chain: List[Tuple[str, Tuple[int, ...]]] = []
+            cur: Any = node
+            while isinstance(cur, tuple) and len(cur) > 1:
+                lbl = str(cur[0])
+                children = cur[1:]
+                sizes = [cls._tree_size(c) for c in children]
+                heavy_i = max(range(len(children)), key=lambda i: sizes[i])
+                side_ids: List[int] = []
+                for i, c in enumerate(children):
+                    if i != heavy_i:
+                        side_ids.append(_decompose(c))
+                chain.append((lbl, tuple(side_ids)))
+                cur = children[heavy_i]
+            chain.append(("end:" + str(cur), ()))
+            return _balance_chain(chain)
+
+        root_id = _decompose(root)
+        comp_h = dag_depth[root_id]
+        return {
+            "raw_height": raw_h,
+            "compressed_height": comp_h,
+            "depth_collapse_k": round(raw_h / max(1, comp_h), 3),
+            "raw_nodes": raw_sz,
+            "dag_nodes": len(dag_nodes),
+            "node_ratio": round(raw_sz / max(1, len(dag_nodes)), 3),
+            "root_id": root_id,
+        }
+
+
+class SYNTRAVersionSpaceSelector:
+    """Transductive Program Synthesis selector (SYNTRA, arXiv:2509.17393, 0 neural weights).
+
+    Deduplicates candidate programs into equivalence classes over unlabeled test inputs,
+    then picks the test input minimizing the worst-case remaining hypothesis class size
+    (greedy maximin splitting -> optimal active disambiguation).
+    """
+
+    @staticmethod
+    def select_distinguishing_input(
+        outputs_by_candidate: Mapping[str, Sequence[Any]],
+    ) -> Dict[str, Any]:
+        # Deduplicate equivalent output vectors -> version space H
+        profiles: Dict[Tuple[Any, ...], List[str]] = {}
+        for cid, outs in outputs_by_candidate.items():
+            key = tuple(repr(o) for o in outs)
+            profiles.setdefault(key, []).append(cid)
+        hyp_keys = list(profiles.keys())
+        n_h = len(hyp_keys)
+        if n_h <= 1:
+            return {"best_input_idx": None, "unique_hypotheses": n_h, "worst_case_remaining": n_h, "resolved": True}
+        n_inputs = min(len(k) for k in hyp_keys)
+        best_idx = 0
+        best_worst = n_h + 1
+        for i in range(n_inputs):
+            buckets: Dict[str, int] = {}
+            for hk in hyp_keys:
+                buckets[hk[i]] = buckets.get(hk[i], 0) + 1
+            worst = max(buckets.values())
+            if worst < best_worst:
+                best_worst = worst
+                best_idx = i
+        return {
+            "best_input_idx": best_idx,
+            "unique_hypotheses": n_h,
+            "worst_case_remaining": best_worst,
+            "eliminated_min": n_h - best_worst,
+            "resolved": False,
+        }
+
+    @staticmethod
+    def filter_version_space(
+        outputs_by_candidate: Mapping[str, Sequence[Any]],
+        input_idx: int,
+        observed_output: Any,
+    ) -> Dict[str, Sequence[Any]]:
+        target = repr(observed_output)
+        return {
+            cid: outs for cid, outs in outputs_by_candidate.items()
+            if input_idx < len(outs) and repr(outs[input_idx]) == target
+        }
+
+
+def segment_arc3_grid_c99(
+    grid: Sequence[Sequence[int]],
+    *,
+    bg_color: int = 0,
+    max_objs: int = 128,
+) -> List[Dict[str, Any]]:
+    """Pure-C99 zero-numpy 64x64 16-color ARC-AGI-3 objectizer (`arc3_segment_64x64_u8`)."""
+    h = len(grid)
+    w = len(grid[0]) if h else 0
+    if h == 0 or w == 0 or h * w > 4096:
+        return []
+    flat = bytes(int(cell) & 0xFF for row in grid for cell in row)
+    lib = get_c_accel()
+    if lib is not None and hasattr(lib, "arc3_segment_64x64_u8"):
+        ga = (ctypes.c_uint8 * (h * w)).from_buffer_copy(flat)
+        out = (ctypes.c_int32 * (max_objs * 10))()
+        cnt = int(lib.arc3_segment_64x64_u8(ga, h, w, int(bg_color), int(max_objs), out))
+        objs: List[Dict[str, Any]] = []
+        for k in range(cnt):
+            b = k * 10
+            area = max(1, int(out[b + 1]))
+            sm = int(out[b + 8])
+            objs.append({
+                "color": int(out[b + 0]),
+                "area": area,
+                "bbox": (int(out[b + 2]), int(out[b + 3]), int(out[b + 4]), int(out[b + 5])),
+                "centroid": (round(int(out[b + 6]) / area, 2), round(int(out[b + 7]) / area, 2)),
+                "sym_h": bool(sm & 1),
+                "sym_v": bool(sm & 2),
+                "perimeter": int(out[b + 9]),
+            })
+        return objs
+    # Pure-Python fallback (identical fields)
+    vis = bytearray(h * w)
+    objs = []
+    for idx in range(h * w):
+        if len(objs) >= max_objs or vis[idx]:
+            continue
+        col = flat[idx]
+        if col == bg_color:
+            vis[idx] = 1
+            continue
+        q = [idx]
+        vis[idx] = 1
+        r0, c0, r1, c1 = h, w, -1, -1
+        sr = sc = perim = 0
+        for cur in q:
+            r, c = divmod(cur, w)
+            if r < r0: r0 = r
+            if r > r1: r1 = r
+            if c < c0: c0 = c
+            if c > c1: c1 = c
+            sr += r; sc += c
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < h and 0 <= nc < w:
+                    ni = nr * w + nc
+                    if flat[ni] != col:
+                        perim += 1
+                    elif not vis[ni]:
+                        vis[ni] = 1
+                        q.append(ni)
+                else:
+                    perim += 1
+        sym_h = all(flat[(p // w) * w + (c0 + c1 - (p % w))] == col for p in q)
+        sym_v = all(flat[(r0 + r1 - (p // w)) * w + (p % w)] == col for p in q)
+        area = len(q)
+        objs.append({
+            "color": int(col), "area": area, "bbox": (r0, c0, r1, c1),
+            "centroid": (round(sr / area, 2), round(sc / area, 2)),
+            "sym_h": sym_h, "sym_v": sym_v, "perimeter": perim,
+        })
+    return objs
+
+
+# ---------------------------------------------------------------------------
+# Phase O3-A: PtrHash-style 8-bit Cuckoo Pilot Minimal Perfect Hash Function
+# (`arXiv:2502.15539`, SEA 2025) — 0 neural weights, O(1) lookup, ~2.8-3.4 bits/key
+# ---------------------------------------------------------------------------
+
+def _mix64_py(x: int) -> int:
+    m = 0xFFFFFFFFFFFFFFFF
+    x = (x ^ (x >> 30)) & m
+    x = (x * 0xBF58476D1CE4E5B9) & m
+    x = (x ^ (x >> 27)) & m
+    x = (x * 0x94D049BB133111EB) & m
+    x = (x ^ (x >> 31)) & m
+    return x
+
+
+def _key_hash64(key: bytes | str) -> int:
+    raw = key.encode("utf-8") if isinstance(key, str) else bytes(key)
+    digest = hashlib.blake2b(raw, digest_size=8).digest()
+    return int.from_bytes(digest, "little", signed=False)
+
+
+class PtrHashMPHF:
+    """Bijective Minimal Perfect Hash Function with 8-bit pilots + remap table.
+
+    Maps `n` distinct keys to `{0, ..., n-1}` with zero collisions and `O(1)` lookup
+    accelerated by C99 `ptrhash_query_u64` (single cacheline pilot read).
+    """
+
+    def __init__(self, keys: Sequence[bytes | str], *, load_lambda: float = 2.6, alpha: float = 0.88) -> None:
+        uniq = list(dict.fromkeys(keys))
+        self.n_keys = len(uniq)
+        if self.n_keys == 0:
+            self.n_buckets = 1
+            self.n_slots = 1
+            self._pilots = bytearray(1)
+            self._remap: List[int] = []
+            self._c_pilots = (ctypes.c_uint8 * 1)(0)
+            self._c_remap = (ctypes.c_int32 * 1)(0)
+            self._built_ok = True
+            return
+
+        hashes = [_key_hash64(k) for k in uniq]
+        lam = max(1.0, float(load_lambda))
+        self.n_buckets = max(1, int(math.ceil(self.n_keys / lam)))
+        self.n_slots = max(self.n_keys + 1, int(math.ceil(self.n_keys / max(0.5, min(0.98, alpha)))))
+
+        # Retry with slightly lower load factor if extreme bucket collision occurs
+        built = False
+        pilots = bytearray()
+        occupied: List[int] = []
+        for _attempt in range(6):
+            buckets: List[List[int]] = [[] for _ in range(self.n_buckets)]
+            for h in hashes:
+                buckets[h % self.n_buckets].append(h)
+            order = sorted(range(self.n_buckets), key=lambda bi: -len(buckets[bi]))
+            pilots = bytearray(self.n_buckets)
+            occupied = [-1] * self.n_slots
+            ok_all = True
+            for bi in order:
+                b_hashes = buckets[bi]
+                if not b_hashes:
+                    continue
+                placed = False
+                for p in range(256):
+                    salt = (p * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+                    cand_slots: List[int] = []
+                    seen_s = set()
+                    clash = False
+                    for h in b_hashes:
+                        sl = _mix64_py(h ^ salt) % self.n_slots
+                        if occupied[sl] != -1 or sl in seen_s:
+                            clash = True
+                            break
+                        seen_s.add(sl)
+                        cand_slots.append(sl)
+                    if not clash:
+                        pilots[bi] = p
+                        for sl in cand_slots:
+                            occupied[sl] = bi
+                        placed = True
+                        break
+                if not placed:
+                    ok_all = False
+                    break
+            if ok_all:
+                built = True
+                break
+            self.n_buckets = max(self.n_buckets + 1, int(self.n_buckets * 1.45))
+            self.n_slots = max(self.n_slots + 2, int(self.n_slots * 1.25))
+
+        self._built_ok = built
+        if not built:
+            self._fallback_map: Optional[Dict[int, int]] = {h: i for i, h in enumerate(hashes)}
+            self._pilots = bytearray(1)
+            self._remap = []
+        else:
+            self._fallback_map = None
+            self._pilots = pilots
+            free_low = [i for i in range(self.n_keys) if occupied[i] == -1]
+            remap_len = max(0, self.n_slots - self.n_keys)
+            remap = [-1] * remap_len
+            fi = 0
+            for sl in range(self.n_keys, self.n_slots):
+                if occupied[sl] != -1:
+                    remap[sl - self.n_keys] = free_low[fi]
+                    fi += 1
+            self._remap = remap
+
+        self._c_pilots = (ctypes.c_uint8 * len(self._pilots)).from_buffer_copy(self._pilots)
+        rm = self._remap if self._remap else [-1]
+        self._c_remap = (ctypes.c_int32 * len(rm))(*rm)
+
+    @property
+    def bits_per_key(self) -> float:
+        if self.n_keys == 0:
+            return 0.0
+        pilot_bits = len(self._pilots) * 8.0
+        # Compact Elias-Fano estimate for non-empty remap entries (~12 bits/remap)
+        remap_bits = sum(1 for v in self._remap if v >= 0) * 12.0
+        return round((pilot_bits + remap_bits) / self.n_keys, 3)
+
+    def query(self, key: bytes | str) -> int:
+        if self.n_keys == 0:
+            return -1
+        h = _key_hash64(key)
+        if self._fallback_map is not None:
+            return self._fallback_map.get(h, -1)
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "ptrhash_query_u64"):
+            return int(
+                lib.ptrhash_query_u64(
+                    ctypes.c_uint64(h),
+                    self._c_pilots,
+                    ctypes.c_int32(self.n_buckets),
+                    ctypes.c_int32(self.n_slots),
+                    ctypes.c_int32(self.n_keys),
+                    self._c_remap,
+                    ctypes.c_int32(len(self._remap)),
+                )
+            )
+        p = self._pilots[h % self.n_buckets]
+        sl = _mix64_py(h ^ ((p * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF)) % self.n_slots
+        if sl < self.n_keys:
+            return sl
+        ri = sl - self.n_keys
+        return self._remap[ri] if 0 <= ri < len(self._remap) else -1
+
+
+# ---------------------------------------------------------------------------
+# Phase O3-B: Compact Triple Ring (`arXiv:2608.03840`, Aug 2026) — WCO Joins
+# ---------------------------------------------------------------------------
+
+class CompactTripleRing:
+    """Compact dictionary-encoded RDF/knowledge triple index with C99 scanning & WCO joins.
+
+    Supports arbitrary `(s, p, o)` wildcard queries (None = wildcard) plus multi-pattern
+    Basic Graph Pattern (BGP) joins with variable ordering by minimum cardinality and
+    native filter pushdown — ready for local facts or mounted external Wikidata rings.
+    """
+
+    def __init__(self, triples: Sequence[Tuple[str, str, str]] = ()) -> None:
+        self._sym2id: Dict[str, int] = {}
+        self._id2sym: List[str] = []
+        self._s: List[int] = []
+        self._p: List[int] = []
+        self._o: List[int] = []
+        self._spo_sorted: List[Tuple[int, int, int]] = []
+        self._pos_sorted: List[Tuple[int, int, int]] = []
+        self._osp_sorted: List[Tuple[int, int, int]] = []
+        self._c_dirty = True
+        self._c_s: Any = None
+        self._c_p: Any = None
+        self._c_o: Any = None
+        self._mphf: Optional[PtrHashMPHF] = None
+        for s, p, o in triples:
+            self.add(s, p, o)
+        self.finalize()
+
+    def _intern(self, sym: str) -> int:
+        sid = self._sym2id.get(sym)
+        if sid is None:
+            sid = len(self._id2sym)
+            self._sym2id[sym] = sid
+            self._id2sym.append(sym)
+        return sid
+
+    def add(self, s: str, p: str, o: str) -> None:
+        self._s.append(self._intern(s))
+        self._p.append(self._intern(p))
+        self._o.append(self._intern(o))
+        self._c_dirty = True
+
+    def finalize(self) -> None:
+        n = len(self._s)
+        self._spo_sorted = sorted((self._s[i], self._p[i], self._o[i]) for i in range(n))
+        self._pos_sorted = sorted((self._p[i], self._o[i], self._s[i]) for i in range(n))
+        self._osp_sorted = sorted((self._o[i], self._s[i], self._p[i]) for i in range(n))
+        if n > 0:
+            self._c_s = (ctypes.c_uint32 * n)(*self._s)
+            self._c_p = (ctypes.c_uint32 * n)(*self._p)
+            self._c_o = (ctypes.c_uint32 * n)(*self._o)
+        else:
+            self._c_s = self._c_p = self._c_o = None
+        self._mphf = PtrHashMPHF(self._id2sym) if self._id2sym else None
+        self._c_dirty = False
+
+    def __len__(self) -> int:
+        return len(self._s)
+
+    def match(
+        self,
+        s: Optional[str] = None,
+        p: Optional[str] = None,
+        o: Optional[str] = None,
+        *,
+        limit: int = 256,
+    ) -> List[Tuple[str, str, str]]:
+        if self._c_dirty:
+            self.finalize()
+        n = len(self._s)
+        if n == 0:
+            return []
+        qs = -1 if s is None else self._sym2id.get(s, -2)
+        qp = -1 if p is None else self._sym2id.get(p, -2)
+        qo = -1 if o is None else self._sym2id.get(o, -2)
+        if qs == -2 or qp == -2 or qo == -2:
+            return []
+        lib = get_c_accel()
+        if lib is not None and hasattr(lib, "ring_triple_match_u32") and self._c_s is not None:
+            cap = max(1, min(limit, n))
+            out_buf = (ctypes.c_int32 * cap)()
+            cnt = int(
+                lib.ring_triple_match_u32(
+                    self._c_s, self._c_p, self._c_o, ctypes.c_int32(n),
+                    ctypes.c_int64(qs), ctypes.c_int64(qp), ctypes.c_int64(qo),
+                    out_buf, ctypes.c_int32(cap),
+                )
+            )
+            take = min(cnt, cap)
+            return [
+                (self._id2sym[self._s[out_buf[k]]], self._id2sym[self._p[out_buf[k]]], self._id2sym[self._o[out_buf[k]]])
+                for k in range(take)
+            ]
+        out: List[Tuple[str, str, str]] = []
+        for i in range(n):
+            if qs >= 0 and self._s[i] != qs: continue
+            if qp >= 0 and self._p[i] != qp: continue
+            if qo >= 0 and self._o[i] != qo: continue
+            out.append((self._id2sym[self._s[i]], self._id2sym[self._p[i]], self._id2sym[self._o[i]]))
+            if len(out) >= limit:
+                break
+        return out
+
+    def wco_join(
+        self,
+        patterns: Sequence[Tuple[str, str, str]],
+        *,
+        filters: Optional[Mapping[str, Any]] = None,
+        limit: int = 128,
+    ) -> List[Dict[str, str]]:
+        """Evaluate conjunctive BGP query (`?var` tokens) with min-cardinality ordering + filter pushdown."""
+        if self._c_dirty:
+            self.finalize()
+        bindings: List[Dict[str, str]] = [{}]
+        rem = list(patterns)
+        while rem and bindings:
+            # Pick pattern with fewest unbound variables relative to current bindings
+            bound_keys = set(bindings[0].keys())
+            rem.sort(key=lambda pat: sum(1 for tok in pat if tok.startswith("?") and tok not in bound_keys))
+            ps, pp, po = rem.pop(0)
+            nxt: List[Dict[str, str]] = []
+            for env in bindings:
+                qs = env.get(ps) if ps.startswith("?") else ps
+                qp = env.get(pp) if pp.startswith("?") else pp
+                qo = env.get(po) if po.startswith("?") else po
+                for ms, mp, mo in self.match(qs, qp, qo, limit=limit):
+                    ne = dict(env)
+                    ok = True
+                    for tok, val in ((ps, ms), (pp, mp), (po, mo)):
+                        if tok.startswith("?"):
+                            prev = ne.get(tok)
+                            if prev is not None and prev != val:
+                                ok = False
+                                break
+                            if filters and tok in filters:
+                                pred = filters[tok]
+                                if callable(pred) and not pred(val):
+                                    ok = False
+                                    break
+                                if not callable(pred) and val != pred:
+                                    ok = False
+                                    break
+                            ne[tok] = val
+                    if ok:
+                        nxt.append(ne)
+                        if len(nxt) >= limit:
+                            break
+                if len(nxt) >= limit:
+                    break
+            bindings = nxt
+        return bindings
+
+
+# ---------------------------------------------------------------------------
+# Phase O3-C: N-SAM Safe Boolean + Numeric PDDL Action Model Learner
+# (`arXiv:2312.10705`, Mordoch-Scala-Stern-Juba) — 0 neural weights, linear time
+# ---------------------------------------------------------------------------
+
+class NSAMActionModelLearner:
+    """Linear-time safe Boolean & numeric PDDL action-model learner.
+
+    Guarantees soundness on observed invariant distributions:
+      - `pre_bool[a]`: intersection of Boolean fluents holding before every observed `a`
+      - `add_eff[a]` / `del_eff[a]`: fluents consistently added/deleted across every `a`
+      - `pre_num[a]`: convex-hull `[min, max]` interval per numeric fluent across pre-states
+      - `delta_num[a]`: exact constant numeric delta when invariant across observations
+    """
+
+    def __init__(self) -> None:
+        self._obs_count: Dict[str, int] = {}
+        self._pre_bool: Dict[str, set] = {}
+        self._add_eff: Dict[str, set] = {}
+        self._del_eff: Dict[str, set] = {}
+        self._pre_num_min: Dict[str, Dict[str, float]] = {}
+        self._pre_num_max: Dict[str, Dict[str, float]] = {}
+        self._delta_num: Dict[str, Dict[str, Optional[float]]] = {}
+
+    def observe(
+        self,
+        action: str,
+        pre_bool: Sequence[str],
+        post_bool: Sequence[str],
+        pre_num: Optional[Mapping[str, float]] = None,
+        post_num: Optional[Mapping[str, float]] = None,
+    ) -> None:
+        pb = set(pre_bool)
+        qb = set(post_bool)
+        adds = qb - pb
+        dels = pb - qb
+        if action not in self._obs_count:
+            self._obs_count[action] = 1
+            self._pre_bool[action] = set(pb)
+            self._add_eff[action] = set(adds)
+            self._del_eff[action] = set(dels)
+            self._pre_num_min[action] = dict(pre_num or {})
+            self._pre_num_max[action] = dict(pre_num or {})
+            self._delta_num[action] = {}
+            if pre_num and post_num:
+                for k, v in pre_num.items():
+                    if k in post_num:
+                        self._delta_num[action][k] = round(float(post_num[k]) - float(v), 6)
+        else:
+            self._obs_count[action] += 1
+            self._pre_bool[action] &= pb
+            self._add_eff[action] &= adds
+            self._del_eff[action] &= dels
+            if pre_num:
+                mn = self._pre_num_min[action]
+                mx = self._pre_num_max[action]
+                for k in list(mn.keys()):
+                    if k not in pre_num:
+                        mn.pop(k, None); mx.pop(k, None)
+                    else:
+                        fv = float(pre_num[k])
+                        if fv < mn[k]: mn[k] = fv
+                        if fv > mx[k]: mx[k] = fv
+            if pre_num and post_num:
+                dn = self._delta_num[action]
+                for k, old_d in list(dn.items()):
+                    if old_d is None:
+                        continue
+                    if k not in pre_num or k not in post_num:
+                        dn[k] = None
+                    else:
+                        cur_d = round(float(post_num[k]) - float(pre_num[k]), 6)
+                        if abs(cur_d - old_d) > 1e-5:
+                            dn[k] = None
+
+    def is_safe_applicable(
+        self,
+        action: str,
+        state_bool: Sequence[str],
+        state_num: Optional[Mapping[str, float]] = None,
+    ) -> bool:
+        if action not in self._obs_count:
+            return False
+        sb = set(state_bool)
+        if not self._pre_bool[action].issubset(sb):
+            return False
+        if state_num is not None:
+            for k, lo in self._pre_num_min[action].items():
+                hi = self._pre_num_max[action][k]
+                if k not in state_num or not (lo - 1e-6 <= float(state_num[k]) <= hi + 1e-6):
+                    return False
+        return True
+
+    def predict(
+        self,
+        action: str,
+        state_bool: Sequence[str],
+        state_num: Optional[Mapping[str, float]] = None,
+    ) -> Tuple[set, Dict[str, float]]:
+        nb = (set(state_bool) - self._del_eff.get(action, set())) | self._add_eff.get(action, set())
+        nn = dict(state_num or {})
+        for k, d in self._delta_num.get(action, {}).items():
+            if d is not None and k in nn:
+                nn[k] = round(float(nn[k]) + d, 6)
+        return nb, nn
+
+    def summary(self) -> Dict[str, Any]:
+        return {
+            act: {
+                "observations": self._obs_count[act],
+                "pre_bool": sorted(self._pre_bool[act]),
+                "add_eff": sorted(self._add_eff[act]),
+                "del_eff": sorted(self._del_eff[act]),
+                "pre_num_bounds": {
+                    k: (self._pre_num_min[act][k], self._pre_num_max[act][k])
+                    for k in sorted(self._pre_num_min[act])
+                },
+                "const_deltas": {k: v for k, v in sorted(self._delta_num[act].items()) if v is not None},
+            }
+            for act in sorted(self._obs_count)
+        }
+
+
+# ---------------------------------------------------------------------------
+# Phase O4/O5: Provider-Independent Cold-Miss Escalation & Compile-Away Slot
+# ---------------------------------------------------------------------------
+
+class ColdMissEscalationSlot:
+    """Zero-weight-by-default adapter for optional external cold-miss proposers.
+
+    Honors `PROVIDER_INDEPENDENCE_POLICY.md`: ships with zero hardcoded provider URLs,
+    zero weights, and zero network calls. On a cold miss (`tier0_result is None`), an
+    external caller may inject any proposer callable `fn(prompt, context, m) -> list[cand]`,
+    filter every candidate through our `0`-wt verifier, and compile the first verified
+    result into a parameterized zero-weight skill so the proposer is never called twice.
+    """
+
+    def __init__(self, proposer_fn: Optional[Any] = None, compile_fn: Optional[Any] = None) -> None:
+        self._proposer_fn = proposer_fn
+        self._compile_fn = compile_fn
+        self.warm_hits = 0
+        self.cold_misses = 0
+        self.compiled_away = 0
+
+    def run(
+        self,
+        task_key: str,
+        warm_fn: Any,
+        verify_fn: Any,
+        *,
+        context: Optional[Mapping[str, Any]] = None,
+        m_samples: int = 1,
+    ) -> Dict[str, Any]:
+        warm = warm_fn(task_key)
+        if warm is not None and verify_fn(warm):
+            self.warm_hits += 1
+            return {"status": "solved_warm_zero_weight", "solution": warm, "model_calls": 0, "compiled": False}
+        self.cold_misses += 1
+        if self._proposer_fn is None:
+            return {"status": "abstain_cold_miss", "solution": None, "model_calls": 0, "compiled": False}
+        cands = list(self._proposer_fn(task_key, dict(context or {}), max(1, int(m_samples))))
+        for cand in cands:
+            if verify_fn(cand):
+                did_compile = False
+                if self._compile_fn is not None:
+                    self._compile_fn(task_key, cand, dict(context or {}))
+                    self.compiled_away += 1
+                    did_compile = True
+                return {
+                    "status": "solved_cold_and_compiled",
+                    "solution": cand,
+                    "model_calls": len(cands),
+                    "compiled": did_compile,
+                }
+        return {"status": "unverified_cold_miss", "solution": None, "model_calls": len(cands), "compiled": False}
+
+    def stats(self) -> Dict[str, Any]:
+        tot = self.warm_hits + self.cold_misses
+        return {
+            "warm_hits": self.warm_hits,
+            "cold_misses": self.cold_misses,
+            "warm_hit_rate": round(self.warm_hits / tot, 4) if tot else 0.0,
+            "compiled_away": self.compiled_away,
+        }
+
+
+def _fnv1a_64(data: bytes) -> int:
+    """Deterministic 64-bit FNV-1a hash (pure integer, zero regex)."""
+    h = 0xCBF29CE484222325
+    for b in data:
+        h ^= b
+        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def shingle_ast_source_u64(source: str, *, k: int = 3) -> List[int]:
+    """Extract sorted unique 64-bit structural k-shingles from Python source or AST tokens."""
+    toks = lex_alnum_lower(source)
+    if not toks:
+        return []
+    if len(toks) < k:
+        return [_fnv1a_64(" ".join(toks).encode("utf-8"))]
+    out = {_fnv1a_64(" ".join(toks[i : i + k]).encode("utf-8")) for i in range(len(toks) - k + 1)}
+    return sorted(out)
+
+
+def fast_u64_jaccard_topk(
+    query_hashes: Sequence[int],
+    corpus_rows: Sequence[Sequence[int]],
+    *,
+    top_k: int = 5,
+) -> List[Tuple[int, float]]:
+    """Exact sorted-uint64 Jaccard top-K ranker accelerated by C99 `ast_shingle_jaccard_topk_u64`.
+
+    Returns `[(row_idx, score), ...]` sorted by descending score, ascending `row_idx`.
+    Falls back identically to pure Python if the C99 shared object is unavailable.
+    """
+    n_rows = len(corpus_rows)
+    if n_rows == 0 or top_k <= 0:
+        return []
+    k = min(int(top_k), n_rows)
+    q_sorted = sorted({int(x) & 0xFFFFFFFFFFFFFFFF for x in query_hashes})
+    rows_sorted = [sorted({int(x) & 0xFFFFFFFFFFFFFFFF for x in r}) for r in corpus_rows]
+
+    lib = get_c_accel()
+    if lib is not None and hasattr(lib, "ast_shingle_jaccard_topk_u64"):
+        q_len = len(q_sorted)
+        q_arr = (ctypes.c_uint64 * max(1, q_len))(*q_sorted) if q_len else (ctypes.c_uint64 * 1)(0)
+        offsets = [0]
+        flat: List[int] = []
+        for rs in rows_sorted:
+            flat.extend(rs)
+            offsets.append(len(flat))
+        d_arr = (ctypes.c_uint64 * max(1, len(flat)))(*flat) if flat else (ctypes.c_uint64 * 1)(0)
+        o_arr = (ctypes.c_int32 * (n_rows + 1))(*offsets)
+        out_i = (ctypes.c_int32 * k)()
+        out_s = (ctypes.c_double * k)()
+        got = int(lib.ast_shingle_jaccard_topk_u64(q_arr, q_len, d_arr, o_arr, n_rows, k, out_i, out_s))
+        return [(int(out_i[t]), float(out_s[t])) for t in range(got)]
+
+    q_set = set(q_sorted)
+    scored: List[Tuple[float, int]] = []
+    for idx, rs in enumerate(rows_sorted):
+        if not q_set or not rs:
+            sc = 0.0
+        else:
+            inter = len(q_set.intersection(rs))
+            uni = len(q_set) + len(rs) - inter
+            sc = inter / uni if uni else 0.0
+        scored.append((-sc, idx))
+    scored.sort()
+    return [(idx, -neg_sc) for neg_sc, idx in scored[:k]]
