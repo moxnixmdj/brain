@@ -461,6 +461,7 @@ def run_engine_on_tree(
         inputs["skill_store"] = store
 
     fast_spine_fallback_used = False
+    zero_weight_core_used = False
     # the catch sits outside the guard on purpose: the guard converts at its own __exit__, so a
     # try *inside* it would never see the converted refusal -- the nesting is the whole contract
     try:
@@ -563,6 +564,40 @@ def run_engine_on_tree(
                             }
                     except Exception:
                         pass
+                # Single-spine unification: if earlier zero-model stages produced no edits, invoke
+                # UnifiedZeroWeightCoreV1.repair_repository_unified (surgical AST splice + entry
+                # boundary guards + e-graph rewrites + version-space ranking + neighbor gate + polyglot).
+                _probe_edits3 = extract_engine_edits(result if isinstance(result, Mapping) else {})
+                _probe_diff3 = diff_trees(before, snapshot_tree(tree))
+                if not _probe_edits3 and _probe_diff3 == {"modified": [], "added": [], "removed": []}:
+                    try:
+                        from canonical.runtime.unified_zero_weight_core_v1 import (
+                            UnifiedZeroWeightCoreV1,
+                        )
+
+                        _zw_core = UnifiedZeroWeightCoreV1()
+                        zero_weight_core_used = True
+                        r_zw = _zw_core.repair_repository_unified(
+                            tree,
+                            instruction[:40000],
+                            apply_patch=False,
+                            use_neighbor_gate=True,
+                        )
+                        if r_zw.get("repaired") and r_zw.get("patched_files"):
+                            _pf_zw = dict(r_zw.get("patched_files") or {})
+                            result = {
+                                "status": f"UNIFIED_ZERO_WEIGHT_CORE__{r_zw.get('engine', 'ZW')}",
+                                "pass": True,
+                                "patch": _pf_zw,
+                                "patched_files": _pf_zw,
+                                "operator": r_zw.get("operator"),
+                                "explanation": (
+                                    f"UnifiedZeroWeightCoreV1 verified fix ({r_zw.get('operator')}) "
+                                    f"via {r_zw.get('engine')}"
+                                ),
+                            }
+                    except Exception:
+                        pass
     except NetworkRefusedByHarness as exc:
         # A trial that died on the network still has to arrive as a complete row, carrying the
         # reason. Letting the exception escape would land it in the shard collector as a bare
@@ -595,6 +630,7 @@ def run_engine_on_tree(
         "engine_diagnosis": engine_diagnosis(result if isinstance(result, Mapping) else {}),
         "engine_pass": bool((result or {}).get("pass")),
         "fast_spine_fallback_used": bool(fast_spine_fallback_used),
+        "zero_weight_core_used": bool(zero_weight_core_used),
         "changed": diff,
         "edits_applied_by": applied_by,
         "tree_bytes_before": sum(v[0] for v in before.values()),
