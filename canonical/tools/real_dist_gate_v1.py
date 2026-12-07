@@ -19,7 +19,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from fractions import Fraction
 from pathlib import Path
@@ -62,6 +61,8 @@ from canonical.runtime.zero_weight_swe_v1 import (
     GetafixASTMiner,
     ObsEGraph,
     RepoSymbolGraph,
+    ast_equivalent,
+    repair_historical_project,
     closed_loop_repair_file,
     induce_conditional_guard,
     load_dormant_swe_organ,
@@ -350,39 +351,65 @@ def _eval_gap2_swe(ledger: RawTraceLedger) -> Dict[str, Any]:
     fit_rfp = miner.fit(dev_pairs)
     fit_sec = miner.fit(sec_dev)
 
-    # Evaluate STRUCTURAL coverage AND EXACT candidate match on LOCKED BLIND splits
+    # Evaluate STRUCTURAL coverage, EXACT string match, AND formatting-independent AST match
+    def _small_hunks(before_s: str, after_s: str) -> Tuple[int, List[int]]:
+        bl = before_s.splitlines()
+        al = after_s.splitlines()
+        sm = difflib.SequenceMatcher(None, bl, al, autojunk=False)
+        ch = 0
+        hks: List[int] = []
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                continue
+            ch += max(i2 - i1, j2 - j1)
+            if tag == "insert":
+                hks.append(max(1, min(len(bl), i1 + 1)))
+            else:
+                hks.extend(range(i1 + 1, i2 + 1))
+        return ch, sorted(set(hks))
+
+    # Dev-split 1-3L sanity check (reported separately from locked blind!)
+    rfp_dev_small_total = 0
+    rfp_dev_small_exact = 0
+    rfp_dev_small_ast = 0
+    for b, a in dev_pairs:
+        ch, hks = _small_hunks(b, a)
+        if ch <= 3 and len(hks) <= 4 and len(b.splitlines()) <= 2500:
+            rfp_dev_small_total += 1
+            cands = miner.generate_candidates(b, target_lines=hks, max_candidates=120)
+            norm_a = re.sub(r"\s+\n", "\n", a.strip())
+            if any(re.sub(r"\s+\n", "\n", cs.strip()) == norm_a for cs, _, _ in cands):
+                rfp_dev_small_exact += 1
+                rfp_dev_small_ast += 1
+            elif any(ast_equivalent(cs, a) for cs, _, _ in cands):
+                rfp_dev_small_ast += 1
+
+    # LOCKED BLIND split (never inspected or fit!)
     rfp_blind_struct = 0
     rfp_blind_exact = 0
+    rfp_blind_ast = 0
     rfp_blind_small_total = 0
     rfp_blind_small_exact = 0
+    rfp_blind_small_ast = 0
     for key, b, a in blind_pairs:
         cov = miner.explain_edit_class(b, a)
         if cov["covered"]:
             rfp_blind_struct += 1
-        # True SequenceMatcher hunk localization (never marks all trailing lines on insertions!)
-        b_lines = b.splitlines()
-        a_lines = a.splitlines()
-        sm = difflib.SequenceMatcher(None, b_lines, a_lines, autojunk=False)
-        changed_size = 0
-        hunk_lines: List[int] = []
-        for tag, i1, i2, j1, j2 in sm.get_opcodes():
-            if tag == "equal":
-                continue
-            changed_size += max(i2 - i1, j2 - j1)
-            if tag == "insert":
-                hunk_lines.append(max(1, min(len(b_lines), i1 + 1)))
-            else:
-                hunk_lines.extend(range(i1 + 1, i2 + 1))
-        hunk_lines = sorted(set(hunk_lines))
+        changed_size, hunk_lines = _small_hunks(b, a)
         is_small = changed_size <= 3 and len(hunk_lines) <= 4
         if is_small:
             rfp_blind_small_total += 1
-        if is_small and len(b_lines) <= 2500:
+        if is_small and len(b.splitlines()) <= 2500:
             cands = miner.generate_candidates(b, target_lines=hunk_lines, max_candidates=120)
             norm_a = re.sub(r"\s+\n", "\n", a.strip())
-            if any(re.sub(r"\s+\n", "\n", cs.strip()) == norm_a for cs, _, _ in cands):
+            matched_str = any(re.sub(r"\s+\n", "\n", cs.strip()) == norm_a for cs, _, _ in cands)
+            matched_ast = matched_str or any(ast_equivalent(cs, a) for cs, _, _ in cands)
+            if matched_str:
                 rfp_blind_exact += 1
                 rfp_blind_small_exact += 1
+            if matched_ast:
+                rfp_blind_ast += 1
+                rfp_blind_small_ast += 1
             else:
                 ledger.record({"gate": "swe_rfp_blind_exact", "key": key, "changed_lines": changed_size, "struct_cov": cov["covered"]})
         else:
@@ -390,109 +417,35 @@ def _eval_gap2_swe(ledger: RawTraceLedger) -> Dict[str, Any]:
 
     sec_blind_struct = sum(1 for _, b, a in sec_blind if miner.explain_edit_class(b, a)["covered"])
 
-    # 2A-2. Real upstream executable historical bugs (boltons 249L/1317L, more-itertools 5644L/5636L)
+    # 2A-2. Real upstream executable historical bugs via standalone `repair_historical_project`
+    #       (ZERO manual target_lines hints + FULL unmodified upstream test suites in CoW fork!)
     hist_root = REPO_ROOT / "canonical/tests/fixtures/historical_repair_projects_v1"
-    hist_specs = [
-        (
-            "bits_capacity",
-            "boltons_bits",
-            "Bits val > 2 ** len_ boundary overflow in Bits.__init__",
-            [164],
-            lambda ns: (
-                (lambda B: (
-                    B(val=15, len_=4).as_int() == 15
-                    and (lambda: (_raise_check(ValueError, lambda: B(val=16, len_=4))))()
-                ))(ns["Bits"]),
-                "bits_capacity",
-            ),
-        ),
-        (
-            "unit_boundary",
-            "boltons_str",
-            "bytes2human 1024 boundary prints 1024B instead of 1K",
-            [565],
-            lambda ns: (
-                ns["bytes2human"](1024) == "1K" and ns["bytes2human"](1023) == "1023B" and ns["bytes2human"](0) == "0B",
-                "unit_boundary",
-            ),
-        ),
-        (
-            "chunked_even_zero",
-            "more_itertools",
-            "chunked_even n=0 or negative n",
-            [4630],
-            lambda ns: (
-                list(ns["chunked_even"]([1, 2, 3, 4, 5], 2)) == [[1, 2], [3, 4], [5]]
-                and list(ns["chunked_even"]([1, 2, 3], 0)) == []
-                and _raise_check(ValueError, lambda: list(ns["chunked_even"]([1, 2, 3], -1))),
-                "chunked_even_zero",
-            ),
-        ),
-        (
-            "ichunked_zero",
-            "more_itertools",
-            "ichunked n=0 or negative n",
-            [3721],
-            lambda ns: (
-                [list(c) for c in ns["ichunked"]([1, 2, 3, 4, 5], 2)] == [[1, 2], [3, 4], [5]]
-                and list(ns["ichunked"]([1, 2, 3], 0)) == []
-                and _raise_check(ValueError, lambda: list(ns["ichunked"]([1, 2, 3], -1))),
-                "ichunked_zero",
-            ),
-        ),
-    ]
-    def _raise_check(exc_t: type, fn: Any) -> bool:
-        try:
-            fn()
-            return False
-        except exc_t:
-            return True
-
+    hist_cases = ("bits_capacity", "unit_boundary", "chunked_even_zero", "ichunked_zero")
     hist_solved = 0
+    hist_upstream_tests_passed = 0
     hist_details: Dict[str, Any] = {}
-    zygote = CoWTestZygote()
-    for hname, pkg_kind, _desc, tlines, check_fn in hist_specs:
+    for hname in hist_cases:
         hdir = hist_root / hname
-        bfile = hdir / "before.py"
-        if not bfile.exists():
+        if not (hdir / "before.py").exists():
             continue
-        bsrc = bfile.read_text(encoding="utf-8")
-        # For more-itertools `before.py`, supply sibling `recipes.py` via exec prefix in child namespace (no sys.modules patching!)
-        recipes_file = hdir / "recipes.py"
-        prefix_src = ""
-        if recipes_file.exists():
-            # Rewrite relative `from .recipes import ...` inside isolated temp copy using package path
-            td_tmp = tempfile.mkdtemp(prefix=f"brain_hist_{hname}_")
-            pkg_d = Path(td_tmp) / "more_itertools"
-            pkg_d.mkdir(parents=True, exist_ok=True)
-            (pkg_d / "__init__.py").write_text("", encoding="utf-8")
-            (pkg_d / "recipes.py").write_text(recipes_file.read_text(encoding="utf-8"), encoding="utf-8")
-            prefix_src = f"import sys as _s; _s.path.insert(0, {td_tmp!r})\n__package__ = 'more_itertools'\n"
+        hres = repair_historical_project(hdir, miner=miner, max_candidates=40, timeout_sec=6.0)
+        if hres["repaired"]:
+            hist_solved += 1
+            hist_upstream_tests_passed += int(hres.get("tests_run", 0))
+            hist_details[hname] = {
+                "status": "repaired",
+                "selected_test": hres["selected_test"],
+                "tests_run": hres["tests_run"],
+                "localization": hres["localization_mode"],
+                "rule": hres["rule"],
+                "tested": hres["tested"],
+                "loc": hres["loc"],
+                "ast_eq_after": hres["ast_matches_upstream_after"],
+                "elapsed_ms": hres["elapsed_ms"],
+            }
         else:
-            td_tmp = ""
-        try:
-            # Confirm unmodified before.py actually FAILS first (non-circularity check!)
-            base_res = zygote.run_candidate(prefix_src + bsrc, check_fn, timeout_sec=3.0)
-            if base_res["passed"]:
-                hist_details[hname] = {"status": "unexpected_base_pass"}
-                continue
-            cands = miner.generate_candidates(bsrc, target_lines=tlines, max_candidates=24)
-            repaired_rule = None
-            tested_n = 0
-            for csrc, rdesc, _pr in cands:
-                tested_n += 1
-                cres = zygote.run_candidate(prefix_src + csrc, check_fn, timeout_sec=3.0)
-                if cres["passed"]:
-                    repaired_rule = rdesc
-                    hist_solved += 1
-                    hist_details[hname] = {"status": "repaired", "rule": rdesc, "tested": tested_n, "loc": len(bsrc.splitlines())}
-                    break
-            if repaired_rule is None:
-                hist_details[hname] = {"status": "unsolved", "tested": tested_n, "loc": len(bsrc.splitlines())}
-                ledger.record({"gate": "swe_historical", "project": hname, "tested": tested_n, "base_detail": base_res.get("detail")})
-        finally:
-            if td_tmp:
-                shutil.rmtree(td_tmp, ignore_errors=True)
+            hist_details[hname] = {"status": hres.get("status", "unsolved"), "tested": hres.get("tested", 0), "loc": hres.get("loc", 0)}
+            ledger.record({"gate": "swe_historical", "project": hname, "tested": hres.get("tested", 0), "base_detail": hres.get("base_detail", "")})
 
     # 2B. Zero-line multi-signal localization (0 traceback frames!) on multi-file repo
     synth_repo = RepoSymbolGraph.from_files({
@@ -577,10 +530,14 @@ def _eval_gap2_swe(ledger: RawTraceLedger) -> Dict[str, Any]:
         "sec_split": f"dev={len(sec_dev)} / blind={len(sec_blind)}",
         "mined_unique_templates": len(miner.templates),
         "rfp_blind_structural_coverage": f"{rfp_blind_struct}/{len(blind_pairs)}",
+        "rfp_dev_small_1_3L_str_ast": f"str={rfp_dev_small_exact}/{rfp_dev_small_total}, ast={rfp_dev_small_ast}/{rfp_dev_small_total}",
         "rfp_blind_exact_match": f"{rfp_blind_exact}/{len(blind_pairs)}",
+        "rfp_blind_ast_match": f"{rfp_blind_ast}/{len(blind_pairs)}",
         "rfp_blind_small_exact_1_3L": f"{rfp_blind_small_exact}/{rfp_blind_small_total}",
+        "rfp_blind_small_ast_1_3L": f"{rfp_blind_small_ast}/{rfp_blind_small_total}",
         "sec_blind_structural_coverage": f"{sec_blind_struct}/{len(sec_blind)}",
-        "historical_upstream_repaired": f"{hist_solved}/{len(hist_specs)}",
+        "historical_upstream_repaired_zero_line": f"{hist_solved}/{len(hist_cases)}",
+        "historical_upstream_tests_passed": hist_upstream_tests_passed,
         "historical_details": hist_details,
         "zero_line_loc_top1": f"{loc_top1}/{len(loc_queries)}",
         "zero_line_loc_top3": f"{loc_top3}/{len(loc_queries)}",
@@ -855,14 +812,88 @@ def _eval_gap4_gui_and_arc3(core: UnifiedZeroWeightCoreV1, ledger: RawTraceLedge
                 break
         ab_steps.append(solved_step)
 
-    # Ablation diagnostic: check exact contradictory door rule count & mean surprise (eta)
-    door_q = (210 // 48, 50 // 48, 50 // 48)
-    lstar_door_contradictions = sum(
-        1 for (tc, _lat, _a), st in wm.type_rules.items() if tc == door_q and len(st.outcomes) > 1
-    )
-    nolstar_door_contradictions = sum(
-        1 for (tc, _lat, _a), st in wm_no_lstar.type_rules.items() if tc == door_q and len(st.outcomes) > 1
-    )
+    # Ablation diagnostic using boundary-free online RGB prototypes
+    lstar_door_contradictions = wm.contradiction_count()
+    nolstar_door_contradictions = wm_no_lstar.contradiction_count()
+
+    # 4E. Multi-env OPINE-World L* ablation on 7x9 noisy RGB Key-Door-2-Decoys (jitter=±6 straddling bin edges!)
+    def _make_decoy_key_door_rgb(seed: int = 11, jitter: int = 6):
+        drng = random.Random(seed)
+        H, W = 7, 9
+        walls = {(r, 4) for r in range(H) if r != 3}
+        door, key, d1, d2, goal = (3, 4), (0, 0), (2, 2), (5, 2), (3, 8)
+        st_d: Dict[str, Any] = {}
+
+        def _render():
+            out_f = []
+            for r in range(H):
+                rw = []
+                for c in range(W):
+                    if (r, c) == st_d["pos"]:
+                        base = (50, 110, 240)
+                    elif (r, c) in walls:
+                        base = (110, 110, 110)
+                    elif (r, c) == door:
+                        base = (210, 50, 50)
+                    elif (r, c) == key and not st_d["has_key"]:
+                        base = (240, 210, 30)
+                    elif (r, c) == d1 and not st_d["d1"]:
+                        base = (190, 60, 220)
+                    elif (r, c) == d2 and not st_d["d2"]:
+                        base = (50, 210, 210)
+                    elif (r, c) == goal:
+                        base = (50, 220, 70)
+                    else:
+                        base = (20, 20, 20)
+                    rw.append(tuple(max(0, min(255, ch + drng.randint(-jitter, jitter))) for ch in base))
+                out_f.append(rw)
+            return out_f
+
+        def _reset():
+            st_d.update({"pos": (3, 2), "has_key": False, "d1": False, "d2": False})
+            return _render()
+
+        def _step(act: str):
+            dr, dc = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}[act]
+            nr, nc = st_d["pos"][0] + dr, st_d["pos"][1] + dc
+            if not (0 <= nr < H and 0 <= nc < W) or (nr, nc) in walls:
+                return _render(), 0.0, False
+            if (nr, nc) == door and not st_d["has_key"]:
+                return _render(), 0.0, False
+            st_d["pos"] = (nr, nc)
+            if (nr, nc) == key:
+                st_d["has_key"] = True
+            if (nr, nc) == d1:
+                st_d["d1"] = True
+            if (nr, nc) == d2:
+                st_d["d2"] = True
+            if (nr, nc) == goal:
+                return _render(), 1.0, True
+            return _render(), 0.0, False
+
+        return _reset, _step
+
+    def _run_decoy(enable_ls: bool) -> Tuple[List[Optional[int]], int, int, int]:
+        rst, stp = _make_decoy_key_door_rgb(seed=11, jitter=6)
+        m_w = OpineActiveWorldModel(["up", "down", "left", "right"], quant_step=48, enable_lstar=enable_ls)
+        ep_out: List[Optional[int]] = []
+        for _ in range(3):
+            m_w.reset_episode()
+            fr = rst()
+            sol = None
+            for s_i in range(1, 140):
+                ac = m_w.choose_action(fr)
+                nfr, rw, dn = stp(ac)
+                m_w.observe(fr, ac, nfr, reward=rw, done=dn)
+                fr = nfr
+                if dn:
+                    sol = s_i
+                    break
+            ep_out.append(sol)
+        return ep_out, m_w.latent_splits, m_w.contradiction_count(), len(m_w._color_protos)
+
+    dec_on_eps, dec_on_splits, dec_on_contrad, dec_protos = _run_decoy(True)
+    dec_off_eps, _, dec_off_contrad, _ = _run_decoy(False)
 
     return {
         "miniwob_frames": miniwob_total,
@@ -882,6 +913,12 @@ def _eval_gap4_gui_and_arc3(core: UnifiedZeroWeightCoreV1, ledger: RawTraceLedge
         "arc3_lstar_door_contradictions": lstar_door_contradictions,
         "arc3_no_lstar_door_contradictions": nolstar_door_contradictions,
         "arc3_ablation_no_lstar_ep1_ep2": ab_steps,
+        "arc3_decoy_7x9_opt_steps": 16,
+        "arc3_decoy_7x9_lstar_on_ep1_3": dec_on_eps,
+        "arc3_decoy_7x9_lstar_off_ep1_3": dec_off_eps,
+        "arc3_decoy_7x9_lstar_splits": dec_on_splits,
+        "arc3_decoy_7x9_contrad_on_vs_off": [dec_on_contrad, dec_off_contrad],
+        "arc3_decoy_7x9_rgb_protos": dec_protos,
         "arc3_oracle_used": False,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
     }

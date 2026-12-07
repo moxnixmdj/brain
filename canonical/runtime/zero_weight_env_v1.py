@@ -1332,15 +1332,41 @@ class OpineActiveWorldModel:
         self.visited_states: Set[Tuple[int, int, Tuple[Tuple[str, bool], ...]]] = set()
         self.tried_interactions: Set[Tuple[int, int, str, Tuple[Tuple[str, bool], ...]]] = set()
         self.latent_splits: int = 0
+        # Boundary-free online RGB prototype clusterer (immune to jitter straddling fixed grid edges!)
+        self._color_protos: List[Tuple[int, int, int]] = []
+        self._color_cache: Dict[Tuple[int, int, int], Tuple[int, int, int]] = {}
+
+    def _assign_color_proto(self, rgb: Tuple[int, int, int]) -> Tuple[int, int, int]:
+        cached = self._color_cache.get(rgb)
+        if cached is not None:
+            return cached
+        tol = max(12, self.quant_step // 2)
+        r, g, b = rgb
+        best_p: Optional[Tuple[int, int, int]] = None
+        best_d = tol + 1
+        for p in self._color_protos:
+            d = max(abs(r - p[0]), abs(g - p[1]), abs(b - p[2]))
+            if d < best_d:
+                best_d = d
+                best_p = p
+        if best_p is None:
+            best_p = rgb
+            self._color_protos.append(rgb)
+        if len(self._color_cache) < 8192:
+            self._color_cache[rgb] = best_p
+        return best_p
+
+    def contradiction_count(self) -> int:
+        """Return number of unresolved contradictory `(color, latent, action)` rules."""
+        return sum(1 for st in self.type_rules.values() if len(st.outcomes) > 1)
 
     def _quantize_grid(self, frame: Sequence[Sequence[Any]]) -> List[List[Tuple[int, int, int]]]:
-        q = max(1, self.quant_step)
         grid: List[List[Tuple[int, int, int]]] = []
         for row in frame:
             qrow: List[Tuple[int, int, int]] = []
             for px in row:
                 if isinstance(px, (tuple, list)) and len(px) >= 3:
-                    qrow.append((int(px[0]) // q, int(px[1]) // q, int(px[2]) // q))
+                    qrow.append(self._assign_color_proto((int(px[0]), int(px[1]), int(px[2]))))
                 else:
                     v = int(px) if isinstance(px, int) else hash(px) & 0xFF
                     qrow.append((v, v, v))
@@ -1434,6 +1460,32 @@ class OpineActiveWorldModel:
                 self.latent_splits += 1
                 self._rebuild_rules_from_history()
                 return True
+        # Fallback: isotropic color-level evidence across all movement actions
+        iso_rel = [h for h in self.history if h["target_color"] == target_color]
+        iso_m = [h for h in iso_rel if h["moved"]]
+        iso_b = [h for h in iso_rel if not h["moved"]]
+        if iso_m and iso_b:
+            iso_cands = set().union(*(h["visited_before"] for h in iso_m))
+            for col in sorted(iso_cands):
+                if col in self.latent_flag_colors or col == self.bg_color or col == self.agent_color:
+                    continue
+                if all(col in h["visited_before"] for h in iso_m) and not any(col in h["visited_before"] for h in iso_b):
+                    self.latent_flag_colors.append(col)
+                    self.latent_splits += 1
+                    self._rebuild_rules_from_history()
+                    return True
+            # 2-color conjunction (e.g. two-key door requiring both key A and key B)
+            c_list = sorted(c for c in iso_cands if c not in self.latent_flag_colors and c != self.bg_color and c != self.agent_color)
+            for i_c in range(len(c_list)):
+                for j_c in range(i_c + 1, len(c_list)):
+                    ca, cb = c_list[i_c], c_list[j_c]
+                    if all(ca in h["visited_before"] and cb in h["visited_before"] for h in iso_m) and not any(
+                        ca in h["visited_before"] and cb in h["visited_before"] for h in iso_b
+                    ):
+                        self.latent_flag_colors.extend([ca, cb])
+                        self.latent_splits += 2
+                        self._rebuild_rules_from_history()
+                        return True
         return False
 
     def _rebuild_rules_from_history(self) -> None:
@@ -1527,8 +1579,17 @@ class OpineActiveWorldModel:
 
         split_happened = False
         st = self.type_rules[(t_col, latent, action)]
-        if self.enable_lstar and len(st.outcomes) > 1:
-            split_happened = self._try_lstar_latent_split(t_col, action)
+        if self.enable_lstar:
+            has_conflict = len(st.outcomes) > 1
+            if not has_conflict:
+                seen_mv = {
+                    mv for (tc, lat_k, _a), st2 in self.type_rules.items()
+                    if tc == t_col and lat_k == latent
+                    for (mv, _, _, _) in st2.outcomes
+                }
+                has_conflict = len(seen_mv) > 1
+            if has_conflict:
+                split_happened = self._try_lstar_latent_split(t_col, action)
 
         eta = self.ontology_error_eta(t_col, self._current_latent(q0, visited_before), action, p0)
         return {"eta": eta, "split": split_happened, "agent_found": True, "moved": moved, "won": won}
@@ -1643,17 +1704,23 @@ class OpineActiveWorldModel:
                         if best_goal is None or cand < best_goal:
                             best_goal = cand
                     elif not passable and len(self.visited_colors) > 0:
-                        # Re-test previously blocked non-bg tile ONCE after touching a new color (discovers door unlock!)
-                        tested_with_current_vc = any(
-                            h["target_color"] == t_col and h["visited_before"] == set(vc)
-                            for h in self.history
+                        # Skip re-testing a locked door on irrelevant decoy touches once L* already explains it cleanly
+                        explained_passable_other_lat = bool(self.latent_flag_colors) and any(
+                            tc == t_col and lat_k != lat and any(mv for (mv, _, _, _) in st2.outcomes)
+                            for (tc, lat_k, _a2), st2 in self.type_rules.items()
                         )
-                        # Only re-test rare/small colored tiles (doors), not dominant border walls
-                        col_count = sum(1 for row in qgrid for px in row if px == t_col)
-                        if not tested_with_current_vc and col_count <= max(4, (H * W) // 10):
-                            cand = (1, cost + 1, fa)
-                            if best_goal is None or cand < best_goal:
-                                best_goal = cand
+                        if not explained_passable_other_lat:
+                            # Re-test previously blocked non-bg tile ONCE after touching a new color (discovers door unlock!)
+                            tested_with_current_vc = any(
+                                h["target_color"] == t_col and h["visited_before"] == set(vc)
+                                for h in self.history
+                            )
+                            # Only re-test rare/small colored tiles (doors), not dominant border walls
+                            col_count = sum(1 for row in qgrid for px in row if px == t_col)
+                            if not tested_with_current_vc and col_count <= max(4, (H * W) // 10):
+                                cand = (1, cost + 1, fa)
+                                if best_goal is None or cand < best_goal:
+                                    best_goal = cand
 
                 if not passable:
                     continue

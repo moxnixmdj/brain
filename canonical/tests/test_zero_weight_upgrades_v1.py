@@ -201,6 +201,40 @@ def test_swe_localizer_getafix_cogs_chompy_cow_and_quarantine() -> None:
     bool_cands = miner.generate_candidates('if a is None or not b or c == 1:\n    pass\n', target_lines=[1])
     assert any("if a is None or not b:" in cs for cs, _, _ in bool_cands)
 
+    # 1-variable alpha-renaming in sibling entry-guard plastic surgery (never renames self/cls)
+    alpha_file = (
+        "class Helper:\n"
+        "    def step(self, x):\n"
+        "        if self.ready:\n"
+        "            return None\n"
+        "        return x\n\n"
+        "def donor_fn(items, size):\n"
+        "    if size < 0:\n"
+        "        raise ValueError('size must be >= 0')\n"
+        "    if size == 0:\n"
+        "        return\n"
+        "    yield from items[:size]\n\n"
+        "def consumer_fn(iterable, chunk_size):\n"
+        "    yield from iterable[:chunk_size]\n"
+    )
+    alpha_cands = miner.generate_candidates(alpha_file, target_lines=[15], max_candidates=24)
+    assert any("donor_fn[size->chunk_size]->consumer_fn" in desc and "if chunk_size < 0:" in cs for cs, desc, _ in alpha_cands)
+    assert not any("[self->" in desc for _, desc, _ in alpha_cands)
+
+    # Formatting-independent AST equivalence + standalone zero-line historical project repair
+    from pathlib import Path
+    from canonical.runtime.zero_weight_swe_v1 import ast_equivalent, repair_historical_project
+
+    assert ast_equivalent("# comment\nf(\n    'a',\n    b,\n)\n", 'f("a", b)\n')
+    assert not ast_equivalent("f(a, b)\n", "f(b, a)\n")
+
+    bits_dir = Path("canonical/tests/fixtures/historical_repair_projects_v1/bits_capacity")
+    if bits_dir.exists():
+        hres = repair_historical_project(bits_dir, miner=miner, max_candidates=30, timeout_sec=5.0)
+        assert hres["repaired"] is True
+        assert hres["localization_mode"] == "auto_zero_line"
+        assert hres["ast_matches_upstream_after"] is True
+
 
 def test_cli_gui_vision_and_zero_oracle_opine() -> None:
     assert diagnose_cli_error_v2("error while loading shared libraries: libfoo.so.1")["kind"] == "missing_shared_lib"
@@ -257,3 +291,10 @@ def test_cli_gui_vision_and_zero_oracle_opine() -> None:
             won = True
             break
     assert won is True
+    assert wm.contradiction_count() == 0
+
+    # Boundary-straddling RGB prototype clustering (`50±6`, `240±6` cross fixed multiples of 48)
+    wm_p = OpineActiveWorldModel(["up", "down", "left", "right"], quant_step=48)
+    g1 = wm_p._quantize_grid([[(44, 108, 234), (246, 206, 28)]])
+    g2 = wm_p._quantize_grid([[(56, 114, 246), (234, 214, 34)]])
+    assert g1 == g2 and len(wm_p._color_protos) == 2

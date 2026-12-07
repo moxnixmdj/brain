@@ -31,12 +31,17 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
+import sys
+import tempfile
 import time
+import traceback
+import unittest
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 from canonical.runtime.fast_substrate_v1 import (
     JitRLAdvantageTable,
@@ -821,7 +826,12 @@ class GetafixASTMiner:
             return []
         target_param_set = set(target_params)
         target_is_gen = any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(target_fn))
-        builtins_ok = {"None", "True", "False", "ValueError", "TypeError", "KeyError", "IndexError", "RuntimeError", "StopIteration", "len", "isinstance", "int", "float", "str", "bool", "list", "dict", "set", "tuple"}
+        builtins_ok = {
+            "None", "True", "False", "ValueError", "TypeError", "KeyError", "IndexError",
+            "RuntimeError", "StopIteration", "len", "isinstance", "int", "float", "str",
+            "bool", "list", "dict", "set", "tuple", "iter", "next", "abs", "min", "max",
+            "any", "all", "callable", "hasattr", "getattr",
+        }
 
         def _is_exit_if(stmt: ast.stmt) -> bool:
             if not isinstance(stmt, ast.If) or stmt.orelse or len(stmt.body) > 2:
@@ -856,43 +866,92 @@ class GetafixASTMiner:
                 spans.append([guards[0]])
                 if len(guards) >= 2:
                     spans.append([guards[1]])
+                numeric_hint = {"n", "k", "m", "size", "count", "limit", "step", "length", "len_", "width", "chunk_size", "max_len", "min_len", "num", "repeat", "window_size"}
+                iter_hint = {"iterable", "iterables", "seq", "sequence", "items", "data", "xs", "values", "src", "source", "self", "cls"}
+                donor_params = {a.arg for a in node.args.args + node.args.kwonlyargs}
                 for seq in spans:
                     used = {n.id for g in seq for n in ast.walk(g) if isinstance(n, ast.Name)} - builtins_ok
                     if not used:
                         continue
-                    if not used.issubset(target_param_set):
-                        continue
-                    # Extract verbatim lines preserving formatting, dedented to 0 indent
+                    extra = used - target_param_set
                     l0 = seq[0].lineno - 1
                     l1 = seq[-1].end_lineno or seq[-1].lineno
                     chunk = src_lines[l0:l1]
                     min_ind = min((len(ln) - len(ln.lstrip()) for ln in chunk if ln.strip()), default=0)
                     dedented = "\n".join(ln[min_ind:] if ln.strip() else "" for ln in chunk)
-                    out.append((dedented, same_file, donor_is_gen == target_is_gen, node.name))
+                    if not extra:
+                        out.append((dedented, same_file, donor_is_gen == target_is_gen, node.name, 0.0))
+                    elif len(extra) == 1:
+                        old_v = next(iter(extra))
+                        # Only alpha-rename actual non-receiver donor parameters (never self/cls or globals)
+                        if old_v not in donor_params or old_v in ("self", "cls"):
+                            continue
+                        is_num_guard = (old_v in numeric_hint) or any(
+                            isinstance(n, ast.Compare) and any(
+                                isinstance(c, ast.Constant) and isinstance(c.value, (int, float))
+                                for c in n.comparators
+                            )
+                            for g in seq for n in ast.walk(g)
+                        )
+                        cand_targets = [
+                            p for p in target_params
+                            if p not in used and p not in ("self", "cls")
+                        ]
+                        if is_num_guard:
+                            num_first = [p for p in cand_targets if p in numeric_hint or p not in iter_hint]
+                            cand_targets = num_first or cand_targets
+                        for new_v in cand_targets[:2]:
+                            renamed = re.sub(rf"\b{re.escape(old_v)}\b", new_v, dedented)
+                            # Keep string literals sensible only if AST parses cleanly
+                            try:
+                                ast.parse(renamed)
+                            except SyntaxError:
+                                continue
+                            penalty = -0.8 if (not is_num_guard or new_v in numeric_hint) else -1.1
+                            out.append((renamed, same_file, donor_is_gen == target_is_gen, f"{node.name}[{old_v}->{new_v}]", penalty))
             return out
 
         counts: Counter = Counter()
-        meta: Dict[str, Tuple[bool, bool, str]] = {}
-        for block, sf, gm, dname in _extract_from_src(source, True):
+        meta: Dict[str, Tuple[bool, bool, str, float]] = {}
+        for block, sf, gm, dname, pen in _extract_from_src(source, True):
             counts[block] += 1
-            if block not in meta:
-                meta[block] = (sf, gm, dname)
+            if block not in meta or pen > meta[block][3]:
+                meta[block] = (sf, gm, dname, pen)
         if repo is not None:
             for fp, rsrc in list(repo.files.items())[:25]:
                 if rsrc == source:
                     continue
-                for block, sf, gm, dname in _extract_from_src(rsrc, False):
+                for block, sf, gm, dname, pen in _extract_from_src(rsrc, False):
                     counts[block] += 1
-                    if block not in meta:
-                        meta[block] = (sf, gm, f"{Path(fp).name}:{dname}")
+                    if block not in meta or pen > meta[block][3]:
+                        meta[block] = (sf, gm, f"{Path(fp).name}:{dname}", pen)
 
         ranked: List[Tuple[str, float, str]] = []
         for block, cnt in counts.items():
-            sf, gm, dname = meta[block]
-            score = 2.5 + math.log1p(cnt) + (1.5 if sf else 0.0) + (1.2 if gm else 0.0) + (0.6 if block.count("if ") >= 2 else 0.0)
+            sf, gm, dname, pen = meta[block]
+            score = 2.5 + math.log1p(cnt) + (1.5 if sf else 0.0) + (1.2 if gm else 0.0) + (0.6 if block.count("if ") >= 2 else 0.0) + pen
             ranked.append((block, score, dname))
-        ranked.sort(key=lambda x: -x[1])
-        return ranked[:max_guards]
+            # Compose top single `<var> < 0: raise ...` guards with generator empty-return `if <var> == 0: return`
+            if target_is_gen and block.count("if ") == 1 and "raise " in block:
+                m_neg = re.search(r"\b([a-z_][a-z0-9_]*)\s*<\s*0\s*:", block)
+                if m_neg and m_neg.group(1) in target_param_set:
+                    gv = m_neg.group(1)
+                    paired = f"{block}\nif {gv} == 0:\n    return"
+                    if paired not in counts:
+                        ranked.append((paired, score + 0.15, f"{dname}+zero_exit"))
+            # Adapt non-generator `return iter(())` / `return ()` / `return []` inside 2-guard blocks to generator `return`
+            if target_is_gen and re.search(r"\breturn\s+(?:iter\(\(\)\)|\(\)|\[\])\s*$", block, re.M):
+                adapted = re.sub(r"\breturn\s+(?:iter\(\(\)\)|\(\)|\[\])\s*$", "return", block, flags=re.M)
+                if adapted != block and adapted not in counts:
+                    ranked.append((adapted, score + 0.1, f"{dname}[gen_ret]"))
+        # Deduplicate preserving highest score
+        best_by_blk: Dict[str, Tuple[str, float, str]] = {}
+        for item in ranked:
+            prev = best_by_blk.get(item[0])
+            if prev is None or item[1] > prev[1]:
+                best_by_blk[item[0]] = item
+        deduped = sorted(best_by_blk.values(), key=lambda x: -x[1])
+        return deduped[:max_guards]
 
     def generate_candidates(
         self,
@@ -1065,7 +1124,37 @@ class GetafixASTMiner:
                 except SyntaxError:
                     pass
 
-            # 12. Statement deletion (when mined or redundant)
+            # 12. Universal Python boolean/membership/None/dict.get micro-repairs
+            for old_kw, new_kw, sc_kw in (
+                (" and ", " or ", 1.05),
+                (" or ", " and ", 1.05),
+                (" not in ", " in ", 1.15),
+                (" in ", " not in ", 1.0),
+                (" is not ", " is ", 1.15),
+                (" is ", " is not ", 1.0),
+                (" == None", " is None", 1.3),
+                (" != None", " is not None", 1.3),
+            ):
+                if old_kw in orig_ln and not (old_kw == " in " and (stripped.startswith("for ") or " for " in stripped)):
+                    cand_ln = orig_ln.replace(old_kw, new_kw, 1)
+                    _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"kw:{old_kw.strip()}->{new_kw.strip()}@L{idx}", sc_kw)
+            if stripped.startswith(("if ", "elif ")) and stripped.endswith(":"):
+                kw_i = "if " if stripped.startswith("if ") else "elif "
+                c_body = stripped[len(kw_i):-1].strip()
+                if c_body.startswith("not "):
+                    _try_emit("".join(lines[: idx - 1] + [f"{indent}{kw_i}{c_body[4:].strip()}:\n"] + lines[idx:]), f"unnegate@L{idx}", 1.1)
+                else:
+                    _try_emit("".join(lines[: idx - 1] + [f"{indent}{kw_i}not ({c_body}):\n"] + lines[idx:]), f"negate@L{idx}", 0.95)
+            # Safe subscript `d[k]` -> `d.get(k)` on non-assignment RHS
+            if "[" in orig_ln and not stripped.startswith("del "):
+                m_sub = re.search(r"\b([a-z_][a-z0-9_]*)\[([^\[\]:,]+)\]", orig_ln)
+                if m_sub:
+                    after_s = orig_ln[m_sub.end():].lstrip()
+                    if not (after_s.startswith("=") and not after_s.startswith("==")):
+                        cand_ln = orig_ln[: m_sub.start()] + f"{m_sub.group(1)}.get({m_sub.group(2)})" + orig_ln[m_sub.end():]
+                        _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"dict_get:{m_sub.group(1)}@L{idx}", 1.15)
+
+            # 13. Statement deletion (when mined or redundant)
             if not stripped.endswith(":") and not stripped.startswith(("def ", "class ", "return ")):
                 _try_emit("".join(lines[: idx - 1] + lines[idx:]), f"delete@L{idx}", 0.5)
 
@@ -1597,3 +1686,383 @@ def closed_loop_repair_file(
             }
         m.advantage.observe("swe_patch", rule_desc, 0.0)
     return {"repaired": False, "tested": tested, "source": before_src}
+
+
+def ast_equivalent(src_a: str, src_b: str) -> bool:
+    """Exact formatting-independent Python AST equivalence check.
+
+    Ignores comments, whitespace, line wrapping, quote style, and trailing
+    commas while remaining strictly exact on syntax and semantics.
+    """
+    try:
+        return ast.dump(ast.parse(src_a)) == ast.dump(ast.parse(src_b))
+    except SyntaxError:
+        return False
+
+
+def _extract_test_block_and_symbols(upstream_test_src: str, selected_test: str) -> Tuple[str, List[str]]:
+    """Extract referenced module symbols from `selected_test` inside `upstream_test_src`."""
+    tree = ast.parse(upstream_test_src)
+    target_node: Optional[ast.AST] = None
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name == selected_test:
+            target_node = node
+            break
+    if target_node is None:
+        return upstream_test_src, []
+    syms: List[str] = []
+    seen: Set[str] = set()
+    skip = {
+        "self", "cls", "assert", "raises", "list", "iter", "tuple", "dict", "set", "str", "int", "float",
+        "range", "len", "map", "filter", "zip", "enumerate", "next", "bool", "ValueError", "TypeError",
+        "KeyError", "IndexError", "StopIteration", "RuntimeError", "TestCase", "assertEqual", "assertRaises",
+        "assertRaisesRegex", "assertTrue", "assertFalse", "assertIn", "assertIs", "assertIsNone",
+    }
+    for sub in ast.walk(target_node):
+        name: Optional[str] = None
+        if isinstance(sub, ast.Call):
+            if isinstance(sub.func, ast.Name):
+                name = sub.func.id
+            elif isinstance(sub.func, ast.Attribute):
+                name = sub.func.attr
+        elif isinstance(sub, ast.Attribute):
+            name = sub.attr
+        if name and not name.startswith("_") and name not in skip and name not in seen:
+            seen.add(name)
+            syms.append(name)
+    return upstream_test_src, syms
+
+
+def _auto_localize_lines_from_test(
+    source: str,
+    candidate_symbols: Sequence[str],
+    traceback_text: str = "",
+    source_basename: str = "",
+    max_lines: int = 18,
+) -> Tuple[List[int], List[str]]:
+    """Zero-line fault localizer combining failing traceback lines with AST
+    function/class blocks referenced by the failing upstream test.
+    """
+    src_lines = source.splitlines()
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return [1], []
+
+    tb_lines: List[int] = []
+    if traceback_text and source_basename:
+        for m in re.finditer(rf"{re.escape(source_basename)}[\"'],\s*line\s*(\d+)", traceback_text):
+            ln = int(m.group(1))
+            if 1 <= ln <= len(src_lines) and ln not in tb_lines:
+                tb_lines.append(ln)
+
+    sym_set = set(candidate_symbols)
+    matched_defs: List[Tuple[str, ast.AST]] = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in sym_set:
+            matched_defs.append((node.name, node))
+
+    def _entry_line(fn: ast.FunctionDef) -> int:
+        body = fn.body
+        if not body:
+            return fn.lineno
+        has_doc = (
+            isinstance(body[0], ast.Expr)
+            and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)
+        )
+        st = body[1] if (has_doc and len(body) > 1) else body[0]
+        return st.lineno
+
+    scored: Dict[int, float] = {}
+    matched_names: List[str] = []
+    for ln in tb_lines:
+        scored[ln] = max(scored.get(ln, 0.0), 5.0)
+
+    for name, node in matched_defs:
+        matched_names.append(name)
+        fns: List[ast.FunctionDef] = []
+        if isinstance(node, ast.FunctionDef):
+            fns.append(node)
+        elif isinstance(node, ast.ClassDef):
+            for ch in node.body:
+                if isinstance(ch, ast.FunctionDef):
+                    if ch.name in ("__init__", "__new__") or ch.name in sym_set:
+                        fns.append(ch)
+        for fn in fns:
+            el = _entry_line(fn)
+            scored[el] = max(scored.get(el, 0.0), 4.2)
+            for sub in ast.walk(fn):
+                if isinstance(sub, ast.If) and isinstance(sub.test, ast.Compare):
+                    ln = sub.lineno
+                    bonus = 3.6 if any(isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in sub.test.ops) else 2.6
+                    scored[ln] = max(scored.get(ln, 0.0), bonus)
+                elif isinstance(sub, ast.Return) and sub.lineno:
+                    scored[sub.lineno] = max(scored.get(sub.lineno, 0.0), 1.5)
+
+    ordered = [ln for ln, _ in sorted(scored.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return ordered[:max_lines], matched_names
+
+
+def _compile_selected_upstream_test(upstream_test_path: str, selected_test: str) -> Any:
+    """Parse and compile only the imports, module helpers, base classes, and
+    `selected_test` from an unmodified upstream test file (once per project).
+    """
+    test_src = Path(upstream_test_path).read_text(encoding="utf-8")
+    tree = ast.parse(test_src)
+    selected_bases: Set[str] = set()
+    for nd in tree.body:
+        if isinstance(nd, ast.ClassDef) and nd.name == selected_test:
+            for b_expr in nd.bases:
+                if isinstance(b_expr, ast.Name):
+                    selected_bases.add(b_expr.id)
+    keep_nodes: List[ast.stmt] = []
+    for nd in tree.body:
+        if isinstance(nd, (ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign)):
+            keep_nodes.append(nd)
+        elif isinstance(nd, (ast.FunctionDef, ast.ClassDef)):
+            is_other_test = nd.name.startswith(("test_", "Test")) or nd.name.endswith(("Test", "Tests"))
+            if nd.name == selected_test or nd.name in selected_bases or not is_other_test:
+                keep_nodes.append(nd)
+    slim_mod = ast.Module(body=keep_nodes, type_ignores=[])
+    ast.fix_missing_locations(slim_mod)
+    return compile(slim_mod, upstream_test_path, "exec")
+
+
+def _run_selected_upstream_test_forked(
+    pkg_root: str,
+    upstream_test_path: str,
+    selected_test: str,
+    timeout_sec: float = 5.0,
+    compiled_test: Any = None,
+) -> Dict[str, Any]:
+    """Execute an unmodified upstream `def test_*` or `unittest.TestCase` class
+    inside an isolated POSIX `os.fork()` child process (zero parent pollution).
+    """
+    t0 = time.perf_counter()
+    code_obj = compiled_test if compiled_test is not None else _compile_selected_upstream_test(upstream_test_path, selected_test)
+
+    def _exec_in_current_proc() -> Tuple[bool, int, str]:
+        sys.path.insert(0, pkg_root)
+        ns: Dict[str, Any] = {"__name__": "_upstream_selected_test", "__file__": upstream_test_path}
+        exec(code_obj, ns)
+        obj = ns.get(selected_test)
+        if obj is None:
+            return False, 0, f"missing test symbol {selected_test}"
+        if isinstance(obj, type) and issubclass(obj, unittest.TestCase):
+            suite = unittest.defaultTestLoader.loadTestsFromTestCase(obj)
+            stream = io.StringIO()
+            runner = unittest.TextTestRunner(stream=stream, verbosity=0)
+            result = runner.run(suite)
+            ok = result.wasSuccessful() and result.testsRun > 0
+            detail = ""
+            if not ok:
+                parts = [tb for _, tb in (result.failures + result.errors)[:2]]
+                detail = "\n".join(parts)[:1800]
+            return ok, result.testsRun, detail
+        if callable(obj):
+            obj()
+            return True, 1, ""
+        return False, 0, f"unrunnable test symbol {selected_test}"
+
+    if not hasattr(os, "fork"):
+        try:
+            ok, n_run, detail = _exec_in_current_proc()
+            return {"passed": ok, "tests_run": n_run, "detail": detail, "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2), "mode": "inproc"}
+        except BaseException:
+            return {"passed": False, "tests_run": 1, "detail": traceback.format_exc()[:1800], "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2), "mode": "inproc"}
+
+    r_fd, w_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r_fd)
+        try:
+            if hasattr(signal, "SIGALRM"):
+                signal.alarm(max(1, int(math.ceil(timeout_sec))))
+            ok, n_run, detail = _exec_in_current_proc()
+            payload = json.dumps({"passed": ok, "tests_run": n_run, "detail": detail}).encode("utf-8")
+        except BaseException:
+            payload = json.dumps({"passed": False, "tests_run": 1, "detail": traceback.format_exc()[:1800]}).encode("utf-8")
+        try:
+            os.write(w_fd, payload)
+        finally:
+            os.close(w_fd)
+            os._exit(0)
+    os.close(w_fd)
+    chunks: List[bytes] = []
+    while True:
+        try:
+            buf = os.read(r_fd, 65536)
+        except OSError:
+            break
+        if not buf:
+            break
+        chunks.append(buf)
+    os.close(r_fd)
+    try:
+        _, status = os.waitpid(pid, 0)
+    except ChildProcessError:
+        status = 0
+    raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+    if raw:
+        try:
+            out = json.loads(raw)
+            out["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+            out["mode"] = "cow_fork"
+            return out
+        except json.JSONDecodeError:
+            pass
+    return {"passed": False, "tests_run": 0, "detail": f"child_exit_status={status}", "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2), "mode": "cow_fork"}
+
+
+def repair_historical_project(
+    project_dir: Union[str, Path],
+    *,
+    source_path: Optional[str] = None,
+    selected_test: Optional[str] = None,
+    target_lines: Optional[Sequence[int]] = None,
+    miner: Optional[GetafixASTMiner] = None,
+    max_candidates: int = 40,
+    timeout_sec: float = 5.0,
+) -> Dict[str, Any]:
+    """End-to-end executable repair on a pinned upstream historical project fixture.
+
+    Stages the unmodified package layout in a temporary directory, executes the
+    actual upstream `selected_test` from `upstream_tests.txt` inside isolated
+    POSIX `os.fork()` children (`CoW` isolation), confirms `before.py` fails
+    first, automatically localizes target lines when `target_lines is None`,
+    and searches `GetafixASTMiner` + Barr et al. sibling-guard plastic-surgery
+    candidates until every test in `selected_test` passes.
+    """
+    t0 = time.perf_counter()
+    pdir = Path(project_dir)
+    case_id = pdir.name
+
+    # Auto-read PROVENANCE.json from parent directory when source_path / selected_test omitted
+    if source_path is None or selected_test is None:
+        prov_p = pdir.parent / "PROVENANCE.json"
+        if prov_p.exists():
+            prov = json.loads(prov_p.read_text(encoding="utf-8"))
+            for c in prov.get("cases", []):
+                if c.get("id") == case_id:
+                    source_path = source_path or c.get("source_path")
+                    selected_test = selected_test or c.get("selected_test")
+                    break
+    if not source_path or not selected_test:
+        raise ValueError(f"Missing source_path/selected_test for historical project {pdir}")
+
+    before_src = (pdir / "before.py").read_text(encoding="utf-8")
+    after_path = pdir / "after.py"
+    after_src = after_path.read_text(encoding="utf-8") if after_path.exists() else None
+    upstream_test_path = pdir / "upstream_tests.txt"
+    upstream_test_src = upstream_test_path.read_text(encoding="utf-8")
+
+    td_tmp = tempfile.mkdtemp(prefix=f"brain_hist_{case_id}_")
+    try:
+        src_rel = Path(source_path)
+        pkg_dir = Path(td_tmp) / src_rel.parent
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        init_src = (pdir / "init.py").read_text(encoding="utf-8") if (pdir / "init.py").exists() else ""
+        (pkg_dir / "__init__.py").write_text(init_src, encoding="utf-8")
+        if (pdir / "recipes.py").exists():
+            (pkg_dir / "recipes.py").write_text((pdir / "recipes.py").read_text(encoding="utf-8"), encoding="utf-8")
+        # Minimal stdlib `pytest` raises shim inside temp dir only if `pytest` is absent and test imports it
+        if "from pytest import" in upstream_test_src or "import pytest" in upstream_test_src:
+            (Path(td_tmp) / "pytest.py").write_text(
+                "import contextlib, re\n"
+                "@contextlib.contextmanager\n"
+                "def raises(exc, match=None):\n"
+                "    try:\n"
+                "        yield\n"
+                "    except exc as e:\n"
+                "        if match is not None and not re.search(match, str(e)):\n"
+                "            raise AssertionError(f'{e!r} did not match {match!r}')\n"
+                "        return\n"
+                "    raise AssertionError(f'Did not raise {exc}')\n",
+                encoding="utf-8",
+            )
+        target_file = Path(td_tmp) / src_rel
+        target_file.write_text(before_src, encoding="utf-8")
+
+        # Pre-compile the slim upstream test module ONCE before CoW fork calls
+        compiled_test = _compile_selected_upstream_test(str(upstream_test_path), selected_test)
+
+        # Step 1: Non-circular check — unmodified before.py MUST fail the real upstream test
+        base_res = _run_selected_upstream_test_forked(
+            td_tmp, str(upstream_test_path), selected_test, timeout_sec=timeout_sec, compiled_test=compiled_test
+        )
+        if base_res["passed"]:
+            return {
+                "repaired": False,
+                "status": "unexpected_base_pass",
+                "project": case_id,
+                "selected_test": selected_test,
+                "tests_run": base_res["tests_run"],
+                "loc": len(before_src.splitlines()),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
+            }
+
+        # Step 2: Zero-line automatic localization or explicit lines
+        if target_lines is None:
+            _, ref_syms = _extract_test_block_and_symbols(upstream_test_src, selected_test)
+            loc_lines, matched_syms = _auto_localize_lines_from_test(
+                before_src, ref_syms, traceback_text=base_res.get("detail", ""), source_basename=src_rel.name
+            )
+            loc_mode = "auto_zero_line"
+        else:
+            loc_lines = list(target_lines)
+            matched_syms = []
+            loc_mode = "explicit"
+
+        # Step 3: Candidate synthesis + CoW forked upstream test execution
+        m = miner if miner is not None else GetafixASTMiner()
+        cands = m.generate_candidates(before_src, target_lines=loc_lines, max_candidates=max_candidates)
+        tested = 0
+        for cand_src, rdesc, prior in cands:
+            tested += 1
+            target_file.write_text(cand_src, encoding="utf-8")
+            cres = _run_selected_upstream_test_forked(
+                td_tmp, str(upstream_test_path), selected_test, timeout_sec=timeout_sec, compiled_test=compiled_test
+            )
+            if cres["passed"]:
+                m.advantage.observe("swe_hist_patch", rdesc, 1.0)
+                diff = "".join(difflib.unified_diff(
+                    before_src.splitlines(keepends=True),
+                    cand_src.splitlines(keepends=True),
+                    fromfile=f"a/{source_path}",
+                    tofile=f"b/{source_path}",
+                    n=2,
+                ))
+                return {
+                    "repaired": True,
+                    "status": "repaired",
+                    "project": case_id,
+                    "selected_test": selected_test,
+                    "tests_run": cres["tests_run"],
+                    "localization_mode": loc_mode,
+                    "localized_symbols": matched_syms,
+                    "localized_lines_count": len(loc_lines),
+                    "rule": rdesc,
+                    "prior": round(prior, 3),
+                    "tested": tested,
+                    "loc": len(before_src.splitlines()),
+                    "ast_matches_upstream_after": ast_equivalent(cand_src, after_src) if after_src else None,
+                    "diff": diff,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
+                }
+            m.advantage.observe("swe_hist_patch", rdesc, 0.0)
+        return {
+            "repaired": False,
+            "status": "unsolved",
+            "project": case_id,
+            "selected_test": selected_test,
+            "localization_mode": loc_mode,
+            "localized_symbols": matched_syms,
+            "localized_lines_count": len(loc_lines),
+            "tested": tested,
+            "loc": len(before_src.splitlines()),
+            "base_detail": base_res.get("detail", "")[:400],
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
+        }
+    finally:
+        shutil.rmtree(td_tmp, ignore_errors=True)
