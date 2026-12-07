@@ -3051,11 +3051,22 @@ class UnifiedZeroWeightCoreV1:
         """Phase O2: Zero-regex compiler/tool stderr parser + field-level goal-to-tool planner +
         refusal-surface checker (`generic_goal_tool_effect_planner_v2` +
         `an_actions_vocabulary_is_its_refusal_surface_v1`, `0` weights)."""
-        from canonical.runtime._zw_swe_terminal_ui import parse_compiler_and_tool_diagnostics
+        from canonical.runtime._zw_swe_terminal_ui import (
+            parse_cli_diagnostics,
+            parse_compiler_and_tool_diagnostics,
+        )
         from canonical.runtime.generic_goal_tool_effect_planner_v2 import plan_goal_over_tool_schemas
         from canonical.tools.an_actions_vocabulary_is_its_refusal_surface_v1 import exhibits
 
         diags = parse_compiler_and_tool_diagnostics(stderr_text) if stderr_text else []
+        if stderr_text:
+            cli_diags = parse_cli_diagnostics(stderr_text)
+            seen_k = {(d.get("kind"), d.get("symbol"), d.get("file"), d.get("line")) for d in diags}
+            for cd in cli_diags:
+                dk = (cd.get("kind"), cd.get("symbol"), cd.get("file"), cd.get("line"))
+                if dk not in seen_k:
+                    seen_k.add(dk)
+                    diags.append(cd)
         plan_out = plan_goal_over_tool_schemas(goal, endpoints) if endpoints else None
         ref_hit = (
             exhibits(Path(refusal_probe_dir), refusal_rel, refusal_mutation)
@@ -5288,79 +5299,135 @@ class UnifiedZeroWeightCoreV1:
         clean_programs: Sequence[Mapping[str, Any]],
         *,
         max_mutants_per_program: int = 6,
+        compose_higher_order: bool = False,
     ) -> Dict[str, Any]:
-        """Phase Y3: Zero-LLM CPU Self-Play SWE Flywheel (SSR arXiv:2512.18552v3 + SkillForge 2608.18933).
-        Injects consistency-validated semantic faults into clean passing programs, solves them with
-        the zero-weight kernel, compiles verified alpha-lifted skills into `AstDiscrTree` +
-        `EntityJITSkillForge` (successes AND failed-patch pitfalls), and measures Re-Pair SLP ratio."""
+        """Phase Y3 + AA3: Zero-LLM CPU Self-Play SWE Flywheel (SSR arXiv:2512.18552v3 + SkillForge).
+        Injects consistency-validated semantic faults into clean passing programs (including real
+        multi-file packages via optional `package_name` + `package_modules`), optionally composes
+        pairs of non-overlapping single-line faults into 2-hunk harder tasks, repairs with the
+        zero-weight kernel, indexes the ENCLOSING AST statement into `AstDiscrTree` +
+        `EntityJITSkillForge` (successes & pitfalls), and measures Re-Pair SLP ratio."""
         from canonical.runtime._zw_accel import repair_slp_compress
-        from canonical.runtime._zw_swe_terminal_ui import generate_ssr_fault_mutants
+        from canonical.runtime._zw_swe_terminal_ui import (
+            _extract_enclosing_stmt_source,
+            _mount_temp_package,
+            _unmount_temp_package,
+            generate_ssr_fault_mutants,
+        )
 
         t0 = time.perf_counter()
         injected = 0
         solved = 0
         pitfalls = 0
+        higher_order_injected = 0
         mode_trace: List[str] = []
         records: List[Dict[str, Any]] = []
         for prog in clean_programs:
             entity = str(prog.get("entity", "anon.py"))
             src = str(prog["source"])
             tests = list(prog["test_cases"])
-            mutants = generate_ssr_fault_mutants(src, tests, max_mutants=max_mutants_per_program)
+            pkg_name = prog.get("package_name")
+            pkg_mods = prog.get("package_modules")
+            mutants = generate_ssr_fault_mutants(
+                src,
+                tests,
+                max_mutants=max_mutants_per_program,
+                package_name=str(pkg_name) if pkg_name else None,
+                package_modules=pkg_mods if isinstance(pkg_mods, dict) else None,
+            )
+            # Optional SSR higher-order composition: fuse two non-overlapping single-line faults
+            if compose_higher_order and len(mutants) >= 2:
+                base_unp = (ast.unparse(ast.parse(src)) + "\n").splitlines()
+                m0, m1 = mutants[0], mutants[1]
+                l0 = m0["buggy_source"].splitlines()
+                l1 = m1["buggy_source"].splitlines()
+                if len(l0) == len(base_unp) == len(l1):
+                    d0 = [i for i in range(len(base_unp)) if l0[i] != base_unp[i]]
+                    d1 = [i for i in range(len(base_unp)) if l1[i] != base_unp[i]]
+                    if len(d0) == 1 and len(d1) == 1 and d0[0] != d1[0]:
+                        fused = list(base_unp)
+                        fused[d0[0]] = l0[d0[0]]
+                        fused[d1[0]] = l1[d1[0]]
+                        mutants.append({
+                            "fault_kind": f"ho2:{m0['fault_kind']}+{m1['fault_kind']}",
+                            "fault_line": d0[0] + 1,
+                            "buggy_source": "\n".join(fused) + "\n",
+                            "failing_before": max(int(m0.get("failing_before", 1)), int(m1.get("failing_before", 1))),
+                            "higher_order": True,
+                        })
+                        higher_order_injected += 1
+
             injected += len(mutants)
-            for m in mutants:
-                res = self.closed_loop_swe_repair_instant(m["buggy_source"], tests)
-                ok = res.get("status") == "repaired"
-                mode = str(res.get("repair_mode") or "none")
-                stmt_s = ""
-                try:
-                    lines = m["buggy_source"].splitlines()
-                    for cand_fl in (res.get("fault_line"), m["fault_line"]):
-                        if cand_fl is None:
-                            continue
-                        fl_i = int(cand_fl)
-                        if 1 <= fl_i <= len(lines):
-                            cand_l = lines[fl_i - 1].strip()
-                            if cand_l:
-                                ast.parse(cand_l)
-                                stmt_s = cand_l
-                                break
-                except Exception:
+            saved_pkg = _mount_temp_package(
+                str(pkg_name) if pkg_name else None,
+                pkg_mods if isinstance(pkg_mods, dict) else None,
+            )
+            try:
+                for m in mutants:
+                    bug_src = m["buggy_source"]
+                    if pkg_name:
+                        # Bind relative-import context cleanly inside standalone exec without altering source semantics
+                        exec_src = f"__package__ = {str(pkg_name)!r}\n" + bug_src
+                        res = self.closed_loop_swe_repair_instant(exec_src, tests)
+                        fl_offset = -1
+                    elif m.get("higher_order"):
+                        res = self.futamura.closed_loop_swe_repair(bug_src, tests)
+                        fl_offset = 0
+                    else:
+                        res = self.closed_loop_swe_repair_instant(bug_src, tests)
+                        fl_offset = 0
+                    ok = res.get("status") == "repaired"
+                    mode = str(res.get("repair_mode") or "none")
                     stmt_s = ""
-                if ok:
-                    solved += 1
-                    mode_trace.append(f"{m['fault_kind']}=>{mode}")
-                    if stmt_s:
-                        try:
-                            self.index_skill_discrtree(
-                                stmt_s,
-                                {"entity": entity, "fault_kind": m["fault_kind"], "repair_mode": mode},
-                            )
-                        except Exception:
-                            pass
-                    self.record_entity_intervention(
-                        entity,
-                        outcome="success",
-                        summary=f"ssr:{m['fault_kind']} repaired via {mode}",
-                        patch_expr=str(res.get("synthesized_expr") or mode),
-                        stmt_source=stmt_s,
-                    )
-                else:
-                    pitfalls += 1
-                    self.record_entity_intervention(
-                        entity,
-                        outcome="pitfall",
-                        summary=f"ssr_unsolved:{m['fault_kind']} at L{m['fault_line']}",
-                        failure_reason=f"exhausted {res.get('candidates_tried', 0)} cands",
-                        stmt_source=stmt_s,
-                    )
-                records.append({
-                    "entity": entity,
-                    "fault_kind": m["fault_kind"],
-                    "solved": ok,
-                    "repair_mode": mode,
-                    "elapsed_ms": round(float(res.get("elapsed_ms", 0.0)), 2),
-                })
+                    raw_fl = res.get("fault_line")
+                    cand_lines = [
+                        (int(raw_fl) + fl_offset) if raw_fl is not None else None,
+                        int(m["fault_line"]) if m.get("fault_line") is not None else None,
+                    ]
+                    for cand_fl in cand_lines:
+                        if cand_fl is None or cand_fl < 1:
+                            continue
+                        stmt_s = _extract_enclosing_stmt_source(bug_src, cand_fl)
+                        if stmt_s:
+                            break
+                    if ok:
+                        solved += 1
+                        mode_trace.append(f"{m['fault_kind']}=>{mode}")
+                        if stmt_s:
+                            try:
+                                self.index_skill_discrtree(
+                                    stmt_s,
+                                    {"entity": entity, "fault_kind": m["fault_kind"], "repair_mode": mode},
+                                )
+                            except Exception:
+                                pass
+                        self.record_entity_intervention(
+                            entity,
+                            outcome="success",
+                            summary=f"ssr:{m['fault_kind']} repaired via {mode}",
+                            patch_expr=str(res.get("synthesized_expr") or mode),
+                            stmt_source=stmt_s,
+                        )
+                    else:
+                        pitfalls += 1
+                        self.record_entity_intervention(
+                            entity,
+                            outcome="pitfall",
+                            summary=f"ssr_unsolved:{m['fault_kind']} at L{m['fault_line']}",
+                            failure_reason=f"exhausted {res.get('candidates_tried', 0)} cands",
+                            stmt_source=stmt_s,
+                        )
+                    records.append({
+                        "entity": entity,
+                        "fault_kind": m["fault_kind"],
+                        "solved": ok,
+                        "repair_mode": mode,
+                        "stmt_indexed": bool(stmt_s and ok),
+                        "higher_order": bool(m.get("higher_order", False)),
+                        "elapsed_ms": round(float(res.get("elapsed_ms", 0.0)), 2),
+                    })
+            finally:
+                _unmount_temp_package(saved_pkg)
 
         slp_ratio = 1.0
         if mode_trace:
@@ -5390,6 +5457,60 @@ class UnifiedZeroWeightCoreV1:
         from canonical.runtime._zw_swe_terminal_ui import ProvenanceAGMMemory
 
         return ProvenanceAGMMemory()
+
+    @staticmethod
+    def run_terminal_repair_loop(
+        cmd: Sequence[str] | str,
+        *,
+        cwd: Optional[str | Path] = None,
+        env: Optional[Mapping[str, str]] = None,
+        env_defaults: Optional[Mapping[str, str]] = None,
+        max_rounds: int = 6,
+        allow_fs_repairs: bool = True,
+        runner: Optional[Callable[[Sequence[str] | str, Dict[str, str], Path], Tuple[int, str, str]]] = None,
+        guard_store: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Phase AA2: Closed-loop iterative stderr refusal -> diagnosis -> safe repair -> verify
+        executor with online `GEARGuardStore` compilation (0 weights, 0 regex)."""
+        from canonical.runtime._zw_swe_terminal_ui import run_terminal_repair_loop
+
+        return run_terminal_repair_loop(
+            cmd,
+            cwd=cwd,
+            env=env,
+            env_defaults=env_defaults,
+            max_rounds=max_rounds,
+            allow_fs_repairs=allow_fs_repairs,
+            runner=runner,
+            guard_store=guard_store,
+        )
+
+    @staticmethod
+    def diagnose_cli_error_v2(
+        stderr: str, returncode: Optional[int] = None, *, detailed: bool = False
+    ) -> Optional[Dict[str, Any]]:
+        """Phase AA2: One-front-door zero-regex CLI diagnostic compiler (`_zw_swe_terminal_ui`)."""
+        from canonical.runtime._zw_swe_terminal_ui import diagnose_cli_error_v2
+
+        return diagnose_cli_error_v2(stderr, detailed=detailed, returncode=returncode)
+
+    @staticmethod
+    def anti_unify_python_ast(
+        src_a: str, src_b: str, *, modulo_ac: bool = True
+    ) -> Dict[str, Any]:
+        """Phase AA3: Zero-regex Python AST anti-unification modulo AC, idempotence & identity
+        elements (`And`/`Or`/`Add`/`Mult`/`==`/`!=`), localizing minimal disagreement holes."""
+        from canonical.runtime._zw_swe_terminal_ui import anti_unify_python_ast
+
+        return anti_unify_python_ast(src_a, src_b, modulo_ac=modulo_ac)
+
+    @staticmethod
+    def compress_a11y_tree(dom_or_elements: Any) -> Dict[str, Any]:
+        """Phase AA4: ACL 2026 3-phase A11y-Compressor (Modal Detection -> Redundancy Reduction
+        -> Semantic Structuring; zero-regex native `_zw_swe_terminal_ui`, decoupled from #7249)."""
+        from canonical.runtime._zw_swe_terminal_ui import compress_a11y_tree_v2
+
+        return compress_a11y_tree_v2(dom_or_elements)
 
     @staticmethod
     def create_falsifiable_world_model(*, ego: Any = "P", empty: Any = ".") -> Any:
@@ -6905,10 +7026,11 @@ class UnifiedFutamuraAccelerationBridge:
 
     @staticmethod
     def compress_a11y_tree(dom_or_elements: Any) -> Dict[str, Any]:
-        """A11y-Compressor: prune DOM/HTML/AXTree frames to interactive & labeled leaves."""
-        from canonical.runtime.zero_weight_env_v1 import compress_a11y_tree
+        """Phase AA4: ACL 2026 3-phase A11y-Compressor (Modal Detection -> Redundancy Reduction
+        -> Semantic Structuring; zero-regex native `_zw_swe_terminal_ui`, decoupled from #7249)."""
+        from canonical.runtime._zw_swe_terminal_ui import compress_a11y_tree_v2
 
-        return compress_a11y_tree(dom_or_elements)
+        return compress_a11y_tree_v2(dom_or_elements)
 
     @staticmethod
     def ground_ui_action_v2(instruction: str, dom_or_elements: Any) -> Optional[Dict[str, Any]]:
@@ -6918,7 +7040,7 @@ class UnifiedFutamuraAccelerationBridge:
         return ground_ui_action_v2(instruction, dom_or_elements)
 
     @staticmethod
-    def diagnose_cli_error_v2(stderr: str, returncode: Optional[int] = None) -> Dict[str, Any]:
+    def diagnose_cli_error_v2(stderr: str, returncode: Optional[int] = None) -> Optional[Dict[str, Any]]:
         """Universal structured CLI diagnostic compiler (0-regex _zw_swe_terminal_ui)."""
         from canonical.runtime._zw_swe_terminal_ui import diagnose_cli_error_v2
 
@@ -6926,10 +7048,10 @@ class UnifiedFutamuraAccelerationBridge:
 
     @staticmethod
     def inspect_elf_deps(binary_path: str) -> Dict[str, Any]:
-        """Inspect ELF shared-library dependencies via host `ldd` (PR #7249 compat)."""
-        from canonical.runtime.zero_weight_env_v1 import inspect_elf_deps
+        """Inspect ELF shared-library dependencies via host `ldd` (0-regex native `_zw_swe_terminal_ui`)."""
+        from canonical.runtime._zw_swe_terminal_ui import inspect_elf_deps_v2
 
-        return inspect_elf_deps(binary_path)
+        return inspect_elf_deps_v2(binary_path)
 
     @staticmethod
     def compile_cli_help_v2(cmd_name: str, help_text: Optional[str] = None) -> Dict[str, Any]:

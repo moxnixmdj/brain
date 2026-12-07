@@ -495,6 +495,65 @@ def parse_cli_diagnostics(stderr: str) -> List[Dict[str, Any]]:
             "repair": "df -h && rm -rf /tmp/* ~/.cache/*",
         })
 
+    # 10b. Phase AA2: Missing env var / KeyError, port-in-use (EADDRINUSE), shell command-not-found
+    for raw_ln in text.splitlines():
+        s_ln = raw_ln.strip()
+        s_low = s_ln.lower()
+        if "keyerror:" in s_low:
+            after_k = s_ln[s_low.find("keyerror:") + 9 :].strip().strip("'\"")
+            if after_k and all(ch.isalnum() or ch == "_" for ch in after_k):
+                is_env = after_k.isupper() or "environ" in low or "getenv" in low or "env" in low
+                diags.append({
+                    "tool": "python",
+                    "kind": "missing_env_var" if is_env else "missing_key",
+                    "severity": "error",
+                    "symbol": after_k,
+                    "file": "", "line": None, "col": None, "code": "KeyError",
+                    "message": s_ln,
+                    "repair": f"export {after_k}=<value>" if is_env else f"provide key {after_k!r}",
+                })
+        elif "environment variable" in s_low and any(w in s_low for w in ("missing", "unset", "required", "not set", "empty")):
+            cand_vars = [
+                tok.strip("'\"`:.,;()")
+                for tok in s_ln.split()
+                if len(tok.strip("'\"`:.,;()")) >= 2
+                and tok.strip("'\"`:.,;()").replace("_", "").isalnum()
+                and tok.strip("'\"`:.,;()").isupper()
+            ]
+            ev = cand_vars[-1] if cand_vars else "ENV_VAR"
+            diags.append({
+                "tool": "posix",
+                "kind": "missing_env_var",
+                "severity": "error",
+                "symbol": ev,
+                "file": "", "line": None, "col": None, "code": "E_ENV",
+                "message": s_ln,
+                "repair": f"export {ev}=<value>",
+            })
+        elif "address already in use" in s_low or "errno 98" in s_low or "eaddrinuse" in s_low:
+            diags.append({
+                "tool": "posix",
+                "kind": "port_in_use",
+                "severity": "error",
+                "symbol": "EADDRINUSE",
+                "file": "", "line": None, "col": None, "code": "EADDRINUSE",
+                "message": s_ln,
+                "repair": "stop process occupying port or bind ephemeral port 0",
+            })
+        elif "command not found" in s_low:
+            before_cnf = s_ln[: s_low.find("command not found")].rstrip(": ")
+            cmd_tok = before_cnf.split(":")[-1].strip().strip("'\"")
+            if cmd_tok:
+                diags.append({
+                    "tool": "posix",
+                    "kind": "command_not_found",
+                    "severity": "error",
+                    "symbol": cmd_tok,
+                    "file": "", "line": None, "col": None, "code": "E_CMD_NOT_FOUND",
+                    "message": s_ln,
+                    "repair": f"install {cmd_tok} or update PATH",
+                })
+
     # 11. Generic GNU/Clang `file:line:col: error: msg` catch-all (zero-regex)
     if not diags:
         for raw_ln in text.splitlines():
@@ -532,16 +591,144 @@ def parse_cli_diagnostics(stderr: str) -> List[Dict[str, Any]]:
     return deduped
 
 
-def diagnose_cli_error_v2(stderr: str, *, detailed: bool = False) -> Optional[Dict[str, Any]]:
+def diagnose_cli_error_v2(
+    stderr: str, *, detailed: bool = False, returncode: Optional[int] = None
+) -> Optional[Dict[str, Any]]:
     """Backward-compatible single top diagnostic; pass `detailed=True` (or use
     `parse_cli_diagnostics`) for full `{tool, file, line, col, code, symbol, severity, message}`."""
     diags = parse_cli_diagnostics(stderr)
     if not diags:
         return None
-    top = diags[0]
+    top = dict(diags[0])
+    if returncode is not None:
+        top["returncode"] = returncode
     if detailed:
         return top
     return {"kind": top["kind"], "repair": top["repair"]}
+
+
+def run_terminal_repair_loop(
+    cmd: Sequence[str] | str,
+    *,
+    cwd: Optional[str | Path] = None,
+    env: Optional[Mapping[str, str]] = None,
+    env_defaults: Optional[Mapping[str, str]] = None,
+    max_rounds: int = 6,
+    allow_fs_repairs: bool = True,
+    runner: Optional[Callable[[Sequence[str] | str, Dict[str, str], Path], Tuple[int, str, str]]] = None,
+    guard_store: Optional["GEARGuardStore"] = None,
+) -> Dict[str, Any]:
+    """Phase AA2: Closed-loop iterative stderr refusal -> diagnosis -> safe repair -> verify executor.
+    Compiles verified repairs online into `GEARGuardStore` so repeated invocations succeed in 1 pass."""
+    import os as _os
+    import stat as _stat
+    import subprocess as _sp
+
+    work_dir = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
+    run_env = dict(_os.environ if env is None else env)
+    defaults = dict(env_defaults or {})
+    gstore = guard_store if guard_store is not None else GEARGuardStore()
+    cmd_str = cmd if isinstance(cmd, str) else " ".join(str(x) for x in cmd)
+
+    # Apply pre-compiled GEAR guards before the first invocation
+    pre_applied: List[str] = []
+    for g in gstore.match(cmd_str):
+        if g.env_fix and g.env_fix[0] not in run_env:
+            run_env[g.env_fix[0]] = g.env_fix[1]
+            pre_applied.append(f"guard:{g.guard_id}:env:{g.env_fix[0]}")
+
+    def _safe_child(rel_or_abs: str) -> Optional[Path]:
+        cand = Path(rel_or_abs)
+        if not cand.is_absolute():
+            cand = (work_dir / cand).resolve()
+        else:
+            cand = cand.resolve()
+        try:
+            cand.relative_to(work_dir)
+            return cand
+        except ValueError:
+            return None
+
+    trace: List[Dict[str, Any]] = []
+    applied_repairs: List[str] = list(pre_applied)
+    last_rc, last_out, last_err = 1, "", ""
+    for rnd in range(1, max(1, max_rounds) + 1):
+        if runner is not None:
+            rc, out_s, err_s = runner(cmd, run_env, work_dir)
+        else:
+            proc = _sp.run(
+                cmd,
+                shell=isinstance(cmd, str),
+                cwd=str(work_dir),
+                env=run_env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            rc, out_s, err_s = int(proc.returncode), proc.stdout, proc.stderr
+        last_rc, last_out, last_err = rc, out_s, err_s
+        if rc == 0:
+            trace.append({"round": rnd, "rc": 0, "repair": None})
+            return {
+                "status": "succeeded",
+                "rounds": rnd,
+                "returncode": 0,
+                "stdout": out_s,
+                "stderr": err_s,
+                "repairs_applied": applied_repairs,
+                "guards_compiled": len(gstore.guards),
+                "trace": trace,
+                "weights": 0,
+            }
+
+        combined = f"{err_s}\n{out_s}".strip()
+        diags = parse_cli_diagnostics(combined)
+        repaired_this_round: Optional[str] = None
+        for d in diags:
+            kind = str(d.get("kind", ""))
+            rep = str(d.get("repair", ""))
+            if kind == "permission_denied" and allow_fs_repairs:
+                target_tok = rep.replace("chmod +x ", "").strip() if rep.startswith("chmod +x ") else str(d.get("file") or "")
+                tp = _safe_child(target_tok) if target_tok else None
+                if tp is not None and tp.exists():
+                    mode_now = tp.stat().st_mode
+                    if not (mode_now & _stat.S_IXUSR):
+                        tp.chmod(mode_now | _stat.S_IXUSR | _stat.S_IXGRP)
+                        repaired_this_round = f"chmod +x {target_tok}"
+                        gstore.record_guard(cmd_str, kind, pre_action=repaired_this_round)
+                        break
+            elif kind == "missing_path" and allow_fs_repairs:
+                dir_tok = rep.replace("mkdir -p ", "").strip() if rep.startswith("mkdir -p ") else ""
+                dp = _safe_child(dir_tok) if dir_tok else None
+                if dp is not None and not dp.exists():
+                    dp.mkdir(parents=True, exist_ok=True)
+                    repaired_this_round = f"mkdir -p {dir_tok}"
+                    gstore.record_guard(cmd_str, kind, pre_action=repaired_this_round)
+                    break
+            elif kind == "missing_env_var":
+                sym = str(d.get("symbol") or "").strip()
+                if sym and sym in defaults and run_env.get(sym) != defaults[sym]:
+                    run_env[sym] = defaults[sym]
+                    repaired_this_round = f"export {sym}=<provided>"
+                    gstore.record_guard(cmd_str, kind, env_fix=(sym, defaults[sym]))
+                    break
+
+        trace.append({"round": rnd, "rc": rc, "diagnostics": diags[:2], "repair": repaired_this_round})
+        if repaired_this_round is None:
+            break
+        applied_repairs.append(repaired_this_round)
+
+    return {
+        "status": "failed",
+        "rounds": len(trace),
+        "returncode": last_rc,
+        "stdout": last_out,
+        "stderr": last_err,
+        "repairs_applied": applied_repairs,
+        "guards_compiled": len(gstore.guards),
+        "trace": trace,
+        "weights": 0,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1448,6 +1635,172 @@ def _verify_body(param_names: Sequence[str], body: str, examples: Sequence[Tuple
         return False
 
 
+def _fmt_q_coeff_term(coeff: Any, var_expr: str, first: bool) -> str:
+    if coeff == 0:
+        return ""
+    neg = coeff < 0
+    ac = -coeff if neg else coeff
+    c_str = str(ac.numerator) if ac.denominator == 1 else f"({ac.numerator} / {ac.denominator})"
+    if not var_expr:
+        body = c_str
+    elif ac == 1:
+        body = var_expr
+    else:
+        body = f"{c_str} * {var_expr}"
+    if first:
+        return f"-{body}" if neg else body
+    return f" - {body}" if neg else f" + {body}"
+
+
+def _synthesize_exact_q_poly_or_affine(
+    pnames: Sequence[str],
+    examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+) -> Optional[str]:
+    """Phase AA1: Exact Q multivariate affine (`c0 + sum ci*xi`) & univariate polynomial
+    (`deg <= 3`) synthesizer reusing `_solve_linear_q` (collapses infinite constant space)."""
+    from fractions import Fraction
+
+    if not examples or not all(
+        all(isinstance(a, int) and not isinstance(a, bool) for a in args)
+        and isinstance(exp, int) and not isinstance(exp, bool)
+        for args, exp in examples
+    ):
+        return None
+    k = len(pnames)
+    # 1. Multivariate affine when we have >= k + 1 points
+    if k >= 1 and len(examples) >= k + 1:
+        rows: List[List[Fraction]] = []
+        rhs: List[Fraction] = []
+        for args, exp in examples:
+            rows.append([Fraction(1)] + [Fraction(int(a)) for a in args])
+            rhs.append(Fraction(int(exp)))
+        sol = _solve_linear_q(rows[: k + 1], rhs[: k + 1])
+        if sol is not None and all(s.denominator == 1 for s in sol):
+            parts: List[str] = []
+            for ci, vn in zip(sol[1:], pnames):
+                t = _fmt_q_coeff_term(ci, vn, not parts)
+                if t:
+                    parts.append(t)
+            ct = _fmt_q_coeff_term(sol[0], "", not parts)
+            if ct:
+                parts.append(ct)
+            expr = "".join(parts) or "0"
+            cand = f"return {expr}"
+            if _verify_body(list(pnames), cand, examples):
+                return cand
+    # 2. Univariate exact integer polynomial up to degree 3
+    if k == 1:
+        xv = pnames[0]
+        uniq: Dict[int, int] = {}
+        for args, exp in examples:
+            uniq[int(args[0])] = int(exp)
+        pts = list(uniq.items())
+        for deg in (2, 3):
+            if len(pts) < deg + 1:
+                continue
+            rows_p = [[Fraction(px ** p) for p in range(deg + 1)] for px, _ in pts[: deg + 1]]
+            rhs_p = [Fraction(py) for _, py in pts[: deg + 1]]
+            sol_p = _solve_linear_q(rows_p, rhs_p)
+            if sol_p is not None and all(s.denominator == 1 for s in sol_p):
+                parts_p: List[str] = []
+                for p in range(deg, -1, -1):
+                    v_expr = "" if p == 0 else (xv if p == 1 else f"{xv} ** {p}")
+                    t = _fmt_q_coeff_term(sol_p[p], v_expr, not parts_p)
+                    if t:
+                        parts_p.append(t)
+                cand_p = f"return {''.join(parts_p) or '0'}"
+                if _verify_body([xv], cand_p, examples):
+                    return cand_p
+    return None
+
+
+def _synthesize_ho_seq_string_oe(
+    pnames: Sequence[str],
+    examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+) -> Optional[str]:
+    """Phase AA1: Compositional higher-order list & string `map`/`filter`/`fold`/`split-join` search."""
+    if len(pnames) != 1 or not examples:
+        return None
+    v = pnames[0]
+    ins = [args[0] for args, _ in examples]
+    outs = [exp for _, exp in examples]
+
+    # A. list -> int/float/list higher-order combinators
+    if all(isinstance(x, list) for x in ins):
+        if all(isinstance(o, list) for o in outs):
+            # Order-preserving dedup tested before unordered set!
+            for cand in (
+                f"return list(dict.fromkeys({v}))",
+                f"return sorted({v})",
+                f"return sorted({v}, reverse=True)",
+                f"return list(reversed({v}))",
+            ):
+                if _verify_body([v], cand, examples):
+                    return cand
+            maps = ("_e", "_e * _e", "abs(_e)", "-_e", "_e + 1", "_e - 1", "_e * 2")
+            filts = ("", " if _e > 0", " if _e < 0", " if _e >= 0", " if _e % 2 == 0", " if _e % 2 != 0", " if _e")
+            for mp in maps:
+                for fl in filts:
+                    if mp == "_e" and fl == "":
+                        continue
+                    cand = f"return [{mp} for _e in {v}{fl}]"
+                    if _verify_body([v], cand, examples):
+                        return cand
+        elif all(isinstance(o, (int, float)) and not isinstance(o, bool) for o in outs):
+            maps_n = ("_e", "_e * _e", "abs(_e)", "-_e", "_e + 1", "1")
+            filts_n = ("", " if _e > 0", " if _e < 0", " if _e % 2 == 0", " if _e % 2 != 0", " if _e")
+            for mp in maps_n:
+                for fl in filts_n:
+                    cand = f"return sum({mp} for _e in {v}{fl})"
+                    if _verify_body([v], cand, examples):
+                        return cand
+            for agg in ("max", "min"):
+                for mp in ("_e", "_e * _e", "abs(_e)"):
+                    cand = f"return {agg}(({mp} for _e in {v}), default=0)"
+                    if _verify_body([v], cand, examples):
+                        return cand
+
+    # B. str -> str compositional `split -> transform -> join` pipeline
+    if all(isinstance(x, str) for x in ins):
+        if all(isinstance(o, str) for o in outs):
+            seps = (" ", ",", "-", "_", ".")
+            seq_xforms = (
+                "{w}[::-1]",
+                "sorted({w})",
+                "sorted({w}, reverse=True)",
+                "list(dict.fromkeys({w}))",
+                "[t.capitalize() for t in {w}]",
+                "[t.lower() for t in {w}]",
+                "[t.upper() for t in {w}]",
+                "[t[::-1] for t in {w}]",
+                "[t.strip() for t in {w} if t.strip()]",
+            )
+            for s_in in ("", *seps):
+                sp = f"{v}.split()" if s_in == "" else f"{v}.split({s_in!r})"
+                for j_out in (" ", "", ",", "-", "_"):
+                    for xf in seq_xforms:
+                        cand = f"return {j_out!r}.join({xf.format(w=sp)})"
+                        if _verify_body([v], cand, examples):
+                            return cand
+        elif all(isinstance(o, int) and not isinstance(o, bool) for o in outs):
+            for pred in (
+                "_c.lower() in 'aeiou'",
+                "_c.isalpha() and _c.lower() not in 'aeiou'",
+                "_c.isdigit()",
+                "_c.isalpha()",
+                "_c.isupper()",
+                "_c.islower()",
+                "_c.isspace()",
+            ):
+                cand = f"return sum(1 for _c in {v} if {pred})"
+                if _verify_body([v], cand, examples):
+                    return cand
+            for cand in (f"return len({v}.split())", f"return len(set({v}))"):
+                if _verify_body([v], cand, examples):
+                    return cand
+    return None
+
+
 def synthesize_structural_python_body(
     param_names: Sequence[str],
     examples: Sequence[Tuple[Tuple[Any, ...], Any]],
@@ -1456,7 +1809,8 @@ def synthesize_structural_python_body(
     extra_constants: Sequence[Any] = (),
     **kwargs: Any,
 ) -> Optional[str]:
-    """ObsEquiv synthesis wired with `CompoundingConceptLibrary` + recursive dict/list/clamp combinators."""
+    """ObsEquiv synthesis wired with `CompoundingConceptLibrary` + exact Q affine/poly +
+    C99 `COGSObsEGraph` + higher-order list/string combinators + recursive dict/list/DP."""
     if not examples:
         return None
     pnames = list(param_names)
@@ -1475,9 +1829,47 @@ def synthesize_structural_python_body(
             **kwargs,
         )
         if body and _verify_body(pnames, body, examples):
+            # Upgrade unordered `list(set(x))` to order-preserving `list(dict.fromkeys(x))` when sound
+            if len(pnames) == 1 and body.strip() == f"return list(set({pnames[0]}))":
+                ordered = f"return list(dict.fromkeys({pnames[0]}))"
+                if _verify_body(pnames, ordered, examples):
+                    return ordered
             return body
     except Exception:
         pass
+
+    # 1b. Exact Q multivariate affine & univariate polynomial synthesis (collapses infinite const space)
+    poly_b = _synthesize_exact_q_poly_or_affine(pnames, examples)
+    if poly_b is not None:
+        return poly_b
+
+    # 1c. Higher-order list/string map/filter/fold/split-join compositional OE search
+    ho_b = _synthesize_ho_seq_string_oe(pnames, examples)
+    if ho_b is not None:
+        return ho_b
+
+    # 1d. C99 COGSObsEGraph CEGIS fallback for numeric expressions (max/min/abs/bilinear)
+    if 1 <= len(pnames) <= 4 and all(
+        all(isinstance(a, int) and not isinstance(a, bool) for a in args)
+        and isinstance(exp, int) and not isinstance(exp, bool)
+        for args, exp in examples
+    ):
+        try:
+            from canonical.runtime._zw_accel import synthesize_cogs_obsegraph
+
+            cg = synthesize_cogs_obsegraph(
+                list(examples),
+                param_names=pnames,
+                extra_constants=tuple(extra_constants),
+                max_depth=2,
+                max_terms=1200,
+            )
+            if isinstance(cg, dict) and cg.get("found") and cg.get("expr"):
+                cand_cg = f"return {cg['expr']}"
+                if _verify_body(pnames, cand_cg, examples):
+                    return cand_cg
+        except Exception:
+            pass
 
     # 2. Structural multi-argument numeric/comparison combinators (e.g. clamp(x, lo, hi))
     if len(pnames) == 3 and all(
@@ -4039,11 +4431,87 @@ def semantic_anonymize_python(
     }
 
 
+def _extract_enclosing_stmt_source(source: str, line_no: Optional[int]) -> str:
+    """Phase AA3: Return the innermost valid Python `ast.stmt` spanning `line_no` via `ast.unparse`.
+    Eliminates `discrtree_size=0` on multi-line statements in real upstream repositories."""
+    if line_no is None or line_no < 1:
+        return ""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return ""
+    best: Optional[ast.stmt] = None
+    best_span = 10**9
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.stmt) and not isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            lo = int(getattr(nd, "lineno", 0) or 0)
+            hi = int(getattr(nd, "end_lineno", lo) or lo)
+            if lo <= line_no <= hi:
+                span = hi - lo
+                if span < best_span:
+                    best = nd
+                    best_span = span
+    if best is None:
+        return ""
+    try:
+        return ast.unparse(best)
+    except Exception:
+        return ""
+
+
+def _mount_temp_package(
+    package_name: Optional[str],
+    package_modules: Optional[Mapping[str, str]],
+) -> List[Tuple[str, Any]]:
+    """Temporarily mount clean sibling modules into `sys.modules` for multi-file SSR self-play."""
+    if not package_name or not package_modules:
+        return []
+    import sys as _sys
+    import types as _types
+
+    saved: List[Tuple[str, Any]] = []
+    pkg_key = str(package_name)
+    saved.append((pkg_key, _sys.modules.get(pkg_key)))
+    pkg_mod = _types.ModuleType(pkg_key)
+    pkg_mod.__path__ = []  # type: ignore[attr-defined]
+    pkg_mod.__package__ = pkg_key
+    _sys.modules[pkg_key] = pkg_mod
+
+    for sub_name, sub_src in package_modules.items():
+        full_name = f"{pkg_key}.{sub_name}"
+        saved.append((full_name, _sys.modules.get(full_name)))
+        sm = _types.ModuleType(full_name)
+        sm.__package__ = pkg_key
+        _sys.modules[full_name] = sm
+        try:
+            exec(compile(sub_src, f"<{full_name}>", "exec"), sm.__dict__, sm.__dict__)
+            setattr(pkg_mod, sub_name, sm)
+        except Exception:
+            pass
+    return saved
+
+
+def _unmount_temp_package(saved: Sequence[Tuple[str, Any]]) -> None:
+    import sys as _sys
+
+    for key, prev in reversed(saved):
+        if prev is None:
+            _sys.modules.pop(key, None)
+        else:
+            _sys.modules[key] = prev
+
+
 def generate_ssr_fault_mutants(
-    clean_source: str, test_cases: Sequence[str], *, max_mutants: int = 12
+    clean_source: str,
+    test_cases: Sequence[str],
+    *,
+    max_mutants: int = 12,
+    package_name: Optional[str] = None,
+    package_modules: Optional[Mapping[str, str]] = None,
 ) -> List[Dict[str, Any]]:
     """Zero-LLM bug-injector role (SSR arXiv:2512.18552v3): injects nontrivial semantic faults
-    and keeps ONLY those validated by inverse mutation testing (clean passes 100%, mutant fails >=1)."""
+    (incl. inside real multi-file packages via temporary `sys.modules` mounting) and keeps ONLY
+    those validated by inverse mutation testing (clean passes 100%, mutant fails >=1)."""
     try:
         base_tree = ast.parse(clean_source)
         compiled_t = [compile(tc, "<ssr_t>", "exec") for tc in test_cases]
@@ -4056,6 +4524,9 @@ def generate_ssr_fault_mutants(
         except SyntaxError:
             return -1
         ns: Dict[str, Any] = {}
+        if package_name:
+            ns["__package__"] = package_name
+            ns["__name__"] = f"{package_name}.__ssr_target__"
         try:
             exec(co, ns, ns)
         except Exception:
@@ -4069,7 +4540,20 @@ def generate_ssr_fault_mutants(
                 pass
         return ok
 
-    n_tests = len(compiled_t)
+    saved_pkg = _mount_temp_package(package_name, package_modules)
+    try:
+        return _generate_ssr_fault_mutants_inner(base_tree, clean_source, _pass_count, len(compiled_t), max_mutants)
+    finally:
+        _unmount_temp_package(saved_pkg)
+
+
+def _generate_ssr_fault_mutants_inner(
+    base_tree: ast.AST,
+    clean_source: str,
+    _pass_count: Callable[[str], int],
+    n_tests: int,
+    max_mutants: int,
+) -> List[Dict[str, Any]]:
     if n_tests == 0 or _pass_count(clean_source) != n_tests:
         return []
 
@@ -4836,6 +5320,395 @@ class FalsifiableRelationalWorldModel:
                 seen.add(nxt)
                 q.append((nxt, npath))
         return None
+
+    def solve_interactive(
+        self,
+        step_fn: Callable[[str], Sequence[Sequence[Any]]],
+        initial_grid: Sequence[Sequence[Any]],
+        goal_cells: Mapping[Tuple[int, int], Any],
+        actions: Sequence[str],
+        *,
+        max_steps: int = 60,
+        max_expansions: int = 15_000,
+    ) -> Dict[str, Any]:
+        """Phase AA4: Closed-loop `OPINE-World` + `Tycho` + `Twin` active solver.
+        Explores maximally uncertain actions/contacts until 100% history-consistent & plannable,
+        then executes step-by-step comparing EVERY live frame against `predict(cur, act)`.
+        Aborts and revises immediately on the first surprise mismatch, then replans."""
+        cur = self._freeze_grid(initial_grid)
+        goals = list(goal_cells.items())
+
+        def _is_goal(g: Tuple[Tuple[Any, ...], ...]) -> bool:
+            return all(g[r][c] == tok for (r, c), tok in goals)
+
+        steps_taken = 0
+        replans = 0
+        surprises = 0
+        plan: List[str] = []
+        action_log: List[str] = []
+
+        while steps_taken < max_steps:
+            if _is_goal(cur):
+                rep = self.verify_replay_all()
+                return {
+                    "solved": True,
+                    "steps": steps_taken,
+                    "surprises": surprises,
+                    "replans": replans,
+                    "replay_consistent": rep["consistent"],
+                    "replay_accuracy": rep["replay_accuracy"],
+                    "actions": action_log,
+                    "final_grid": [list(r) for r in cur],
+                    "weights": 0,
+                }
+            if not plan:
+                cand_plan = self.plan_to_goals(cur, goal_cells, actions, max_expansions=max_expansions)
+                if cand_plan:
+                    plan = list(cand_plan)
+                    replans += 1
+                    act = plan.pop(0)
+                else:
+                    act = self.select_informative_action(cur, actions)
+            else:
+                act = plan.pop(0)
+
+            predicted = self.predict(cur, act)
+            actual = self._freeze_grid(step_fn(act))
+            steps_taken += 1
+            action_log.append(act)
+            was_known = act in self.action_delta
+            self.observe(cur, act, actual)
+            if was_known and predicted != actual:
+                surprises += 1
+                plan = []  # Tycho/Twin gate: abort immediately on first falsified prediction!
+            cur = actual
+
+        rep = self.verify_replay_all()
+        return {
+            "solved": _is_goal(cur),
+            "steps": steps_taken,
+            "surprises": surprises,
+            "replans": replans,
+            "replay_consistent": rep["consistent"],
+            "replay_accuracy": rep["replay_accuracy"],
+            "actions": action_log,
+            "final_grid": [list(r) for r in cur],
+            "weights": 0,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Phase AA3: Zero-Regex AC-Modulo Python AST Anti-Unification (AWS Nov 11, 2026)
+# ---------------------------------------------------------------------------
+
+def _flatten_ac_children(node: ast.AST) -> Tuple[str, List[ast.AST], Optional[str]]:
+    """Return `(op_tag, flat_children, identity_src)` for associative-commutative AST ops."""
+    if isinstance(node, ast.BoolOp):
+        op_t = type(node.op).__name__
+        out: List[ast.AST] = []
+        for v in node.values:
+            if isinstance(v, ast.BoolOp) and type(v.op).__name__ == op_t:
+                out.extend(_flatten_ac_children(v)[1])
+            else:
+                out.append(v)
+        ident = "True" if isinstance(node.op, ast.And) else "False"
+        return (f"BoolOp:{op_t}", out, ident)
+    if isinstance(node, ast.BinOp) and isinstance(
+        node.op, (ast.Add, ast.Mult, ast.BitAnd, ast.BitOr, ast.BitXor)
+    ):
+        op_t = type(node.op).__name__
+        out_b: List[ast.AST] = []
+        for side in (node.left, node.right):
+            if isinstance(side, ast.BinOp) and type(side.op).__name__ == op_t:
+                out_b.extend(_flatten_ac_children(side)[1])
+            else:
+                out_b.append(side)
+        ident_map = {"Add": "0", "Mult": "1", "BitOr": "0", "BitXor": "0"}
+        return (f"BinOp:{op_t}", out_b, ident_map.get(op_t))
+    if (
+        isinstance(node, ast.Compare)
+        and len(node.ops) == 1
+        and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
+    ):
+        return (f"Cmp:{type(node.ops[0]).__name__}", [node.left, node.comparators[0]], None)
+    return ("", [], None)
+
+
+def _canon_key_ac(node: ast.AST) -> str:
+    tag, ch, _ = _flatten_ac_children(node)
+    if tag:
+        keys = sorted(_canon_key_ac(c) for c in ch)
+        if tag.startswith("BoolOp:"):
+            # Idempotence: a and a == a
+            dedup: List[str] = []
+            for k in keys:
+                if not dedup or dedup[-1] != k:
+                    dedup.append(k)
+            keys = dedup
+        return f"{tag}({','.join(keys)})"
+    return ast.dump(node, include_attributes=False)
+
+
+def anti_unify_python_ast(
+    src_a: str, src_b: str, *, modulo_ac: bool = True
+) -> Dict[str, Any]:
+    """Lossless deterministic Python AST anti-unification modulo AC, idempotence & identity
+    elements (`And`: True, `Or`: False, `Add`: 0, `Mult`: 1, commutative `==`/`!=`).
+    Returns the most-specific common pattern plus localized disagreement holes `?h0, ?h1, ...`."""
+    try:
+        ta = ast.parse(src_a.strip(), mode="eval").body
+        tb = ast.parse(src_b.strip(), mode="eval").body
+    except SyntaxError:
+        ta = ast.parse(src_a.strip()).body[0]
+        tb = ast.parse(src_b.strip()).body[0]
+
+    holes: List[Dict[str, str]] = []
+    hole_cache: Dict[Tuple[str, str], str] = {}
+    counts = {"shared": 0, "diff": 0}
+
+    def _mk_hole(ls: str, rs: str) -> str:
+        pair = (ls, rs)
+        if pair in hole_cache:
+            return hole_cache[pair]
+        hid = f"?h{len(holes)}"
+        hole_cache[pair] = hid
+        holes.append({"hole": hid, "left": ls, "right": rs})
+        counts["diff"] += 1
+        return hid
+
+    def _au(a: ast.AST, b: ast.AST) -> str:
+        if modulo_ac and _canon_key_ac(a) == _canon_key_ac(b):
+            counts["shared"] += 1
+            return ast.unparse(a)
+        if not modulo_ac and ast.dump(a, include_attributes=False) == ast.dump(b, include_attributes=False):
+            counts["shared"] += 1
+            return ast.unparse(a)
+
+        if modulo_ac:
+            tag_a, ch_a, id_a = _flatten_ac_children(a)
+            tag_b, ch_b, _ = _flatten_ac_children(b)
+            if tag_a and tag_a == tag_b:
+                # Match identical canonical children first (order-independent!)
+                if tag_a.startswith("BoolOp:"):
+                    seen_a: set[str] = set()
+                    ch_a = [c for c in ch_a if not (_canon_key_ac(c) in seen_a or seen_a.add(_canon_key_ac(c)))]  # type: ignore[func-returns-value]
+                    seen_b: set[str] = set()
+                    ch_b = [c for c in ch_b if not (_canon_key_ac(c) in seen_b or seen_b.add(_canon_key_ac(c)))]  # type: ignore[func-returns-value]
+                kb_map: Dict[str, List[ast.AST]] = {}
+                for cb in ch_b:
+                    kb_map.setdefault(_canon_key_ac(cb), []).append(cb)
+                aligned: List[str] = []
+                rem_a: List[ast.AST] = []
+                for ca in ch_a:
+                    kc = _canon_key_ac(ca)
+                    if kb_map.get(kc):
+                        kb_map[kc].pop(0)
+                        counts["shared"] += 1
+                        aligned.append(ast.unparse(ca))
+                    else:
+                        rem_a.append(ca)
+                rem_b: List[ast.AST] = []
+                for lst in kb_map.values():
+                    rem_b.extend(lst)
+                m = min(len(rem_a), len(rem_b))
+                for i in range(m):
+                    aligned.append(_au(rem_a[i], rem_b[i]))
+                if id_a is not None:
+                    for extra in rem_a[m:]:
+                        aligned.append(_mk_hole(ast.unparse(extra), id_a))
+                    for extra in rem_b[m:]:
+                        aligned.append(_mk_hole(id_a, ast.unparse(extra)))
+                elif len(rem_a) != len(rem_b):
+                    return _mk_hole(ast.unparse(a), ast.unparse(b))
+                sep_map = {
+                    "BoolOp:And": " and ", "BoolOp:Or": " or ",
+                    "BinOp:Add": " + ", "BinOp:Mult": " * ",
+                    "BinOp:BitAnd": " & ", "BinOp:BitOr": " | ", "BinOp:BitXor": " ^ ",
+                    "Cmp:Eq": " == ", "Cmp:NotEq": " != ",
+                }
+                counts["shared"] += 1
+                return f"({sep_map[tag_a].join(aligned)})"
+
+        if type(a) is ast.Call and type(b) is ast.Call and len(a.args) == len(b.args) and not a.keywords and not b.keywords:
+            if ast.dump(a.func, include_attributes=False) == ast.dump(b.func, include_attributes=False):
+                counts["shared"] += 1
+                a_args = ", ".join(_au(x, y) for x, y in zip(a.args, b.args))
+                return f"{ast.unparse(a.func)}({a_args})"
+
+        if type(a) is ast.Compare and type(b) is ast.Compare and len(a.ops) == 1 and len(b.ops) == 1:
+            if type(a.ops[0]) is type(b.ops[0]):
+                counts["shared"] += 1
+                op_sym = ast.unparse(ast.Compare(left=ast.Name("L"), ops=a.ops, comparators=[ast.Name("R")]))[2:-2]
+                return f"({_au(a.left, b.left)} {op_sym} {_au(a.comparators[0], b.comparators[0])})"
+
+        if type(a) is ast.Return and type(b) is ast.Return and a.value is not None and b.value is not None:
+            counts["shared"] += 1
+            return f"return {_au(a.value, b.value)}"
+
+        return _mk_hole(ast.unparse(a), ast.unparse(b))
+
+    pat = _au(ta, tb)
+    tot = counts["shared"] + counts["diff"]
+    return {
+        "equivalent_modulo_ac": len(holes) == 0,
+        "pattern": pat,
+        "holes": holes,
+        "shared_nodes": counts["shared"],
+        "diff_holes": len(holes),
+        "shared_ratio": round(counts["shared"] / max(tot, 1), 4),
+        "modulo_ac": modulo_ac,
+        "weights": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase AA4: Zero-Regex ACL 2026 3-Phase `A11y-Compressor` + `inspect_elf_deps_v2`
+#   (Decouples `unified_zero_weight_core_v1` off legacy #7249 `zero_weight_env_v1`!)
+# ---------------------------------------------------------------------------
+
+_A11Y_INTERACTIVE_ROLES = frozenset({
+    "button", "link", "textbox", "input", "textarea", "checkbox", "radio",
+    "combobox", "listbox", "option", "menuitem", "tab", "slider", "switch",
+    "spinbutton", "searchbox", "select", "a",
+})
+_A11Y_MODAL_ROLES = frozenset({"dialog", "alertdialog", "modal"})
+_A11Y_DROP_TAGS = frozenset({"html", "body", "head", "script", "style", "meta", "link"})
+
+
+def compress_a11y_tree_v2(dom_or_elements: Any) -> Dict[str, Any]:
+    """ACL 2026 `A11y-Compressor` (0 regex): 3-phase Modal Detection -> Redundancy Reduction
+    -> Semantic Structuring. Accepts list of AX-tree/element dicts OR raw HTML string."""
+    elems: List[Dict[str, Any]] = []
+    if isinstance(dom_or_elements, str):
+        from html.parser import HTMLParser
+
+        class _FlatDOM(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.stack: List[Dict[str, Any]] = []
+                self.out: List[Dict[str, Any]] = []
+
+            def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+                ad = {k.lower(): (v or "") for k, v in attrs}
+                node = {
+                    "id": ad.get("id") or f"n{len(self.out)}",
+                    "tag": tag.lower(),
+                    "role": (ad.get("role") or tag).lower(),
+                    "name": ad.get("aria-label") or ad.get("title") or ad.get("placeholder") or ad.get("value") or "",
+                    "text": "",
+                    "modal": ad.get("aria-modal", "").lower() == "true" or ad.get("role", "").lower() in _A11Y_MODAL_ROLES,
+                    "parent": self.stack[-1]["id"] if self.stack else "",
+                    "children": 0,
+                }
+                if self.stack:
+                    self.stack[-1]["children"] += 1
+                self.out.append(node)
+                self.stack.append(node)
+
+            def handle_data(self, data: str) -> None:
+                t = data.strip()
+                if t and self.stack:
+                    cur = self.stack[-1]
+                    cur["text"] = f"{cur['text']} {t}".strip() if cur["text"] else t
+
+            def handle_endtag(self, tag: str) -> None:
+                if self.stack:
+                    self.stack.pop()
+
+        p = _FlatDOM()
+        p.feed(dom_or_elements)
+        elems = p.out
+    elif isinstance(dom_or_elements, (list, tuple)):
+        for i, raw_n in enumerate(dom_or_elements):
+            if not isinstance(raw_n, dict):
+                continue
+            role = str(raw_n.get("role") or raw_n.get("tag") or "generic").lower()
+            tag = str(raw_n.get("tag") or role).lower()
+            name = str(raw_n.get("name") or raw_n.get("label") or raw_n.get("text") or "").strip()
+            elems.append({
+                **dict(raw_n),
+                "id": raw_n.get("id", f"n{i}"),
+                "tag": tag,
+                "role": role,
+                "name": name,
+                "text": str(raw_n.get("text") or name).strip(),
+                "modal": bool(raw_n.get("modal")) or role in _A11Y_MODAL_ROLES,
+                "parent": str(raw_n.get("parent") or ""),
+            })
+
+    total = len(elems)
+    # Phase 1: Modal detection (tag foreground dialog roots & descendants)
+    modal_ids = {str(e["id"]) for e in elems if e.get("modal")}
+    changed = True
+    while changed:
+        changed = False
+        for e in elems:
+            if e.get("parent") in modal_ids and str(e["id"]) not in modal_ids:
+                modal_ids.add(str(e["id"]))
+                changed = True
+
+    # Phase 2: Redundancy reduction (keep interactive or short labeled leaves; drop empty wrappers)
+    kept: List[Dict[str, Any]] = []
+    seen_sig: set[Tuple[str, str, str]] = set()
+    for e in elems:
+        tag = str(e.get("tag", ""))
+        role = str(e.get("role", ""))
+        if tag in _A11Y_DROP_TAGS:
+            continue
+        txt = str(e.get("text") or e.get("name") or "").strip()
+        is_inter = role in _A11Y_INTERACTIVE_ROLES or tag in _A11Y_INTERACTIVE_ROLES or bool(e.get("interactive"))
+        is_leaf = int(e.get("children", 0)) == 0
+        if not is_inter and not (is_leaf and 0 < len(txt) <= 120 and role not in ("generic", "div", "span", "none", "presentation")):
+            continue
+        if not is_inter and not txt:
+            continue
+        if len(txt) > 250 and not is_inter:
+            continue
+        sig = (role, txt, str(e.get("parent", "")))
+        if sig in seen_sig and not is_inter:
+            continue
+        seen_sig.add(sig)
+        # Phase 3: Semantic structuring (foreground/background layer tag)
+        rec = dict(e)
+        rec["interactive"] = is_inter
+        rec["layer"] = "modal" if str(e["id"]) in modal_ids else "background"
+        kept.append(rec)
+
+    modal_kept = [e for e in kept if e["layer"] == "modal"]
+    bg_kept = [e for e in kept if e["layer"] == "background"]
+    ratio = (len(kept) / total) if total > 0 else 1.0
+    return {
+        "total_nodes": total,
+        "kept_nodes": len(kept),
+        "modal_nodes": len(modal_kept),
+        "background_nodes": len(bg_kept),
+        "retention_ratio": round(ratio, 4),
+        "elements": modal_kept + bg_kept,
+        "weights": 0,
+    }
+
+
+def inspect_elf_deps_v2(binary_path: str) -> Dict[str, Any]:
+    """Zero-regex host `ldd` shared-library dependency inspector (decoupled from #7249)."""
+    import shutil as _shutil
+    import subprocess as _sp
+
+    ldd_bin = _shutil.which("ldd")
+    if not ldd_bin:
+        return {"available": False, "missing": [], "resolved": []}
+    try:
+        res = _sp.run([ldd_bin, binary_path], capture_output=True, text=True, timeout=5)
+        missing: List[str] = []
+        resolved: List[Tuple[str, str]] = []
+        for ln in res.stdout.splitlines():
+            if "=> not found" in ln:
+                missing.append(ln.split("=>", 1)[0].strip())
+            elif "=>" in ln:
+                left, right = ln.split("=>", 1)
+                resolved.append((left.strip(), right.strip().split()[0]))
+        return {"available": True, "returncode": res.returncode, "missing": missing, "resolved": resolved}
+    except Exception as exc:
+        return {"available": False, "error": str(exc), "missing": [], "resolved": []}
 
 
 def _ident_stems(name: str) -> set[str]:
