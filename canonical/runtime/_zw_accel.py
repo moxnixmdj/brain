@@ -1226,6 +1226,125 @@ class ASTDiffFMIndex:
             "repos": sorted({r["repo"] for r in recs}),
         }
 
+    def _rebuild_fm_from_records(self) -> Dict[str, Any]:
+        chunks: List[str] = []
+        offsets: List[int] = []
+        cur = 0
+        for rec in self.records:
+            entry = (
+                "\n".join(f"-{x}" for x in rec["removed_shapes"][:24])
+                + "\n"
+                + "\n".join(f"+{x}" for x in rec["added_shapes"][:24])
+                + "\n\x1e"
+            )
+            offsets.append(cur)
+            chunks.append(entry)
+            cur += len(entry.encode("utf-8"))
+        self._offsets = offsets
+        self.corpus_text = "".join(chunks)
+        self.fm.build(self.corpus_text.encode("utf-8"))
+        return {
+            "records": len(self.records),
+            "bytes": self.fm.n,
+            "backend": self.fm.backend,
+            "repos": sorted({r["repo"] for r in self.records}),
+        }
+
+    def index_real_fix_pairs_json(
+        self,
+        path: str | Path,
+        *,
+        exclude_shas: Optional[Sequence[str] | set[str]] = None,
+        max_records: int = 5000,
+        append: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase R2: Index real `(before, after)` fix-pair JSON corpora via exact `difflib`
+        line deltas, strictly skipping any commit SHA in `exclude_shas` (zero blind leakage)."""
+        import difflib
+        import json
+
+        excl = {str(s)[:12].lower() for s in (exclude_shas or ()) if s}
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        tasks = data.get("tasks", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        if not append:
+            self.records = []
+        added_cnt = 0
+        skipped_overlap = 0
+        for i, obj in enumerate(tasks):
+            if added_cnt >= max_records:
+                break
+            if not isinstance(obj, dict):
+                continue
+            sha = str(obj.get("sha") or obj.get("commit") or obj.get("id") or i)
+            if sha[:12].lower() in excl:
+                skipped_overlap += 1
+                continue
+            bsrc = str(obj.get("before") or obj.get("before_source") or "")
+            asrc = str(obj.get("after") or obj.get("after_source") or "")
+            if not bsrc or not asrc or bsrc == asrc:
+                continue
+            removed: List[str] = []
+            added: List[str] = []
+            for dl in difflib.unified_diff(bsrc.splitlines(), asrc.splitlines(), n=0):
+                if dl.startswith("-") and not dl.startswith("---"):
+                    sh = self.normalize_line_shape(dl[1:])
+                    if sh:
+                        removed.append(sh)
+                elif dl.startswith("+") and not dl.startswith("+++"):
+                    sh = self.normalize_line_shape(dl[1:])
+                    if sh:
+                        added.append(sh)
+            if not removed and not added:
+                continue
+            self.records.append({
+                "repo": str(obj.get("repo") or obj.get("project") or "unknown"),
+                "commit": sha[:16],
+                "removed_shapes": removed[:24],
+                "added_shapes": added[:24],
+            })
+            added_cnt += 1
+        meta = self._rebuild_fm_from_records()
+        meta["pairs_added"] = added_cnt
+        meta["overlap_excluded"] = skipped_overlap
+        return meta
+
+    def add_verified_edit(
+        self,
+        before_source: str,
+        after_source: str,
+        *,
+        repo: str = "live",
+        commit: str = "live",
+        rebuild: bool = True,
+    ) -> bool:
+        """Phase R2: Instant continual update — index a freshly verified `(before, after)` fix."""
+        import difflib
+
+        if not before_source or not after_source or before_source == after_source:
+            return False
+        removed: List[str] = []
+        added: List[str] = []
+        for dl in difflib.unified_diff(before_source.splitlines(), after_source.splitlines(), n=0):
+            if dl.startswith("-") and not dl.startswith("---"):
+                sh = self.normalize_line_shape(dl[1:])
+                if sh:
+                    removed.append(sh)
+            elif dl.startswith("+") and not dl.startswith("+++"):
+                sh = self.normalize_line_shape(dl[1:])
+                if sh:
+                    added.append(sh)
+        if not removed and not added:
+            return False
+        self.records.append({
+            "repo": repo,
+            "commit": commit[:16],
+            "removed_shapes": removed[:24],
+            "added_shapes": added[:24],
+        })
+        if rebuild:
+            self._rebuild_fm_from_records()
+        return True
+
     def query_shape(self, line: str, *, mode: str = "any", limit: int = 8) -> Dict[str, Any]:
         import bisect
 
@@ -1246,6 +1365,63 @@ class ASTDiffFMIndex:
                 if len(matches) >= limit:
                     break
         return {"shape": sh, "count": cnt, "matches": matches}
+
+    def predict_next_shape_gated(
+        self,
+        removed_line: str,
+        *,
+        entropy_threshold: float = 1.5,
+        min_support: int = 2,
+        top_k: int = 5,
+    ) -> Dict[str, Any]:
+        """Phase R2: Nacrith-style (arXiv:2602.19626) Shannon-entropy confidence gate over
+        exact C99 FM-index matches. Returns `confident=True` when `H(p_after | before) < tau`."""
+        q = self.query_shape(removed_line, mode="removed", limit=64)
+        sh = q["shape"]
+        if not sh or not q["matches"]:
+            return {
+                "shape": sh,
+                "support": 0,
+                "entropy_bits": 99.0,
+                "confident": False,
+                "route": "cold_miss",
+                "candidates": [],
+            }
+        counts: Dict[str, int] = {}
+        total = 0
+        for rec in q["matches"]:
+            if sh not in rec["removed_shapes"]:
+                continue
+            for ash in rec["added_shapes"]:
+                if ash and ash != sh:
+                    counts[ash] = counts.get(ash, 0) + 1
+                    total += 1
+        if total == 0:
+            return {
+                "shape": sh,
+                "support": 0,
+                "entropy_bits": 99.0,
+                "confident": False,
+                "route": "cold_miss",
+                "candidates": [],
+            }
+        h_bits = 0.0
+        for c in counts.values():
+            p = c / total
+            h_bits -= p * math.log2(p)
+        ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:top_k]
+        confident = (total >= min_support) and (h_bits < entropy_threshold)
+        return {
+            "shape": sh,
+            "support": total,
+            "entropy_bits": round(h_bits, 4),
+            "confident": confident,
+            "route": "warm_fm_index" if confident else "cold_miss",
+            "candidates": [
+                {"added_shape": ash, "count": c, "prob": round(c / total, 4)}
+                for ash, c in ranked
+            ],
+        }
 
 
 # ---------------------------------------------------------------------------

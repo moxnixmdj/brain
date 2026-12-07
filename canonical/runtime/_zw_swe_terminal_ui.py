@@ -1732,6 +1732,7 @@ def localize_with_symbols_and_assertions(
     test_cases: Sequence[str],
     *,
     top_k: int = 12,
+    base_globals: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Symbol + assertion-literal + Ochiai spectrum + traceback localizer.
 
@@ -1747,7 +1748,9 @@ def localize_with_symbols_and_assertions(
         ln = int(entry["line"])
         scores[ln] = max(scores.get(ln, 0.0), float(entry.get("score", 0.5)) * 2.0)
 
-    ns_check: Dict[str, Any] = {}
+    ns_check: Dict[str, Any] = {"__name__": "__main__"}
+    if base_globals:
+        ns_check.update(base_globals)
     try:
         exec(compile(source, "<loc_src>", "exec"), ns_check, ns_check)
     except Exception:
@@ -1763,6 +1766,9 @@ def localize_with_symbols_and_assertions(
     )
     def _al_loc(_sn: int, _fr: Any) -> None:
         raise TimeoutError("loc timed out")
+    import builtins as _bi
+    _builtin_noise = frozenset(dir(_bi))
+    tb_lines: set[int] = set()
     for tc in test_cases:
         failed = False
         _prev_h = None
@@ -1771,8 +1777,13 @@ def localize_with_symbols_and_assertions(
                 _prev_h = _sig.signal(_sig.SIGALRM, _al_loc)
                 _sig.setitimer(_sig.ITIMER_REAL, 0.20)
             exec(compile(tc, "<loc_tc>", "exec"), dict(ns_check))
-        except Exception:
+        except Exception as _exc:
             failed = True
+            _tb = _exc.__traceback__
+            while _tb is not None:
+                if _tb.tb_frame.f_code.co_filename == "<loc_src>":
+                    tb_lines.add(int(_tb.tb_lineno))
+                _tb = _tb.tb_next
         finally:
             if _use_al:
                 _sig.setitimer(_sig.ITIMER_REAL, 0.0)
@@ -1782,7 +1793,7 @@ def localize_with_symbols_and_assertions(
             try:
                 t_ast = ast.parse(tc)
                 for n in ast.walk(t_ast):
-                    if isinstance(n, ast.Name) and len(n.id) >= 2:
+                    if isinstance(n, ast.Name) and len(n.id) >= 2 and n.id not in _builtin_noise:
                         fail_syms.add(n.id)
                     elif isinstance(n, ast.Attribute) and len(n.attr) >= 2:
                         fail_syms.add(n.attr)
@@ -1791,17 +1802,32 @@ def localize_with_symbols_and_assertions(
             except SyntaxError:
                 pass
 
+    for _tln in tb_lines:
+        scores[_tln] = scores.get(_tln, 0.0) + 3.0
+
     if fail_syms or fail_lits:
         try:
             s_ast = ast.parse(source)
             for node in ast.walk(s_ast):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    if node.name in fail_syms and getattr(node, "body", None):
+                        # Boost first executable statement inside the directly invoked symbol
+                        _entry_st = node.body[0]
+                        if (
+                            len(node.body) > 1
+                            and isinstance(_entry_st, ast.Expr)
+                            and isinstance(getattr(_entry_st, "value", None), ast.Constant)
+                            and isinstance(_entry_st.value.value, str)
+                        ):
+                            _entry_st = node.body[1]
+                        _eln = int(getattr(_entry_st, "lineno", node.lineno))
+                        scores[_eln] = scores.get(_eln, 0.0) + 2.5
+                    continue
                 if isinstance(node, ast.stmt) and getattr(node, "lineno", None):
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                        continue
                     line_syms: set[str] = set()
                     line_lits: set[str] = set()
                     for sub in ast.walk(node):
-                        if isinstance(sub, ast.Name):
+                        if isinstance(sub, ast.Name) and sub.id not in _builtin_noise:
                             line_syms.add(sub.id)
                         elif isinstance(sub, ast.Attribute):
                             line_syms.add(sub.attr)
@@ -1814,11 +1840,252 @@ def localize_with_symbols_and_assertions(
         except SyntaxError:
             pass
 
+    # Phase R1: KernelPath-style dynamic sys.settrace differential spectrum + state-transition
+    # boost when tracebacks lack a source frame (85.7% of real commits in corpus_bounds!).
+    if not tb_lines and ns_check:
+        try:
+            dyn = trace_state_transitions_and_localize(
+                source,
+                test_cases,
+                base_globals=base_globals,
+                max_events=2500,
+                top_k=top_k,
+            )
+            for de in dyn.get("ranked_lines", ()):
+                dln = int(de["line"])
+                scores[dln] = scores.get(dln, 0.0) + float(de["score"]) * 1.5
+        except Exception:
+            pass
+
     ranked_sorted = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))[:top_k]
     return {
         **base,
         "ranked_lines": [{"line": ln, "score": round(sc, 4)} for ln, sc in ranked_sorted],
         "fail_symbols": sorted(fail_syms)[:24],
+        "source_traceback_lines": sorted(tb_lines),
+    }
+
+
+def _abstract_runtime_tag(val: Any) -> str:
+    """Compact deterministic value abstraction for dynamic state-transition delta scoring."""
+    if val is None:
+        return "None"
+    if isinstance(val, bool):
+        return f"bool:{val}"
+    if isinstance(val, int):
+        if val == 0:
+            return "int:0"
+        if val == 1:
+            return "int:1"
+        if val == -1:
+            return "int:-1"
+        return "int:neg" if val < 0 else "int:pos"
+    if isinstance(val, float):
+        if val == 0.0:
+            return "float:0"
+        return "float:neg" if val < 0.0 else "float:pos"
+    if isinstance(val, (str, bytes, list, tuple, dict, set, frozenset)):
+        tn = type(val).__name__
+        return f"{tn}:empty" if len(val) == 0 else f"{tn}:nonempty"
+    return type(val).__name__
+
+
+def trace_state_transitions_and_localize(
+    source: str,
+    test_cases: Sequence[str],
+    *,
+    base_globals: Optional[Mapping[str, Any]] = None,
+    max_events: int = 4000,
+    max_transitions: int = 64,
+    top_k: int = 12,
+) -> Dict[str, Any]:
+    """Phase R1: Bounded `sys.settrace` dynamic state-transition tracer & differential localizer.
+
+    Directly targets the empirical 85.7% (24/28) no-traceback-frame wall in
+    `corpus_bounds_20261125_V1.json` and emits KernelPath-style (EMNLP 2026) concrete
+    state-transition facts `(func, line, var, before_tag, after_tag)` plus Ochiai +
+    fail-only variable-state anomaly scores. Zero neural weights, zero regex.
+    """
+    import signal as _sig
+    import sys as _sys
+    import threading as _thr
+
+    init_g: Dict[str, Any] = {"__name__": "__main__"}
+    if base_globals:
+        init_g.update(base_globals)
+    try:
+        src_code = compile(source, "<trace_src>", "exec")
+    except SyntaxError:
+        return {
+            "ranked_lines": [],
+            "state_transitions": [],
+            "fail_only_var_states": [],
+            "total_pass": 0,
+            "total_fail": 0,
+            "events_recorded": 0,
+            "has_source_traceback": False,
+        }
+
+    base_ns = dict(init_g)
+    try:
+        exec(src_code, base_ns, base_ns)
+    except Exception:
+        return {
+            "ranked_lines": [],
+            "state_transitions": [],
+            "fail_only_var_states": [],
+            "total_pass": 0,
+            "total_fail": 0,
+            "events_recorded": 0,
+            "has_source_traceback": False,
+        }
+
+    use_al = (
+        hasattr(_sig, "setitimer")
+        and hasattr(_sig, "SIGALRM")
+        and _thr.current_thread() is _thr.main_thread()
+    )
+
+    def _al_tr(_sn: int, _fr: Any) -> None:
+        raise TimeoutError("trace timed out")
+
+    ef: Dict[int, int] = {}
+    ep: Dict[int, int] = {}
+    pass_var_tags: Dict[Tuple[int, str], set[str]] = {}
+    fail_var_tags: Dict[Tuple[int, str], set[str]] = {}
+    transitions_out: List[Dict[str, Any]] = []
+    total_pass = 0
+    total_fail = 0
+    total_events = 0
+    has_src_tb = False
+
+    prev_trace = _sys.gettrace()
+    for t_idx, tc in enumerate(test_cases):
+        try:
+            tc_code = compile(tc, "<trace_tc>", "exec")
+        except SyntaxError:
+            continue
+        exec_lines: set[int] = set()
+        run_tags: Dict[Tuple[int, str], set[str]] = {}
+        frame_prev: Dict[int, Dict[str, str]] = {}
+        run_trans: List[Dict[str, Any]] = []
+        ev_cnt = 0
+
+        def _tracer(frame: Any, event: str, arg: Any) -> Any:
+            nonlocal ev_cnt
+            if frame.f_code.co_filename != "<trace_src>":
+                return _tracer if event == "call" and ev_cnt < max_events else None
+            if ev_cnt >= max_events:
+                return None
+            if event in ("line", "return"):
+                ev_cnt += 1
+                ln = int(frame.f_lineno)
+                exec_lines.add(ln)
+                fid = id(frame)
+                prev_map = frame_prev.get(fid)
+                if prev_map is None:
+                    prev_map = {}
+                    frame_prev[fid] = prev_map
+                fn_name = str(frame.f_code.co_name)
+                if event == "line":
+                    items_checked = 0
+                    for vn, vv in frame.f_locals.items():
+                        if vn.startswith("__"):
+                            continue
+                        items_checked += 1
+                        if items_checked > 12:
+                            break
+                        tag = _abstract_runtime_tag(vv)
+                        run_tags.setdefault((ln, vn), set()).add(tag)
+                        old = prev_map.get(vn)
+                        if old is not None and old != tag and len(run_trans) < max_transitions:
+                            run_trans.append({
+                                "test_idx": t_idx,
+                                "func": fn_name,
+                                "line": ln,
+                                "var": vn,
+                                "before": old,
+                                "after": tag,
+                            })
+                        prev_map[vn] = tag
+                else:
+                    if len(run_trans) < max_transitions:
+                        run_trans.append({
+                            "test_idx": t_idx,
+                            "func": fn_name,
+                            "line": ln,
+                            "var": "<return>",
+                            "before": "",
+                            "after": _abstract_runtime_tag(arg),
+                        })
+                    frame_prev.pop(fid, None)
+            return _tracer
+
+        failed = False
+        prev_h = None
+        try:
+            if use_al:
+                prev_h = _sig.signal(_sig.SIGALRM, _al_tr)
+                _sig.setitimer(_sig.ITIMER_REAL, 0.20)
+            _sys.settrace(_tracer)
+            exec(tc_code, dict(base_ns))
+        except Exception as _exc:
+            failed = True
+            _tb = _exc.__traceback__
+            while _tb is not None:
+                if _tb.tb_frame.f_code.co_filename == "<trace_src>":
+                    has_src_tb = True
+                _tb = _tb.tb_next
+        finally:
+            _sys.settrace(prev_trace)
+            if use_al:
+                _sig.setitimer(_sig.ITIMER_REAL, 0.0)
+                if prev_h is not None:
+                    _sig.signal(_sig.SIGALRM, prev_h)
+
+        total_events += ev_cnt
+        if failed:
+            total_fail += 1
+            for ln in exec_lines:
+                ef[ln] = ef.get(ln, 0) + 1
+            for k, tset in run_tags.items():
+                fail_var_tags.setdefault(k, set()).update(tset)
+            if len(transitions_out) < max_transitions:
+                transitions_out.extend(run_trans[: max_transitions - len(transitions_out)])
+        else:
+            total_pass += 1
+            for ln in exec_lines:
+                ep[ln] = ep.get(ln, 0) + 1
+            for k, tset in run_tags.items():
+                pass_var_tags.setdefault(k, set()).update(tset)
+
+    # Combine exact Ochiai with fail-only variable-state anomalies
+    line_scores: Dict[int, float] = {}
+    fail_only_states: List[Dict[str, Any]] = []
+    if total_fail > 0:
+        for ln, f_cnt in ef.items():
+            p_cnt = ep.get(ln, 0)
+            denom = math.sqrt(float(total_fail) * float(f_cnt + p_cnt))
+            och = (float(f_cnt) / denom) if denom > 0.0 else 0.0
+            line_scores[ln] = och
+        if total_pass > 0:
+            for (ln, vn), ftags in fail_var_tags.items():
+                ptags = pass_var_tags.get((ln, vn), set())
+                diff_tags = sorted(ftags - ptags)
+                if diff_tags:
+                    line_scores[ln] = line_scores.get(ln, 0.0) + 0.35 * min(2, len(diff_tags))
+                    if len(fail_only_states) < 32:
+                        fail_only_states.append({"line": ln, "var": vn, "fail_only_tags": diff_tags[:4]})
+
+    ranked = sorted(line_scores.items(), key=lambda kv: (-kv[1], kv[0]))[:top_k]
+    return {
+        "ranked_lines": [{"line": ln, "score": round(sc, 4)} for ln, sc in ranked],
+        "state_transitions": transitions_out,
+        "fail_only_var_states": fail_only_states,
+        "total_pass": total_pass,
+        "total_fail": total_fail,
+        "events_recorded": total_events,
+        "has_source_traceback": has_src_tb,
     }
 
 
@@ -3775,8 +4042,10 @@ class SameFileStatementTemplateSynthesizer:
         target_func_name: Optional[str] = None,
         *,
         fault_line: Optional[int] = None,
+        sibling_sources: Optional[Sequence[str]] = None,
         max_candidates: int = 24,
         max_stmt_nodes: int = 24,
+        max_siblings_scanned: int = 128,
     ) -> List[Dict[str, Any]]:
         try:
             tree = ast.parse(source)
@@ -3784,8 +4053,9 @@ class SameFileStatementTemplateSynthesizer:
             return []
         from canonical.runtime._zw_accel import fast_u64_jaccard_topk, shingle_ast_source_u64
 
+        src_lines = source.splitlines(keepends=True)
         funcs = _collect_all_funcdefs(tree)
-        if len(funcs) < 2:
+        if not funcs:
             return []
 
         target_idx: Optional[int] = None
@@ -3806,21 +4076,62 @@ class SameFileStatementTemplateSynthesizer:
         tgt_params = [a.arg for a in tgt_fn.args.args if a.arg not in ("self", "cls")]
         if not tgt_params:
             return []
+        tgt_param_set = set(tgt_params)
         existing_dumps = {ast.dump(st, include_attributes=False) for st in tgt_fn.body}
 
+        def _fn_text(lines_ref: Sequence[str], fn_node: ast.AST) -> str:
+            ln0 = getattr(fn_node, "lineno", None)
+            ln1 = getattr(fn_node, "end_lineno", None)
+            if ln0 and ln1 and 1 <= ln0 <= ln1 <= len(lines_ref):
+                return "".join(lines_ref[ln0 - 1 : ln1])
+            return ast.unparse(fn_node)
+
+        # Gather same-file + optional cross-file repository siblings
+        sib_pool: List[Tuple[bool, Optional[str], ast.AST, str]] = []
+        for i, (scls, sfn) in enumerate(funcs):
+            if i == target_idx:
+                continue
+            sib_pool.append((True, scls, sfn, _fn_text(src_lines, sfn)))
+        for xsrc in (sibling_sources or ()):
+            if not xsrc or xsrc == source:
+                continue
+            try:
+                xtree = ast.parse(xsrc)
+            except SyntaxError:
+                continue
+            xlines = xsrc.splitlines(keepends=True)
+            for scls, sfn in _collect_all_funcdefs(xtree):
+                sib_pool.append((False, scls, sfn, _fn_text(xlines, sfn)))
+        if not sib_pool:
+            return []
+
+        # Bound sibling scan on multi-thousand-line modules by parameter-name overlap
+        if len(sib_pool) > max_siblings_scanned:
+            def _sib_prefilter(item: Tuple[bool, Optional[str], ast.AST, str]) -> Tuple[int, int, int]:
+                same_f, scls, sfn, _ = item
+                sp = {a.arg for a in sfn.args.args if a.arg not in ("self", "cls")}
+                return (
+                    len(sp & tgt_param_set),
+                    1 if (same_f and tgt_cls is not None and scls == tgt_cls) else 0,
+                    1 if same_f else 0,
+                )
+            sib_pool.sort(key=_sib_prefilter, reverse=True)
+            sib_pool = sib_pool[:max_siblings_scanned]
+
         # Rank sibling functions via C99 uint64 shingle Jaccard similarity
-        tgt_shingles = shingle_ast_source_u64(ast.unparse(tgt_fn), k=2)
-        sib_indices = [i for i in range(len(funcs)) if i != target_idx]
-        sib_rows = [shingle_ast_source_u64(ast.unparse(funcs[i][1]), k=2) for i in sib_indices]
-        ranked_sibs = fast_u64_jaccard_topk(tgt_shingles, sib_rows, top_k=len(sib_indices))
-        sim_by_idx = {sib_indices[pos]: score for pos, score in ranked_sibs}
+        tgt_shingles = shingle_ast_source_u64(_fn_text(src_lines, tgt_fn), k=2)
+        sib_rows = [shingle_ast_source_u64(txt, k=2) for _, _, _, txt in sib_pool]
+        ranked_sibs = fast_u64_jaccard_topk(tgt_shingles, sib_rows, top_k=len(sib_pool))
+        sim_by_idx = {pos: score for pos, score in ranked_sibs}
 
         # Mine candidate guard/normalization templates from leading statements of sibling functions
         tpl_info: Dict[str, Dict[str, Any]] = {}
-        for si in sib_indices:
-            scls, sfn = funcs[si]
+        for si, (same_f, scls, sfn, _) in enumerate(sib_pool):
             sparams = {a.arg for a in sfn.args.args if a.arg not in ("self", "cls")}
-            same_class_bonus = 1.5 if (tgt_cls is not None and scls == tgt_cls) else 1.0
+            same_class_bonus = (
+                1.5 if (same_f and tgt_cls is not None and scls == tgt_cls)
+                else (1.0 if same_f else 0.85)
+            )
             sim = sim_by_idx.get(si, 0.0)
             body_stmts = [st for st in sfn.body if not _is_docstring_stmt(st)][:4]
             for pos_in_body, st in enumerate(body_stmts):
@@ -3828,14 +4139,14 @@ class SameFileStatementTemplateSynthesizer:
                     continue
                 if sum(1 for _ in ast.walk(st)) > max_stmt_nodes:
                     continue
-                # Skip statements referring to sibling-only local variables not in target scope
                 tpl, slots, sig = _stmt_to_template(st, sparams)
                 if not (1 <= len(slots) <= 2):
                     continue
                 if len(slots) > len(tgt_params):
                     continue
+                stmt_kind_bonus = 1.6 if isinstance(st, (ast.If, ast.Assert)) else 1.0
                 entry = tpl_info.get(sig)
-                wt = same_class_bonus * (1.0 + 2.0 * sim) * (1.0 if pos_in_body == 0 else 0.75)
+                wt = same_class_bonus * stmt_kind_bonus * (1.0 + 2.0 * sim) * (1.0 if pos_in_body == 0 else 0.75)
                 if entry is None:
                     tpl_info[sig] = {
                         "tpl": tpl,
@@ -3843,6 +4154,7 @@ class SameFileStatementTemplateSynthesizer:
                         "count": 1,
                         "weight": wt,
                         "source_func": sfn.name,
+                        "same_file": same_f,
                     }
                 else:
                     entry["count"] += 1
@@ -3850,8 +4162,29 @@ class SameFileStatementTemplateSynthesizer:
 
         ordered = sorted(tpl_info.values(), key=lambda d: (-d["count"], -d["weight"], len(d["orig_slots"])))
 
-        # Compute insertion index (immediately after optional docstring)
+        # Compute O(1) exact indentation-preserving line splice offset (after optional docstring)
         ins_idx = 1 if (tgt_fn.body and _is_docstring_stmt(tgt_fn.body[0])) else 0
+        splice_line_0: Optional[int] = None
+        body_indent = " " * (getattr(tgt_fn, "col_offset", 0) + 4)
+        if ins_idx < len(tgt_fn.body):
+            anchor = tgt_fn.body[ins_idx]
+            aln = getattr(anchor, "lineno", None)
+            if aln and 1 <= aln <= len(src_lines):
+                raw_anchor = src_lines[aln - 1]
+                lead_len = len(raw_anchor) - len(raw_anchor.lstrip(" \t"))
+                if raw_anchor.strip() and aln > tgt_fn.lineno:
+                    splice_line_0 = aln - 1
+                    body_indent = raw_anchor[:lead_len]
+        elif tgt_fn.body:
+            prev_st = tgt_fn.body[-1]
+            pln = getattr(prev_st, "end_lineno", None) or getattr(prev_st, "lineno", None)
+            if pln and 1 <= pln <= len(src_lines) and pln > tgt_fn.lineno:
+                raw_prev = src_lines[getattr(prev_st, "lineno", pln) - 1]
+                lead_len = len(raw_prev) - len(raw_prev.lstrip(" \t"))
+                splice_line_0 = pln
+                body_indent = raw_prev[:lead_len]
+
+        nl = "\r\n" if (src_lines and src_lines[0].endswith("\r\n")) else "\n"
         cands: List[Dict[str, Any]] = []
         seen_srcs: set[str] = set()
 
@@ -3861,7 +4194,6 @@ class SameFileStatementTemplateSynthesizer:
             tpl = entry["tpl"]
             orig_slots: Tuple[str, ...] = entry["orig_slots"]
             arity = len(orig_slots)
-            # Prioritize exact parameter-name matches first, then positional permutations
             if arity == 1:
                 o0 = orig_slots[0]
                 p_order = sorted(tgt_params, key=lambda p: (0 if p == o0 else 1, tgt_params.index(p)))
@@ -3883,19 +4215,27 @@ class SameFileStatementTemplateSynthesizer:
                 if ast.dump(inst, include_attributes=False) in existing_dumps:
                     continue
                 stmt_src = ast.unparse(inst)
-                dup = copy.deepcopy(tree)
-                dup_funcs = _collect_all_funcdefs(dup)
-                _, dup_fn = dup_funcs[target_idx]
-                dup_fn.body.insert(ins_idx, inst)
-                ast.fix_missing_locations(dup)
-                patched = ast.unparse(dup) + "\n"
+                if splice_line_0 is not None:
+                    indented_block = "".join(body_indent + sl + nl for sl in stmt_src.splitlines())
+                    prefix_s = "".join(src_lines[:splice_line_0])
+                    if prefix_s and not prefix_s.endswith("\n"):
+                        prefix_s += nl
+                    patched = prefix_s + indented_block + "".join(src_lines[splice_line_0:])
+                else:
+                    dup = copy.deepcopy(tree)
+                    dup_funcs = _collect_all_funcdefs(dup)
+                    _, dup_fn = dup_funcs[target_idx]
+                    dup_fn.body.insert(ins_idx, inst)
+                    ast.fix_missing_locations(dup)
+                    patched = ast.unparse(dup) + "\n"
                 if patched in seen_srcs:
                     continue
                 seen_srcs.add(patched)
                 cands.append({
-                    "op": "same_file_stmt_template_add",
+                    "op": "same_file_stmt_template_add" if entry["same_file"] else "cross_file_stmt_template_add",
                     "target_func": tgt_fn.name,
                     "source_func": entry["source_func"],
+                    "same_file": bool(entry["same_file"]),
                     "support_count": entry["count"],
                     "score": round(float(entry["weight"]), 4),
                     "inserted_stmt": stmt_src,

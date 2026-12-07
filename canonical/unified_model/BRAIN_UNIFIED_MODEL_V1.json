@@ -33040,9 +33040,9 @@
   "extended_source_index_modules": 709,
   "federated_kernel_engines": 244,
   "harvested_admitted": 0,
-  "harvested_capabilities": 706,
+  "harvested_capabilities": 707,
   "harvested_contract_surfaces": 44,
-  "harvested_program_surfaces": 662,
+  "harvested_program_surfaces": 663,
   "knowledge_documents": 787,
   "promotion_callable": 31,
   "promotion_candidates": 849,
@@ -33050,13 +33050,13 @@
   "research_index_records": 7471,
   "routing_tokens": 4116,
   "skills": 18,
-  "source_index_entry_points": 578,
-  "source_index_modules": 2357
+  "source_index_entry_points": 579,
+  "source_index_modules": 2356
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "1dbf3add7a3ba70acb55011e16e7fe4f826f4f70a170c885c110d7e1a494c3a8"
+  "value": "05038a8df098d095d62098fd9932e17192e40c2bb927650c7749022f35180a30"
  },
  "engines": [
   {
@@ -62744,7 +62744,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "ext_source:canonical/capabilities/internalized/causal_falsification/agent_replay_v1/agent_replay/types.py",
-   "imported_by_count": 53,
+   "imported_by_count": 54,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/capabilities/internalized/causal_falsification/agent_replay_v1/agent_replay/types.py",
    "sha256": "99c1af45663cde80493fe13923e04b5d369065c7537e67606634a35c5ee511d6",
@@ -93820,6 +93820,27 @@
    "declared_inputs": [],
    "declared_result_fields": [],
    "entrypoint": "main",
+   "id": "canonical.runtime._zw_swe_terminal_ui.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/runtime/_zw_swe_terminal_ui.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "92e1be002a3bf73cd5fd8b48acfec572b1ca5798ce1e6e609eaa2d28a569408d",
+   "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
+   "triggers": [
+    "swe",
+    "terminal"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": true,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
    "id": "canonical.runtime.a_refusal_is_a_specification_v1.hidden.v1",
    "invocation": "cli",
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
@@ -96369,7 +96390,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "4a0450b918ec3344b56617b4db9b2a0b9e5147c310d42a8408ab4801910edcb6",
+   "sha256": "9d6715bc3f3df2287b10f765831db4d175bc869940f6cdcc13f1427830d41f7b",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171204,10 +171225,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2570,
+  "included_source_count": 2571,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "0482ad7f744addb5eb68c1d75818ca15c2135fc767df3a3e236c353daa370595"
+  "source_tree_digest": "4a6c2a44ebc2b9448e4d9d066dfd122dbff7bbdcb28daa10946a43faa505daf8"
  },
  "research_index": [
   {
@@ -352314,39 +352335,11 @@
    "capability": false,
    "classification": "ORPHAN",
    "executable_entry_point": false,
-   "id": "source:canonical/runtime/_discrete_math_ops_v1.py",
-   "imported_by_count": 0,
-   "kind": "SOURCE_ADDRESSABLE_MODULE",
-   "path": "canonical/runtime/_discrete_math_ops_v1.py",
-   "sha256": "b4779f5ec72e36fb0cc75e4f95fe87e68b26aa135160236eb7e5935a2ab388d9",
-   "summary": "Structured exact discrete, linear-algebra, number-theory, graph, and DP",
-   "symbol_count": 1,
-   "symbols": [
-    "solve_discrete_math_ops"
-   ],
-   "terms": {
-    "discrete": 2,
-    "dp": 1,
-    "exact": 1,
-    "graph": 1,
-    "linear-algebra": 1,
-    "math": 1,
-    "number-theory": 1,
-    "ops": 1,
-    "solve_discrete_math_ops": 1,
-    "structured": 1,
-    "v1": 1
-   }
-  },
-  {
-   "capability": false,
-   "classification": "ORPHAN",
-   "executable_entry_point": false,
    "id": "source:canonical/runtime/_zw_accel.py",
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_accel.py",
-   "sha256": "69a635f080b13cf7f25b5f1721006dd27e0f910289968ca0653af974475b15ea",
+   "sha256": "b9ab1daba54eac1ca8d269676b2f3298962987dfe499c1caaabdbfc4b544955b",
    "summary": "Zero-weight C99 accelerator bridge + Dual Suffix-Array infini-gram prior.",
    "symbol_count": 48,
    "symbols": [
@@ -352666,20 +352659,21 @@
   },
   {
    "capability": false,
-   "classification": "ORPHAN",
-   "executable_entry_point": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
    "id": "source:canonical/runtime/_zw_swe_terminal_ui.py",
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "8f811426207b8ed92df2f715561307d3b669c65aa61819b70273b926d0782e04",
+   "sha256": "92e1be002a3bf73cd5fd8b48acfec572b1ca5798ce1e6e609eaa2d28a569408d",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
-   "symbol_count": 40,
+   "symbol_count": 42,
    "symbols": [
     "GEARGuard",
     "GEARGuardStore",
     "JitRLAdvantageRanker",
     "SameFileStatementTemplateSynthesizer",
+    "_abstract_runtime_tag",
     "_alpha_tokens",
     "_collect_all_funcdefs",
     "_format_call_to_fstring",
@@ -352698,10 +352692,10 @@
     "audit_organ_call_tiers",
     "compile_english_property_v2",
     "compute_angelic_residual",
-    "diagnose_cli_error_v2",
-    "extract_balanced_io_examples"
+    "diagnose_cli_error_v2"
    ],
    "terms": {
+    "abstract_runtime_tag": 1,
     "alpha_tokens": 1,
     "compile_english_property_v2": 1,
     "compiler": 1,
@@ -352734,10 +352728,9 @@
     "synthesize_structural_python_body": 1,
     "terminal": 1,
     "toks": 1,
+    "trace_state_transitions_and_localize": 1,
     "ui": 2,
     "verify_body": 1,
-    "verify_candidate_cow": 1,
-    "verify_candidates_parallel_cow": 1,
     "zero-weight": 1,
     "zw": 1
    }
@@ -428825,7 +428818,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "4a0450b918ec3344b56617b4db9b2a0b9e5147c310d42a8408ab4801910edcb6",
+   "sha256": "9d6715bc3f3df2287b10f765831db4d175bc869940f6cdcc13f1427830d41f7b",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 38,
    "symbols": [
