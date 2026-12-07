@@ -5130,3 +5130,65 @@ def flatten_tuple_tree_postorder(root: Any) -> Tuple[List[int], List[int], List[
             node_idx[id(nd)] = my_id
     return labels, ch_off, children
 
+
+def bart_filter_candidates_fast(
+    flat_cands: Sequence[int],
+    n_cands: int,
+    stride: int,
+    flat_forbids: Sequence[int],
+    n_forbids: int,
+    comm_ops: Sequence[int],
+    req_tok: int = -1,
+) -> Tuple[List[int], bool]:
+    """Phase AR1: Batch BART syntactic constraint pruning via C99 `bart_filter_candidates_i32`."""
+    if n_cands <= 0 or stride <= 0:
+        return [], False
+    lib = get_c_accel()
+    if lib is not None and hasattr(lib, "bart_filter_candidates_i32"):
+        fn = lib.bart_filter_candidates_i32
+        if not getattr(fn, "_ar_sig_set", False):
+            i32p = ctypes.POINTER(ctypes.c_int32)
+            fn.argtypes = [
+                i32p, ctypes.c_int32, ctypes.c_int32,
+                i32p, ctypes.c_int32,
+                i32p, ctypes.c_int32,
+                ctypes.c_int32, i32p,
+            ]
+            fn.restype = ctypes.c_int32
+            fn._ar_sig_set = True
+        c_arr = (ctypes.c_int32 * len(flat_cands))(*flat_cands)
+        f_arr = (ctypes.c_int32 * len(flat_forbids))(*flat_forbids) if flat_forbids else None
+        cm_arr = (ctypes.c_int32 * len(comm_ops))(*comm_ops) if comm_ops else None
+        out_arr = (ctypes.c_int32 * n_cands)()
+        fn(c_arr, n_cands, stride, f_arr, n_forbids, cm_arr, len(comm_ops), req_tok, out_arr)
+        return list(out_arr), True
+    # Pure-Python exact fallback
+    comm_set = set(comm_ops)
+    out: List[int] = []
+    for i in range(n_cands):
+        base = i * stride
+        c = flat_cands[base : base + stride]
+        ok = 1
+        if stride >= 3 and comm_set and c[0] in comm_set and c[1] > c[2]:
+            ok = 0
+        if ok and req_tok >= 0 and req_tok not in c:
+            ok = 0
+        if ok and n_forbids > 0:
+            for r in range(n_forbids):
+                fb = r * stride
+                m = True
+                for j in range(stride):
+                    fv = flat_forbids[fb + j]
+                    if fv >= 0 and c[j] != fv:
+                        m = False
+                        break
+                    if fv == -2 and j >= 2 and c[j] != c[j - 1]:
+                        m = False
+                        break
+                if m:
+                    ok = 0
+                    break
+        out.append(ok)
+    return out, False
+
+

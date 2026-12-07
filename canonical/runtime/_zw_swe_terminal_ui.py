@@ -13641,6 +13641,7 @@ class FactorizedSTRIPSPlusWorldLearner:
         self.portal_links: Dict[Tuple[int, int], Tuple[int, int]] = {}
         self.switch_tokens: set[Any] = set()
         self.switch_gate_tokens: Dict[Any, set[Any]] = {}
+        self.dynamic_tokens: set[Any] = set()
         self.known_noop_actions: set[str] = set()
         self.action_obs_count: Dict[str, int] = {}
         self.action_zero_states: Dict[str, set[int]] = {}
@@ -13670,6 +13671,7 @@ class FactorizedSTRIPSPlusWorldLearner:
             "portal_links": [[list(k), list(v)] for k, v in sorted(self.portal_links.items())],
             "switch_tokens": sorted(self.switch_tokens, key=str),
             "switch_gate_tokens": {str(k): sorted(v, key=str) for k, v in self.switch_gate_tokens.items()},
+            "dynamic_tokens": sorted(self.dynamic_tokens, key=str),
             "known_noop_actions": sorted(self.known_noop_actions, key=str),
             "schema_revisions": self.schema_revisions,
         }
@@ -13693,6 +13695,7 @@ class FactorizedSTRIPSPlusWorldLearner:
         self.switch_tokens.update(data.get("switch_tokens") or ())
         for k, vs in (data.get("switch_gate_tokens") or {}).items():
             self.switch_gate_tokens.setdefault(k, set()).update(vs)
+        self.dynamic_tokens.update(data.get("dynamic_tokens") or ())
         self.known_noop_actions.update(data.get("known_noop_actions") or ())
 
     @staticmethod
@@ -13724,6 +13727,16 @@ class FactorizedSTRIPSPlusWorldLearner:
             return "."
         if 0 in freq and len(freq) > 1:
             return 0
+        h = len(grid)
+        w = len(grid[0]) if h else 0
+        if h >= 4 and w >= 4:
+            ifreq: Dict[Any, int] = {}
+            for r in range(1, h - 1):
+                for c in range(1, w - 1):
+                    v = grid[r][c]
+                    ifreq[v] = ifreq.get(v, 0) + 1
+            if ifreq:
+                return max(ifreq, key=lambda k: ifreq[k])
         return max(freq, key=lambda k: freq[k]) if freq else "."
 
     @staticmethod
@@ -13907,15 +13920,31 @@ class FactorizedSTRIPSPlusWorldLearner:
                                 break
                         # Non-local cells changed simultaneously => REMOTE SWITCH -> GATE toggle!
                         remote = [(r, c, ov, nv) for r, c, ov, nv in deltas if (r, c) not in pushed_cells]
-                        if remote and stepped_tok != self.bg_token and stepped_tok != ego_t and not matched_push:
-                            self.switch_tokens.add(stepped_tok)
-                            self.floor_marker_tokens.discard(stepped_tok)
-                            self.collectible_tokens.discard(stepped_tok)
-                            gb = self.switch_gate_tokens.setdefault(stepped_tok, set())
-                            for _, _, rov, rnv in remote:
-                                if rov != self.bg_token and rnv == self.bg_token:
-                                    gb.add(rov)
-                            self.schema_revisions += 1
+                        if remote and not matched_push:
+                            # Distinguish autonomous moving obstacle/NPC (paired tok->bg + bg->tok shift)
+                            # from a remote switch->gate toggle (gate vanishes or reappears when ego steps on switch).
+                            rem_out = [(rr, cc, rov) for rr, cc, rov, rnv in remote if rov != self.bg_token and rnv == self.bg_token]
+                            rem_in = [(rr, cc, rnv) for rr, cc, rov, rnv in remote if rov == self.bg_token and rnv != self.bg_token]
+                            moved_npc = False
+                            if len(rem_out) == 1 and len(rem_in) == 1 and rem_out[0][2] == rem_in[0][2]:
+                                npc_tok = rem_out[0][2]
+                                if abs(rem_out[0][0] - rem_in[0][0]) + abs(rem_out[0][1] - rem_in[0][1]) <= 2:
+                                    self.dynamic_tokens.add(npc_tok)
+                                    self.wall_tokens.discard(npc_tok)
+                                    self.schema_revisions += 1
+                                    moved_npc = True
+                            if not moved_npc and stepped_tok != self.bg_token and stepped_tok != ego_t:
+                                self.switch_tokens.add(stepped_tok)
+                                self.floor_marker_tokens.discard(stepped_tok)
+                                self.collectible_tokens.discard(stepped_tok)
+                                gb = self.switch_gate_tokens.setdefault(stepped_tok, set())
+                                for _, _, rov, rnv in remote:
+                                    if rov != self.bg_token and rnv == self.bg_token:
+                                        gb.add(rov)
+                                    elif rov == self.bg_token and rnv != self.bg_token:
+                                        # Reusable toggle switch re-closed its gate!
+                                        gb.add(rnv)
+                                self.schema_revisions += 1
                         break
         return deltas, collected_tok
 
@@ -14560,11 +14589,41 @@ def rgb_frame_to_lifted_grid(
 
     ts = int(tile_size) if (tile_size is not None and tile_size >= 1) else _detect_tile_size_gcd(q_grid)
     if ts > 1 and h % ts == 0 and w % ts == 0:
-        down = tuple(
-            tuple(q_grid[r][c] for c in range(0, w, ts))
-            for r in range(0, h, ts)
-        )
-        return down, ts
+        # Verify tile blocks are solid-color; if any block is multi-color/textured, use C99 glyph hashing!
+        solid_ok = True
+        for tr in range(0, h, ts):
+            r0_q = q_grid[tr]
+            for tc in range(0, w, ts):
+                v0 = r0_q[tc]
+                if q_grid[tr][tc + ts - 1] != v0 or q_grid[tr + ts - 1][tc] != v0 or q_grid[tr + ts - 1][tc + ts - 1] != v0:
+                    solid_ok = False
+                    break
+            if not solid_ok:
+                break
+        if solid_ok:
+            down = tuple(
+                tuple(q_grid[r][c] for c in range(0, w, ts))
+                for r in range(0, h, ts)
+            )
+            return down, ts
+        try:
+            from canonical.runtime._zw_phase_ar_4organ_v1 import detect_textured_tile_grid
+
+            tex = detect_textured_tile_grid(rgb_frame, quantize_shift=mask_shift, candidate_sizes=(ts,), palette=pal)
+            if tex is not None:
+                return tex
+        except Exception:
+            pass
+    # Phase AR3: Fall back to textured (multi-color) k x k sprite lifting via C99 cc_glyph_hash_u64!
+    if tile_size is None and h >= 8 and w >= 8:
+        try:
+            from canonical.runtime._zw_phase_ar_4organ_v1 import detect_textured_tile_grid
+
+            tex = detect_textured_tile_grid(rgb_frame, quantize_shift=mask_shift, palette=pal)
+            if tex is not None:
+                return tex
+        except Exception:
+            pass
     return tuple(tuple(row) for row in q_grid), 1
 
 

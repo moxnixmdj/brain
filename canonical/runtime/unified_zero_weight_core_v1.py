@@ -415,16 +415,48 @@ def _structural_skeleton(t: Term, max_depth: int = 3) -> Tuple[Any, ...]:
 
 def _rewrite_with_macro(t: Term, pattern: Term, macro_name: str, arity: int) -> Tuple[Term, int]:
     """Bottom-up rewrite of all non-overlapping matches of `pattern` with `(macro_name, *args)`.
-    Phase AL1: single-return identity copy-on-write (zero `(node, 0)` tuple allocations)."""
+    Phase AL1 + AR4: single-return identity CoW, C-level exact equality fast-path for `arity == 0`,
+    and 1st-child head tag precheck for `arity > 0` (bit-exact output)."""
     pat_is_tup = type(pattern) is tuple
     pat_len = len(pattern) if pat_is_tup else -1
     pat_head = pattern[0] if (pat_is_tup and pat_len > 0) else None
-    var_keys = tuple(f"${i}" for i in range(arity))
     _tuple = tuple
     _type = type
     _len = len
-    _mr = _match_rec
     total_count = 0
+
+    if _type(t) is not _tuple or not t:
+        return t, 0
+
+    if arity == 0 and pat_is_tup:
+        macro_leaf: Term = (macro_name,)
+
+        def _rw_exact(node: Term) -> Term:
+            nonlocal total_count
+            ln = _len(node)
+            new_children: Optional[List[Term]] = None
+            for i in range(1, ln):
+                c = node[i]
+                if _type(c) is _tuple and c:
+                    rc = _rw_exact(c)
+                    if rc is not c:
+                        if new_children is None:
+                            new_children = list(node)
+                        new_children[i] = rc
+            rebuilt: Term = _tuple(new_children) if new_children is not None else node
+            if ln == pat_len and rebuilt[0] == pat_head and rebuilt == pattern:
+                total_count += 1
+                return macro_leaf
+            return rebuilt
+
+        return _rw_exact(t), total_count
+
+    var_keys = tuple(f"${i}" for i in range(arity))
+    _mr = _match_rec
+    # Fast 1st-child head guard when pattern[1] is a concrete non-variable tuple
+    p1_tup = pat_is_tup and pat_len >= 2 and _type(pattern[1]) is _tuple and bool(pattern[1])
+    p1_head = pattern[1][0] if p1_tup else None
+    p1_len = _len(pattern[1]) if p1_tup else -1
 
     def _rw(node: Term) -> Term:
         nonlocal total_count
@@ -441,14 +473,16 @@ def _rewrite_with_macro(t: Term, pattern: Term, macro_name: str, arity: int) -> 
         rebuilt: Term = _tuple(new_children) if new_children is not None else node
         if pat_is_tup and (ln != pat_len or (pat_len and rebuilt[0] != pat_head)):
             return rebuilt
+        if p1_tup:
+            rc1 = rebuilt[1]
+            if _type(rc1) is not _tuple or _len(rc1) != p1_len or rc1[0] != p1_head:
+                return rebuilt
         env: Dict[str, Term] = {}
         if _mr(pattern, rebuilt, env):
             total_count += 1
             return (macro_name, *(env[k] for k in var_keys if k in env))
         return rebuilt
 
-    if _type(t) is not _tuple or not t:
-        return t, 0
     out = _rw(t)
     return out, total_count
 
@@ -1085,6 +1119,8 @@ def estitch_compress_corpus(
         macro_name = f"@M{step}"
 
         target_idxs = _intersect_ha_trees(best_pat, ha_trees_m, n_trees)
+        if arity == 0:
+            target_idxs = [ti for ti in target_idxs if best_pat in tree_counts[ti]]
         updates: List[Tuple[int, Term]] = []
         total_hits = 0
         for ti in target_idxs:
@@ -5708,6 +5744,78 @@ class UnifiedZeroWeightCoreV1:
         return FactorizedSTRIPSPlusWorldLearner(pretrained_schemas=pretrained_schemas)
 
     @staticmethod
+    def bart_prune_candidates(
+        candidates: Sequence[Tuple[Any, ...]],
+        *,
+        forbid_rules: Sequence[Tuple[Any, ...]] = (),
+        required_token: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Phase AR1: BART (arXiv:2508.00005) C99 batch first-order AST constraint pruning."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import BartConstraintPruner
+
+        pruner = BartConstraintPruner()
+        kept, info = pruner.filter_uniform_tuples_fast(
+            candidates, forbid_rules=forbid_rules, required_token=required_token,
+        )
+        return {"kept": kept, "kept_count": info["kept"], "total": info["total"], "pruned": info.get("pruned", 0), "pruned_ratio": info["pruned_ratio"], "used_c99": info["used_c99"], "weights": 0}
+
+    @staticmethod
+    def eval_mutants_schemata_fast(
+        source: str,
+        target_line: int,
+        replacements: Sequence[str],
+        test_snippets: Sequence[str],
+        *,
+        mode: str = "replace",
+    ) -> Dict[str, Any]:
+        """Phase AR1: Single-compile batch mutant evaluator reusing PR #7254 `ExpressAPRMutantSchemata`."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import eval_mutants_schemata_fast as _ev
+
+        return _ev(source, target_line, replacements, test_snippets, mode=mode)
+
+    @staticmethod
+    def synthesise_add_repairs(
+        source: str,
+        fault_lines: Sequence[int],
+        test_snippets: Sequence[str],
+        *,
+        max_candidates: int = 24,
+    ) -> List[Tuple[str, float, int, str]]:
+        """Phase AR1: AssertionError expected-vs-actual diff & ADD-statement repair proposer."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import synthesise_assertion_diff_and_add_repairs
+
+        return synthesise_assertion_diff_and_add_repairs(
+            source, fault_lines, test_snippets, max_candidates=max_candidates,
+        )
+
+    @staticmethod
+    def new_grasp_stair_compiler(*, max_skills: int = 128) -> Any:
+        """Phase AR2: Create a GRASP-gated STAIR 3-level hierarchical continual skill compiler."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import GraspStairSkillCompiler
+
+        return GraspStairSkillCompiler(max_skills=max_skills)
+
+    @staticmethod
+    def learn_latent_dfa_ttt(
+        alphabet: Sequence[str],
+        membership_oracle: Callable[[Tuple[str, ...]], bool],
+        test_words: Sequence[Tuple[str, ...]] = (),
+        *,
+        max_len: int = 4,
+    ) -> Dict[str, Any]:
+        """Phase AR3: Active latent-state DFA learning via PR #7254 `TTTDfaLearner`."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import learn_latent_dfa_ttt as _ttt
+
+        return _ttt(alphabet, membership_oracle, test_words, max_len=max_len)
+
+    @staticmethod
+    def compile_guide_to_action_grammar(page_text: str, *, page_name: str = "cmd") -> Dict[str, Any]:
+        """Phase AR3: Compile CLI `--help`/manpage JIT via `the_guide_is_an_action_grammar_v1`."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import compile_guide_to_action_grammar as _cg
+
+        return _cg(page_text, page_name=page_name)
+
+    @staticmethod
     def rgb_frame_to_lifted_grid(
         rgb_frame: Sequence[Sequence[Sequence[int]]],
         *,
@@ -9864,6 +9972,35 @@ class UnifiedFutamuraAccelerationBridge:
                             "candidates_tried": tried,
                             "nogoods_pruned": nogoods_pruned,
                             "patched_source": _rpsrc,
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
+            except Exception:
+                pass
+
+        # Stage 2a2a4: Phase AR1 Assertion-Diff & ADD-Statement Synthesis (72.3% ADD bottleneck, re=0)
+        # Expected-vs-actual string/f-string diff, pattern quantifier swap, PopperMaxSynth exception
+        # & early-return guard ADD, missing local binding ADD, bidirectional hole synthesis.
+        if tree is not None and len(source) <= 120000 and test_cases:
+            try:
+                from canonical.runtime._zw_phase_ar_4organ_v1 import synthesise_assertion_diff_and_add_repairs
+
+                _ar_seen: set[str] = set(_stage0_failed_srcs)
+                for _aop, _asc, _aln, _apsrc in synthesise_assertion_diff_and_add_repairs(
+                    source, ranked[: max(top_k_lines, 6)], test_cases, max_candidates=20
+                ):
+                    if _apsrc in _ar_seen:
+                        continue
+                    _ar_seen.add(_apsrc)
+                    tried += 1
+                    if _passes(_apsrc):
+                        _induce_instant_skill(_apsrc, _aop, _aln)
+                        return {
+                            "status": "repaired",
+                            "fault_line": _aln,
+                            "repair_mode": _aop,
+                            "candidates_tried": tried,
+                            "nogoods_pruned": nogoods_pruned,
+                            "patched_source": _apsrc,
                             "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                         }
             except Exception:

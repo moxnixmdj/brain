@@ -1395,3 +1395,75 @@ int32_t tree_stats_merkle_i32(
     }
     return top_dag_count_dups_u64(out_hash, n_nodes, out_unique_ids);
 }
+
+/* Phase AR1: C99 BART-style batch syntactic constraint propagator over flat integer AST tuples.
+ * Each candidate i has `stride` ints in `cands[i*stride .. (i+1)*stride - 1]`.
+ * Each forbid rule r has `stride` ints in `forbids[r*stride ..]`, where `-1` is a wildcard hole.
+ * If `req_tok >= 0`, candidate must contain `req_tok` at least once (Contains constraint).
+ * If `comm_op_mask != 0` and candidate[0] matches a commutative op id in `comm_ops[0..n_comm-1]`,
+ * enforces Ordered symmetry breaking: `cands[i*stride + 1] <= cands[i*stride + 2]` (when stride >= 3).
+ * Writes 1 (kept) or 0 (pruned) to `out_keep[i]` and returns total kept count.
+ */
+int32_t bart_filter_candidates_i32(
+    const int32_t *cands,
+    int32_t n_cands,
+    int32_t stride,
+    const int32_t *forbids,
+    int32_t n_forbids,
+    const int32_t *comm_ops,
+    int32_t n_comm,
+    int32_t req_tok,
+    int32_t *out_keep
+) {
+    if (!cands || !out_keep || n_cands <= 0 || stride <= 0) return 0;
+    int32_t kept = 0;
+    for (int32_t i = 0; i < n_cands; i++) {
+        const int32_t *c = cands + ((int64_t)i * stride);
+        int32_t ok = 1;
+        if (stride >= 3 && comm_ops && n_comm > 0 && c[1] > c[2]) {
+            int32_t head = c[0];
+            for (int32_t k = 0; k < n_comm; k++) {
+                if (comm_ops[k] == head) {
+                    ok = 0;
+                    break;
+                }
+            }
+        }
+        if (ok && req_tok >= 0) {
+            int32_t found = 0;
+            for (int32_t j = 0; j < stride; j++) {
+                if (c[j] == req_tok) {
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found) ok = 0;
+        }
+        if (ok && forbids && n_forbids > 0) {
+            for (int32_t r = 0; r < n_forbids; r++) {
+                const int32_t *f = forbids + ((int64_t)r * stride);
+                int32_t match = 1;
+                for (int32_t j = 0; j < stride; j++) {
+                    int32_t fv = f[j];
+                    if (fv >= 0 && c[j] != fv) {
+                        match = 0;
+                        break;
+                    }
+                    if (fv == -2 && j >= 2 && c[j] != c[j - 1]) {
+                        /* -2 = equality variable constraint: c[j] == c[j-1] (e.g. X == X, X - X) */
+                        match = 0;
+                        break;
+                    }
+                }
+                if (match) {
+                    ok = 0;
+                    break;
+                }
+            }
+        }
+        out_keep[i] = ok;
+        kept += ok;
+    }
+    return kept;
+}
+
