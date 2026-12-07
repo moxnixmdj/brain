@@ -11661,18 +11661,30 @@ def synthesize_site_general_candidates(
     if not focus:
         focus = set(range(1, min(len(lines), 120) + 1))
 
-    # Collect local variable names per function for general identifier/return swaps
+    # Collect local variable names, function name, and augmented int counters per line
     fn_locals: Dict[int, List[str]] = {}
+    fn_names: Dict[int, str] = {}
+    fn_counters: Dict[int, List[str]] = {}
     for fn in _ast.walk(tree):
         if isinstance(fn, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
             loc: List[str] = [a.arg for a in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs]
+            ctrs: List[str] = []
             for sn in _ast.walk(fn):
                 if isinstance(sn, _ast.Name) and isinstance(sn.ctx, _ast.Store) and sn.id not in loc:
                     loc.append(sn.id)
+                if (
+                    isinstance(sn, _ast.AugAssign)
+                    and isinstance(sn.target, _ast.Name)
+                    and isinstance(sn.op, (_ast.Add, _ast.Sub))
+                    and sn.target.id not in ctrs
+                ):
+                    ctrs.append(sn.target.id)
             lo = getattr(fn, "lineno", 1)
             hi = getattr(fn, "end_lineno", lo) or lo
             for ln in range(lo, hi + 1):
                 fn_locals[ln] = loc[:12]
+                fn_names[ln] = fn.name
+                fn_counters[ln] = ctrs[:4]
 
     cmp_alts: Dict[type, Tuple[type, ...]] = {
         _ast.Lt: (_ast.LtE, _ast.Gt, _ast.GtE, _ast.NotEq),
@@ -11726,14 +11738,46 @@ def synthesize_site_general_candidates(
         cands.append({"origin": f"site_gen:{tag}", "line": lineno, "patched_source": code})
         return len(cands) >= max_candidates
 
-    # Index nodes by DFS order so deepcopy replacement is exact and zero-regex
+    def _node_tier(nd: _ast.AST) -> int:
+        # Phase BB: Mutate loop/branch/operator sites BEFORE return-var swaps & int-literal tweaks
+        # so an unrelated mutation never leaves a buggy loop diverging and starving the budget.
+        if isinstance(nd, (_ast.AugAssign, _ast.Compare, _ast.BoolOp)):
+            return 0
+        if isinstance(nd, (_ast.BinOp, _ast.Call, _ast.Subscript, _ast.Yield)):
+            return 1
+        if isinstance(nd, (_ast.Break, _ast.Continue, _ast.Return)):
+            return 2
+        if isinstance(nd, _ast.If):
+            return 3
+        return 4
+
+    # Index nodes by DFS order, visit in priority tier order (deepcopy indices stay exact)
     all_nodes = list(_ast.walk(tree))
-    for idx, node in enumerate(all_nodes):
+    ordered = sorted(
+        ((idx, nd) for idx, nd in enumerate(all_nodes) if getattr(nd, "lineno", 0) in focus),
+        key=lambda pair: (_node_tier(pair[1]), getattr(pair[1], "lineno", 0), pair[0]),
+    )
+    for idx, node in ordered:
         ln = getattr(node, "lineno", 0)
-        if ln not in focus:
-            continue
         if isinstance(node, _ast.Compare) and len(node.ops) == 1:
             ot = type(node.ops[0])
+            # General sequence base-case: `len(x) == 0` -> `len(x) <= 1`
+            if (
+                isinstance(node.ops[0], _ast.Eq)
+                and isinstance(node.left, _ast.Call)
+                and isinstance(node.left.func, _ast.Name)
+                and node.left.func.id == "len"
+                and len(node.comparators) == 1
+                and isinstance(node.comparators[0], _ast.Constant)
+                and node.comparators[0].value == 0
+                and not isinstance(node.comparators[0].value, bool)
+            ):
+                t2 = _copy.deepcopy(tree)
+                n2 = list(_ast.walk(t2))[idx]
+                n2.ops[0] = _ast.LtE()
+                n2.comparators[0] = _ast.Constant(value=1)
+                if _emit("len_eq0_to_le1", ln, t2):
+                    return cands
             for alt in cmp_alts.get(ot, ()):
                 t2 = _copy.deepcopy(tree)
                 n2 = list(_ast.walk(t2))[idx]
@@ -11742,18 +11786,18 @@ def synthesize_site_general_candidates(
                     return cands
         elif isinstance(node, _ast.BinOp):
             ot = type(node.op)
+            # Operand swap: non-commutative ops AND Add (non-commutative for str/list/tuple!)
+            if isinstance(node.op, (_ast.Add, _ast.Sub, _ast.Div, _ast.FloorDiv, _ast.Mod, _ast.Pow)):
+                t2 = _copy.deepcopy(tree)
+                n2 = list(_ast.walk(t2))[idx]
+                n2.left, n2.right = n2.right, n2.left
+                if _emit("bin_swap_operands", ln, t2):
+                    return cands
             for alt in bin_alts.get(ot, ()):
                 t2 = _copy.deepcopy(tree)
                 n2 = list(_ast.walk(t2))[idx]
                 n2.op = alt()
                 if _emit(f"bin_{ot.__name__}_{alt.__name__}", ln, t2):
-                    return cands
-            # Operand swap for non-commutative ops (Sub, Div, FloorDiv, Mod, Pow)
-            if isinstance(node.op, (_ast.Sub, _ast.Div, _ast.FloorDiv, _ast.Mod, _ast.Pow)):
-                t2 = _copy.deepcopy(tree)
-                n2 = list(_ast.walk(t2))[idx]
-                n2.left, n2.right = n2.right, n2.left
-                if _emit("bin_swap_operands", ln, t2):
                     return cands
             # Binary simplification: replace `a op b` with `a` or `b` when inside Return/Assign
             for side in ("left", "right"):
@@ -11842,6 +11886,30 @@ def synthesize_site_general_candidates(
                         setattr(n2.slice, attr, _ast.BinOp(left=getattr(n2.slice, attr), op=op_cls(), right=_ast.Constant(value=1)))
                         if _emit(f"slice_{attr}_{dv:+d}", ln, t2):
                             return cands
+        elif isinstance(node, _ast.Yield) and isinstance(node.value, _ast.Call) and len(node.value.args) == 1 and not node.value.keywords:
+            # General 1-arg self-recursive leaf unwrap: `yield f(x)` -> `yield x`
+            if isinstance(node.value.func, _ast.Name) and node.value.func.id == fn_names.get(ln):
+                t2 = _copy.deepcopy(tree)
+                n2 = list(_ast.walk(t2))[idx]
+                n2.value = n2.value.args[0]
+                if _emit("yield_unwrap_self", ln, t2):
+                    return cands
+        elif isinstance(node, _ast.Return) and isinstance(node.value, _ast.Constant) and node.value.value is True:
+            # General balanced-counter termination: `return True` -> `return ctr == 0`
+            for ctr in fn_counters.get(ln, ()):
+                t2 = _copy.deepcopy(tree)
+                n2 = list(_ast.walk(t2))[idx]
+                n2.value = _ast.Compare(left=_ast.Name(id=ctr, ctx=_ast.Load()), ops=[_ast.Eq()], comparators=[_ast.Constant(value=0)])
+                if _emit(f"ret_true_to_{ctr}_eq0", ln, t2):
+                    return cands
+        elif isinstance(node, _ast.Return) and isinstance(node.value, _ast.List) and len(node.value.elts) == 0:
+            # General singleton list base case: `return []` -> `return [arg]` for scalar args
+            for alt_v in fn_locals.get(ln, ())[:3]:
+                t2 = _copy.deepcopy(tree)
+                n2 = list(_ast.walk(t2))[idx]
+                n2.value = _ast.List(elts=[_ast.Name(id=alt_v, ctx=_ast.Load())], ctx=_ast.Load())
+                if _emit(f"ret_empty_list_to_{alt_v}", ln, t2):
+                    return cands
         elif isinstance(node, _ast.Return) and isinstance(node.value, _ast.Name):
             for alt_v in fn_locals.get(ln, ()):
                 if alt_v != node.value.id:
@@ -11998,13 +12066,195 @@ def retrieve_verbatim_dialogue_evidence(
     }
 
 
+def _bb_eval_gcd_lcm(query: str) -> Optional[int]:
+    """Phase BB: Zero-regex exact integer gcd(...) / lcm(...) evaluation via stdlib math."""
+    import math as _math
+
+    low = query.lower()
+    for fname, fn in (("gcd", _math.gcd), ("lcm", _math.lcm)):
+        pos = low.find(fname + "(")
+        if pos < 0:
+            continue
+        start = pos + len(fname) + 1
+        end = low.find(")", start)
+        if end <= start:
+            continue
+        raw = low[start:end]
+        parts = [p.strip() for p in raw.split(",") if p.strip()]
+        if len(parts) < 2:
+            continue
+        vals: List[int] = []
+        ok = True
+        for p in parts:
+            sign = -1 if p.startswith("-") else 1
+            body = p[1:].strip() if p.startswith(("-", "+")) else p
+            if body.isdigit():
+                vals.append(sign * int(body))
+            else:
+                ok = False
+                break
+        if ok and len(vals) >= 2:
+            return int(fn(*vals))
+    return None
+
+
+def _bb_norm_term(tok: str) -> str:
+    """Minimal zero-regex singularizer/article stripper for syllogistic terms."""
+    w = tok.strip(" \t\r\n.,?!;:\"'").lower()
+    for art in ("a ", "an ", "the "):
+        if w.startswith(art):
+            w = w[len(art):].strip()
+    if len(w) > 3 and w.endswith("es") and w[-3] in ("s", "x", "z", "h"):
+        w = w[:-2]
+    elif len(w) > 3 and w.endswith("ies"):
+        w = w[:-3] + "y"
+    elif len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+        w = w[:-1]
+    return w
+
+
+def _bb_parse_categorical(sent: str) -> Optional[Tuple[str, str, str]]:
+    """Parse universal/negative/individual categorical statement (zero regex)."""
+    s = " ".join(sent.strip(" \t\r\n.?!;").split())
+    if not s:
+        return None
+    low = s.lower()
+    # Invert simple yes/no questions: "Is every X Y?" / "Are all X Y?" / "Is Socrates mortal?"
+    if low.startswith("is every "):
+        rest = low[len("is every "):]
+        toks = rest.split()
+        if len(toks) >= 2:
+            return ("ALL", _bb_norm_term(toks[0]), _bb_norm_term(" ".join(toks[1:])))
+    if low.startswith("are all "):
+        rest = low[len("are all "):]
+        toks = rest.split()
+        if len(toks) >= 2:
+            return ("ALL", _bb_norm_term(toks[0]), _bb_norm_term(" ".join(toks[1:])))
+    if low.startswith("is no "):
+        rest = low[len("is no "):]
+        toks = rest.split()
+        if len(toks) >= 2:
+            return ("NO", _bb_norm_term(toks[0]), _bb_norm_term(" ".join(toks[1:])))
+    if low.startswith("is ") and " " in low[3:]:
+        toks = low[3:].split()
+        if len(toks) >= 2 and toks[0] not in ("every", "all", "no", "some", "there"):
+            return ("ISA", _bb_norm_term(toks[0]), _bb_norm_term(" ".join(toks[1:])))
+    for qpref in ("every ", "each "):
+        if low.startswith(qpref):
+            body = low[len(qpref):]
+            for cop in (" is not ", " cannot ", " is ", " are ", " can "):
+                if cop in body:
+                    subj, pred = body.split(cop, 1)
+                    kind = "NO" if ("not" in cop) else "ALL"
+                    if cop.strip() == "can":
+                        pred = "can " + pred.strip()
+                    elif cop.strip() == "cannot":
+                        pred = "can " + pred.strip()
+                    return (kind, _bb_norm_term(subj), _bb_norm_term(pred))
+    if low.startswith("all "):
+        body = low[4:]
+        for cop in (" are not ", " cannot ", " are ", " can "):
+            if cop in body:
+                subj, pred = body.split(cop, 1)
+                kind = "NO" if "not" in cop else "ALL"
+                if "can" in cop:
+                    pred = "can " + pred.strip()
+                return (kind, _bb_norm_term(subj), _bb_norm_term(pred))
+    if low.startswith("no "):
+        body = low[3:]
+        for cop in (" is ", " are ", " can "):
+            if cop in body:
+                subj, pred = body.split(cop, 1)
+                if cop.strip() == "can":
+                    pred = "can " + pred.strip()
+                return ("NO", _bb_norm_term(subj), _bb_norm_term(pred))
+    for cop in (" is not ", " is "):
+        if cop in low:
+            subj, pred = low.split(cop, 1)
+            if len(subj.split()) == 1 and subj not in ("it", "there", "this", "that"):
+                return ("NOT_ISA" if "not" in cop else "ISA", _bb_norm_term(subj), _bb_norm_term(pred))
+    return None
+
+
+def _bb_reason_syllogism(context: str, question: str) -> Optional[bool]:
+    """Phase BB: Sound zero-regex Barbara/Celarent/Darii categorical closure (abstains -> None if unproved)."""
+    raw_sents = context.replace("!", ".").replace(";", ".").replace("\n", ".").split(".")
+    sup: Dict[str, set[str]] = {}
+    disj: set[Tuple[str, str]] = set()
+    ind_pos: Dict[str, set[str]] = {}
+    ind_neg: Dict[str, set[str]] = {}
+    for rs in raw_sents:
+        parsed = _bb_parse_categorical(rs)
+        if not parsed:
+            continue
+        k, s, p = parsed
+        if not s or not p:
+            continue
+        if k == "ALL":
+            sup.setdefault(s, set()).add(p)
+        elif k == "NO":
+            disj.add((s, p))
+            disj.add((p, s))
+        elif k == "ISA":
+            ind_pos.setdefault(s, set()).add(p)
+        elif k == "NOT_ISA":
+            ind_neg.setdefault(s, set()).add(p)
+
+    qp = _bb_parse_categorical(question)
+    if not qp:
+        return None
+    qk, qs, qp_term = qp
+    if not qs or not qp_term:
+        return None
+
+    def _closure(seed: str) -> set[str]:
+        seen_c: set[str] = {seed}
+        stack = [seed]
+        while stack:
+            cur = stack.pop()
+            for nxt in sup.get(cur, ()):
+                if nxt not in seen_c:
+                    seen_c.add(nxt)
+                    stack.append(nxt)
+        return seen_c
+
+    if qk == "ALL":
+        cl = _closure(qs)
+        if qp_term in cl:
+            return True
+        if any((c, qp_term) in disj for c in cl):
+            return False
+        return None
+    if qk == "NO":
+        cl = _closure(qs)
+        if any((c, qp_term) in disj for c in cl):
+            return True
+        if qp_term in cl:
+            return False
+        return None
+    if qk == "ISA":
+        direct = ind_pos.get(qs, set())
+        all_types: set[str] = set()
+        for t in direct:
+            all_types.update(_closure(t))
+        if qp_term in all_types:
+            return True
+        if qp_term in ind_neg.get(qs, set()) or any((t, qp_term) in disj for t in all_types):
+            return False
+        return None
+    return None
+
+
 UNIFIED_CAPABILITY_CATALOG: Tuple[Dict[str, str], ...] = (
-    # SWE Repair & Patch Synthesis (15 engines)
+    # SWE Repair & Patch Synthesis (20 engines)
     {"id": "swe.closed_loop_instant", "domain": "swe", "tier": "hot", "role": "fast AST cmp/binop/boolop/return instant repair"},
     {"id": "swe.site_general_ast", "domain": "swe", "tier": "hot", "role": "PR #6933 general AST single-site repair operator basis"},
     {"id": "swe.witness_guard_insert", "domain": "swe", "tier": "hot", "role": "PR #7166 observable-precondition exception guard insertion"},
     {"id": "swe.angelic_interior", "domain": "swe", "tier": "hot", "role": "angelic interior branch/value witness repair"},
     {"id": "swe.angelic_oe", "domain": "swe", "tier": "demand", "role": "angelic_oe_synthesizer_v1 bottom-up OE + causal structural patches"},
+    {"id": "swe.cegis_semantic", "domain": "swe", "tier": "demand", "role": "cegis_semantic_synthesizer_v1 variable/max/guard semantic AST patches"},
+    {"id": "swe.reverse_tomography", "domain": "swe", "tier": "demand", "role": "reverse_tomography_algebra_v1 output-residual backward AST repair"},
+    {"id": "swe.zero_line_arise_localize", "domain": "swe", "tier": "localize", "role": "TracebackSignatureZeroLineLocalizer + ARISE def-use backward slicer"},
     {"id": "swe.assertion_demand", "domain": "swe", "tier": "demand", "role": "the_assertion_is_the_demand_v1 literal & string induction"},
     {"id": "swe.relation_from_run", "domain": "swe", "tier": "demand", "role": "the_relation_is_read_from_the_failing_run_v1 deciding AST sites"},
     {"id": "swe.petri_cow_splicer", "domain": "swe", "tier": "demand", "role": "petri_cow_splicing_engine_v1 fp64 + backward pytest witness"},
@@ -12012,9 +12262,11 @@ UNIFIED_CAPABILITY_CATALOG: Tuple[Dict[str, str], ...] = (
     {"id": "swe.blue_pencil_add", "domain": "swe", "tier": "edit", "role": "BluePencilEditLearner + UnifiedAddSynthesizer + JitRL"},
     {"id": "swe.site_widening", "domain": "swe", "tier": "edit", "role": "propose_site_widenings local AST widening"},
     {"id": "swe.unified_repair_pipeline", "domain": "swe", "tier": "deep", "role": "20-organ cmix/LZ78/CDCL/ConformalEValue repair pipeline"},
+    {"id": "swe.epistemic_spec_synth", "domain": "swe", "tier": "greenfield", "role": "epistemic_spec_synthesizer_v1 greenfield spec-to-code verifier"},
     {"id": "swe.repair_repo_unified", "domain": "swe", "tier": "repo", "role": "Core.repair_repository_unified multi-file surgical splice"},
     {"id": "swe.fast_spine", "domain": "swe", "tier": "repo", "role": "UnifiedFastSpine.repair_repo_fast + polyglot"},
-    {"id": "swe.causal_angelic_repo", "domain": "swe", "tier": "repo", "role": "causal_angelic_swe_engine_v1 + angelic_cegis + multilang JS/TS"},
+    {"id": "swe.causal_angelic_repo", "domain": "swe", "tier": "repo", "role": "causal_angelic_swe_engine_v1 + multilang JS/C"},
+    {"id": "swe.polyglot_cegis_ci", "domain": "swe", "tier": "repo", "role": "polyglot_build_ci_engine (Rust/Go/TS) + js_causal_cegis + c_asan_cegis"},
     # ARC & Visual-Spatial Reasoning (3 engines)
     {"id": "arc.gestalt_estitch", "domain": "arc", "tier": "hot", "role": "ArcGestaltEStitchSolver continual grid program induction"},
     {"id": "arc.grid_delta_rule", "domain": "arc", "tier": "hot", "role": "induce_grid_delta_rule factorized hypothesis version space"},
@@ -12024,24 +12276,28 @@ UNIFIED_CAPABILITY_CATALOG: Tuple[Dict[str, str], ...] = (
     {"id": "world.root_lts", "domain": "world", "tier": "hot", "role": "root_levin_tree_search universal optimal search"},
     {"id": "world.opine_probe", "domain": "world", "tier": "hot", "role": "OPINE-World Bayesian ontology-error probe selector"},
     {"id": "world.condsam_lsharp", "domain": "world", "tier": "hot", "role": "ConditionalSAM + N-SAM* + L# apartness Mealy + Monty voter"},
-    # Memory & Long-Horizon Dialogue (3 engines)
+    # Memory & Long-Horizon Dialogue (4 engines)
     {"id": "mem.dbsp_longmemos", "domain": "memory", "tier": "hot", "role": "DBSP Z-set + BiTemporal + NARS + SHA-256 supersedes + Memanto 13"},
+    {"id": "mem.hybrid_hdc_qa", "domain": "memory", "tier": "hot", "role": "UnifiedFastSpine + hdc_semantic_engine (BM25F/PathHD/coref/temporal QA)"},
     {"id": "mem.verbatim_dialogue", "domain": "memory", "tier": "hot", "role": "LongMemOS Stage-A BM25-IDF + bigram + EGTJ verbatim recall"},
     {"id": "mem.egtj_hdc_prolong", "domain": "memory", "tier": "hot", "role": "egtj_retrieve + BinaryHDC + ProLong trace memory"},
-    # Exact Math, Algebra & SQL (3 engines)
-    {"id": "math.exact_cas", "domain": "math", "tier": "hot", "role": "Core.solve_math + zero_weight_nl_cas_v1 exact solver"},
+    # Exact Math, Algebra & SQL (4 engines)
+    {"id": "math.exact_cas", "domain": "math", "tier": "hot", "role": "Core.solve_math + zero_weight_nl_cas_v1 + stdlib gcd/lcm exact solver"},
+    {"id": "math.hle_exact_cas", "domain": "math", "tier": "hot", "role": "hle_exact_cas_solver_v1 + optional formal_stem_prover (SymPy/Z3)"},
     {"id": "math.groebner_q", "domain": "math", "tier": "hot", "role": "groebner_basis_q & solve_poly_system_q over Q"},
     {"id": "math.verified_or_abstain", "domain": "math", "tier": "gate", "role": "solve_math_verified_or_abstain fail-closed gate"},
     # Formal Proving & Artifact Oracles (2 engines)
     {"id": "verify.isl_biabduce", "domain": "verify", "tier": "hot", "role": "ISLBiAbductionEngine zero-FP bug proving"},
     {"id": "verify.artifact_effect", "domain": "verify", "tier": "gate", "role": "PR #7071 true magic-byte / structural content verifier"},
-    # Terminal, Computer Use, NL, Synthesis, Compression, JIT, Unified Model (6 engines)
+    # Terminal, Computer Use, NL, Synthesis, Compression, JIT, Unified Model, Federation (8 engines)
     {"id": "cli.diagnose_and_plan", "domain": "cli", "tier": "hot", "role": "diagnose_cli_error_v2 + refusal planner + byte safety"},
     {"id": "ui.ground_and_polyskill", "domain": "ui", "tier": "hot", "role": "ground_aria_yaml + WebMCP + PolySkill cross-DOM transfer"},
-    {"id": "nl.ccg_3val", "domain": "nl", "tier": "hot", "role": "CCG semantic parser + 3-valued English reasoner"},
+    {"id": "ui.osworld_zero_model", "domain": "ui", "tier": "hot", "role": "osworld_v21_zero_model_policy_v1 a11y + zero-VLM OSWorld policy"},
+    {"id": "nl.ccg_3val", "domain": "nl", "tier": "hot", "role": "CCG/3-valued English reasoner + sound categorical syllogism closure"},
     {"id": "synth.sygus_law_ilp", "domain": "synth", "tier": "hot", "role": "SyGuS/OE + algebraic law discovery + Popper/MaxSynth ILP"},
     {"id": "compress.estitch_fm", "domain": "compress", "tier": "hot", "role": "E-Stitch MDL + Top-DAG + C99 InfiniGram FM-index"},
     {"id": "meta.jit_and_open_model", "domain": "meta", "tier": "fallback", "role": "compile_world_jit + contrastive_oracle + open_model (462 caps/270 eng)"},
+    {"id": "meta.federation_dispatch", "domain": "meta", "tier": "fallback", "role": "unified_hidden_capability_federation_v1 (244 engines / 53 domains)"},
 )
 
 
@@ -12065,6 +12321,46 @@ class UnifiedCapabilityRouter:
         self._world_loop: Optional[UnifiedInteractiveWorldLoop] = None
         self._open_model: Any = None
         self._arc_solver: Any = None
+        self._fast_spine: Any = None
+        self._hybrid_mem_cache: Dict[str, Any] = {}
+        self._osworld_policy: Any = None
+
+    def _get_fast_spine(self) -> Any:
+        if self._fast_spine is None:
+            from canonical.swe_kernel.unified_fast_spine_v1 import UnifiedFastSpine
+
+            self._fast_spine = UnifiedFastSpine()
+        return self._fast_spine
+
+    def _get_or_build_hybrid_mem(self, turns: Sequence[Mapping[str, Any]], cache_key: Optional[str] = None) -> Any:
+        n_t = len(turns)
+        first_id = str(turns[0].get("dia_id", turns[0].get("text", "")[:24])) if n_t else ""
+        last_id = str(turns[-1].get("dia_id", turns[-1].get("text", "")[:24])) if n_t else ""
+        ck = cache_key if cache_key is not None else f"{id(turns)}:{n_t}:{first_id}:{last_id}"
+        cached = self._hybrid_mem_cache.get(ck)
+        if cached is not None:
+            return cached
+        sp = self._get_fast_spine()
+        norm_turns = []
+        for tr in turns:
+            if not isinstance(tr, Mapping):
+                continue
+            sd = str(tr.get("session_date") or tr.get("date") or tr.get("timestamp") or "")
+            if "session_date" in tr and "date" in tr and "timestamp" in tr:
+                norm_turns.append(tr)
+            else:
+                norm_turns.append({
+                    **dict(tr),
+                    "session_date": sd,
+                    "date": sd,
+                    "timestamp": sd,
+                })
+        hm = sp.build_hybrid_memory(norm_turns)
+        if len(self._hybrid_mem_cache) >= 16:
+            oldest = next(iter(self._hybrid_mem_cache))
+            del self._hybrid_mem_cache[oldest]
+        self._hybrid_mem_cache[ck] = hm
+        return hm
 
     def _get_core(self) -> Any:
         if self._core is None:
@@ -12083,10 +12379,28 @@ class UnifiedCapabilityRouter:
         import importlib.util as _iu
 
         has_numpy = _iu.find_spec("numpy") is not None
+        has_sympy = _iu.find_spec("sympy") is not None
+        has_z3 = _iu.find_spec("z3") is not None
+        fed_count = 0
+        fed_domains = 0
+        try:
+            from canonical.runtime import unified_hidden_capability_federation_v1 as _fed
+
+            fc = _fed.catalog_federated_engines()
+            if isinstance(fc, Mapping):
+                fed_count = int(fc.get("count", 0))
+                raw_doms = fc.get("domains", 0)
+                fed_domains = len(raw_doms) if isinstance(raw_doms, (list, tuple, set, dict)) else int(raw_doms or 0)
+        except Exception:
+            pass
         return {
             "router_engines_total": len(UNIFIED_CAPABILITY_CATALOG),
+            "federated_engines_total": fed_count,
+            "federated_domains_total": fed_domains,
             "domains": sorted({e["domain"] for e in UNIFIED_CAPABILITY_CATALOG}),
             "optional_numpy_available": has_numpy,
+            "optional_sympy_available": has_sympy,
+            "optional_z3_available": has_z3,
             "jitrl_total_trials": self._total_trials,
             "jitrl_total_wins": self._total_wins,
             "engines": [
@@ -12134,17 +12448,27 @@ class UnifiedCapabilityRouter:
         has_math = bool(task.get("math") or task.get("polys") or explicit_dom == "math")
         has_artifact = bool((task.get("artifact_path") or task.get("artifact_bytes") is not None) and task.get("expected_kind"))
         has_cli = bool(task.get("stderr") or task.get("cli_goal") or explicit_dom == "cli")
-        has_ui = bool(task.get("dom") is not None or task.get("aria_yaml") or explicit_dom == "ui")
+        has_ui = bool(task.get("dom") is not None or task.get("aria_yaml") or task.get("osworld_state") is not None or task.get("a11y_tree") is not None or explicit_dom == "ui")
         has_nl = bool(task.get("context") is not None and task.get("question") and not has_turns)
         has_synth = bool(task.get("failing_envs") is not None or task.get("points") is not None or task.get("positives") is not None)
         has_compress = bool(task.get("files") or task.get("compress_text") or explicit_dom == "compress")
-        has_jit = bool(task.get("workspace_dir") and not has_repo and not has_source)
+        has_spec = bool(task.get("spec_workspace") or (task.get("greenfield_spec") and task.get("workspace_dir")))
+        has_fed = bool(task.get("federated_engine_mode") or task.get("concept_query"))
+        has_jit = bool(task.get("workspace_dir") and not has_repo and not has_source and not has_spec)
 
         domain = explicit_dom or "unknown"
         if has_artifact:
             domain = "verify"
             signals.append("artifact_content_check")
             selected.append((10.0, "verify.artifact_effect", "verify true magic bytes / structure"))
+        elif has_fed:
+            domain = "meta"
+            signals.append("federated_capability_request")
+            selected.append((10.0, "meta.federation_dispatch", "unified_hidden_capability_federation_v1 (244 engines)"))
+        elif has_spec:
+            domain = "swe"
+            signals.append("greenfield_spec_synthesis")
+            selected.append((10.0, "swe.epistemic_spec_synth", "epistemic_spec_synthesizer_v1 verified spec-to-code"))
         elif has_arc_pairs:
             domain = "arc"
             signals.append(f"arc_grid_pairs:{len(task['train'])}")
@@ -12164,9 +12488,12 @@ class UnifiedCapabilityRouter:
         elif has_repo:
             domain = "swe"
             signals.append("repository_repair")
+            if task.get("failing_output"):
+                selected.append((10.5, "swe.zero_line_arise_localize", "TracebackSignatureZeroLineLocalizer + ARISE slicer"))
             selected.append((10.0, "swe.repair_repo_unified", "multi-file surgical AST splice + neighbor gate"))
             selected.append((8.5, "swe.fast_spine", "UnifiedFastSpine + polyglot JS/TS/Go/C"))
-            selected.append((7.0, "swe.causal_angelic_repo", "causal_angelic_swe_engine_v1 + angelic_cegis"))
+            selected.append((7.5, "swe.polyglot_cegis_ci", "polyglot_build_ci (Rust/Go/TS) + js_cegis + c_asan"))
+            selected.append((7.0, "swe.causal_angelic_repo", "causal_angelic_swe_engine_v1 + multilang JS/C"))
             selected.append((5.0, "meta.jit_and_open_model", "open_model EPISTEMIC fallback (462 caps / 270 eng)"))
         elif has_source and (has_tests or task.get("verify_isl") or task.get("edit_examples") or task.get("donor_pairs") or task.get("oe_envs") or task.get("failing_arg_samples") or explicit_dom in ("swe", "verify")):
             if task.get("verify_isl") and not has_tests:
@@ -12179,8 +12506,9 @@ class UnifiedCapabilityRouter:
                     signals.append("executable_test_oracle")
                     selected.append((10.0, "swe.closed_loop_instant", "fastest O(1) AST boundary/op instant repair"))
                     selected.append((9.2, "swe.angelic_interior", "angelic interior witness repair"))
-                    selected.append((8.5, "swe.site_general_ast", "PR #6933 general AST single-site mutation basis"))
-                    selected.append((8.0, "swe.angelic_oe", "angelic_oe_synthesizer_v1 structural + OE synthesis"))
+                    selected.append((8.8, "swe.site_general_ast", "PR #6933 general AST single-site mutation basis"))
+                    selected.append((8.4, "swe.angelic_oe", "angelic_oe_synthesizer_v1 structural + OE synthesis"))
+                    selected.append((8.1, "swe.cegis_semantic", "cegis_semantic_synthesizer_v1 semantic AST candidates"))
                 if task.get("failing_arg_samples") or task.get("expected_exception"):
                     signals.append("exception_witness_samples")
                     selected.append((9.5, "swe.witness_guard_insert", "PR #7166 missing guard insertion from witness args"))
@@ -12190,6 +12518,8 @@ class UnifiedCapabilityRouter:
                     selected.append((7.5, "swe.blue_pencil_add", "BluePencil + UnifiedAdd + JitRL"))
                 if task.get("demand") or task.get("failing_output"):
                     signals.append("assertion_demand_signal")
+                    selected.append((8.2, "swe.zero_line_arise_localize", "ARISE def-use backward slice + traceback demands"))
+                    selected.append((7.9, "swe.reverse_tomography", "reverse_tomography_algebra output-residual AST backprop"))
                     selected.append((7.8, "swe.assertion_demand", "literal/string demand induction"))
                     selected.append((7.2, "swe.petri_cow_splicer", "backward pytest witness + fp64"))
                 selected.append((6.5, "swe.relation_from_run", "deciding relational AST sites"))
@@ -12202,7 +12532,11 @@ class UnifiedCapabilityRouter:
         elif has_turns:
             domain = "memory"
             signals.append(f"raw_dialogue_turns:{len(task['turns'])}")
-            selected.append((10.0, "mem.verbatim_dialogue", "LongMemOS Stage-A BM25-IDF + bigram + EGTJ recall"))
+            if task.get("fast_bm25_only"):
+                selected.append((10.0, "mem.verbatim_dialogue", "LongMemOS Stage-A BM25-IDF + bigram recall (fast mode)"))
+            else:
+                selected.append((10.0, "mem.hybrid_hdc_qa", "UnifiedFastSpine + hdc_semantic_engine BM25F/PathHD/coref/temporal QA"))
+                selected.append((7.0, "mem.verbatim_dialogue", "LongMemOS Stage-A BM25-IDF + bigram fallback"))
         elif has_math:
             domain = "math"
             if task.get("polys"):
@@ -12210,7 +12544,8 @@ class UnifiedCapabilityRouter:
                 selected.append((10.0, "math.groebner_q", "exact Buchberger Gröbner basis over Q"))
             else:
                 signals.append("symbolic_math_query")
-                selected.append((10.0, "math.exact_cas", "Core.solve_math + zero_weight_nl_cas_v1"))
+                selected.append((10.0, "math.exact_cas", "Core.solve_math + zero_weight_nl_cas_v1 + stdlib gcd/lcm"))
+                selected.append((8.8, "math.hle_exact_cas", "hle_exact_cas_solver_v1 + optional SymPy/Z3"))
                 selected.append((8.0, "math.verified_or_abstain", "fail-closed verified-or-abstain gate"))
         elif has_cli:
             domain = "cli"
@@ -12218,12 +12553,16 @@ class UnifiedCapabilityRouter:
             selected.append((10.0, "cli.diagnose_and_plan", "diagnose_cli_error_v2 + refusal planner"))
         elif has_ui:
             domain = "ui"
-            signals.append("dom_or_aria_grounding")
-            selected.append((10.0, "ui.ground_and_polyskill", "deterministic ARIA/DOM grounding + PolySkill"))
+            if task.get("osworld_state") is not None or task.get("a11y_tree") is not None:
+                signals.append("osworld_zero_model_policy")
+                selected.append((10.0, "ui.osworld_zero_model", "osworld_v21_zero_model_policy_v1 a11y zero-VLM policy"))
+            else:
+                signals.append("dom_or_aria_grounding")
+                selected.append((10.0, "ui.ground_and_polyskill", "deterministic ARIA/DOM grounding + PolySkill"))
         elif has_nl:
             domain = "nl"
             signals.append("english_premise_question")
-            selected.append((10.0, "nl.ccg_3val", "CCG parser + 3-valued logic reasoner"))
+            selected.append((10.0, "nl.ccg_3val", "CCG parser + 3-valued logic reasoner + categorical syllogism"))
         elif has_synth:
             domain = "synth"
             signals.append("inductive_synthesis_spec")
@@ -12244,10 +12583,11 @@ class UnifiedCapabilityRouter:
                 domain = "cli"
                 signals.append("text_classified_cli_error")
                 selected.append((10.0, "cli.diagnose_and_plan", "CLI error signature in free text"))
-            elif any(w in low for w in ("solve ", "differentiate ", "integrate ", "factor ", "determinant", "gcd ", "mod ", "x^", "x**")):
+            elif any(w in low for w in ("solve ", "differentiate ", "integrate ", "factor ", "determinant", "gcd ", "gcd(", "lcm ", "lcm(", "mod ", "x^", "x**")):
                 domain = "math"
                 signals.append("text_classified_math")
                 selected.append((10.0, "math.exact_cas", "symbolic math signature in free text"))
+                selected.append((8.8, "math.hle_exact_cas", "hle_exact_cas_solver_v1 exact symbolic fallback"))
                 selected.append((8.0, "math.verified_or_abstain", "fail-closed math verifier"))
             else:
                 domain = "meta"
@@ -12429,20 +12769,50 @@ class UnifiedCapabilityRouter:
             probe = wl.select_epistemic_probe(init_s, task.get("objects", ()), obj_types=task.get("obj_types"))
             return _done("NEED_EPISTEMIC_PROBE", False, "world.opine_probe", probe)
 
-        # --- Domain: SWE (Repository OR Single-File with Executable Oracle OR Proposal Mode) ---
+        # --- Domain: SWE (Greenfield Spec OR Repository OR Single-File with Executable Oracle) ---
         if dom == "swe":
+            # Case 0: Greenfield spec-to-code synthesis (`epistemic_spec_synthesizer_v1`)
+            if task.get("spec_workspace") or (task.get("greenfield_spec") and task.get("workspace_dir")):
+                engines_tried.append("swe.epistemic_spec_synth")
+                try:
+                    from pathlib import Path as _Psp
+                    from canonical.runtime import epistemic_spec_synthesizer_v1 as _ess
+
+                    ws = _Psp(str(task.get("spec_workspace") or task["workspace_dir"]))
+                    spec_txt = str(task.get("greenfield_spec") or task.get("instruction") or "")
+                    sr_ep = _ess.synthesize_and_verify_spec(ws, spec_txt)
+                    ok_ep = bool(isinstance(sr_ep, Mapping) and (sr_ep.get("pass") or sr_ep.get("solved") or sr_ep.get("verified")))
+                    self.record_outcome("swe.epistemic_spec_synth", ok_ep)
+                    trace.append({"engine": "swe.epistemic_spec_synth", "verified": ok_ep})
+                    return _done("SYNTHESIZED" if ok_ep else "ABSTAINED", ok_ep, "swe.epistemic_spec_synth" if ok_ep else None, sr_ep)
+                except Exception as exc:
+                    trace.append({"engine": "swe.epistemic_spec_synth", "error": type(exc).__name__})
+                    return _done("ABSTAINED", False, None, {"error": type(exc).__name__})
+
             # Case A: Repository-level repair
             if task.get("repo_path"):
                 rp = str(task["repo_path"])
                 instr = str(task.get("instruction", ""))
                 apply_flag = bool(task.get("apply", False))
+                loc_info: Dict[str, Any] = {}
                 for step in plan_info["selected"]:
                     if time.perf_counter() >= deadline:
                         break
                     eid = step["engine"]
                     engines_tried.append(eid)
                     try:
-                        if eid == "swe.repair_repo_unified":
+                        if eid == "swe.zero_line_arise_localize":
+                            from canonical.runtime import wave49_50_structural_ast_repair_and_titan_adjudication_v1 as _w49
+
+                            fo = str(task.get("failing_output", ""))
+                            if fo:
+                                loc_info = _w49.TracebackSignatureZeroLineLocalizerKernel.localize_from_traceback(
+                                    rp, fo, test_file=task.get("test_file")
+                                )
+                                trace.append({"engine": eid, "localized_files": len(loc_info.get("candidates", loc_info.get("files", ()))) if isinstance(loc_info, Mapping) else 0})
+                            else:
+                                trace.append({"engine": eid, "skipped": "no_failing_output"})
+                        elif eid == "swe.repair_repo_unified":
                             r = core.repair_repository_unified(rp, instr, apply_patch=apply_flag, use_neighbor_gate=True)
                             ok = bool(r.get("repaired") and r.get("patched_files"))
                             trace.append({"engine": eid, "repaired": ok})
@@ -12451,15 +12821,52 @@ class UnifiedCapabilityRouter:
                                 return _done("REPAIRED", True, eid, r)
                         elif eid == "swe.fast_spine":
                             from pathlib import Path as _Pfs
-                            from canonical.swe_kernel.unified_fast_spine_v1 import UnifiedFastSpine
 
-                            sp = UnifiedFastSpine()
+                            sp = self._get_fast_spine()
                             r = sp.repair_repo_fast(_Pfs(rp), instr, max_files=4, max_candidates=120, timeout_s=min(2.0, max(0.2, deadline - time.perf_counter())), apply_patch=apply_flag, verify_neighbor_tests=True)
                             ok = bool(r.get("repaired") and r.get("patched_files"))
                             trace.append({"engine": eid, "repaired": ok})
                             self.record_outcome(eid, ok)
                             if ok:
                                 return _done("REPAIRED", True, eid, r)
+                        elif eid == "swe.polyglot_cegis_ci":
+                            from pathlib import Path as _Ppg
+
+                            rp_obj = _Ppg(rp)
+                            ok_pg = False
+                            r_pg: Any = {}
+                            if (rp_obj / "Cargo.toml").exists():
+                                from canonical.swe_kernel import polyglot_build_ci_engine_v1 as _pbc
+
+                                r_pg = _pbc.rust_repair_and_verify(rp_obj, instr)
+                                ok_pg = bool(isinstance(r_pg, Mapping) and (r_pg.get("repaired") or r_pg.get("pass") or r_pg.get("verified")))
+                            elif (rp_obj / "go.mod").exists():
+                                from canonical.swe_kernel import polyglot_build_ci_engine_v1 as _pbc
+
+                                r_pg = _pbc.go_repair_and_verify(rp_obj, instr)
+                                ok_pg = bool(isinstance(r_pg, Mapping) and (r_pg.get("repaired") or r_pg.get("pass") or r_pg.get("verified")))
+                            elif (rp_obj / "tsconfig.json").exists():
+                                from canonical.swe_kernel import polyglot_build_ci_engine_v1 as _pbc
+
+                                r_pg = _pbc.ts_repair_and_verify(rp_obj, instr)
+                                ok_pg = bool(isinstance(r_pg, Mapping) and (r_pg.get("repaired") or r_pg.get("pass") or r_pg.get("verified")))
+                            elif (rp_obj / "package.json").exists() and task.get("test_file"):
+                                from canonical.swe_kernel import js_causal_cegis_repair_v1 as _jsc
+
+                                r_pg = _jsc.repair_js_repo_causal_cegis(rp_obj, str(task["test_file"]), timeout_s=max(2, int(min(15.0, deadline - time.perf_counter()))))
+                                ok_pg = bool(isinstance(r_pg, Mapping) and (r_pg.get("repaired") or r_pg.get("solved")))
+                            elif task.get("c_sources"):
+                                from canonical.swe_kernel import c_asan_cegis_repair_v1 as _cac
+
+                                r_pg = _cac.repair_c_repo_asan_cegis(rp_obj, list(task["c_sources"]), timeout_s=max(2, int(min(15.0, deadline - time.perf_counter()))))
+                                ok_pg = bool(isinstance(r_pg, Mapping) and (r_pg.get("repaired") or r_pg.get("solved")))
+                            else:
+                                trace.append({"engine": eid, "skipped": "no_rust_go_ts_js_c_target"})
+                                continue
+                            trace.append({"engine": eid, "repaired": ok_pg})
+                            self.record_outcome(eid, ok_pg)
+                            if ok_pg:
+                                return _done("REPAIRED", True, eid, r_pg)
                         elif eid == "swe.causal_angelic_repo":
                             from pathlib import Path as _Pca
 
@@ -12631,6 +13038,69 @@ class UnifiedCapabilityRouter:
                             collected_proposals.append({"origin": f"angelic_oe:{tag}", "line": ln_no, "patched_source": p_src})
                         trace.append({"engine": eid, "generated": len(ap)})
                         self.record_outcome(eid, False)
+                    elif eid == "swe.cegis_semantic":
+                        from canonical.swe_kernel import cegis_semantic_synthesizer_v1 as _css
+
+                        lns = fault_lines or list(range(1, min(len(src.splitlines()), 48) + 1))
+                        hint = str(task.get("failing_output", ""))[-400:]
+                        cc = _css.generate_semantic_python_candidates(
+                            src, lns[:20], failure_hint=hint, max_candidates=int(task.get("max_cegis_candidates", 96))
+                        )
+                        for tag, ln_no, p_src in cc:
+                            if time.perf_counter() >= deadline:
+                                break
+                            if has_oracle and _verify_src(p_src):
+                                trace.append({"engine": eid, "matched": tag, "line": ln_no})
+                                self.record_outcome(eid, True)
+                                return _done("REPAIRED", True, eid, {"patched_source": p_src, "repair_mode": f"cegis_semantic:{tag}", "line": ln_no, "candidates_checked": cands_checked})
+                            collected_proposals.append({"origin": f"cegis_semantic:{tag}", "line": ln_no, "patched_source": p_src})
+                        trace.append({"engine": eid, "generated": len(cc)})
+                        self.record_outcome(eid, False)
+                    elif eid == "swe.zero_line_arise_localize":
+                        from canonical.runtime import wave49_50_structural_ast_repair_and_titan_adjudication_v1 as _w49
+                        from canonical.runtime import wave51_52_sliced_structural_swe_and_stranded_treasury_v1 as _w51
+
+                        fo = str(task.get("failing_output", ""))
+                        demands = _w49.TracebackSignatureZeroLineLocalizerKernel.parse_failure_demands(fo) if fo else []
+                        added_sl = 0
+                        fn_nm = str(task.get("function_name") or "")
+                        if not fn_nm and fault_lines:
+                            import ast as _ast_sl
+
+                            try:
+                                _tr_sl = _ast_sl.parse(src)
+                                for _nd_sl in _ast_sl.walk(_tr_sl):
+                                    if isinstance(_nd_sl, _ast_sl.FunctionDef):
+                                        if _nd_sl.lineno <= fault_lines[0] <= (_nd_sl.end_lineno or _nd_sl.lineno):
+                                            fn_nm = _nd_sl.name
+                                            break
+                            except SyntaxError:
+                                pass
+                        if fn_nm and fault_lines:
+                            sl = _w51.AriseDefUseSlicerKernel.get_dataflow_slice(src, fn_nm, seed_line=fault_lines[0], direction="backward")
+                            for sl_ln in (sl.get("slice_lines", ()) if isinstance(sl, Mapping) else ())[:8]:
+                                if isinstance(sl_ln, int) and sl_ln not in fault_lines:
+                                    fault_lines.append(sl_ln)
+                                    added_sl += 1
+                        trace.append({"engine": eid, "demands": len(demands), "slice_added": added_sl})
+                    elif eid == "swe.reverse_tomography":
+                        from canonical.swe_kernel import reverse_tomography_algebra_v1 as _rta
+
+                        dm = task.get("demand") if isinstance(task.get("demand"), Mapping) else {}
+                        fo = str(task.get("failing_output", ""))
+                        resid = _rta.extract_output_residual(fo, actual_val=dm.get("actual"), expected_val=dm.get("expected"))
+                        ranked_lns = [{"line": int(ln_x), "score": 1.0} for ln_x in (fault_lines or list(range(1, min(len(src.splitlines()), 24) + 1)))[:10]]
+                        r_patches = _rta.backpropagate_ast_repairs(src, ranked_lns, resid, max_patches=24)
+                        for tag, ln_no, p_src in r_patches:
+                            if time.perf_counter() >= deadline:
+                                break
+                            if has_oracle and _verify_src(p_src):
+                                trace.append({"engine": eid, "matched": tag, "line": ln_no})
+                                self.record_outcome(eid, True)
+                                return _done("REPAIRED", True, eid, {"patched_source": p_src, "repair_mode": f"reverse_tomography:{tag}", "line": ln_no, "candidates_checked": cands_checked})
+                            collected_proposals.append({"origin": f"reverse_tomography:{tag}", "line": ln_no, "patched_source": p_src})
+                        trace.append({"engine": eid, "generated": len(r_patches)})
+                        self.record_outcome(eid, False)
                     elif eid == "swe.bipartite_getafix":
                         bank = BipartiteGetafixEditBank()
                         pairs = list(task.get("edit_examples", ())) + list(task.get("donor_pairs", ()))
@@ -12773,14 +13243,54 @@ class UnifiedCapabilityRouter:
                     trace.append({"engine": eid, "error": type(exc).__name__})
             return _done("ABSTAINED", False, None, {"candidates_checked": cands_checked, "proposals_count": len(collected_proposals)})
 
-        # --- Domain: MEMORY (structured incremental OR raw dialogue verbatim recall) ---
+        # --- Domain: MEMORY (structured incremental OR hybrid HDC/BM25F/temporal dialogue QA) ---
         if dom == "memory":
             if task.get("turns") is not None:
+                turns_seq = task["turns"]
+                q_mem = str(task.get("question", ""))
+                tk_mem = int(task.get("top_k", 10))
+                if not task.get("fast_bm25_only"):
+                    engines_tried.append("mem.hybrid_hdc_qa")
+                    try:
+                        hm = self._get_or_build_hybrid_mem(turns_seq, cache_key=task.get("cache_key"))
+                        sp = self._get_fast_spine()
+                        ab_thr = float(task.get("abstain_threshold", 0.22))
+                        qa_out = sp.answer_hybrid_memory(hm, q_mem, top_k=tk_mem, abstain_threshold=ab_thr)
+                        dia_ids = [str(x) for x in (qa_out.get("dia_ids") or ())]
+                        by_id = {str(t.get("dia_id", "")): t for t in turns_seq if isinstance(t, Mapping) and t.get("dia_id") is not None}
+                        hits_out = []
+                        for rank_i, did in enumerate(dia_ids[:tk_mem]):
+                            tr_m = by_id.get(did)
+                            if tr_m is not None:
+                                hits_out.append({
+                                    "rank": rank_i + 1,
+                                    "dia_id": did,
+                                    "speaker": str(tr_m.get("speaker", "")),
+                                    "timestamp": str(tr_m.get("session_date") or tr_m.get("date") or tr_m.get("timestamp") or ""),
+                                    "text": str(tr_m.get("text", "")),
+                                })
+                        ans_txt = str(qa_out.get("answer") or "")
+                        is_abst = bool(qa_out.get("abstained"))
+                        payload = {
+                            **dict(qa_out),
+                            "dia_ids": dia_ids,
+                            "hits": hits_out,
+                            "best_text": ans_txt or (hits_out[0]["text"] if hits_out else ""),
+                            "weights": 0,
+                        }
+                        ok_h = bool(hits_out or (ans_txt and not is_abst))
+                        self.record_outcome("mem.hybrid_hdc_qa", ok_h and not is_abst)
+                        trace.append({"engine": "mem.hybrid_hdc_qa", "hits": len(hits_out), "abstained": is_abst, "confidence": round(float(qa_out.get("confidence", 0.0)), 3)})
+                        if is_abst and not hits_out:
+                            return _done("ABSTAINED", False, None, payload)
+                        return _done("ABSTAINED" if is_abst else "RETRIEVED", not is_abst, "mem.hybrid_hdc_qa" if not is_abst else None, payload)
+                    except Exception as exc:
+                        trace.append({"engine": "mem.hybrid_hdc_qa", "error": type(exc).__name__})
                 engines_tried.append("mem.verbatim_dialogue")
                 vr = retrieve_verbatim_dialogue_evidence(
-                    task["turns"],
-                    str(task.get("question", "")),
-                    top_k=int(task.get("top_k", 10)),
+                    turns_seq,
+                    q_mem,
+                    top_k=tk_mem,
                     use_egtj=bool(task.get("use_egtj", True)),
                 )
                 ok = bool(vr["hits"])
@@ -12813,6 +13323,8 @@ class UnifiedCapabilityRouter:
             if isinstance(val, Mapping):
                 val = val.get("answer")
             if val is None:
+                val = _bb_eval_gcd_lcm(q_str)
+            if val is None:
                 try:
                     from canonical.runtime import zero_weight_nl_cas_v1 as _nlcas
 
@@ -12824,6 +13336,38 @@ class UnifiedCapabilityRouter:
                 trace.append({"engine": "math.exact_cas", "answer": str(val)[:60]})
                 return _done("SOLVED", True, "math.exact_cas", val)
             self.record_outcome("math.exact_cas", False)
+            trace.append({"engine": "math.exact_cas", "solved": False})
+            engines_tried.append("math.hle_exact_cas")
+            hle_ans: Any = None
+            try:
+                from canonical.runtime import hle_exact_cas_solver_v1 as _hcas
+
+                hr = _hcas.propose(task_id=str(task.get("task_id", "router")), question=q_str)
+                if isinstance(hr, Mapping) and hr.get("answer") is not None and str(hr.get("status", "")).upper() not in ("ABSTAIN", "ABSTAINED", "NONE", "REFUSED"):
+                    if hr.get("verified", True) and str(hr.get("answer")).strip():
+                        hle_ans = hr.get("answer")
+            except Exception as exc:
+                trace.append({"engine": "math.hle_exact_cas", "error": type(exc).__name__})
+                hle_ans = None
+            if hle_ans is None:
+                try:
+                    import importlib.util as _iu_m
+
+                    if _iu_m.find_spec("sympy") is not None:
+                        from canonical.runtime import formal_stem_prover_organ_v1 as _fsp
+
+                        fr = _fsp.solve_sympy_query(q_str)
+                        if isinstance(fr, Mapping) and fr.get("ok") and fr.get("answer") is not None:
+                            hle_ans = fr.get("answer")
+                except Exception:
+                    pass
+            if hle_ans is not None:
+                self.record_outcome("math.hle_exact_cas", True)
+                trace.append({"engine": "math.hle_exact_cas", "answer": str(hle_ans)[:60]})
+                return _done("SOLVED", True, "math.hle_exact_cas", hle_ans)
+            if not any(t.get("engine") == "math.hle_exact_cas" for t in trace):
+                trace.append({"engine": "math.hle_exact_cas", "solved": False})
+            self.record_outcome("math.hle_exact_cas", False)
             engines_tried.append("math.verified_or_abstain")
             va = core.solve_math_verified_or_abstain(q_str)
             ok_va = bool(isinstance(va, Mapping) and va.get("answer") is not None and not va.get("abstained"))
@@ -12843,6 +13387,27 @@ class UnifiedCapabilityRouter:
 
         # --- Domain: UI / Computer Use ---
         if dom == "ui":
+            if task.get("osworld_state") is not None or task.get("a11y_tree") is not None:
+                engines_tried.append("ui.osworld_zero_model")
+                try:
+                    from canonical.runtime import osworld_v21_zero_model_policy_v1 as _osw
+
+                    if task.get("osworld_state") is not None:
+                        if self._osworld_policy is None:
+                            self._osworld_policy = _osw.ZeroModelOSWorldPolicy()
+                        act = self._osworld_policy(task["osworld_state"])
+                        ok_o = bool(act and (not isinstance(act, Mapping) or act.get("action") is not None or act.get("action_type") is not None))
+                        self.record_outcome("ui.osworld_zero_model", ok_o)
+                        trace.append({"engine": "ui.osworld_zero_model", "mode": "policy", "ok": ok_o})
+                        return _done("GROUNDED" if ok_o else "ABSTAINED", ok_o, "ui.osworld_zero_model" if ok_o else None, dict(act) if isinstance(act, Mapping) else act)
+                    nodes = _osw.parse_a11y_nodes(task["a11y_tree"])
+                    ok_n = bool(nodes)
+                    self.record_outcome("ui.osworld_zero_model", ok_n)
+                    trace.append({"engine": "ui.osworld_zero_model", "mode": "parse_a11y", "nodes": len(nodes)})
+                    return _done("GROUNDED" if ok_n else "ABSTAINED", ok_n, "ui.osworld_zero_model" if ok_n else None, {"nodes": nodes})
+                except Exception as exc:
+                    trace.append({"engine": "ui.osworld_zero_model", "error": type(exc).__name__})
+                    return _done("ABSTAINED", False, None, {"error": type(exc).__name__})
             engines_tried.append("ui.ground_and_polyskill")
             if task.get("aria_yaml"):
                 gr = core.ground_aria_yaml(str(task["aria_yaml"]), str(task.get("instruction", "")))
@@ -12861,9 +13426,14 @@ class UnifiedCapabilityRouter:
             ans = core.reason_english_3val(ctx_s, q_s) if task.get("three_valued", True) else core.reason_english(ctx_s, q_s)
             if ans is None and task.get("allow_2val_fallback", False):
                 ans = core.reason_english(ctx_s, q_s)
+            mode_nl = "ccg_3val"
+            if ans is None:
+                ans = _bb_reason_syllogism(ctx_s, q_s)
+                if ans is not None:
+                    mode_nl = "categorical_syllogism"
             ok = ans is not None
             self.record_outcome("nl.ccg_3val", ok)
-            trace.append({"engine": "nl.ccg_3val", "answer": repr(ans)[:40]})
+            trace.append({"engine": "nl.ccg_3val", "mode": mode_nl, "answer": repr(ans)[:40]})
             return _done("ANSWERED" if ok else "ABSTAINED", ok, "nl.ccg_3val" if ok else None, ans)
 
         # --- Domain: SYNTH ---
@@ -12896,7 +13466,31 @@ class UnifiedCapabilityRouter:
             trace.append({"engine": "compress.estitch_fm", "ok": True})
             return _done("COMPRESSED", True, "compress.estitch_fm", cr)
 
-        # --- Domain: META (Futamura I compile_world_jit / open_model 462-cap registry) ---
+        # --- Domain: META (Federation 244 engines / Futamura I compile_world_jit / open_model 462-cap) ---
+        if task.get("federated_engine_mode") or task.get("concept_query"):
+            engines_tried.append("meta.federation_dispatch")
+            try:
+                from canonical.runtime import unified_hidden_capability_federation_v1 as _fed
+
+                if task.get("federated_engine_mode"):
+                    fr = _fed.run_federated_engine(
+                        str(task["federated_engine_mode"]),
+                        task.get("federated_inputs"),
+                        goal=str(task.get("instruction") or task.get("goal") or ""),
+                    )
+                    ok_f = bool(isinstance(fr, Mapping) and (fr.get("ok") or fr.get("pass") or fr.get("status") in ("PASS", "OK", "SOLVED")))
+                    self.record_outcome("meta.federation_dispatch", ok_f)
+                    trace.append({"engine": "meta.federation_dispatch", "mode": str(task["federated_engine_mode"]), "ok": ok_f})
+                    return _done("SOLVED" if ok_f else "ABSTAINED", ok_f, "meta.federation_dispatch" if ok_f else None, fr)
+                cr_f = _fed.resolve_cross_disciplinary_concept(str(task["concept_query"]), top_k=int(task.get("top_k", 5)))
+                hits_f = cr_f.get("matches") or cr_f.get("results") or cr_f.get("hits") or () if isinstance(cr_f, Mapping) else ()
+                ok_cf = bool(hits_f)
+                self.record_outcome("meta.federation_dispatch", ok_cf)
+                trace.append({"engine": "meta.federation_dispatch", "mode": "concept_resolve", "hits": len(hits_f)})
+                return _done("RESOLVED" if ok_cf else "ABSTAINED", ok_cf, "meta.federation_dispatch" if ok_cf else None, cr_f)
+            except Exception as exc:
+                trace.append({"engine": "meta.federation_dispatch", "error": type(exc).__name__})
+                return _done("ABSTAINED", False, None, {"error": type(exc).__name__})
         engines_tried.append("meta.jit_and_open_model")
         if task.get("workspace_dir"):
             jr = compile_world_jit(
