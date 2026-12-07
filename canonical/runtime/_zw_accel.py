@@ -5849,5 +5849,296 @@ def ecosearch_min_cost_partition_fast(
     return [best_by_sig[h] for h in order], False
 
 
+def fm_build_index_fast(
+    text: bytes,
+    *,
+    stride: int = 64,
+) -> Tuple[bytes, int, List[int], List[int], List[int], bool]:
+    """Phase AV5a: Build raw UTF-8 FM-index `(bwt, primary, c256, occ_flat, sa, used_c99)`."""
+    n = len(text)
+    m = n + 1
+    stride = max(16, int(stride))
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn_sa = getattr(lib, "fm_build_sa_bwt_u8", None)
+            fn_ck = getattr(lib, "fm_build_checkpoints_u8", None)
+            if fn_sa is not None and fn_ck is not None:
+                if fn_sa.restype is not ctypes.c_int32:
+                    fn_sa.argtypes = [
+                        ctypes.c_char_p,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn_sa.restype = ctypes.c_int32
+                if fn_ck.restype is not ctypes.c_int32:
+                    fn_ck.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn_ck.restype = ctypes.c_int32
+                c_sa = (ctypes.c_int32 * m)()
+                c_bwt = (ctypes.c_uint8 * m)()
+                c_prim = ctypes.c_int32(0)
+                rc = int(fn_sa(text, n, c_sa, c_bwt, ctypes.byref(c_prim)))
+                if rc == m:
+                    n_chk = (m // stride) + 1
+                    c_c256 = (ctypes.c_int32 * 256)()
+                    c_occ = (ctypes.c_int32 * (n_chk * 256))()
+                    rc2 = int(fn_ck(c_bwt, m, int(c_prim.value), stride, c_c256, c_occ))
+                    if rc2 > 0:
+                        return (
+                            bytes(c_bwt),
+                            int(c_prim.value),
+                            [int(c_c256[i]) for i in range(256)],
+                            [int(c_occ[i]) for i in range(rc2 * 256)],
+                            [int(c_sa[i]) for i in range(m)],
+                            True,
+                        )
+        except Exception:
+            pass
+    # Pure-Python exact fallback
+    sa = sorted(range(m), key=lambda i: text[i:])
+    bwt_ba = bytearray(m)
+    primary = 0
+    for i, pos in enumerate(sa):
+        if pos == 0:
+            bwt_ba[i] = 0
+            primary = i
+        else:
+            bwt_ba[i] = text[pos - 1]
+    counts = [0] * 256
+    occ: List[int] = []
+    for i in range(m):
+        if i % stride == 0:
+            occ.extend(counts)
+        if i != primary:
+            counts[bwt_ba[i]] += 1
+    if m % stride == 0:
+        occ.extend(counts)
+    c256 = [0] * 256
+    acc = 1
+    for c in range(256):
+        c256[c] = acc
+        acc += counts[c]
+    return bytes(bwt_ba), primary, c256, occ, sa, False
+
+
+def fm_backward_search_fast(
+    bwt: bytes,
+    primary: int,
+    c256_buf: Any,
+    occ_buf: Any,
+    stride: int,
+    pattern: bytes,
+) -> Tuple[int, int, int, bool]:
+    """Phase AV5a: Exact `O(|pattern| * stride)` FM-index backward search `(count, lo, hi, used_c99)`."""
+    m = len(bwt)
+    if m <= 0:
+        return 0, 0, 0, False
+    lib = get_c_accel()
+    if lib is not None and isinstance(c256_buf, ctypes.Array) and isinstance(occ_buf, ctypes.Array):
+        try:
+            fn = getattr(lib, "fm_backward_search_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                cb = (ctypes.c_uint8 * m).from_buffer_copy(bwt) if isinstance(bwt, bytes) else bwt
+                cp = (ctypes.c_uint8 * max(1, len(pattern))).from_buffer_copy(pattern if pattern else b"\x00")
+                lo = ctypes.c_int32(0)
+                hi = ctypes.c_int32(0)
+                cnt = int(fn(cb, m, primary, c256_buf, occ_buf, stride, cp, len(pattern), ctypes.byref(lo), ctypes.byref(hi)))
+                if cnt >= 0:
+                    return cnt, int(lo.value), int(hi.value), True
+        except Exception:
+            pass
+    lo_i, hi_i = 0, m
+    for sym in reversed(pattern):
+        b_lo = lo_i // stride
+        o_lo = occ_buf[b_lo * 256 + sym]
+        for idx in range(b_lo * stride, lo_i):
+            if idx != primary and bwt[idx] == sym:
+                o_lo += 1
+        b_hi = hi_i // stride
+        o_hi = occ_buf[b_hi * 256 + sym]
+        for idx in range(b_hi * stride, hi_i):
+            if idx != primary and bwt[idx] == sym:
+                o_hi += 1
+        lo_i = int(c256_buf[sym]) + int(o_lo)
+        hi_i = int(c256_buf[sym]) + int(o_hi)
+        if lo_i >= hi_i:
+            return 0, lo_i, lo_i, False
+    return hi_i - lo_i, lo_i, hi_i, False
+
+
+def fm_backward_search_cbuf_fast(
+    bwt_cbuf: Any,
+    m: int,
+    primary: int,
+    c256_cbuf: Any,
+    occ_cbuf: Any,
+    stride: int,
+    pattern: bytes,
+    *,
+    want_hist: bool = False,
+) -> Tuple[int, int, int, Optional[List[int]], bool]:
+    """Zero-copy C99 FM-index backward search (+ optional 256-byte histogram in `bwt[lo:hi]`)."""
+    lib = get_c_accel()
+    if lib is not None and bwt_cbuf is not None and c256_cbuf is not None and occ_cbuf is not None:
+        try:
+            fn = getattr(lib, "fm_backward_search_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                cp = (ctypes.c_uint8 * max(1, len(pattern))).from_buffer_copy(pattern if pattern else b"\x00")
+                lo = ctypes.c_int32(0)
+                hi = ctypes.c_int32(0)
+                cnt = int(fn(bwt_cbuf, m, primary, c256_cbuf, occ_cbuf, stride, cp, len(pattern), ctypes.byref(lo), ctypes.byref(hi)))
+                if cnt >= 0:
+                    hist: Optional[List[int]] = None
+                    if want_hist and cnt > 0:
+                        fnh = getattr(lib, "fm_range_hist_u8", None)
+                        if fnh is not None:
+                            if fnh.restype is not ctypes.c_int32:
+                                fnh.argtypes = [
+                                    ctypes.POINTER(ctypes.c_uint8),
+                                    ctypes.c_int32,
+                                    ctypes.c_int32,
+                                    ctypes.POINTER(ctypes.c_int32),
+                                    ctypes.c_int32,
+                                    ctypes.c_int32,
+                                    ctypes.c_int32,
+                                    ctypes.POINTER(ctypes.c_int32),
+                                ]
+                                fnh.restype = ctypes.c_int32
+                            ch = (ctypes.c_int32 * 256)()
+                            fnh(bwt_cbuf, m, primary, occ_cbuf, stride, int(lo.value), int(hi.value), ch)
+                            hist = [int(ch[c]) for c in range(256)]
+                    return cnt, int(lo.value), int(hi.value), hist, True
+        except Exception:
+            pass
+    return 0, 0, 0, None, False
+
+
+def cmix_adaptive_mix_fast(
+    data: bytes,
+    *,
+    eval_start: int = 0,
+    max_order: int = 6,
+    table_bits: int = 14,
+    want_next_probs: bool = False,
+) -> Dict[str, Any]:
+    """Phase AV5b: Pure 0-weight C99 online adaptive multi-order + match byte mixer."""
+    n = len(data)
+    if n <= 0:
+        return {
+            "total_bits": 0.0,
+            "bpb": 0.0,
+            "eval_bytes": 0,
+            "compression_ratio": 1.0,
+            "order_weights": [],
+            "next_probs": [],
+            "used_c99": False,
+            "weights": 0,
+        }
+    mo = max(1, min(8, int(max_order)))
+    tb = max(10, min(18, int(table_bits)))
+    es = max(0, min(n, int(eval_start)))
+    eval_bytes = max(0, n - es)
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "cmix_adaptive_mix_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_double),
+                        ctypes.POINTER(ctypes.c_double),
+                        ctypes.POINTER(ctypes.c_double),
+                    ]
+                    fn.restype = ctypes.c_int32
+                cd = (ctypes.c_uint8 * n).from_buffer_copy(data)
+                out_b = ctypes.c_double(0.0)
+                nm = mo + 2
+                ow = (ctypes.c_double * nm)()
+                np256 = (ctypes.c_double * 256)() if want_next_probs else None
+                rc = int(fn(cd, n, es, mo, tb, ctypes.byref(out_b), ow, np256 if np256 is not None else ctypes.POINTER(ctypes.c_double)()))
+                if rc == nm:
+                    tbits = float(out_b.value)
+                    bpb = (tbits / eval_bytes) if eval_bytes > 0 else 0.0
+                    crat = (8.0 / bpb) if bpb > 1e-9 else 1.0
+                    return {
+                        "total_bits": round(tbits, 4),
+                        "bpb": round(bpb, 5),
+                        "eval_bytes": eval_bytes,
+                        "compression_ratio": round(crat, 4),
+                        "order_weights": [round(float(ow[i]), 5) for i in range(nm)],
+                        "next_probs": [float(np256[i]) for i in range(256)] if np256 is not None else [],
+                        "used_c99": True,
+                        "weights": 0,
+                    }
+        except Exception:
+            pass
+    # Pure-Python order-0 fallback
+    import math as _m
+
+    cnts = [0] * 256
+    tot = 0
+    tbits = 0.0
+    for i, b in enumerate(data):
+        p = (cnts[b] + 0.5) / (tot + 128.0)
+        if i >= es:
+            tbits += -_m.log2(p)
+        cnts[b] += 1
+        tot += 1
+    bpb = (tbits / eval_bytes) if eval_bytes > 0 else 0.0
+    return {
+        "total_bits": round(tbits, 4),
+        "bpb": round(bpb, 5),
+        "eval_bytes": eval_bytes,
+        "compression_ratio": round((8.0 / bpb) if bpb > 1e-9 else 1.0, 4),
+        "order_weights": [1.0],
+        "next_probs": [(cnts[c] + 0.5) / (tot + 128.0) for c in range(256)] if want_next_probs else [],
+        "used_c99": False,
+        "weights": 0,
+    }
+
+
+
 
 

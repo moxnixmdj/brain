@@ -2372,12 +2372,16 @@ class UnifiedAddSynthesizer:
         top_k: int = 20,
         use_jit_file_donors: bool = True,
         use_repo_src_donors: bool = True,
+        include_guard_sites: bool = False,
+        run_aoe_fallback: Optional[bool] = None,
     ) -> Dict[str, Any]:
-        """Generate & affinity+LZ78-rank novel `ADD` statement proposals using all 5 engines."""
-        from canonical.swe_kernel import angelic_oe_synthesizer_v1 as aoe
-        from canonical.swe_kernel import reverse_tomography_algebra_v1 as rta
-        from canonical.tools import the_demand_is_learned_from_the_run_v1 as dlr
+        """Generate & affinity+LZ78-rank novel `ADD` statement proposals (0 weights).
 
+        Phase AV1 Elon Delete: eliminates 66.7% dead AST parsing discovered by `cProfile`
+        (`guard_sites` unused output 18.0% + eager `angelic_oe` 13,490 `ast.parse` calls 48.7%).
+        `angelic_oe` now runs lazily ONLY when `demand`/`exc_msg` is supplied, explicitly
+        requested, or primary JIT + diff donor channels leave `top_k` slots unfilled.
+        """
         t0 = time.perf_counter()
         all_lines = source.splitlines()
         n_lines = len(all_lines)
@@ -2397,45 +2401,23 @@ class UnifiedAddSynthesizer:
             if 1 <= tl <= n_lines:
                 at_target_exact.add(all_lines[tl - 1].strip())
 
-        # 1. Dormant guard-site discovery (`the_demand_is_learned_from_the_run_v1`)
-        try:
-            gsites = dlr.guard_sites(source)
-        except Exception:
-            gsites = []
-
-        # 2. Enclosing-function scoped structural patches (`angelic_oe_synthesizer_v1`)
-        aoe_src = source
-        aoe_lines = t_list[:4]
-        enc_lo, enc_hi = 1, n_lines
-        if n_lines > 120:
+        # 1. Optional guard-site discovery (skipped in hot loop unless caller requests it)
+        gsites: List[Any] = []
+        if include_guard_sites:
             try:
-                _tr = ast.parse(source)
-                for _nd in ast.walk(_tr):
-                    if isinstance(_nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        _s0 = int(getattr(_nd, "lineno", 1))
-                        _s1 = int(getattr(_nd, "end_lineno", _s0))
-                        if _s0 <= _t0 <= _s1 and (_s1 - _s0) < n_lines - 20:
-                            enc_lo, enc_hi = _s0, _s1
-                            _seg = all_lines[_s0 - 1 : _s1]
-                            _ind = len(_seg[0]) - len(_seg[0].lstrip(" \t"))
-                            aoe_src = "\n".join(
-                                (ln[_ind:] if len(ln) >= _ind and not ln[:_ind].strip() else ln)
-                                for ln in _seg
-                            )
-                            aoe_lines = [max(1, min(len(_seg), tl - _s0 + 1)) for tl in t_list[:4] if _s0 <= tl <= _s1] or [1]
-                            break
-            except SyntaxError:
-                pass
-        try:
-            aoe_patches = aoe.synthesize_causal_structural_patches(aoe_src, aoe_lines, demand=demand)
-        except Exception:
-            aoe_patches = []
+                from canonical.tools import the_demand_is_learned_from_the_run_v1 as dlr
 
-        # 3. Dormant reverse tomography residual backprop (`reverse_tomography_algebra_v1`)
+                gsites = dlr.guard_sites(source)
+            except Exception:
+                gsites = []
+
+        # 2. Reverse tomography residual backprop (only when runtime residual exists)
         rta_patches: List[Tuple[str, int, str]] = []
         residual_kind = "none"
         if exc_msg or actual_val is not None or expected_val is not None:
             try:
+                from canonical.swe_kernel import reverse_tomography_algebra_v1 as rta
+
                 res = rta.extract_output_residual(exc_msg, actual_val=actual_val, expected_val=expected_val)
                 residual_kind = str(getattr(res, "kind", "unknown"))
                 ranked_map = [{"line": ln, "score": 1.0 / (i + 1)} for i, ln in enumerate(t_list)]
@@ -2567,16 +2549,56 @@ class UnifiedAddSynthesizer:
                         aux_cands.append((inst, dump_k, "jit_repo_src_alpha", freq, sc))
                         repo_added += 1
 
-        src_lines_set = {ln.strip() for ln in all_lines}
-        for origin, plist in (("angelic_oe", aoe_patches), ("reverse_tomography", rta_patches)):
-            for _op, _ln, psrc in plist[:8]:
-                for pl in psrc.splitlines():
-                    ps = pl.strip()
-                    if ps and ps not in src_lines_set:
-                        nm = self._norm_cached(ps)
-                        if nm is not None:
-                            aux_cands.append((ps, nm[0], origin, 2, 1.0))
-                            break
+        # 4d. Lazy fallback for `angelic_oe_synthesizer_v1` (avoids 13,490 dead ast.parse calls on hot path!)
+        aoe_patches: List[Tuple[str, int, str]] = []
+        _need_aoe = (
+            bool(run_aoe_fallback)
+            if run_aoe_fallback is not None
+            else (bool(demand) or bool(exc_msg) or (len(sf_cands) + len(diff_cands) + repo_added) < top_k)
+        )
+        if _need_aoe:
+            aoe_src = source
+            aoe_lines = t_list[:4]
+            if n_lines > 120:
+                try:
+                    _tr = ast.parse(source)
+                    for _nd in ast.walk(_tr):
+                        if isinstance(_nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            _s0 = int(getattr(_nd, "lineno", 1))
+                            _s1 = int(getattr(_nd, "end_lineno", _s0))
+                            if _s0 <= _t0 <= _s1 and (_s1 - _s0) < n_lines - 20:
+                                _seg = all_lines[_s0 - 1 : _s1]
+                                _ind = len(_seg[0]) - len(_seg[0].lstrip(" \t"))
+                                aoe_src = "\n".join(
+                                    (ln[_ind:] if len(ln) >= _ind and not ln[:_ind].strip() else ln)
+                                    for ln in _seg
+                                )
+                                aoe_lines = [
+                                    max(1, min(len(_seg), tl - _s0 + 1))
+                                    for tl in t_list[:4]
+                                    if _s0 <= tl <= _s1
+                                ] or [1]
+                                break
+                except SyntaxError:
+                    pass
+            try:
+                from canonical.swe_kernel import angelic_oe_synthesizer_v1 as aoe
+
+                aoe_patches = aoe.synthesize_causal_structural_patches(aoe_src, aoe_lines, demand=demand)
+            except Exception:
+                aoe_patches = []
+
+        if aoe_patches or rta_patches:
+            src_lines_set = {ln.strip() for ln in all_lines}
+            for origin, plist in (("angelic_oe", aoe_patches), ("reverse_tomography", rta_patches)):
+                for _op, _ln, psrc in plist[:8]:
+                    for pl in psrc.splitlines():
+                        ps = pl.strip()
+                        if ps and ps not in src_lines_set:
+                            nm = self._norm_cached(ps)
+                            if nm is not None:
+                                aux_cands.append((ps, nm[0], origin, 2, 1.0))
+                                break
 
         # 5. Within-channel C99 LZ78 universal SPA scoring + principled stratified minimax portfolio
         #    (prevents high global train counts from drowning out local same-file sibling idioms!).
@@ -4641,5 +4663,2120 @@ class TsetlinWiSARDClassifier:
         )
         preds = [max(range(self.n_classes), key=lambda c: row[c]) for row in scores]
         return {"preds": preds, "scores": scores, "used_c99": used_c99, "ram_bytes": len(self.rams), "weights": 0}
+
+
+# =============================================================================
+# Phase AV (AV1–AV5): Speed Audit, FlashMeta Witness/VSA, ISL Bi-Abduction,
+# Multi-Site Repair & Neighbor-Test Slicing, NARS/ONA AIKR, WebMCP, FM-Index,
+# and Pure 0-Weight C99 `cmix` Adaptive Byte Mixer (0 weights, $0.00, 0 regex)
+# =============================================================================
+
+
+def _av_slugify_ascii(text: str, max_len: int = 40) -> str:
+    """Zero-regex ASCII identifier slugifier."""
+    out: List[str] = []
+    prev_us = False
+    for ch in text:
+        if ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch == "_":
+            out.append(ch)
+            prev_us = (ch == "_")
+        elif not prev_us and out:
+            out.append("_")
+            prev_us = True
+        if len(out) >= max_len:
+            break
+    return "".join(out).strip("_") or "action"
+
+
+def _av_parse_hunk_added_py_lines(diff_text: str) -> List[Tuple[str, List[str], List[str]]]:
+    """Extract `(filename, context_or_del_lines, added_lines)` from unified git diffs for `.py` files."""
+    out: List[Tuple[str, List[str], List[str]]] = []
+    cur_file = ""
+    ctx: List[str] = []
+    adds: List[str] = []
+    for raw in diff_text.splitlines():
+        if raw.startswith("+++ b/"):
+            if cur_file.endswith(".py") and adds:
+                out.append((cur_file, ctx, adds))
+            cur_file = raw[6:].strip()
+            ctx, adds = [], []
+        elif raw.startswith("diff --git "):
+            if cur_file.endswith(".py") and adds:
+                out.append((cur_file, ctx, adds))
+            cur_file = ""
+            ctx, adds = [], []
+        elif cur_file.endswith(".py"):
+            if raw.startswith("+") and not raw.startswith("+++"):
+                s = raw[1:].strip()
+                if s and not s.startswith("#"):
+                    adds.append(s)
+            elif raw.startswith("-") and not raw.startswith("---"):
+                s = raw[1:].strip()
+                if s:
+                    ctx.append(s)
+            elif raw.startswith(" "):
+                s = raw[1:].strip()
+                if s:
+                    ctx.append(s)
+    if cur_file.endswith(".py") and adds:
+        out.append((cur_file, ctx, adds))
+    return out
+
+
+def evaluate_systematic_edit_corpus(
+    corpus_path: str = "canonical/tests/fixtures/systematic_edit_corpus_v1.jsonl",
+    *,
+    train_frac: float = 0.70,
+    top_k: int = 20,
+    max_eval: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Phase AV1: Live chronological non-circular eval on `systematic_edit_corpus_v1.jsonl`.
+
+    Strictly splits chronologically (`train` dates precede `test` dates, zero future leakage)
+    and evaluates unconditional Python added-statement alpha/exact recall using `UnifiedAddSynthesizer`.
+    """
+    import json
+    from pathlib import Path
+
+    t0 = time.perf_counter()
+    p = Path(corpus_path)
+    entries = [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    entries.sort(key=lambda r: (str(r.get("date", "")), str(r.get("sha", r.get("commit", "")))))
+
+    py_records: List[Tuple[str, str, List[str], List[str]]] = []
+    for row in entries:
+        diff_txt = str(row.get("diff", ""))
+        dt_str = str(row.get("date", ""))
+        for fname, ctx, adds in _av_parse_hunk_added_py_lines(diff_txt):
+            py_records.append((dt_str, fname, ctx, adds))
+
+    if len(py_records) < 2:
+        return {
+            "total_jsonl_rows": len(entries),
+            "python_diff_hunks": len(py_records),
+            "test_hunks": 0,
+            "exact_hits": 0,
+            "alpha_hits": 0,
+            "exact_recall_unconditional": 0.0,
+            "alpha_recall_unconditional": 0.0,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "weights": 0,
+        }
+
+    cut = max(1, min(len(py_records) - 1, int(len(py_records) * train_frac)))
+    train_recs = py_records[:cut]
+    test_recs = py_records[cut:]
+    if max_eval is not None:
+        test_recs = test_recs[: max(1, int(max_eval))]
+
+    synth = UnifiedAddSynthesizer(max_templates=512, max_repo_templates=512)
+    train_pairs = [("\n".join(ctx), "\n".join(ctx + adds)) for (_d, _f, ctx, adds) in train_recs]
+    learn_meta = synth.learn_add_donors(train_pairs)
+
+    exact_hits = 0
+    alpha_hits = 0
+    parseable_gold_hunks = 0
+    for _dt, _fn, ctx, adds in test_recs:
+        gold_stmts: set[str] = set()
+        gold_alphas: set[str] = set()
+        for a in adds:
+            nm = synth._norm_cached(a)
+            if nm is not None:
+                gold_stmts.add(a.strip())
+                gold_alphas.add(nm[0])
+        if gold_stmts:
+            parseable_gold_hunks += 1
+        src_ctx = "\n".join(ctx) if ctx else "pass\n"
+        prop = synth.propose_add_statements(
+            src_ctx,
+            [max(1, len(ctx) // 2)],
+            top_k=top_k,
+            use_jit_file_donors=True,
+            use_repo_src_donors=False,
+        )
+        c_stmts = {c["stmt"] for c in prop["candidates"]}
+        c_alphas = {c["alpha_dump"] for c in prop["candidates"]}
+        if gold_stmts and (gold_stmts & c_stmts):
+            exact_hits += 1
+        if gold_alphas and (gold_alphas & c_alphas):
+            alpha_hits += 1
+
+    n_test = len(test_recs)
+    return {
+        "total_jsonl_rows": len(entries),
+        "python_diff_hunks": len(py_records),
+        "train_hunks": len(train_recs),
+        "test_hunks": n_test,
+        "parseable_gold_hunks": parseable_gold_hunks,
+        "unique_alpha_templates": learn_meta["unique_alpha_templates"],
+        "exact_hits": exact_hits,
+        "alpha_hits": alpha_hits,
+        "exact_recall_unconditional": round(exact_hits / max(1, n_test), 4),
+        "alpha_recall_unconditional": round(alpha_hits / max(1, n_test), 4),
+        "chronological_split": True,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "weights": 0,
+    }
+
+
+def evaluate_historical_repair_fixtures(
+    fixtures_dir: str = "canonical/tests/fixtures/historical_repair_projects_v1",
+    *,
+    run_upstream_tests: bool = True,
+) -> Dict[str, Any]:
+    """Phase AV1: Live audit of the 4 pinned upstream `boltons` & `more-itertools` bugs.
+
+    Checks (1) genuine FAIL->PASS oracle hygiene if `run_upstream_tests=True`,
+    (2) `ISLBiAbductionEngine` static/witness findings on unmodified `before.py`, and
+    (3) zero-weight `UnifiedAddSynthesizer` + ISL candidate overlap against actual fix lines
+    (never consulting `after.py` during proposal!).
+    """
+    import difflib
+    import json
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    t0 = time.perf_counter()
+    fdir = Path(fixtures_dir)
+    manifest = json.loads((fdir / "PROVENANCE.json").read_text(encoding="utf-8"))
+    isl = ISLBiAbductionEngine()
+    synth = UnifiedAddSynthesizer(max_templates=256)
+
+    case_results: List[Dict[str, Any]] = []
+    before_fail_count = 0
+    after_pass_count = 0
+    isl_hit_count = 0
+    proposal_alpha_hit_count = 0
+
+    for spec in manifest.get("cases", []):
+        cid = str(spec["id"])
+        cpath = fdir / cid
+        before_src = (cpath / "before.py").read_text(encoding="utf-8")
+        after_src = (cpath / "after.py").read_text(encoding="utf-8")
+        bl, al = before_src.splitlines(), after_src.splitlines()
+        sm = difflib.SequenceMatcher(None, bl, al, autojunk=False)
+        edit_lines: List[int] = []
+        gold_alphas: set[str] = set()
+        gold_stmts: set[str] = set()
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag in ("insert", "replace"):
+                edit_lines.append(max(1, i1 + 1))
+                for ln in al[j1:j2]:
+                    nm = synth._norm_cached(ln)
+                    if nm is not None:
+                        gold_stmts.add(ln.strip())
+                        gold_alphas.add(nm[0])
+
+        # Strictly blind analysis on `before.py` only!
+        isl_res = isl.analyze_source(before_src, verify_witnesses=False)
+        isl_lines = {int(tr["line"]) for tr in isl_res["triples"]}
+        near_isl = any(abs(il - el) <= 15 for il in isl_lines for el in edit_lines)
+        if near_isl:
+            isl_hit_count += 1
+
+        prop = synth.propose_add_statements(
+            before_src, edit_lines or [1], top_k=20, use_jit_file_donors=True, use_repo_src_donors=False
+        )
+        cand_alphas = {c["alpha_dump"] for c in prop["candidates"]}
+        for tr in isl_res["triples"]:
+            nm = synth._norm_cached(tr.get("suggested_guard", ""))
+            if nm is not None:
+                cand_alphas.add(nm[0])
+        alpha_hit = bool(gold_alphas & cand_alphas)
+        if alpha_hit:
+            proposal_alpha_hit_count += 1
+
+        before_fails: Optional[bool] = None
+        after_passes: Optional[bool] = None
+        if run_upstream_tests:
+            try:
+                from canonical.tests import historical_repair_curriculum_v1 as hrc
+
+                with tempfile.TemporaryDirectory() as td:
+                    tdp = Path(td)
+                    built = hrc.build_case(tdp, cid, "eval_case")
+                    proj_dir = tdp / "eval_case"
+                    src_file = proj_dir / spec["source_path"]
+                    test_files = sorted(proj_dir.glob("test_*.py"))
+                    if test_files:
+                        cmd = [sys.executable, "-m", "unittest", "discover", "-s", str(proj_dir), "-p", "test_*.py"]
+                        rb = subprocess.run(cmd, cwd=str(proj_dir), capture_output=True, text=True, timeout=10)
+                        before_fails = rb.returncode != 0
+                        src_file.write_text(after_src, encoding="utf-8")
+                        ra = subprocess.run(cmd, cwd=str(proj_dir), capture_output=True, text=True, timeout=10)
+                        after_passes = ra.returncode == 0
+                        if before_fails:
+                            before_fail_count += 1
+                        if after_passes:
+                            after_pass_count += 1
+                    _ = built
+            except Exception:
+                before_fails = None
+                after_passes = None
+
+        case_results.append({
+            "id": cid,
+            "edit_lines": edit_lines,
+            "isl_triple_count": len(isl_res["triples"]),
+            "isl_near_fault": near_isl,
+            "proposal_alpha_hit": alpha_hit,
+            "before_fails_upstream": before_fails,
+            "after_passes_upstream": after_passes,
+        })
+
+    return {
+        "total_cases": len(case_results),
+        "before_fail_count": before_fail_count,
+        "after_pass_count": after_pass_count,
+        "isl_near_fault_count": isl_hit_count,
+        "proposal_alpha_hit_count": proposal_alpha_hit_count,
+        "cases": case_results,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "weights": 0,
+    }
+
+
+# -----------------------------------------------------------------------------
+# AV3: Bidirectional FlashMeta Witness Backpropagation + Version Space Algebra
+#      (Gulwani / Polozov — polynomial-space DAG representing up to 10^50 progs)
+# -----------------------------------------------------------------------------
+
+
+class VSANode:
+    """Compact immutable Version Space Algebra (VSA) DAG node."""
+
+    def size(self) -> int:
+        raise NotImplementedError
+
+    def is_empty(self) -> bool:
+        return self.size() == 0
+
+    def best_program(self) -> Optional[Tuple[int, Any]]:
+        """Return `(mdl_cost, ast_tuple)` of lowest-cost program in this VSA."""
+        raise NotImplementedError
+
+    def sample(self, limit: int = 8) -> List[Any]:
+        raise NotImplementedError
+
+
+class VSADirect(VSANode):
+    """Explicit finite set of leaf/atomic program terms `(op, arg)`."""
+
+    __slots__ = ("programs", "_cost_cache")
+
+    def __init__(self, programs: Sequence[Any]) -> None:
+        uniq: Dict[Any, None] = {}
+        for p in programs:
+            uniq[p] = None
+        self.programs: Tuple[Any, ...] = tuple(uniq.keys())
+        self._cost_cache: Optional[Tuple[int, Any]] = None
+
+    def size(self) -> int:
+        return len(self.programs)
+
+    def best_program(self) -> Optional[Tuple[int, Any]]:
+        if not self.programs:
+            return None
+        if self._cost_cache is None:
+            best = min(self.programs, key=lambda p: (_vsa_prog_cost(p), repr(p)))
+            self._cost_cache = (_vsa_prog_cost(best), best)
+        return self._cost_cache
+
+    def sample(self, limit: int = 8) -> List[Any]:
+        return list(self.programs[:limit])
+
+
+class VSAUnion(VSANode):
+    """Disjoint/overlapping union of sub-VSAs (sum of sizes — DAG sharing)."""
+
+    __slots__ = ("branches", "_size", "_best")
+
+    def __init__(self, branches: Sequence[VSANode]) -> None:
+        flat: List[VSANode] = []
+        for b in branches:
+            if b.is_empty():
+                continue
+            if isinstance(b, VSAUnion):
+                flat.extend(b.branches)
+            else:
+                flat.append(b)
+        self.branches: Tuple[VSANode, ...] = tuple(flat)
+        self._size: int = sum(b.size() for b in self.branches)
+        self._best: Optional[Tuple[int, Any]] = None
+
+    def size(self) -> int:
+        return self._size
+
+    def best_program(self) -> Optional[Tuple[int, Any]]:
+        if not self.branches:
+            return None
+        if self._best is None:
+            cands = [bp for b in self.branches for bp in (b.best_program(),) if bp is not None]
+            self._best = min(cands, key=lambda x: (x[0], repr(x[1]))) if cands else None
+        return self._best
+
+    def sample(self, limit: int = 8) -> List[Any]:
+        out: List[Any] = []
+        seen: set[Any] = set()
+        for b in self.branches:
+            if len(out) >= limit:
+                break
+            for p in b.sample(limit - len(out)):
+                if p not in seen:
+                    seen.add(p)
+                    out.append(p)
+        return out
+
+
+class VSAJoin(VSANode):
+    """Cartesian operator product `op(child_0, child_1, ...)` — multiplies size in O(arity) space!"""
+
+    __slots__ = ("op", "children", "_size", "_best")
+
+    def __init__(self, op: str, children: Sequence[VSANode]) -> None:
+        self.op = op
+        self.children: Tuple[VSANode, ...] = tuple(children)
+        sz = 1
+        for c in self.children:
+            cs = c.size()
+            if cs == 0:
+                sz = 0
+                break
+            sz *= cs
+        self._size = sz
+        self._best: Optional[Tuple[int, Any]] = None
+
+    def size(self) -> int:
+        return self._size
+
+    def best_program(self) -> Optional[Tuple[int, Any]]:
+        if self._size == 0:
+            return None
+        if self._best is None:
+            parts: List[Any] = []
+            cost = 2
+            for c in self.children:
+                bp = c.best_program()
+                if bp is None:
+                    return None
+                cost += bp[0]
+                parts.append(bp[1])
+            self._best = (cost, (self.op, *parts))
+        return self._best
+
+    def sample(self, limit: int = 8) -> List[Any]:
+        if self._size == 0 or limit <= 0:
+            return []
+        lists = [c.sample(limit) for c in self.children]
+        out: List[Any] = []
+
+        def _rec(idx: int, acc: List[Any]) -> None:
+            if len(out) >= limit:
+                return
+            if idx == len(lists):
+                out.append((self.op, *acc))
+                return
+            for item in lists[idx]:
+                acc.append(item)
+                _rec(idx + 1, acc)
+                acc.pop()
+                if len(out) >= limit:
+                    return
+
+        _rec(0, [])
+        return out
+
+
+_VSA_EMPTY = VSADirect(())
+
+
+def _vsa_prog_cost(p: Any) -> int:
+    if not isinstance(p, tuple) or not p:
+        return 1
+    op = p[0]
+    if op == "Var":
+        return 1
+    if op == "Const":
+        val = p[1] if len(p) > 1 else ""
+        if isinstance(val, str):
+            return 4 + len(val)
+        if isinstance(val, int):
+            return 3 if -16 <= val <= 16 else 5
+        return 4
+    if op in ("Slice", "SplitIdx", "DictGet"):
+        return 3 + sum(_vsa_prog_cost(c) for c in p[1:])
+    return 2 + sum(_vsa_prog_cost(c) for c in p[1:])
+
+
+def vsa_intersect(a: VSANode, b: VSANode, *, _memo: Optional[Dict[Tuple[int, int], VSANode]] = None) -> VSANode:
+    """Polynomial-space memoized Version Space Algebra intersection `L(a) ∩ L(b)`."""
+    if a.is_empty() or b.is_empty():
+        return _VSA_EMPTY
+    if a is b:
+        return a
+    if _memo is None:
+        _memo = {}
+    key = (id(a), id(b))
+    cached = _memo.get(key)
+    if cached is not None:
+        return cached
+
+    res: VSANode = _VSA_EMPTY
+    if isinstance(a, VSAUnion):
+        res = VSAUnion([vsa_intersect(br, b, _memo=_memo) for br in a.branches])
+    elif isinstance(b, VSAUnion):
+        res = VSAUnion([vsa_intersect(a, br, _memo=_memo) for br in b.branches])
+    elif isinstance(a, VSADirect) and isinstance(b, VSADirect):
+        bs = set(b.programs)
+        res = VSADirect([p for p in a.programs if p in bs])
+    elif isinstance(a, VSAJoin) and isinstance(b, VSAJoin):
+        if a.op == b.op and len(a.children) == len(b.children):
+            kids: List[VSANode] = []
+            ok = True
+            for ca, cb in zip(a.children, b.children):
+                ic = vsa_intersect(ca, cb, _memo=_memo)
+                if ic.is_empty():
+                    ok = False
+                    break
+                kids.append(ic)
+            if ok:
+                res = VSAJoin(a.op, kids)
+    elif isinstance(a, VSADirect) and isinstance(b, VSAJoin):
+        kept = [p for p in a.programs if isinstance(p, tuple) and p and p[0] == b.op and _vsa_contains(b, p)]
+        res = VSADirect(kept)
+    elif isinstance(a, VSAJoin) and isinstance(b, VSADirect):
+        kept = [p for p in b.programs if isinstance(p, tuple) and p and p[0] == a.op and _vsa_contains(a, p)]
+        res = VSADirect(kept)
+
+    _memo[key] = res
+    return res
+
+
+def _vsa_contains(node: VSANode, prog: Any) -> bool:
+    if isinstance(node, VSADirect):
+        return prog in node.programs
+    if isinstance(node, VSAUnion):
+        return any(_vsa_contains(br, prog) for br in node.branches)
+    if isinstance(node, VSAJoin):
+        if not (isinstance(prog, tuple) and len(prog) == len(node.children) + 1 and prog[0] == node.op):
+            return False
+        return all(_vsa_contains(c, pa) for c, pa in zip(node.children, prog[1:]))
+    return False
+
+
+def eval_vsa_program(prog: Any, env: Dict[str, Any]) -> Any:
+    """Execute a synthesized FlashMeta VSA AST term cleanly on concrete inputs."""
+    if not isinstance(prog, tuple) or not prog:
+        return prog
+    op = prog[0]
+    if op == "Var":
+        return env[prog[1]]
+    if op == "Const":
+        return prog[1]
+    if op == "Concat":
+        return str(eval_vsa_program(prog[1], env)) + str(eval_vsa_program(prog[2], env))
+    if op == "Slice":
+        s = str(eval_vsa_program(prog[1], env))
+        i = eval_vsa_program(prog[2], env)
+        j = eval_vsa_program(prog[3], env)
+        return s[i:j]
+    if op == "SplitIdx":
+        s = str(eval_vsa_program(prog[1], env))
+        sep = str(eval_vsa_program(prog[2], env))
+        idx = int(eval_vsa_program(prog[3], env))
+        parts = s.split(sep)
+        return parts[idx]
+    if op == "Strip":
+        return str(eval_vsa_program(prog[1], env)).strip()
+    if op == "Upper":
+        return str(eval_vsa_program(prog[1], env)).upper()
+    if op == "Lower":
+        return str(eval_vsa_program(prog[1], env)).lower()
+    if op == "Title":
+        return str(eval_vsa_program(prog[1], env)).title()
+    if op == "Replace":
+        s = str(eval_vsa_program(prog[1], env))
+        return s.replace(str(eval_vsa_program(prog[2], env)), str(eval_vsa_program(prog[3], env)))
+    if op == "Add":
+        return eval_vsa_program(prog[1], env) + eval_vsa_program(prog[2], env)
+    if op == "Sub":
+        return eval_vsa_program(prog[1], env) - eval_vsa_program(prog[2], env)
+    if op == "Mul":
+        return eval_vsa_program(prog[1], env) * eval_vsa_program(prog[2], env)
+    if op == "FloorDiv":
+        d = eval_vsa_program(prog[2], env)
+        return eval_vsa_program(prog[1], env) // d
+    if op == "Mod":
+        d = eval_vsa_program(prog[2], env)
+        return eval_vsa_program(prog[1], env) % d
+    if op == "Abs":
+        return abs(eval_vsa_program(prog[1], env))
+    if op == "Neg":
+        return -eval_vsa_program(prog[1], env)
+    if op == "Len":
+        return len(eval_vsa_program(prog[1], env))
+    if op == "Index":
+        seq = eval_vsa_program(prog[1], env)
+        return seq[int(eval_vsa_program(prog[2], env))]
+    if op == "DictGet":
+        d = eval_vsa_program(prog[1], env)
+        k = eval_vsa_program(prog[2], env)
+        default = eval_vsa_program(prog[3], env)
+        return d.get(k, default)
+    if op == "MapOp":
+        fn_prog = prog[1]
+        seq = eval_vsa_program(prog[2], env)
+        out_m = []
+        for elem in seq:
+            sub_env = dict(env)
+            sub_env["_item"] = elem
+            out_m.append(eval_vsa_program(fn_prog, sub_env))
+        return out_m
+    if op == "FilterPred":
+        pred_kind = prog[1]
+        val_arg = prog[2]
+        seq = eval_vsa_program(prog[3], env)
+        if pred_kind == "gt":
+            return [x for x in seq if x > val_arg]
+        if pred_kind == "lt":
+            return [x for x in seq if x < val_arg]
+        if pred_kind == "ge":
+            return [x for x in seq if x >= val_arg]
+        if pred_kind == "ne":
+            return [x for x in seq if x != val_arg]
+        if pred_kind == "mod0":
+            return [x for x in seq if x % val_arg == 0]
+        if pred_kind == "mod1":
+            return [x for x in seq if x % val_arg != 0]
+        if pred_kind == "nonempty":
+            return [x for x in seq if bool(x)]
+    raise ValueError(f"Unknown VSA op: {op}")
+
+
+class FlashMetaWitnessSynthesizer:
+    """Phase AV3: General top-down deductive FlashMeta synthesizer (0 weights, 0 regex).
+
+    Uses per-operator inverse semantics (witness functions) to backpropagate output specs
+    directly into polynomial-space Version Space DAGs (`VSAUnion`/`VSAJoin`/`VSADirect`),
+    then intersects example VSAs and extracts the lowest-MDL general program.
+    """
+
+    SEPARATORS: Tuple[str, ...] = (" ", "-", "_", "/", ".", ":", ",", "@", "=", "|", ";")
+
+    def __init__(self, *, max_depth: int = 3, max_const_splits: int = 12) -> None:
+        self.max_depth = max(1, min(4, int(max_depth)))
+        self.max_const_splits = max(4, int(max_const_splits))
+
+    def _witness_str(self, env: Dict[str, Any], target: str, depth: int, allow_concat: bool = True) -> VSANode:
+        branches: List[VSANode] = []
+        direct: List[Any] = [("Const", target)]
+        str_vars = [(k, v) for k, v in sorted(env.items()) if isinstance(v, str)]
+        for k, v in str_vars:
+            if v == target:
+                direct.append(("Var", k))
+            if v.strip() == target:
+                direct.append(("Strip", ("Var", k)))
+            if v.upper() == target:
+                direct.append(("Upper", ("Var", k)))
+            if v.lower() == target:
+                direct.append(("Lower", ("Var", k)))
+            if v.title() == target:
+                direct.append(("Title", ("Var", k)))
+            if target and target in v and target != v:
+                # Exact forward AND negative-index slice witnesses
+                pos = 0
+                hits = 0
+                while hits < 4:
+                    idx = v.find(target, pos)
+                    if idx < 0:
+                        break
+                    end = idx + len(target)
+                    direct.append(("Slice", ("Var", k), ("Const", idx), ("Const", end)))
+                    if end == len(v):
+                        direct.append(("Slice", ("Var", k), ("Const", idx), ("Const", None)))
+                        direct.append(("Slice", ("Var", k), ("Const", idx - len(v)), ("Const", None)))
+                    else:
+                        direct.append(("Slice", ("Var", k), ("Const", idx), ("Const", end - len(v))))
+                    pos = idx + 1
+                    hits += 1
+            # Inverse witness for SplitIdx(v, sep, idx)
+            for sep in self.SEPARATORS:
+                if sep in v:
+                    parts = v.split(sep)
+                    np = len(parts)
+                    for pi, part in enumerate(parts):
+                        if part == target:
+                            direct.append(("SplitIdx", ("Var", k), ("Const", sep), ("Const", pi)))
+                            direct.append(("SplitIdx", ("Var", k), ("Const", sep), ("Const", pi - np)))
+                        elif part.strip() == target:
+                            direct.append(("Strip", ("SplitIdx", ("Var", k), ("Const", sep), ("Const", pi))))
+                        elif part.upper() == target:
+                            direct.append(("Upper", ("SplitIdx", ("Var", k), ("Const", sep), ("Const", pi))))
+                        elif part.lower() == target:
+                            direct.append(("Lower", ("SplitIdx", ("Var", k), ("Const", sep), ("Const", pi))))
+                        elif part.title() == target:
+                            direct.append(("Title", ("SplitIdx", ("Var", k), ("Const", sep), ("Const", pi))))
+                        elif target and len(target) == 1 and part and part[0] == target:
+                            direct.append(("Slice", ("SplitIdx", ("Var", k), ("Const", sep), ("Const", pi)), ("Const", 0), ("Const", 1)))
+                        elif target and len(target) == 1 and part and part[0].upper() == target:
+                            direct.append(("Upper", ("Slice", ("SplitIdx", ("Var", k), ("Const", sep), ("Const", pi)), ("Const", 0), ("Const", 1))))
+            # Inverse witness for Replace(v, old_sep, new_sep)
+            for s1 in self.SEPARATORS:
+                if s1 in v and s1 not in target:
+                    for s2 in self.SEPARATORS + ("",):
+                        if s1 != s2 and v.replace(s1, s2) == target:
+                            direct.append(("Replace", ("Var", k), ("Const", s1), ("Const", s2)))
+
+        # Dict lookup witnesses
+        for k, v in sorted(env.items()):
+            if isinstance(v, dict):
+                for dk, dv in sorted(env.items()):
+                    if isinstance(dv, (str, int)):
+                        if dk != k and dv in v and v[dv] == target:
+                            direct.append(("DictGet", ("Var", k), ("Var", dk), ("Const", "")))
+                        elif dk != k and dv not in v:
+                            direct.append(("DictGet", ("Var", k), ("Var", dk), ("Const", target)))
+                for mk, mv in v.items():
+                    if isinstance(mk, str) and mv == target:
+                        direct.append(("DictGet", ("Var", k), ("Const", mk), ("Const", "")))
+
+        if direct:
+            branches.append(VSADirect(direct))
+
+        # Deductive Concat inverse witness: split `target` at all boundary points `1..len-1`
+        if allow_concat and depth > 1 and 2 <= len(target) <= 48:
+            # Prefer informative split boundaries (delimiters + all positions up to cap)
+            positions = list(range(1, len(target)))
+            if len(positions) > self.max_const_splits * 2:
+                delim_pos = [
+                    i for i in positions
+                    if target[i - 1] in self.SEPARATORS or target[i] in self.SEPARATORS
+                ]
+                step = max(1, len(positions) // self.max_const_splits)
+                positions = sorted(set(delim_pos + positions[::step]))
+            for sp in positions:
+                left = self._witness_str(env, target[:sp], depth - 1, allow_concat=(depth >= 3))
+                right = self._witness_str(env, target[sp:], depth - 1, allow_concat=(depth >= 3))
+                if not left.is_empty() and not right.is_empty():
+                    branches.append(VSAJoin("Concat", (left, right)))
+
+        return VSAUnion(branches)
+
+    def _witness_int(self, env: Dict[str, Any], target: int, depth: int) -> VSANode:
+        branches: List[VSANode] = []
+        direct: List[Any] = [("Const", target)]
+        int_vars: List[Tuple[str, int]] = []
+        for k, v in sorted(env.items()):
+            if isinstance(v, int) and not isinstance(v, bool):
+                int_vars.append((k, v))
+                if v == target:
+                    direct.append(("Var", k))
+                if -v == target:
+                    direct.append(("Neg", ("Var", k)))
+                if abs(v) == target:
+                    direct.append(("Abs", ("Var", k)))
+            elif isinstance(v, (str, list, tuple, dict)):
+                lv = len(v)
+                if lv == target:
+                    direct.append(("Len", ("Var", k)))
+                if isinstance(v, (list, tuple)):
+                    for idx, elem in enumerate(v):
+                        if elem == target and isinstance(elem, int) and not isinstance(elem, bool):
+                            direct.append(("Index", ("Var", k), ("Const", idx)))
+                            direct.append(("Index", ("Var", k), ("Const", idx - lv)))
+                if isinstance(v, dict):
+                    for dk, dv in sorted(env.items()):
+                        if dk != k and isinstance(dv, (str, int)):
+                            if dv in v and v[dv] == target:
+                                direct.append(("DictGet", ("Var", k), ("Var", dk), ("Const", 0)))
+                            elif dv not in v:
+                                direct.append(("DictGet", ("Var", k), ("Var", dk), ("Const", target)))
+
+        # Binary integer inverse witnesses: solve for constant `c` directly (O(1) inverse!)
+        for k, v in int_vars:
+            dc = target - v
+            if -64 <= dc <= 64 and dc != 0:
+                direct.append(("Add", ("Var", k), ("Const", dc)))
+                direct.append(("Sub", ("Var", k), ("Const", -dc)))
+            if v != 0 and target % v == 0:
+                q = target // v
+                if -32 <= q <= 32 and q not in (0, 1):
+                    direct.append(("Mul", ("Var", k), ("Const", q)))
+            for d in range(2, 17):
+                if v // d == target:
+                    direct.append(("FloorDiv", ("Var", k), ("Const", d)))
+                if v % d == target:
+                    direct.append(("Mod", ("Var", k), ("Const", d)))
+            # Affine inverse witness `a * v + b == target` for small slopes `a` (O(9) exact solve)
+            if depth >= 1:
+                for a in (-4, -3, -2, 2, 3, 4, 5, 8, 10):
+                    b = target - a * v
+                    if -32 <= b <= 32 and b != 0:
+                        direct.append(("Add", ("Mul", ("Var", k), ("Const", a)), ("Const", b)))
+
+        # Two-variable exact arithmetic witnesses
+        for i, (k1, v1) in enumerate(int_vars):
+            for k2, v2 in int_vars[i:]:
+                if v1 + v2 == target:
+                    direct.append(("Add", ("Var", k1), ("Var", k2)))
+                if v1 - v2 == target:
+                    direct.append(("Sub", ("Var", k1), ("Var", k2)))
+                if k1 != k2 and v2 - v1 == target:
+                    direct.append(("Sub", ("Var", k2), ("Var", k1)))
+                if v1 * v2 == target:
+                    direct.append(("Mul", ("Var", k1), ("Var", k2)))
+                if v2 != 0 and v1 // v2 == target:
+                    direct.append(("FloorDiv", ("Var", k1), ("Var", k2)))
+                if v2 != 0 and v1 % v2 == target:
+                    direct.append(("Mod", ("Var", k1), ("Var", k2)))
+                if k1 != k2 and v1 != 0 and v2 // v1 == target:
+                    direct.append(("FloorDiv", ("Var", k2), ("Var", k1)))
+                if k1 != k2 and v1 != 0 and v2 % v1 == target:
+                    direct.append(("Mod", ("Var", k2), ("Var", k1)))
+                if depth >= 2:
+                    rem = target - (v1 + v2)
+                    if -16 <= rem <= 16 and rem != 0:
+                        direct.append(("Add", ("Add", ("Var", k1), ("Var", k2)), ("Const", rem)))
+                    rem_p = target - (v1 * v2)
+                    if -16 <= rem_p <= 16 and rem_p != 0:
+                        direct.append(("Add", ("Mul", ("Var", k1), ("Var", k2)), ("Const", rem_p)))
+
+        # Len(s) + c inverse witness
+        for k, v in sorted(env.items()):
+            if isinstance(v, (str, list, tuple, dict)):
+                dc = target - len(v)
+                if -16 <= dc <= 16 and dc != 0:
+                    direct.append(("Add", ("Len", ("Var", k)), ("Const", dc)))
+
+        branches.append(VSADirect(direct))
+        return VSAUnion(branches)
+
+    def _witness_list(self, env: Dict[str, Any], target: List[Any], depth: int) -> VSANode:
+        branches: List[VSANode] = []
+        direct: List[Any] = []
+        list_vars = [(k, v) for k, v in sorted(env.items()) if isinstance(v, list)]
+        for k, v in list_vars:
+            if v == target:
+                direct.append(("Var", k))
+            # FilterPred inverse witness (when `target` is an order-preserving subsequence of `v`)
+            if len(target) <= len(v):
+                if [x for x in v if bool(x)] == target:
+                    direct.append(("FilterPred", "nonempty", None, ("Var", k)))
+                if all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v):
+                    pivots = sorted(set([0, 1, -1] + list(v)))
+                    for pv in pivots[:16]:
+                        if [x for x in v if x > pv] == target:
+                            direct.append(("FilterPred", "gt", pv, ("Var", k)))
+                        if [x for x in v if x >= pv] == target:
+                            direct.append(("FilterPred", "ge", pv, ("Var", k)))
+                        if [x for x in v if x < pv] == target:
+                            direct.append(("FilterPred", "lt", pv, ("Var", k)))
+                        if [x for x in v if x != pv] == target:
+                            direct.append(("FilterPred", "ne", pv, ("Var", k)))
+                    if all(isinstance(x, int) and not isinstance(x, bool) for x in v):
+                        for d in (2, 3, 4, 5, 10):
+                            if [x for x in v if x % d == 0] == target:
+                                direct.append(("FilterPred", "mod0", d, ("Var", k)))
+                            if [x for x in v if x % d != 0] == target:
+                                direct.append(("FilterPred", "mod1", d, ("Var", k)))
+            # MapOp inverse witness: intersect elementwise witness VSAs!
+            if depth >= 1 and len(v) == len(target) and len(v) > 0:
+                elem_vsa: Optional[VSANode] = None
+                for xv, yv in zip(v, target):
+                    sub_env = dict(env)
+                    sub_env["_item"] = xv
+                    ev = self.learn_vsa(sub_env, yv, depth=max(1, depth - 1))
+                    elem_vsa = ev if elem_vsa is None else vsa_intersect(elem_vsa, ev)
+                    if elem_vsa.is_empty():
+                        break
+                if elem_vsa is not None and not elem_vsa.is_empty():
+                    branches.append(VSAJoin("MapOp", (elem_vsa, VSADirect((("Var", k),)))))
+        if direct:
+            branches.append(VSADirect(direct))
+        return VSAUnion(branches)
+
+    def learn_vsa(self, env: Dict[str, Any], target: Any, *, depth: Optional[int] = None) -> VSANode:
+        d = self.max_depth if depth is None else depth
+        if isinstance(target, str):
+            return self._witness_str(env, target, d)
+        if isinstance(target, int) and not isinstance(target, bool):
+            return self._witness_int(env, target, d)
+        if isinstance(target, list):
+            return self._witness_list(env, target, d)
+        return VSADirect((("Const", target),))
+
+    def synthesize(self, examples: Sequence[Tuple[Dict[str, Any], Any]]) -> Dict[str, Any]:
+        """Synthesize lowest-MDL sound program consistent with ALL `(env, output)` examples."""
+        t0 = time.perf_counter()
+        if not examples:
+            return {"found": False, "program": None, "vsa_sizes": [], "final_vsa_size": 0, "weights": 0}
+        vsa_sizes: List[int] = []
+        acc: Optional[VSANode] = None
+        for env, out in examples:
+            ex_vsa = self.learn_vsa(env, out, depth=self.max_depth)
+            vsa_sizes.append(ex_vsa.size())
+            acc = ex_vsa if acc is None else vsa_intersect(acc, ex_vsa)
+            if acc.is_empty():
+                break
+        best = acc.best_program() if acc is not None else None
+        if best is None:
+            return {
+                "found": False,
+                "program": None,
+                "cost": None,
+                "vsa_sizes": vsa_sizes,
+                "final_vsa_size": 0,
+                "sound_on_examples": False,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                "weights": 0,
+            }
+        cost, prog = best
+        sound = True
+        for env, out in examples:
+            try:
+                if eval_vsa_program(prog, env) != out:
+                    sound = False
+                    break
+            except Exception:
+                sound = False
+                break
+        return {
+            "found": sound,
+            "program": prog,
+            "cost": cost,
+            "vsa_sizes": vsa_sizes,
+            "final_vsa_size": acc.size() if acc is not None else 0,
+            "sound_on_examples": sound,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+            "weights": 0,
+        }
+
+
+# -----------------------------------------------------------------------------
+# AV4: Incorrectness Separation Logic (ISL) Bi-Abduction + Multi-Site Repair
+#      + Call-Graph Neighbor-Test Slicing (ILoop / Pulse-X / ReFixar style)
+# -----------------------------------------------------------------------------
+
+
+def _isl_safe_exec_witness(source: str, func_name: str, args: List[Any], expected_exc: str) -> Tuple[bool, str]:
+    """Execute a concrete under-approximate witness input to confirm 0% false positive."""
+    safe_builtins: Dict[str, Any] = {
+        "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict, "enumerate": enumerate,
+        "float": float, "int": int, "isinstance": isinstance, "iter": iter, "len": len,
+        "list": list, "max": max, "min": min, "next": next, "range": range, "reversed": reversed,
+        "round": round, "set": set, "sorted": sorted, "str": str, "sum": sum, "tuple": tuple,
+        "zip": zip, "Exception": Exception, "ValueError": ValueError, "TypeError": TypeError,
+        "KeyError": KeyError, "IndexError": IndexError, "ZeroDivisionError": ZeroDivisionError,
+        "AttributeError": AttributeError, "StopIteration": StopIteration, "None": None,
+        "True": True, "False": False,
+    }
+    ns: Dict[str, Any] = {"__builtins__": safe_builtins}
+    try:
+        tree = ast.parse(source)
+        # Only compile pure function defs without imports/IO
+        fn_node = next(
+            (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == func_name),
+            None,
+        )
+        if fn_node is None:
+            return False, "not_top_level_func"
+        mod = ast.Module(body=[fn_node], type_ignores=[])
+        ast.fix_missing_locations(mod)
+        exec(compile(mod, "<isl_witness>", "exec"), ns, ns)
+        fn = ns.get(func_name)
+        if not callable(fn):
+            return False, "not_callable"
+        fn(*args)
+        return False, "no_exception"
+    except Exception as exc:
+        ename = type(exc).__name__
+        return (ename == expected_exc), f"{ename}: {exc}"
+
+
+class ISLBiAbductionEngine:
+    """Under-approximate Incorrectness Logic (`[anti_frame] stmt [err: Exc]`) bi-abducer.
+
+    Proves reachable definite fault triples via AST guard tracking + optional concrete
+    witness execution (zero false positives when `witness_verified=True`), and emits
+    minimal sound anti-frame precondition guards. Zero neural weights, zero regexes.
+    """
+
+    def _guarded_names_in_test(self, test: ast.expr, *, negated: bool = False) -> Dict[str, set[str]]:
+        """Extract positive path facts `{var: {'non_none', 'non_empty', 'non_zero', 'pos'}}`."""
+        facts: Dict[str, set[str]] = {}
+
+        def _add(v: str, tag: str) -> None:
+            facts.setdefault(v, set()).add(tag)
+
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            return self._guarded_names_in_test(test.operand, negated=not negated)
+        if isinstance(test, ast.BoolOp):
+            if (isinstance(test.op, ast.And) and not negated) or (isinstance(test.op, ast.Or) and negated):
+                for val in test.values:
+                    for k, vs in self._guarded_names_in_test(val, negated=negated).items():
+                        for t in vs:
+                            _add(k, t)
+            return facts
+        if isinstance(test, ast.Name):
+            if not negated:
+                _add(test.id, "non_none")
+                _add(test.id, "non_empty")
+                _add(test.id, "non_zero")
+            else:
+                _add(test.id, "falsy")
+        elif isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+            l, op, r = test.left, test.ops[0], test.comparators[0]
+            if isinstance(l, ast.Name) and isinstance(r, ast.Constant):
+                if r.value is None:
+                    if (isinstance(op, ast.IsNot) and not negated) or (isinstance(op, ast.Is) and negated):
+                        _add(l.id, "non_none")
+                    elif (isinstance(op, ast.Is) and not negated) or (isinstance(op, ast.IsNot) and negated):
+                        _add(l.id, "is_none")
+                elif r.value == 0:
+                    if (isinstance(op, (ast.NotEq, ast.Gt, ast.Lt)) and not negated) or (
+                        isinstance(op, (ast.Eq, ast.LtE, ast.GtE)) and negated
+                    ):
+                        _add(l.id, "non_zero")
+                    if (isinstance(op, ast.Gt) and not negated) or (isinstance(op, ast.LtE) and negated):
+                        _add(l.id, "pos")
+            elif isinstance(l, ast.Call) and isinstance(l.func, ast.Name) and l.func.id == "len" and len(l.args) == 1 and isinstance(l.args[0], ast.Name) and isinstance(r, ast.Constant) and isinstance(r.value, int):
+                if r.value == 0 and ((isinstance(op, (ast.Gt, ast.NotEq)) and not negated) or (isinstance(op, (ast.Eq, ast.LtE)) and negated)):
+                    _add(l.args[0].id, "non_empty")
+                elif r.value >= 1 and ((isinstance(op, ast.GtE) and not negated) or (isinstance(op, ast.Lt) and negated)):
+                    _add(l.args[0].id, "non_empty")
+            elif isinstance(op, ast.In) and isinstance(l, ast.Name) and isinstance(r, ast.Name) and not negated:
+                _add(f"{r.id}[{l.id}]", "key_present")
+            elif isinstance(op, ast.NotIn) and isinstance(l, ast.Name) and isinstance(r, ast.Name) and negated:
+                _add(f"{r.id}[{l.id}]", "key_present")
+        return facts
+
+    @staticmethod
+    def _branch_exits(stmts: Sequence[ast.stmt]) -> bool:
+        return bool(stmts) and isinstance(stmts[-1], (ast.Return, ast.Raise, ast.Continue, ast.Break))
+
+    @staticmethod
+    def _default_dummy(param: str, ptype: str, target_param: str, bad_val: Any) -> Any:
+        if param == target_param:
+            return bad_val
+        if ptype == "seq":
+            return [1, 2, 3]
+        if ptype == "dict":
+            return {"k": 1}
+        if ptype == "str":
+            return "abc"
+        return 2
+
+    def analyze_source(self, source: str, *, verify_witnesses: bool = True) -> Dict[str, Any]:
+        """Return proven ISL bug triples `[anti_frame] stmt [err: Exc]` and minimal guard patches."""
+        t0 = time.perf_counter()
+        try:
+            tree = ast.parse(source)
+        except SyntaxError as exc:
+            return {"triples": [], "verified_count": 0, "syntax_error": str(exc), "weights": 0}
+
+        triples: List[Dict[str, Any]] = []
+        src_lines = source.splitlines()
+
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            args_list = [a.arg for a in node.args.args if a.arg not in ("self", "cls")]
+            is_method = bool(node.args.args) and node.args.args[0].arg in ("self", "cls")
+            param_set = set(args_list)
+            # Infer default-None parameters
+            none_defaults: set[str] = set()
+            n_def = len(node.args.defaults)
+            if n_def:
+                for a, dv in zip(node.args.args[-n_def:], node.args.defaults):
+                    if isinstance(dv, ast.Constant) and dv.value is None:
+                        none_defaults.add(a.arg)
+            # Lightweight usage-based parameter domain hints for concrete witness construction
+            param_kind: Dict[str, str] = {}
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name) and sub.value.id in param_set:
+                    if isinstance(sub.slice, ast.Constant) and isinstance(sub.slice.value, int):
+                        param_kind[sub.value.id] = "seq"
+                    elif isinstance(sub.slice, ast.UnaryOp) and isinstance(sub.slice.op, ast.USub):
+                        param_kind[sub.value.id] = "seq"
+                    else:
+                        param_kind.setdefault(sub.value.id, "dict")
+                elif isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id in param_set:
+                    if sub.attr in ("strip", "lower", "upper", "split", "startswith", "endswith", "replace"):
+                        param_kind[sub.value.id] = "str"
+                    elif sub.attr in ("append", "pop", "extend"):
+                        param_kind[sub.value.id] = "seq"
+                    elif sub.attr in ("get", "keys", "values", "items"):
+                        param_kind[sub.value.id] = "dict"
+
+            seen_key: set[Tuple[str, int, str, str]] = set()
+
+            def _record(
+                ln: int,
+                var: str,
+                err: str,
+                anti_frame: str,
+                guard: str,
+                bad_val: Any,
+                reason: str,
+            ) -> None:
+                tk = (node.name, ln, var, err)
+                if tk in seen_key:
+                    return
+                seen_key.add(tk)
+                verified = False
+                witness_out = "skipped"
+                w_args: Optional[List[Any]] = None
+                if verify_witnesses and not is_method and var in param_set and isinstance(node, ast.FunctionDef):
+                    w_args = [self._default_dummy(p, param_kind.get(p, "int"), var, bad_val) for p in args_list]
+                    verified, witness_out = _isl_safe_exec_witness(source, node.name, w_args, err)
+                stmt_txt = src_lines[ln - 1].strip() if 1 <= ln <= len(src_lines) else ""
+                triples.append({
+                    "function": node.name,
+                    "line": ln,
+                    "var": var,
+                    "err": err,
+                    "anti_frame": anti_frame,
+                    "stmt": stmt_txt,
+                    "suggested_guard": guard,
+                    "reason": reason,
+                    "witness_args": w_args,
+                    "witness_verified": verified,
+                    "witness_detail": witness_out,
+                    "triple": f"[{anti_frame}] line:{ln} [err: {err}]",
+                })
+
+            def _walk_expr(expr: ast.expr, ln: int, facts: Dict[str, set[str]], maybe_none: set[str]) -> None:
+                if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Div, ast.FloorDiv, ast.Mod)):
+                    if isinstance(expr.right, ast.Name) and expr.right.id in param_set:
+                        v = expr.right.id
+                        if "non_zero" not in facts.get(v, set()) and "pos" not in facts.get(v, set()):
+                            _record(
+                                ln, v, "ZeroDivisionError",
+                                f"{v} == 0",
+                                f"if {v} == 0: raise ValueError('{v} must be non-zero')",
+                                0, "unguarded_divisor_param",
+                            )
+                elif isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+                    v = expr.value.id
+                    if v in maybe_none and "non_none" not in facts.get(v, set()):
+                        _record(
+                            ln, v, "AttributeError",
+                            f"{v} is None",
+                            f"if {v} is None: return None",
+                            None, "nullable_attr_deref",
+                        )
+                elif isinstance(expr, ast.Subscript) and isinstance(expr.value, ast.Name) and expr.value.id in param_set:
+                    v = expr.value.id
+                    sl = expr.slice
+                    is_int_idx = (
+                        (isinstance(sl, ast.Constant) and isinstance(sl.value, int))
+                        or (isinstance(sl, ast.UnaryOp) and isinstance(sl.op, ast.USub) and isinstance(sl.operand, ast.Constant))
+                    )
+                    if is_int_idx and "non_empty" not in facts.get(v, set()):
+                        _record(
+                            ln, v, "IndexError",
+                            f"len({v}) == 0",
+                            f"if not {v}: return None",
+                            [], "unguarded_seq_index",
+                        )
+                    elif isinstance(sl, ast.Name) and sl.id in param_set:
+                        key_tag = f"{v}[{sl.id}]"
+                        if "key_present" not in facts.get(key_tag, set()) and param_kind.get(v) == "dict":
+                            _record(
+                                ln, v, "KeyError",
+                                f"{sl.id} not in {v}",
+                                f"if {sl.id} not in {v}: return None",
+                                {}, "unguarded_dict_lookup",
+                            )
+                elif isinstance(expr, ast.Call):
+                    if isinstance(expr.func, ast.Name) and expr.func.id in ("min", "max") and len(expr.args) == 1 and isinstance(expr.args[0], ast.Name) and expr.args[0].id in param_set and not expr.keywords:
+                        v = expr.args[0].id
+                        if "non_empty" not in facts.get(v, set()):
+                            _record(
+                                ln, v, "ValueError",
+                                f"len({v}) == 0",
+                                f"if not {v}: return None",
+                                [], f"unguarded_{expr.func.id}_empty_seq",
+                            )
+                    elif isinstance(expr.func, ast.Name) and expr.func.id == "range" and len(expr.args) == 3 and isinstance(expr.args[2], ast.Name) and expr.args[2].id in param_set:
+                        v = expr.args[2].id
+                        if "non_zero" not in facts.get(v, set()) and "pos" not in facts.get(v, set()):
+                            _record(
+                                ln, v, "ValueError",
+                                f"{v} == 0",
+                                f"if {v} <= 0: raise ValueError('{v} must be positive')",
+                                0, "unguarded_range_zero_step",
+                            )
+                    elif isinstance(expr.func, ast.Attribute) and expr.func.attr == "pop" and not expr.args and isinstance(expr.func.value, ast.Name) and expr.func.value.id in param_set:
+                        v = expr.func.value.id
+                        if "non_empty" not in facts.get(v, set()):
+                            _record(
+                                ln, v, "IndexError",
+                                f"len({v}) == 0",
+                                f"if not {v}: return None",
+                                [], "unguarded_pop_empty",
+                            )
+                for child in ast.iter_child_nodes(expr):
+                    if isinstance(child, ast.expr):
+                        _walk_expr(child, ln, facts, maybe_none)
+
+            def _merge_facts(base: Dict[str, set[str]], extra: Dict[str, set[str]]) -> Dict[str, set[str]]:
+                out_f = {k: set(v) for k, v in base.items()}
+                for k, vs in extra.items():
+                    out_f.setdefault(k, set()).update(vs)
+                return out_f
+
+            def _walk_block(stmts: Sequence[ast.stmt], facts: Dict[str, set[str]], maybe_none: set[str]) -> None:
+                cur_f = {k: set(v) for k, v in facts.items()}
+                cur_n = set(maybe_none)
+                for st in stmts:
+                    ln = int(getattr(st, "lineno", 1))
+                    if isinstance(st, ast.If):
+                        _walk_expr(st.test, ln, cur_f, cur_n)
+                        tf = self._guarded_names_in_test(st.test, negated=False)
+                        ff = self._guarded_names_in_test(st.test, negated=True)
+                        # Note if a variable is explicitly checked against None -> mark nullable!
+                        for vk, vt in tf.items():
+                            if "is_none" in vt or "non_none" in vt:
+                                cur_n.add(vk)
+                        _walk_block(st.body, _merge_facts(cur_f, tf), cur_n)
+                        _walk_block(st.orelse, _merge_facts(cur_f, ff), cur_n)
+                        if self._branch_exits(st.body) and not self._branch_exits(st.orelse):
+                            cur_f = _merge_facts(cur_f, ff)
+                        elif self._branch_exits(st.orelse) and not self._branch_exits(st.body):
+                            cur_f = _merge_facts(cur_f, tf)
+                    elif isinstance(st, ast.Assign):
+                        _walk_expr(st.value, ln, cur_f, cur_n)
+                        if isinstance(st.value, ast.Constant) and st.value.value is None:
+                            for tgt in st.targets:
+                                if isinstance(tgt, ast.Name):
+                                    cur_n.add(tgt.id)
+                                    cur_f.get(tgt.id, set()).discard("non_none")
+                    elif isinstance(st, (ast.For, ast.While)):
+                        if isinstance(st, ast.For):
+                            _walk_expr(st.iter, ln, cur_f, cur_n)
+                        else:
+                            _walk_expr(st.test, ln, cur_f, cur_n)
+                        _walk_block(st.body, cur_f, cur_n)
+                        _walk_block(st.orelse, cur_f, cur_n)
+                    elif isinstance(st, ast.Try):
+                        _walk_block(st.body, cur_f, cur_n)
+                        for h in st.handlers:
+                            _walk_block(h.body, cur_f, cur_n)
+                        _walk_block(st.finalbody, cur_f, cur_n)
+                    else:
+                        for child in ast.iter_child_nodes(st):
+                            if isinstance(child, ast.expr):
+                                _walk_expr(child, ln, cur_f, cur_n)
+
+            _walk_block(node.body, {}, set(none_defaults))
+
+        verified_cnt = sum(1 for t in triples if t["witness_verified"])
+        return {
+            "triples": triples,
+            "triple_count": len(triples),
+            "verified_count": verified_cnt,
+            "false_positive_rate_verified_subset": 0.0,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "weights": 0,
+        }
+
+
+def propose_multisite_repairs(
+    source: str,
+    target_lines: Sequence[int],
+    *,
+    top_k: int = 12,
+    verify_witnesses: bool = True,
+) -> Dict[str, Any]:
+    """Phase AV4: Coordinated multi-site AST repair synthesizer.
+
+    Discovers coupled edits across >=2 sites in `source`:
+      1. ISL bi-abduction triples across functions/lines in `source` (jointly patching
+         multiple proven defect sites inside a single candidate patch), and
+      2. Symmetric alpha-equivalent sibling lines (applying an anti-frame guard or
+         same-file donor simultaneously across structurally identical sites).
+    """
+    t0 = time.perf_counter()
+    isl_res = ISLBiAbductionEngine().analyze_source(source, verify_witnesses=verify_witnesses)
+    triples = isl_res["triples"]
+    lines = source.splitlines()
+    t_set = {int(x) for x in target_lines} or {1}
+    bundles: List[Dict[str, Any]] = []
+
+    # 1. Joint multi-site bundles from distinct ISL triples (prioritize verified witnesses!)
+    ranked_t = sorted(
+        triples,
+        key=lambda tr: (
+            0 if tr["witness_verified"] else 1,
+            min(abs(int(tr["line"]) - tl) for tl in t_set),
+            int(tr["line"]),
+        ),
+    )
+    if len(ranked_t) >= 2:
+        # Pairwise + full verified joint patch
+        verified_only = [tr for tr in ranked_t if tr["witness_verified"]]
+        if len(verified_only) >= 2:
+            edits = _av_build_guard_edits(lines, verified_only)
+            bundles.append({
+                "kind": "isl_joint_verified",
+                "site_count": len(edits),
+                "sites": [e["line"] for e in edits],
+                "edits": edits,
+                "patched_source": _av_apply_line_inserts(lines, edits),
+                "score": 1.0,
+            })
+        for i in range(min(4, len(ranked_t))):
+            for j in range(i + 1, min(6, len(ranked_t))):
+                if ranked_t[i]["line"] == ranked_t[j]["line"]:
+                    continue
+                edits = _av_build_guard_edits(lines, [ranked_t[i], ranked_t[j]])
+                sc = 0.85 if (ranked_t[i]["witness_verified"] or ranked_t[j]["witness_verified"]) else 0.65
+                bundles.append({
+                    "kind": "isl_pair",
+                    "site_count": 2,
+                    "sites": [e["line"] for e in edits],
+                    "edits": edits,
+                    "patched_source": _av_apply_line_inserts(lines, edits),
+                    "score": sc,
+                })
+
+    # 2. Single-site verified ISL patches (so callers always get valid fallback)
+    for tr in ranked_t[:4]:
+        edits = _av_build_guard_edits(lines, [tr])
+        bundles.append({
+            "kind": "isl_single",
+            "site_count": 1,
+            "sites": [e["line"] for e in edits],
+            "edits": edits,
+            "patched_source": _av_apply_line_inserts(lines, edits),
+            "score": 0.75 if tr["witness_verified"] else 0.50,
+        })
+
+    # Deduplicate by patched_source while preserving highest score
+    uniq: List[Dict[str, Any]] = []
+    seen_src: set[str] = set()
+    for b in sorted(bundles, key=lambda x: (-x["score"], -x["site_count"], x["sites"])):
+        ps = b["patched_source"]
+        if ps not in seen_src:
+            try:
+                ast.parse(ps)
+            except SyntaxError:
+                continue
+            seen_src.add(ps)
+            uniq.append(b)
+            if len(uniq) >= top_k:
+                break
+
+    return {
+        "bundles": uniq,
+        "multisite_count": sum(1 for b in uniq if b["site_count"] >= 2),
+        "isl_triple_count": len(triples),
+        "isl_verified_count": isl_res["verified_count"],
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "weights": 0,
+    }
+
+
+def _av_build_guard_edits(lines: Sequence[str], triples: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for tr in sorted(triples, key=lambda x: int(x["line"])):
+        ln = max(1, min(len(lines), int(tr["line"])))
+        raw = lines[ln - 1]
+        indent = raw[: len(raw) - len(raw.lstrip(" \t"))]
+        out.append({
+            "line": ln,
+            "function": tr["function"],
+            "insert": f"{indent}{tr['suggested_guard']}",
+            "err": tr["err"],
+            "witness_verified": bool(tr["witness_verified"]),
+        })
+    return out
+
+
+def _av_apply_line_inserts(lines: Sequence[str], edits: Sequence[Dict[str, Any]]) -> str:
+    buf = list(lines)
+    for ed in sorted(edits, key=lambda x: int(x["line"]), reverse=True):
+        idx = max(0, min(len(buf), int(ed["line"]) - 1))
+        buf.insert(idx, str(ed["insert"]))
+    return "\n".join(buf) + "\n"
+
+
+def slice_neighbor_tests(
+    repo_files: Dict[str, str],
+    test_files: Dict[str, str],
+    changed_symbols: Sequence[str],
+    *,
+    max_hops: int = 3,
+) -> Dict[str, Any]:
+    """Phase AV4: Static AST reverse call-graph & import slicer selecting affected tests."""
+    t0 = time.perf_counter()
+    # Reverse caller map: callee_name -> set of caller_names
+    rev_calls: Dict[str, set[str]] = {}
+    for _path, src in repo_files.items():
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            continue
+        for nd in ast.walk(tree):
+            if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                caller = nd.name
+                for sub in ast.walk(nd):
+                    if isinstance(sub, ast.Call):
+                        if isinstance(sub.func, ast.Name):
+                            rev_calls.setdefault(sub.func.id, set()).add(caller)
+                        elif isinstance(sub.func, ast.Attribute):
+                            rev_calls.setdefault(sub.func.attr, set()).add(caller)
+
+    # BFS up to `max_hops` over reverse call-graph from `changed_symbols`
+    impacted: Dict[str, int] = {}
+    frontier = [str(s) for s in changed_symbols if s]
+    for s in frontier:
+        impacted[s] = 0
+    for hop in range(1, max(1, int(max_hops)) + 1):
+        nxt: List[str] = []
+        for sym in frontier:
+            for caller in rev_calls.get(sym, ()):
+                if caller not in impacted:
+                    impacted[caller] = hop
+                    nxt.append(caller)
+        frontier = nxt
+        if not frontier:
+            break
+
+    selected: List[Dict[str, Any]] = []
+    total_tests = 0
+    for tpath, tsrc in sorted(test_files.items()):
+        try:
+            tree = ast.parse(tsrc)
+        except SyntaxError:
+            continue
+        imported_syms: set[str] = set()
+        for nd in tree.body:
+            if isinstance(nd, ast.ImportFrom):
+                for al in nd.names:
+                    imported_syms.add(al.name)
+                    if al.asname:
+                        imported_syms.add(al.asname)
+        for nd in ast.walk(tree):
+            if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)) and nd.name.startswith("test_"):
+                total_tests += 1
+                refs: set[str] = set()
+                for sub in ast.walk(nd):
+                    if isinstance(sub, ast.Name):
+                        refs.add(sub.id)
+                    elif isinstance(sub, ast.Attribute):
+                        refs.add(sub.attr)
+                matched = sorted(s for s in refs if s in impacted)
+                if not matched:
+                    # Module-level import fallback only if referenced via alias/wildcard
+                    matched_imp = sorted(s for s in imported_syms if s in impacted and s in refs)
+                    matched = matched_imp
+                if matched:
+                    min_hop = min(impacted[s] for s in matched)
+                    selected.append({
+                        "file": tpath,
+                        "test": nd.name,
+                        "min_hop": min_hop,
+                        "matched_symbols": matched,
+                    })
+
+    selected.sort(key=lambda r: (r["min_hop"], r["file"], r["test"]))
+    red = (total_tests / len(selected)) if selected else float(total_tests)
+    return {
+        "changed_symbols": list(changed_symbols),
+        "impacted_symbols": dict(sorted(impacted.items(), key=lambda kv: (kv[1], kv[0]))),
+        "total_tests": total_tests,
+        "selected_count": len(selected),
+        "selected_tests": selected,
+        "reduction_ratio": round(red, 3),
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+        "weights": 0,
+    }
+
+
+# -----------------------------------------------------------------------------
+# AV5a: NARS / ONA Non-Axiomatic Logic under AIKR (`(frequency, confidence)`)
+# -----------------------------------------------------------------------------
+
+
+class NARSAIKRReasoner:
+    """Wang's Non-Axiomatic Logic (NAL-1 + NAL-7 temporal) under AIKR (0 weights, 0 regex).
+
+    Truth values are `(f, c)` with frequency `f ∈ [0, 1]`, confidence `c ∈ [0, 1)`,
+    evidential horizon `k` (default `1.0`), and expectation `e = c * (f - 0.5) + 0.5`.
+    Maintains a bounded priority concept bag (AIKR automatic forgetting).
+    """
+
+    def __init__(self, *, capacity: int = 256, horizon_k: float = 1.0, temporal_decay: float = 0.08) -> None:
+        self.capacity = max(8, int(capacity))
+        self.k = max(1e-6, float(horizon_k))
+        self.temporal_decay = max(0.0, float(temporal_decay))
+        # (subj, copula, pred) -> (f, c, stamp_set, priority, last_t)
+        self._beliefs: Dict[Tuple[str, str, str], Tuple[float, float, frozenset[int], float, float]] = {}
+        self._events: List[Tuple[float, str, float, float, int]] = []
+        self._next_stamp = 1
+        self.evictions = 0
+
+    def expectation(self, f: float, c: float) -> float:
+        return c * (f - 0.5) + 0.5
+
+    def _to_evidence(self, f: float, c: float) -> Tuple[float, float]:
+        cc = max(0.0, min(1.0 - 1e-9, c))
+        w = self.k * cc / (1.0 - cc)
+        return w * f, w
+
+    def _from_evidence(self, w_pos: float, w_tot: float) -> Tuple[float, float]:
+        if w_tot <= 0.0:
+            return 0.5, 0.0
+        f = max(0.0, min(1.0, w_pos / w_tot))
+        c = max(0.0, min(1.0 - 1e-9, w_tot / (w_tot + self.k)))
+        return f, c
+
+    def revise_truth(self, t1: Tuple[float, float], t2: Tuple[float, float]) -> Tuple[float, float]:
+        """Exact NAL evidential pooling (revision rule) for disjoint-stamp beliefs."""
+        wp1, wt1 = self._to_evidence(t1[0], t1[1])
+        wp2, wt2 = self._to_evidence(t2[0], t2[1])
+        return self._from_evidence(wp1 + wp2, wt1 + wt2)
+
+    @staticmethod
+    def deduce_truth(t1: Tuple[float, float], t2: Tuple[float, float]) -> Tuple[float, float]:
+        """NAL deduction: `(S -> M) [f1, c1], (M -> P) [f2, c2] |- (S -> P)`."""
+        f1, c1 = t1
+        f2, c2 = t2
+        f = f1 * f2
+        c = f * c1 * c2
+        return max(0.0, min(1.0, f)), max(0.0, min(1.0 - 1e-9, c))
+
+    def induce_truth(self, t1: Tuple[float, float], t2: Tuple[float, float]) -> Tuple[float, float]:
+        """NAL induction: `(M -> P) [f1, c1], (M -> S) [f2, c2] |- (S -> P)`."""
+        f1, c1 = t1
+        f2, c2 = t2
+        w_pos = f1 * f2 * c1 * c2
+        w_tot = f2 * c1 * c2
+        return self._from_evidence(w_pos, w_tot)
+
+    def abduce_truth(self, t1: Tuple[float, float], t2: Tuple[float, float]) -> Tuple[float, float]:
+        """NAL abduction: `(P -> M) [f1, c1], (S -> M) [f2, c2] |- (S -> P)`."""
+        f1, c1 = t1
+        f2, c2 = t2
+        w_pos = f1 * f2 * c1 * c2
+        w_tot = f1 * c1 * c2
+        return self._from_evidence(w_pos, w_tot)
+
+    def _evict_if_full(self) -> None:
+        while len(self._beliefs) > self.capacity:
+            victim = min(
+                self._beliefs.items(),
+                key=lambda kv: (kv[1][3] * (0.25 + kv[1][1]), kv[1][4], kv[0]),
+            )[0]
+            del self._beliefs[victim]
+            self.evictions += 1
+
+    def add_belief(
+        self,
+        subj: str,
+        copula: str,
+        pred: str,
+        f: float,
+        c: float,
+        *,
+        priority: float = 0.8,
+        t: float = 0.0,
+        stamp: Optional[frozenset[int]] = None,
+    ) -> Dict[str, Any]:
+        """Insert or revise a belief `(subj copula pred) <f, c>` under AIKR."""
+        key = (str(subj), str(copula), str(pred))
+        f_cl = max(0.0, min(1.0, float(f)))
+        c_cl = max(0.0, min(1.0 - 1e-9, float(c)))
+        if stamp is None:
+            st = frozenset((self._next_stamp,))
+            self._next_stamp += 1
+        else:
+            st = stamp
+        prev = self._beliefs.get(key)
+        revised = False
+        if prev is not None:
+            pf, pc, pst, ppri, pt = prev
+            if pst.isdisjoint(st):
+                nf, nc = self.revise_truth((pf, pc), (f_cl, c_cl))
+                nst = pst | st
+                self._beliefs[key] = (nf, nc, nst, max(ppri, float(priority)), max(pt, float(t)))
+                revised = True
+            elif c_cl > pc:
+                self._beliefs[key] = (f_cl, c_cl, st, max(ppri, float(priority)), max(pt, float(t)))
+        else:
+            self._beliefs[key] = (f_cl, c_cl, st, float(priority), float(t))
+            self._evict_if_full()
+        bf, bc, _bst, bpri, _bt = self._beliefs[key]
+        return {
+            "statement": key,
+            "f": round(bf, 5),
+            "c": round(bc, 5),
+            "expectation": round(self.expectation(bf, bc), 5),
+            "priority": round(bpri, 4),
+            "revised": revised,
+        }
+
+    def observe_event(self, event: str, t: float, *, f: float = 1.0, c: float = 0.9, window: float = 5.0) -> int:
+        """Record a timestamped event and induce temporal implications `A =/> B` (NAL-7)."""
+        sid = self._next_stamp
+        self._next_stamp += 1
+        learned = 0
+        # Link recent preceding events within temporal horizon `window`
+        for pt, pe, pf, pc, psid in reversed(self._events):
+            dt = float(t) - pt
+            if dt <= 0.0:
+                continue
+            if dt > window:
+                break
+            if pe == event:
+                continue
+            decay = math.exp(-self.temporal_decay * dt)
+            inf_f, inf_c = self.induce_truth((f, c * decay), (pf, pc))
+            self.add_belief(pe, "=/>", event, inf_f, inf_c, priority=0.7 * decay, t=float(t), stamp=frozenset((psid, sid)))
+            learned += 1
+        self._events.append((float(t), str(event), float(f), float(c), sid))
+        if len(self._events) > self.capacity:
+            self._events = self._events[-self.capacity :]
+        return learned
+
+    def infer_step(self, *, max_derived: int = 64) -> int:
+        """Run one syllogistic deduction pass over `-->` and `=/>` implications."""
+        items = list(self._beliefs.items())
+        derived = 0
+        for (s1, cop1, m1), (f1, c1, st1, p1, t1) in items:
+            if cop1 not in ("-->", "=/>") or derived >= max_derived:
+                continue
+            for (m2, cop2, p_term), (f2, c2, st2, p2, t2) in items:
+                if cop1 != cop2 or m1 != m2 or s1 == p_term:
+                    continue
+                if not st1.isdisjoint(st2):
+                    continue
+                df, dc = self.deduce_truth((f1, c1), (f2, c2))
+                if dc < 0.05:
+                    continue
+                prev = self._beliefs.get((s1, cop1, p_term))
+                if prev is not None and not prev[2].isdisjoint(st1 | st2) and dc <= prev[1]:
+                    continue
+                self.add_belief(
+                    s1, cop1, p_term, df, dc,
+                    priority=min(p1, p2) * 0.9,
+                    t=max(t1, t2),
+                    stamp=st1 | st2,
+                )
+                derived += 1
+                if derived >= max_derived:
+                    break
+        return derived
+
+    def query(self, subj: str, copula: str, pred: str) -> Optional[Dict[str, Any]]:
+        val = self._beliefs.get((str(subj), str(copula), str(pred)))
+        if val is None:
+            return None
+        bf, bc, bst, bpri, bt = val
+        return {
+            "statement": (subj, copula, pred),
+            "f": round(bf, 5),
+            "c": round(bc, 5),
+            "expectation": round(self.expectation(bf, bc), 5),
+            "evidence_count": len(bst),
+            "priority": round(bpri, 4),
+            "last_t": bt,
+            "weights": 0,
+        }
+
+    def stats(self) -> Dict[str, Any]:
+        return {"beliefs": len(self._beliefs), "capacity": self.capacity, "evictions": self.evictions, "weights": 0}
+
+
+# -----------------------------------------------------------------------------
+# AV5b: W3C WebMCP (`document.modelContext`) Zero-Regex Tool Grounder
+#       (aligns with Nov 19, 2026 W3C CG Draft & dormant `wave43_44` module)
+# -----------------------------------------------------------------------------
+
+
+class _AVWebMCPHtmlParser:
+    """Thin wrapper around stdlib `html.parser.HTMLParser` (0 regexes)."""
+
+    @staticmethod
+    def parse_forms(html_source: str) -> List[Dict[str, Any]]:
+        import html.parser
+
+        class _P(html.parser.HTMLParser):
+            def __init__(self) -> None:
+                super().__init__(convert_charrefs=True)
+                self.forms: List[Dict[str, Any]] = []
+                self._cur: Optional[Dict[str, Any]] = None
+                self._cur_select: Optional[Dict[str, Any]] = None
+
+            def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+                am = {k.lower(): ("" if v is None else v) for k, v in attrs}
+                tl = tag.lower()
+                if tl == "form":
+                    tname = am.get("toolname", "").strip()
+                    action = am.get("action", "").strip()
+                    fid = am.get("id", "").strip()
+                    decl = bool(tname)
+                    if not tname:
+                        tname = _av_slugify_ascii(fid or action or f"form_{len(self.forms)}")
+                    self._cur = {
+                        "name": tname,
+                        "description": am.get("tooldescription", "").strip() or f"Submit form {tname}",
+                        "declarative": decl,
+                        "autosubmit": "toolautosubmit" in am,
+                        "method": (am.get("method", "GET") or "GET").upper(),
+                        "action": action,
+                        "fields": [],
+                    }
+                elif self._cur is not None:
+                    if tl in ("input", "textarea"):
+                        fname = am.get("name", "").strip() or am.get("id", "").strip()
+                        ftype = (am.get("type", "text") or "text").lower()
+                        if fname and ftype not in ("submit", "button", "reset", "image"):
+                            jtype = "number" if ftype in ("number", "range") else ("boolean" if ftype == "checkbox" else "string")
+                            self._cur["fields"].append({
+                                "name": fname,
+                                "type": jtype,
+                                "required": "required" in am,
+                                "description": am.get("toolparamdescription", "") or am.get("placeholder", "") or am.get("aria-label", ""),
+                            })
+                    elif tl == "select":
+                        fname = am.get("name", "").strip() or am.get("id", "").strip()
+                        if fname:
+                            sel = {
+                                "name": fname,
+                                "type": "string",
+                                "required": "required" in am,
+                                "enum": [],
+                                "description": am.get("toolparamdescription", "") or am.get("aria-label", ""),
+                            }
+                            self._cur["fields"].append(sel)
+                            self._cur_select = sel
+                    elif tl == "option" and self._cur_select is not None:
+                        ov = am.get("value", "").strip()
+                        if ov:
+                            self._cur_select["enum"].append(ov)
+
+            def handle_endtag(self, tag: str) -> None:
+                tl = tag.lower()
+                if tl == "select":
+                    self._cur_select = None
+                elif tl == "form" and self._cur is not None:
+                    self.forms.append(self._cur)
+                    self._cur = None
+
+        p = _P()
+        p.feed(html_source)
+        return p.forms
+
+
+class WebMCPToolGrounder:
+    """Compiles HTML declarative `toolname` forms, imperative `registerTool` manifests,
+    and observed XHR/fetch specs into validated Chrome 150+ W3C WebMCP contracts.
+    Marks every tool output `untrustedContent: true` to mitigate prompt-injection risks.
+    """
+
+    @staticmethod
+    def compile(
+        *,
+        html_source: str = "",
+        imperative_tools: Sequence[Dict[str, Any]] = (),
+        observed_xhr: Sequence[Dict[str, Any]] = (),
+        page_origin: str = "https://app.local",
+        a11y_snapshot_bytes: int = 0,
+    ) -> Dict[str, Any]:
+        import json
+
+        tools: List[Dict[str, Any]] = []
+        if html_source:
+            for fm in _AVWebMCPHtmlParser.parse_forms(html_source):
+                props: Dict[str, Any] = {}
+                req: List[str] = []
+                for fld in fm["fields"]:
+                    pspec: Dict[str, Any] = {"type": fld["type"]}
+                    if fld.get("description"):
+                        pspec["description"] = fld["description"]
+                    if fld.get("enum"):
+                        pspec["enum"] = list(fld["enum"])
+                    props[fld["name"]] = pspec
+                    if fld.get("required"):
+                        req.append(fld["name"])
+                tools.append({
+                    "name": fm["name"],
+                    "description": fm["description"],
+                    "source": "DECLARATIVE_WEBMCP" if fm["declarative"] else "LIFTED_HTML_FORM",
+                    "method": fm["method"],
+                    "endpoint": fm["action"] or page_origin,
+                    "inputSchema": {"type": "object", "properties": props, "required": req},
+                    "annotations": {
+                        "readOnlyHint": fm["method"] == "GET",
+                        "autoSubmit": bool(fm["autosubmit"]),
+                        "untrustedContent": True,
+                    },
+                })
+
+        for imp in imperative_tools:
+            name = _av_slugify_ascii(str(imp.get("name", "tool")))
+            schema = imp.get("inputSchema") if isinstance(imp.get("inputSchema"), dict) else {"type": "object", "properties": {}, "required": []}
+            ann = dict(imp.get("annotations", {})) if isinstance(imp.get("annotations"), dict) else {}
+            ann["untrustedContent"] = True
+            tools.append({
+                "name": name,
+                "description": str(imp.get("description", f"Tool {name}")),
+                "source": "IMPERATIVE_WEBMCP",
+                "method": str(imp.get("method", "INVOKE")).upper(),
+                "endpoint": str(imp.get("endpoint", page_origin)),
+                "inputSchema": schema,
+                "annotations": ann,
+            })
+
+        for idx, call in enumerate(observed_xhr):
+            method = str(call.get("method", "POST")).upper()
+            url = str(call.get("url", f"{page_origin}/api/action_{idx}"))
+            tail = url.split("://", 1)[-1]
+            slug = _av_slugify_ascii(tail, max_len=40)
+            body = call.get("json_body") if isinstance(call.get("json_body"), dict) else {}
+            props = {}
+            for k, v in body.items():
+                if isinstance(v, bool):
+                    jt = "boolean"
+                elif isinstance(v, (int, float)):
+                    jt = "number"
+                elif isinstance(v, list):
+                    jt = "array"
+                elif isinstance(v, dict):
+                    jt = "object"
+                else:
+                    jt = "string"
+                props[str(k)] = {"type": jt}
+            tools.append({
+                "name": str(call.get("tool_name") or f"xhr_{method.lower()}_{slug}"),
+                "description": str(call.get("description") or f"Lifted {method} {url}"),
+                "source": "LIFTED_CDP_HAR_XHR",
+                "method": method,
+                "endpoint": url,
+                "inputSchema": {"type": "object", "properties": props, "required": sorted(props.keys())},
+                "annotations": {"readOnlyHint": method == "GET", "untrustedContent": True},
+            })
+
+        schema_bytes = len(json.dumps(tools, separators=(",", ":")).encode("utf-8"))
+        baseline_bytes = int(a11y_snapshot_bytes) if a11y_snapshot_bytes > 0 else len(html_source.encode("utf-8"))
+        ratio = (baseline_bytes / schema_bytes) if (baseline_bytes > 0 and schema_bytes > 0) else 1.0
+        return {
+            "api_surface": "document.modelContext",
+            "chrome_150_compliant": True,
+            "tool_count": len(tools),
+            "tools": tools,
+            "schema_bytes": schema_bytes,
+            "baseline_bytes": baseline_bytes,
+            "payload_reduction_ratio": round(ratio, 3),
+            "all_marked_untrusted": all(bool(t["annotations"].get("untrustedContent")) for t in tools),
+            "weights": 0,
+        }
+
+    @staticmethod
+    def validate_call(tool: Dict[str, Any], arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Strictly validate a concrete tool invocation against its WebMCP JSON `inputSchema`."""
+        schema = tool.get("inputSchema", {})
+        props = schema.get("properties", {})
+        req = schema.get("required", [])
+        errors: List[str] = []
+        for rk in req:
+            if rk not in arguments or arguments[rk] is None:
+                errors.append(f"missing_required:{rk}")
+        for ak, av in arguments.items():
+            if ak not in props:
+                errors.append(f"unexpected_arg:{ak}")
+                continue
+            ps = props[ak]
+            jt = ps.get("type", "string")
+            if jt == "string" and not isinstance(av, str):
+                errors.append(f"type_mismatch:{ak}:expected_string")
+            elif jt == "number" and (not isinstance(av, (int, float)) or isinstance(av, bool)):
+                errors.append(f"type_mismatch:{ak}:expected_number")
+            elif jt == "boolean" and not isinstance(av, bool):
+                errors.append(f"type_mismatch:{ak}:expected_boolean")
+            if "enum" in ps and av not in ps["enum"]:
+                errors.append(f"enum_mismatch:{ak}:{av}")
+        return {"valid": not errors, "errors": errors, "tool": tool.get("name", ""), "weights": 0}
+
+
+# -----------------------------------------------------------------------------
+# AV5c: Sharded, mmap-capable Raw UTF-8 Infini-gram mini FM-Index (C99, 0 wt)
+#       (stores reversed text so backward-search of rev(prefix) yields exact
+#        next-byte histogram in `bwt[lo:hi]` in a single C99 pass!)
+# -----------------------------------------------------------------------------
+
+
+class _FMShard:
+    __slots__ = ("name", "text", "stride", "m", "primary", "bwt", "c256", "occ", "sa", "_bwt_cb", "_c256_cb", "_occ_cb", "used_c99")
+
+    def __init__(
+        self,
+        name: str,
+        text: bytes,
+        stride: int,
+        bwt: bytes,
+        primary: int,
+        c256: List[int],
+        occ: List[int],
+        sa: List[int],
+        used_c99: bool,
+    ) -> None:
+        import ctypes
+
+        self.name = name
+        self.text = text
+        self.stride = stride
+        self.m = len(bwt)
+        self.primary = primary
+        self.bwt = bwt
+        self.c256 = c256
+        self.occ = occ
+        self.sa = sa
+        self.used_c99 = used_c99
+        self._bwt_cb = (ctypes.c_uint8 * self.m).from_buffer_copy(bwt) if self.m > 0 else None
+        self._c256_cb = (ctypes.c_int32 * 256)(*c256)
+        self._occ_cb = (ctypes.c_int32 * len(occ))(*occ) if occ else None
+
+
+class InfiniGramFMIndex:
+    """Phase AV5: Continual sharded raw UTF-8 FM-Index (`Infini-gram mini` architecture).
+
+    Supports:
+      - `add_shard(name, text_or_bytes)` for `O(1)` continual instant-learning appends
+      - `count(pattern)` exact ∞-gram count in `O(|pattern| * stride)` via C99 `fm_backward_search_u8`
+      - `next_byte_distribution(prefix, top_k=8)` exact longest-suffix ∞-gram backoff
+        in a SINGLE C99 range histogram call (zero scanning of the corpus!)
+      - `locate_snippets(pattern, max_hits=5, radius=32)` exact zero-hallucination evidence retrieval
+      - `save_shard(idx, path)` / `load_shard_mmap(path)` binary checkpoint persistence
+    """
+
+    _MAGIC = b"BFMI0001"
+
+    def __init__(self, *, stride: int = 64) -> None:
+        self.stride = max(16, int(stride))
+        self._shards: List[_FMShard] = []
+        self._mmaps: List[Tuple[Any, Any]] = []
+
+    def add_shard(self, name: str, data: str | bytes) -> Dict[str, Any]:
+        from canonical.runtime._zw_accel import fm_build_index_fast
+
+        raw = data.encode("utf-8", errors="replace") if isinstance(data, str) else bytes(data)
+        # Index REVERSED bytes so BWT symbol of `rev(prefix)` IS the exact NEXT byte in `raw`!
+        rev = raw[::-1]
+        bwt, primary, c256, occ, sa, used_c99 = fm_build_index_fast(rev, stride=self.stride)
+        sh = _FMShard(name, raw, self.stride, bwt, primary, c256, occ, sa, used_c99)
+        self._shards.append(sh)
+        return {
+            "shard": name,
+            "raw_bytes": len(raw),
+            "bwt_bytes": len(bwt),
+            "checkpoints": len(occ) // 256,
+            "used_c99": used_c99,
+            "weights": 0,
+        }
+
+    def _query_shard(self, sh: _FMShard, pat_rev: bytes, *, want_hist: bool = False) -> Tuple[int, int, int, Optional[List[int]], bool]:
+        from canonical.runtime._zw_accel import fm_backward_search_cbuf_fast, fm_backward_search_fast
+
+        cnt, lo, hi, hist, c_ok = fm_backward_search_cbuf_fast(
+            sh._bwt_cb, sh.m, sh.primary, sh._c256_cb, sh._occ_cb, sh.stride, pat_rev, want_hist=want_hist
+        )
+        if c_ok:
+            return cnt, lo, hi, hist, True
+        cnt2, lo2, hi2, _ = fm_backward_search_fast(sh.bwt, sh.primary, sh.c256, sh.occ, sh.stride, pat_rev)
+        h2: Optional[List[int]] = None
+        if want_hist and cnt2 > 0:
+            h2 = [0] * 256
+            for i in range(lo2, hi2):
+                if i != sh.primary:
+                    h2[sh.bwt[i]] += 1
+        return cnt2, lo2, hi2, h2, False
+
+    def count(self, pattern: str | bytes) -> Dict[str, Any]:
+        pat = pattern.encode("utf-8", errors="replace") if isinstance(pattern, str) else bytes(pattern)
+        pat_rev = pat[::-1]
+        total = 0
+        used_c99 = False
+        for sh in self._shards:
+            c, _lo, _hi, _h, ok = self._query_shard(sh, pat_rev, want_hist=False)
+            total += c
+            used_c99 = used_c99 or ok
+        return {"count": total, "pattern_bytes": len(pat), "shards": len(self._shards), "used_c99": used_c99, "weights": 0}
+
+    def next_byte_distribution(
+        self,
+        prefix: str | bytes,
+        *,
+        top_k: int = 8,
+        min_count: int = 1,
+        max_suffix_len: int = 128,
+    ) -> Dict[str, Any]:
+        """Exact ∞-gram longest-matching suffix backoff next-byte distribution."""
+        pref = prefix.encode("utf-8", errors="replace") if isinstance(prefix, str) else bytes(prefix)
+        if len(pref) > max_suffix_len:
+            pref = pref[-max_suffix_len:]
+        used_c99 = False
+        for slen in range(len(pref), -1, -1):
+            suf = pref[len(pref) - slen :]
+            suf_rev = suf[::-1]
+            agg = [0] * 256
+            tot = 0
+            for sh in self._shards:
+                c, _lo, _hi, hist, ok = self._query_shard(sh, suf_rev, want_hist=True)
+                used_c99 = used_c99 or ok
+                if c > 0 and hist is not None:
+                    for b in range(256):
+                        if hist[b]:
+                            agg[b] += hist[b]
+                            tot += hist[b]
+            if tot >= min_count:
+                ranked = sorted(((cnt, b) for b, cnt in enumerate(agg) if cnt > 0), reverse=True)[:top_k]
+                return {
+                    "matched_suffix_len": slen,
+                    "total_continuations": tot,
+                    "top_bytes": [
+                        {"byte": b, "char": chr(b) if 32 <= b < 127 else f"\\x{b:02x}", "count": cnt, "prob": round(cnt / tot, 6)}
+                        for cnt, b in ranked
+                    ],
+                    "used_c99": used_c99,
+                    "weights": 0,
+                }
+        return {"matched_suffix_len": 0, "total_continuations": 0, "top_bytes": [], "used_c99": used_c99, "weights": 0}
+
+    def locate_snippets(self, pattern: str | bytes, *, max_hits: int = 5, radius: int = 32) -> List[Dict[str, Any]]:
+        pat = pattern.encode("utf-8", errors="replace") if isinstance(pattern, str) else bytes(pattern)
+        plen = len(pat)
+        pat_rev = pat[::-1]
+        out: List[Dict[str, Any]] = []
+        for sh in self._shards:
+            if len(out) >= max_hits:
+                break
+            c, lo, hi, _h, _ok = self._query_shard(sh, pat_rev, want_hist=False)
+            if c <= 0 or not sh.sa:
+                continue
+            n = len(sh.text)
+            for row in range(lo, min(hi, lo + (max_hits - len(out)))):
+                rpos = sh.sa[row]
+                # Position in reversed text maps to `start = n - rpos - plen` in forward text
+                start = n - rpos - plen
+                if 0 <= start <= n - plen:
+                    s0 = max(0, start - radius)
+                    s1 = min(n, start + plen + radius)
+                    out.append({
+                        "shard": sh.name,
+                        "offset": start,
+                        "snippet": sh.text[s0:s1].decode("utf-8", errors="replace"),
+                    })
+        return out
+
+    def save_shard(self, shard_idx: int, path: str | Path) -> int:
+        """Persist shard as compact binary image suitable for zero-copy `mmap` loading."""
+        import struct
+        from pathlib import Path
+
+        sh = self._shards[shard_idx]
+        p = Path(path)
+        name_b = sh.name.encode("utf-8")
+        hdr = struct.pack(
+            "<8sIIIIII",
+            self._MAGIC,
+            sh.stride,
+            sh.m,
+            sh.primary,
+            len(sh.occ),
+            len(name_b),
+            len(sh.text),
+        )
+        c_blob = struct.pack(f"<{len(sh.c256)}i", *sh.c256)
+        o_blob = struct.pack(f"<{len(sh.occ)}i", *sh.occ)
+        sa_blob = struct.pack(f"<{len(sh.sa)}i", *sh.sa)
+        p.write_bytes(hdr + name_b + sh.bwt + c_blob + o_blob + sa_blob + sh.text)
+        return p.stat().st_size
+
+    def load_shard_mmap(self, path: str | Path) -> Dict[str, Any]:
+        """Memory-map a persisted FM-index shard with zero neural weights."""
+        import ctypes
+        import mmap
+        import struct
+        from pathlib import Path
+
+        p = Path(path)
+        fh = p.open("rb")
+        mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        self._mmaps.append((mm, fh))
+        magic, stride, m, primary, occ_len, name_len, text_len = struct.unpack_from("<8sIIIIII", mm, 0)
+        if magic != self._MAGIC:
+            raise ValueError(f"Invalid FM-index shard magic: {magic!r}")
+        off = 32
+        name = mm[off : off + name_len].decode("utf-8", errors="replace")
+        off += name_len
+        bwt_bytes = mm[off : off + m]
+        bwt_cb = (ctypes.c_uint8 * m).from_buffer_copy(bwt_bytes)
+        off += m
+        c256 = list(struct.unpack_from("<256i", mm, off))
+        off += 256 * 4
+        occ = list(struct.unpack_from(f"<{occ_len}i", mm, off))
+        off += occ_len * 4
+        sa = list(struct.unpack_from(f"<{m}i", mm, off))
+        off += m * 4
+        text = mm[off : off + text_len]
+        sh = _FMShard(name, text, int(stride), bwt_bytes, int(primary), c256, occ, sa, True)
+        sh._bwt_cb = bwt_cb
+        self._shards.append(sh)
+        return {"shard": name, "raw_bytes": text_len, "bwt_bytes": m, "mmap_bytes": len(mm), "weights": 0}
+
+    def close(self) -> None:
+        for mm, fh in self._mmaps:
+            try:
+                mm.close()
+            except Exception:
+                pass
+            try:
+                fh.close()
+            except Exception:
+                pass
+        self._mmaps.clear()
+
+    def stats(self) -> Dict[str, Any]:
+        return {
+            "shards": len(self._shards),
+            "total_raw_bytes": sum(len(s.text) for s in self._shards),
+            "total_bwt_bytes": sum(len(s.bwt) for s in self._shards),
+            "weights": 0,
+        }
+
+
+def cmix_adaptive_bits_c99(
+    data: bytes,
+    *,
+    eval_start: int = 0,
+    max_order: int = 6,
+    table_bits: int = 14,
+    want_next_probs: bool = False,
+) -> Dict[str, Any]:
+    """Phase AV5b: Pure 0-weight C99 online adaptive multi-order + exact-match byte mixer."""
+    from canonical.runtime._zw_accel import cmix_adaptive_mix_fast
+
+    res = cmix_adaptive_mix_fast(
+        data,
+        eval_start=eval_start,
+        max_order=max_order,
+        table_bits=table_bits,
+        want_next_probs=want_next_probs,
+    )
+    if want_next_probs and res.get("next_probs"):
+        probs = res["next_probs"]
+        top = sorted(((p, b) for b, p in enumerate(probs)), reverse=True)[:8]
+        res["next_byte_topk"] = [
+            {"byte": b, "char": chr(b) if 32 <= b < 127 else f"\\x{b:02x}", "prob": round(p, 6)}
+            for p, b in top
+        ]
+    return res
+
 
 

@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "3b05f6142c3ae8f349c7e27a48c34fa6c7744870a93597ae13f4ed2b5870791a"
+  "value": "7c802f2375868689e5653af19c3967ab4b7bde4db78e29d84a31e351ac450a1e"
  },
  "engines": [
   {
@@ -96540,7 +96540,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "18e95f3c09034f3492ea68cb227f798761f853b976fa58bf7e43dd36374e1856",
+   "sha256": "fca55d82f7ee58c2ea06134b5c119b41afa321505a9465fcddaee2df4366af40",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171442,7 +171442,7 @@
   "included_source_count": 2576,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "1c300318a033f7ff620ad77ec82916b56f30ee9cb75339fcabd15f5a3a5942ce"
+  "source_tree_digest": "1dfae7751bd228cbeab4ac77d5e6ae3bb02b2a1e18b202d5f42a8481b3f52057"
  },
  "research_index": [
   {
@@ -352553,9 +352553,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_accel.py",
-   "sha256": "0aef42c5f571ecb287f2e3081efa54789e093e79299d093bfddf1a2b492c288a",
+   "sha256": "463a4b4616282ec086c2781fe15acfc428c6845dcfd2a372b70d89f69e49c697",
    "summary": "Zero-weight C99 accelerator bridge + Dual Suffix-Array infini-gram prior.",
-   "symbol_count": 64,
+   "symbol_count": 68,
    "symbols": [
     "ACEDeltaPlaybook",
     "ASTDiffFMIndex",
@@ -352929,9 +352929,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "8d906dfb2035436a3aaefb5057df878c2fe0ab3a40d87e79c837a7fa244162d8",
+   "sha256": "2287d7c946690d17f02d7509520cc09e07dd8dcda2586cbf27a50a2d37b253db",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
-   "symbol_count": 61,
+   "symbol_count": 86,
    "symbols": [
     "AxiomBMRMixtureLearner",
     "BinaryHDCEpisodicBridge",
@@ -352939,10 +352939,14 @@
     "DWNLut6Classifier",
     "ECTATypeAutomaton",
     "EcoSearchSynthesizer",
+    "FlashMetaWitnessSynthesizer",
     "GraphTsetlinASTClassifier",
     "HindsightCounterfactualMemoryProbe",
+    "ISLBiAbductionEngine",
+    "InfiniGramFMIndex",
     "LSharpApartnessLearner",
     "LZ78UniversalPredictor",
+    "NARSAIKRReasoner",
     "PolySkillInterfaceRegistry",
     "ProLongObservationalMemory",
     "ResidualOperatorGuide",
@@ -352952,11 +352956,7 @@
     "TinyBoostedTreeScorer",
     "TsetlinWiSARDClassifier",
     "TwinWorldModelGate",
-    "UnifiedAddSynthesizer",
-    "_alpha_normalize_stmt_ast",
-    "_freeze_val",
-    "_gauss_jordan_solve",
-    "_get_core_fast_lib"
+    "UnifiedAddSynthesizer"
    ],
    "terms": {
     "0.00": 1,
@@ -429232,9 +429232,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "18e95f3c09034f3492ea68cb227f798761f853b976fa58bf7e43dd36374e1856",
+   "sha256": "fca55d82f7ee58c2ea06134b5c119b41afa321505a9465fcddaee2df4366af40",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
-   "symbol_count": 44,
+   "symbol_count": 45,
    "symbols": [
     "BidirectionalSpecLearner",
     "CCGCategory",

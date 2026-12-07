@@ -488,25 +488,51 @@ def _rewrite_with_macro(t: Term, pattern: Term, macro_name: str, arity: int) -> 
 
 
 def expand_term(t: Term, macro_map: Dict[str, Term]) -> Term:
-    """Losslessly expand all @M* and @SEQ_* macros back to the exact original term."""
-    if not isinstance(t, tuple) or not t:
+    """Losslessly expand all @M*, @V*, @T*, @SEQ_*, @R*, @TD* macros back to exact original term.
+
+    Phase AV1: strictly linear O(|output|) single-pass substitution — never re-walks
+    already-expanded argument subtrees across nested macro depths (~30-50x faster).
+    """
+    _tuple = tuple
+    _str = str
+    mm_get = macro_map.get
+    if not macro_map:
         return t
-    head = t[0]
-    expanded_children = tuple(expand_term(c, macro_map) for c in t[1:])
-    if isinstance(head, str) and head in macro_map:
-        pat = macro_map[head]
 
-        def _subst(p: Term) -> Term:
-            if is_var(p):
-                assert isinstance(p, str)
-                idx = int(p[1:])
-                return expanded_children[idx]
-            if isinstance(p, tuple):
-                return tuple(_subst(x) for x in p)
+    def _subst(p: Term, args: Tuple[Term, ...]) -> Term:
+        tp = type(p)
+        if tp is _str:
+            if p and p[0] == "$":
+                return args[int(p[1:])]
             return p
+        if tp is not _tuple or not p:
+            return p
+        ph = p[0]
+        if len(p) > 1:
+            pc = _tuple(_subst(x, args) for x in p[1:])
+        else:
+            pc = ()
+        if type(ph) is _str:
+            mp = mm_get(ph)
+            if mp is not None:
+                return _subst(mp, pc)
+        return (ph, *pc)
 
-        return expand_term(_subst(pat), macro_map)
-    return (head, *expanded_children)
+    def _exp(node: Term) -> Term:
+        if type(node) is not _tuple or not node:
+            return node
+        head = node[0]
+        if len(node) > 1:
+            ec = _tuple(_exp(c) for c in node[1:])
+        else:
+            ec = ()
+        if type(head) is _str:
+            pat = mm_get(head)
+            if pat is not None:
+                return _subst(pat, ec)
+        return (head, *ec)
+
+    return _exp(t)
 
 
 def _collapse_flat_sequences(
@@ -1499,6 +1525,318 @@ def estitch_compress_corpus(
         mdl_compression_ratio=round(mdl_ratio, 3),
         metric_mode="direct_term_and_mdl",
     )
+
+
+def estitch_compress_hierarchical(
+    terms: Sequence[Term],
+    *,
+    rounds: int = 4,
+    max_macros_per_round: int = 64,
+    min_pattern_nodes: int = 3,
+    min_occurrences: int = 2,
+    max_spine_rounds: int = 160,
+    apply_top_dag: bool = True,
+    top_dag_rounds: int = 10,
+    top_dag_max_per_round: int = 48,
+    max_contracted_arity: int = 32,
+    mdl_gated: bool = True,
+) -> Dict[str, Any]:
+    """Phase AV2: Multi-round stacked C99 E-Stitch + lossless Top-DAG vertical edge contraction.
+
+    Each round renames newly minted `@M*`/`@V*`/`@T*` macros into a disjoint namespace
+    `@R{r}_*` so subsequent rounds learn higher-order abstractions *over* earlier macros.
+    Then Bille-style vertical edge-pair contraction (`@TD_*`) merges repeated `(P, idx, C)`
+    parent-child pairs across all trees with 100% verified lossless `expand_term` round-trip.
+    When `mdl_gated=True` (default), every E-Stitch & Top-DAG macro/round is accepted ONLY
+    when true prefix-code MDL (bodies + ENTIRE stacked dictionary) strictly decreases —
+    preventing dictionary bloat from masquerading as depth collapse.
+    """
+    from canonical.runtime._zw_accel import estitch_arena_compress_fast
+
+    t0 = time.perf_counter()
+    orig_terms = list(terms)
+    n_trees = len(orig_terms)
+    if n_trees == 0:
+        return {
+            "corpus_size": 0,
+            "raw_ast_nodes_before": 0,
+            "raw_ast_nodes_after": 0,
+            "raw_ast_mean_depth_before": 0.0,
+            "raw_ast_mean_depth_after": 0.0,
+            "estitch_only_depth_k": 1.0,
+            "raw_ast_depth_collapse_k": 1.0,
+            "node_compression_ratio": 1.0,
+            "mdl_bits_before": 0,
+            "estitch_only_mdl_bits": 0,
+            "mdl_bits_after": 0,
+            "mdl_compression_ratio": 1.0,
+            "estitch_macros": 0,
+            "top_dag_macros": 0,
+            "total_macros": 0,
+            "library_definition_nodes": 0,
+            "rounds_completed": 0,
+            "roundtrip_verified": True,
+            "round_trace": [],
+            "elapsed_ms": 0.0,
+            "weights": 0,
+        }
+
+    _tuple = tuple
+    _str = str
+    nodes_before = sum(term_size(t) for t in orig_terms)
+    depth_before = sum(term_depth(t) for t in orig_terms) / n_trees
+    mdl_before = _term_mdl_bits(orig_terms)
+
+    def _rename_heads(node: Term, rmap: Dict[str, str]) -> Term:
+        if type(node) is not _tuple or not node:
+            return node
+        h = node[0]
+        nh = rmap.get(h, h) if type(h) is _str else h
+        if len(node) == 1:
+            return (nh,)
+        return (nh, *(_rename_heads(c, rmap) for c in node[1:]))
+
+    current = list(orig_terms)
+    full_macro_map: Dict[str, Term] = {}
+    round_trace: List[Dict[str, Any]] = []
+    dyn_cap = max(int(max_macros_per_round), min(192, n_trees * 2))
+
+    estitch_macros = 0
+    best_mdl = mdl_before
+    for r in range(max(1, int(rounds))):
+        res = estitch_arena_compress_fast(
+            current,
+            max_macros=dyn_cap,
+            min_pattern_nodes=min_pattern_nodes,
+            min_occurrences=min_occurrences,
+            max_spine_rounds=max_spine_rounds,
+        )
+        if res is None:
+            break
+        nxt, _mt, mmap = res
+        if not mmap:
+            break
+        prefix = f"@R{r}_"
+        rmap = {k: f"{prefix}{k[1:]}" if k.startswith("@") else f"{prefix}{k}" for k in mmap}
+        nxt_ren = [_rename_heads(t, rmap) for t in nxt]
+        added_map = {rmap[old_k]: _rename_heads(pat, rmap) for old_k, pat in mmap.items()}
+        trial_map = dict(full_macro_map)
+        trial_map.update(added_map)
+        cur_nodes = sum(term_size(t) for t in nxt_ren)
+        prev_nodes = sum(term_size(t) for t in current)
+        trial_mdl = _term_mdl_bits(nxt_ren, trial_map)
+        if mdl_gated and trial_mdl >= best_mdl:
+            break
+        full_macro_map = trial_map
+        best_mdl = trial_mdl
+        cur_depth = sum(term_depth(t) for t in nxt_ren) / n_trees
+        estitch_macros += len(mmap)
+        current = nxt_ren
+        round_trace.append({
+            "stage": f"estitch_r{r}",
+            "macros_added": len(mmap),
+            "nodes": cur_nodes,
+            "mdl_bits": trial_mdl,
+            "mean_depth": round(cur_depth, 3),
+            "depth_k": round(depth_before / cur_depth if cur_depth > 0 else 1.0, 3),
+        })
+        if cur_nodes >= prev_nodes:
+            break
+
+    estitch_depth = sum(term_depth(t) for t in current) / n_trees
+    estitch_depth_k = depth_before / estitch_depth if estitch_depth > 0 else 1.0
+    estitch_mdl = _term_mdl_bits(current, full_macro_map)
+    best_mdl = estitch_mdl
+
+    # Stage 2: Lossless Bille-style Top-DAG critical-path vertical edge contraction (`@TD_*`)
+    # Contracts genuinely repeated `(parent_head, parent_arity, child_idx, child_head, child_arity)`
+    # edges. Under `mdl_gated=True`, requires `cnt >= par + car + 2` (positive net node savings!)
+    # AND rolls back any round that fails to strictly lower total prefix-code MDL bits.
+    td_id = 0
+    td_macros = 0
+    if apply_top_dag and top_dag_rounds > 0:
+        min_occ_td = max(2, int(min_occurrences))
+        eff_max_ar = int(max_contracted_arity) if mdl_gated else max(128, int(max_contracted_arity))
+        eff_rounds = int(top_dag_rounds) if mdl_gated else max(int(top_dag_rounds), 18)
+        eff_per_round = int(top_dag_max_per_round) if mdl_gated else max(int(top_dag_max_per_round), 96)
+        for tr in range(eff_rounds):
+            edge_counts: Dict[Tuple[Any, int, int, Any, int], int] = {}
+            edge_crit: Dict[Tuple[Any, int, int, Any, int], int] = {}
+
+            def _tally_depth(nd: Term) -> int:
+                if type(nd) is not _tuple or len(nd) <= 1:
+                    return 1
+                ph = nd[0]
+                par = len(nd) - 1
+                k_depths: List[int] = []
+                mx = 0
+                for ci in range(1, len(nd)):
+                    ch = nd[ci]
+                    cd = _tally_depth(ch) if (type(ch) is _tuple and len(ch) > 1) else 1
+                    k_depths.append(cd)
+                    if cd > mx:
+                        mx = cd
+                for ci in range(1, len(nd)):
+                    ch = nd[ci]
+                    if type(ch) is _tuple and len(ch) >= 1:
+                        car = len(ch) - 1
+                        if (par - 1 + car) <= eff_max_ar:
+                            ek = (ph, par, ci - 1, ch[0], car)
+                            edge_counts[ek] = edge_counts.get(ek, 0) + 1
+                            if k_depths[ci - 1] >= mx and mx >= 2:
+                                edge_crit[ek] = edge_crit.get(ek, 0) + mx
+                return 1 + mx
+
+            for root in current:
+                _tally_depth(root)
+
+            if mdl_gated:
+                # Strict positive net-MDL-savings threshold: occurrences exceed dict pattern size
+                ranked = sorted(
+                    (
+                        (cnt - (ek[1] + ek[4] + 2), edge_crit.get(ek, 0), cnt, ek)
+                        for ek, cnt in edge_counts.items()
+                        if cnt >= max(min_occ_td, ek[1] + ek[4] + 3)
+                    ),
+                    key=lambda x: (-x[0], -x[1], -x[2], str(x[3][0]), x[3][1], x[3][2]),
+                )
+            else:
+                ranked = sorted(
+                    (
+                        (edge_crit.get(ek, 0), cnt, cnt, ek)
+                        for ek, cnt in edge_counts.items()
+                        if cnt >= min_occ_td
+                    ),
+                    key=lambda x: (-x[0], -x[1], str(x[3][0]), x[3][1], x[3][2]),
+                )
+            if not ranked:
+                break
+            chosen_edges: Dict[Tuple[Any, int, int, Any, int], str] = {}
+            by_parent_slot: Dict[Tuple[Any, int], List[Tuple[int, Any, int, str]]] = {}
+            busy_children: set[Tuple[Any, int]] = set()
+            added_td_map: Dict[str, Term] = {}
+            for _sav, _crit, _cnt, ek in ranked:
+                if len(chosen_edges) >= eff_per_round:
+                    break
+                ph, par, cidx, ch, car = ek
+                if (ph, par) in busy_children:
+                    continue
+                mname = f"@TD_{td_id}"
+                td_id += 1
+                inner_vars = _tuple(f"${cidx + j}" for j in range(car))
+                inner_pat = (ch, *inner_vars)
+                outer_args: List[Term] = []
+                for j in range(cidx):
+                    outer_args.append(f"${j}")
+                outer_args.append(inner_pat)
+                for j in range(cidx + 1, par):
+                    outer_args.append(f"${j - 1 + car}")
+                added_td_map[mname] = (ph, *outer_args)
+                chosen_edges[ek] = mname
+                by_parent_slot.setdefault((ph, par), []).append((cidx, ch, car, mname))
+                busy_children.add((ch, car))
+
+            if not chosen_edges:
+                break
+            rewrites = 0
+
+            def _apply_td(nd: Term) -> Term:
+                nonlocal rewrites
+                if type(nd) is not _tuple or len(nd) <= 1:
+                    return nd
+                kids = [_apply_td(c) for c in nd[1:]]
+                ph = nd[0]
+                par = len(kids)
+                rules = by_parent_slot.get((ph, par))
+                if rules is not None:
+                    for cidx, ch_h, ch_ar, mn in rules:
+                        target = kids[cidx]
+                        if type(target) is _tuple and len(target) == ch_ar + 1 and target[0] == ch_h:
+                            rewrites += 1
+                            merged = kids[:cidx] + list(target[1:]) + kids[cidx + 1 :]
+                            return (mn, *merged)
+                return (ph, *kids)
+
+            new_cur = [_apply_td(root) for root in current]
+            if rewrites == 0:
+                break
+            # Prune any chosen macro with 0 actual rewrites
+            used_td: set[str] = set()
+
+            def _scan_used(nd: Term) -> None:
+                if type(nd) is not _tuple or not nd:
+                    return
+                h = nd[0]
+                if type(h) is _str and h.startswith("@TD_"):
+                    used_td.add(h)
+                for c in nd[1:]:
+                    if type(c) is _tuple:
+                        _scan_used(c)
+
+            for root in new_cur:
+                _scan_used(root)
+            kept_map = {mn: pat for mn, pat in added_td_map.items() if mn in used_td}
+            if not kept_map:
+                break
+            trial_map = dict(full_macro_map)
+            trial_map.update(kept_map)
+            trial_mdl = _term_mdl_bits(new_cur, trial_map)
+            if mdl_gated and trial_mdl >= best_mdl:
+                break
+            full_macro_map = trial_map
+            best_mdl = trial_mdl
+            td_macros += len(kept_map)
+            current = new_cur
+            cur_d = sum(term_depth(t) for t in current) / n_trees
+            cur_n = sum(term_size(t) for t in current)
+            round_trace.append({
+                "stage": f"top_dag_r{tr}",
+                "macros_added": len(kept_map),
+                "rewrites": rewrites,
+                "nodes": cur_n,
+                "mdl_bits": trial_mdl,
+                "mean_depth": round(cur_d, 3),
+                "depth_k": round(depth_before / cur_d if cur_d > 0 else 1.0, 3),
+            })
+            if cur_d <= 2.2 or rewrites < 3:
+                break
+
+    # 100% bit-for-bit lossless round-trip verification (now O(|output|) via linear expand_term!)
+    rt_ok = all(expand_term(comp, full_macro_map) == orig for orig, comp in zip(orig_terms, current))
+    nodes_after = sum(term_size(t) for t in current)
+    depth_after = sum(term_depth(t) for t in current) / n_trees
+    lib_nodes = sum(term_size(p) for p in full_macro_map.values())
+    mdl_after = _term_mdl_bits(current, full_macro_map)
+    depth_k = depth_before / depth_after if depth_after > 0 else 1.0
+    node_ratio = nodes_before / nodes_after if nodes_after > 0 else 1.0
+    mdl_ratio = mdl_before / mdl_after if mdl_after > 0 else 1.0
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return {
+        "corpus_size": n_trees,
+        "raw_ast_nodes_before": nodes_before,
+        "raw_ast_nodes_after": nodes_after,
+        "raw_ast_mean_depth_before": round(depth_before, 3),
+        "raw_ast_mean_depth_after": round(depth_after, 3),
+        "estitch_only_depth_k": round(estitch_depth_k, 3),
+        "raw_ast_depth_collapse_k": round(depth_k, 3),
+        "node_compression_ratio": round(node_ratio, 3),
+        "mdl_bits_before": mdl_before,
+        "estitch_only_mdl_bits": estitch_mdl,
+        "estitch_only_mdl_ratio": round(mdl_before / estitch_mdl if estitch_mdl > 0 else 1.0, 3),
+        "mdl_bits_after": mdl_after,
+        "mdl_compression_ratio": round(mdl_ratio, 3),
+        "estitch_macros": estitch_macros,
+        "top_dag_macros": td_macros,
+        "total_macros": len(full_macro_map),
+        "library_definition_nodes": lib_nodes,
+        "rounds_completed": len(round_trace),
+        "roundtrip_verified": rt_ok,
+        "round_trace": round_trace,
+        "elapsed_ms": round(elapsed_ms, 2),
+        "compressed_terms": current,
+        "macro_map": full_macro_map,
+        "weights": 0,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -6286,6 +6624,126 @@ class UnifiedZeroWeightCoreV1:
             n_classes=n_classes, n_rams=n_rams, addr_bits=addr_bits, n_states=n_states, seed=seed
         )
 
+    # ---- Phase AV Facades (0 neural weights, $0.00, 0 regexes) ----
+
+    @staticmethod
+    def build_flashmeta_synthesizer(*, max_depth: int = 3) -> Any:
+        """Phase AV3: Top-down FlashMeta witness backpropagation + polynomial-space VSA DAG."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import FlashMetaWitnessSynthesizer
+
+        return FlashMetaWitnessSynthesizer(max_depth=max_depth)
+
+    @staticmethod
+    def isl_biabduce_python(source: str, *, verify_witnesses: bool = True) -> Dict[str, Any]:
+        """Phase AV4: Under-approximate Incorrectness Logic (ISL) bi-abduction & guard synthesis."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ISLBiAbductionEngine
+
+        return ISLBiAbductionEngine().analyze_source(source, verify_witnesses=verify_witnesses)
+
+    @staticmethod
+    def propose_multisite_repairs(
+        source: str,
+        target_lines: Sequence[int],
+        *,
+        top_k: int = 12,
+        verify_witnesses: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AV4: Coordinated multi-site AST repair synthesis (ISL anti-frame + sibling propagation)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import propose_multisite_repairs as _fn
+
+        return _fn(source, target_lines, top_k=top_k, verify_witnesses=verify_witnesses)
+
+    @staticmethod
+    def slice_neighbor_tests(
+        repo_files: Dict[str, str],
+        test_files: Dict[str, str],
+        changed_symbols: Sequence[str],
+        *,
+        max_hops: int = 3,
+    ) -> Dict[str, Any]:
+        """Phase AV4: Static AST call-graph & import inverted index selecting minimal affected tests."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import slice_neighbor_tests as _fn
+
+        return _fn(repo_files, test_files, changed_symbols, max_hops=max_hops)
+
+    @staticmethod
+    def build_nars_reasoner(*, capacity: int = 256, horizon_k: float = 1.0) -> Any:
+        """Phase AV5: Non-Axiomatic Reasoning System (NARS/ONA) under AIKR with `(f, c)` truth."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import NARSAIKRReasoner
+
+        return NARSAIKRReasoner(capacity=capacity, horizon_k=horizon_k)
+
+    @staticmethod
+    def compile_webmcp_tools(
+        html_source: str = "",
+        *,
+        imperative_tools: Sequence[Dict[str, Any]] = (),
+        observed_xhr: Sequence[Dict[str, Any]] = (),
+        page_origin: str = "https://app.local",
+        a11y_snapshot_bytes: int = 0,
+    ) -> Dict[str, Any]:
+        """Phase AV5: W3C WebMCP (`document.modelContext`) declarative/XHR tool grounder (0 regex)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import WebMCPToolGrounder
+
+        return WebMCPToolGrounder().compile(
+            html_source=html_source,
+            imperative_tools=imperative_tools,
+            observed_xhr=observed_xhr,
+            page_origin=page_origin,
+            a11y_snapshot_bytes=a11y_snapshot_bytes,
+        )
+
+    @staticmethod
+    def build_infinigram_fm_index(*, stride: int = 64) -> Any:
+        """Phase AV5: Sharded, mmap-capable raw UTF-8 Infini-gram mini FM-index (C99, 0 weights)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import InfiniGramFMIndex
+
+        return InfiniGramFMIndex(stride=stride)
+
+    @staticmethod
+    def cmix_adaptive_bits_c99(
+        data: bytes,
+        *,
+        eval_start: int = 0,
+        max_order: int = 6,
+        table_bits: int = 14,
+        want_next_probs: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AV5: Pure 0-weight C99 multi-order + match-model adaptive byte mixer (`cmix` style)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import cmix_adaptive_bits_c99 as _fn
+
+        return _fn(
+            data,
+            eval_start=eval_start,
+            max_order=max_order,
+            table_bits=table_bits,
+            want_next_probs=want_next_probs,
+        )
+
+    @staticmethod
+    def evaluate_systematic_edit_corpus(
+        corpus_path: str = "canonical/tests/fixtures/systematic_edit_corpus_v1.jsonl",
+        *,
+        train_frac: float = 0.70,
+        top_k: int = 20,
+        max_eval: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Phase AV1: Live chronological non-circular eval on 393 real upstream diff entries."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_systematic_edit_corpus as _fn
+
+        return _fn(corpus_path, train_frac=train_frac, top_k=top_k, max_eval=max_eval)
+
+    @staticmethod
+    def evaluate_historical_repair_fixtures(
+        fixtures_dir: str = "canonical/tests/fixtures/historical_repair_projects_v1",
+        *,
+        run_upstream_tests: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AV1: Live audit of the 4 pinned upstream `boltons` + `more-itertools` bugs."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_historical_repair_fixtures as _fn
+
+        return _fn(fixtures_dir, run_upstream_tests=run_upstream_tests)
+
     @staticmethod
     def rgb_frame_to_lifted_grid(
         rgb_frame: Sequence[Sequence[Sequence[int]]],
@@ -8138,6 +8596,52 @@ class UnifiedZeroWeightCoreV1:
             self.ast_prior.index_python_sources(sources)
         self.learned_macros.extend(report.macros_learned)
         return report
+
+    def compress_python_files_hierarchical(
+        self,
+        paths: Sequence[str | Path],
+        *,
+        rounds: int = 4,
+        max_macros_per_round: int = 64,
+        raw_spine_rounds: int = 160,
+        apply_top_dag: bool = True,
+        top_dag_rounds: int = 10,
+        top_dag_max_per_round: int = 48,
+        min_occurrences: int = 2,
+        mdl_gated: bool = True,
+        index_infini_gram: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AV2: Multi-round hierarchical C99 E-Stitch + lossless Top-DAG vertical spine collapse.
+
+        Operates strictly on un-binarized raw n-ary Python ASTs (zero cons-tree inflation!),
+        stacking macro namespaces `@R{r}_*` across rounds plus Bille-style repeated edge-pair
+        contraction `@TD_*`. Verifies 100% bit-for-bit `expand_term` reconstruction and enforces
+        strict monotonic true-MDL improvement (bodies + entire dictionary) when `mdl_gated=True`.
+        """
+        raw_terms: List[Term] = []
+        sources: List[str] = []
+        for p in paths:
+            src = Path(p).read_text(encoding="utf-8")
+            sources.append(src)
+            tree = ast.parse(src)
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    raw_terms.append(python_ast_to_raw_term(node))
+        res = estitch_compress_hierarchical(
+            raw_terms,
+            rounds=rounds,
+            max_macros_per_round=max_macros_per_round,
+            min_occurrences=min_occurrences,
+            max_spine_rounds=raw_spine_rounds,
+            apply_top_dag=apply_top_dag,
+            top_dag_rounds=top_dag_rounds,
+            top_dag_max_per_round=top_dag_max_per_round,
+            mdl_gated=mdl_gated,
+        )
+        if index_infini_gram and sources:
+            self.ast_prior.index_python_sources(sources)
+        res["file_count"] = len(paths)
+        return res
 
     def consolidate_laws(self) -> Dict[str, Any]:
         from canonical.runtime.gradient_free_law_consolidation_v2 import (

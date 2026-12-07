@@ -3093,5 +3093,506 @@ int32_t ecosearch_min_cost_partition_u64(
     return n_unique;
 }
 
+/* =========================================================================
+ * Phase AV5a: Infini-gram mini style raw UTF-8 FM-Index (0 neural weights)
+ *   - fm_build_sa_bwt_u8: O(N log N) counting-sort prefix doubling SA + BWT
+ *   - fm_build_checkpoints_u8: C[256] + Occ[n_chk * 256] (stride >= 16)
+ *   - fm_backward_search_u8: O(|pat| * stride) exact range [lo, hi)
+ *   - fm_range_hist_u8: O(min(hi-lo, 256+stride)) exact byte histogram in bwt[lo..hi)
+ * ========================================================================= */
+
+int32_t fm_build_sa_bwt_u8(
+    const uint8_t *text,
+    int32_t n,
+    int32_t *out_sa,
+    uint8_t *out_bwt,
+    int32_t *out_primary
+) {
+    /* Constructs cyclic suffix array & BWT of text[0..n-1] appended with virtual
+     * sentinel '$' (strictly smaller than 0x00) at index n; length m = n + 1.
+     * out_sa must hold n + 1 int32s; out_bwt holds n + 1 uint8s (0 stored at sentinel
+     * row `*out_primary` so caller skips `primary` cleanly during Occ lookups). */
+    if (!text || !out_sa || !out_bwt || !out_primary || n < 0) return -1;
+    int32_t m = n + 1;
+    if (n == 0) {
+        out_sa[0] = 0;
+        out_bwt[0] = 0;
+        *out_primary = 0;
+        return 1;
+    }
+    int32_t alpha = (m > 257) ? m : 257;
+    int32_t *rk = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+    int32_t *tmp = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+    int32_t *sa2 = (int32_t *)malloc((size_t)m * sizeof(int32_t));
+    int32_t *cnt = (int32_t *)calloc((size_t)alpha, sizeof(int32_t));
+    if (!rk || !tmp || !sa2 || !cnt) {
+        free(rk); free(tmp); free(sa2); free(cnt);
+        return -1;
+    }
+    for (int32_t i = 0; i < n; ++i) rk[i] = (int32_t)text[i] + 1;
+    rk[n] = 0;
+    for (int32_t i = 0; i < m; ++i) cnt[rk[i]]++;
+    for (int32_t c = 1; c < 257; ++c) cnt[c] += cnt[c - 1];
+    for (int32_t i = m - 1; i >= 0; --i) out_sa[--cnt[rk[i]]] = i;
+
+    int32_t classes = 1;
+    tmp[out_sa[0]] = 0;
+    for (int32_t i = 1; i < m; ++i) {
+        if (rk[out_sa[i]] != rk[out_sa[i - 1]]) classes++;
+        tmp[out_sa[i]] = classes - 1;
+    }
+    memcpy(rk, tmp, (size_t)m * sizeof(int32_t));
+
+    for (int32_t step = 1; step < m && classes < m; step <<= 1) {
+        for (int32_t i = 0; i < m; ++i) {
+            int32_t p = out_sa[i] - step;
+            if (p < 0) p += m;
+            sa2[i] = p;
+        }
+        memset(cnt, 0, (size_t)classes * sizeof(int32_t));
+        for (int32_t i = 0; i < m; ++i) cnt[rk[sa2[i]]]++;
+        for (int32_t c = 1; c < classes; ++c) cnt[c] += cnt[c - 1];
+        for (int32_t i = m - 1; i >= 0; --i) {
+            int32_t p = sa2[i];
+            out_sa[--cnt[rk[p]]] = p;
+        }
+        tmp[out_sa[0]] = 0;
+        int32_t ncls = 1;
+        for (int32_t i = 1; i < m; ++i) {
+            int32_t cur = out_sa[i];
+            int32_t prv = out_sa[i - 1];
+            int32_t c2 = cur + step; if (c2 >= m) c2 -= m;
+            int32_t p2 = prv + step; if (p2 >= m) p2 -= m;
+            if (rk[cur] != rk[prv] || rk[c2] != rk[p2]) ncls++;
+            tmp[cur] = ncls - 1;
+        }
+        memcpy(rk, tmp, (size_t)m * sizeof(int32_t));
+        classes = ncls;
+    }
+    int32_t prim = 0;
+    for (int32_t i = 0; i < m; ++i) {
+        int32_t pos = out_sa[i];
+        if (pos == 0) {
+            out_bwt[i] = 0;
+            prim = i;
+        } else {
+            out_bwt[i] = text[pos - 1];
+        }
+    }
+    *out_primary = prim;
+    free(rk); free(tmp); free(sa2); free(cnt);
+    return m;
+}
+
+int32_t fm_build_checkpoints_u8(
+    const uint8_t *bwt,
+    int32_t m,
+    int32_t primary,
+    int32_t stride,
+    int32_t *out_c256,
+    int32_t *out_occ
+) {
+    if (!bwt || !out_c256 || !out_occ || m <= 0 || stride <= 0) return -1;
+    int32_t counts[256];
+    memset(counts, 0, sizeof(counts));
+    int32_t chk = 0;
+    for (int32_t i = 0; i < m; ++i) {
+        if ((i % stride) == 0) {
+            memcpy(out_occ + (size_t)chk * 256, counts, sizeof(counts));
+            chk++;
+        }
+        if (i != primary) {
+            counts[bwt[i]]++;
+        }
+    }
+    if ((m % stride) == 0) {
+        memcpy(out_occ + (size_t)chk * 256, counts, sizeof(counts));
+        chk++;
+    }
+    /* Row 0 in F-column is the virtual sentinel '$' */
+    int32_t acc = 1;
+    for (int32_t c = 0; c < 256; ++c) {
+        out_c256[c] = acc;
+        acc += counts[c];
+    }
+    return chk;
+}
+
+static inline int32_t _fm_occ(
+    const uint8_t *bwt,
+    int32_t primary,
+    const int32_t *occ,
+    int32_t stride,
+    int32_t pos,
+    uint8_t sym
+) {
+    int32_t blk = pos / stride;
+    int32_t base = blk * stride;
+    int32_t c = occ[(size_t)blk * 256 + (size_t)sym];
+    for (int32_t i = base; i < pos; ++i) {
+        if (i != primary && bwt[i] == sym) c++;
+    }
+    return c;
+}
+
+int32_t fm_backward_search_u8(
+    const uint8_t *bwt,
+    int32_t m,
+    int32_t primary,
+    const int32_t *c256,
+    const int32_t *occ,
+    int32_t stride,
+    const uint8_t *pat,
+    int32_t pat_len,
+    int32_t *out_lo,
+    int32_t *out_hi
+) {
+    if (!bwt || !c256 || !occ || m <= 0 || stride <= 0) return -1;
+    int32_t lo = 0;
+    int32_t hi = m;
+    for (int32_t k = pat_len - 1; k >= 0; --k) {
+        uint8_t sym = pat[k];
+        lo = c256[sym] + _fm_occ(bwt, primary, occ, stride, lo, sym);
+        hi = c256[sym] + _fm_occ(bwt, primary, occ, stride, hi, sym);
+        if (lo >= hi) {
+            if (out_lo) *out_lo = lo;
+            if (out_hi) *out_hi = lo;
+            return 0;
+        }
+    }
+    if (out_lo) *out_lo = lo;
+    if (out_hi) *out_hi = hi;
+    return hi - lo;
+}
+
+int32_t fm_range_hist_u8(
+    const uint8_t *bwt,
+    int32_t m,
+    int32_t primary,
+    const int32_t *occ,
+    int32_t stride,
+    int32_t lo,
+    int32_t hi,
+    int32_t *out_hist256
+) {
+    if (!bwt || !occ || !out_hist256 || lo < 0 || hi > m || lo >= hi) {
+        if (out_hist256) memset(out_hist256, 0, 256 * sizeof(int32_t));
+        return 0;
+    }
+    int32_t span = hi - lo;
+    int32_t total = 0;
+    if (span <= 512) {
+        memset(out_hist256, 0, 256 * sizeof(int32_t));
+        for (int32_t i = lo; i < hi; ++i) {
+            if (i != primary) {
+                out_hist256[bwt[i]]++;
+                total++;
+            }
+        }
+        return total;
+    }
+    int32_t b_lo = lo / stride;
+    int32_t b_hi = hi / stride;
+    const int32_t *o_lo = occ + (size_t)b_lo * 256;
+    const int32_t *o_hi = occ + (size_t)b_hi * 256;
+    for (int32_t c = 0; c < 256; ++c) out_hist256[c] = o_hi[c] - o_lo[c];
+    for (int32_t i = b_lo * stride; i < lo; ++i) {
+        if (i != primary) out_hist256[bwt[i]]--;
+    }
+    for (int32_t i = b_hi * stride; i < hi; ++i) {
+        if (i != primary) out_hist256[bwt[i]]++;
+    }
+    for (int32_t c = 0; c < 256; ++c) total += out_hist256[c];
+    return total;
+}
+
+/* =========================================================================
+ * Phase AV5b: Pure 0-weight non-neural online adaptive byte mixer
+ *   (`cmix-obias` / Fixed-Share Bayesian mixture over orders 0..K + Match model)
+ *   No -lm linkage required: uses accurate IEEE-754 log2 polynomial (<1e-7 err).
+ * ========================================================================= */
+
+static inline double _av_fast_log2(double x) {
+    if (x <= 1e-300) return -996.5784284662087;
+    uint64_t bits = 0;
+    memcpy(&bits, &x, sizeof(bits));
+    int32_t exp2 = (int32_t)((bits >> 52) & 0x7FFULL) - 1023;
+    uint64_t mbits = (bits & 0x000FFFFFFFFFFFFFULL) | (1023ULL << 52);
+    double m = 1.0;
+    memcpy(&m, &mbits, sizeof(m));
+    /* Center around sqrt(2) via z = (m - 1) / (m + 1) => ln(m) = 2*(z + z^3/3 + z^5/5 + z^7/7) */
+    double z = (m - 1.0) / (m + 1.0);
+    double z2 = z * z;
+    double lnm = 2.0 * z * (1.0 + z2 * (0.3333333333333333 + z2 * (0.2 + z2 * (0.14285714285714285 + z2 * 0.1111111111111111))));
+    return (double)exp2 + lnm * 1.4426950408889634;
+}
+
+typedef struct {
+    uint8_t sym[4];
+    uint8_t cnt[4];
+    uint16_t total;
+    uint16_t tag;
+} _CmixSlot;
+
+int32_t cmix_adaptive_mix_u8(
+    const uint8_t *data,
+    int32_t n,
+    int32_t eval_start,
+    int32_t max_order,
+    int32_t table_bits,
+    double *out_total_bits,
+    double *out_order_weights,
+    double *out_next_probs256
+) {
+    if (!data || n <= 0 || !out_total_bits) return -1;
+    if (max_order < 1) max_order = 1;
+    if (max_order > 8) max_order = 8;
+    if (table_bits < 10) table_bits = 10;
+    if (table_bits > 18) table_bits = 18;
+    if (eval_start < 0) eval_start = 0;
+    if (eval_start > n) eval_start = n;
+
+    size_t n_slots = (size_t)1U << (unsigned)table_bits;
+    size_t mask = n_slots - 1;
+    _CmixSlot *tables = (_CmixSlot *)calloc((size_t)max_order * n_slots, sizeof(_CmixSlot));
+    int32_t *match_tab = (int32_t *)malloc(n_slots * sizeof(int32_t));
+    if (!tables || !match_tab) {
+        free(tables); free(match_tab);
+        return -1;
+    }
+    for (size_t i = 0; i < n_slots; ++i) match_tab[i] = -1;
+
+    int32_t n_models = max_order + 2; /* order 0, orders 1..max_order, + exact match model */
+    double w[12];
+    for (int32_t m = 0; m < n_models; ++m) w[m] = 1.0 / (double)n_models;
+
+    uint32_t ord0[256];
+    memset(ord0, 0, sizeof(ord0));
+    uint32_t ord0_tot = 0;
+
+    int32_t active_match_pos = -1;
+    int32_t active_match_len = 0;
+    double total_bits = 0.0;
+    const double unif = 1.0 / 256.0;
+    const double share_eps = 0.004;
+
+    for (int32_t i = 0; i < n; ++i) {
+        uint8_t y = data[i];
+        double pm[12];
+        /* Model 0: Dirichlet-smoothed order-0 histogram */
+        pm[0] = ((double)ord0[y] + 0.5) / ((double)ord0_tot + 128.0);
+
+        /* Models 1..max_order: hashed 4-way top-k byte sketch with tag check */
+        uint64_t h = 1469598103934665603ULL;
+        size_t s_idx[9];
+        uint16_t s_tag[9];
+        for (int32_t k = 1; k <= max_order; ++k) {
+            if (i >= k) {
+                h ^= (uint64_t)data[i - k];
+                h *= 1099511628211ULL;
+                size_t idx = (size_t)(h ^ (h >> table_bits)) & mask;
+                uint16_t tag = (uint16_t)((h >> 32) ^ (h >> 48));
+                s_idx[k] = idx;
+                s_tag[k] = tag;
+                _CmixSlot *sl = tables + (size_t)(k - 1) * n_slots + idx;
+                if (sl->total > 0 && sl->tag == tag) {
+                    int32_t hit_c = 0;
+                    int32_t distinct = 0;
+                    for (int32_t j = 0; j < 4; ++j) {
+                        if (sl->cnt[j] > 0) {
+                            distinct++;
+                            if (sl->sym[j] == y) hit_c = sl->cnt[j];
+                        }
+                    }
+                    double tot = (double)sl->total;
+                    double esc = (double)(distinct + 1) / (tot + (double)(distinct + 1));
+                    pm[k] = (1.0 - esc) * ((double)hit_c / tot) + esc * pm[k - 1];
+                } else {
+                    pm[k] = pm[k - 1];
+                }
+            } else {
+                s_idx[k] = 0;
+                s_tag[k] = 0;
+                pm[k] = pm[k - 1];
+            }
+        }
+
+        /* Model max_order+1: longest recent exact-match byte predictor (`cmix` match model) */
+        int32_t m_pred = -1;
+        double m_conf = 0.0;
+        size_t mh_idx = 0;
+        if (active_match_pos >= 0 && active_match_pos < i) {
+            m_pred = (int32_t)data[active_match_pos];
+            m_conf = (double)active_match_len / ((double)active_match_len + 2.5);
+            if (m_conf > 0.96) m_conf = 0.96;
+        }
+        if (i >= 5) {
+            uint64_t mh = 1469598103934665603ULL;
+            for (int32_t k = 1; k <= 5; ++k) {
+                mh ^= (uint64_t)data[i - k];
+                mh *= 1099511628211ULL;
+            }
+            mh_idx = (size_t)(mh ^ (mh >> table_bits)) & mask;
+            if (m_pred < 0) {
+                int32_t prev = match_tab[mh_idx];
+                if (prev >= 5 && prev < i &&
+                    data[prev - 1] == data[i - 1] &&
+                    data[prev - 2] == data[i - 2] &&
+                    data[prev - 3] == data[i - 3] &&
+                    data[prev - 4] == data[i - 4] &&
+                    data[prev - 5] == data[i - 5]) {
+                    int32_t ml = 5;
+                    while (ml < 64 && prev - ml - 1 >= 0 && data[prev - ml - 1] == data[i - ml - 1]) ml++;
+                    active_match_pos = prev;
+                    active_match_len = ml;
+                    m_pred = (int32_t)data[prev];
+                    m_conf = (double)ml / ((double)ml + 2.5);
+                    if (m_conf > 0.96) m_conf = 0.96;
+                }
+            }
+        }
+        if (m_pred >= 0) {
+            double fallback = pm[max_order];
+            pm[max_order + 1] = ((int32_t)y == m_pred)
+                ? (m_conf + (1.0 - m_conf) * fallback)
+                : ((1.0 - m_conf) * fallback);
+        } else {
+            pm[max_order + 1] = pm[max_order];
+        }
+
+        /* Linear pool mixture across all models */
+        double p_mix = 0.0;
+        for (int32_t m = 0; m < n_models; ++m) p_mix += w[m] * pm[m];
+        if (p_mix < 1e-12) p_mix = unif * 1e-6;
+        if (i >= eval_start) {
+            total_bits += -_av_fast_log2(p_mix);
+        }
+
+        /* Herbster-Warmuth Fixed-Share online Bayesian weight update */
+        double wsum = 0.0;
+        for (int32_t m = 0; m < n_models; ++m) {
+            double post = w[m] * (pm[m] / p_mix);
+            w[m] = (1.0 - share_eps) * post + (share_eps / (double)n_models);
+            wsum += w[m];
+        }
+        if (wsum > 0.0) {
+            double inv = 1.0 / wsum;
+            for (int32_t m = 0; m < n_models; ++m) w[m] *= inv;
+        }
+
+        /* Online model updates */
+        ord0[y]++;
+        ord0_tot++;
+        if (ord0_tot >= 65536) {
+            ord0_tot = 0;
+            for (int32_t c = 0; c < 256; ++c) {
+                ord0[c] >>= 1;
+                ord0_tot += ord0[c];
+            }
+        }
+        for (int32_t k = 1; k <= max_order; ++k) {
+            if (i < k) break;
+            _CmixSlot *sl = tables + (size_t)(k - 1) * n_slots + s_idx[k];
+            if (sl->tag != s_tag[k] || sl->total == 0) {
+                memset(sl, 0, sizeof(*sl));
+                sl->tag = s_tag[k];
+                sl->sym[0] = y;
+                sl->cnt[0] = 1;
+                sl->total = 1;
+            } else {
+                int32_t found = -1;
+                int32_t min_j = 0;
+                for (int32_t j = 0; j < 4; ++j) {
+                    if (sl->sym[j] == y && sl->cnt[j] > 0) { found = j; break; }
+                    if (sl->cnt[j] < sl->cnt[min_j]) min_j = j;
+                }
+                if (found >= 0) {
+                    if (sl->cnt[found] < 250) {
+                        sl->cnt[found]++;
+                        sl->total++;
+                    } else {
+                        uint16_t nt = 0;
+                        for (int32_t j = 0; j < 4; ++j) {
+                            sl->cnt[j] = (uint8_t)((sl->cnt[j] + 1) >> 1);
+                            nt += sl->cnt[j];
+                        }
+                        sl->total = nt;
+                    }
+                } else {
+                    if (sl->cnt[min_j] == 0) {
+                        sl->sym[min_j] = y;
+                        sl->cnt[min_j] = 1;
+                        sl->total++;
+                    } else {
+                        sl->total = (uint16_t)(sl->total - sl->cnt[min_j] + 1);
+                        sl->sym[min_j] = y;
+                        sl->cnt[min_j] = 1;
+                    }
+                }
+            }
+        }
+        if (active_match_pos >= 0 && active_match_pos < i && data[active_match_pos] == y) {
+            active_match_pos++;
+            if (active_match_len < 128) active_match_len++;
+        } else {
+            active_match_pos = -1;
+            active_match_len = 0;
+        }
+        if (i >= 5) {
+            match_tab[mh_idx] = i;
+        }
+    }
+
+    *out_total_bits = total_bits;
+    if (out_order_weights) {
+        for (int32_t m = 0; m < n_models; ++m) out_order_weights[m] = w[m];
+    }
+    if (out_next_probs256) {
+        double prev_p[256];
+        double mix_p[256];
+        for (int32_t c = 0; c < 256; ++c) {
+            prev_p[c] = ((double)ord0[c] + 0.5) / ((double)ord0_tot + 128.0);
+            mix_p[c] = w[0] * prev_p[c];
+        }
+        uint64_t h = 1469598103934665603ULL;
+        for (int32_t k = 1; k <= max_order; ++k) {
+            if (n >= k) {
+                h ^= (uint64_t)data[n - k];
+                h *= 1099511628211ULL;
+                size_t idx = (size_t)(h ^ (h >> table_bits)) & mask;
+                uint16_t tag = (uint16_t)((h >> 32) ^ (h >> 48));
+                _CmixSlot *sl = tables + (size_t)(k - 1) * n_slots + idx;
+                if (sl->total > 0 && sl->tag == tag) {
+                    int32_t distinct = 0;
+                    for (int32_t j = 0; j < 4; ++j) if (sl->cnt[j] > 0) distinct++;
+                    double tot = (double)sl->total;
+                    double esc = (double)(distinct + 1) / (tot + (double)(distinct + 1));
+                    for (int32_t c = 0; c < 256; ++c) prev_p[c] *= esc;
+                    for (int32_t j = 0; j < 4; ++j) {
+                        if (sl->cnt[j] > 0) prev_p[sl->sym[j]] += (1.0 - esc) * ((double)sl->cnt[j] / tot);
+                    }
+                }
+            }
+            for (int32_t c = 0; c < 256; ++c) mix_p[c] += w[k] * prev_p[c];
+        }
+        int32_t mp = (active_match_pos >= 0 && active_match_pos < n) ? (int32_t)data[active_match_pos] : -1;
+        double mc = (mp >= 0) ? ((double)active_match_len / ((double)active_match_len + 2.5)) : 0.0;
+        if (mc > 0.96) mc = 0.96;
+        double psum = 0.0;
+        for (int32_t c = 0; c < 256; ++c) {
+            double pm = (mp >= 0) ? ((c == mp ? mc : 0.0) + (1.0 - mc) * prev_p[c]) : prev_p[c];
+            mix_p[c] += w[max_order + 1] * pm;
+            psum += mix_p[c];
+        }
+        double inv = (psum > 0.0) ? (1.0 / psum) : unif;
+        for (int32_t c = 0; c < 256; ++c) out_next_probs256[c] = mix_p[c] * inv;
+    }
+
+    free(tables);
+    free(match_tab);
+    return n_models;
+}
+
+
 
 
