@@ -3603,20 +3603,47 @@ class UnifiedZeroWeightCoreV1:
         return {"loaded": True, "macros": loaded_macros, "constants": loaded_constants, "bodies": loaded_bodies}
 
     def solve_math(self, prose: str) -> Any:
-        """Zero-shot math/LaTeX CAS with automatic fallback to secondary zero-weight CAS & BidirectionalSpecLearner."""
+        """Zero-shot math/LaTeX CAS with certified Gröbner system routing, Moxia-gated fallback, and BidirectionalSpecLearner."""
         ans = solve_math_prose(prose)
         if ans is not None:
             return ans
+        # Phase V3: Exact certified Q multivariate polynomial system routing
         try:
-            from canonical.runtime.zero_weight_nl_cas_v1 import (
-                solve_natural_math_compositional as _zw_cas_solve,
+            from canonical.runtime._zw_symbolic_math import (
+                _free_vars_sexpr,
+                _try_solve_prose_poly_system_q,
+                sym_parse,
             )
 
-            ans2 = _zw_cas_solve(prose)
-            if ans2 is not None:
-                return ans2
+            sys_sols = _try_solve_prose_poly_system_q(prose)
+            if sys_sols is not None:
+                return sys_sols
         except Exception:
-            pass
+            _free_vars_sexpr = None  # type: ignore[assignment]
+            sym_parse = None  # type: ignore[assignment]
+        # Moxia trust-first gate on legacy #7249 fallback: never emit unverified integrals
+        # (prevents substring `derivative` inside `antiderivative` -> '0') or English-as-var monomials.
+        _low_p = prose.lower()
+        _is_def = " from " in _low_p and " to " in _low_p
+        _is_indef = (not _is_def) and any(k in _low_p for k in ("antiderivative", "indefinite integral", "integrate "))
+        if not _is_indef:
+            try:
+                from canonical.runtime.zero_weight_nl_cas_v1 import (
+                    solve_natural_math_compositional as _zw_cas_solve,
+                )
+
+                ans2 = _zw_cas_solve(prose)
+                if ans2 is not None:
+                    if isinstance(ans2, str) and _free_vars_sexpr is not None and sym_parse is not None:
+                        try:
+                            if len(_free_vars_sexpr(sym_parse(ans2))) >= 6:
+                                ans2 = None
+                        except Exception:
+                            pass
+                    if ans2 is not None:
+                        return ans2
+            except Exception:
+                pass
         parsed = self.spec_learner.parse(prose)
         return eval_formal_term(parsed) if parsed is not None else None
 
@@ -4964,6 +4991,52 @@ class UnifiedZeroWeightCoreV1:
         )
 
     @staticmethod
+    def compose_multifile_disjoint_patches(
+        files: Mapping[str, str],
+        partial_candidates: Sequence[Tuple[int, str, str, int, str]],
+        all_tests_mask: int,
+        *,
+        baseline_mask: int = 0,
+        max_k: int = 6,
+        max_merged: int = 12,
+    ) -> List[Tuple[str, Dict[str, str], List[Tuple[str, int]]]]:
+        """Phase V2: Cross-file & intra-file disjoint bitmask set-cover patch composer."""
+        from canonical.runtime._zw_swe_terminal_ui import compose_multifile_disjoint_patches as _cmdp
+
+        return _cmdp(
+            files,
+            partial_candidates,
+            all_tests_mask,
+            baseline_mask=baseline_mask,
+            max_k=max_k,
+            max_merged=max_merged,
+        )
+
+    @staticmethod
+    def broadcast_sibling_ast_patches(
+        source: str,
+        single_hunk_candidates: Sequence[Tuple[str, float, int, str]],
+        *,
+        max_broadcasts: int = 24,
+    ) -> List[Tuple[str, int, str]]:
+        """Phase V1: Zero-LLM SiblingRepair (arXiv:2605.06209) single-file coupled sibling broadcast."""
+        from canonical.runtime._zw_swe_terminal_ui import broadcast_sibling_ast_patches as _bsap
+
+        return _bsap(source, single_hunk_candidates, max_broadcasts=max_broadcasts)
+
+    @staticmethod
+    def broadcast_multifile_sibling_patches(
+        files: Mapping[str, str],
+        seed_candidates: Sequence[Tuple[str, str, str]],
+        *,
+        max_broadcasts: int = 24,
+    ) -> List[Tuple[str, Dict[str, str], int]]:
+        """Phase V1: Zero-LLM SiblingRepair (arXiv:2605.06209) cross-file coupled sibling broadcast."""
+        from canonical.runtime._zw_swe_terminal_ui import broadcast_multifile_sibling_patches as _bmsp
+
+        return _bmsp(files, seed_candidates, max_broadcasts=max_broadcasts)
+
+    @staticmethod
     def groebner_basis_q(
         poly_strings: Sequence[str],
         vars_order: Sequence[str],
@@ -5146,6 +5219,8 @@ class UnifiedZeroWeightCoreV1:
             proposed = [raw_out]
         else:
             proposed = [str(x) for x in raw_out if isinstance(x, str)]
+        if max_candidates > 0:
+            proposed = proposed[: int(max_candidates)]
 
         compiled_tests = []
         for tc in test_cases:
@@ -7149,6 +7224,33 @@ class UnifiedFutamuraAccelerationBridge:
                         "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                     }
 
+        # Stage 1a-sib (Phase V1 — SiblingRepair arXiv:2605.06209 zero-LLM coupled sibling broadcast):
+        # Broadcasts each atomic single-hunk AST delta simultaneously across all alpha-matching
+        # siblings in O(N), solving coupled k-sibling bugs even with 0 intermediate test signal!
+        if raw_cands and len(source.splitlines()) <= 400:
+            from canonical.runtime._zw_swe_terminal_ui import broadcast_sibling_ast_patches
+            for _slbl, _shits, _ssrc in broadcast_sibling_ast_patches(source, raw_cands, max_broadcasts=20):
+                _ssig = _cand_sig(_ssrc)
+                if cdcl_nogoods is not None and cdcl_nogoods.check(scope_sha, _ssig) is not None:
+                    nogoods_pruned += 1
+                    continue
+                tried += 1
+                _sok, _ = _eval_full(_ssrc)
+                if _sok:
+                    return {
+                        "status": "repaired",
+                        "fault_line": ranked[0] if ranked else None,
+                        "sibling_sites": _shits,
+                        "repair_mode": _slbl,
+                        "candidates_tried": tried,
+                        "incremental_evals": incremental_evals,
+                        "nogoods_pruned": nogoods_pruned,
+                        "patched_source": _ssrc,
+                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                    }
+                if cdcl_nogoods is not None:
+                    cdcl_nogoods.learn_nogood(scope_sha, _ssig, f"fail:{_slbl}")
+
         # Stage 1b: Monotone multi-hunk refinement when a candidate strictly raises pass count
         if improving:
             improving.sort(key=lambda x: x[0], reverse=True)
@@ -7739,13 +7841,18 @@ class UnifiedFutamuraAccelerationBridge:
                         names.append(cand)
             return names
 
+        _last_mf_mask = 0
+
         def _run_suite(work_dir: Path, *, check_neighbors: bool = True) -> Tuple[bool, int, bool]:
             """Returns `(all_target_and_neighbor_ok, target_passed_count, target_only_ok)`."""
+            nonlocal _last_mf_mask
+            _last_mf_mask = 0
             prev_dwc = sys.dont_write_bytecode
             sys.dont_write_bytecode = True
             sys.path.insert(0, str(work_dir))
             loaded = _mod_names()
             passed = 0
+            pmask = 0
             try:
                 for mod in loaded:
                     sys.modules.pop(mod, None)
@@ -7760,7 +7867,7 @@ class UnifiedFutamuraAccelerationBridge:
                 )
                 def _alarm_hdl(_sn: int, _fr: Any) -> None:
                     raise TimeoutError("in-process test execution timed out")
-                for tc in test_cases:
+                for _ti, tc in enumerate(test_cases):
                     _prev_h = None
                     try:
                         if _use_alarm:
@@ -7768,6 +7875,7 @@ class UnifiedFutamuraAccelerationBridge:
                             _sig.setitimer(_sig.ITIMER_REAL, 0.25)
                         exec(compile(tc, "<multifile_test>", "exec"), ns, ns)
                         passed += 1
+                        pmask |= (1 << _ti)
                     except Exception:
                         pass
                     finally:
@@ -7775,6 +7883,7 @@ class UnifiedFutamuraAccelerationBridge:
                             _sig.setitimer(_sig.ITIMER_REAL, 0.0)
                             if _prev_h is not None:
                                 _sig.signal(_sig.SIGALRM, _prev_h)
+                _last_mf_mask = pmask
                 target_ok = passed == len(test_cases)
                 if not target_ok:
                     return False, passed, False
@@ -7810,6 +7919,7 @@ class UnifiedFutamuraAccelerationBridge:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(src, encoding="utf-8")
             ok0, base_passed, _ = _run_suite(root)
+            base_mf_mask = _last_mf_mask
             if ok0:
                 return {"status": "already_passing", "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
 
@@ -7851,6 +7961,8 @@ class UnifiedFutamuraAccelerationBridge:
 
             # Stage 1: Function-scoped single-file structural AST + ADD guard + Plastic Surgery donor edits
             partial_improvements: List[Tuple[int, str, int, str, str]] = []
+            mf_partial_masks: List[Tuple[int, str, str, int, str]] = []
+            mf_sibling_seeds: List[Tuple[str, str, str]] = []
             for fn in file_order:
                 orig_src = files[fn]
                 flines = faults_by_file.get(fn, [])
@@ -7858,7 +7970,7 @@ class UnifiedFutamuraAccelerationBridge:
                 if not flines and orig_src.count("\n") > 500:
                     continue
                 cands = generate_structural_ast_candidates(
-                    orig_src, flines[:8], donor_prior=prior, max_candidates=max_candidates_per_file
+                    orig_src, flines[:8], donor_prior=prior, max_candidates=max_candidates_per_file, scope_source=orig_src
                 )
                 if jitrl is not None:
                     cands = [
@@ -7870,9 +7982,12 @@ class UnifiedFutamuraAccelerationBridge:
                 else:
                     cands.sort(key=lambda x: x[1], reverse=True)
                 for op_kind, _, ln, cand_src in cands:
+                    if len(mf_sibling_seeds) < 60:
+                        mf_sibling_seeds.append((fn, op_kind, cand_src))
                     tried += 1
                     (root / fn).write_text(cand_src, encoding="utf-8")
                     ok, n_pass, target_ok = _run_suite(root)
+                    cmask = _last_mf_mask
                     if target_ok and not ok:
                         neighbor_rejected += 1
                     if jitrl is not None:
@@ -7889,9 +8004,71 @@ class UnifiedFutamuraAccelerationBridge:
                             "patched_source": cand_src,
                             "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                         }
+                    if cmask != 0 and (n_pass > base_passed or (cmask & ~base_mf_mask) != 0) and len(mf_partial_masks) < 160:
+                        mf_partial_masks.append((cmask, fn, op_kind, ln, cand_src))
                     if n_pass > base_passed and len(partial_improvements) < 12:
                         partial_improvements.append((n_pass, fn, ln, op_kind, cand_src))
                 (root / fn).write_text(orig_src, encoding="utf-8")
+
+            # Stage 1a (Phase V2 — cross-file & intra-file disjoint bitmask set-cover, O(k * N)):
+            if len(mf_partial_masks) >= 2 and len(test_cases) >= 2:
+                from canonical.runtime._zw_swe_terminal_ui import compose_multifile_disjoint_patches
+                all_mf_mask = (1 << len(test_cases)) - 1
+                for _mlbl, _pdict, _msites in compose_multifile_disjoint_patches(
+                    files, mf_partial_masks, all_mf_mask, baseline_mask=base_mf_mask, max_k=6, max_merged=12
+                ):
+                    tried += 1
+                    for _pfn, _psrc in _pdict.items():
+                        (root / _pfn).write_text(_psrc, encoding="utf-8")
+                    ok, _, target_ok = _run_suite(root)
+                    for _pfn in _pdict:
+                        (root / _pfn).write_text(files[_pfn], encoding="utf-8")
+                    if target_ok and not ok:
+                        neighbor_rejected += 1
+                    if ok:
+                        first_fn = sorted(_pdict.keys())[0]
+                        return {
+                            "status": "repaired",
+                            "patched_file": first_fn,
+                            "patched_files": _pdict,
+                            "fault_line": _msites[0][1] if _msites else None,
+                            "fault_sites": _msites,
+                            "repair_mode": _mlbl,
+                            "candidates_tried": tried,
+                            "neighbor_rejected": neighbor_rejected,
+                            "localized_sites": len(loc.get("ranked_sites", ())),
+                            "patched_source": _pdict[first_fn],
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
+
+            # Stage 1a-sib (Phase V1 — SiblingRepair cross-file coupled sibling broadcast, O(N)):
+            if mf_sibling_seeds and len(py_files) >= 2:
+                from canonical.runtime._zw_swe_terminal_ui import broadcast_multifile_sibling_patches
+                for _slbl, _pdict, _shits in broadcast_multifile_sibling_patches(
+                    files, mf_sibling_seeds, max_broadcasts=20
+                ):
+                    tried += 1
+                    for _pfn, _psrc in _pdict.items():
+                        (root / _pfn).write_text(_psrc, encoding="utf-8")
+                    ok, _, target_ok = _run_suite(root)
+                    for _pfn in _pdict:
+                        (root / _pfn).write_text(files[_pfn], encoding="utf-8")
+                    if target_ok and not ok:
+                        neighbor_rejected += 1
+                    if ok:
+                        first_fn = sorted(_pdict.keys())[0]
+                        return {
+                            "status": "repaired",
+                            "patched_file": first_fn,
+                            "patched_files": _pdict,
+                            "sibling_sites": _shits,
+                            "repair_mode": _slbl,
+                            "candidates_tried": tried,
+                            "neighbor_rejected": neighbor_rejected,
+                            "localized_sites": len(loc.get("ranked_sites", ())),
+                            "patched_source": _pdict[first_fn],
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
 
             # Stage 1b: Monotone within-file multi-hunk refinement (handles e.g. 2 entry guards on same function!)
             if partial_improvements:

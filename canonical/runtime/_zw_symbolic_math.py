@@ -1223,6 +1223,8 @@ def _try_symbolic_calculus(text: str) -> Optional[Any]:
                                 pass
 
     for ind_mk in ("indefinite integral of", "antiderivative of", "integrate"):
+        if " from " in bp_low and " to " in bp_low:
+            break
         indi = _find_word_ci(bp_low, ind_mk)
         if indi != -1:
             expr_clean = body_prefix[indi + len(ind_mk) :].strip().rstrip("?.!,")
@@ -1245,18 +1247,22 @@ def _try_symbolic_calculus(text: str) -> Optional[Any]:
                     parsed = sym_parse(expr_clean)
                     anti = sym_integrate(parsed, var)
                     if anti is not None:
-                        # Independent derivative verification (Moxia arXiv:2606.00671 zero-wrong gate)
+                        # Independent derivative verification binding ALL free symbols (Moxia zero-wrong gate)
                         chk_d = sym_simplify(sym_diff(anti, var))
+                        _other_vs = sorted(v for v in _free_vars_sexpr(parsed) | _free_vars_sexpr(anti) if v != var)
+                        _base_env = {ov: 0.73 + 0.37 * (oi + 1) for oi, ov in enumerate(_other_vs)}
                         pts_ok = 0
                         for _px in (0.7, 1.3, 2.1):
                             try:
-                                _va = sym_eval_float(chk_d, {var: _px})
-                                _vb = sym_eval_float(parsed, {var: _px})
+                                _env = dict(_base_env)
+                                _env[var] = _px
+                                _va = sym_eval_float(chk_d, _env)
+                                _vb = sym_eval_float(parsed, _env)
                                 if math.isfinite(_va) and math.isfinite(_vb) and abs(_va - _vb) <= 1e-6 * max(1.0, abs(_vb)):
                                     pts_ok += 1
                             except Exception:
                                 pass
-                        if pts_ok >= 2 or not _is_pure_poly(parsed):
+                        if pts_ok >= 2:
                             return sym_format(anti)
                 except Exception:
                     pass
@@ -2763,12 +2769,83 @@ def solve_poly_system_q(
     }
 
 
+def _free_vars_sexpr(nd: SExpr) -> set[str]:
+    """Collect free algebraic variable names (excluding constants e, pi, i, C)."""
+    out: set[str] = set()
+    def _rec(cur: SExpr) -> None:
+        if isinstance(cur, SVar) and cur.name not in ("e", "pi", "i", "C"):
+            out.add(cur.name)
+        elif isinstance(cur, (SAdd, SMul)):
+            for ch in cur.args:
+                _rec(ch)
+        elif isinstance(cur, SPow):
+            _rec(cur.base)
+            _rec(cur.exp)
+        elif isinstance(cur, SCall):
+            _rec(cur.arg)
+    _rec(nd)
+    return out
+
+
+def _try_solve_prose_poly_system_q(text: str) -> Optional[List[Dict[str, Any]]]:
+    """Phase V3: Zero-regex natural-prose routing for nonlinear multivariate polynomial systems
+    (`solve system: x^2 + y^2 = 25, x + y = 7`, `solve x^2 + y^2 = 25 and x + y = 7`)."""
+    low = text.lower().strip()
+    if low.count("=") < 2 or "mod" in low or "≡" in text:
+        return None
+    if not any(k in low for k in ("solve", "system", "find")):
+        return None
+    body = text.strip().rstrip("?.!")
+    for mk in ("solve the system:", "solve system:", "solve the system", "solve system", "solve:", "solve", "find all solutions to"):
+        idx = body.lower().find(mk)
+        if idx != -1:
+            body = body[idx + len(mk) :].strip()
+            break
+    body = body.strip("{}[]() ")
+    # Split equations on `;`, `,`, or ` and ` (zero regex!)
+    chunks: List[str] = [body]
+    for sep in (";", ",", " and ", " AND "):
+        nxt: List[str] = []
+        for ch in chunks:
+            nxt.extend(ch.split(sep))
+        chunks = nxt
+    eqs = [c.strip().strip("{}[]() ") for c in chunks if "=" in c]
+    if len(eqs) < 2 or len(eqs) > 5:
+        return None
+    vars_set: set[str] = set()
+    for eq in eqs:
+        lhs, _, rhs = eq.partition("=")
+        if not lhs.strip() or not rhs.strip():
+            return None
+        try:
+            vars_set |= _free_vars_sexpr(sym_parse(lhs.strip()))
+            vars_set |= _free_vars_sexpr(sym_parse(rhs.strip()))
+        except Exception:
+            return None
+    if not (2 <= len(vars_set) <= 4):
+        return None
+    res = solve_poly_system_q(eqs, sorted(vars_set))
+    if res.get("certified") and res.get("status") == "verified" and res.get("solutions"):
+        return res["solutions"]
+    return None
+
+
 def solve_math_verified_or_abstain(text: str) -> Dict[str, Any]:
     """Moxia-style (arXiv:2606.00671v4, Nov 2026) Trust-First Verified-or-Abstain CAS Gate.
 
     Rejects garbled prose-as-variable expressions (e.g. `c*e^2*h*i*o*p*r*s*t^3*w`) and checks
     antiderivatives by differentiating back (`d/dx F == f`) before emitting any answer.
     """
+    sys_sols = _try_solve_prose_poly_system_q(text)
+    if sys_sols is not None:
+        return {
+            "status": "verified",
+            "answer": sys_sols,
+            "verified": True,
+            "check": "groebner_buchberger_and_substitution",
+            "derivation": ["parsed multivariate polynomial system", "computed certified lex Gröbner basis over Q", "verified every root in all original equations"],
+            "weights": 0,
+        }
     ans = solve_math_prose_v2(text)
     if ans is None:
         return {
@@ -2782,23 +2859,7 @@ def solve_math_verified_or_abstain(text: str) -> Dict[str, Any]:
     low = text.lower()
     if isinstance(ans, str):
         try:
-            ap = sym_parse(ans)
-            free_vars: set[str] = set()
-            def _fv(nd: SExpr) -> None:
-                if isinstance(nd, SVar) and nd.name not in ("e", "pi", "i", "C"):
-                    free_vars.add(nd.name)
-                elif isinstance(nd, SAdd):
-                    for t in nd.args:
-                        _fv(t)
-                elif isinstance(nd, SMul):
-                    for f in nd.args:
-                        _fv(f)
-                elif isinstance(nd, SPow):
-                    _fv(nd.base)
-                    _fv(nd.exp)
-                elif isinstance(nd, SCall):
-                    _fv(nd.arg)
-            _fv(ap)
+            free_vars = _free_vars_sexpr(sym_parse(ans))
             if len(free_vars) >= 6:
                 return {
                     "status": "abstained",

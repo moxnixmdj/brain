@@ -2355,6 +2355,455 @@ def compose_disjoint_multihunk_patches(
     return results
 
 
+# ---------------------------------------------------------------------------
+# Phase V1 & V2: Cross-File Bitmask Set-Cover Composer (EvolRepair + AgenticRepair)
+# & Zero-LLM Coupled Evolutionary Sibling Broadcaster (SiblingRepair arXiv:2605.06209)
+# ---------------------------------------------------------------------------
+
+def compose_multifile_disjoint_patches(
+    files: Mapping[str, str],
+    partial_candidates: Sequence[Tuple[int, str, str, int, str]],
+    all_tests_mask: int,
+    *,
+    baseline_mask: int = 0,
+    max_k: int = 6,
+    max_merged: int = 12,
+) -> List[Tuple[str, Dict[str, str], List[Tuple[str, int]]]]:
+    """Phase V2: Cross-file & intra-file line-disjoint bitmask set-cover patch composer.
+
+    `partial_candidates` entries are `(pass_mask, filename, op_kind, line_no, new_file_src)`.
+    Two hunks `(fn_a, lo_a, hi_a)` and `(fn_b, lo_b, hi_b)` are disjoint iff `fn_a != fn_b`
+    or `hi_a <= lo_b` or `hi_b <= lo_a`. Solves k-file / k-hunk independent bugs in `O(k * N)`.
+    """
+    failing_mask = all_tests_mask & ~baseline_mask
+    if failing_mask == 0 or not partial_candidates:
+        return []
+    orig_lines_map: Dict[str, List[str]] = {
+        fn: src.splitlines(keepends=True) for fn, src in files.items()
+    }
+    items: List[Tuple[int, int, str, int, int, List[str], str, int]] = []
+    seen_h: set[Tuple[int, str, int, int, Tuple[str, ...]]] = set()
+    for pmask, fn, op_k, ln, csrc in partial_candidates:
+        gain = pmask & failing_mask
+        if gain == 0 or fn not in orig_lines_map:
+            continue
+        hk = _minimal_line_hunk(orig_lines_map[fn], csrc.splitlines(keepends=True))
+        if hk is None:
+            continue
+        lo, hi, rep = hk
+        key = (gain, fn, lo, hi, tuple(rep))
+        if key in seen_h:
+            continue
+        seen_h.add(key)
+        items.append((gain, pmask, fn, lo, hi, rep, op_k, ln))
+    if len(items) < 2:
+        return []
+    items.sort(key=lambda x: (-x[0].bit_count(), -x[1].bit_count(), x[2], x[3]))
+    pool = items[:32]
+
+    def _disjoint(chosen: Sequence[int], ci: int) -> bool:
+        _, _, fn_c, lo_c, hi_c, _, _, _ = pool[ci]
+        for ai in chosen:
+            _, _, fn_a, lo_a, hi_a, _, _, _ = pool[ai]
+            if fn_a == fn_c and not (hi_a <= lo_c or hi_c <= lo_a):
+                return False
+        return True
+
+    def _splice(chosen: Sequence[int]) -> Optional[Tuple[str, Dict[str, str], List[Tuple[str, int]]]]:
+        by_file: Dict[str, List[Tuple[int, int, List[str]]]] = {}
+        sites: List[Tuple[str, int]] = []
+        ops: List[str] = []
+        for ci in chosen:
+            _, _, fn, lo, hi, rep, op_k, ln = pool[ci]
+            by_file.setdefault(fn, []).append((lo, hi, rep))
+            sites.append((fn, ln))
+            ops.append(op_k)
+        patched: Dict[str, str] = {}
+        for fn, hks in by_file.items():
+            merged = list(orig_lines_map[fn])
+            for lo, hi, rep in sorted(hks, key=lambda h: h[0], reverse=True):
+                merged[lo:hi] = rep
+            msrc = "".join(merged)
+            try:
+                ast.parse(msrc)
+            except SyntaxError:
+                return None
+            patched[fn] = msrc
+        tag = f"mf_setcover[{len(chosen)}h/{len(patched)}f]:" + "+".join(ops)
+        return (tag, patched, sorted(sites))
+
+    out: List[Tuple[str, Dict[str, str], List[Tuple[str, int]]]] = []
+    seen_sig: set[Tuple[Tuple[str, str], ...]] = set()
+
+    def _emit(idxs: Sequence[int]) -> None:
+        if len(out) >= max_merged:
+            return
+        sp = _splice(idxs)
+        if sp is None:
+            return
+        sig = tuple(sorted(sp[1].items()))
+        if sig not in seen_sig:
+            seen_sig.add(sig)
+            out.append(sp)
+
+    np = len(pool)
+    # Exact pairs (k=2)
+    for i in range(np):
+        if len(out) >= max_merged:
+            break
+        gi = pool[i][0]
+        for j in range(i + 1, np):
+            if ((gi | pool[j][0]) & failing_mask) == failing_mask and _disjoint((i,), j):
+                _emit((i, j))
+                if len(out) >= max_merged:
+                    break
+    # Exact triples (k=3)
+    if max_k >= 3 and len(out) < max_merged:
+        tl = min(np, 20)
+        for i in range(tl):
+            gi = pool[i][0]
+            for j in range(i + 1, tl):
+                if not _disjoint((i,), j):
+                    continue
+                gij = gi | pool[j][0]
+                if gij == gi or gij == pool[j][0]:
+                    continue
+                for k in range(j + 1, tl):
+                    if ((gij | pool[k][0]) & failing_mask) == failing_mask and _disjoint((i, j), k):
+                        _emit((i, j, k))
+                        if len(out) >= max_merged:
+                            break
+                if len(out) >= max_merged:
+                    break
+            if len(out) >= max_merged:
+                break
+    # Greedy weighted set-cover (k=2..max_k)
+    if max_k >= 2 and len(out) < max_merged:
+        for seed in range(min(np, 12)):
+            chosen = [seed]
+            cov = pool[seed][0]
+            while len(chosen) < max_k and (cov & failing_mask) != failing_mask:
+                need = failing_mask & ~cov
+                best_j, best_nb = -1, 0
+                for j in range(np):
+                    if j in chosen or not _disjoint(chosen, j):
+                        continue
+                    nb = (pool[j][0] & need).bit_count()
+                    if nb > best_nb:
+                        best_nb = nb
+                        best_j = j
+                if best_j < 0:
+                    break
+                chosen.append(best_j)
+                cov |= pool[best_j][0]
+            if len(chosen) >= 2 and (cov & failing_mask) == failing_mask:
+                _emit(chosen)
+    return out
+
+
+def _alpha_shape(node: ast.AST) -> str:
+    """Identifier-blind (alpha-normalized) structural AST signature for sibling matching."""
+    if isinstance(node, ast.Name):
+        return "ID"
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool):
+            return f"BOOL({node.value})"
+        if isinstance(node.value, (int, float)):
+            return f"NUM({node.value})"
+        if node.value is None:
+            return "NONE"
+        return "STR"
+    if isinstance(node, ast.Attribute):
+        return f"ATTR({_alpha_shape(node.value)}.{node.attr})"
+    if isinstance(node, ast.Compare):
+        ops = ",".join(type(o).__name__ for o in node.ops)
+        cmps = ",".join(_alpha_shape(c) for c in node.comparators)
+        return f"CMP({_alpha_shape(node.left)};{ops};{cmps})"
+    if isinstance(node, ast.BinOp):
+        return f"BIN({_alpha_shape(node.left)};{type(node.op).__name__};{_alpha_shape(node.right)})"
+    if isinstance(node, ast.BoolOp):
+        vs = ",".join(_alpha_shape(v) for v in node.values)
+        return f"BOOLOP({type(node.op).__name__};{vs})"
+    if isinstance(node, ast.UnaryOp):
+        return f"UN({type(node.op).__name__};{_alpha_shape(node.operand)})"
+    if isinstance(node, ast.Call):
+        return f"CALL({_alpha_shape(node.func)};{len(node.args)};{len(node.keywords)})"
+    if isinstance(node, ast.Subscript):
+        return f"SUB({_alpha_shape(node.value)};{_alpha_shape(node.slice)})"
+    return type(node).__name__
+
+
+def _extract_atomic_ast_delta(
+    orig_src: str, cand_src: str
+) -> Optional[Tuple[str, str, Any, Any]]:
+    """Extract a single atomic `(kind, alpha_shape, old_spec, new_spec)` edit between two ASTs."""
+    try:
+        t0 = ast.parse(orig_src)
+        t1 = ast.parse(cand_src)
+    except SyntaxError:
+        return None
+    diffs: List[Tuple[str, str, Any, Any]] = []
+
+    def _walk(a: ast.AST, b: ast.AST) -> None:
+        if len(diffs) > 2:
+            return
+        if type(a) is type(b):
+            if isinstance(a, ast.Compare) and isinstance(b, ast.Compare):
+                if len(a.ops) == 1 and len(b.ops) == 1 and type(a.ops[0]) is not type(b.ops[0]):
+                    if ast.dump(a.left) == ast.dump(b.left) and ast.dump(a.comparators[0]) == ast.dump(b.comparators[0]):
+                        diffs.append(("cmp_op", _alpha_shape(a), type(a.ops[0]), type(b.ops[0])))
+                        return
+            elif isinstance(a, ast.BinOp) and isinstance(b, ast.BinOp):
+                if type(a.op) is not type(b.op) and ast.dump(a.left) == ast.dump(b.left) and ast.dump(a.right) == ast.dump(b.right):
+                    diffs.append(("bin_op", _alpha_shape(a), type(a.op), type(b.op)))
+                    return
+            elif isinstance(a, ast.BoolOp) and isinstance(b, ast.BoolOp):
+                if type(a.op) is not type(b.op) and len(a.values) == len(b.values):
+                    if all(ast.dump(x) == ast.dump(y) for x, y in zip(a.values, b.values)):
+                        diffs.append(("bool_op", _alpha_shape(a), type(a.op), type(b.op)))
+                        return
+            elif isinstance(a, ast.Attribute) and isinstance(b, ast.Attribute):
+                if a.attr != b.attr and ast.dump(a.value) == ast.dump(b.value):
+                    diffs.append(("attr", _alpha_shape(a), a.attr, b.attr))
+                    return
+            elif isinstance(a, ast.Constant) and isinstance(b, ast.Constant):
+                if a.value != b.value or type(a.value) is not type(b.value):
+                    if isinstance(a.value, bool) and isinstance(b.value, bool):
+                        diffs.append(("const_bool", _alpha_shape(a), a.value, b.value))
+                        return
+                    if isinstance(a.value, int) and not isinstance(a.value, bool) and isinstance(b.value, int) and not isinstance(b.value, bool):
+                        if abs(b.value - a.value) == 1:
+                            diffs.append(("const_int_delta", _alpha_shape(a), a.value, b.value - a.value))
+                            return
+                return
+            for fn in a._fields:
+                va, vb = getattr(a, fn), getattr(b, fn)
+                if isinstance(va, ast.AST) and isinstance(vb, ast.AST):
+                    _walk(va, vb)
+                elif isinstance(va, list) and isinstance(vb, list):
+                    if len(va) != len(vb):
+                        diffs.append(("structural", "", None, None))
+                        return
+                    for x, y in zip(va, vb):
+                        if isinstance(x, ast.AST) and isinstance(y, ast.AST):
+                            _walk(x, y)
+        else:
+            # Wrap expression in `x + 1` / `x - 1` / `not x` / `fn(x)` / `x.copy()`
+            if isinstance(b, ast.BinOp) and isinstance(b.op, (ast.Add, ast.Sub)):
+                if isinstance(b.right, ast.Constant) and b.right.value == 1 and ast.dump(b.left) == ast.dump(a):
+                    diffs.append(("wrap_pm1", _alpha_shape(a), None, type(b.op)))
+                    return
+            if isinstance(b, ast.UnaryOp) and isinstance(b.op, ast.Not) and ast.dump(b.operand) == ast.dump(a):
+                diffs.append(("wrap_not", _alpha_shape(a), None, True))
+                return
+            if isinstance(a, ast.UnaryOp) and isinstance(a.op, ast.Not) and ast.dump(a.operand) == ast.dump(b):
+                diffs.append(("unwrap_not", _alpha_shape(a), True, None))
+                return
+            if isinstance(b, ast.Call) and isinstance(b.func, ast.Attribute) and not b.args and not b.keywords:
+                if b.func.attr == "copy" and ast.dump(b.func.value) == ast.dump(a):
+                    diffs.append(("wrap_copy", _alpha_shape(a), None, "copy"))
+                    return
+            diffs.append(("other", "", None, None))
+
+    _walk(t0, t1)
+    if len(diffs) != 1 or diffs[0][0] in ("structural", "other"):
+        return None
+    return diffs[0]
+
+
+def _apply_atomic_delta_all(
+    src: str, delta: Tuple[str, str, Any, Any], *, loose_shape: bool = False
+) -> Tuple[Optional[str], int]:
+    """Broadcast `delta` simultaneously to every matching AST sibling in `src`."""
+    kind, shape, old_v, new_v = delta
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return None, 0
+    hits = 0
+
+    class _Broadcaster(ast.NodeTransformer):
+        def visit_Compare(self, node: ast.Compare) -> ast.AST:
+            nonlocal hits
+            self.generic_visit(node)
+            if kind == "cmp_op" and len(node.ops) == 1 and type(node.ops[0]) is old_v:
+                if loose_shape or _alpha_shape(node) == shape:
+                    hits += 1
+                    return ast.Compare(left=node.left, ops=[new_v()], comparators=node.comparators)
+            return node
+
+        def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
+            nonlocal hits
+            if kind == "wrap_pm1" and _alpha_shape(node) == shape:
+                hits += 1
+                return ast.BinOp(left=node, op=new_v(), right=ast.Constant(value=1))
+            self.generic_visit(node)
+            if kind == "bin_op" and type(node.op) is old_v:
+                if loose_shape or _alpha_shape(node) == shape:
+                    hits += 1
+                    return ast.BinOp(left=node.left, op=new_v(), right=node.right)
+            return node
+
+        def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
+            nonlocal hits
+            self.generic_visit(node)
+            if kind == "bool_op" and type(node.op) is old_v:
+                if loose_shape or _alpha_shape(node) == shape:
+                    hits += 1
+                    return ast.BoolOp(op=new_v(), values=node.values)
+            return node
+
+        def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+            nonlocal hits
+            self.generic_visit(node)
+            if kind == "attr" and node.attr == old_v:
+                if loose_shape or _alpha_shape(node) == shape:
+                    hits += 1
+                    return ast.Attribute(value=node.value, attr=new_v, ctx=node.ctx)
+            return node
+
+        def visit_Constant(self, node: ast.Constant) -> ast.AST:
+            nonlocal hits
+            if kind == "const_bool" and isinstance(node.value, bool) and node.value is old_v:
+                hits += 1
+                return ast.Constant(value=new_v)
+            if (
+                kind == "const_int_delta"
+                and isinstance(node.value, int)
+                and not isinstance(node.value, bool)
+                and node.value == old_v
+            ):
+                hits += 1
+                return ast.Constant(value=node.value + new_v)
+            return node
+
+        def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
+            nonlocal hits
+            if kind == "unwrap_not" and isinstance(node.op, ast.Not) and (loose_shape or _alpha_shape(node) == shape):
+                hits += 1
+                return node.operand
+            self.generic_visit(node)
+            return node
+
+        def visit_Return(self, node: ast.Return) -> ast.AST:
+            nonlocal hits
+            if node.value is not None:
+                if kind == "wrap_not" and _alpha_shape(node.value) == shape:
+                    hits += 1
+                    return ast.Return(value=ast.UnaryOp(op=ast.Not(), operand=node.value))
+                if kind == "wrap_copy" and _alpha_shape(node.value) == shape:
+                    hits += 1
+                    return ast.Return(
+                        value=ast.Call(
+                            func=ast.Attribute(value=node.value, attr="copy", ctx=ast.Load()),
+                            args=[],
+                            keywords=[],
+                        )
+                    )
+                if kind == "wrap_pm1" and not isinstance(node.value, ast.BinOp) and _alpha_shape(node.value) == shape:
+                    hits += 1
+                    return ast.Return(value=ast.BinOp(left=node.value, op=new_v(), right=ast.Constant(value=1)))
+            return self.generic_visit(node)
+
+    nt = _Broadcaster().visit(tree)
+    if hits == 0:
+        return None, 0
+    try:
+        ast.fix_missing_locations(nt)
+        rendered = ast.unparse(nt) + "\n"
+        ast.parse(rendered)
+        return rendered, hits
+    except Exception:
+        return None, 0
+
+
+def broadcast_sibling_ast_patches(
+    source: str,
+    single_hunk_candidates: Sequence[Tuple[str, float, int, str]],
+    *,
+    max_broadcasts: int = 24,
+) -> List[Tuple[str, int, str]]:
+    """Phase V1: Zero-LLM `SiblingRepair` (arXiv:2605.06209) single-file coupled sibling broadcast.
+
+    Solves coupled simultaneous k-sibling defects (where fixing 1 alone leaves 0/1 tests passing)
+    in `O(N)` candidate evaluations instead of `O(N^k)`. Returns `[(label, sites_count, new_src)]`.
+    """
+    out: List[Tuple[str, int, str]] = []
+    seen_deltas: set[Tuple[Any, ...]] = set()
+    seen_srcs: set[str] = {source}
+    for op_k, _, _, csrc in single_hunk_candidates[:60]:
+        if len(out) >= max_broadcasts:
+            break
+        delta = _extract_atomic_ast_delta(source, csrc)
+        if delta is None:
+            continue
+        for loose in (False, True):
+            if loose and delta[0] not in ("cmp_op", "bin_op", "bool_op", "attr"):
+                continue
+            dkey = (delta, loose)
+            if dkey in seen_deltas:
+                continue
+            seen_deltas.add(dkey)
+            rendered, hits = _apply_atomic_delta_all(source, delta, loose_shape=loose)
+            if rendered is not None and hits >= 2 and rendered not in seen_srcs:
+                seen_srcs.add(rendered)
+                out.append((f"sibling_broadcast[{hits}]:{op_k}", hits, rendered))
+                if len(out) >= max_broadcasts:
+                    break
+    return out
+
+
+def broadcast_multifile_sibling_patches(
+    files: Mapping[str, str],
+    seed_candidates: Sequence[Tuple[str, str, str]],
+    *,
+    max_broadcasts: int = 24,
+) -> List[Tuple[str, Dict[str, str], int]]:
+    """Phase V1: Cross-file coupled evolutionary sibling broadcast (`SiblingRepair` arXiv:2605.06209).
+
+    `seed_candidates` entries are `(filename, op_kind, new_file_src)`. Applies each unique
+    atomic AST delta simultaneously across ALL matching `.py` files in `files`.
+    Returns `[(label, patched_files_dict, total_sites)]`.
+    """
+    py_files = [fn for fn in files if fn.endswith(".py") and files[fn].strip()]
+    if len(py_files) < 2:
+        return []
+    out: List[Tuple[str, Dict[str, str], int]] = []
+    seen_deltas: set[Tuple[Any, ...]] = set()
+    seen_sig: set[Tuple[Tuple[str, str], ...]] = set()
+    for fn0, op_k, csrc in seed_candidates[:60]:
+        if len(out) >= max_broadcasts:
+            break
+        orig0 = files.get(fn0)
+        if not orig0:
+            continue
+        delta = _extract_atomic_ast_delta(orig0, csrc)
+        if delta is None:
+            continue
+        for loose in (False, True):
+            if loose and delta[0] not in ("cmp_op", "bin_op", "bool_op", "attr"):
+                continue
+            dkey = (delta, loose)
+            if dkey in seen_deltas:
+                continue
+            seen_deltas.add(dkey)
+            patched: Dict[str, str] = {}
+            total_hits = 0
+            for fn in py_files:
+                r, h = _apply_atomic_delta_all(files[fn], delta, loose_shape=loose)
+                if r is not None and h >= 1 and r != files[fn]:
+                    patched[fn] = r
+                    total_hits += h
+            if total_hits >= 2 and patched:
+                sig = tuple(sorted(patched.items()))
+                if sig not in seen_sig:
+                    seen_sig.add(sig)
+                    out.append((f"mf_sibling_broadcast[{total_hits}s/{len(patched)}f]:{op_k}", patched, total_hits))
+                    if len(out) >= max_broadcasts:
+                        break
+    return out
+
+
 def _ident_stems(name: str) -> set[str]:
     """Split snake_case identifier into lowercase non-trivial tokens (zero regex)."""
     return {tok for tok in name.lower().split("_") if len(tok) >= 2}
@@ -2369,6 +2818,7 @@ def generate_structural_ast_candidates(
     structural_rules: Sequence[Any] = (),
     scope_source: Optional[str] = None,
     max_candidates: int = 120,
+    _scope_line_offset: int = 0,
     _allow_slice: bool = True,
 ) -> List[Tuple[str, float, int, str]]:
     """Generate `(op_kind, base_logit, line_no, patched_source)` using true Python AST rewrites.
@@ -2390,7 +2840,7 @@ def generate_structural_ast_candidates(
     out: List[Tuple[str, float, int, str]] = []
     _scope_vocab: Optional[Dict[str, Any]] = None
     if scope_source is not None:
-        _fl_hint = min(fault_set) if fault_set else None
+        _fl_hint = (min(fault_set) + _scope_line_offset) if fault_set else None
         _scope_vocab = extract_scope_vocabulary(scope_source, focus_line=_fl_hint, max_items=24)
 
     # Fast function-scoped slicing when file is large & fault_lines localized (80x speedup on 5k+ LOC files)
@@ -2414,6 +2864,8 @@ def generate_structural_ast_candidates(
                     transfer_store=transfer_store,
                     structural_rules=structural_rules,
                     max_candidates=max_candidates // len(scoped_nodes),
+                    scope_source=scope_source,
+                    _scope_line_offset=_scope_line_offset + sn.lineno - 1,
                     _allow_slice=False,
                 )
                 prefix = "".join(orig_lines[: sn.lineno - 1])
