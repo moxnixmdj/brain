@@ -5037,6 +5037,146 @@ class UnifiedZeroWeightCoreV1:
         return _bmsp(files, seed_candidates, max_broadcasts=max_broadcasts)
 
     @staticmethod
+    def angelic_interior_swe_repair(
+        source: str,
+        test_cases: Sequence[str],
+        *,
+        base_globals: Optional[Mapping[str, Any]] = None,
+        fault_lines: Sequence[int] = (),
+        max_sites: int = 12,
+        max_probes_per_test: int = 20,
+    ) -> Optional[Dict[str, Any]]:
+        """Phase W1: Whitebox angelic interior repair (Nopol/Angelix + EUSolver + exact Q Gauss-Jordan)."""
+        from canonical.runtime._zw_swe_terminal_ui import angelic_interior_swe_repair as _aisr
+
+        return _aisr(
+            source,
+            test_cases,
+            base_globals=base_globals,
+            fault_lines=fault_lines,
+            max_sites=max_sites,
+            max_probes_per_test=max_probes_per_test,
+        )
+
+    def index_skill_discrtree(
+        self, stmt_source: str, payload: Any, *, wildcard_slots: bool = True
+    ) -> int:
+        """Phase W2: Insert an AST statement skill into excavated Lean-4-style `AstDiscrTree` (O(depth))."""
+        from canonical.runtime.counterfactual_discr_tree_skill_router_v1 import (
+            AstDiscrTree,
+            encode_stmt_preorder_keys,
+        )
+
+        if not hasattr(self, "_skill_discr_tree") or self._skill_discr_tree is None:
+            self._skill_discr_tree = AstDiscrTree()
+        st = ast.parse(stmt_source).body[0]
+        keys = encode_stmt_preorder_keys(st, wildcard_slots=wildcard_slots)
+        self._skill_discr_tree.insert(keys, payload)
+        return int(self._skill_discr_tree.size)
+
+    def query_skill_discrtree(
+        self, stmt_source: str, *, wildcard_slots: bool = True
+    ) -> List[Any]:
+        """Phase W2: O(depth) retrieval of matching AST statement skills from `AstDiscrTree`."""
+        tree = getattr(self, "_skill_discr_tree", None)
+        if tree is None:
+            return []
+        from canonical.runtime.counterfactual_discr_tree_skill_router_v1 import (
+            encode_stmt_preorder_keys,
+        )
+
+        st = ast.parse(stmt_source).body[0]
+        keys = encode_stmt_preorder_keys(st, wildcard_slots=wildcard_slots)
+        return list(tree.get_matches_for_keys(keys))
+
+    @staticmethod
+    def synthesize_separating_predicate_multilang(
+        true_envs: Sequence[Mapping[str, Any]],
+        false_envs: Sequence[Mapping[str, Any]],
+        *,
+        langs: Sequence[str] = ("python", "javascript", "go", "rust"),
+        max_results: int = 3,
+    ) -> List[Dict[str, Any]]:
+        """Phase W2: Excavated 0-regex `EUSolver` predicate induction with multi-language emission."""
+        from canonical.runtime.oe_sygus_synthesizer_v1 import (
+            emit_expr,
+            synthesize_separating_predicates,
+        )
+
+        raw = synthesize_separating_predicates(
+            [dict(e) for e in true_envs],
+            [dict(e) for e in false_envs],
+            lang="python",
+            max_results=max_results,
+        )
+        out: List[Dict[str, Any]] = []
+        for item in raw:
+            expr = item.get("expr") if isinstance(item, dict) else None
+            emitted: Dict[str, str] = {}
+            if expr is not None:
+                for lg in langs:
+                    try:
+                        emitted[lg] = emit_expr(expr, lg)
+                    except Exception:
+                        pass
+            out.append({"python": item.get("code", ""), "size": item.get("size", 0), "by_lang": emitted})
+        return out
+
+    @staticmethod
+    def check_patch_degeneracy(candidate_source: str, test_source: str, buggy_source: str) -> Any:
+        """Phase W3: Excavated 0-regex degeneracy/hardcoding falsifier (`closed_loop_trace_abduction_repair_v1`)."""
+        from canonical.swe_kernel.closed_loop_trace_abduction_repair_v1 import degeneracy_scan
+
+        return degeneracy_scan(candidate_source, test_source, buggy_source)
+
+    @staticmethod
+    def diagnose_loop_cycle(fn: Callable[..., Any], args: Tuple[Any, ...], *, step_quota: int = 2000) -> Dict[str, Any]:
+        """Phase W3: Excavated 0-regex runtime trace cycle detector for non-terminating loops."""
+        from canonical.swe_kernel.closed_loop_trace_abduction_repair_v1 import (
+            loop_cycle_diagnosis,
+            run_with_trace,
+        )
+
+        fn_file = getattr(getattr(fn, "__code__", None), "co_filename", "<program>")
+        tr = run_with_trace(fn, args, step_quota=step_quota, filename=fn_file)
+        diag = loop_cycle_diagnosis(tr)
+        return {
+            "status": getattr(tr, "status", "unknown"),
+            "steps": len(getattr(tr, "loop_heads", ())),
+            "diagnosis": diag,
+            "weights": 0,
+        }
+
+    @staticmethod
+    def find_distinguishing_input(
+        src_a: str,
+        src_b: str,
+        fn_name: str,
+        candidate_inputs: Sequence[Tuple[Any, ...]],
+    ) -> Optional[Dict[str, Any]]:
+        """Phase W3: Version-space disambiguation finding an input where two test-passing patches disagree."""
+        ns_a: Dict[str, Any] = {}
+        ns_b: Dict[str, Any] = {}
+        exec(compile(src_a, "<patch_a>", "exec"), ns_a, ns_a)
+        exec(compile(src_b, "<patch_b>", "exec"), ns_b, ns_b)
+        fa, fb = ns_a.get(fn_name), ns_b.get(fn_name)
+        if not callable(fa) or not callable(fb):
+            return None
+        for inp in candidate_inputs:
+            args = inp if isinstance(inp, tuple) else (inp,)
+            try:
+                ra: Any = ("ok", fa(*copy.deepcopy(args)))
+            except Exception as exc:
+                ra = ("err", type(exc).__name__)
+            try:
+                rb: Any = ("ok", fb(*copy.deepcopy(args)))
+            except Exception as exc:
+                rb = ("err", type(exc).__name__)
+            if ra != rb:
+                return {"input": args, "output_a": ra, "output_b": rb, "distinguishes": True}
+        return None
+
+    @staticmethod
     def groebner_basis_q(
         poly_strings: Sequence[str],
         vars_order: Sequence[str],
@@ -7325,6 +7465,29 @@ class UnifiedFutamuraAccelerationBridge:
                         }
                     if cdcl_nogoods is not None:
                         cdcl_nogoods.learn_nogood(scope_sha, csig2, f"fail2:{op1}+{op2}")
+
+        # Stage 1d (Phase W1 — Whitebox Angelic Interior Repair: Nopol/Angelix + EUSolver + exact Q Gauss-Jordan):
+        # Factors buried compound `if` conditions (1-bit flip) and interior scalar assignments
+        # inside arbitrary stateful multi-statement functions where whole-body re-synthesis fails!
+        try:
+            from canonical.runtime._zw_swe_terminal_ui import angelic_interior_swe_repair
+
+            _ang = angelic_interior_swe_repair(
+                source, test_cases, base_globals=_init_globals, fault_lines=ranked
+            )
+            if _ang is not None and _ang.get("status") == "repaired":
+                _ang_src = str(_ang["patched_source"])
+                _sk_ok = _induce_instant_skill(_ang_src, str(_ang["repair_mode"]), _ang.get("fault_line"))
+                return {
+                    **_ang,
+                    "skill_induced": _sk_ok,
+                    "candidates_tried": tried + int(_ang.get("candidates_tried", 0)),
+                    "incremental_evals": incremental_evals,
+                    "nogoods_pruned": nogoods_pruned,
+                    "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                }
+        except Exception:
+            pass
 
         # Stage 2a: AngelicCEGIS guard abduction on failing single-function I/O examples (0 regex!)
         try:
