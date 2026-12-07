@@ -6951,6 +6951,64 @@ class UnifiedZeroWeightCoreV1:
 
         return _fn(corpus_path, train_frac=train_frac)
 
+    # --- Phase BA: ONE thinking capability router + cross-branch engines (0-wt, 0 re.*) ---
+
+    @staticmethod
+    def build_capability_router(*, jitrl_beta: float = 4.0) -> Any:
+        """Phase BA5: Instantiate a `UnifiedCapabilityRouter` spanning all 36 engines across 12 domains."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import UnifiedCapabilityRouter
+
+        return UnifiedCapabilityRouter(jitrl_beta=jitrl_beta)
+
+    @staticmethod
+    def solve_task_unified(task: Dict[str, Any], *, time_budget_s: float = 15.0) -> Dict[str, Any]:
+        """Phase BA5: Think, choose needed capabilities dynamically with JitRL, execute, and verify."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import solve_task_unified as _fn
+
+        return _fn(task, time_budget_s=time_budget_s)
+
+    @staticmethod
+    def verify_artifact_effect(path_or_bytes: Any, expected_kind: str) -> Dict[str, Any]:
+        """Phase BA1: True magic-byte / structural content oracle (never fooled by filename extension)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import verify_artifact_effect as _fn
+
+        return _fn(path_or_bytes, expected_kind)
+
+    @staticmethod
+    def synthesize_witness_guard_insertions(
+        source: str,
+        function_name: str,
+        failing_arg_samples: Sequence[Dict[str, Any]],
+        *,
+        passing_arg_samples: Sequence[Dict[str, Any]] = (),
+        expected_exception: str = "ValueError",
+        max_candidates: int = 12,
+    ) -> List[Dict[str, Any]]:
+        """Phase BA2: Observable-precondition exception guard insertions from failing witness calls."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import synthesize_witness_guard_insertions as _fn
+
+        return _fn(
+            source,
+            function_name,
+            failing_arg_samples,
+            passing_arg_samples=passing_arg_samples,
+            expected_exception=expected_exception,
+            max_candidates=max_candidates,
+        )
+
+    @staticmethod
+    def retrieve_verbatim_dialogue_evidence(
+        turns: Sequence[Dict[str, Any]],
+        question: str,
+        *,
+        top_k: int = 10,
+        use_egtj: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase BA4: LongMemOS Stage-A deterministic verbatim dialogue retrieval ($0 write/read)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import retrieve_verbatim_dialogue_evidence as _fn
+
+        return _fn(turns, question, top_k=top_k, use_egtj=use_egtj)
+
     @staticmethod
     def evaluate_fail_to_pass_28_split(
         corpus_path: str = "canonical/corpus/fail_to_pass_tasks_20261124_V1.json",

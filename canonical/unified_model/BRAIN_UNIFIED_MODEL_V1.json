@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "003f6c3939669139b1ebc1d7b0f223b13048983e9fbfa50423d76804a27cea3a"
+  "value": "da02f91f566812790d10ac5d66ae1d256823284d8e5aba2ee7ed27532ce97612"
  },
  "engines": [
   {
@@ -96540,7 +96540,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "9a1483d392e880caf2d55b4988f4da024b9837d0cbf247a839cd051ed77822f8",
+   "sha256": "62214f713859f726f7b4ba8ed5de16b0b8c49f5598dce13b85c6a04259c9d416",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171442,7 +171442,7 @@
   "included_source_count": 2576,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "c88c60864de028a8f1718428db70adc8b793855805fe37a2988523602b6217f2"
+  "source_tree_digest": "0af8e7a5cc6e41ff7a51f236ae1fd26e4461b532b4848aa8fedc0b92fdb6f1dd"
  },
  "research_index": [
   {
@@ -352929,9 +352929,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "c90e1a0513900e65e49edd5997d67ca14b96d2b23d1bdd78ec817b232a3ebce8",
+   "sha256": "879a7749a0e0407f4b63ec334965118eefeb62e6be19ee47c58f097af694fad5",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
-   "symbol_count": 117,
+   "symbol_count": 123,
    "symbols": [
     "AxiomBMRMixtureLearner",
     "BinaryHDCEpisodicBridge",
@@ -429232,7 +429232,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "9a1483d392e880caf2d55b4988f4da024b9837d0cbf247a839cd051ed77822f8",
+   "sha256": "62214f713859f726f7b4ba8ed5de16b0b8c49f5598dce13b85c6a04259c9d416",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 45,
    "symbols": [
