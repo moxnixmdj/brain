@@ -999,15 +999,15 @@ def estitch_compress_corpus(
     total_before = sum(tree_sizes)
     learned: List[LearnedMacro] = []
     cur_total = total_before
+    # Phase AM1: incremental non-singleton subterm index (avoids scanning ~95% singletons 48x)
+    multi_counts: Dict[Term, int] = {sub: fr for sub, fr in exact_counts.items() if fr >= min_occurrences}
     import heapq as _hq_est
 
     for step in range(max_macros):
         candidates: List[Tuple[int, int, Term, int]] = []
         seen_patterns: set[Term] = set()
 
-        # Phase AI1: filter singletons before top-32 selection (skips ~95% of exact_counts entries)
-        freq_items = [(sub, fr) for sub, fr in exact_counts.items() if fr >= min_occurrences]
-        top_exact = _hq_est.nlargest(32, freq_items, key=lambda kv: kv[1])
+        top_exact = _hq_est.nlargest(32, multi_counts.items(), key=lambda kv: kv[1])
         for sub, freq in top_exact:
             p_nodes = size_map.get(sub)
             if p_nodes is None:
@@ -1109,8 +1109,13 @@ def estitch_compress_corpus(
                 nv = exact_counts[k] - v
                 if nv > 0:
                     exact_counts[k] = nv
+                    if nv >= min_occurrences:
+                        multi_counts[k] = nv
+                    else:
+                        multi_counts.pop(k, None)
                 else:
                     exact_counts.pop(k, None)
+                    multi_counts.pop(k, None)
             old_tb = tree_buckets[ti]
             for sk, lst in old_tb.items():
                 m_skel_ver[sk] = m_skel_ver.get(sk, 0) + 1
@@ -1138,7 +1143,11 @@ def estitch_compress_corpus(
             tree_buckets[ti] = new_tb
             tree_heads[ti] = new_th
             tree_ha[ti] = new_tha
-            exact_counts.update(new_tc)
+            for k, v in new_tc.items():
+                nv = exact_counts.get(k, 0) + v
+                exact_counts[k] = nv
+                if nv >= min_occurrences:
+                    multi_counts[k] = nv
             for sk, lst in new_tb.items():
                 m_skel_ver[sk] = m_skel_ver.get(sk, 0) + 1
                 skel_counts[sk] += len(lst)
@@ -6101,6 +6110,29 @@ class UnifiedZeroWeightCoreV1:
         return _tce_dedup(candidates, original_source=original_source, optimize=optimize)
 
     @staticmethod
+    def adjudicate_plausible_patches(
+        patches: Sequence[str],
+        fn_name: str,
+        seed_inputs: Sequence[Tuple[Any, ...]],
+        *,
+        extra_inputs: Optional[Sequence[Tuple[Any, ...]]] = None,
+        oracle: Optional[Callable[..., Any]] = None,
+        max_probes: int = 64,
+    ) -> Dict[str, Any]:
+        """Phase AM4 (`arXiv:2611.10837v1` §3.3 PatchDiff / DiffTGen): TCE-collapse plausible
+        patches then run deterministic boundary differential probes to surface behavioral divergence."""
+        from canonical.runtime._zw_swe_terminal_ui import adjudicate_plausible_patches as _adj
+
+        return _adj(
+            patches,
+            fn_name,
+            seed_inputs,
+            extra_inputs=extra_inputs,
+            oracle=oracle,
+            max_probes=max_probes,
+        )
+
+    @staticmethod
     def create_meaning_egraph_vericoder() -> Any:
         """Phase AK4 excavation: instantiate zero-regex `wave47_48` `MeaningEGraphVericodingProofCutKernel`."""
         from canonical.runtime.wave47_48_futamura_tomography_egraph_crystallizer_v1 import (
@@ -8209,6 +8241,23 @@ class UnifiedFutamuraAccelerationBridge:
                         _merged_r.append(_ln_r)
                 ranked = _merged_r[: max(top_k_lines, len(_load_tb_lines) + 2)]
 
+        # Phase AM2: Live CausalRepair dual-slicing (arXiv:2608.10613) hybrid SBFL reranking
+        # when decoy code inflates `ranked` on compact single-module inputs (<0.2ms overhead).
+        if base_ns is None and not base_globals and test_cases and len(ranked) >= 4 and len(source) <= 12000:
+            try:
+                from canonical.runtime._zw_swe_terminal_ui import compute_causal_dual_slice as _live_cds
+
+                _cds_out = _live_cds(source, "\n".join(test_cases), max_trace_events=4000)
+                if _cds_out.get("status") == "failed":
+                    _c_lines = set(_cds_out.get("causal_source_lines") or ())
+                    if _c_lines:
+                        _in_c = [ln for ln in ranked if ln in _c_lines]
+                        _out_c = [ln for ln in ranked if ln not in _c_lines]
+                        _extra_c = [ln for ln in sorted(_c_lines, reverse=True) if ln not in ranked][:2]
+                        ranked = (_in_c + _extra_c + _out_c)[: max(top_k_lines, len(ranked))]
+            except Exception:
+                pass
+
         if cdcl_nogoods is None:
             try:
                 from canonical.runtime.frontier_seven_moves_runtime_v1 import CDCLNogoodTable
@@ -8319,6 +8368,12 @@ class UnifiedFutamuraAccelerationBridge:
                         _frag = "".join(_clines[_s0 - 1 : _s1 + _delta])
                         try:
                             _fc = compile(_frag, "<cand_fn>", "exec", flags=_future_flags, dont_inherit=True)
+                            _ftk = ("frag", _s0, _fast_tce_key(_fc))
+                            _fprev = _seen_tce_fail.get(_ftk)
+                            if _fprev is not None:
+                                tce_pruned += 1
+                                _last_mask = _fprev[1]
+                                return False, _fprev[0]
                             _fns = dict(base_ns)
                             exec(_fc, _fns, _fns)
                             incremental_evals += 1
@@ -8337,6 +8392,7 @@ class UnifiedFutamuraAccelerationBridge:
                             if _pn == len(test_cases):
                                 # Soundness guarantee: always re-verify full module before accepting
                                 return _eval_full(cand_src)
+                            _seen_tce_fail[_ftk] = (_pn, _pm)
                             return False, _pn
                         except Exception:
                             break

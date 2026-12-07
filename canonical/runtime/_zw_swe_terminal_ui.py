@@ -12328,6 +12328,153 @@ def compute_causal_dual_slice(
     }
 
 
+# ---------------------------------------------------------------------------
+# Phase AM4: PatchDiff / DiffTGen Differential Adjudication
+#   (arXiv:2611.10837v1, Nov 7, 2026 §3.3 — Patch Correctness in APR)
+#   Separates bytecode-equivalent patches (via TCE), observationally equivalent
+#   patches on boundary probes, behavioral divergence ("divergent_uncertain"
+#   when no external oracle is supplied), and oracle-refuted patches.
+#   Zero neural weights, $0.00, 0 regex.
+# ---------------------------------------------------------------------------
+
+def _perturb_arg(val: Any) -> List[Any]:
+    """Generate deterministic boundary perturbations preserving the input's Python type."""
+    t = type(val)
+    if t is bool:
+        return [not val]
+    if t is int:
+        cands = [0, -1, 1, val - 1, val + 1, -val, val * 2]
+        out: List[Any] = []
+        for c in cands:
+            if c != val and c not in out:
+                out.append(c)
+        return out
+    if t is float:
+        return [0.0, -val, val - 1.0, val + 1.0]
+    if t is str:
+        cands_s = ["", " ", val.upper(), val.lower(), val + " ", val[::-1]]
+        return [c for c in dict.fromkeys(cands_s) if c != val]
+    if t is list:
+        out_l: List[Any] = [[]]
+        if val:
+            out_l.extend([val[:1], val[:-1], list(reversed(val)), val + [val[0]]])
+        return [c for c in out_l if c != val]
+    if t is tuple:
+        out_t: List[Any] = [()]
+        if val:
+            out_t.extend([val[:1], val[:-1], tuple(reversed(val))])
+        return [c for c in out_t if c != val]
+    if t is dict:
+        return [{}] if val else []
+    return []
+
+
+def adjudicate_plausible_patches(
+    patches: Sequence[str],
+    fn_name: str,
+    seed_inputs: Sequence[Tuple[Any, ...]],
+    *,
+    extra_inputs: Optional[Sequence[Tuple[Any, ...]]] = None,
+    oracle: Optional[Callable[..., Any]] = None,
+    max_probes: int = 64,
+) -> Dict[str, Any]:
+    """Differential adjudication of plausible patches returning `equivalent_on_probes`,
+    `divergent_uncertain` (witnessing distinguishing inputs), or `oracle_refuted`."""
+    import copy as _copy
+
+    # Step 1: TCE bytecode equivalence compaction
+    tce = deduplicate_patches_tce(patches)
+    reps: List[str] = list(tce["unique_patches"])
+
+    # Step 2: Build deterministic probe suite (seed + 1-arg boundary perturbations + extra)
+    probes: List[Tuple[Any, ...]] = []
+    seen_repr: set[str] = set()
+
+    def _add_probe(args: Tuple[Any, ...]) -> None:
+        if len(probes) >= max_probes:
+            return
+        rk = repr(args)
+        if rk not in seen_repr:
+            seen_repr.add(rk)
+            probes.append(args)
+
+    for s in seed_inputs:
+        _add_probe(tuple(s))
+    if extra_inputs:
+        for ex in extra_inputs:
+            _add_probe(tuple(ex))
+    for s in seed_inputs:
+        st = tuple(s)
+        for ai, av in enumerate(st):
+            for pv in _perturb_arg(av):
+                mut = list(st)
+                mut[ai] = pv
+                _add_probe(tuple(mut))
+
+    # Step 3: Load callable `fn_name` from each unique patch
+    fns: List[Optional[Callable[..., Any]]] = []
+    for src in reps:
+        ns: Dict[str, Any] = {}
+        try:
+            exec(compile(src, "<diff_patch>", "exec"), ns, ns)
+            fn = ns.get(fn_name)
+            fns.append(fn if callable(fn) else None)
+        except Exception:
+            fns.append(None)
+
+    def _safe_call(fn: Optional[Callable[..., Any]], args: Tuple[Any, ...]) -> Tuple[str, Any]:
+        if fn is None:
+            return ("missing", None)
+        try:
+            return ("ok", fn(*_copy.deepcopy(args)))
+        except Exception as exc:
+            return ("exc", type(exc).__name__)
+
+    # Step 4: Execute probes & record behavioral divergence + optional oracle adjudication
+    disagreements: List[Dict[str, Any]] = []
+    refuted_idx: set[int] = set()
+    for args in probes:
+        outcomes = [_safe_call(fn, args) for fn in fns]
+        if oracle is not None:
+            ref = _safe_call(oracle, args)
+            for pi, oc in enumerate(outcomes):
+                if oc != ref:
+                    refuted_idx.add(pi)
+        distinct = {repr(o) for o in outcomes}
+        if len(distinct) > 1:
+            entry: Dict[str, Any] = {
+                "input": args,
+                "outcomes": outcomes,
+            }
+            if oracle is not None:
+                entry["oracle"] = _safe_call(oracle, args)
+            disagreements.append(entry)
+
+    labels: List[str] = []
+    for pi in range(len(reps)):
+        if pi in refuted_idx:
+            labels.append("oracle_refuted")
+        elif disagreements and oracle is None:
+            labels.append("divergent_uncertain")
+        else:
+            labels.append("equivalent_on_probes")
+
+    surviving = [reps[i] for i in range(len(reps)) if i not in refuted_idx]
+    return {
+        "input_patch_count": len(patches),
+        "tce_unique_count": len(reps),
+        "tce_pruned_equivalent": int(tce["pruned_equivalent"]),
+        "probes_tested": len(probes),
+        "disagreement_count": len(disagreements),
+        "disagreements": disagreements[:16],
+        "labels": labels,
+        "surviving_count": len(surviving),
+        "surviving_patches": surviving,
+        "weights": 0,
+    }
+
+
+
 
 
 
