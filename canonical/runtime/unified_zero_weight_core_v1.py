@@ -1812,6 +1812,9 @@ def solve_math_prose(text: str) -> Any:
     return solve_math_prose_v2(text)
 
 
+_LAZY_UNSET = object()
+
+
 class UnifiedZeroWeightCoreV1:
     """Single entry point fusing zero-weight symbolic engines, E-Stitch, JitRL, and CoW verify.
 
@@ -1821,7 +1824,15 @@ class UnifiedZeroWeightCoreV1:
     """
 
     def __init__(self, *, proposer: Optional[Callable[..., Any]] = None) -> None:
-        from canonical.runtime._zw_accel import ASTInfiniGramPrior
+        from canonical.runtime._zw_accel import (
+            ACEDeltaPlaybook,
+            ASTInfiniGramPrior,
+            ContractingSparseTsetlinMachine,
+            GraphTsetlinMachine,
+            JitRLAdvantageRanker as _AccelJitRL,
+            MemRLUtilityMemory,
+            SEMCACHERing,
+        )
         from canonical.runtime._zw_swe_terminal_ui import (
             GEARGuardStore,
             JitRLAdvantageRanker,
@@ -1839,40 +1850,12 @@ class UnifiedZeroWeightCoreV1:
         self.ast_prior = ASTInfiniGramPrior()
         self.gear_guards = GEARGuardStore()
         self.world_kb = get_default_world_kb()
-        self.concept_library: Any = None
-        try:
-            from canonical.swe_kernel.concept_library_v1 import CompoundingConceptLibrary
-
-            self.concept_library = CompoundingConceptLibrary()
-        except Exception:
-            self.concept_library = None
-        # Phases G-H + L4: Instant-Learning & Excavated Zero-Regex Organs (live instances, 0 weights!)
-        from canonical.runtime._zw_accel import (
-            ACEDeltaPlaybook,
-            GraphTsetlinMachine,
-            MemRLUtilityMemory,
-            SEMCACHERing,
-        )
-
+        # Phases G-H + L4 + K1-K3: fast zero-weight in-kernel organs
         self.memrl = MemRLUtilityMemory()
         self.semcache = SEMCACHERing(capacity=8192)
         self.ace_playbook = ACEDeltaPlaybook(max_entries=2048)
         self.graph_tm = GraphTsetlinMachine(n_features=128, n_clauses=16, n_states=4)
         self.induced_shape_rules: List[Any] = []
-        self.swe_skill_store: Optional[Dict[str, Any]] = None
-        try:
-            from canonical.runtime.instant_swe_skill_store_v1 import new_store as _new_swe_store
-
-            self.swe_skill_store = _new_swe_store()
-        except Exception:
-            self.swe_skill_store = None
-        self.ui_version_space_skills: Any = None
-        try:
-            from canonical.runtime.demonstration_version_space_v1 import SkillSet as _DVSSkillSet
-
-            self.ui_version_space_skills = _DVSSkillSet()
-        except Exception:
-            self.ui_version_space_skills = None
         self.compile_away_stats: Dict[str, int] = {
             "total_calls": 0,
             "warm_skill_hits": 0,
@@ -1881,69 +1864,120 @@ class UnifiedZeroWeightCoreV1:
             "cold_proposer_hits": 0,
             "skills_compiled": 0,
         }
-        self.dbsp_memory: Any = None
-        self.cdcl_nogoods: Any = None
-        self.transfer_store: Any = None
-        self.angelic_cegis: Any = None
-        self.jtms: Any = None
-        self.angelic_forest: Any = None
-        self.bitemporal_ppr: Any = None
-        self.petri_supervisor: Any = None
-        try:
-            from canonical.runtime.frontier_seven_moves_runtime_v1 import (
-                CDCLNogoodTable,
-                DBSPZSetMemory,
-            )
-
-            self.dbsp_memory = DBSPZSetMemory()
-            self.cdcl_nogoods = CDCLNogoodTable()
-        except Exception:
-            pass
-        try:
-            from canonical.swe_kernel.minimal_subtree_transfer_v1 import MinimalSubtreeTransferStore
-
-            self.transfer_store = MinimalSubtreeTransferStore(allow_one_scope_hole=True)
-        except Exception:
-            pass
-        try:
-            from canonical.swe_kernel.angelic_cegis_v1 import AngelicCEGIS
-
-            self.angelic_cegis = AngelicCEGIS(budget=128, max_witnesses=24)
-        except Exception:
-            pass
-        # Phase J1: Live-wire top excavated low-regex mega-organs (`unified_unfamiliar_leapfrog_v1`, `hidden_arsenal_unifier_v1`)
-        try:
-            from canonical.swe_kernel.unified_unfamiliar_leapfrog_v1 import (
-                AngelicForestSyGuSRepairEngine,
-                SemiringProvenanceJTMSMemory,
-            )
-
-            self.jtms = SemiringProvenanceJTMSMemory()
-            self.angelic_forest = AngelicForestSyGuSRepairEngine()
-        except Exception:
-            pass
-        try:
-            from canonical.runtime.hidden_arsenal_unifier_v1 import (
-                DBSPBiTemporalPPRMemory,
-                TomographicPetriSupervisor,
-            )
-
-            self.bitemporal_ppr = DBSPBiTemporalPPRMemory()
-            self.petri_supervisor = TomographicPetriSupervisor()
-        except Exception:
-            pass
-        # Phases K1-K3: Instant-learning JitRL ranker, AstDiscrTree router, & Sparse Tsetlin Machine
-        from canonical.runtime._zw_accel import ContractingSparseTsetlinMachine, JitRLAdvantageRanker
-
-        self.jitrl_ranker = JitRLAdvantageRanker(beta=1.5)
+        self.jitrl_ranker = _AccelJitRL(beta=1.5)
         self.sparse_tm = ContractingSparseTsetlinMachine(n_features=256, n_clauses=24)
-        self.discr_tree: Any = None
-        try:
-            from canonical.runtime.counterfactual_discr_tree_skill_router_v1 import AstDiscrTree
+        # Phase AU5: 12 heavy cross-module organs are lazily materialized on first attribute read
+        # (eliminates ~183ms warm / ~590ms cold eager importlib overhead; setters preserved identically).
 
-            self.discr_tree = AstDiscrTree()
+    def _lazy_organ(self, key: str, mod_path: str, sym: str, factory: Callable[[Any], Any]) -> Any:
+        sentinel = _LAZY_UNSET
+        val = self.__dict__.get(key, sentinel)
+        if val is not sentinel:
+            return val
+        try:
+            import importlib as _imp
+
+            obj = factory(getattr(_imp.import_module(mod_path), sym))
         except Exception:
-            self.discr_tree = None
+            obj = None
+        self.__dict__[key] = obj
+        return obj
+
+    @property
+    def concept_library(self) -> Any:
+        return self._lazy_organ("concept_library", "canonical.swe_kernel.concept_library_v1", "CompoundingConceptLibrary", lambda c: c())
+
+    @concept_library.setter
+    def concept_library(self, val: Any) -> None:
+        self.__dict__["concept_library"] = val
+
+    @property
+    def swe_skill_store(self) -> Optional[Dict[str, Any]]:
+        return self._lazy_organ("swe_skill_store", "canonical.runtime.instant_swe_skill_store_v1", "new_store", lambda f: f())
+
+    @swe_skill_store.setter
+    def swe_skill_store(self, val: Any) -> None:
+        self.__dict__["swe_skill_store"] = val
+
+    @property
+    def ui_version_space_skills(self) -> Any:
+        return self._lazy_organ("ui_version_space_skills", "canonical.runtime.demonstration_version_space_v1", "SkillSet", lambda c: c())
+
+    @ui_version_space_skills.setter
+    def ui_version_space_skills(self, val: Any) -> None:
+        self.__dict__["ui_version_space_skills"] = val
+
+    @property
+    def dbsp_memory(self) -> Any:
+        return self._lazy_organ("dbsp_memory", "canonical.runtime.frontier_seven_moves_runtime_v1", "DBSPZSetMemory", lambda c: c())
+
+    @dbsp_memory.setter
+    def dbsp_memory(self, val: Any) -> None:
+        self.__dict__["dbsp_memory"] = val
+
+    @property
+    def cdcl_nogoods(self) -> Any:
+        return self._lazy_organ("cdcl_nogoods", "canonical.runtime.frontier_seven_moves_runtime_v1", "CDCLNogoodTable", lambda c: c())
+
+    @cdcl_nogoods.setter
+    def cdcl_nogoods(self, val: Any) -> None:
+        self.__dict__["cdcl_nogoods"] = val
+
+    @property
+    def transfer_store(self) -> Any:
+        return self._lazy_organ("transfer_store", "canonical.swe_kernel.minimal_subtree_transfer_v1", "MinimalSubtreeTransferStore", lambda c: c(allow_one_scope_hole=True))
+
+    @transfer_store.setter
+    def transfer_store(self, val: Any) -> None:
+        self.__dict__["transfer_store"] = val
+
+    @property
+    def angelic_cegis(self) -> Any:
+        return self._lazy_organ("angelic_cegis", "canonical.swe_kernel.angelic_cegis_v1", "AngelicCEGIS", lambda c: c(budget=128, max_witnesses=24))
+
+    @angelic_cegis.setter
+    def angelic_cegis(self, val: Any) -> None:
+        self.__dict__["angelic_cegis"] = val
+
+    @property
+    def jtms(self) -> Any:
+        return self._lazy_organ("jtms", "canonical.swe_kernel.unified_unfamiliar_leapfrog_v1", "SemiringProvenanceJTMSMemory", lambda c: c())
+
+    @jtms.setter
+    def jtms(self, val: Any) -> None:
+        self.__dict__["jtms"] = val
+
+    @property
+    def angelic_forest(self) -> Any:
+        return self._lazy_organ("angelic_forest", "canonical.swe_kernel.unified_unfamiliar_leapfrog_v1", "AngelicForestSyGuSRepairEngine", lambda c: c())
+
+    @angelic_forest.setter
+    def angelic_forest(self, val: Any) -> None:
+        self.__dict__["angelic_forest"] = val
+
+    @property
+    def bitemporal_ppr(self) -> Any:
+        return self._lazy_organ("bitemporal_ppr", "canonical.runtime.hidden_arsenal_unifier_v1", "DBSPBiTemporalPPRMemory", lambda c: c())
+
+    @bitemporal_ppr.setter
+    def bitemporal_ppr(self, val: Any) -> None:
+        self.__dict__["bitemporal_ppr"] = val
+
+    @property
+    def petri_supervisor(self) -> Any:
+        return self._lazy_organ("petri_supervisor", "canonical.runtime.hidden_arsenal_unifier_v1", "TomographicPetriSupervisor", lambda c: c())
+
+    @petri_supervisor.setter
+    def petri_supervisor(self, val: Any) -> None:
+        self.__dict__["petri_supervisor"] = val
+
+    @property
+    def discr_tree(self) -> Any:
+        return self._lazy_organ("discr_tree", "canonical.runtime.counterfactual_discr_tree_skill_router_v1", "AstDiscrTree", lambda c: c())
+
+    @discr_tree.setter
+    def discr_tree(self, val: Any) -> None:
+        self.__dict__["discr_tree"] = val
 
     def semcache_record(self, key_text: str, payload: Dict[str, Any], *, tag: str = "ep") -> int:
         """PRO-LONG / SEMCACHE: record any episode/failed attempt as zero-bit free context."""
@@ -6032,11 +6066,21 @@ class UnifiedZeroWeightCoreV1:
         top_k: int = 20,
         mode: str = "sha_split",
         max_eval: Optional[int] = None,
+        use_jit_file_donors: bool = True,
+        use_repo_src_donors: bool = True,
     ) -> Dict[str, Any]:
-        """Phase AT2: Non-circular SHA-disjoint / repo-disjoint unconditional ADD benchmark."""
+        """Phase AT2/AU1: Non-circular SHA-disjoint / repo-disjoint unconditional ADD benchmark."""
         from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_add_benchmark_sha_split as _ev
 
-        return _ev(corpus_path, train_frac=train_frac, top_k=top_k, mode=mode, max_eval=max_eval)
+        return _ev(
+            corpus_path,
+            train_frac=train_frac,
+            top_k=top_k,
+            mode=mode,
+            max_eval=max_eval,
+            use_jit_file_donors=use_jit_file_donors,
+            use_repo_src_donors=use_repo_src_donors,
+        )
 
     def azr_three_mode_warmup(
         self,
@@ -6120,6 +6164,127 @@ class UnifiedZeroWeightCoreV1:
         from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import parse_and_repair_refusal_spec as _fn
 
         return _fn(refusal_text, **kwargs)
+
+    # ---- Phase AU Facades (0 neural weights, $0.00, 0 regexes) ----
+
+    @staticmethod
+    def localize_without_traceback(
+        repo_files: Dict[str, str],
+        test_source: str,
+        *,
+        failing_name: str = "",
+        exc_msg: str = "",
+        expected_val: Any = None,
+        max_hops: int = 3,
+        top_k: int = 12,
+    ) -> Dict[str, Any]:
+        """Phase AU1: Non-traceback call-graph + test-import fault localizer (closes 85.7% no-frame gap)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import localize_without_traceback as _fn
+
+        return _fn(
+            repo_files,
+            test_source,
+            failing_name=failing_name,
+            exc_msg=exc_msg,
+            expected_val=expected_val,
+            max_hops=max_hops,
+            top_k=top_k,
+        )
+
+    @staticmethod
+    def filter_genuine_fail_to_pass(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        """Phase AU1: Exclude already-PASS & COLLECTION-error rows before SWE evaluation."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import filter_genuine_fail_to_pass as _fn
+
+        return _fn(rows)
+
+    @staticmethod
+    def build_ecta_automaton() -> Any:
+        """Phase AU2: Equality-Constrained Tree Automaton (ECTA/Hectare, ICFP'22) for typed synthesis."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ECTATypeAutomaton
+
+        return ECTATypeAutomaton()
+
+    @staticmethod
+    def build_ecosearch_synthesizer(*, max_cost: int = 12, max_programs: int = 4096) -> Any:
+        """Phase AU2: Constant-delay best-first bottom-up EcoSearch (arXiv:2412.17330) w/ C99 OE dedup."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import EcoSearchSynthesizer
+
+        return EcoSearchSynthesizer(max_cost=max_cost, max_programs=max_programs)
+
+    @staticmethod
+    def behavioral_type_quotient(
+        objects: Sequence[Any],
+        checks: Sequence[Tuple[str, Callable[[Any], Any]]],
+    ) -> Dict[str, Any]:
+        """Phase AU2: Observational equivalence aliasing (`a_type_you_wrote_is_a_type_you_guess_v1`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import behavioral_type_quotient as _fn
+
+        return _fn(objects, checks)
+
+    @staticmethod
+    def build_twin_world_model_gate() -> Any:
+        """Phase AU3: TWIN replay-validated test-time digital twin gate (arXiv:2608.14490)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import TwinWorldModelGate
+
+        return TwinWorldModelGate()
+
+    @staticmethod
+    def build_lsharp_apartness_learner(alphabet: Sequence[str]) -> Any:
+        """Phase AU3: Pure L# active Mealy automaton learner via constructive apartness."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import LSharpApartnessLearner
+
+        return LSharpApartnessLearner(alphabet)
+
+    @staticmethod
+    def harvest_guide_test_oracle(doc_text: str, *, execute_doctests: bool = False) -> Dict[str, Any]:
+        """Phase AU3: Extract (& optionally run) runnable doc transcripts (`the_guide_is_a_test_suite_v1`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import harvest_guide_test_oracle as _fn
+
+        return _fn(doc_text, execute_doctests=execute_doctests)
+
+    @staticmethod
+    def check_action_byte_safety(probe_fn: Callable[[Path], Any], target_dir: str | Path) -> Dict[str, Any]:
+        """Phase AU3: Verify read-only flag/probe mutates zero bytes (`A_CHECK_THAT_NOBODY_RUNS`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import check_action_byte_safety as _fn
+
+        return _fn(probe_fn, target_dir)
+
+    @staticmethod
+    def mine_refusal_curriculum_axioms(
+        help_text: str, *, family: str = "cli", geometry: str = "24x80"
+    ) -> Dict[str, Any]:
+        """Phase AU3: Extract portable `(family, geometry, key)` axioms (`the_refusal_is_the_curriculum_v1`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import mine_refusal_curriculum_axioms as _fn
+
+        return _fn(help_text, family=family, geometry=geometry)
+
+    @staticmethod
+    def build_prolong_observational_memory() -> Any:
+        """Phase AU4: PRO-LONG append-only searchable log + Mastra single-pass observational memory."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ProLongObservationalMemory
+
+        return ProLongObservationalMemory()
+
+    @staticmethod
+    def build_hdc_episodic_bridge(
+        *, n_words: int = 16, hot_sim: float = 0.62, cold_sim: float = 0.48
+    ) -> Any:
+        """Phase AU4: Deterministic binary HDC episodic bridge backed by C99 `hdc_binary_topk_u64`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import BinaryHDCEpisodicBridge
+
+        return BinaryHDCEpisodicBridge(n_words=n_words, hot_sim=hot_sim, cold_sim=cold_sim)
+
+    @staticmethod
+    def build_tsetlin_wisard_classifier(
+        *, n_classes: int, n_rams: int = 32, addr_bits: int = 6, n_states: int = 8, seed: int = 29
+    ) -> Any:
+        """Phase AU4: Online weightless TsetlinWiSARD LUT discriminator (DAC 2026) backed by C99."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import TsetlinWiSARDClassifier
+
+        return TsetlinWiSARDClassifier(
+            n_classes=n_classes, n_rams=n_rams, addr_bits=addr_bits, n_states=n_states, seed=seed
+        )
 
     @staticmethod
     def rgb_frame_to_lifted_grid(

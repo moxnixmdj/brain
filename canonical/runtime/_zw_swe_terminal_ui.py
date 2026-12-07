@@ -6385,8 +6385,15 @@ _VERIFIED_DORMANT_SWE_MODS = frozenset({
 })
 
 
+_DORMANT_SWE_HOT_CALLS: Dict[str, int] = {}
+
+
 def load_dormant_swe_organ_native(module_name: str) -> Optional[Any]:
-    """Lazily load a verified non-quarantined SWE organ (decoupled from #7249)."""
+    """Lazily load a verified non-quarantined SWE organ (decoupled from #7249).
+
+    Phase AU5 (anti-Mistake #4): tracks actual invocation count so unloaded registry entries
+    are never counted as live hot-loop coverage.
+    """
     import importlib as _imp
 
     if module_name in _QUARANTINED_SWE_MODS or module_name.rsplit(".", 1)[-1] in _QUARANTINED_SWE_MODS:
@@ -6394,9 +6401,18 @@ def load_dormant_swe_organ_native(module_name: str) -> Optional[Any]:
     if module_name not in _VERIFIED_DORMANT_SWE_MODS:
         return None
     try:
-        return _imp.import_module(module_name)
+        mod = _imp.import_module(module_name)
+        _DORMANT_SWE_HOT_CALLS[module_name] = _DORMANT_SWE_HOT_CALLS.get(module_name, 0) + 1
+        return mod
     except Exception:
         return None
+
+
+def audit_dormant_swe_hot_calls() -> Dict[str, Any]:
+    """Phase AU5: Report which `_VERIFIED_DORMANT_SWE_MODS` were actually invoked vs registry-only."""
+    invoked = sorted(k for k, v in _DORMANT_SWE_HOT_CALLS.items() if v > 0)
+    ghost = sorted(m for m in _VERIFIED_DORMANT_SWE_MODS if _DORMANT_SWE_HOT_CALLS.get(m, 0) == 0)
+    return {"invoked": invoked, "registry_only_ghosts": ghost, "counts": dict(_DORMANT_SWE_HOT_CALLS)}
 
 
 def _ident_stems(name: str) -> set[str]:

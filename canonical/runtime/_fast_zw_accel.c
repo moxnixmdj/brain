@@ -2905,3 +2905,193 @@ int32_t estitch_arena_compress_c99(
 }
 
 
+/* ============================================================================
+ * Phase AU C99 Kernels (0 neural weights, 0 FLOPs, deterministic):
+ *   1. hdc_binary_topk_u64             : Binary HV Hamming top-k scan (ImageHD / Episodic Bridge)
+ *   2. tsetlin_wisard_step_u8          : Online TsetlinWiSARD LUT RAM step (DAC 2026)
+ *   3. ecosearch_min_cost_partition_u64: Linear O(N) min-cost OE quotient (EcoSearch)
+ * ============================================================================ */
+
+int32_t hdc_binary_topk_u64(
+    const uint64_t *query,
+    const uint64_t *db,
+    int32_t n_rows,
+    int32_t n_words,
+    int32_t top_k,
+    int32_t max_dist,
+    int32_t *out_idx,
+    int32_t *out_dist
+) {
+    if (!query || !db || !out_idx || !out_dist || n_rows <= 0 || n_words <= 0 || top_k <= 0) {
+        return 0;
+    }
+    int32_t k = top_k < n_rows ? top_k : n_rows;
+    int32_t found = 0;
+    for (int32_t r = 0; r < n_rows; ++r) {
+        const uint64_t *row = db + (size_t)r * (size_t)n_words;
+        int32_t dist = 0;
+        for (int32_t w = 0; w < n_words; ++w) {
+            dist += __builtin_popcountll(query[w] ^ row[w]);
+        }
+        if (max_dist >= 0 && dist > max_dist) {
+            continue;
+        }
+        if (found < k) {
+            int32_t pos = found++;
+            while (pos > 0 && (dist < out_dist[pos - 1] || (dist == out_dist[pos - 1] && r < out_idx[pos - 1]))) {
+                out_dist[pos] = out_dist[pos - 1];
+                out_idx[pos] = out_idx[pos - 1];
+                --pos;
+            }
+            out_dist[pos] = dist;
+            out_idx[pos] = r;
+        } else if (dist < out_dist[k - 1] || (dist == out_dist[k - 1] && r < out_idx[k - 1])) {
+            int32_t pos = k - 1;
+            while (pos > 0 && (dist < out_dist[pos - 1] || (dist == out_dist[pos - 1] && r < out_idx[pos - 1]))) {
+                out_dist[pos] = out_dist[pos - 1];
+                out_idx[pos] = out_idx[pos - 1];
+                --pos;
+            }
+            out_dist[pos] = dist;
+            out_idx[pos] = r;
+        }
+    }
+    return found;
+}
+
+int32_t tsetlin_wisard_step_u8(
+    uint8_t *rams,
+    const int32_t *addr_rows,
+    const int32_t *labels,
+    int32_t n_rows,
+    int32_t n_classes,
+    int32_t n_rams,
+    int32_t ram_size,
+    int32_t n_states,
+    int32_t train_flag,
+    int32_t *out_scores
+) {
+    if (!rams || !addr_rows || !out_scores || n_rows <= 0 || n_classes <= 0 || n_rams <= 0 || ram_size <= 0) {
+        return -1;
+    }
+    int32_t max_st = n_states > 1 ? (n_states * 2 - 1) : 1;
+    if (max_st > 255) max_st = 255;
+    int32_t mid = n_states > 0 ? n_states : 1;
+    size_t class_stride = (size_t)n_rams * (size_t)ram_size;
+    for (int32_t r = 0; r < n_rows; ++r) {
+        const int32_t *arow = addr_rows + (size_t)r * (size_t)n_rams;
+        int32_t *srow = out_scores + (size_t)r * (size_t)n_classes;
+        int32_t best_c = 0;
+        int32_t best_s = -1;
+        for (int32_t c = 0; c < n_classes; ++c) {
+            const uint8_t *cram = rams + (size_t)c * class_stride;
+            int32_t acc = 0;
+            for (int32_t m = 0; m < n_rams; ++m) {
+                int32_t a = arow[m];
+                if (a >= 0 && a < ram_size) {
+                    if ((int32_t)cram[(size_t)m * (size_t)ram_size + (size_t)a] >= mid) {
+                        acc++;
+                    }
+                }
+            }
+            srow[c] = acc;
+            if (acc > best_s) {
+                best_s = acc;
+                best_c = c;
+            }
+        }
+        if (train_flag && labels) {
+            int32_t y = labels[r];
+            if (y >= 0 && y < n_classes) {
+                uint8_t *yram = rams + (size_t)y * class_stride;
+                /* Type-I reinforcement for true class RAM cells */
+                for (int32_t m = 0; m < n_rams; ++m) {
+                    int32_t a = arow[m];
+                    if (a >= 0 && a < ram_size) {
+                        size_t off = (size_t)m * (size_t)ram_size + (size_t)a;
+                        if ((int32_t)yram[off] < max_st) yram[off]++;
+                    }
+                }
+                /* Type-II penalty on highest-scoring wrong class on margin violation */
+                int32_t neg_c = (best_c != y) ? best_c : -1;
+                if (neg_c < 0 && n_classes > 1) {
+                    int32_t sec_s = -1;
+                    for (int32_t c = 0; c < n_classes; ++c) {
+                        if (c != y && srow[c] > sec_s) {
+                            sec_s = srow[c];
+                            neg_c = c;
+                        }
+                    }
+                    if (neg_c >= 0 && srow[y] > sec_s + (n_rams >> 2) + 1) {
+                        neg_c = -1;
+                    }
+                }
+                if (neg_c >= 0) {
+                    uint8_t *nram = rams + (size_t)neg_c * class_stride;
+                    for (int32_t m = 0; m < n_rams; ++m) {
+                        int32_t a = arow[m];
+                        if (a >= 0 && a < ram_size) {
+                            size_t off = (size_t)m * (size_t)ram_size + (size_t)a;
+                            if (nram[off] > 0) nram[off]--;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return n_rows;
+}
+
+int32_t ecosearch_min_cost_partition_u64(
+    const uint64_t *sig_hashes,
+    const int32_t *costs,
+    int32_t n_items,
+    int32_t *out_keep_idx
+) {
+    if (!sig_hashes || !costs || !out_keep_idx || n_items <= 0) {
+        return 0;
+    }
+    size_t cap = 16;
+    while (cap < (size_t)n_items * 2) cap <<= 1;
+    uint64_t *keys = (uint64_t *)calloc(cap, sizeof(uint64_t));
+    int32_t *best = (int32_t *)malloc(cap * sizeof(int32_t));
+    uint8_t *used = (uint8_t *)calloc(cap, sizeof(uint8_t));
+    if (!keys || !best || !used) {
+        free(keys); free(best); free(used);
+        return -1;
+    }
+    size_t mask = cap - 1;
+    int32_t n_unique = 0;
+    for (int32_t i = 0; i < n_items; ++i) {
+        uint64_t h = sig_hashes[i];
+        uint64_t mix = h ^ (h >> 33);
+        mix *= 0xff51afd7ed558ccdULL;
+        mix ^= mix >> 33;
+        size_t slot = (size_t)mix & mask;
+        for (;;) {
+            if (!used[slot]) {
+                used[slot] = 1;
+                keys[slot] = h;
+                best[slot] = i;
+                out_keep_idx[n_unique++] = (int32_t)slot;
+                break;
+            }
+            if (keys[slot] == h) {
+                int32_t prev = best[slot];
+                if (costs[i] < costs[prev]) {
+                    best[slot] = i;
+                }
+                break;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    for (int32_t j = 0; j < n_unique; ++j) {
+        out_keep_idx[j] = best[(size_t)out_keep_idx[j]];
+    }
+    free(keys); free(best); free(used);
+    return n_unique;
+}
+
+
+

@@ -5663,4 +5663,191 @@ def estitch_arena_compress_fast(
         return None
 
 
+def hdc_binary_topk_fast(
+    query_words: Sequence[int],
+    db_words_flat: Sequence[int],
+    n_rows: int,
+    n_words: int,
+    *,
+    top_k: int = 5,
+    max_dist: int = -1,
+) -> Tuple[List[Tuple[int, int]], bool]:
+    """Phase AU4: C99 binary HV Hamming top-k scan (`hdc_binary_topk_u64`) w/ Python fallback."""
+    if n_rows <= 0 or n_words <= 0 or top_k <= 0 or len(query_words) < n_words:
+        return [], False
+    k = min(int(top_k), int(n_rows))
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "hdc_binary_topk_u64", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                cq = (ctypes.c_uint64 * n_words)(*(int(w) & 0xFFFFFFFFFFFFFFFF for w in query_words[:n_words]))
+                cdb = (ctypes.c_uint64 * (n_rows * n_words))(
+                    *(int(w) & 0xFFFFFFFFFFFFFFFF for w in db_words_flat[: n_rows * n_words])
+                )
+                oi = (ctypes.c_int32 * k)()
+                od = (ctypes.c_int32 * k)()
+                found = int(fn(cq, cdb, n_rows, n_words, k, int(max_dist), oi, od))
+                return [(int(oi[j]), int(od[j])) for j in range(max(0, found))], True
+        except Exception:
+            pass
+    q = [int(w) & 0xFFFFFFFFFFFFFFFF for w in query_words[:n_words]]
+    hits: List[Tuple[int, int]] = []
+    for r in range(n_rows):
+        base = r * n_words
+        d = 0
+        for w in range(n_words):
+            d += (q[w] ^ (int(db_words_flat[base + w]) & 0xFFFFFFFFFFFFFFFF)).bit_count()
+        if max_dist < 0 or d <= max_dist:
+            hits.append((d, r))
+    hits.sort()
+    return [(r, d) for d, r in hits[:k]], False
+
+
+def tsetlin_wisard_step_fast(
+    rams: bytearray,
+    addr_rows_flat: Sequence[int],
+    n_rows: int,
+    n_classes: int,
+    n_rams: int,
+    ram_size: int,
+    *,
+    n_states: int = 8,
+    labels: Optional[Sequence[int]] = None,
+) -> Tuple[List[List[int]], bool]:
+    """Phase AU4 (DAC 2026 arXiv:2603.24186): C99 online TsetlinWiSARD RAM-LUT step (0 FLOPs)."""
+    if n_rows <= 0 or n_classes <= 0 or n_rams <= 0 or ram_size <= 0:
+        return [], False
+    train_flag = 1 if labels is not None else 0
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "tsetlin_wisard_step_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                cr = (ctypes.c_uint8 * len(rams)).from_buffer(rams)
+                ca = (ctypes.c_int32 * (n_rows * n_rams))(*(int(v) for v in addr_rows_flat[: n_rows * n_rams]))
+                cl = (ctypes.c_int32 * n_rows)(*(int(v) for v in labels[:n_rows])) if labels is not None else None
+                co = (ctypes.c_int32 * (n_rows * n_classes))()
+                rc = int(fn(cr, ca, cl, n_rows, n_classes, n_rams, ram_size, int(n_states), train_flag, co))
+                if rc == n_rows:
+                    return [list(co[r * n_classes : (r + 1) * n_classes]) for r in range(n_rows)], True
+        except Exception:
+            pass
+    max_st = min(255, max(1, n_states * 2 - 1))
+    mid = max(1, n_states)
+    cstride = n_rams * ram_size
+    out: List[List[int]] = []
+    for r in range(n_rows):
+        base = r * n_rams
+        srow: List[int] = []
+        best_c, best_s = 0, -1
+        for c in range(n_classes):
+            cb = c * cstride
+            acc = 0
+            for m in range(n_rams):
+                a = int(addr_rows_flat[base + m])
+                if 0 <= a < ram_size and rams[cb + m * ram_size + a] >= mid:
+                    acc += 1
+            srow.append(acc)
+            if acc > best_s:
+                best_s, best_c = acc, c
+        out.append(srow)
+        if train_flag and labels is not None:
+            y = int(labels[r])
+            if 0 <= y < n_classes:
+                yb = y * cstride
+                for m in range(n_rams):
+                    a = int(addr_rows_flat[base + m])
+                    if 0 <= a < ram_size:
+                        off = yb + m * ram_size + a
+                        if rams[off] < max_st:
+                            rams[off] += 1
+                neg_c = best_c if best_c != y else -1
+                if neg_c < 0 and n_classes > 1:
+                    sec_c, sec_s = -1, -1
+                    for c in range(n_classes):
+                        if c != y and srow[c] > sec_s:
+                            sec_s, sec_c = srow[c], c
+                    if sec_c >= 0 and srow[y] <= sec_s + (n_rams >> 2) + 1:
+                        neg_c = sec_c
+                if neg_c >= 0:
+                    nb = neg_c * cstride
+                    for m in range(n_rams):
+                        a = int(addr_rows_flat[base + m])
+                        if 0 <= a < ram_size:
+                            off = nb + m * ram_size + a
+                            if rams[off] > 0:
+                                rams[off] -= 1
+    return out, False
+
+
+def ecosearch_min_cost_partition_fast(
+    sig_hashes: Sequence[int],
+    costs: Sequence[int],
+) -> Tuple[List[int], bool]:
+    """Phase AU2 (arXiv:2412.17330): C99 O(N) observational-equivalence min-cost dedup."""
+    n = min(len(sig_hashes), len(costs))
+    if n <= 0:
+        return [], False
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "ecosearch_min_cost_partition_u64", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                ch = (ctypes.c_uint64 * n)(*(int(h) & 0xFFFFFFFFFFFFFFFF for h in sig_hashes[:n]))
+                cc = (ctypes.c_int32 * n)(*(int(c) for c in costs[:n]))
+                ok = (ctypes.c_int32 * n)()
+                nu = int(fn(ch, cc, n, ok))
+                if nu >= 0:
+                    return [int(ok[j]) for j in range(nu)], True
+        except Exception:
+            pass
+    best_by_sig: Dict[int, int] = {}
+    order: List[int] = []
+    for i in range(n):
+        h = int(sig_hashes[i]) & 0xFFFFFFFFFFFFFFFF
+        prev = best_by_sig.get(h)
+        if prev is None:
+            best_by_sig[h] = i
+            order.append(h)
+        elif int(costs[i]) < int(costs[prev]):
+            best_by_sig[h] = i
+    return [best_by_sig[h] for h in order], False
+
+
+
 

@@ -2218,22 +2218,60 @@ def _instantiate_donor_template(raw_stmt: str, orig_vars: Tuple[str, ...], live_
     return text.strip()
 
 
-class UnifiedAddSynthesizer:
-    """AT2 Unified Novel `ADD` Synthesizer (0 neural weights, 0 hardcoded task templates).
+def _stmt_token_bag(line: str) -> frozenset[str]:
+    """Zero-regex identifier/keyword/attribute token bag for fast sibling AST affinity."""
+    out: List[str] = []
+    cur: List[str] = []
+    for ch in line:
+        if ch.isalnum() or ch == "_":
+            cur.append(ch)
+        else:
+            if cur:
+                tok = "".join(cur)
+                if len(tok) >= 2:
+                    out.append(tok)
+                cur.clear()
+    if cur:
+        tok = "".join(cur)
+        if len(tok) >= 2:
+            out.append(tok)
+    return frozenset(out)
 
-    Unifies 4 orthogonal zero-weight engines:
+
+class UnifiedAddSynthesizer:
+    """AT2/AU1 Unified Novel `ADD` Synthesizer (0 neural weights, 0 hardcoded task templates).
+
+    Unifies 5 orthogonal zero-weight engines:
       1. `angelic_oe_synthesizer_v1` (OE expression + causal structural patches)
       2. `reverse_tomography_algebra_v1` (output-residual backprop + certified ddmin)
       3. `the_demand_is_learned_from_the_run_v1` (AST guard-site discovery + rule compiler)
-      4. `ARISE` def-use slicing + alpha-normalized cross-commit AST donor pool
-         ranked by C99 `LZ78UniversalPredictor` universal code length.
+      4. `ARISE` def-use slicing + alpha-normalized cross-commit AST diff donors
+      5. **AU1 JIT Full-Codebase AST Donors** (`same_file` + `repo_full_source`, Barr et al.
+         plastic-surgery law) ranked by sibling-function identifier/attr affinity + C99 `LZ78`
+         universal code length minus MDL prior, strictly excluding untouched lines at `target_lines`.
     """
 
-    def __init__(self, *, max_templates: int = 256) -> None:
+    def __init__(self, *, max_templates: int = 512, max_repo_templates: int = 1024) -> None:
         self.max_templates = max(16, int(max_templates))
-        # template_dump -> (freq, canonical_stmt_text, orig_vars)
-        self._donors: Dict[str, Tuple[int, str, Tuple[str, ...]]] = {}
+        self.max_repo_templates = max(32, int(max_repo_templates))
+        # template_dump -> (freq, canonical_stmt_text, orig_vars, token_bag)
+        self._donors: Dict[str, Tuple[int, str, Tuple[str, ...], frozenset[str]]] = {}
+        # Full-repo source AST templates (train defective files only when evaluating!)
+        self._repo_donors: Dict[str, Tuple[int, str, Tuple[str, ...], frozenset[str]]] = {}
+        self._seen_repo_hashes: set[str] = set()
+        self._norm_cache: Dict[str, Optional[Tuple[str, Tuple[str, ...]]]] = {}
         self._lz78 = LZ78UniversalPredictor(vocab_size=256, gamma=0.5)
+
+    def _norm_cached(self, line: str) -> Optional[Tuple[str, Tuple[str, ...]]]:
+        s = line.strip()
+        if not s or s.startswith("#") or len(s) > 180:
+            return None
+        if s in self._norm_cache:
+            return self._norm_cache[s]
+        res = _alpha_normalize_stmt_ast(s)
+        if len(self._norm_cache) < 32768:
+            self._norm_cache[s] = res
+        return res
 
     def learn_add_donors(self, pairs: Sequence[Tuple[str, str]]) -> Dict[str, Any]:
         """Extract alpha-normalized added statement schemas strictly from `(defective, repaired)` pairs."""
@@ -2259,19 +2297,19 @@ class UnifiedAddSynthesizer:
             for tag, _i1, _i2, j1, j2 in sm.get_opcodes():
                 if tag in ("insert", "replace"):
                     for line in al_mid[j1:j2]:
-                        norm = _alpha_normalize_stmt_ast(line)
+                        norm = self._norm_cached(line)
                         if norm is None:
                             continue
                         dump_k, ovars = norm
                         if len(ovars) > 3:
                             continue
                         added_total += 1
+                        st = line.strip()
                         prev = self._donors.get(dump_k)
                         if prev is None:
-                            self._donors[dump_k] = (1, line.strip(), ovars)
+                            self._donors[dump_k] = (1, st, ovars, _stmt_token_bag(st))
                         else:
-                            self._donors[dump_k] = (prev[0] + 1, prev[1], prev[2])
-        # Keep top `max_templates` by corpus frequency (MDL prior)
+                            self._donors[dump_k] = (prev[0] + 1, prev[1], prev[2], prev[3])
         if len(self._donors) > self.max_templates:
             top = sorted(self._donors.items(), key=lambda kv: (-kv[1][0], kv[0]))[: self.max_templates]
             self._donors = dict(top)
@@ -2279,6 +2317,46 @@ class UnifiedAddSynthesizer:
             "pairs_scanned": len(pairs),
             "added_stmts_parsed": added_total,
             "unique_alpha_templates": len(self._donors),
+            "weights": 0,
+        }
+
+    def learn_repo_source_donors(self, sources: Sequence[str]) -> Dict[str, Any]:
+        """Phase AU1: Index full-file AST statement idioms (JIT codebase knowledge, hash-deduped)."""
+        import hashlib
+
+        files_indexed = 0
+        stmts_parsed = 0
+        for src in sources:
+            if not src:
+                continue
+            fh = hashlib.blake2b(src.encode("utf-8", errors="ignore"), digest_size=12).hexdigest()
+            if fh in self._seen_repo_hashes:
+                continue
+            self._seen_repo_hashes.add(fh)
+            files_indexed += 1
+            for line in src.splitlines():
+                s = line.strip()
+                if not s or s.startswith(("#", "import ", "from ", '"""', "'''", "@")):
+                    continue
+                norm = self._norm_cached(s)
+                if norm is None:
+                    continue
+                dump_k, ovars = norm
+                if len(ovars) > 3:
+                    continue
+                stmts_parsed += 1
+                prev = self._repo_donors.get(dump_k)
+                if prev is None:
+                    self._repo_donors[dump_k] = (1, s, ovars, _stmt_token_bag(s))
+                else:
+                    self._repo_donors[dump_k] = (prev[0] + 1, prev[1], prev[2], prev[3])
+        if len(self._repo_donors) > self.max_repo_templates:
+            top = sorted(self._repo_donors.items(), key=lambda kv: (-kv[1][0], kv[0]))[: self.max_repo_templates]
+            self._repo_donors = dict(top)
+        return {
+            "unique_files_indexed": files_indexed,
+            "stmts_parsed": stmts_parsed,
+            "unique_repo_templates": len(self._repo_donors),
             "weights": 0,
         }
 
@@ -2292,20 +2370,32 @@ class UnifiedAddSynthesizer:
         expected_val: Any = None,
         demand: Optional[Dict[str, Any]] = None,
         top_k: int = 20,
+        use_jit_file_donors: bool = True,
+        use_repo_src_donors: bool = True,
     ) -> Dict[str, Any]:
-        """Generate & LZ78-rank novel `ADD` statement/patch proposals using all 4 engines."""
+        """Generate & affinity+LZ78-rank novel `ADD` statement proposals using all 5 engines."""
         from canonical.swe_kernel import angelic_oe_synthesizer_v1 as aoe
         from canonical.swe_kernel import reverse_tomography_algebra_v1 as rta
         from canonical.tools import the_demand_is_learned_from_the_run_v1 as dlr
 
         t0 = time.perf_counter()
-        sl = arise_def_use_slice(source, target_lines, max_hops=3)
-        live_vars = sl["live_vars"]
-        slice_ctx = "\n".join(
-            source.splitlines()[ln - 1]
-            for ln in sl["slice_lines"]
-            if 1 <= ln <= len(source.splitlines())
-        )
+        all_lines = source.splitlines()
+        n_lines = len(all_lines)
+        t_list = [int(x) for x in target_lines] or [1]
+        sl = arise_def_use_slice(source, t_list, max_hops=3)
+        live_vars = list(sl["live_vars"])
+        # Enrich live_vars with proximity-ordered identifiers from the local 20-line window
+        _t0 = t_list[0]
+        _w_lo = max(0, _t0 - 11)
+        _w_hi = min(n_lines, _t0 + 10)
+        local_ctx_lines = all_lines[_w_lo:_w_hi]
+        slice_ctx = "\n".join(all_lines[ln - 1] for ln in sl["slice_lines"] if 1 <= ln <= n_lines)
+        ctx_bag = _stmt_token_bag(slice_ctx + "\n" + "\n".join(local_ctx_lines))
+        # Exact lines right at the target edit position (excluded from verbatim same-file echo)
+        at_target_exact: set[str] = set()
+        for tl in t_list:
+            if 1 <= tl <= n_lines:
+                at_target_exact.add(all_lines[tl - 1].strip())
 
         # 1. Dormant guard-site discovery (`the_demand_is_learned_from_the_run_v1`)
         try:
@@ -2313,22 +2403,19 @@ class UnifiedAddSynthesizer:
         except Exception:
             gsites = []
 
-        # 2. Dormant causal structural patches (`angelic_oe_synthesizer_v1`) scoped to enclosing function
-        #    for 10x speedup on multi-thousand-line real repo files with identical intra-procedural patches!
-        t_list = [int(x) for x in target_lines] or [1]
-        all_lines = source.splitlines()
+        # 2. Enclosing-function scoped structural patches (`angelic_oe_synthesizer_v1`)
         aoe_src = source
         aoe_lines = t_list[:4]
-        if len(all_lines) > 120:
+        enc_lo, enc_hi = 1, n_lines
+        if n_lines > 120:
             try:
                 _tr = ast.parse(source)
-                _t0 = t_list[0]
                 for _nd in ast.walk(_tr):
                     if isinstance(_nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
                         _s0 = int(getattr(_nd, "lineno", 1))
                         _s1 = int(getattr(_nd, "end_lineno", _s0))
-                        if _s0 <= _t0 <= _s1 and (_s1 - _s0) < len(all_lines) - 20:
-                            # Dedent enclosing function so `ast.parse` succeeds cleanly on methods too
+                        if _s0 <= _t0 <= _s1 and (_s1 - _s0) < n_lines - 20:
+                            enc_lo, enc_hi = _s0, _s1
                             _seg = all_lines[_s0 - 1 : _s1]
                             _ind = len(_seg[0]) - len(_seg[0].lstrip(" \t"))
                             aoe_src = "\n".join(
@@ -2356,56 +2443,195 @@ class UnifiedAddSynthesizer:
             except Exception:
                 rta_patches = []
 
-        # 4. Alpha-normalized donor templates instantiated strictly on ARISE live in-scope vars
-        cands: List[Tuple[str, str, str, int]] = []  # (stmt, norm_dump, origin, prior_freq)
-        seen_stmt: set[str] = set()
-        for dump_k, (freq, tmpl, ovars) in sorted(self._donors.items(), key=lambda kv: (-kv[1][0], kv[0])):
-            if len(cands) >= max(top_k * 2, 32):
-                break
-            if not ovars:
-                if tmpl not in seen_stmt:
-                    seen_stmt.add(tmpl)
-                    cands.append((tmpl, dump_k, "donor_exact", freq))
-            elif len(ovars) == 1:
-                for v0 in live_vars[:3]:
-                    inst = _instantiate_donor_template(tmpl, ovars, [v0])
-                    if inst and inst not in seen_stmt:
-                        seen_stmt.add(inst)
-                        cands.append((inst, dump_k, "donor_alpha1", freq))
-            elif len(ovars) == 2 and len(live_vars) >= 2:
-                inst = _instantiate_donor_template(tmpl, ovars, live_vars[:2])
-                if inst and inst not in seen_stmt:
-                    seen_stmt.add(inst)
-                    cands.append((inst, dump_k, "donor_alpha2", freq))
-            elif len(ovars) == 3 and len(live_vars) >= 3:
-                inst = _instantiate_donor_template(tmpl, ovars, live_vars[:3])
-                if inst and inst not in seen_stmt:
-                    seen_stmt.add(inst)
-                    cands.append((inst, dump_k, "donor_alpha3", freq))
+        # 4. Candidate gathering (3 orthogonal zero-weight channels merged via minimax portfolio)
+        same_file_added = 0
 
-        # Include first added lines from angelic OE & reverse tomography structural patches
-        src_lines_set = {ln.strip() for ln in source.splitlines()}
+        # 4a. Phase AU1: JIT Same-File AST Donors (strictly from `source`, excluding `at_target_exact`!)
+        sf_cands: List[Tuple[str, str, str, int, float]] = []
+        if use_jit_file_donors and n_lines > 0:
+            sf_counts: Dict[str, int] = {}
+            sf_best_dist: Dict[str, int] = {}
+            for idx, raw_ln in enumerate(all_lines, start=1):
+                s = raw_ln.strip()
+                if not s or s.startswith(("#", '"""', "'''", "@", "def ", "class ", "async def ")):
+                    continue
+                if len(s) > 140 or s in at_target_exact:
+                    continue
+                sf_counts[s] = sf_counts.get(s, 0) + 1
+                dist = min(abs(idx - tl) for tl in t_list)
+                prev_d = sf_best_dist.get(s)
+                if prev_d is None or dist < prev_d:
+                    sf_best_dist[s] = dist
+            sf_max_c = max(sf_counts.values()) if sf_counts else 1
+            sf_denom = math.log2(sf_max_c + 1.0) or 1.0
+            sf_ranked: List[Tuple[float, str, int]] = []
+            for s, cnt in sf_counts.items():
+                bag = _stmt_token_bag(s)
+                ov = len(bag & ctx_bag) / max(1, len(bag | ctx_bag)) if (bag and ctx_bag) else 0.0
+                dist = sf_best_dist[s]
+                prox = 1.0 / (1.0 + 0.05 * dist)
+                freq_n = math.log2(cnt + 1.0) / sf_denom
+                # Normalized within-file score: proximity + frequency + sibling context overlap
+                sc = 1.6 * freq_n + 2.2 * prox + 2.0 * ov
+                sf_ranked.append((sc, s, cnt))
+            sf_ranked.sort(key=lambda x: (-x[0], x[1]))
+            sf_cap = max(top_k, 16)
+            sf_seen: set[str] = set()
+            for sc, s, cnt in sf_ranked[: sf_cap * 3]:
+                if len(sf_cands) >= sf_cap:
+                    break
+                if s in sf_seen:
+                    continue
+                nm = self._norm_cached(s)
+                if nm is None:
+                    continue
+                dk, _ov = nm
+                sf_seen.add(s)
+                sf_cands.append((s, dk, "jit_same_file_exact", cnt, sc))
+            same_file_added = len(sf_cands)
+
+        # 4b. Cross-commit diff donors (within-channel normalized MDL + context token affinity)
+        diff_cands: List[Tuple[str, str, str, int, float]] = []
+        if self._donors:
+            d_max_c = max(v[0] for v in self._donors.values())
+            d_denom = math.log2(d_max_c + 1.0) or 1.0
+            diff_pool = sorted(
+                self._donors.items(),
+                key=lambda kv: (
+                    -(
+                        1.5 * (math.log2(kv[1][0] + 1.0) / d_denom)
+                        + 1.8 * (len(kv[1][3] & ctx_bag) / max(1, len(kv[1][3])) if kv[1][3] else 0.0)
+                    ),
+                    kv[0],
+                ),
+            )
+            diff_cap = max(top_k, 16)
+            d_seen: set[str] = set()
+            for dump_k, (freq, tmpl, ovars, tbag) in diff_pool[: diff_cap * 3]:
+                if len(diff_cands) >= diff_cap:
+                    break
+                fn_s = math.log2(freq + 1.0) / d_denom
+                ov_s = (len(tbag & ctx_bag) / max(1, len(tbag))) if tbag else 0.0
+                sc = 1.5 * fn_s + 1.8 * ov_s
+                if not ovars:
+                    if tmpl not in at_target_exact and tmpl not in d_seen:
+                        d_seen.add(tmpl)
+                        diff_cands.append((tmpl, dump_k, "donor_exact", freq, sc))
+                elif len(ovars) == 1:
+                    for vi, v0 in enumerate(live_vars[:2]):
+                        inst = _instantiate_donor_template(tmpl, ovars, [v0])
+                        if inst and inst not in at_target_exact and inst not in d_seen:
+                            d_seen.add(inst)
+                            diff_cands.append((inst, dump_k, "donor_alpha1", freq, sc - 0.15 * vi))
+                elif len(ovars) == 2 and len(live_vars) >= 2:
+                    inst = _instantiate_donor_template(tmpl, ovars, live_vars[:2])
+                    if inst and inst not in at_target_exact and inst not in d_seen:
+                        d_seen.add(inst)
+                        diff_cands.append((inst, dump_k, "donor_alpha2", freq, sc))
+                elif len(ovars) == 3 and len(live_vars) >= 3:
+                    inst = _instantiate_donor_template(tmpl, ovars, live_vars[:3])
+                    if inst and inst not in at_target_exact and inst not in d_seen:
+                        d_seen.add(inst)
+                        diff_cands.append((inst, dump_k, "donor_alpha3", freq, sc))
+
+        # 4c. Phase AU1: Full-repo source AST donors + angelic OE / reverse tomography structural patches
+        aux_cands: List[Tuple[str, str, str, int, float]] = []
+        repo_added = 0
+        if use_repo_src_donors and self._repo_donors:
+            r_max_c = max(v[0] for v in self._repo_donors.values())
+            r_denom = math.log2(r_max_c + 1.0) or 1.0
+            repo_cap = max(6, top_k // 2)
+            # Only scan top 192 repo shapes by affinity for speed
+            r_scored: List[Tuple[float, str, Tuple[int, str, Tuple[str, ...], frozenset[str]]]] = []
+            for dk, val in self._repo_donors.items():
+                tb = val[3]
+                if tb and (tb & ctx_bag):
+                    ov = len(tb & ctx_bag) / len(tb)
+                else:
+                    ov = 0.0
+                r_scored.append((1.2 * (math.log2(val[0] + 1.0) / r_denom) + 2.0 * ov, dk, val))
+            r_scored.sort(key=lambda x: (-x[0], x[1]))
+            r_seen: set[str] = set()
+            for sc, dump_k, (freq, tmpl, ovars, _tb) in r_scored[: repo_cap * 4]:
+                if repo_added >= repo_cap:
+                    break
+                if not ovars:
+                    if tmpl not in at_target_exact and tmpl not in r_seen:
+                        r_seen.add(tmpl)
+                        aux_cands.append((tmpl, dump_k, "jit_repo_src_exact", freq, sc))
+                        repo_added += 1
+                elif len(ovars) <= len(live_vars):
+                    inst = _instantiate_donor_template(tmpl, ovars, live_vars[: len(ovars)])
+                    if inst and inst not in at_target_exact and inst not in r_seen:
+                        r_seen.add(inst)
+                        aux_cands.append((inst, dump_k, "jit_repo_src_alpha", freq, sc))
+                        repo_added += 1
+
+        src_lines_set = {ln.strip() for ln in all_lines}
         for origin, plist in (("angelic_oe", aoe_patches), ("reverse_tomography", rta_patches)):
-            for _op, _ln, psrc in plist[:12]:
+            for _op, _ln, psrc in plist[:8]:
                 for pl in psrc.splitlines():
                     ps = pl.strip()
-                    if ps and ps not in src_lines_set and ps not in seen_stmt:
-                        nm = _alpha_normalize_stmt_ast(ps)
+                    if ps and ps not in src_lines_set:
+                        nm = self._norm_cached(ps)
                         if nm is not None:
-                            seen_stmt.add(ps)
-                            cands.append((ps, nm[0], origin, 2))
+                            aux_cands.append((ps, nm[0], origin, 2, 1.0))
                             break
 
-        # Rank with C99 LZ78 universal SPA code length minus log2(prior_freq + 1) (Bayes/MDL!)
-        ctx_bytes = (slice_ctx or source[:1024])[:2048].encode("utf-8")
-        scored: List[Tuple[float, str, str, str, int]] = []
+        # 5. Within-channel C99 LZ78 universal SPA scoring + principled stratified minimax portfolio
+        #    (prevents high global train counts from drowning out local same-file sibling idioms!).
+        ctx_bytes = (slice_ctx or source[:1024])[:2048].encode("utf-8", errors="ignore")
         used_c99 = False
-        for stmt, dk, origin, freq in cands:
-            lr = self._lz78.score_tokens(ctx_bytes, stmt.encode("utf-8"))
-            used_c99 = used_c99 or lr["used_c99"]
-            mdl_score = lr["bits_per_symbol"] - 0.85 * math.log2(freq + 1.0)
-            scored.append((mdl_score, stmt, dk, origin, freq))
-        scored.sort(key=lambda x: (x[0], x[1]))
+
+        def _rank_channel(pool: List[Tuple[str, str, str, int, float]], cap: int) -> List[Tuple[float, str, str, str, int]]:
+            nonlocal used_c99
+            out_r: List[Tuple[float, str, str, str, int]] = []
+            for stmt, dk, origin, freq, sc in pool[:cap]:
+                lr = self._lz78.score_tokens(ctx_bytes, stmt.encode("utf-8", errors="ignore"))
+                used_c99 = used_c99 or lr["used_c99"]
+                # Normalized channel score fused with C99 LZ78 bits-per-symbol
+                mdl = lr["bits_per_symbol"] - 1.35 * sc
+                out_r.append((mdl, stmt, dk, origin, freq))
+            out_r.sort(key=lambda x: (x[0], x[1]))
+            return out_r
+
+        r_sf = _rank_channel(sf_cands, max(top_k, 16))
+        r_df = _rank_channel(diff_cands, max(top_k, 16))
+        r_ax = _rank_channel(aux_cands, max(8, top_k // 2))
+
+        chosen: List[Tuple[float, str, str, str, int]] = []
+        picked_stmt: set[str] = set()
+        picked_alpha: set[str] = set()
+
+        def _take(rows_in: List[Tuple[float, str, str, str, int]], quota: int, unique_alpha: bool) -> None:
+            got = 0
+            for row in rows_in:
+                if got >= quota or len(chosen) >= top_k:
+                    break
+                if row[1] in picked_stmt:
+                    continue
+                if unique_alpha and row[2] in picked_alpha:
+                    continue
+                picked_stmt.add(row[1])
+                picked_alpha.add(row[2])
+                chosen.append(row)
+                got += 1
+
+        if use_jit_file_donors and r_sf:
+            q_sf = max(1, (top_k * 10) // 20)   # 50% local same-file JIT siblings (exact idioms preserved!)
+            q_df = max(1, (top_k * 7) // 20)    # 35% cross-commit diff MDL donors (diverse alpha shapes)
+            q_ax = max(1, top_k - q_sf - q_df)  # 15% full-repo source + angelic OE / reverse tomography
+            _take(r_sf, q_sf, unique_alpha=False)
+            _take(r_df, q_df, unique_alpha=True)
+            _take(r_ax, q_ax, unique_alpha=True)
+        else:
+            _take(r_df, top_k, unique_alpha=True)
+            _take(r_ax, top_k - len(chosen), unique_alpha=True)
+        # Fill any unused slots deterministically across all channels
+        if len(chosen) < top_k:
+            for pool_r in (r_df, r_sf, r_ax):
+                _take(pool_r, top_k - len(chosen), unique_alpha=False)
+
         top_out = [
             {
                 "stmt": st,
@@ -2414,7 +2640,7 @@ class UnifiedAddSynthesizer:
                 "prior_freq": fr,
                 "mdl_score": round(ms, 4),
             }
-            for ms, st, dk, orig, fr in scored[:top_k]
+            for ms, st, dk, orig, fr in chosen[:top_k]
         ]
         return {
             "candidates": top_out,
@@ -2422,6 +2648,8 @@ class UnifiedAddSynthesizer:
             "rta_patch_count": len(rta_patches),
             "residual_kind": residual_kind,
             "guard_site_count": len(gsites),
+            "same_file_candidates": same_file_added,
+            "repo_src_candidates": repo_added,
             "slice": sl,
             "used_c99_lz78": used_c99,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -2436,6 +2664,8 @@ def evaluate_add_benchmark_sha_split(
     top_k: int = 20,
     mode: str = "sha_split",
     max_eval: Optional[int] = None,
+    use_jit_file_donors: bool = True,
+    use_repo_src_donors: bool = True,
 ) -> Dict[str, Any]:
     """Strict non-circular benchmark over real GitHub fix commits (`191` unique SHAs).
 
@@ -2443,7 +2673,8 @@ def evaluate_add_benchmark_sha_split(
       - `sha_split`: deterministic SHA-256 hash split (`train_shas ∩ test_shas == ∅`).
       - `repo_ood`: train strictly on `pypa/packaging`, evaluate OOD on unseen repos
         (`hukkin/tomli` + `pallets/itsdangerous`, `train_repos ∩ test_repos == ∅`).
-    Reports UNCONDITIONAL recall over ALL test rows (no conditional `P(pass|x∈F)` filtering!).
+    Reports UNCONDITIONAL recall over ALL test rows (no conditional `P(pass|x∈F)` filtering!),
+    and NEVER accesses `repaired` during candidate proposal.
     """
     import difflib
     import hashlib
@@ -2472,13 +2703,20 @@ def evaluate_add_benchmark_sha_split(
     if max_eval is not None:
         test_rows = test_rows[: max(1, int(max_eval))]
 
-    synth = UnifiedAddSynthesizer(max_templates=256)
+    synth = UnifiedAddSynthesizer(max_templates=512, max_repo_templates=1024)
     learn_meta = synth.learn_add_donors([(r["defective"], r["repaired"]) for r in train_rows])
+    repo_meta = (
+        synth.learn_repo_source_donors([r["defective"] for r in train_rows])
+        if use_repo_src_donors
+        else {"unique_repo_templates": 0, "unique_files_indexed": 0}
+    )
 
     total_test = len(test_rows)
     add_rows = 0
     exact_stmt_hits = 0
     alpha_struct_hits = 0
+    novel_crossfile_exact_hits = 0
+    novel_crossfile_alpha_hits = 0
     slice_ratios: List[float] = []
     guard_site_total = 0
     for r in test_rows:
@@ -2503,14 +2741,20 @@ def evaluate_add_benchmark_sha_split(
             if tag in ("insert", "replace"):
                 target_lns.append(max(1, min(max(1, len(bl)), p + i1 + 1)))
                 for line in al_mid[j1:j2]:
-                    nm = _alpha_normalize_stmt_ast(line)
+                    nm = synth._norm_cached(line)
                     if nm is not None:
                         gold_stmts.add(line.strip())
                         gold_alphas.add(nm[0])
         is_add = len(al) > len(bl)
         if is_add:
             add_rows += 1
-        prop = synth.propose_add_statements(bef, target_lns or [1], top_k=top_k)
+        prop = synth.propose_add_statements(
+            bef,
+            target_lns or [1],
+            top_k=top_k,
+            use_jit_file_donors=use_jit_file_donors,
+            use_repo_src_donors=use_repo_src_donors,
+        )
         slice_ratios.append(float(prop["slice"]["reduction_ratio"]))
         guard_site_total += int(prop["guard_site_count"])
         cand_stmts = {c["stmt"].strip() for c in prop["candidates"]}
@@ -2519,21 +2763,36 @@ def evaluate_add_benchmark_sha_split(
             exact_stmt_hits += 1
         if gold_alphas and (cand_alphas & gold_alphas):
             alpha_struct_hits += 1
+        # Strict transparency metric: hits on gold statements NOT verbatim anywhere in `bef`
+        bef_set = {ln.strip() for ln in bl}
+        novel_gold_stmts = gold_stmts - bef_set
+        if novel_gold_stmts and (cand_stmts & novel_gold_stmts):
+            novel_crossfile_exact_hits += 1
+        novel_gold_alphas = {
+            nm[0] for gs in novel_gold_stmts for nm in (synth._norm_cached(gs),) if nm is not None
+        }
+        if novel_gold_alphas and (cand_alphas & novel_gold_alphas):
+            novel_crossfile_alpha_hits += 1
 
     mean_slice_red = sum(slice_ratios) / len(slice_ratios) if slice_ratios else 1.0
     return {
         "mode": mode,
+        "use_jit_file_donors": use_jit_file_donors,
+        "use_repo_src_donors": use_repo_src_donors,
         "corpus_rows": len(rows),
         "train_rows": len(train_rows),
         "test_rows_unconditional": total_test,
         "test_add_rows": add_rows,
         "sha_overlap": len(train_shas & test_shas),
         "unique_alpha_templates": learn_meta["unique_alpha_templates"],
+        "unique_repo_templates": repo_meta["unique_repo_templates"],
         "top_k": top_k,
         "exact_stmt_hits": exact_stmt_hits,
         "exact_stmt_recall_unconditional": round(exact_stmt_hits / max(1, total_test), 4),
         "alpha_struct_hits": alpha_struct_hits,
         "alpha_struct_recall_unconditional": round(alpha_struct_hits / max(1, total_test), 4),
+        "novel_crossfile_exact_hits": novel_crossfile_exact_hits,
+        "novel_crossfile_alpha_hits": novel_crossfile_alpha_hits,
         "mean_arise_slice_reduction": round(mean_slice_red, 3),
         "mean_guard_sites": round(guard_site_total / max(1, total_test), 2),
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -3049,4 +3308,1338 @@ def parse_and_repair_refusal_spec(
             if not k.startswith("_") and not callable(getattr(rep, k))
         }
     return out
+
+
+# ==============================================================================
+# Phase AU1b–AU4 Unified Zero-Weight Engines (0 neural weights, $0.00, 0 re.*)
+# ==============================================================================
+
+
+def localize_without_traceback(
+    repo_files: Dict[str, str],
+    test_source: str,
+    *,
+    failing_name: str = "",
+    exc_msg: str = "",
+    expected_val: Any = None,
+    max_hops: int = 3,
+    top_k: int = 12,
+) -> Dict[str, Any]:
+    """Phase AU1b: Non-traceback call-graph + test-import fault localizer.
+
+    Directly closes the `85.7%` (24/28) no-source-frame failure bottleneck measured in
+    `site_edit_space_measurement_20261124_V1.json` by traversing AST imports, called
+    function/method symbols, multi-hop call-graph reachability, and exception/expected tokens.
+    """
+    from collections import deque
+
+    t0 = time.perf_counter()
+    seed_syms: set[str] = set()
+    seed_mods: set[str] = set()
+    try:
+        t_tree = ast.parse(test_source)
+    except SyntaxError:
+        t_tree = None
+
+    target_node: Optional[ast.AST] = t_tree
+    if t_tree is not None:
+        for nd in ast.walk(t_tree):
+            if isinstance(nd, ast.Import):
+                for a in nd.names:
+                    seed_mods.add(a.name.replace(".", "/"))
+                    seed_syms.add(a.asname or a.name.rsplit(".", 1)[-1])
+            elif isinstance(nd, ast.ImportFrom):
+                if nd.module:
+                    seed_mods.add(nd.module.replace(".", "/"))
+                for a in nd.names:
+                    seed_syms.add(a.name)
+        if failing_name:
+            for nd in ast.walk(t_tree):
+                if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)) and nd.name == failing_name:
+                    target_node = nd
+                    break
+        if target_node is not None:
+            for nd in ast.walk(target_node):
+                if isinstance(nd, ast.Call):
+                    fn = nd.func
+                    if isinstance(fn, ast.Name):
+                        seed_syms.add(fn.id)
+                    elif isinstance(fn, ast.Attribute):
+                        seed_syms.add(fn.attr)
+                elif isinstance(nd, ast.Attribute):
+                    seed_syms.add(nd.attr)
+
+    msg_toks = _stmt_token_bag(exc_msg or "")
+    exp_toks = _stmt_token_bag(repr(expected_val)) if expected_val is not None else frozenset()
+    hint_toks = msg_toks | exp_toks
+
+    # Build lightweight repo AST symbol table + call graph
+    defs: Dict[str, List[Tuple[str, str, int, int, set[str], frozenset[str]]]] = {}
+    for fpath, src in repo_files.items():
+        try:
+            ft = ast.parse(src)
+        except SyntaxError:
+            continue
+        lines = src.splitlines()
+        for nd in ast.walk(ft):
+            if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                s0 = int(getattr(nd, "lineno", 1))
+                s1 = int(getattr(nd, "end_lineno", s0))
+                callees: set[str] = set()
+                for sub in ast.walk(nd):
+                    if isinstance(sub, ast.Call):
+                        if isinstance(sub.func, ast.Name):
+                            callees.add(sub.func.id)
+                        elif isinstance(sub.func, ast.Attribute):
+                            callees.add(sub.func.attr)
+                body_bag = _stmt_token_bag("\n".join(lines[s0 - 1 : min(len(lines), s1)]))
+                defs.setdefault(nd.name, []).append((fpath, nd.name, s0, s1, callees, body_bag))
+
+    # Multi-hop BFS from test-imported / test-called symbols
+    hop_dist: Dict[str, int] = {}
+    q: deque[Tuple[str, int]] = deque()
+    for sym in sorted(seed_syms):
+        if sym in defs and sym not in hop_dist:
+            hop_dist[sym] = 0
+            q.append((sym, 0))
+    while q:
+        cur, d = q.popleft()
+        if d >= max_hops:
+            continue
+        for _fp, _nm, _s0, _s1, callees, _bag in defs.get(cur, ()):
+            for cal in sorted(callees):
+                if cal in defs and cal not in hop_dist:
+                    hop_dist[cal] = d + 1
+                    q.append((cal, d + 1))
+
+    scored: List[Tuple[float, str, str, int, int, int]] = []
+    for sym, entries in defs.items():
+        hd = hop_dist.get(sym, max_hops + 2)
+        for fp, nm, s0, s1, _cal, bbag in entries:
+            fp_norm = fp.replace("\\", "/")
+            mod_hit = 1.5 if any(m and (m in fp_norm or fp_norm.endswith(m + ".py")) for m in seed_mods) else 0.0
+            cg_sc = (4.0 / (1.0 + hd)) if sym in hop_dist else 0.0
+            msg_hit = 2.0 * (len(bbag & hint_toks) / max(1, len(hint_toks))) if hint_toks else 0.0
+            name_in_msg = 1.8 if nm in msg_toks else 0.0
+            total = cg_sc + mod_hit + msg_hit + name_in_msg
+            if total > 0.0:
+                scored.append((total, fp, nm, s0, s1, hd if sym in hop_dist else -1))
+
+    scored.sort(key=lambda x: (-x[0], x[1], x[3]))
+    ranked = [
+        {
+            "file": fp,
+            "symbol": nm,
+            "start_line": s0,
+            "end_line": s1,
+            "call_hop": hd,
+            "score": round(sc, 4),
+        }
+        for sc, fp, nm, s0, s1, hd in scored[:top_k]
+    ]
+    return {
+        "ranked_sites": ranked,
+        "seed_symbols": sorted(seed_syms),
+        "seed_modules": sorted(seed_mods),
+        "reachable_symbols": len(hop_dist),
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "weights": 0,
+    }
+
+
+def filter_genuine_fail_to_pass(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Phase AU1b: Hygiene filter enforcing `tasks_whose_oracle_precedes_the_fix` (`FAIL` only)."""
+    kept: List[Dict[str, Any]] = []
+    excluded: Dict[str, int] = {"PASS": 0, "COLLECTION": 0, "OTHER": 0}
+    for r in rows:
+        st = str(r.get("pre_fix_status", r.get("status", r.get("class", "")))).upper().strip()
+        if st in ("FAIL", "FAILED", "FAIL_TO_PASS"):
+            kept.append(dict(r))
+        elif st in ("PASS", "PASSED", "OK"):
+            excluded["PASS"] += 1
+        elif "COLLECT" in st or "IMPORT" in st or "ERROR" in st:
+            excluded["COLLECTION"] += 1
+        else:
+            excluded["OTHER"] += 1
+    total = len(rows)
+    return {
+        "total_rows": total,
+        "genuine_fail_rows": len(kept),
+        "usable_share": round(len(kept) / max(1, total), 4),
+        "excluded_counts": excluded,
+        "kept": kept,
+        "weights": 0,
+    }
+
+
+class ECTATypeAutomaton:
+    """Phase AU2: Equality-Constrained Tree Automaton (ECTA / Hectare, ICFP'22).
+
+    Compactly represents dependent/polymorphic type joins using nodes of typed transitions
+    `(op, child_nodes, eq_constraints, cost)` where each equality constraint `(path_a, path_b)`
+    enforces identical constructor/type tags along both child paths.
+    """
+
+    def __init__(self) -> None:
+        # node_id -> list of (op, child_ids_tuple, eq_constraints_tuple, cost)
+        self._nodes: Dict[str, List[Tuple[str, Tuple[str, ...], Tuple[Tuple[Tuple[int, ...], Tuple[int, ...]], ...], int]]] = {}
+
+    def add_transition(
+        self,
+        node: str,
+        op: str,
+        children: Sequence[str] = (),
+        *,
+        eq_constraints: Sequence[Tuple[Sequence[int], Sequence[int]]] = (),
+        cost: int = 1,
+    ) -> None:
+        eq_t = tuple((tuple(int(i) for i in pa), tuple(int(j) for j in pb)) for pa, pb in eq_constraints)
+        self._nodes.setdefault(str(node), []).append((str(op), tuple(str(c) for c in children), eq_t, int(cost)))
+
+    @staticmethod
+    def _term_at(term: Any, path: Tuple[int, ...]) -> Any:
+        cur = term
+        for idx in path:
+            if not isinstance(cur, tuple) or idx + 1 >= len(cur):
+                return None
+            cur = cur[idx + 1]
+        return cur
+
+    @staticmethod
+    def _term_tag(term: Any) -> Any:
+        return term[0] if isinstance(term, tuple) and term else term
+
+    def enumerate_min_cost(
+        self,
+        root: str,
+        *,
+        max_cost: int = 10,
+        max_terms: int = 64,
+        max_depth: int = 6,
+    ) -> List[Tuple[int, Any]]:
+        """Enumerate valid terms satisfying ALL equality constraints in strictly non-decreasing cost."""
+        import heapq
+
+        memo: Dict[Tuple[str, int], List[Tuple[int, Any]]] = {}
+
+        def _gen(nid: str, depth_left: int, budget: int) -> List[Tuple[int, Any]]:
+            if depth_left < 0 or budget <= 0:
+                return []
+            mk = (nid, depth_left)
+            if mk in memo:
+                return [x for x in memo[mk] if x[0] <= budget]
+            out: List[Tuple[int, Any]] = []
+            for op, chs, eqs, c0 in self._nodes.get(nid, ()):
+                if c0 > budget:
+                    continue
+                if not chs:
+                    out.append((c0, (op,)))
+                    continue
+                if depth_left == 0:
+                    continue
+                ch_lists = [_gen(cn, depth_left - 1, budget - c0) for cn in chs]
+                if any(not lst for lst in ch_lists):
+                    continue
+                # Best-first k-way product via min-heap (constant-delay style!)
+                start_idx = (0,) * len(ch_lists)
+                start_cost = c0 + sum(ch_lists[k][0][0] for k in range(len(ch_lists)))
+                hp: List[Tuple[int, Tuple[int, ...]]] = [(start_cost, start_idx)]
+                vis = {start_idx}
+                emitted = 0
+                while hp and emitted < max_terms * 2:
+                    tc, idxs = heapq.heappop(hp)
+                    if tc > budget:
+                        break
+                    term = (op,) + tuple(ch_lists[k][idxs[k]][1] for k in range(len(ch_lists)))
+                    ok = True
+                    for pa, pb in eqs:
+                        va = self._term_at(term, pa)
+                        vb = self._term_at(term, pb)
+                        if va is None or vb is None or va != vb:
+                            ok = False
+                            break
+                    if ok:
+                        out.append((tc, term))
+                        emitted += 1
+                    for k in range(len(ch_lists)):
+                        ni = idxs[k] + 1
+                        if ni < len(ch_lists[k]):
+                            nxt = idxs[:k] + (ni,) + idxs[k + 1 :]
+                            if nxt not in vis:
+                                vis.add(nxt)
+                                nc = c0 + sum(ch_lists[m][nxt[m]][0] for m in range(len(ch_lists)))
+                                if nc <= budget:
+                                    heapq.heappush(hp, (nc, nxt))
+            out.sort(key=lambda x: (x[0], repr(x[1])))
+            dedup: List[Tuple[int, Any]] = []
+            seen: set[Any] = set()
+            for tc, tm in out:
+                if tm not in seen:
+                    seen.add(tm)
+                    dedup.append((tc, tm))
+                    if len(dedup) >= max_terms * 2:
+                        break
+            memo[mk] = dedup
+            return [x for x in dedup if x[0] <= budget]
+
+        return _gen(str(root), max_depth, max_cost)[:max_terms]
+
+    def summary(self) -> Dict[str, Any]:
+        return {
+            "nodes": len(self._nodes),
+            "transitions": sum(len(v) for v in self._nodes.values()),
+            "weights": 0,
+        }
+
+
+class EcoSearchSynthesizer:
+    """Phase AU2: Constant-Delay Best-First Bottom-Up Synthesis (`EcoSearch`, arXiv:2412.17330).
+
+    Uses per-type cost buckets + min-heap cost tuples + C99 `ecosearch_min_cost_partition_u64`
+    observational-equivalence quotienting so every behavioral class retains only its
+    minimum-cost representative.
+    """
+
+    def __init__(self, *, max_cost: int = 10, max_programs: int = 4096) -> None:
+        self.max_cost = max(1, int(max_cost))
+        self.max_programs = max(16, int(max_programs))
+        # (name, arg_types, ret_type, cost, fn)
+        self._ops: List[Tuple[str, Tuple[str, ...], str, int, Callable[..., Any]]] = []
+
+    def add_operator(
+        self,
+        name: str,
+        arg_types: Sequence[str],
+        ret_type: str,
+        cost: int,
+        fn: Callable[..., Any],
+    ) -> None:
+        self._ops.append((str(name), tuple(str(t) for t in arg_types), str(ret_type), max(1, int(cost)), fn))
+
+    @staticmethod
+    def _sig_hash(outputs: Tuple[Any, ...]) -> int:
+        import hashlib
+
+        raw = repr(outputs).encode("utf-8", errors="replace")
+        return int.from_bytes(hashlib.blake2b(raw, digest_size=8).digest(), "little")
+
+    def synthesize(
+        self,
+        inputs: Sequence[Dict[str, Any]],
+        expected: Sequence[Any],
+        *,
+        var_types: Dict[str, str],
+        target_type: str,
+        constants: Sequence[Tuple[str, str, Any]] = (),
+    ) -> Dict[str, Any]:
+        """Search smallest-cost program matching `expected` on all `inputs`."""
+        from canonical.runtime._zw_accel import ecosearch_min_cost_partition_fast
+
+        t0 = time.perf_counter()
+        n_ex = len(inputs)
+        exp_t = tuple(_freeze_val(v) for v in expected)
+        # buckets[type][cost] = list of (expr_str, outputs_tuple, frozen_sig_hash)
+        buckets: Dict[str, Dict[int, List[Tuple[str, Tuple[Any, ...], int]]]] = {}
+        seen_sig: Dict[Tuple[str, int], int] = {}
+        total_eval = 0
+        total_kept = 0
+        used_c99 = False
+
+        # Level cost=1 seeds: variables + constants
+        seed_by_type: Dict[str, List[Tuple[str, Tuple[Any, ...], int, int]]] = {}
+        for vn, vt in sorted(var_types.items()):
+            outs = tuple(inp.get(vn) for inp in inputs)
+            fouts = tuple(_freeze_val(v) for v in outs)
+            sh = self._sig_hash(fouts)
+            total_eval += 1
+            if vt == target_type and fouts == exp_t:
+                return {
+                    "found": True,
+                    "expr": vn,
+                    "cost": 1,
+                    "evaluated": total_eval,
+                    "kept_unique": 1,
+                    "used_c99": False,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "weights": 0,
+                }
+            seed_by_type.setdefault(vt, []).append((vn, outs, sh, 1))
+        for cname, ctype, cval in constants:
+            outs = (cval,) * n_ex
+            fouts = (_freeze_val(cval),) * n_ex
+            sh = self._sig_hash(fouts)
+            total_eval += 1
+            if ctype == target_type and fouts == exp_t:
+                return {
+                    "found": True,
+                    "expr": cname,
+                    "cost": 1,
+                    "evaluated": total_eval,
+                    "kept_unique": 1,
+                    "used_c99": False,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "weights": 0,
+                }
+            seed_by_type.setdefault(ctype, []).append((cname, outs, sh, 1))
+
+        for tp, items in seed_by_type.items():
+            kidx, c_ok = ecosearch_min_cost_partition_fast([x[2] for x in items], [x[3] for x in items])
+            used_c99 = used_c99 or c_ok
+            for idx in kidx:
+                ex_s, outs, sh, cs = items[idx]
+                seen_sig[(tp, sh)] = cs
+                buckets.setdefault(tp, {}).setdefault(cs, []).append((ex_s, outs, sh))
+                total_kept += 1
+
+        def _cost_compositions(total: int, arity: int) -> List[Tuple[int, ...]]:
+            if arity == 1:
+                return [(total,)] if total >= 1 else []
+            res: List[Tuple[int, ...]] = []
+            for first in range(1, total - arity + 2):
+                for rest in _cost_compositions(total - first, arity - 1):
+                    res.append((first,) + rest)
+            return res
+
+        # Strictly increasing total cost levels (EcoSearch bucketed constant-delay enumeration)
+        for cost in range(2, self.max_cost + 1):
+            if total_kept >= self.max_programs:
+                break
+            pending_by_type: Dict[str, List[Tuple[str, Tuple[Any, ...], int, int]]] = {}
+            for op_name, arg_types, ret_type, op_cost, fn in self._ops:
+                rem = cost - op_cost
+                arity = len(arg_types)
+                if arity == 0 or rem < arity:
+                    continue
+                for ctuple in _cost_compositions(rem, arity):
+                    pools = [buckets.get(arg_types[k], {}).get(ctuple[k], ()) for k in range(arity)]
+                    if any(not p for p in pools):
+                        continue
+                    # Iterative Cartesian product
+                    combos: List[Tuple[int, ...]] = [()]
+                    for p in pools:
+                        combos = [c + (j,) for c in combos for j in range(len(p))]
+                        if len(combos) > self.max_programs:
+                            combos = combos[: self.max_programs]
+                    for comb in combos:
+                        if total_eval >= self.max_programs * 4:
+                            break
+                        chosen = [pools[k][comb[k]] for k in range(arity)]
+                        try:
+                            outs = tuple(fn(*(chosen[k][1][ei] for k in range(arity))) for ei in range(n_ex))
+                        except Exception:
+                            continue
+                        total_eval += 1
+                        fouts = tuple(_freeze_val(v) for v in outs)
+                        sh = self._sig_hash(fouts)
+                        expr = f"{op_name}({', '.join(chosen[k][0] for k in range(arity))})"
+                        if ret_type == target_type and fouts == exp_t:
+                            return {
+                                "found": True,
+                                "expr": expr,
+                                "cost": cost,
+                                "evaluated": total_eval,
+                                "kept_unique": total_kept,
+                                "used_c99": used_c99,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                                "weights": 0,
+                            }
+                        if (ret_type, sh) in seen_sig:
+                            continue
+                        pending_by_type.setdefault(ret_type, []).append((expr, outs, sh, cost))
+            for tp, items in pending_by_type.items():
+                kidx, c_ok = ecosearch_min_cost_partition_fast([x[2] for x in items], [x[3] for x in items])
+                used_c99 = used_c99 or c_ok
+                for idx in kidx:
+                    if total_kept >= self.max_programs:
+                        break
+                    ex_s, outs, sh, cs = items[idx]
+                    if (tp, sh) not in seen_sig:
+                        seen_sig[(tp, sh)] = cs
+                        buckets.setdefault(tp, {}).setdefault(cs, []).append((ex_s, outs, sh))
+                        total_kept += 1
+
+        return {
+            "found": False,
+            "expr": None,
+            "cost": None,
+            "evaluated": total_eval,
+            "kept_unique": total_kept,
+            "used_c99": used_c99,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "weights": 0,
+        }
+
+
+def behavioral_type_quotient(
+    objects: Sequence[Any],
+    checks: Sequence[Tuple[str, Callable[[Any], Any]]],
+) -> Dict[str, Any]:
+    """Phase AU2: Unifies `a_type_you_wrote_is_a_type_you_guess_v1` — collapse witnesses by machine checks."""
+    from canonical.runtime._zw_accel import ecosearch_min_cost_partition_fast
+    import hashlib
+
+    sigs: List[Tuple[Any, ...]] = []
+    hashes: List[int] = []
+    costs: List[int] = []
+    for i, obj in enumerate(objects):
+        row = []
+        for _cname, cfn in checks:
+            try:
+                row.append(("ok", _freeze_val(cfn(obj))))
+            except Exception as exc:
+                row.append(("err", type(exc).__name__))
+        st = tuple(row)
+        sigs.append(st)
+        hashes.append(int.from_bytes(hashlib.blake2b(repr(st).encode("utf-8"), digest_size=8).digest(), "little"))
+        costs.append(i)
+    rep_idx, used_c99 = ecosearch_min_cost_partition_fast(hashes, costs)
+    classes: Dict[Tuple[Any, ...], List[int]] = {}
+    for i, st in enumerate(sigs):
+        classes.setdefault(st, []).append(i)
+    aliasing = sorted((len(v) for v in classes.values()), reverse=True)
+    n_obj = len(objects)
+    n_dist = len(classes)
+    return {
+        "witnesses": n_obj,
+        "distinctions": n_dist,
+        "representative_indices": rep_idx,
+        "aliasing": aliasing,
+        "runs_saved": max(0, n_obj - n_dist),
+        "used_c99": used_c99,
+        "weights": 0,
+    }
+
+
+class TwinWorldModelGate:
+    """Phase AU3: `TWIN` Test-Time Digital Twin Replay Gate (arXiv:2608.14490).
+
+    Enforces TWIN's two invariants:
+      1. **Hard replay gate:** NO scored action is issued until `model_step(s, a)` matches
+         100% of logged transitions (`validate() == []`).
+      2. **Falsifiable goal discovery & cross-machine breadth:** rejects any candidate goal
+         predicate firing on a non-terminal logged state, retires failed goals permanently,
+         and supports intersecting invariant predicates across machines
+         (`BREADTH_BUYS_WHAT_REPETITION_CANNOT_20261201_V1`).
+    """
+
+    def __init__(self) -> None:
+        # (before, action, after, terminal)
+        self.log: List[Tuple[Any, Any, Any, bool]] = []
+        self.retired_goals: set[str] = set()
+        self.mismatches_caught: int = 0
+        self.gated_refusals: int = 0
+
+    def record(self, before: Any, action: Any, after: Any, *, terminal: bool = False) -> None:
+        self.log.append((before, action, after, bool(terminal)))
+
+    def validate(self, model_step: Callable[[Any, Any], Any]) -> List[Dict[str, Any]]:
+        mismatches: List[Dict[str, Any]] = []
+        for idx, (bef, act, aft, _term) in enumerate(self.log):
+            try:
+                pred = model_step(bef, act)
+            except Exception as exc:
+                mismatches.append({"index": idx, "action": act, "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            if pred != aft:
+                mismatches.append({"index": idx, "action": act, "predicted": pred, "actual": aft})
+        return mismatches
+
+    def submit_checked_action(
+        self,
+        model_step: Callable[[Any, Any], Any],
+        state: Any,
+        action: Any,
+        env_step: Callable[[Any, Any], Tuple[Any, bool]],
+    ) -> Dict[str, Any]:
+        """Refuse to act if `model_step` contradicts any prior logged transition."""
+        errs = self.validate(model_step)
+        if errs:
+            self.gated_refusals += 1
+            return {
+                "executed": False,
+                "reason": "REPLAY_GATE_FAILED",
+                "first_counterexample": errs[0],
+                "total_mismatches": len(errs),
+            }
+        predicted = model_step(state, action)
+        actual, terminal = env_step(state, action)
+        self.record(state, action, actual, terminal=terminal)
+        matched = predicted == actual
+        if not matched:
+            self.mismatches_caught += 1
+        return {
+            "executed": True,
+            "matched": matched,
+            "predicted": predicted,
+            "actual": actual,
+            "terminal": bool(terminal),
+            "log_len": len(self.log),
+        }
+
+    def plan_bfs(
+        self,
+        model_step: Callable[[Any, Any], Any],
+        start: Any,
+        actions: Sequence[Any],
+        goal_pred: Callable[[Any], bool],
+        *,
+        max_depth: int = 10,
+        max_nodes: int = 4096,
+        require_valid: bool = True,
+    ) -> Dict[str, Any]:
+        """Shortest-plan BFS inside the replay-validated twin (0 scored env moves!)."""
+        from collections import deque
+
+        if require_valid:
+            errs = self.validate(model_step)
+            if errs:
+                return {"found": False, "reason": "REPLAY_GATE_FAILED", "counterexample": errs[0], "plan": []}
+        if goal_pred(start):
+            return {"found": True, "plan": [], "nodes_expanded": 1}
+        q: deque[Tuple[Any, List[Any]]] = deque([(start, [])])
+        vis = {_freeze_val(start)}
+        expanded = 0
+        while q and expanded < max_nodes:
+            st, path = q.popleft()
+            if len(path) >= max_depth:
+                continue
+            expanded += 1
+            for act in actions:
+                try:
+                    nxt = model_step(st, act)
+                except Exception:
+                    continue
+                fk = _freeze_val(nxt)
+                if fk in vis:
+                    continue
+                npath = path + [act]
+                if goal_pred(nxt):
+                    return {"found": True, "plan": npath, "nodes_expanded": expanded}
+                vis.add(fk)
+                q.append((nxt, npath))
+        return {"found": False, "plan": [], "nodes_expanded": expanded}
+
+    def filter_consistent_goals(
+        self,
+        candidates: Dict[str, Callable[[Any], bool]],
+    ) -> List[str]:
+        """Keep candidate goal predicates not retired and false on all non-terminal logged frames."""
+        non_term = [bef for bef, _a, _af, _t in self.log] + [af for _b, _a, af, tm in self.log if not tm]
+        term = [af for _b, _a, af, tm in self.log if tm]
+        surviving: List[str] = []
+        for gname, gfn in candidates.items():
+            if gname in self.retired_goals:
+                continue
+            if any(bool(gfn(s)) for s in non_term):
+                continue
+            if term and not all(bool(gfn(s)) for s in term):
+                continue
+            surviving.append(gname)
+        return surviving
+
+    def retire_goal(self, goal_name: str) -> None:
+        self.retired_goals.add(str(goal_name))
+
+    @staticmethod
+    def intersect_cross_machine_goals(per_machine_survivors: Sequence[Sequence[str]]) -> List[str]:
+        """`BREADTH_BUYS_WHAT_REPETITION_CANNOT`: narrow residual goal class across machines."""
+        if not per_machine_survivors:
+            return []
+        acc = set(per_machine_survivors[0])
+        for s in per_machine_survivors[1:]:
+            acc &= set(s)
+        return sorted(acc)
+
+
+class LSharpApartnessLearner:
+    """Phase AU3: Pure `L#` Active Mealy Automaton Learner (Vaandrager et al., TACAS'22).
+
+    Operates directly on ONE observation tree (no observation tables!) using constructive
+    **apartness** (`q # p` witnessed by suffix `sigma` with differing outputs) and rules:
+      - R1: Isolate frontier state apart from all basis states -> promote to basis `S`.
+      - R2: Extend incomplete basis state `(q, a)` with output query.
+      - R3: Identify frontier state compatible with >=2 basis states `r, r'` via co-transitivity witness.
+      - R4: Build consistent hypothesis Mealy machine; process counterexample via binary search.
+    """
+
+    def __init__(self, alphabet: Sequence[str]) -> None:
+        self.alphabet = tuple(str(a) for a in alphabet)
+        # Observation tree nodes: parent, in_sym, out_sym, children {sym: (out, child_id)}
+        self._access: List[Tuple[str, ...]] = [()]
+        self._ch: List[Dict[str, Tuple[Any, int]]] = [{}]
+        self.basis: List[int] = [0]
+        self.output_queries: int = 0
+        self.equivalence_queries: int = 0
+
+    def _insert_trace(self, inputs: Sequence[str], outputs: Sequence[Any]) -> int:
+        cur = 0
+        for a, o in zip(inputs, outputs):
+            edge = self._ch[cur].get(a)
+            if edge is None:
+                nid = len(self._access)
+                self._access.append(self._access[cur] + (a,))
+                self._ch.append({})
+                self._ch[cur][a] = (o, nid)
+                cur = nid
+            else:
+                cur = edge[1]
+        return cur
+
+    def _query(self, word: Tuple[str, ...], oracle: Callable[[Tuple[str, ...]], Sequence[Any]]) -> int:
+        # Check if already present in observation tree (0 wasted queries!)
+        cur = 0
+        missing = False
+        for a in word:
+            edge = self._ch[cur].get(a)
+            if edge is None:
+                missing = True
+                break
+            cur = edge[1]
+        if not missing:
+            return cur
+        self.output_queries += 1
+        outs = tuple(oracle(word))
+        return self._insert_trace(word, outs)
+
+    def apartness_witness(self, q: int, p: int) -> Optional[Tuple[str, ...]]:
+        """Return shortest separating suffix `sigma` proving `q # p`, or `None` if compatible."""
+        from collections import deque
+
+        if q == p:
+            return None
+        dq: deque[Tuple[int, int, Tuple[str, ...]]] = deque([(q, p, ())])
+        vis = {(q, p)}
+        while dq:
+            u, v, suf = dq.popleft()
+            cu = self._ch[u]
+            cv = self._ch[v]
+            for a in self.alphabet:
+                if a in cu and a in cv:
+                    ou, nu = cu[a]
+                    ov, nv = cv[a]
+                    if ou != ov:
+                        return suf + (a,)
+                    if (nu, nv) not in vis:
+                        vis.add((nu, nv))
+                        dq.append((nu, nv, suf + (a,)))
+        return None
+
+    def _frontier(self) -> List[int]:
+        bset = set(self.basis)
+        out: List[int] = []
+        for b in self.basis:
+            for a in self.alphabet:
+                edge = self._ch[b].get(a)
+                if edge is not None and edge[1] not in bset:
+                    out.append(edge[1])
+        return out
+
+    def learn(
+        self,
+        oracle: Callable[[Tuple[str, ...]], Sequence[Any]],
+        equiv_oracle: Callable[[Dict[str, Any]], Optional[Tuple[str, ...]]],
+        *,
+        max_states: int = 32,
+        max_rounds: int = 128,
+    ) -> Dict[str, Any]:
+        """Run L# loop until `equiv_oracle(hyp)` returns `None` or budget hits."""
+        hyp: Dict[str, Any] = {}
+        for _ in range(max_rounds):
+            progressed = True
+            while progressed and len(self.basis) <= max_states:
+                progressed = False
+                # R2: complete basis transitions
+                for b in list(self.basis):
+                    for a in self.alphabet:
+                        if a not in self._ch[b]:
+                            self._query(self._access[b] + (a,), oracle)
+                            progressed = True
+                # R1 & R3: check frontier states against basis
+                for f in self._frontier():
+                    compat = [b for b in self.basis if self.apartness_witness(f, b) is None]
+                    if len(compat) == 0:
+                        if len(self.basis) < max_states:
+                            self.basis.append(f)
+                            progressed = True
+                            break
+                    elif len(compat) >= 2:
+                        wit = self.apartness_witness(compat[0], compat[1])
+                        if wit is not None:
+                            self._query(self._access[f] + wit, oracle)
+                            progressed = True
+                            break
+            # R4: build hypothesis Mealy machine
+            b_index = {b: i for i, b in enumerate(self.basis)}
+            transitions: Dict[Tuple[int, str], Tuple[Any, int]] = {}
+            for b in self.basis:
+                bi = b_index[b]
+                for a in self.alphabet:
+                    out, ch = self._ch[b][a]
+                    if ch in b_index:
+                        dst = b_index[ch]
+                    else:
+                        compat = [r for r in self.basis if self.apartness_witness(ch, r) is None]
+                        dst = b_index[compat[0]] if compat else 0
+                    transitions[(bi, a)] = (out, dst)
+            hyp = {
+                "n_states": len(self.basis),
+                "initial": 0,
+                "alphabet": self.alphabet,
+                "transitions": transitions,
+                "run": lambda w, _tr=transitions: _run_mealy(_tr, w),
+            }
+            self.equivalence_queries += 1
+            cex = equiv_oracle(hyp)
+            if cex is None:
+                return {
+                    "converged": True,
+                    "n_states": len(self.basis),
+                    "hypothesis": hyp,
+                    "output_queries": self.output_queries,
+                    "equivalence_queries": self.equivalence_queries,
+                    "tree_nodes": len(self._access),
+                    "weights": 0,
+                }
+            cex_t = tuple(str(x) for x in cex)
+            self._query(cex_t, oracle)
+            # Binary search shortest prefix splitting basis via suffix witness
+            lo, hi = 0, len(cex_t)
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                pref = cex_t[:mid]
+                suf = cex_t[mid:]
+                st = 0
+                for a in pref:
+                    st = transitions[(st, a)][1]
+                acc_node = self.basis[st]
+                self._query(self._access[acc_node] + suf, oracle)
+                p_node = self._query(pref, oracle)
+                if self.apartness_witness(p_node, acc_node) is not None:
+                    hi = mid
+                else:
+                    lo = mid
+            # Ensure witness suffix is present on the transition target
+            pref = cex_t[:lo]
+            suf = cex_t[lo:]
+            st = 0
+            for a in pref:
+                st = transitions[(st, a)][1]
+            self._query(self._access[self.basis[st]] + suf, oracle)
+            if len(suf) > 0:
+                self._query(self._access[self.basis[st]] + (suf[0],) + suf[1:], oracle)
+        return {
+            "converged": False,
+            "n_states": len(self.basis),
+            "hypothesis": hyp,
+            "output_queries": self.output_queries,
+            "equivalence_queries": self.equivalence_queries,
+            "tree_nodes": len(self._access),
+            "weights": 0,
+        }
+
+
+def _run_mealy(transitions: Dict[Tuple[int, str], Tuple[Any, int]], word: Sequence[str]) -> Tuple[Any, ...]:
+    st = 0
+    outs: List[Any] = []
+    for a in word:
+        o, st = transitions[(st, a)]
+        outs.append(o)
+    return tuple(outs)
+
+
+def harvest_guide_test_oracle(doc_text: str, *, execute_doctests: bool = False) -> Dict[str, Any]:
+    """Phase AU3: Extract runnable shell & Python doctest transcripts from docs (`the_guide_is_a_test_suite_v1`).
+
+    The guide's own printed output serves as the deterministic zero-LLM oracle (0 `re.*`).
+    """
+    lines = doc_text.splitlines()
+    shell_examples: List[Dict[str, Any]] = []
+    doctest_examples: List[Dict[str, Any]] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        s = lines[i].strip()
+        if s.startswith("$ ") and len(s) > 2:
+            cmd = s[2:].strip()
+            exp: List[str] = []
+            j = i + 1
+            while j < n:
+                nxt = lines[j].strip()
+                if not nxt or nxt.startswith(("$ ", "```", ">>> ")):
+                    break
+                exp.append(lines[j].rstrip())
+                j += 1
+            shell_examples.append({"cmd": cmd, "expected_lines": exp, "line": i + 1})
+            i = j
+            continue
+        if s.startswith(">>> ") and len(s) > 4:
+            code_lines = [s[4:]]
+            j = i + 1
+            while j < n and lines[j].strip().startswith("... "):
+                code_lines.append(lines[j].strip()[4:])
+                j += 1
+            exp_lines: List[str] = []
+            while j < n:
+                nxt = lines[j].strip()
+                if not nxt or nxt.startswith((">>> ", "```", "$ ")):
+                    break
+                exp_lines.append(nxt)
+                j += 1
+            doctest_examples.append({"code": "\n".join(code_lines), "expected": "\n".join(exp_lines), "line": i + 1})
+            i = j
+            continue
+        i += 1
+
+    # Optionally link upstream guide-suite tool availability without forcing regex compile here
+    passed = 0
+    failed = 0
+    if execute_doctests and doctest_examples:
+        import contextlib
+        import io
+
+        ns: Dict[str, Any] = {}
+        for ex in doctest_examples:
+            buf = io.StringIO()
+            try:
+                src = ex["code"]
+                with contextlib.redirect_stdout(buf):
+                    try:
+                        val = eval(compile(src, "<guide>", "eval"), {"__builtins__": __builtins__}, ns)
+                        out_s = buf.getvalue().strip()
+                        got = out_s if out_s else ("" if val is None else repr(val))
+                    except SyntaxError:
+                        exec(compile(src, "<guide>", "exec"), {"__builtins__": __builtins__}, ns)
+                        got = buf.getvalue().strip()
+                ok = got == ex["expected"]
+                ex["actual"] = got
+                ex["passed"] = ok
+                if ok:
+                    passed += 1
+                else:
+                    failed += 1
+            except Exception as exc:
+                ex["actual"] = f"{type(exc).__name__}: {exc}"
+                ex["passed"] = False
+                failed += 1
+
+    return {
+        "shell_examples": shell_examples,
+        "doctest_examples": doctest_examples,
+        "total_examples": len(shell_examples) + len(doctest_examples),
+        "doctest_passed": passed,
+        "doctest_failed": failed,
+        "weights": 0,
+    }
+
+
+def check_action_byte_safety(probe_fn: Callable[[Any], Any], target_dir: Any) -> Dict[str, Any]:
+    """Phase AU3: Byte-mutation safety guard (`A_CHECK_THAT_NOBODY_RUNS_20261203_V1`).
+
+    Hashes every file under `target_dir` before and after `probe_fn(path)` to catch
+    allegedly read-only flags that secretly create, delete, or mutate bytes.
+    """
+    import hashlib
+    from pathlib import Path
+
+    root = Path(target_dir)
+
+    def _snap() -> Dict[str, str]:
+        out: Dict[str, str] = {}
+        for p in sorted(root.rglob("*")):
+            if p.is_file():
+                rel = p.relative_to(root).as_posix()
+                out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+        return out
+
+    before = _snap()
+    err: Optional[str] = None
+    try:
+        probe_fn(root)
+    except Exception as exc:
+        err = f"{type(exc).__name__}: {exc}"
+    after = _snap()
+    added = sorted(set(after) - set(before))
+    removed = sorted(set(before) - set(after))
+    modified = sorted(k for k in (set(before) & set(after)) if before[k] != after[k])
+    read_only = (not added) and (not removed) and (not modified)
+    return {
+        "read_only": read_only,
+        "files_checked": len(before),
+        "added": added,
+        "removed": removed,
+        "modified": modified,
+        "error": err,
+        "weights": 0,
+    }
+
+
+def mine_refusal_curriculum_axioms(
+    help_text: str,
+    *,
+    family: str = "cli",
+    geometry: str = "24x80",
+) -> Dict[str, Any]:
+    """Phase AU3: Extract portable `(family, geometry, key)` axioms (`the_refusal_is_the_curriculum_v1`)."""
+    import hashlib
+
+    axioms: List[Dict[str, Any]] = []
+    section = "GENERAL"
+    for raw in help_text.splitlines():
+        st = raw.strip()
+        if not st:
+            continue
+        if st.endswith(":") and len(st) <= 40 and not st.startswith("-"):
+            section = st[:-1].strip().upper()
+            continue
+        if st.isupper() and len(st) <= 32 and "  " not in st and not st.startswith("-"):
+            section = st
+            continue
+        # Split key column vs description on >=2 spaces (zero regex!)
+        parts = st.split("  ", 1)
+        if len(parts) == 2:
+            key_tok = parts[0].strip()
+            desc = parts[1].strip()
+            if key_tok and desc and len(key_tok) <= 36:
+                aid = hashlib.sha256(f"{family}|{geometry}|{section}|{key_tok}".encode("utf-8")).hexdigest()[:16]
+                axioms.append(
+                    {
+                        "axiom_id": aid,
+                        "family": family,
+                        "geometry": geometry,
+                        "axis": section,
+                        "key": key_tok,
+                        "effect_hint": desc[:120],
+                    }
+                )
+    return {
+        "family": family,
+        "geometry": geometry,
+        "axiom_count": len(axioms),
+        "axioms": axioms,
+        "weights": 0,
+    }
+
+
+class ProLongObservationalMemory:
+    """Phase AU4: `PRO-LONG` (ARC Prize 2026 #1) + Mastra Observational Memory (0 vector DB, 0 re.*).
+
+    Maintains:
+      1. Lossless append-only raw event log searchable by keyword or arbitrary Python predicate.
+      2. Single-pass chronological structured fact table with temporal superseding
+         (`knowledge-update` & `temporal-reasoning` without rewriting history).
+    """
+
+    def __init__(self) -> None:
+        self.events: List[Dict[str, Any]] = []
+        # (entity_lc, attr_lc) -> list of (timestamp, event_id, value, active)
+        self._facts: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        self._inv: Dict[str, List[int]] = {}
+
+    def append(
+        self,
+        text: str,
+        *,
+        session_id: str = "s0",
+        timestamp: int = 0,
+        facts: Sequence[Tuple[str, str, Any]] = (),
+        meta: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        eid = len(self.events)
+        rec = {
+            "id": eid,
+            "session_id": session_id,
+            "timestamp": int(timestamp),
+            "text": text,
+            "facts": list(facts),
+            "meta": dict(meta or {}),
+        }
+        self.events.append(rec)
+        for tok in _stmt_token_bag(text.lower()):
+            self._inv.setdefault(tok, []).append(eid)
+        for ent, attr, val in facts:
+            fk = (str(ent).strip().lower(), str(attr).strip().lower())
+            hist = self._facts.setdefault(fk, [])
+            for prev in hist:
+                prev["active"] = False
+            hist.append({"timestamp": int(timestamp), "event_id": eid, "value": val, "active": True})
+            for tok in _stmt_token_bag(f"{ent} {attr} {val}".lower()):
+                self._inv.setdefault(tok, []).append(eid)
+        return eid
+
+    def get_fact(self, entity: str, attr: str, *, as_of: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        """Return latest fact value (or exact point-in-time value if `as_of` is given)."""
+        fk = (str(entity).strip().lower(), str(attr).strip().lower())
+        hist = self._facts.get(fk)
+        if not hist:
+            return None
+        if as_of is None:
+            return dict(hist[-1])
+        cands = [h for h in hist if h["timestamp"] <= int(as_of)]
+        return dict(cands[-1]) if cands else None
+
+    def search_log(
+        self,
+        query: str = "",
+        *,
+        predicate: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        top_k: int = 8,
+    ) -> List[Dict[str, Any]]:
+        """Query append-only log by token TF-IDF overlap and/or programmatic predicate."""
+        if predicate is not None and not query:
+            return [e for e in self.events if predicate(e)][:top_k]
+        qtoks = _stmt_token_bag(query.lower())
+        if not qtoks:
+            return self.events[-top_k:]
+        n_docs = max(1, len(self.events))
+        scores: Dict[int, float] = {}
+        for qt in qtoks:
+            posting = self._inv.get(qt)
+            if not posting:
+                continue
+            uniq = set(posting)
+            idf = math.log2(1.0 + n_docs / len(uniq))
+            for eid in uniq:
+                scores[eid] = scores.get(eid, 0.0) + idf
+        ranked = sorted(scores.items(), key=lambda kv: (-kv[1], -self.events[kv[0]]["timestamp"], kv[0]))
+        out: List[Dict[str, Any]] = []
+        for eid, sc in ranked:
+            ev = self.events[eid]
+            if predicate is not None and not predicate(ev):
+                continue
+            out.append({**ev, "score": round(sc, 4)})
+            if len(out) >= top_k:
+                break
+        return out
+
+
+class BinaryHDCEpisodicBridge:
+    """Phase AU4: Deterministic Binary HDC Episodic Bridge (`ImageHD` / `Episodic Bridge` 2026).
+
+    Encodes queries into deterministic word-packed `64 * n_words`-bit binary hypervectors
+    using signed character 3-gram + word token bundling, retrieves nearest past episodes via
+    C99 `hdc_binary_topk_u64`, routes `hot` (instant `0`-wt reply) vs `cold` vs `miss`,
+    and consolidates/prunes low-utility episodes in linear time.
+    """
+
+    def __init__(self, *, n_words: int = 16, hot_sim: float = 0.62, cold_sim: float = 0.48) -> None:
+        self.n_words = max(2, int(n_words))
+        self.dim = self.n_words * 64
+        self.hot_sim = float(hot_sim)
+        self.cold_sim = float(cold_sim)
+        self._db_flat: List[int] = []
+        self._episodes: List[Dict[str, Any]] = []
+        self._clock: int = 0
+
+    def encode(self, text: str) -> List[int]:
+        """Deterministic bipolar majority-bundle over tokens + char 3-grams (0 weights)."""
+        import hashlib
+
+        s = " ".join(text.lower().split())
+        feats: List[str] = list(_stmt_token_bag(s))
+        if len(s) >= 3:
+            feats.extend(f"#{s[i : i + 3]}" for i in range(0, min(len(s) - 2, 256)))
+        if not feats:
+            return [0] * self.n_words
+        acc = [0] * self.dim
+        n_bytes = self.n_words * 8
+        for ft in feats:
+            # Expand deterministically via blake2b (<=64B per block)
+            raw = b""
+            blk = 0
+            fb = ft.encode("utf-8", errors="ignore")
+            while len(raw) < n_bytes:
+                raw += hashlib.blake2b(fb + bytes((blk,)), digest_size=min(64, n_bytes - len(raw))).digest()
+                blk += 1
+            for w in range(self.n_words):
+                word = int.from_bytes(raw[w * 8 : (w + 1) * 8], "little")
+                base = w * 64
+                for b in range(64):
+                    acc[base + b] += 1 if ((word >> b) & 1) else -1
+        out: List[int] = []
+        for w in range(self.n_words):
+            val = 0
+            base = w * 64
+            for b in range(64):
+                if acc[base + b] >= 0:
+                    val |= 1 << b
+            out.append(val)
+        return out
+
+    def record(self, query: str, response: Any, *, quality: float = 1.0) -> int:
+        hv = self.encode(query)
+        self._clock += 1
+        idx = len(self._episodes)
+        self._db_flat.extend(hv)
+        self._episodes.append(
+            {
+                "query": query,
+                "response": response,
+                "quality": float(quality),
+                "hits": 1,
+                "created": self._clock,
+                "last_hit": self._clock,
+            }
+        )
+        return idx
+
+    def route(self, query: str, *, top_k: int = 3) -> Dict[str, Any]:
+        from canonical.runtime._zw_accel import hdc_binary_topk_fast
+
+        if not self._episodes:
+            return {"decision": "miss", "similarity": 0.0, "response": None, "matches": [], "used_c99": False, "weights": 0}
+        qv = self.encode(query)
+        hits, used_c99 = hdc_binary_topk_fast(qv, self._db_flat, len(self._episodes), self.n_words, top_k=top_k)
+        matches = []
+        for ridx, dist in hits:
+            sim = 1.0 - (dist / float(self.dim))
+            ep = self._episodes[ridx]
+            matches.append({"index": ridx, "hamming": dist, "similarity": round(sim, 4), "response": ep["response"], "query": ep["query"]})
+        if not matches:
+            return {"decision": "miss", "similarity": 0.0, "response": None, "matches": [], "used_c99": used_c99, "weights": 0}
+        best = matches[0]
+        bsim = best["similarity"]
+        if bsim >= self.hot_sim:
+            self._clock += 1
+            ep = self._episodes[best["index"]]
+            ep["hits"] += 1
+            ep["last_hit"] = self._clock
+            dec = "hot_memory_hit"
+        elif bsim >= self.cold_sim:
+            dec = "cold_borderline"
+        else:
+            dec = "miss"
+        return {
+            "decision": dec,
+            "similarity": bsim,
+            "response": best["response"] if dec == "hot_memory_hit" else None,
+            "matches": matches,
+            "used_c99": used_c99,
+            "weights": 0,
+        }
+
+    def consolidate_prune(self, *, max_episodes: int = 2048, min_quality: float = 0.2) -> Dict[str, Any]:
+        """Retain highest-utility (`hits * quality / age`) episodes in O(N log N)."""
+        before = len(self._episodes)
+        scored = []
+        for i, ep in enumerate(self._episodes):
+            if ep["quality"] < min_quality:
+                continue
+            age = max(1, self._clock - ep["last_hit"] + 1)
+            util = (ep["hits"] * ep["quality"]) / math.sqrt(age)
+            scored.append((util, i))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        keep = [i for _u, i in scored[:max_episodes]]
+        new_eps = [self._episodes[i] for i in keep]
+        new_flat: List[int] = []
+        for i in keep:
+            b = i * self.n_words
+            new_flat.extend(self._db_flat[b : b + self.n_words])
+        self._episodes = new_eps
+        self._db_flat = new_flat
+        return {"before": before, "after": len(new_eps), "pruned": before - len(new_eps), "weights": 0}
+
+
+class TsetlinWiSARDClassifier:
+    """Phase AU4: Online Weightless `TsetlinWiSARD` LUT Classifier (DAC 2026, arXiv:2603.24186).
+
+    Combines WiSARD RAM discriminators with Tsetlin Automaton state counters (`uint8` table,
+    0 FLOPs, 0 multipliers, single-pass streaming continual learning) in C99.
+    """
+
+    def __init__(
+        self,
+        *,
+        n_classes: int,
+        n_rams: int = 32,
+        addr_bits: int = 6,
+        n_states: int = 8,
+        therm_bits: int = 6,
+        seed: int = 29,
+    ) -> None:
+        self.n_classes = max(2, int(n_classes))
+        self.n_rams = max(4, int(n_rams))
+        self.addr_bits = max(2, min(10, int(addr_bits)))
+        self.ram_size = 1 << self.addr_bits
+        self.n_states = max(2, min(127, int(n_states)))
+        self.therm_bits = max(2, int(therm_bits))
+        self.seed = int(seed)
+        # Initialize right below inclusion threshold (n_states - 1)
+        self.rams = bytearray([self.n_states - 1] * (self.n_classes * self.n_rams * self.ram_size))
+        self._wires: List[int] = []
+        self._mins: List[float] = []
+        self._maxs: List[float] = []
+        self._dim: int = 0
+
+    def _init_wiring(self, dim: int, X: Sequence[Sequence[float]]) -> None:
+        import random
+
+        self._dim = dim
+        self._mins = [min(float(r[j]) for r in X) for j in range(dim)]
+        self._maxs = [max(float(r[j]) for r in X) for j in range(dim)]
+        n_bits = max(1, dim * self.therm_bits)
+        rng = random.Random(self.seed)
+        self._wires = [rng.randrange(n_bits) for _ in range(self.n_rams * self.addr_bits)]
+
+    def _encode_addrs(self, X: Sequence[Sequence[float]]) -> List[int]:
+        flat: List[int] = []
+        tb = self.therm_bits
+        ab = self.addr_bits
+        wires = self._wires
+        mins = self._mins
+        maxs = self._maxs
+        dim = self._dim
+        for row in X:
+            bits = 0
+            for j in range(dim):
+                lo, hi = mins[j], maxs[j]
+                span = hi - lo
+                norm = 0.5 if span <= 1e-12 else max(0.0, min(1.0, (float(row[j]) - lo) / span))
+                k = int(round(norm * tb))
+                if k > 0:
+                    bits |= ((1 << k) - 1) << (j * tb)
+            for m in range(self.n_rams):
+                addr = 0
+                wb = m * ab
+                for b in range(ab):
+                    if (bits >> wires[wb + b]) & 1:
+                        addr |= 1 << b
+                flat.append(addr)
+        return flat
+
+    def fit_online(self, X: Sequence[Sequence[float]], y: Sequence[int], *, epochs: int = 4) -> Dict[str, Any]:
+        from canonical.runtime._zw_accel import tsetlin_wisard_step_fast
+
+        if not X:
+            return {"trained_rows": 0, "used_c99": False, "ram_bytes": len(self.rams), "weights": 0}
+        if not self._wires:
+            self._init_wiring(len(X[0]), X)
+        addrs = self._encode_addrs(X)
+        n_rows = len(X)
+        y_list = [int(v) for v in y]
+        used_c99 = False
+        for _ in range(max(1, int(epochs))):
+            _sc, c_ok = tsetlin_wisard_step_fast(
+                self.rams, addrs, n_rows, self.n_classes, self.n_rams, self.ram_size, n_states=self.n_states, labels=y_list
+            )
+            used_c99 = used_c99 or c_ok
+        return {
+            "trained_rows": n_rows * max(1, int(epochs)),
+            "used_c99": used_c99,
+            "ram_bytes": len(self.rams),
+            "flops": 0,
+            "weights": 0,
+        }
+
+    def predict(self, X: Sequence[Sequence[float]]) -> Dict[str, Any]:
+        from canonical.runtime._zw_accel import tsetlin_wisard_step_fast
+
+        if not X or not self._wires:
+            return {"preds": [], "scores": [], "used_c99": False, "weights": 0}
+        addrs = self._encode_addrs(X)
+        scores, used_c99 = tsetlin_wisard_step_fast(
+            self.rams, addrs, len(X), self.n_classes, self.n_rams, self.ram_size, n_states=self.n_states, labels=None
+        )
+        preds = [max(range(self.n_classes), key=lambda c: row[c]) for row in scores]
+        return {"preds": preds, "scores": scores, "used_c99": used_c99, "ram_bytes": len(self.rams), "weights": 0}
+
 
