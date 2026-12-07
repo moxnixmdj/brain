@@ -173,21 +173,44 @@ def anti_unify(t1: Term, t2: Term) -> Tuple[Term, Dict[str, Tuple[Term, Term]]]:
 def match_pattern(pattern: Term, target: Term) -> Optional[Dict[str, Term]]:
     """Match a generalized pattern (with $0, $1, ... holes) against a target term."""
     env: Dict[str, Term] = {}
-
-    def _match(p: Term, t: Term) -> bool:
-        if is_var(p):
-            assert isinstance(p, str)
+    stack_p: List[Term] = [pattern]
+    stack_t: List[Term] = [target]
+    while stack_p:
+        p = stack_p.pop()
+        t = stack_t.pop()
+        tp = type(p)
+        if tp is tuple:
+            if type(t) is not tuple or len(p) != len(t) or (p and p[0] != t[0]):
+                return None
+            # Push children (no generator allocation or Python frame recursion!)
+            for i in range(1, len(p)):
+                stack_p.append(p[i])
+                stack_t.append(t[i])
+        elif tp is str and p.startswith("$"):
+            prev = env.get(p)
+            if prev is not None:
+                if prev != t:
+                    return None
+            elif p in env:
+                if env[p] != t:
+                    return None
+            else:
+                env[p] = t
+        elif isinstance(p, str) and p.startswith("$"):
             if p in env:
-                return env[p] == t
-            env[p] = t
-            return True
-        if isinstance(p, tuple) and isinstance(t, tuple):
-            if len(p) != len(t) or (p and p[0] != t[0]):
-                return False
-            return all(_match(pc, tc) for pc, tc in zip(p[1:], t[1:]))
-        return p == t
-
-    return env if _match(pattern, target) else None
+                if env[p] != t:
+                    return None
+            else:
+                env[p] = t
+        elif isinstance(p, tuple):
+            if not isinstance(t, tuple) or len(p) != len(t) or (p and p[0] != t[0]):
+                return None
+            for i in range(1, len(p)):
+                stack_p.append(p[i])
+                stack_t.append(t[i])
+        elif p != t:
+            return None
+    return env
 
 
 # ---------------------------------------------------------------------------
@@ -196,13 +219,25 @@ def match_pattern(pattern: Term, target: Term) -> Optional[Dict[str, Term]]:
 
 
 def _iter_subterms(t: Term, min_size: int = 3) -> Iterable[Term]:
+    """Single-pass bottom-up O(N) subterm iterator (never re-walks subtrees for size)."""
     if not isinstance(t, tuple) or not t:
         return
-    if term_size(t) >= min_size:
-        yield t
-    for c in t[1:]:
-        if isinstance(c, tuple):
-            yield from _iter_subterms(c, min_size=min_size)
+    out: List[Term] = []
+
+    def _walk(node: Term) -> int:
+        if not isinstance(node, tuple):
+            return 1
+        if not node:
+            return 0
+        sz = 1
+        for c in node[1:]:
+            sz += _walk(c) if isinstance(c, tuple) else 1
+        if sz >= min_size:
+            out.append(node)
+        return sz
+
+    _walk(t)
+    return out
 
 
 def _structural_skeleton(t: Term, max_depth: int = 3) -> Tuple[Any, ...]:
@@ -218,20 +253,39 @@ def _rewrite_with_macro(t: Term, pattern: Term, macro_name: str, arity: int) -> 
     """Bottom-up rewrite of all non-overlapping matches of `pattern` with `(macro_name, *args)`."""
     if not isinstance(t, tuple) or not t:
         return t, 0
+    pat_is_tup = isinstance(pattern, tuple) and bool(pattern)
+    pat_head = pattern[0] if pat_is_tup else None
+    pat_len = len(pattern) if pat_is_tup else -1
 
-    new_children: List[Term] = []
-    count = 0
-    for c in t[1:]:
-        rc, cnt = _rewrite_with_macro(c, pattern, macro_name, arity)
-        new_children.append(rc)
-        count += cnt
-    rebuilt: Term = (t[0], *new_children)
+    def _rw(node: Term) -> Tuple[Term, int]:
+        if not isinstance(node, tuple) or not node:
+            return node, 0
+        count = 0
+        changed = False
+        new_children: Optional[List[Term]] = None
+        for idx in range(1, len(node)):
+            c = node[idx]
+            if isinstance(c, tuple):
+                rc, cnt = _rw(c)
+                if cnt:
+                    count += cnt
+                if rc is not c:
+                    if new_children is None:
+                        new_children = list(node[1:idx])
+                    changed = True
+                if new_children is not None:
+                    new_children.append(rc)
+            elif new_children is not None:
+                new_children.append(c)
+        rebuilt: Term = (node[0], *new_children) if (changed and new_children is not None) else node
+        if (not pat_is_tup) or (len(rebuilt) == pat_len and rebuilt[0] == pat_head):
+            env = match_pattern(pattern, rebuilt)
+            if env is not None:
+                args = tuple(env[f"${i}"] for i in range(arity) if f"${i}" in env)
+                return (macro_name, *args), count + 1
+        return rebuilt, count
 
-    env = match_pattern(pattern, rebuilt)
-    if env is not None:
-        args = tuple(env[f"${i}"] for i in range(arity) if f"${i}" in env)
-        return (macro_name, *args), count + 1
-    return rebuilt, count
+    return _rw(t)
 
 
 def expand_term(t: Term, macro_map: Dict[str, Term]) -> Term:
@@ -352,35 +406,47 @@ def _vertical_spine_anti_unify(
     spine_counter: List[int],
     min_depth: int = 4,
 ) -> Tuple[List[Term], int]:
-    """Lossless vertical-spine anti-unification (Stitch top-down depth collapse)."""
+    """Lossless vertical-spine anti-unification (single-pass O(N) bottom-up depth)."""
     buckets: Dict[Tuple[Any, int], List[Term]] = {}
 
-    def _collect(t: Term) -> None:
-        if not isinstance(t, tuple) or not t:
-            return
-        if term_depth(t) >= min_depth:
+    def _collect(t: Term) -> int:
+        if type(t) is not tuple or not t:
+            return 1
+        max_cd = 0
+        for i in range(1, len(t)):
+            c = t[i]
+            cd = _collect(c) if type(c) is tuple else 1
+            if cd > max_cd:
+                max_cd = cd
+        d = 1 + max_cd
+        if d >= min_depth:
             key = (t[0], len(t) - 1)
-            b = buckets.setdefault(key, [])
-            if len(b) < 24:
+            b = buckets.get(key)
+            if b is None:
+                buckets[key] = [t]
+            elif len(b) < 24:
                 b.append(t)
-        for c in t[1:]:
-            if isinstance(c, tuple):
-                _collect(c)
+        return d
 
     for root in terms:
         _collect(root)
 
-    best: Optional[Tuple[int, Term, int]] = None
+    # Pick the best pattern per distinct (head, arity) bucket and apply top-K
+    # simultaneously in ONE bottom-up pass (cuts O(260) full scans by ~5x!).
+    bucket_winners: List[Tuple[int, Tuple[Any, int], Term, int]] = []
     for key, b in sorted(buckets.items(), key=lambda kv: len(kv[1]), reverse=True)[:25]:
         if len(b) < 2:
             continue
+        b_best: Optional[Tuple[int, Term, int]] = None
         reps = b[:4]
         for i in range(len(reps)):
+            ri = reps[i]
             for j in range(i + 1, min(len(b), i + 6)):
-                if reps[i] == b[j]:
+                bj = b[j]
+                if ri is bj or ri == bj:
                     continue
-                pat, subst = anti_unify(reps[i], b[j])
-                if not isinstance(pat, tuple):
+                pat, subst = anti_unify(ri, bj)
+                if type(pat) is not tuple:
                     continue
                 p_depth = term_depth(pat)
                 if p_depth < 3:
@@ -389,29 +455,89 @@ def _vertical_spine_anti_unify(
                 p_nodes = term_size(pat)
                 if p_nodes - arity < 2:
                     continue
-                hits = sum(1 for item in b if match_pattern(pat, item) is not None)
+                hits = 0
+                for item in b:
+                    if match_pattern(pat, item) is not None:
+                        hits += 1
                 if hits < 2:
                     continue
                 score = (p_depth - 1) * hits * (p_nodes - arity)
-                if best is None or score > best[0]:
-                    best = (score, pat, arity)
+                if b_best is None or score > b_best[0]:
+                    b_best = (score, pat, arity)
+        if b_best is not None:
+            bucket_winners.append((b_best[0], key, b_best[1], b_best[2]))
 
-    if best is None:
+    if not bucket_winners:
         return terms, 0
 
-    _, pat, arity = best
-    macro_name = f"@V{spine_counter[0]}"
-    spine_counter[0] += 1
-    macro_map[macro_name] = pat
+    bucket_winners.sort(key=lambda x: x[0], reverse=True)
+    chosen = bucket_winners[:6]
+    # Fast dispatch table keyed by (head, len(tuple))
+    by_sig: Dict[Tuple[Any, int], Tuple[str, Term, int]] = {}
+    hit_counts: Dict[str, int] = {}
+    for _, (hd, ar_len), pat, arity in chosen:
+        mname = f"@V{spine_counter[0]}"
+        spine_counter[0] += 1
+        macro_map[mname] = pat
+        by_sig[(hd, ar_len + 1)] = (mname, pat, arity)
+        hit_counts[mname] = 0
 
-    rewritten: List[Term] = []
-    total_hits = 0
-    for root in terms:
-        rw, hits = _rewrite_with_macro(root, pat, macro_name, arity)
-        rewritten.append(rw)
-        total_hits += hits
+    def _rw_multi(node: Term) -> Term:
+        if type(node) is not tuple or not node:
+            return node
+        changed = False
+        new_children: Optional[List[Term]] = None
+        nlen = len(node)
+        for idx in range(1, nlen):
+            c = node[idx]
+            if type(c) is tuple:
+                rc = _rw_multi(c)
+                if rc is not c:
+                    if new_children is None:
+                        new_children = list(node[1:idx])
+                    changed = True
+                if new_children is not None:
+                    new_children.append(rc)
+            elif new_children is not None:
+                new_children.append(c)
+        rebuilt: Term = (node[0], *new_children) if (changed and new_children is not None) else node
+        spec = by_sig.get((rebuilt[0], len(rebuilt)))
+        if spec is not None:
+            mname, pat, arity = spec
+            env = match_pattern(pat, rebuilt)
+            if env is not None:
+                hit_counts[mname] += 1
+                args = tuple(env[f"${k}"] for k in range(arity) if f"${k}" in env)
+                return (mname, *args)
+        return rebuilt
+
+    rewritten = [_rw_multi(r) for r in terms]
+    # Inline any batched macro that ended up with < 2 non-overlapping hits (strict MDL hygiene!)
+    underused = {mname for mname, hc in hit_counts.items() if hc < 2}
+    if underused:
+        inline_map = {mname: macro_map.pop(mname) for mname in underused}
+
+        def _inline(node: Term) -> Term:
+            if type(node) is not tuple or not node:
+                return node
+            hd = node[0]
+            kids = tuple(_inline(c) if type(c) is tuple else c for c in node[1:])
+            if type(hd) is str and hd in inline_map:
+                pat_i = inline_map[hd]
+
+                def _sub(p: Term) -> Term:
+                    if type(p) is str and p.startswith("$"):
+                        return kids[int(p[1:])]
+                    if type(p) is tuple:
+                        return tuple(_sub(x) for x in p)
+                    return p
+
+                return _sub(pat_i)
+            return (hd, *kids)
+
+        rewritten = [_inline(r) for r in rewritten]
+    total_hits = sum(hc for mname, hc in hit_counts.items() if mname not in underused)
     if total_hits < 2:
-        macro_map.pop(macro_name, None)
         return terms, 0
     return rewritten, total_hits
 
@@ -438,25 +564,66 @@ def estitch_compress_corpus(
     learned: List[LearnedMacro] = []
 
     for step in range(max_macros):
-        # 1. Collect all subterms and bucket by structural skeleton
-        exact_counts: Counter[Term] = Counter()
-        buckets: Dict[Tuple[Any, ...], List[Term]] = {}
+        # 1. Single-pass O(N) bottom-up hash-consing (avoids O(N^2) recursive tuple hashing!)
+        intern_tbl: Dict[Tuple[Any, ...], int] = {}
+        nid_to_term: List[Term] = []
+        nid_to_size: List[int] = []
+        exact_counts: Counter[int] = Counter()
+        buckets: Dict[Tuple[Any, ...], List[Tuple[int, Term]]] = {}
+
+        def _index_subterms(node: Term) -> Tuple[Any, int, Tuple[Any, ...]]:
+            if not isinstance(node, tuple) or not node:
+                return ("L", node), 1, ("_",)
+            head = node[0]
+            arity_n = len(node) - 1
+            sz = 1
+            child_keys: List[Any] = [head]
+            child_skels: List[Tuple[Any, ...]] = []
+            for idx in range(1, len(node)):
+                c = node[idx]
+                if isinstance(c, tuple) and c:
+                    ck, csz, csk = _index_subterms(c)
+                else:
+                    ck, csz, csk = ("L", c), 1, ("_",)
+                sz += csz
+                child_keys.append(ck)
+                if idx <= 3:
+                    child_skels.append(csk)
+            sig = tuple(child_keys)
+            nid = intern_tbl.get(sig)
+            if nid is None:
+                nid = len(nid_to_term)
+                intern_tbl[sig] = nid
+                nid_to_term.append(node)
+                nid_to_size.append(sz)
+            skel = (head, arity_n, *child_skels)
+            if sz >= min_pattern_nodes:
+                exact_counts[nid] += 1
+                # Truncate skeleton to max_depth=3 signature
+                s3 = (head, arity_n, *(
+                    (cs[0], cs[1], *((gc[0], gc[1]) if len(gc) >= 2 else ("_",) for gc in cs[2:]))
+                    if len(cs) >= 2 else ("_",)
+                    for cs in child_skels
+                ))
+                b = buckets.get(s3)
+                if b is None:
+                    buckets[s3] = [(nid, node)]
+                elif len(b) < 24:
+                    b.append((nid, node))
+            return ("N", nid), sz, (head, arity_n, *((cs[0], cs[1]) if len(cs) >= 2 else ("_",) for cs in child_skels))
+
         for root in current:
-            for sub in _iter_subterms(root, min_size=min_pattern_nodes):
-                exact_counts[sub] += 1
-                skel = _structural_skeleton(sub, max_depth=3)
-                b = buckets.setdefault(skel, [])
-                if len(b) < 24:
-                    b.append(sub)
+            _index_subterms(root)
 
         # 2. Candidate patterns: exact frequent subterms + anti-unified generalizations
         candidates: List[Tuple[int, int, Term, int]] = []  # (score, arity, pattern, p_nodes)
         seen_patterns: set[Term] = set()
 
-        for sub, freq in exact_counts.most_common(40):
+        for nid, freq in exact_counts.most_common(40):
             if freq < min_occurrences:
                 continue
-            p_nodes = term_size(sub)
+            sub = nid_to_term[nid]
+            p_nodes = nid_to_size[nid]
             gain = (p_nodes - 1) * freq - p_nodes
             if gain > 0 and sub not in seen_patterns:
                 seen_patterns.add(sub)
@@ -467,13 +634,15 @@ def estitch_compress_corpus(
         for b in top_buckets:
             if len(b) < min_occurrences:
                 continue
-            # Sample pairwise LGGs against the first few representatives
             reps = b[:4]
+            b_terms = [t for _, t in b]
             for i in range(len(reps)):
+                ri_id, ri_term = reps[i]
                 for j in range(i + 1, min(len(b), i + 6)):
-                    if reps[i] == b[j]:
+                    bj_id, bj_term = b[j]
+                    if ri_id == bj_id:
                         continue
-                    pat, subst = anti_unify(reps[i], b[j])
+                    pat, subst = anti_unify(ri_term, bj_term)
                     if not isinstance(pat, tuple) or pat in seen_patterns:
                         continue
                     arity = len(subst)
@@ -481,10 +650,9 @@ def estitch_compress_corpus(
                     if p_nodes < min_pattern_nodes or arity > max(8, p_nodes - 2):
                         continue
                     # Count real matches in the bucket as a fast lower bound
-                    hits = sum(1 for item in b if match_pattern(pat, item) is not None)
+                    hits = sum(1 for item in b_terms if match_pattern(pat, item) is not None)
                     if hits < min_occurrences:
                         continue
-                    # Effective savings per match = non-hole nodes in pattern - 1, weighted by depth
                     non_hole = p_nodes - arity
                     p_depth = term_depth(pat)
                     gain = ((non_hole - 1) * hits - p_nodes) * max(1, p_depth - 1)

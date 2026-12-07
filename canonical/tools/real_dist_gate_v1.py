@@ -873,8 +873,8 @@ def _eval_gap4_gui_and_arc3(core: UnifiedZeroWeightCoreV1, ledger: RawTraceLedge
 
         return _reset, _step
 
-    def _run_decoy(enable_ls: bool) -> Tuple[List[Optional[int]], int, int, int]:
-        rst, stp = _make_decoy_key_door_rgb(seed=11, jitter=6)
+    def _run_decoy(enable_ls: bool, seed: int = 11) -> Tuple[List[Optional[int]], int, int, int]:
+        rst, stp = _make_decoy_key_door_rgb(seed=seed, jitter=6)
         m_w = OpineActiveWorldModel(["up", "down", "left", "right"], quant_step=48, enable_lstar=enable_ls)
         ep_out: List[Optional[int]] = []
         for _ in range(3):
@@ -892,8 +892,63 @@ def _eval_gap4_gui_and_arc3(core: UnifiedZeroWeightCoreV1, ledger: RawTraceLedge
             ep_out.append(sol)
         return ep_out, m_w.latent_splits, m_w.contradiction_count(), len(m_w._color_protos)
 
-    dec_on_eps, dec_on_splits, dec_on_contrad, dec_protos = _run_decoy(True)
-    dec_off_eps, _, dec_off_contrad, _ = _run_decoy(False)
+    dec_on_all = [_run_decoy(True, sd) for sd in (11, 17, 23, 31, 42)]
+    dec_off_all = [_run_decoy(False, sd) for sd in (11, 17, 23, 31, 42)]
+    dec_on_eps, dec_on_splits, dec_on_contrad, dec_protos = dec_on_all[0]
+    dec_off_eps, _, dec_off_contrad, _ = dec_off_all[0]
+    dec_on_ep3_solved = sum(1 for eps, _, _, _ in dec_on_all if eps[2] is not None)
+    dec_off_ep3_solved = sum(1 for eps, _, _, _ in dec_off_all if eps[2] is not None)
+
+    # 4F. Incremental 2-Key Conjunction Door (BOTH yellow key_A AND cyan key_B required, jitter=±6, zero oracle!)
+    def _run_two_key(enable_ls: bool, seed: int = 7) -> Tuple[List[Optional[int]], int, int]:
+        krng = random.Random(seed)
+        H, W = 5, 7
+        walls = {(r, 3) for r in range(H) if r != 2}
+        door, ka, kb, goal = (2, 3), (0, 1), (4, 1), (2, 6)
+        st_k: Dict[str, Any] = {}
+
+        def _ren():
+            return [[
+                tuple(max(0, min(255, ch + krng.randint(-6, 6))) for ch in (
+                    (50, 110, 240) if (r, c) == st_k["pos"] else
+                    (110, 110, 110) if (r, c) in walls else
+                    (210, 50, 50) if (r, c) == door else
+                    (240, 210, 30) if (r, c) == ka and not st_k["ka"] else
+                    (50, 210, 210) if (r, c) == kb and not st_k["kb"] else
+                    (50, 220, 70) if (r, c) == goal else (20, 20, 20)
+                ))
+                for c in range(W)
+            ] for r in range(H)]
+
+        m_k = OpineActiveWorldModel(["up", "down", "left", "right"], quant_step=48, enable_lstar=enable_ls)
+        out_eps: List[Optional[int]] = []
+        for _ in range(3):
+            m_k.reset_episode()
+            st_k.update({"pos": (2, 1), "ka": False, "kb": False})
+            fr = _ren()
+            sol = None
+            for s_i in range(1, 140):
+                ac = m_k.choose_action(fr)
+                dr, dc = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}[ac]
+                nr, nc = st_k["pos"][0] + dr, st_k["pos"][1] + dc
+                if 0 <= nr < H and 0 <= nc < W and (nr, nc) not in walls and not ((nr, nc) == door and not (st_k["ka"] and st_k["kb"])):
+                    st_k["pos"] = (nr, nc)
+                    if (nr, nc) == ka:
+                        st_k["ka"] = True
+                    if (nr, nc) == kb:
+                        st_k["kb"] = True
+                dn = st_k["pos"] == goal
+                nfr = _ren()
+                m_k.observe(fr, ac, nfr, reward=(1.0 if dn else 0.0), done=dn)
+                fr = nfr
+                if dn:
+                    sol = s_i
+                    break
+            out_eps.append(sol)
+        return out_eps, m_k.latent_splits, m_k.contradiction_count()
+
+    tk_on_eps, tk_on_splits, tk_on_contrad = _run_two_key(True)
+    tk_off_eps, _, tk_off_contrad = _run_two_key(False)
 
     return {
         "miniwob_frames": miniwob_total,
@@ -916,9 +971,14 @@ def _eval_gap4_gui_and_arc3(core: UnifiedZeroWeightCoreV1, ledger: RawTraceLedge
         "arc3_decoy_7x9_opt_steps": 16,
         "arc3_decoy_7x9_lstar_on_ep1_3": dec_on_eps,
         "arc3_decoy_7x9_lstar_off_ep1_3": dec_off_eps,
+        "arc3_decoy_7x9_5seed_ep3_solved_on_vs_off": f"{dec_on_ep3_solved}/5 vs {dec_off_ep3_solved}/5",
         "arc3_decoy_7x9_lstar_splits": dec_on_splits,
         "arc3_decoy_7x9_contrad_on_vs_off": [dec_on_contrad, dec_off_contrad],
         "arc3_decoy_7x9_rgb_protos": dec_protos,
+        "arc3_two_key_lstar_on_ep1_3": tk_on_eps,
+        "arc3_two_key_lstar_off_ep1_3": tk_off_eps,
+        "arc3_two_key_lstar_splits": tk_on_splits,
+        "arc3_two_key_contrad_on_vs_off": [tk_on_contrad, tk_off_contrad],
         "arc3_oracle_used": False,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
     }

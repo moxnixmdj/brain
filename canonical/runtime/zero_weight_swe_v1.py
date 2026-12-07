@@ -1222,6 +1222,56 @@ class GetafixASTMiner:
                                     if obj_n != "self" and attr_n in local_names:
                                         nl = ol[: m_at.start()] + attr_n + ol[m_at.end() :]
                                         _try_emit("".join(lines[: ln - 1] + [nl] + lines[ln:]), f"unwrap_attr:{obj_n}.{attr_n}->{attr_n}@L{ln}", 1.7)
+                                # Same-scope identifier substitution for similar/dual variable names
+                                _id_duals = {
+                                    "start": "end", "end": "start", "left": "right", "right": "left",
+                                    "lo": "hi", "hi": "lo", "low": "high", "high": "low",
+                                    "lower": "upper", "upper": "lower", "row": "col", "col": "row",
+                                    "width": "height", "height": "width", "key": "val", "val": "key",
+                                }
+                                ln_ids = list(dict.fromkeys(re.findall(r"\b([a-z_][a-z0-9_]*)\b", ol)))
+                                for v_id in ln_ids[:6]:
+                                    if v_id not in local_names or v_id in ("self", "cls"):
+                                        continue
+                                    for w_id in sorted(local_names):
+                                        if w_id == v_id or w_id in ("self", "cls"):
+                                            continue
+                                        is_dual = _id_duals.get(v_id) == w_id
+                                        is_sim = len(v_id) >= 3 and len(w_id) >= 3 and difflib.SequenceMatcher(None, v_id, w_id).ratio() >= 0.72
+                                        if is_dual or is_sim:
+                                            nl = re.sub(rf"\b{re.escape(v_id)}\b", w_id, ol, count=1)
+                                            if nl != ol:
+                                                _try_emit("".join(lines[: ln - 1] + [nl] + lines[ln:]), f"id_swap:{v_id}->{w_id}@L{ln}", 1.45 if is_dual else 1.25)
+
+                # Same-file sibling `isinstance(x, (T, U, ...))` & `except (E, F):` tuple widening
+                sibling_isinst: Dict[str, List[str]] = defaultdict(list)
+                sibling_except: Dict[str, List[str]] = defaultdict(list)
+                for sn in ast.walk(src_tree):
+                    if isinstance(sn, ast.Call) and isinstance(sn.func, ast.Name) and sn.func.id == "isinstance" and len(sn.args) == 2 and isinstance(sn.args[1], ast.Tuple):
+                        tup_s = ast.unparse(sn.args[1])
+                        for elt in sn.args[1].elts:
+                            ek = ast.unparse(elt)
+                            if tup_s not in sibling_isinst[ek]:
+                                sibling_isinst[ek].append(tup_s)
+                    elif isinstance(sn, ast.ExceptHandler) and isinstance(sn.type, ast.Tuple):
+                        tup_s = ast.unparse(sn.type)
+                        for elt in sn.type.elts:
+                            ek = ast.unparse(elt)
+                            if tup_s not in sibling_except[ek]:
+                                sibling_except[ek].append(tup_s)
+                for ln in sorted(line_set):
+                    if 1 <= ln <= len(lines):
+                        ol = lines[ln - 1]
+                        m_is = re.search(r"\bisinstance\(([^,()]+),\s*([A-Za-z_][A-Za-z0-9_.]*)\)", ol)
+                        if m_is and m_is.group(2) in sibling_isinst:
+                            for tup_s in sibling_isinst[m_is.group(2)][:2]:
+                                nl = ol[: m_is.start(2)] + tup_s + ol[m_is.end(2) :]
+                                _try_emit("".join(lines[: ln - 1] + [nl] + lines[ln:]), f"widen_isinstance:{m_is.group(2)}->{tup_s}@L{ln}", 1.85)
+                        m_ex = re.search(r"\bexcept\s+([A-Za-z_][A-Za-z0-9_.]*)\b(?=\s*(?:as\s|:))", ol)
+                        if m_ex and m_ex.group(1) in sibling_except:
+                            for tup_s in sibling_except[m_ex.group(1)][:2]:
+                                nl = ol[: m_ex.start(1)] + tup_s + ol[m_ex.end(1) :]
+                                _try_emit("".join(lines[: ln - 1] + [nl] + lines[ln:]), f"widen_except:{m_ex.group(1)}->{tup_s}@L{ln}", 1.85)
 
         # 14. Coordinated multi-hunk propagation when multiple lines are targeted
         if len(line_set) >= 2 and len(valid_out) < max_candidates:

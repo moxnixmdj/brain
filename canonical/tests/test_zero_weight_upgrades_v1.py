@@ -228,6 +228,31 @@ def test_swe_localizer_getafix_cogs_chompy_cow_and_quarantine() -> None:
     assert ast_equivalent("# comment\nf(\n    'a',\n    b,\n)\n", 'f("a", b)\n')
     assert not ast_equivalent("f(a, b)\n", "f(b, a)\n")
 
+    # Same-scope dual identifier swap + sibling isinstance / except tuple widening
+    swap_src = "def clip(x, lower, upper):\n    if x > lower:\n        return upper\n    return x\n"
+    sw_cands = miner.generate_candidates(swap_src, target_lines=[2], max_candidates=40)
+    assert any("if x > upper:" in cs for cs, _, _ in sw_cands)
+
+    widen_src = (
+        "def f1(x):\n"
+        "    if isinstance(x, (str, bytes)):\n"
+        "        return True\n"
+        "    try:\n"
+        "        return int(x)\n"
+        "    except (TypeError, ValueError):\n"
+        "        return 0\n\n"
+        "def f2(y):\n"
+        "    if isinstance(y, str):\n"
+        "        return True\n"
+        "    try:\n"
+        "        return int(y)\n"
+        "    except ValueError:\n"
+        "        return 0\n"
+    )
+    wi_cands = miner.generate_candidates(widen_src, target_lines=[10, 14], max_candidates=40)
+    assert any("isinstance(y, (str, bytes))" in cs for cs, _, _ in wi_cands)
+    assert any("except (TypeError, ValueError):" in cs for cs, _, _ in wi_cands)
+
     bits_dir = Path("canonical/tests/fixtures/historical_repair_projects_v1/bits_capacity")
     if bits_dir.exists():
         hres = repair_historical_project(bits_dir, miner=miner, max_candidates=30, timeout_sec=5.0)
@@ -298,3 +323,48 @@ def test_cli_gui_vision_and_zero_oracle_opine() -> None:
     g1 = wm_p._quantize_grid([[(44, 108, 234), (246, 206, 28)]])
     g2 = wm_p._quantize_grid([[(56, 114, 246), (234, 214, 34)]])
     assert g1 == g2 and len(wm_p._color_protos) == 2
+
+    # Incremental Angluin L* equivalence-class splitting on 2-key conjunction door
+    import random as _rnd
+
+    krng = _rnd.Random(7)
+    walls = {(r, 3) for r in range(5) if r != 2}
+    st_k = {}
+
+    def _ren_2k():
+        return [[
+            tuple(max(0, min(255, ch + krng.randint(-6, 6))) for ch in (
+                (50, 110, 240) if (r, c) == st_k["pos"] else
+                (110, 110, 110) if (r, c) in walls else
+                (210, 50, 50) if (r, c) == (2, 3) else
+                (240, 210, 30) if (r, c) == (0, 1) and not st_k["ka"] else
+                (50, 210, 210) if (r, c) == (4, 1) and not st_k["kb"] else
+                (50, 220, 70) if (r, c) == (2, 6) else (20, 20, 20)
+            ))
+            for c in range(7)
+        ] for r in range(5)]
+
+    wm_2k = OpineActiveWorldModel(["up", "down", "left", "right"], quant_step=48, enable_lstar=True)
+    solved_eps = 0
+    for _ in range(3):
+        wm_2k.reset_episode()
+        st_k.update({"pos": (2, 1), "ka": False, "kb": False})
+        fr = _ren_2k()
+        for _ in range(100):
+            ac = wm_2k.choose_action(fr)
+            dr, dc = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}[ac]
+            nr, nc = st_k["pos"][0] + dr, st_k["pos"][1] + dc
+            if 0 <= nr < 5 and 0 <= nc < 7 and (nr, nc) not in walls and not ((nr, nc) == (2, 3) and not (st_k["ka"] and st_k["kb"])):
+                st_k["pos"] = (nr, nc)
+                if (nr, nc) == (0, 1):
+                    st_k["ka"] = True
+                if (nr, nc) == (4, 1):
+                    st_k["kb"] = True
+            dn = st_k["pos"] == (2, 6)
+            nfr = _ren_2k()
+            wm_2k.observe(fr, ac, nfr, reward=(1.0 if dn else 0.0), done=dn)
+            fr = nfr
+            if dn:
+                solved_eps += 1
+                break
+    assert solved_eps == 3 and wm_2k.latent_splits == 2 and wm_2k.contradiction_count() == 0

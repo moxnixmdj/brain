@@ -1452,6 +1452,34 @@ class OpineActiveWorldModel:
         candidate_colors: Set[Tuple[int, int, int]] = set()
         for h in moved:
             candidate_colors |= h["visited_before"]
+        # Pure Angluin L* refinement: first check records inside the SAME contradictory
+        # equivalence class (handles arbitrary K-key conjunctions incrementally:
+        # e.g. after splitting on yellow, {yellow} vs {yellow, cyan} splits on cyan!).
+        def _flags_of(vis: Set[Tuple[int, int, int]]) -> Tuple[Tuple[str, bool], ...]:
+            return tuple(
+                (f"touched_{c[0]}_{c[1]}_{c[2]}", c in vis)
+                for c in sorted(self.latent_flag_colors)
+            )
+
+        by_class: Dict[Tuple[Tuple[str, bool], ...], List[Dict[str, Any]]] = defaultdict(list)
+        for h in self.history:
+            if h["target_color"] == target_color:
+                by_class[_flags_of(h["visited_before"])].append(h)
+        for cls_recs in by_class.values():
+            cm = [h for h in cls_recs if h["moved"]]
+            cb = [h for h in cls_recs if not h["moved"]]
+            if not cm or not cb:
+                continue
+            cls_cands = set().union(*(h["visited_before"] for h in cm))
+            for col in sorted(cls_cands):
+                if col in self.latent_flag_colors or col == self.bg_color or col == self.agent_color:
+                    continue
+                if all(col in h["visited_before"] for h in cm) and not any(col in h["visited_before"] for h in cb):
+                    self.latent_flag_colors.append(col)
+                    self.latent_splits += 1
+                    self._rebuild_rules_from_history()
+                    return True
+
         for col in sorted(candidate_colors):
             if col in self.latent_flag_colors or col == self.bg_color or col == self.agent_color:
                 continue
