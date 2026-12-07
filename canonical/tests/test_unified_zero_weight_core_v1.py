@@ -664,6 +664,28 @@ def test_ccg_semantic_parser_and_futamura_bridge(tmp_path: Path) -> None:
     )
     assert nl_plan2 == ["buildtool", "deployer", "checker"]
 
+    # 14. Upgrade 4: Continual Instant Learning compounding — macros/bodies/constants round-trip across process boundaries
+    from canonical.runtime.unified_zero_weight_core_v1 import LearnedMacro as _LearnedMacro
+
+    bank_path = tmp_path / "compound_bank.json"
+    macro = _LearnedMacro(
+        "@M0", ("Add", ("Name", "$0"), ("Const", "int", "1")), 1, 4, 5, 6, "cd" * 8
+    )
+    core.learned_macros.append(macro)
+    core.learned_constants.append(7)
+    core.learned_bodies.append((("x",), "return x * 7"))
+    stats4 = core.persist_compounding_bank(bank_path)
+    assert bank_path.is_file() and stats4["macros"] >= 1 and stats4["bodies"] >= 1
+    fresh = UnifiedZeroWeightCoreV1()
+    loaded = fresh.load_compounding_bank(bank_path)
+    assert loaded["loaded"] is True and loaded["macros"] >= 1
+    assert any(m.digest == macro.digest for m in fresh.learned_macros)
+    assert 7 in fresh.learned_constants
+    assert (("x",), "return x * 7") in fresh.learned_bodies
+    fresh.load_compounding_bank(bank_path)
+    assert sum(1 for m in fresh.learned_macros if m.digest == macro.digest) == 1
+    assert sum(1 for p, b in fresh.learned_bodies if (p, b) == (("x",), "return x * 7")) == 1
+
 
 
 

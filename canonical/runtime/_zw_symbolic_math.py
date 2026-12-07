@@ -613,8 +613,19 @@ def _as_linear(u: SExpr, var: str) -> Optional[Tuple[Fraction, Fraction]]:
 
 
 def sym_integrate(e: SExpr, var: str = "x") -> Optional[SExpr]:
-    """Elementary antiderivative (linearity, power/log, trig, exp, linear u-sub)."""
-    se = sym_simplify(e)
+    """Elementary antiderivative (linearity, power/log, trig, exp, linear u-sub, x*exp(a*x) IBP)."""
+    def _norm_e_pow(node: SExpr) -> SExpr:
+        if isinstance(node, SPow) and node.base == SVar("e"):
+            return SCall("exp", _norm_e_pow(node.exp))
+        if isinstance(node, SMul):
+            return SMul(tuple(_norm_e_pow(a) for a in node.args))
+        if isinstance(node, SAdd):
+            return SAdd(tuple(_norm_e_pow(a) for a in node.args))
+        if isinstance(node, SCall):
+            return SCall(node.func, _norm_e_pow(node.arg))
+        return node
+
+    se = sym_simplify(_norm_e_pow(e))
     if _is_const(se, var):
         return sym_simplify(SMul((se, SVar(var))))
     if se == SVar(var):
@@ -650,6 +661,20 @@ def sym_integrate(e: SExpr, var: str = "x") -> Optional[SExpr]:
                         ig = sym_integrate(SCall(b.func, SVar(u_var)), u_var)
                         if ig is not None:
                             return sym_simplify(SMul((ratio, sym_subst(ig, u_var, b.arg))))
+                    # Integration by parts: x^n * exp(a*x + b) with constant a != 0
+                    if b.func == "exp" and _is_const(du, var) and du != ZERO:
+                        if a == SVar(var):
+                            inv_a = SPow(du, NEG_ONE)
+                            return sym_simplify(SMul((b, inv_a, SAdd((SVar(var), SMul((NEG_ONE, inv_a)))))))
+                        if isinstance(a, SPow) and a.base == SVar(var) and isinstance(a.exp, SNum) and a.exp.val.denominator == 1 and 1 <= int(a.exp.val) <= 6:
+                            nv = int(a.exp.val)
+                            inv_a = SPow(du, NEG_ONE)
+                            sub_ibp = sym_integrate(SMul((SPow(SVar(var), SNum(Fraction(nv - 1))), b)), var)
+                            if sub_ibp is not None:
+                                return sym_simplify(SAdd((
+                                    SMul((a, b, inv_a)),
+                                    SMul((SNum(Fraction(-nv)), inv_a, sub_ibp)),
+                                )))
         return None
     if isinstance(se, SPow) and isinstance(se.exp, SNum):
         lin = _as_linear(se.base, var)
@@ -2057,8 +2082,27 @@ def _solve_higher_math_and_physics(text: str) -> Any:
                     tail_g = rest_g[1:].lstrip("_{")
                     while len(n_str) < len(tail_g) and tail_g[len(n_str)].isdigit():
                         n_str += tail_g[len(n_str)]
-                if n_str and any(w in tl for w in ("order", "size", "how many elements", "cardinality", "|")):
-                    return _single_group_order(f"{code}_{int(n_str)}")
+                if n_str:
+                    nv_g = int(n_str)
+                    if "subgroup" in tl:
+                        if code == "Z" and 1 <= nv_g <= 10**12:
+                            d_cnt, rem_n, p_f = 1, nv_g, 2
+                            while p_f * p_f <= rem_n:
+                                e_f = 0
+                                while rem_n % p_f == 0:
+                                    rem_n //= p_f
+                                    e_f += 1
+                                if e_f:
+                                    d_cnt *= (e_f + 1)
+                                p_f += 1 if p_f == 2 else 2
+                            if rem_n > 1:
+                                d_cnt *= 2
+                            return d_cnt
+                        continue
+                    if "generator" in tl or "automorphism" in tl or "conjugacy" in tl:
+                        continue
+                    if any(w in tl for w in ("order", "size", "how many elements", "cardinality", "|")):
+                        return _single_group_order(f"{code}_{nv_g}")
 
         # Scan direct product after `|` or `order of [the group]`
         prod_raw: Optional[str] = None

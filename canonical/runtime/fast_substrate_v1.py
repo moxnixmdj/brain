@@ -1,0 +1,901 @@
+"""Shared zero-weight high-speed substrate for UnifiedZeroWeightCoreV1.
+
+Implements:
+  1. Lazy C11 shared-library accelerator (`_fast_core.c` -> `/tmp` cached `.so`)
+     with seamless pure-Python fallback:
+       - `batch_cvec_hash64`: bit-parallel ObsEGraph/COGS cvec hashing
+       - `fast_segment_rgb_cc`: quantized 4-connected-component flood-fill
+       - `fast_frame_motion_delta`: pixel motion-delta mask & bbox
+  2. `SuffixArrayIndex` (Infini-gram-style unbounded n-gram non-parametric
+     language/code/AST index with selective back-off interpolation + save/load).
+  3. `SQLiteKnowledgeStore` (lossless FTS5 + triple knowledge bank with fast
+     mmap queries for Wikipedia/Wikidata/WordNet/arXiv/manpage/commit shards).
+  4. `RawTraceLedger` (PRO-LONG / Meta-Harness unbounded raw interaction &
+     failure trace log with programmatic query support).
+  5. `JitRLAdvantageTable` (ICML 2026 JitRL closed-form KL-constrained
+     non-parametric advantage update: z'(s, a) = z(s, a) + beta * A_hat(s, a)).
+  6. `StructureMappingEngine` (Gentner SME highest-order relational subgraph
+     analogy mapper over DRS/MRS & AST term trees).
+"""
+
+from __future__ import annotations
+
+import bisect
+import ctypes
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+_C_SRC = Path(__file__).resolve().parent / "_fast_core.c"
+_LIB_HANDLE: Optional[ctypes.CDLL] = None
+_LIB_TRIED: bool = False
+
+
+def get_fast_c_lib() -> Optional[ctypes.CDLL]:
+    """Compile `_fast_core.c` lazily into a temp cache dir and load via ctypes."""
+    global _LIB_HANDLE, _LIB_TRIED
+    if _LIB_TRIED:
+        return _LIB_HANDLE
+    _LIB_TRIED = True
+    if os.environ.get("BRAIN_DISABLE_C_CORE") == "1":
+        return None
+    if not _C_SRC.is_file():
+        return None
+    cc = shutil.which("gcc") or shutil.which("clang")
+    if not cc:
+        return None
+    try:
+        src_bytes = _C_SRC.read_bytes()
+        digest = hashlib.sha256(src_bytes).hexdigest()[:16]
+        cache_dir = Path(tempfile.gettempdir()) / "brain_fast_core_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        so_path = cache_dir / f"fast_core_{digest}.so"
+        if not so_path.is_file():
+            tmp_so = cache_dir / f"fast_core_{digest}_{os.getpid()}.so"
+            res = subprocess.run(
+                [cc, "-O3", "-shared", "-fPIC", "-std=c11", str(_C_SRC), "-o", str(tmp_so)],
+                capture_output=True,
+                timeout=15,
+            )
+            if res.returncode != 0:
+                tmp_so.unlink(missing_ok=True)
+                return None
+            os.replace(tmp_so, so_path)
+        lib = ctypes.CDLL(str(so_path))
+        lib.batch_cvec_hash64.argtypes = [
+            ctypes.POINTER(ctypes.c_int64),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        lib.batch_cvec_hash64.restype = None
+        lib.segment_rgb_cc.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int32,
+        ]
+        lib.segment_rgb_cc.restype = ctypes.c_int32
+        lib.frame_motion_delta.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.frame_motion_delta.restype = ctypes.c_int32
+        _LIB_HANDLE = lib
+        return lib
+    except Exception:
+        return None
+
+
+def _mix64_py(x: int) -> int:
+    mask = 0xFFFFFFFFFFFFFFFF
+    x = (x + 0x9E3779B97F4A7C15) & mask
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & mask
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & mask
+    return (x ^ (x >> 31)) & mask
+
+
+def batch_cvec_hash64(rows: Sequence[Sequence[int]]) -> List[int]:
+    """Hash integer observational-equivalence characteristic vectors at native speed."""
+    n_rows = len(rows)
+    if n_rows == 0:
+        return []
+    row_len = len(rows[0])
+    if row_len == 0:
+        return [0] * n_rows
+    lib = get_fast_c_lib()
+    if lib is not None:
+        flat = (ctypes.c_int64 * (n_rows * row_len))()
+        idx = 0
+        mask64 = 0x7FFFFFFFFFFFFFFF
+        for r in rows:
+            for v in r:
+                flat[idx] = int(v) & mask64 if v >= 0 else -((-int(v)) & mask64)
+                idx += 1
+        out = (ctypes.c_uint64 * n_rows)()
+        lib.batch_cvec_hash64(flat, n_rows, row_len, out)
+        return [int(out[i]) for i in range(n_rows)]
+    mask = 0xFFFFFFFFFFFFFFFF
+    hashes: List[int] = []
+    for r in rows:
+        h = 0xCBF29CE484222325 ^ row_len
+        for c, v in enumerate(r):
+            h ^= _mix64_py(((int(v) & mask) + c * 0x9E3779B97F4A7C15) & mask)
+            h = (h * 0x100000001B3) & mask
+        hashes.append(h)
+    return hashes
+
+
+def fast_segment_rgb_cc(
+    flat_rgb: bytes,
+    height: int,
+    width: int,
+    quant_step: int,
+    bg_rgb: Tuple[int, int, int],
+    max_objs: int = 4096,
+) -> Tuple[List[int], List[Dict[str, Any]], int]:
+    """Quantized 4-connected-component segmentation returning `(labels, stats, total_objs)`."""
+    n = height * width
+    if n == 0:
+        return [], [], 0
+    qstep = max(1, int(quant_step))
+    lib = get_fast_c_lib()
+    if lib is not None:
+        buf = (ctypes.c_uint8 * (n * 3)).from_buffer_copy(flat_rgb)
+        labels = (ctypes.c_int32 * n)()
+        stats_buf = (ctypes.c_int32 * (max_objs * 10))()
+        total = int(
+            lib.segment_rgb_cc(
+                buf,
+                height,
+                width,
+                qstep,
+                bg_rgb[0],
+                bg_rgb[1],
+                bg_rgb[2],
+                labels,
+                stats_buf,
+                max_objs,
+            )
+        )
+        if total >= 0:
+            stats: List[Dict[str, Any]] = []
+            limit = min(total, max_objs)
+            for oid in range(limit):
+                base = oid * 10
+                area = int(stats_buf[base])
+                min_r, min_c, max_r, max_c = (
+                    int(stats_buf[base + 1]),
+                    int(stats_buf[base + 2]),
+                    int(stats_buf[base + 3]),
+                    int(stats_buf[base + 4]),
+                )
+                sum_r, sum_c = int(stats_buf[base + 5]), int(stats_buf[base + 6])
+                perim = int(stats_buf[base + 7])
+                rep_r, rep_c = int(stats_buf[base + 8]), int(stats_buf[base + 9])
+                pidx = (rep_r * width + rep_c) * 3
+                stats.append(
+                    {
+                        "obj_id": oid,
+                        "area": area,
+                        "bbox": (min_r, min_c, max_r, max_c),
+                        "centroid": (sum_r / area, sum_c / area),
+                        "perimeter": perim,
+                        "color": (flat_rgb[pidx], flat_rgb[pidx + 1], flat_rgb[pidx + 2]),
+                        "rep_pos": (rep_r, rep_c),
+                    }
+                )
+            return list(labels), stats, total
+
+    # Pure-Python fallback
+    qkeys = [
+        ((flat_rgb[3 * i] // qstep) << 16)
+        | ((flat_rgb[3 * i + 1] // qstep) << 8)
+        | (flat_rgb[3 * i + 2] // qstep)
+        for i in range(n)
+    ]
+    bg_key = ((bg_rgb[0] // qstep) << 16) | ((bg_rgb[1] // qstep) << 8) | (bg_rgb[2] // qstep)
+    labels_py = [-1 if qkeys[i] == bg_key else -2 for i in range(n)]
+    stats_py: List[Dict[str, Any]] = []
+    n_objs = 0
+    for i in range(n):
+        if labels_py[i] != -2:
+            continue
+        target = qkeys[i]
+        oid = n_objs
+        n_objs += 1
+        stack = [i]
+        labels_py[i] = oid
+        r0, c0 = divmod(i, width)
+        area = sum_r = sum_c = perim = 0
+        min_r = max_r = r0
+        min_c = max_c = c0
+        while stack:
+            cur = stack.pop()
+            cr, cc = divmod(cur, width)
+            area += 1
+            if cr < min_r:
+                min_r = cr
+            if cr > max_r:
+                max_r = cr
+            if cc < min_c:
+                min_c = cc
+            if cc > max_c:
+                max_c = cc
+            sum_r += cr
+            sum_c += cc
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = cr + dr, cc + dc
+                if 0 <= nr < height and 0 <= nc < width:
+                    ni = nr * width + nc
+                    if qkeys[ni] != target:
+                        perim += 1
+                    elif labels_py[ni] == -2:
+                        labels_py[ni] = oid
+                        stack.append(ni)
+                else:
+                    perim += 1
+        if oid < max_objs:
+            pidx = i * 3
+            stats_py.append(
+                {
+                    "obj_id": oid,
+                    "area": area,
+                    "bbox": (min_r, min_c, max_r, max_c),
+                    "centroid": (sum_r / area, sum_c / area),
+                    "perimeter": perim,
+                    "color": (flat_rgb[pidx], flat_rgb[pidx + 1], flat_rgb[pidx + 2]),
+                    "rep_pos": (r0, c0),
+                }
+            )
+    return labels_py, stats_py, n_objs
+
+
+def fast_frame_motion_delta(
+    before_rgb: bytes,
+    after_rgb: bytes,
+    height: int,
+    width: int,
+    tol: int = 0,
+) -> Tuple[int, Optional[Tuple[int, int, int, int]], bytes]:
+    """Compute pixel-level motion delta mask and tight bounding box."""
+    n = height * width
+    if n == 0:
+        return 0, None, b""
+    lib = get_fast_c_lib()
+    if lib is not None:
+        b_buf = (ctypes.c_uint8 * (n * 3)).from_buffer_copy(before_rgb)
+        a_buf = (ctypes.c_uint8 * (n * 3)).from_buffer_copy(after_rgb)
+        mask = (ctypes.c_uint8 * n)()
+        bbox = (ctypes.c_int32 * 4)()
+        cnt = int(lib.frame_motion_delta(b_buf, a_buf, height, width, int(tol), mask, bbox))
+        box = (int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])) if cnt > 0 else None
+        return cnt, box, bytes(mask)
+    mask_ba = bytearray(n)
+    cnt = 0
+    min_r, min_c, max_r, max_c = height, width, -1, -1
+    for i in range(n):
+        j = 3 * i
+        if (
+            abs(before_rgb[j] - after_rgb[j]) > tol
+            or abs(before_rgb[j + 1] - after_rgb[j + 1]) > tol
+            or abs(before_rgb[j + 2] - after_rgb[j + 2]) > tol
+        ):
+            mask_ba[i] = 1
+            cnt += 1
+            r, c = divmod(i, width)
+            if r < min_r:
+                min_r = r
+            if r > max_r:
+                max_r = r
+            if c < min_c:
+                min_c = c
+            if c > max_c:
+                max_c = c
+    box = (min_r, min_c, max_r, max_c) if cnt > 0 else None
+    return cnt, box, bytes(mask_ba)
+
+
+# ---------------------------------------------------------------------------
+# Infini-gram-style Unbounded n-gram Suffix Array Index (0 neural weights)
+# ---------------------------------------------------------------------------
+
+
+class SuffixArrayIndex:
+    """Non-parametric unbounded n-gram index with selective back-off interpolation.
+
+    Supports sub-millisecond O(m log N) counting and continuation probability
+    queries over arbitrary token streams (English prose, Python AST tokens,
+    manpages, git commit diffs) with zero gradient training.
+    """
+
+    def __init__(self, tokens: Sequence[str] = ()) -> None:
+        self.tokens: List[str] = list(tokens)
+        self.vocab: Dict[str, int] = {}
+        self.inv_vocab: List[str] = []
+        self.ids: List[int] = []
+        self.sa: List[int] = []
+        if self.tokens:
+            self.build(self.tokens)
+
+    def build(self, tokens: Sequence[str]) -> None:
+        self.tokens = list(tokens)
+        self.vocab.clear()
+        self.inv_vocab.clear()
+        ids: List[int] = []
+        for tok in self.tokens:
+            tid = self.vocab.get(tok)
+            if tid is None:
+                tid = len(self.inv_vocab)
+                self.vocab[tok] = tid
+                self.inv_vocab.append(tok)
+            ids.append(tid)
+        self.ids = ids
+        n = len(ids)
+        if n == 0:
+            self.sa = []
+            return
+        # Fast prefix-doubling suffix-array construction (O(n log^2 n) stdlib)
+        sa = list(range(n))
+        rank = list(ids)
+        tmp = [0] * n
+        k = 1
+        while k < n:
+            sa.sort(key=lambda i: (rank[i], rank[i + k] if i + k < n else -1))
+            tmp[sa[0]] = 0
+            for idx in range(1, n):
+                prev_i, cur_i = sa[idx - 1], sa[idx]
+                same = rank[prev_i] == rank[cur_i] and (
+                    (rank[prev_i + k] if prev_i + k < n else -1)
+                    == (rank[cur_i + k] if cur_i + k < n else -1)
+                )
+                tmp[cur_i] = tmp[prev_i] if same else tmp[prev_i] + 1
+            rank, tmp = tmp, rank
+            if rank[sa[-1]] == n - 1:
+                break
+            k <<= 1
+        self.sa = sa
+
+    def _range_for_ids(self, q_ids: Sequence[int]) -> Tuple[int, int]:
+        n = len(self.ids)
+        m = len(q_ids)
+        if m == 0 or n == 0:
+            return 0, n
+        lo, hi = 0, n
+        for pos in range(m):
+            target = q_ids[pos]
+            # lower bound
+            l, r = lo, hi
+            while l < r:
+                mid = (l + r) // 2
+                si = self.sa[mid] + pos
+                val = self.ids[si] if si < n else -1
+                if val < target:
+                    l = mid + 1
+                else:
+                    r = mid
+            new_lo = l
+            # upper bound
+            l, r = new_lo, hi
+            while l < r:
+                mid = (l + r) // 2
+                si = self.sa[mid] + pos
+                val = self.ids[si] if si < n else -1
+                if val <= target:
+                    l = mid + 1
+                else:
+                    r = mid
+            lo, hi = new_lo, l
+            if lo >= hi:
+                return lo, lo
+        return lo, hi
+
+    def count(self, ngram: Sequence[str]) -> int:
+        q_ids: List[int] = []
+        for tok in ngram:
+            tid = self.vocab.get(tok)
+            if tid is None:
+                return 0
+            q_ids.append(tid)
+        lo, hi = self._range_for_ids(q_ids)
+        return hi - lo
+
+    def next_token_distribution(
+        self,
+        prefix: Sequence[str],
+        *,
+        max_backoff_orders: int = 4,
+        top_k: int = 8,
+        sample_cap: int = 2048,
+    ) -> Tuple[int, List[Tuple[str, float]]]:
+        """Infini-gram selective back-off interpolated next-token probabilities.
+
+        Returns `(effective_n, [(token, prob), ...])`. Interpolates longest
+        matching suffix with shorter suffixes to avoid zero-probability sparsity.
+        """
+        n = len(self.ids)
+        if n == 0:
+            return 0, []
+        eff_n = 0
+        blended: Dict[int, float] = defaultdict(float)
+        total_w = 0.0
+        orders_used = 0
+        start_len = len(prefix)
+        for length in range(start_len, -1, -1):
+            sub = prefix[start_len - length :]
+            q_ids: List[int] = []
+            missing = False
+            for tok in sub:
+                tid = self.vocab.get(tok)
+                if tid is None:
+                    missing = True
+                    break
+                q_ids.append(tid)
+            if missing:
+                continue
+            lo, hi = self._range_for_ids(q_ids)
+            span = hi - lo
+            if span == 0:
+                continue
+            if eff_n == 0:
+                eff_n = length + 1
+            step = max(1, span // sample_cap)
+            counts: Counter[int] = Counter()
+            for pos in range(lo, hi, step):
+                nxt_idx = self.sa[pos] + length
+                if nxt_idx < n:
+                    counts[self.ids[nxt_idx]] += 1
+            denom = sum(counts.values())
+            if denom == 0:
+                continue
+            # Longer exact context gets exponentially higher interpolation weight
+            w = float(2 ** min(length, 16)) * (1.0 - 0.5 / (denom + 1.0))
+            for tid, c in counts.items():
+                blended[tid] += w * (c / denom)
+            total_w += w
+            orders_used += 1
+            if orders_used >= max_backoff_orders and denom >= 4:
+                break
+        if total_w <= 0:
+            return 0, []
+        ranked = sorted(blended.items(), key=lambda kv: (-kv[1], kv[0]))[:top_k]
+        return eff_n, [(self.inv_vocab[tid], prob / total_w) for tid, prob in ranked]
+
+    def save(self, path: str | Path) -> Dict[str, Any]:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"inv_vocab": self.inv_vocab, "ids": self.ids, "sa": self.sa}
+        p.write_text(json.dumps(payload), encoding="utf-8")
+        return {"path": str(p), "tokens": len(self.ids), "vocab": len(self.inv_vocab)}
+
+    @classmethod
+    def load(cls, path: str | Path) -> "SuffixArrayIndex":
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        inst = cls()
+        inst.inv_vocab = list(data.get("inv_vocab", []))
+        inst.vocab = {tok: i for i, tok in enumerate(inst.inv_vocab)}
+        inst.ids = list(data.get("ids", []))
+        inst.sa = list(data.get("sa", []))
+        inst.tokens = [inst.inv_vocab[i] for i in inst.ids]
+        return inst
+
+
+# ---------------------------------------------------------------------------
+# Lossless SQLite FTS5 + Triple Civilization Knowledge Store
+# ---------------------------------------------------------------------------
+
+
+class SQLiteKnowledgeStore:
+    """Zero-weight external knowledge shard store (Wikipedia/Wikidata/manpages/code).
+
+    Uses Python's built-in SQLite FTS5 BM25 ranking + indexed SPO triples so
+    arbitrary external corpora stay on disk with millisecond retrieval and
+    exact source provenance (0 neural weights, 0 hallucination).
+    """
+
+    def __init__(self, db_path: str | Path = ":memory:") -> None:
+        self.db_path = str(db_path)
+        self.conn = sqlite3.connect(self.db_path)
+        self.conn.execute("PRAGMA journal_mode=WAL") if self.db_path != ":memory:" else None
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self.conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS docs (
+                doc_id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL
+            );
+            CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(
+                doc_id UNINDEXED, title, body, tokenize='porter unicode61'
+            );
+            CREATE TABLE IF NOT EXISTS triples (
+                subj TEXT NOT NULL,
+                pred TEXT NOT NULL,
+                obj TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'local',
+                PRIMARY KEY (subj, pred, obj)
+            );
+            CREATE INDEX IF NOT EXISTS idx_triples_s ON triples(subj);
+            CREATE INDEX IF NOT EXISTS idx_triples_o ON triples(obj);
+            CREATE INDEX IF NOT EXISTS idx_triples_p ON triples(pred);
+            """
+        )
+        self.conn.commit()
+
+    def add_document(self, doc_id: str, title: str, body: str, source: str = "local") -> None:
+        cur = self.conn.execute("SELECT 1 FROM docs WHERE doc_id = ?", (doc_id,))
+        if cur.fetchone():
+            self.conn.execute("DELETE FROM docs_fts WHERE doc_id = ?", (doc_id,))
+        self.conn.execute(
+            "INSERT OR REPLACE INTO docs (doc_id, source, title, body) VALUES (?, ?, ?, ?)",
+            (doc_id, source, title, body),
+        )
+        self.conn.execute(
+            "INSERT INTO docs_fts (doc_id, title, body) VALUES (?, ?, ?)",
+            (doc_id, title, body),
+        )
+
+    def add_documents_bulk(self, rows: Iterable[Tuple[str, str, str, str]]) -> int:
+        count = 0
+        for doc_id, title, body, source in rows:
+            self.add_document(doc_id, title, body, source)
+            count += 1
+        self.conn.commit()
+        return count
+
+    def add_triples(self, rows: Iterable[Tuple[str, str, str, str]]) -> int:
+        batch = [(s.lower(), p.lower(), o.lower(), src) for s, p, o, src in rows]
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO triples (subj, pred, obj, source) VALUES (?, ?, ?, ?)",
+            batch,
+        )
+        self.conn.commit()
+        return len(batch)
+
+    def search_docs(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+        toks = [t for t in re.findall(r"[A-Za-z0-9_]+", query) if len(t) >= 2]
+        if not toks:
+            return []
+        fts_q = " OR ".join(f'"{t}"' for t in toks[:12])
+        rows = self.conn.execute(
+            """
+            SELECT d.doc_id, d.source, d.title, d.body, bm25(docs_fts) AS rank
+            FROM docs_fts f
+            JOIN docs d ON d.doc_id = f.doc_id
+            WHERE docs_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+            """,
+            (fts_q, int(limit)),
+        ).fetchall()
+        return [
+            {"doc_id": r[0], "source": r[1], "title": r[2], "body": r[3], "bm25": float(r[4])}
+            for r in rows
+        ]
+
+    def query_triples(
+        self,
+        subj: Optional[str] = None,
+        pred: Optional[str] = None,
+        obj: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Tuple[str, str, str, str]]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if subj is not None:
+            clauses.append("subj = ?")
+            params.append(subj.lower())
+        if pred is not None:
+            clauses.append("pred = ?")
+            params.append(pred.lower())
+        if obj is not None:
+            clauses.append("obj = ?")
+            params.append(obj.lower())
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(int(limit))
+        return list(
+            self.conn.execute(
+                f"SELECT subj, pred, obj, source FROM triples {where} LIMIT ?",
+                params,
+            ).fetchall()
+        )
+
+    def multihop_path(
+        self, start: str, target: str, max_hops: int = 3
+    ) -> Optional[List[Tuple[str, str, str]]]:
+        """Exact BFS multi-hop path over SPO triples with provenance."""
+        s0, tgt = start.lower(), target.lower()
+        if s0 == tgt:
+            return []
+        frontier: List[Tuple[str, List[Tuple[str, str, str]]]] = [(s0, [])]
+        visited = {s0}
+        for _ in range(max_hops):
+            nxt_frontier: List[Tuple[str, List[Tuple[str, str, str]]]] = []
+            for cur, path in frontier:
+                for s, p, o, _ in self.query_triples(subj=cur, limit=64):
+                    new_path = path + [(s, p, o)]
+                    if o == tgt:
+                        return new_path
+                    if o not in visited:
+                        visited.add(o)
+                        nxt_frontier.append((o, new_path))
+            frontier = nxt_frontier
+            if not frontier:
+                break
+        return None
+
+    def close(self) -> None:
+        self.conn.close()
+
+
+# ---------------------------------------------------------------------------
+# PRO-LONG / Meta-Harness Raw Execution Trace Ledger
+# ---------------------------------------------------------------------------
+
+
+class RawTraceLedger:
+    """Append-only raw execution & failure trace store (never lossy summaries)."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+
+    def record(self, event: Dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        row = {"ts": round(time.time(), 4), **event}
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, default=str) + "\n")
+
+    def query(
+        self,
+        *,
+        domain: Optional[str] = None,
+        status: Optional[str] = None,
+        substring: Optional[str] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        if not self.path.is_file():
+            return []
+        hits: List[Dict[str, Any]] = []
+        sub_low = substring.lower() if substring else None
+        with self.path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                if sub_low and sub_low not in line.lower():
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if domain is not None and obj.get("domain") != domain:
+                    continue
+                if status is not None and obj.get("status") != status:
+                    continue
+                hits.append(obj)
+                if len(hits) >= limit:
+                    break
+        return hits
+
+
+# ---------------------------------------------------------------------------
+# JitRL (ICML 2026): Closed-Form Non-Parametric Advantage Reweighting
+# ---------------------------------------------------------------------------
+
+
+class JitRLAdvantageTable:
+    """Closed-form KL-constrained test-time policy optimization (0 gradients).
+
+    Implements z'(s, a) = z(s, a) + beta * A_hat(s, a), where A_hat(s, a) is the
+    retrieved return relative to the state-cluster baseline return V_hat(s).
+    """
+
+    def __init__(self, beta: float = 1.5, optimism: float = 0.15) -> None:
+        self.beta = float(beta)
+        self.optimism = float(optimism)
+        # state_key -> action_key -> [sum_return, count]
+        self._stats: Dict[str, Dict[str, List[float]]] = defaultdict(dict)
+
+    def observe(self, state_key: str, action_key: str, ret: float) -> None:
+        bucket = self._stats[state_key].get(action_key)
+        if bucket is None:
+            self._stats[state_key][action_key] = [float(ret), 1.0]
+        else:
+            bucket[0] += float(ret)
+            bucket[1] += 1.0
+
+    def advantage(self, state_key: str, action_key: str) -> float:
+        actions = self._stats.get(state_key)
+        if not actions:
+            return self.optimism
+        tot_r = sum(v[0] for v in actions.values())
+        tot_n = sum(v[1] for v in actions.values())
+        baseline = tot_r / tot_n if tot_n > 0 else 0.0
+        bucket = actions.get(action_key)
+        if bucket is None:
+            return self.optimism
+        q_val = bucket[0] / bucket[1]
+        return q_val - baseline
+
+    def rerank(
+        self,
+        state_key: str,
+        candidates: Sequence[Tuple[str, float]],
+    ) -> List[Tuple[str, float]]:
+        """Return candidates sorted by updated logit z' = z + beta * A_hat."""
+        scored = [
+            (act, float(z) + self.beta * self.advantage(state_key, act))
+            for act, z in candidates
+        ]
+        scored.sort(key=lambda kv: (-kv[1], kv[0]))
+        return scored
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "beta": self.beta,
+            "optimism": self.optimism,
+            "stats": {sk: dict(av) for sk, av in self._stats.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "JitRLAdvantageTable":
+        inst = cls(beta=float(data.get("beta", 1.5)), optimism=float(data.get("optimism", 0.15)))
+        for sk, av in data.get("stats", {}).items():
+            for ak, pair in av.items():
+                if isinstance(pair, list) and len(pair) == 2:
+                    inst._stats[str(sk)][str(ak)] = [float(pair[0]), float(pair[1])]
+        return inst
+
+
+# ---------------------------------------------------------------------------
+# Gentner Structure-Mapping Engine (SME) — Zero-Weight Relational Analogy
+# ---------------------------------------------------------------------------
+
+
+class StructureMappingEngine:
+    """Highest-order relational subgraph alignment between base & target graphs.
+
+    Given base relational assertions (e.g. from physics, math proofs, or a prior
+    bug-fix commit) and target assertions, aligns identical relational predicates
+    with consistent 1-to-1 entity bindings (systematicity weights higher-order
+    relations exponentially) and produces candidate analogical inferences.
+    """
+
+    @staticmethod
+    def _is_expr(x: Any) -> bool:
+        return isinstance(x, tuple) and len(x) >= 2 and isinstance(x[0], str)
+
+    @classmethod
+    def _order(cls, expr: Any) -> int:
+        if not cls._is_expr(expr):
+            return 0
+        return 1 + max((cls._order(a) for a in expr[1:]), default=0)
+
+    @classmethod
+    def _match_expr(
+        cls, base: Any, target: Any, mapping: Dict[str, str]
+    ) -> Optional[Tuple[Dict[str, str], float]]:
+        if cls._is_expr(base) and cls._is_expr(target):
+            if base[0] != target[0] or len(base) != len(target):
+                return None
+            cur = dict(mapping)
+            score = float(2 ** cls._order(base))
+            for ba, ta in zip(base[1:], target[1:]):
+                res = cls._match_expr(ba, ta, cur)
+                if res is None:
+                    return None
+                cur, sub_s = res
+                score += sub_s
+            return cur, score
+        if isinstance(base, str) and isinstance(target, str):
+            existing = mapping.get(base)
+            if existing is not None:
+                return (mapping, 0.5) if existing == target else None
+            # Enforce 1-to-1 injectivity
+            if target in mapping.values():
+                return None
+            cur = dict(mapping)
+            cur[base] = target
+            return cur, 1.0 if base == target else 0.5
+        return (mapping, 0.25) if base == target else None
+
+    @classmethod
+    def _substitute(cls, expr: Any, mapping: Dict[str, str]) -> Any:
+        if cls._is_expr(expr):
+            return (expr[0],) + tuple(cls._substitute(a, mapping) for a in expr[1:])
+        if isinstance(expr, str):
+            return mapping.get(expr, f"?{expr}")
+        return expr
+
+    @classmethod
+    def align(
+        cls,
+        base_graph: Sequence[Tuple[Any, ...]],
+        target_graph: Sequence[Tuple[Any, ...]],
+    ) -> Dict[str, Any]:
+        """Align `base_graph` onto `target_graph` and project unmapped inferences."""
+        # Collect local match hypotheses sorted by relational order (systematicity)
+        hyps: List[Tuple[float, int, int, Dict[str, str]]] = []
+        for bi, be in enumerate(base_graph):
+            for ti, te in enumerate(target_graph):
+                m = cls._match_expr(be, te, {})
+                if m is not None:
+                    bmap, sc = m
+                    hyps.append((sc, bi, ti, bmap))
+        hyps.sort(key=lambda h: -h[0])
+        if not hyps:
+            return {"score": 0.0, "mapping": {}, "matched_pairs": [], "inferences": []}
+
+        # Greedy best-seed consistent merge (fast polynomial global interpretation)
+        best_score = 0.0
+        best_map: Dict[str, str] = {}
+        best_pairs: List[Tuple[int, int]] = []
+        for seed in hyps[:16]:
+            sc, bi0, ti0, cur_map = seed[0], seed[1], seed[2], dict(seed[3])
+            used_b, used_t = {bi0}, {ti0}
+            pairs = [(bi0, ti0)]
+            for h_sc, bi, ti, h_map in hyps:
+                if bi in used_b or ti in used_t:
+                    continue
+                # Check 1-to-1 consistency
+                conflict = False
+                inv_cur = {v: k for k, v in cur_map.items()}
+                for bk, tv in h_map.items():
+                    if bk in cur_map and cur_map[bk] != tv:
+                        conflict = True
+                        break
+                    if tv in inv_cur and inv_cur[tv] != bk:
+                        conflict = True
+                        break
+                if conflict:
+                    continue
+                cur_map.update(h_map)
+                used_b.add(bi)
+                used_t.add(ti)
+                pairs.append((bi, ti))
+                sc += h_sc
+            if sc > best_score:
+                best_score = sc
+                best_map = cur_map
+                best_pairs = pairs
+
+        matched_b = {bi for bi, _ in best_pairs}
+        target_set = set(target_graph)
+        inferences: List[Any] = []
+        for bi, be in enumerate(base_graph):
+            if bi in matched_b:
+                continue
+            proj = cls._substitute(be, best_map)
+            # Only project inferences whose arguments are grounded in the aligned mapping
+            if proj not in target_set and "?" not in repr(proj):
+                inferences.append(proj)
+        return {
+            "score": round(best_score, 3),
+            "mapping": best_map,
+            "matched_pairs": best_pairs,
+            "inferences": inferences,
+        }

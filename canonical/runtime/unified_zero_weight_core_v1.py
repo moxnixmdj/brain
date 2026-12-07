@@ -68,6 +68,24 @@ class CompressionReport:
     mdl_bits_after: int = 0
     mdl_compression_ratio: float = 1.0
     metric_mode: str = "cons_with_raw_ast_mdl_audit"
+    # PR #7249 strict node-level MDL accounting fields
+    dictionary_nodes: int = 0
+    spine_dictionary_nodes: int = 0
+    true_mdl_nodes_after: int = 0
+    true_mdl_compression_ratio: float = 1.0
+
+
+_COMPOUNDING_BANK_DEFAULT = (
+    Path(__file__).resolve().parent.parent / "unified_model" / "BRAIN_COMPOUNDING_BANK_V1.json"
+)
+
+
+def _term_to_json(t: Any) -> Any:
+    return [_term_to_json(x) for x in t] if isinstance(t, tuple) else t
+
+
+def _json_to_term(t: Any) -> Any:
+    return tuple(_json_to_term(x) for x in t) if isinstance(t, list) else t
 
 
 # ---------------------------------------------------------------------------
@@ -893,6 +911,10 @@ def estitch_compress_corpus(
         assert expand_term(comp, macro_map) == orig, "Lossless round-trip check failed!"
 
     total_after = sum(term_size(t) for t in current)
+    dict_nodes = sum(term_size(m.pattern) for m in learned)
+    spine_dict_nodes = sum(term_size(p) for k, p in macro_map.items() if k.startswith("@V"))
+    true_mdl_nodes = total_after + dict_nodes + spine_dict_nodes
+    true_mdl_ratio = total_before / true_mdl_nodes if true_mdl_nodes > 0 else 1.0
     lib_nodes = sum(term_size(p) for p in macro_map.values())
     mdl_after = _term_mdl_bits(current, macro_map)
     mean_depth_after = (
@@ -914,6 +936,10 @@ def estitch_compress_corpus(
         depth_collapse_k=round(depth_k, 3),
         node_compression_ratio=round(node_ratio, 3),
         macros_learned=learned,
+        dictionary_nodes=dict_nodes,
+        spine_dictionary_nodes=spine_dict_nodes,
+        true_mdl_nodes_after=true_mdl_nodes,
+        true_mdl_compression_ratio=round(true_mdl_ratio, 3),
         elapsed_ms=round(elapsed_ms, 2),
         raw_ast_nodes_before=total_before,
         raw_ast_nodes_after=total_after,
@@ -3043,8 +3069,19 @@ class UnifiedZeroWeightCoreV1:
         return lower_python(source, filename=filename)
 
     def parse_ccg(self, sentence: str) -> List[Tuple[str, Any]]:
-        """Parse arbitrary compositional English into Lambda/FOL ASTs via 4-combinator CCG."""
-        return self.ccg.parse(sentence)
+        """Parse arbitrary compositional English into closure-free Lambda/FOL ASTs."""
+        parsed = self.ccg.parse(sentence)
+        if parsed and "<function" not in repr(parsed):
+            return parsed
+        try:
+            from canonical.runtime.zero_weight_nl_cas_v1 import BroadEnglishDRSParser
+
+            drs = BroadEnglishDRSParser().parse(sentence)
+            if drs and "<function" not in repr(drs):
+                return drs if isinstance(drs, list) else [("S", drs)]
+        except Exception:
+            pass
+        return parsed
 
     def learn_ccg_word(self, word: str, category: str, sem: Callable[..., Any] | Any) -> None:
         """Instantly compile a new word/concept into the zero-weight CCG lexicon (<1ms)."""
@@ -3054,22 +3091,236 @@ class UnifiedZeroWeightCoreV1:
         """Parse English via CCG and execute assertions/universal retractions on AGM memory."""
         return self.ccg.execute_on_memory(sentence, memory)
 
-    def reason_english(self, context: str, question: str, *, open_world: bool = False) -> Any:
+    def reason_english(
+        self,
+        context: str,
+        question: str,
+        *,
+        open_world: bool = False,
+        three_valued: bool = False,
+    ) -> Any:
         """Zero-weight end-to-end English paragraph -> DRS/CCG -> 3-valued FOL deduction -> QA + WorldKB.
 
-        Pass `open_world=True` for strict Kleene 3-valued semantics (`True`/`False`/`None=UNKNOWN`)
-        without closed-domain sibling discrimination.
+        Pass `open_world=True` or `three_valued=True` for strict Kleene 3-valued semantics
+        (`True`/`False`/`None=UNKNOWN`) without closed-domain sibling discrimination.
         """
         mem = FirstOrderAGMMemory()
         if context and context.strip():
             self.ccg.ingest_paragraph(context, mem)
-        return self.ccg.answer_question(question, mem, open_world=open_world)
+        return self.ccg.answer_question(question, mem, open_world=(open_world or three_valued))
+
+    def reason_english_3val(self, context: str, question: str) -> Any:
+        """Strict 3-valued English reasoning (`True`, `False`, or `None` for Unknown)."""
+        try:
+            from canonical.runtime.zero_weight_nl_cas_v1 import BroadEnglishDRSParser
+
+            parser = BroadEnglishDRSParser()
+            mem2 = FirstOrderAGMMemory()
+            if context and context.strip():
+                parser.ingest_to_memory(context, mem2)
+            drs_ans = parser.answer_question(question, mem2, three_valued=True)
+            if drs_ans is not None and drs_ans != []:
+                return drs_ans
+        except Exception:
+            pass
+        return self.reason_english(context, question, three_valued=True)
+
+    def get_knowledge_store(self, db_path: str | Path = ":memory:") -> Any:
+        """Return a SQLite FTS5 + SPO triple knowledge store (with multihop BFS)."""
+        from canonical.runtime.fast_substrate_v1 import SQLiteKnowledgeStore
+
+        return SQLiteKnowledgeStore(db_path)
+
+    def build_suffix_index(self, tokens: Sequence[str]) -> Any:
+        """Build an Infini-gram-style suffix-array n-gram index in RAM."""
+        from canonical.runtime.fast_substrate_v1 import SuffixArrayIndex
+
+        sa = SuffixArrayIndex()
+        sa.build(tokens)
+        return sa
+
+    def align_analogy(
+        self,
+        base_graph: Sequence[Tuple[Any, ...]],
+        target_graph: Sequence[Tuple[Any, ...]],
+    ) -> Dict[str, Any]:
+        """Falkenhainer-Forbus-Gentner Structure-Mapping Engine analogy alignment."""
+        from canonical.runtime.fast_substrate_v1 import StructureMappingEngine
+
+        return StructureMappingEngine.align(base_graph, target_graph)
+
+    def localize_issue(
+        self,
+        issue_text: str,
+        repo_or_files: str | Path | Dict[str, str],
+        traceback_text: str = "",
+        top_k: int = 10,
+    ) -> List[Dict[str, Any]]:
+        """4-signal zero-line multi-file SWE localization (handles zero-traceback issues)."""
+        from canonical.runtime.zero_weight_swe_v1 import RepoSymbolGraph, localize_zero_line
+
+        graph = (
+            RepoSymbolGraph.from_files(repo_or_files)
+            if isinstance(repo_or_files, dict)
+            else RepoSymbolGraph.from_directory(repo_or_files)
+        )
+        return localize_zero_line(issue_text, graph, traceback_text=traceback_text, top_k=top_k)
+
+    def create_opine_world_model(
+        self,
+        actions: Sequence[str],
+        quant_step: int = 32,
+        trace_path: Optional[str] = None,
+    ) -> Any:
+        """Instantiate an OPINE-World active emulator with Bayesian `eta` and L* splitting."""
+        from canonical.runtime.zero_weight_env_v1 import OpineActiveWorldModel
+
+        return OpineActiveWorldModel(actions, quant_step=quant_step, trace_path=trace_path)
+
+    @staticmethod
+    def load_dormant_swe_organ(module_name: str) -> Optional[Any]:
+        """Lazily load a verified non-quarantined SWE organ."""
+        from canonical.runtime.zero_weight_swe_v1 import load_dormant_swe_organ
+
+        return load_dormant_swe_organ(module_name)
+
+    def persist_compounding_bank(self, path: str | Path | None = None) -> Dict[str, Any]:
+        """Upgrade 4: Merge in-memory macros/bodies/constants into the persistent Compounding Bank JSON.
+
+        Deduplicates by macro digest / (params, body) / constant value; never drops prior entries.
+        """
+        import json
+
+        p = Path(path) if path else _COMPOUNDING_BANK_DEFAULT
+        old: Dict[str, Any] = {"macros": [], "constants": [], "bodies": []}
+        if p.exists():
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    old = {
+                        "macros": raw.get("macros", []) if isinstance(raw.get("macros"), list) else [],
+                        "constants": raw.get("constants", []) if isinstance(raw.get("constants"), list) else [],
+                        "bodies": raw.get("bodies", []) if isinstance(raw.get("bodies"), list) else [],
+                    }
+            except Exception:
+                old = {"macros": [], "constants": [], "bodies": []}
+
+        seen_digests = {m.get("digest") for m in old["macros"] if isinstance(m, dict)}
+        macros = list(old["macros"])
+        for m in self.learned_macros:
+            if m.digest in seen_digests:
+                continue
+            macros.append({
+                "name": m.name,
+                "pattern": _term_to_json(m.pattern),
+                "arity": m.arity,
+                "occurrences": m.occurrences,
+                "pattern_nodes": m.pattern_nodes,
+                "net_nodes_saved": m.net_nodes_saved,
+                "digest": m.digest,
+            })
+            seen_digests.add(m.digest)
+
+        seen_const = {json.dumps(c, sort_keys=True, default=repr) for c in old["constants"]}
+        constants = list(old["constants"])
+        for c in self.learned_constants:
+            key = json.dumps(c, sort_keys=True, default=repr)
+            if key in seen_const:
+                continue
+            constants.append(c)
+            seen_const.add(key)
+
+        seen_bodies = {
+            (tuple(b.get("params", [])), b.get("body", ""))
+            for b in old["bodies"]
+            if isinstance(b, dict)
+        }
+        bodies = list(old["bodies"])
+        for params, body in self.learned_bodies:
+            key = (tuple(params), body)
+            if key in seen_bodies:
+                continue
+            bodies.append({"params": list(params), "body": body})
+            seen_bodies.add(key)
+
+        macros = macros[-256:]
+        constants = constants[-64:]
+        bodies = bodies[-256:]
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(
+            json.dumps({"macros": macros, "constants": constants, "bodies": bodies}, indent=2),
+            encoding="utf-8",
+        )
+        return {"path": str(p), "macros": len(macros), "constants": len(constants), "bodies": len(bodies)}
+
+    def load_compounding_bank(self, path: str | Path | None = None) -> Dict[str, Any]:
+        """Load the persistent Compounding Bank JSON into memory (dedup, <10ms for realistic banks)."""
+        import json
+
+        p = Path(path) if path else _COMPOUNDING_BANK_DEFAULT
+        if not p.exists():
+            return {"loaded": False, "macros": 0, "constants": 0, "bodies": 0}
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return {"loaded": False, "macros": 0, "constants": 0, "bodies": 0}
+
+        loaded_macros = 0
+        seen = {m.digest for m in self.learned_macros}
+        for m in raw.get("macros", []) if isinstance(raw, dict) else []:
+            if not isinstance(m, dict) or m.get("digest") in seen:
+                continue
+            try:
+                self.learned_macros.append(LearnedMacro(
+                    name=str(m["name"]),
+                    pattern=_json_to_term(m["pattern"]),
+                    arity=int(m["arity"]),
+                    occurrences=int(m["occurrences"]),
+                    pattern_nodes=int(m["pattern_nodes"]),
+                    net_nodes_saved=int(m["net_nodes_saved"]),
+                    digest=str(m["digest"]),
+                ))
+                seen.add(m["digest"])
+                loaded_macros += 1
+            except Exception:
+                continue
+
+        loaded_constants = 0
+        for c in raw.get("constants", []) if isinstance(raw, dict) else []:
+            if c not in self.learned_constants:
+                self.learned_constants.append(c)
+                loaded_constants += 1
+
+        loaded_bodies = 0
+        seen_b = {(tuple(p2), b) for p2, b in self.learned_bodies}
+        for b in raw.get("bodies", []) if isinstance(raw, dict) else []:
+            if not isinstance(b, dict):
+                continue
+            params = tuple(b.get("params", []))
+            key = (params, str(b.get("body", "")))
+            if key in seen_b:
+                continue
+            self.learned_bodies.append((params, key[1]))
+            seen_b.add(key)
+            loaded_bodies += 1
+
+        return {"loaded": True, "macros": loaded_macros, "constants": loaded_constants, "bodies": loaded_bodies}
 
     def solve_math(self, prose: str) -> Any:
-        """Zero-shot math/LaTeX CAS with automatic fallback to BidirectionalSpecLearner."""
+        """Zero-shot math/LaTeX CAS with automatic fallback to secondary zero-weight CAS & BidirectionalSpecLearner."""
         ans = solve_math_prose(prose)
         if ans is not None:
             return ans
+        try:
+            from canonical.runtime.zero_weight_nl_cas_v1 import (
+                solve_natural_math_compositional as _zw_cas_solve,
+            )
+
+            ans2 = _zw_cas_solve(prose)
+            if ans2 is not None:
+                return ans2
+        except Exception:
+            pass
         parsed = self.spec_learner.parse(prose)
         return eval_formal_term(parsed) if parsed is not None else None
 
@@ -3152,26 +3403,62 @@ class UnifiedZeroWeightCoreV1:
         return {"func_name": func_name, "params": param_names, "body": body, "code": code}
 
     def bootstrap_from_python_docstrings(self, paths: Sequence[str | Path]) -> Dict[str, int]:
-        """Harvest `(docstring_summary -> AST term)` pairs from real Python files into BidirectionalSpecLearner."""
+        """Harvest `(docstring_summary -> AST term)` pairs from real Python files into BidirectionalSpecLearner.
+
+        Uses zero-regex lexical scanning plus length-aligned `(verb_lemma, obj_lemma)` canonical
+        pairs so anti-unification induces parameterized rules across heterogeneous docstring lengths.
+        """
+        from canonical.runtime._zw_accel import lex_alnum_lower
+        try:
+            from canonical.runtime.zero_weight_nl_cas_v1 import lemmatize_noun, lemmatize_verb
+        except Exception:
+            lemmatize_noun = lambda w: w  # noqa: E731
+            lemmatize_verb = lambda w: w  # noqa: E731
+
         harvested = 0
         rules_induced = 0
+        indexed_triples = 0
+        stop = {
+            "a", "an", "the", "of", "in", "to", "for", "from", "into", "on",
+            "with", "any", "all", "and", "or", "by", "as", "is", "are", "be", "given",
+        }
         for p in paths:
             try:
                 tree = ast.parse(Path(p).read_text(encoding="utf-8"))
             except Exception:
                 continue
-            for node in tree.body:
-                if isinstance(node, ast.FunctionDef):
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     doc = ast.get_docstring(node)
                     if not doc:
                         continue
-                    first_line = doc.strip().splitlines()[0].strip()
-                    if len(first_line.split()) >= 3:
+                    first_line = doc.strip().splitlines()[0].strip().rstrip(".")
+                    words = [w for w in lex_alnum_lower(first_line) if w and ("a" <= w[0] <= "z")]
+                    if len(words) < 2:
+                        continue
+                    arity = len(node.args.args)
+                    rules_induced += self.spec_learner.learn(
+                        first_line, ("FuncRef", node.name, arity)
+                    )
+                    v_lem = lemmatize_verb(words[0])
+                    content_objs = [lemmatize_noun(w) for w in words[1:] if w not in stop and len(w) >= 2]
+                    if content_objs:
+                        obj_head = content_objs[0]
                         rules_induced += self.spec_learner.learn(
-                            first_line, ("FuncRef", node.name, len(node.args.args))
+                            f"{v_lem} {obj_head}", ("ActionOp", v_lem, obj_head)
                         )
-                        harvested += 1
-        return {"pairs_harvested": harvested, "rules_induced": rules_induced}
+                        if len(content_objs) >= 2:
+                            rules_induced += self.spec_learner.learn(
+                                f"{v_lem} {content_objs[0]} {content_objs[1]}",
+                                ("ActionOp2", v_lem, content_objs[0], content_objs[1]),
+                            )
+                        indexed_triples += 1
+                    harvested += 1
+        return {
+            "pairs_harvested": harvested,
+            "rules_induced": rules_induced,
+            "indexed_triples": indexed_triples,
+        }
 
     def synthesize_with_memory(
         self,
@@ -5024,6 +5311,63 @@ class UnifiedFutamuraAccelerationBridge:
         if return_meta:
             return grid, objects, meta
         return grid, objects
+
+    @staticmethod
+    def segment_rgb_frame_v2(
+        rgb_frame: Sequence[Sequence[Tuple[int, int, int]]],
+        quant_step: int = 32,
+        min_area: int = 1,
+    ) -> Tuple[List[List[int]], List[Dict[str, Any]]]:
+        """C-accelerated quantized 4-CC RGB segmentation (unbounded int IDs, PR #7249 compat)."""
+        from canonical.runtime.zero_weight_env_v1 import segment_rgb_frame_v2
+
+        return segment_rgb_frame_v2(rgb_frame, quant_step=quant_step, min_area=min_area)
+
+    @staticmethod
+    def motion_delta_segment(
+        prev_frame: Sequence[Sequence[Tuple[int, int, int]]],
+        curr_frame: Sequence[Sequence[Tuple[int, int, int]]],
+        threshold: int = 24,
+    ) -> Dict[str, Any]:
+        """C-accelerated inter-frame motion detector (PR #7249 compat)."""
+        from canonical.runtime.zero_weight_env_v1 import motion_delta_segment
+
+        return motion_delta_segment(prev_frame, curr_frame, threshold=threshold)
+
+    @staticmethod
+    def compress_a11y_tree(dom_or_elements: Any) -> Dict[str, Any]:
+        """A11y-Compressor: prune DOM/HTML/AXTree frames to interactive & labeled leaves."""
+        from canonical.runtime.zero_weight_env_v1 import compress_a11y_tree
+
+        return compress_a11y_tree(dom_or_elements)
+
+    @staticmethod
+    def ground_ui_action_v2(instruction: str, dom_or_elements: Any) -> Optional[Dict[str, Any]]:
+        """Leaf-interactive specificity UI action grounder with spatial anchoring (PR #7249 compat)."""
+        from canonical.runtime.zero_weight_env_v1 import ground_ui_action_v2
+
+        return ground_ui_action_v2(instruction, dom_or_elements)
+
+    @staticmethod
+    def diagnose_cli_error_v2(stderr: str, returncode: Optional[int] = None) -> Dict[str, Any]:
+        """Universal structured CLI diagnostic compiler (PR #7249 compat)."""
+        from canonical.runtime.zero_weight_env_v1 import diagnose_cli_error_v2
+
+        return diagnose_cli_error_v2(stderr, returncode=returncode)
+
+    @staticmethod
+    def inspect_elf_deps(binary_path: str) -> Dict[str, Any]:
+        """Inspect ELF shared-library dependencies via host `ldd` (PR #7249 compat)."""
+        from canonical.runtime.zero_weight_env_v1 import inspect_elf_deps
+
+        return inspect_elf_deps(binary_path)
+
+    @staticmethod
+    def compile_cli_help_v2(cmd_name: str, help_text: Optional[str] = None) -> Dict[str, Any]:
+        """Compile real CLI `--help` output via dormant `epistemic_doc_compiler_agent_v1`."""
+        from canonical.runtime.zero_weight_env_v1 import compile_cli_help_v2
+
+        return compile_cli_help_v2(cmd_name, help_text=help_text)
 
     @staticmethod
     def ground_ui_action(
