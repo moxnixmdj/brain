@@ -3447,16 +3447,18 @@ class UnifiedZeroWeightCoreV1:
         return lower_python(source, filename=filename)
 
     def parse_ccg(self, sentence: str) -> List[Tuple[str, Any]]:
-        """Parse arbitrary compositional English into closure-free Lambda/FOL ASTs."""
+        """Parse arbitrary compositional English into closure-free Lambda/FOL ASTs (native `_zw_nl_drs`, 0 regex)."""
         parsed = self.ccg.parse(sentence)
         if parsed and "<function" not in repr(parsed):
             return parsed
         try:
-            from canonical.runtime.zero_weight_nl_cas_v1 import BroadEnglishDRSParser
+            from canonical.runtime._zw_nl_drs import ingest_paragraph_drs
 
-            drs = BroadEnglishDRSParser().parse(sentence)
-            if drs and "<function" not in repr(drs):
-                return drs if isinstance(drs, list) else [("S", drs)]
+            mem_tmp = FirstOrderAGMMemory()
+            ingest_paragraph_drs(sentence, mem_tmp, self.ccg)
+            facts = sorted(mem_tmp.facts)
+            if facts:
+                return [("S", f) for f in facts]
         except Exception:
             pass
         return parsed
@@ -3488,15 +3490,14 @@ class UnifiedZeroWeightCoreV1:
         return self.ccg.answer_question(question, mem, open_world=(open_world or three_valued))
 
     def reason_english_3val(self, context: str, question: str) -> Any:
-        """Strict 3-valued English reasoning (`True`, `False`, or `None` for Unknown)."""
+        """Strict 3-valued English reasoning (`True`, `False`, or `None` for Unknown) via native `_zw_nl_drs`."""
         try:
-            from canonical.runtime.zero_weight_nl_cas_v1 import BroadEnglishDRSParser
+            from canonical.runtime._zw_nl_drs import answer_question_drs, ingest_paragraph_drs
 
-            parser = BroadEnglishDRSParser()
             mem2 = FirstOrderAGMMemory()
             if context and context.strip():
-                parser.ingest_to_memory(context, mem2)
-            drs_ans = parser.answer_question(question, mem2, three_valued=True)
+                ingest_paragraph_drs(context, mem2, self.ccg)
+            drs_ans = answer_question_drs(question, mem2, open_world=True)
             if drs_ans is not None and drs_ans != []:
                 return drs_ans
         except Exception:
@@ -3553,10 +3554,10 @@ class UnifiedZeroWeightCoreV1:
         quant_step: int = 32,
         trace_path: Optional[str] = None,
     ) -> Any:
-        """Instantiate an OPINE-World active emulator with Bayesian `eta` and L* splitting."""
-        from canonical.runtime.zero_weight_env_v1 import OpineActiveWorldModel
+        """Instantiate native zero-regex OPINE-World v4 + Kepler auditable active emulator."""
+        from canonical.runtime._zw_swe_terminal_ui import OpineActiveWorldModelNative
 
-        return OpineActiveWorldModel(actions, quant_step=quant_step, trace_path=trace_path)
+        return OpineActiveWorldModelNative(actions, quant_step=quant_step, trace_path=trace_path)
 
     @staticmethod
     def load_dormant_swe_organ(module_name: str) -> Optional[Any]:
@@ -3694,41 +3695,15 @@ class UnifiedZeroWeightCoreV1:
             return ans
         # Phase V3: Exact certified Q multivariate polynomial system routing
         try:
-            from canonical.runtime._zw_symbolic_math import (
-                _free_vars_sexpr,
-                _try_solve_prose_poly_system_q,
-                sym_parse,
-            )
+            from canonical.runtime._zw_symbolic_math import _try_solve_prose_poly_system_q
 
             sys_sols = _try_solve_prose_poly_system_q(prose)
             if sys_sols is not None:
                 return sys_sols
         except Exception:
-            _free_vars_sexpr = None  # type: ignore[assignment]
-            sym_parse = None  # type: ignore[assignment]
-        # Moxia trust-first gate on legacy #7249 fallback: never emit unverified integrals
-        # (prevents substring `derivative` inside `antiderivative` -> '0') or English-as-var monomials.
-        _low_p = prose.lower()
-        _is_def = " from " in _low_p and " to " in _low_p
-        _is_indef = (not _is_def) and any(k in _low_p for k in ("antiderivative", "indefinite integral", "integrate "))
-        if not _is_indef:
-            try:
-                from canonical.runtime.zero_weight_nl_cas_v1 import (
-                    solve_natural_math_compositional as _zw_cas_solve,
-                )
-
-                ans2 = _zw_cas_solve(prose)
-                if ans2 is not None:
-                    if isinstance(ans2, str) and _free_vars_sexpr is not None and sym_parse is not None:
-                        try:
-                            if len(_free_vars_sexpr(sym_parse(ans2))) >= 6:
-                                ans2 = None
-                        except Exception:
-                            pass
-                    if ans2 is not None:
-                        return ans2
-            except Exception:
-                pass
+            pass
+        # Phase AG1: All #7249 legacy `zero_weight_nl_cas_v1` algebraic primitives now run natively
+        # inside zero-regex `_zw_symbolic_math.solve_math_prose_v2` (Moxia trust-first verified).
         parsed = self.spec_learner.parse(prose)
         return eval_formal_term(parsed) if parsed is not None else None
 
@@ -5582,6 +5557,20 @@ class UnifiedZeroWeightCoreV1:
                 added_rules += 1
         self._getafix_rules = existing_rules
 
+        # Phase AG4: Tokenize per-entity repair trajectories into lossless X-Tree hierarchical skills
+        from canonical.runtime._zw_swe_terminal_ui import induce_xtree_experience_skills
+
+        _ep_trajs: List[List[str]] = []
+        _by_ent_tr: Dict[str, List[str]] = {}
+        for _rec in records:
+            _ent_k = str(_rec.get("entity", "anon"))
+            _tok = f"{_rec.get('fault_kind', 'unk')}=>{_rec.get('repair_mode', 'none')}"
+            _by_ent_tr.setdefault(_ent_k, []).append(_tok)
+        for _seq in _by_ent_tr.values():
+            if _seq:
+                _ep_trajs.append(_seq)
+        _xtree = induce_xtree_experience_skills(_ep_trajs, max_merges=16, min_freq=2)
+
         tree = getattr(self, "_skill_discr_tree", None)
         return {
             "programs_seen": len(clean_programs),
@@ -5593,6 +5582,10 @@ class UnifiedZeroWeightCoreV1:
             "getafix_rules_mined": added_rules,
             "getafix_rules_total": len(existing_rules),
             "slp_compression_ratio": round(slp_ratio, 4),
+            "xtree_compression_ratio": float(_xtree["compression_ratio"]),
+            "xtree_macros": int(_xtree.get("dict_entries", 0)),
+            "xtree_depth": int(_xtree["max_hierarchy_depth"]),
+            "xtree_lossless": bool(_xtree["lossless"]),
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             "records": records,
             "weights": 0,

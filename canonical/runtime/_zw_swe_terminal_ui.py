@@ -10372,5 +10372,585 @@ def localize_zero_line_native(
     return out
 
 
+# ---------------------------------------------------------------------------
+# Phase AG1 + AG2: Native Zero-Regex `OpineActiveWorldModelNative`
+#   (Eliminates final `#7249` `zero_weight_env_v1` import + adds Kepler
+#    `arXiv:2610.00834` retrospective transition & conditional prediction checks
+#    and OPINE-World v4 `arXiv:2607.01531v4` Bayesian ontology error `eta`.)
+# ---------------------------------------------------------------------------
+
+class _OpineRuleStats:
+    __slots__ = ("outcomes",)
+
+    def __init__(self) -> None:
+        from collections import Counter as _Counter
+
+        self.outcomes: Dict[Any, int] = _Counter()
+
+    @property
+    def total(self) -> int:
+        return sum(self.outcomes.values())
+
+    def modal(self) -> Tuple[Any, int]:
+        if not self.outcomes:
+            return None, 0
+        best_k = None
+        best_v = -1
+        for k, v in self.outcomes.items():
+            if v > best_v:
+                best_k, best_v = k, v
+        return best_k, best_v
+
+    def surprise_prob(self) -> float:
+        """Laplace-smoothed Beta-Binomial contradiction probability (`U_type` / `U_row`)."""
+        n = self.total
+        if n == 0:
+            return 0.5
+        _, top_c = self.modal()
+        return (n - top_c + 0.5) / (n + 2.0)
+
+
+class OpineActiveWorldModelNative:
+    """Factored Executable Active World Model (OPINE-World v4 + Angluin L* + Kepler Audit).
+
+    Zero neural weights, `$0.00`, zero regex, zero `is_goal` oracle access:
+      - Automatic agent discovery via motion delta correlation.
+      - Object-type interaction laws `(target_color, latent_flags, action) -> (moved, dr, dc, won)`
+        with Bayesian ontology error `eta = 1 - (1 - U_type)(1 - U_row)`.
+      - Incremental Angluin L* latent-flag splitting (handles single & K-key conjunctions).
+      - Simulate-before-move A* planner prioritizing wins -> untested tiles -> high-`eta` doors -> unvisited.
+      - Kepler (`arXiv:2610.00834`) retrospective transition audit (`audit_retrospective_transitions`)
+        and pre-observation conditional prediction check (`verify_conditional_prediction`).
+    """
+
+    def __init__(
+        self,
+        actions: Sequence[str],
+        quant_step: int = 32,
+        trace_path: Optional[str] = None,
+        enable_lstar: bool = True,
+    ) -> None:
+        from collections import Counter as _Counter, defaultdict as _dd
+
+        self.actions = list(actions)
+        self.quant_step = quant_step
+        self.enable_lstar = enable_lstar
+        self.agent_color: Optional[Tuple[int, int, int]] = None
+        self.bg_color: Optional[Tuple[int, int, int]] = None
+        self.action_vecs: Dict[str, Any] = _dd(_Counter)
+        self.type_rules: Dict[Tuple[Tuple[int, int, int], Tuple[Tuple[str, bool], ...], str], _OpineRuleStats] = _dd(_OpineRuleStats)
+        self.row_rules: Dict[Tuple[int, int, Tuple[int, int, int], Tuple[Tuple[str, bool], ...], str], _OpineRuleStats] = _dd(_OpineRuleStats)
+        self.latent_flag_colors: List[Tuple[int, int, int]] = []
+        self.visited_colors: set[Tuple[int, int, int]] = set()
+        self.win_colors: set[Tuple[int, int, int]] = set()
+        self.history: List[Dict[str, Any]] = []
+        self.trace_path: Optional[Path] = Path(trace_path) if trace_path else None
+        self.visited_states: set[Tuple[int, int, Tuple[Tuple[str, bool], ...]]] = set()
+        self.tried_interactions: set[Tuple[int, int, str, Tuple[Tuple[str, bool], ...]]] = set()
+        self.latent_splits: int = 0
+        self._color_protos: List[Tuple[int, int, int]] = []
+        self._color_cache: Dict[Tuple[int, int, int], Tuple[int, int, int]] = {}
+        # Kepler conditional prediction check ledger
+        self.conditional_checks: int = 0
+        self.conditional_hits: int = 0
+        self.conditional_known_checks: int = 0
+        self.conditional_known_hits: int = 0
+
+    def _append_trace(self, rec: Dict[str, Any]) -> None:
+        if self.trace_path is None:
+            return
+        import json as _json
+
+        try:
+            self.trace_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.trace_path.open("a", encoding="utf-8") as fh:
+                fh.write(_json.dumps(rec, sort_keys=True) + "\n")
+        except Exception:
+            pass
+
+    def _assign_color_proto(self, rgb: Tuple[int, int, int]) -> Tuple[int, int, int]:
+        cached = self._color_cache.get(rgb)
+        if cached is not None:
+            return cached
+        tol = max(12, self.quant_step // 2)
+        r, g, b = rgb
+        best_p: Optional[Tuple[int, int, int]] = None
+        best_d = tol + 1
+        for p in self._color_protos:
+            d = max(abs(r - p[0]), abs(g - p[1]), abs(b - p[2]))
+            if d < best_d:
+                best_d = d
+                best_p = p
+        if best_p is None:
+            best_p = rgb
+            self._color_protos.append(rgb)
+        if len(self._color_cache) < 8192:
+            self._color_cache[rgb] = best_p
+        return best_p
+
+    def contradiction_count(self) -> int:
+        return sum(1 for st in self.type_rules.values() if len(st.outcomes) > 1)
+
+    def _quantize_grid(self, frame: Sequence[Sequence[Any]]) -> List[List[Tuple[int, int, int]]]:
+        grid: List[List[Tuple[int, int, int]]] = []
+        for row in frame:
+            qrow: List[Tuple[int, int, int]] = []
+            for px in row:
+                if isinstance(px, (tuple, list)) and len(px) >= 3:
+                    qrow.append(self._assign_color_proto((int(px[0]), int(px[1]), int(px[2]))))
+                else:
+                    v = int(px) if isinstance(px, int) else hash(px) & 0xFF
+                    qrow.append((v, v, v))
+            grid.append(qrow)
+        return grid
+
+    def _find_color_pos(self, qgrid: List[List[Tuple[int, int, int]]], color: Tuple[int, int, int]) -> Optional[Tuple[int, int]]:
+        pts = [(r, c) for r, row in enumerate(qgrid) for c, px in enumerate(row) if px == color]
+        if not pts:
+            return None
+        return (sum(r for r, _ in pts) // len(pts), sum(c for _, c in pts) // len(pts))
+
+    def _current_latent(
+        self,
+        qgrid: List[List[Tuple[int, int, int]]],
+        visited_cols: Optional[set[Tuple[int, int, int]]] = None,
+    ) -> Tuple[Tuple[str, bool], ...]:
+        vc = self.visited_colors if visited_cols is None else visited_cols
+        present = {px for row in qgrid for px in row}
+        return tuple(
+            (f"touched_{col[0]}_{col[1]}_{col[2]}", (col in vc) or (col not in present))
+            for col in sorted(self.latent_flag_colors)
+        )
+
+    def reset_episode(self) -> None:
+        self.visited_colors.clear()
+        self.visited_states.clear()
+        self.tried_interactions.clear()
+
+    def ontology_error_eta(
+        self,
+        target_color: Tuple[int, int, int],
+        latent: Tuple[Tuple[str, bool], ...],
+        action: str,
+        pos: Tuple[int, int],
+    ) -> float:
+        u_type = self.type_rules[(target_color, latent, action)].surprise_prob()
+        u_row = self.row_rules[(pos[0], pos[1], target_color, latent, action)].surprise_prob()
+        return round(1.0 - (1.0 - u_type) * (1.0 - u_row), 6)
+
+    def _detect_agent_from_diff(
+        self,
+        q0: List[List[Tuple[int, int, int]]],
+        q1: List[List[Tuple[int, int, int]]],
+        action: str,
+    ) -> None:
+        from collections import Counter as _Counter
+
+        h, w = len(q0), len(q0[0])
+        if self.bg_color is None:
+            self.bg_color = _Counter(px for row in q0 for px in row).most_common(1)[0][0]
+        if not any(q0[r][c] != q1[r][c] for r in range(h) for c in range(w)):
+            return
+        counts0 = _Counter(px for row in q0 for px in row)
+        counts1 = _Counter(px for row in q1 for px in row)
+        for col, n0 in counts0.items():
+            if col == self.bg_color or n0 > max(4, (h * w) // 12):
+                continue
+            if counts1.get(col, 0) == n0:
+                p0 = self._find_color_pos(q0, col)
+                p1 = self._find_color_pos(q1, col)
+                if p0 and p1 and p0 != p1:
+                    self.agent_color = col
+                    dr, dc = p1[0] - p0[0], p1[1] - p0[1]
+                    if abs(dr) + abs(dc) > 0:
+                        self.action_vecs[action][(dr, dc)] += 1
+                    return
+
+    def _try_lstar_latent_split(self, target_color: Tuple[int, int, int], action: str) -> bool:
+        from collections import defaultdict as _dd
+
+        relevant = [h for h in self.history if h["target_color"] == target_color and h["action"] == action]
+        moved = [h for h in relevant if h["moved"]]
+        blocked = [h for h in relevant if not h["moved"]]
+        if not moved or not blocked:
+            return False
+
+        def _flags_of(vis: set[Tuple[int, int, int]]) -> Tuple[Tuple[str, bool], ...]:
+            return tuple((f"touched_{c[0]}_{c[1]}_{c[2]}", c in vis) for c in sorted(self.latent_flag_colors))
+
+        by_class: Dict[Tuple[Tuple[str, bool], ...], List[Dict[str, Any]]] = _dd(list)
+        for h in self.history:
+            if h["target_color"] == target_color:
+                by_class[_flags_of(h["visited_before"])].append(h)
+        for cls_recs in by_class.values():
+            cm = [h for h in cls_recs if h["moved"]]
+            cb = [h for h in cls_recs if not h["moved"]]
+            if not cm or not cb:
+                continue
+            cls_cands = set().union(*(h["visited_before"] for h in cm))
+            for col in sorted(cls_cands):
+                if col in self.latent_flag_colors or col == self.bg_color or col == self.agent_color:
+                    continue
+                if all(col in h["visited_before"] for h in cm) and not any(col in h["visited_before"] for h in cb):
+                    self.latent_flag_colors.append(col)
+                    self.latent_splits += 1
+                    self._rebuild_rules_from_history()
+                    return True
+
+        cand_colors = set().union(*(h["visited_before"] for h in moved))
+        for col in sorted(cand_colors):
+            if col in self.latent_flag_colors or col == self.bg_color or col == self.agent_color:
+                continue
+            if all(col in h["visited_before"] for h in moved) and not any(col in h["visited_before"] for h in blocked):
+                self.latent_flag_colors.append(col)
+                self.latent_splits += 1
+                self._rebuild_rules_from_history()
+                return True
+
+        iso_rel = [h for h in self.history if h["target_color"] == target_color]
+        iso_m = [h for h in iso_rel if h["moved"]]
+        iso_b = [h for h in iso_rel if not h["moved"]]
+        if iso_m and iso_b:
+            iso_cands = set().union(*(h["visited_before"] for h in iso_m))
+            for col in sorted(iso_cands):
+                if col in self.latent_flag_colors or col == self.bg_color or col == self.agent_color:
+                    continue
+                if all(col in h["visited_before"] for h in iso_m) and not any(col in h["visited_before"] for h in iso_b):
+                    self.latent_flag_colors.append(col)
+                    self.latent_splits += 1
+                    self._rebuild_rules_from_history()
+                    return True
+            c_list = sorted(c for c in iso_cands if c not in self.latent_flag_colors and c != self.bg_color and c != self.agent_color)
+            for i_c in range(len(c_list)):
+                for j_c in range(i_c + 1, len(c_list)):
+                    ca, cb = c_list[i_c], c_list[j_c]
+                    if all(ca in h["visited_before"] and cb in h["visited_before"] for h in iso_m) and not any(
+                        ca in h["visited_before"] and cb in h["visited_before"] for h in iso_b
+                    ):
+                        self.latent_flag_colors.extend([ca, cb])
+                        self.latent_splits += 2
+                        self._rebuild_rules_from_history()
+                        return True
+        return False
+
+    def _rebuild_rules_from_history(self) -> None:
+        self.type_rules.clear()
+        self.row_rules.clear()
+        for h in self.history:
+            flags = tuple((f"touched_{c[0]}_{c[1]}_{c[2]}", c in h["visited_before"]) for c in sorted(self.latent_flag_colors))
+            outcome = (h["moved"], h["dr"], h["dc"], h["won"])
+            self.type_rules[(h["target_color"], flags, h["action"])].outcomes[outcome] += 1
+            self.row_rules[(h["pos"][0], h["pos"][1], h["target_color"], flags, h["action"])].outcomes[outcome] += 1
+
+    def _inferred_vec(self, action: str) -> Optional[Tuple[int, int]]:
+        if self.action_vecs[action]:
+            return self.action_vecs[action].most_common(1)[0][0]
+        return {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}.get(action.lower())
+
+    def predict_transition(self, frame: Sequence[Sequence[Any]], action: str) -> Dict[str, Any]:
+        """Non-mutating forward transition prediction for Kepler conditional checks."""
+        if self.agent_color is None:
+            return {"known": False, "moved": None, "dr": 0, "dc": 0, "won": False, "eta": 0.75}
+        q0 = self._quantize_grid(frame)
+        h, w = len(q0), len(q0[0])
+        p0 = self._find_color_pos(q0, self.agent_color)
+        vec = self._inferred_vec(action)
+        if p0 is None or vec is None:
+            return {"known": False, "moved": None, "dr": 0, "dc": 0, "won": False, "eta": 0.75}
+        tr, tc = p0[0] + vec[0], p0[1] + vec[1]
+        t_col = q0[tr][tc] if (0 <= tr < h and 0 <= tc < w) else (-1, -1, -1)
+        lat = self._current_latent(q0)
+        st = self.type_rules.get((t_col, lat, action))
+        if st is not None and st.total > 0:
+            (mv, dr, dc, wn), _ = st.modal()
+            return {
+                "known": True,
+                "moved": bool(mv),
+                "dr": int(dr),
+                "dc": int(dc),
+                "won": bool(wn),
+                "target_color": t_col,
+                "latent": lat,
+                "eta": self.ontology_error_eta(t_col, lat, action, p0),
+            }
+        passable, is_win, eta = self._predict_passable(t_col, lat, action)
+        known_iso = (t_col == (-1, -1, -1)) or any(
+            (t_col, lat, a2) in self.type_rules and self.type_rules[(t_col, lat, a2)].total > 0
+            for a2 in self.actions
+        )
+        return {
+            "known": known_iso,
+            "moved": bool(passable),
+            "dr": vec[0] if passable else 0,
+            "dc": vec[1] if passable else 0,
+            "won": bool(is_win),
+            "target_color": t_col,
+            "latent": lat,
+            "eta": round(float(eta), 6),
+        }
+
+    def audit_retrospective_transitions(self) -> Dict[str, Any]:
+        """Kepler (arXiv:2610.00834) retrospective transition audit: replay all observed transitions
+        against the current executable world model (`type_rules` + discovered `latent_flag_colors`)."""
+        total = len(self.history)
+        exact = 0
+        mismatches: List[Dict[str, Any]] = []
+        for idx, h in enumerate(self.history):
+            flags = tuple((f"touched_{c[0]}_{c[1]}_{c[2]}", c in h["visited_before"]) for c in sorted(self.latent_flag_colors))
+            st = self.type_rules.get((h["target_color"], flags, h["action"]))
+            actual = (h["moved"], h["dr"], h["dc"], h["won"])
+            pred = st.modal()[0] if (st is not None and st.total > 0) else None
+            if pred == actual:
+                exact += 1
+            else:
+                mismatches.append({"step": idx, "action": h["action"], "target_color": h["target_color"], "pred": pred, "actual": actual})
+        contradictions = self.contradiction_count()
+        return {
+            "total": total,
+            "exact_matches": exact,
+            "mismatches": len(mismatches),
+            "mismatch_samples": mismatches[:5],
+            "accuracy": round(exact / max(total, 1), 6) if total else 1.0,
+            "contradictions": contradictions,
+            "latent_splits": self.latent_splits,
+            "auditable_clean": (len(mismatches) == 0 and contradictions == 0),
+        }
+
+    def verify_conditional_prediction(
+        self,
+        prev_frame: Sequence[Sequence[Any]],
+        action: str,
+        next_frame: Sequence[Sequence[Any]],
+        reward: float = 0.0,
+        done: bool = False,
+    ) -> Dict[str, Any]:
+        """Kepler conditional prediction check: predict *before* observing, score against truth, then update."""
+        pred = self.predict_transition(prev_frame, action)
+        obs = self.observe(prev_frame, action, next_frame, reward=reward, done=done)
+        matched = bool(
+            obs.get("agent_found")
+            and pred.get("moved") is not None
+            and bool(pred["moved"]) == bool(obs.get("moved"))
+            and bool(pred["won"]) == bool(obs.get("won"))
+        )
+        self.conditional_checks += 1
+        if matched:
+            self.conditional_hits += 1
+        if pred.get("known"):
+            self.conditional_known_checks += 1
+            if matched:
+                self.conditional_known_hits += 1
+        return {
+            "predicted": pred,
+            "observed": obs,
+            "matched": matched,
+            "known_before": bool(pred.get("known")),
+            "known_accuracy": round(self.conditional_known_hits / max(self.conditional_known_checks, 1), 6)
+            if self.conditional_known_checks
+            else 1.0,
+        }
+
+    def observe(
+        self,
+        prev_frame: Sequence[Sequence[Any]],
+        action: str,
+        next_frame: Sequence[Sequence[Any]],
+        reward: float = 0.0,
+        done: bool = False,
+    ) -> Dict[str, Any]:
+        q0 = self._quantize_grid(prev_frame)
+        q1 = self._quantize_grid(next_frame)
+        h, w = len(q0), len(q0[0])
+        if self.agent_color is None:
+            self._detect_agent_from_diff(q0, q1, action)
+
+        p0 = self._find_color_pos(q0, self.agent_color) if self.agent_color is not None else None
+        p1 = self._find_color_pos(q1, self.agent_color) if self.agent_color is not None else None
+        visited_before = set(self.visited_colors)
+        latent = self._current_latent(q0, visited_before)
+
+        if p0 is None:
+            self._append_trace({"kind": "step", "action": action, "reward": reward, "done": done, "agent_found": False})
+            return {"eta": 0.5, "split": False, "agent_found": False}
+
+        moved = (p1 is not None and p1 != p0)
+        dr = (p1[0] - p0[0]) if moved and p1 else 0
+        dc = (p1[1] - p0[1]) if moved and p1 else 0
+        if moved:
+            self.action_vecs[action][(dr, dc)] += 1
+            target_r, target_c = p1[0], p1[1]
+        else:
+            vec = self._inferred_vec(action) or (0, 0)
+            target_r, target_c = p0[0] + vec[0], p0[1] + vec[1]
+
+        t_col = q0[target_r][target_c] if (0 <= target_r < h and 0 <= target_c < w) else (-1, -1, -1)
+        won = bool(reward > 0 or (done and reward >= 0 and moved))
+        if won and t_col != (-1, -1, -1) and t_col != self.bg_color:
+            self.win_colors.add(t_col)
+        if moved and t_col != self.bg_color and t_col != self.agent_color:
+            self.visited_colors.add(t_col)
+
+        self.visited_states.add((p0[0], p0[1], latent))
+        if p1 is not None:
+            self.visited_states.add((p1[0], p1[1], self._current_latent(q1)))
+        self.tried_interactions.add((p0[0], p0[1], action, latent))
+
+        outcome = (moved, dr, dc, won)
+        self.type_rules[(t_col, latent, action)].outcomes[outcome] += 1
+        self.row_rules[(p0[0], p0[1], t_col, latent, action)].outcomes[outcome] += 1
+
+        self.history.append({
+            "pos": p0, "action": action, "target_color": t_col,
+            "moved": moved, "dr": dr, "dc": dc, "won": won, "reward": reward,
+            "visited_before": visited_before,
+        })
+        self._append_trace({
+            "kind": "transition", "pos": list(p0), "action": action,
+            "t_col": list(t_col), "moved": moved, "won": won, "reward": reward,
+        })
+
+        split_happened = False
+        st = self.type_rules[(t_col, latent, action)]
+        if self.enable_lstar:
+            has_conflict = len(st.outcomes) > 1
+            if not has_conflict:
+                seen_mv = {
+                    mv for (tc, lat_k, _a), st2 in self.type_rules.items()
+                    if tc == t_col and lat_k == latent
+                    for (mv, _, _, _) in st2.outcomes
+                }
+                has_conflict = len(seen_mv) > 1
+            if has_conflict:
+                split_happened = self._try_lstar_latent_split(t_col, action)
+
+        eta = self.ontology_error_eta(t_col, self._current_latent(q0, visited_before), action, p0)
+        return {"eta": eta, "split": split_happened, "agent_found": True, "moved": moved, "won": won}
+
+    def _predict_passable(
+        self,
+        t_col: Tuple[int, int, int],
+        latent: Tuple[Tuple[str, bool], ...],
+        action: str,
+    ) -> Tuple[bool, bool, float]:
+        if t_col == (-1, -1, -1):
+            return False, False, 0.0
+        st = self.type_rules.get((t_col, latent, action))
+        if st is None or st.total == 0:
+            other_moved = other_blocked = 0
+            for a2 in self.actions:
+                st2 = self.type_rules.get((t_col, latent, a2))
+                if st2 and st2.total > 0:
+                    (mv, _, _, wn), cnt = st2.modal()
+                    if wn:
+                        return True, True, st2.surprise_prob()
+                    if mv:
+                        other_moved += cnt
+                    else:
+                        other_blocked += cnt
+            if other_blocked > other_moved and other_blocked >= 1:
+                return False, False, 0.25
+            return True, (t_col in self.win_colors), 0.75
+        (mv, _, _, wn), _ = st.modal()
+        return bool(mv), bool(wn or t_col in self.win_colors), st.surprise_prob()
+
+    def choose_action(self, frame: Sequence[Sequence[Any]], max_plan_nodes: int = 1200) -> str:
+        import heapq as _heapq
+        from collections import Counter as _Counter
+
+        qgrid = self._quantize_grid(frame)
+        h, w = len(qgrid), len(qgrid[0])
+        if self.agent_color is None:
+            tried_actions = _Counter(rec["action"] for rec in self.history)
+            for a in self.actions:
+                if tried_actions[a] == 0:
+                    return a
+            return self.actions[len(self.history) % len(self.actions)]
+
+        start = self._find_color_pos(qgrid, self.agent_color)
+        if start is None:
+            return self.actions[0]
+        cur_latent = self._current_latent(qgrid)
+        for a in self.actions:
+            if not self.action_vecs[a] and (start[0], start[1], a, cur_latent) not in self.tried_interactions:
+                return a
+
+        start_vc = frozenset(self.visited_colors)
+        visited_bfs: set[Tuple[int, int, frozenset]] = {(start[0], start[1], start_vc)}
+        pq: List[Tuple[int, int, int, int, frozenset, Optional[str]]] = [(0, 0, start[0], start[1], start_vc, None)]
+        best_goal: Optional[Tuple[int, int, str]] = None
+        tie = explored = 0
+
+        while pq and explored < max_plan_nodes:
+            cost, _, r, c, vc, first_a = _heapq.heappop(pq)
+            explored += 1
+            if best_goal is not None and best_goal[0] == 0 and cost >= best_goal[1]:
+                break
+            lat = tuple((f"touched_{col[0]}_{col[1]}_{col[2]}", col in vc) for col in sorted(self.latent_flag_colors))
+            for a in self.actions:
+                vec = self._inferred_vec(a)
+                if vec is None:
+                    continue
+                nr, nc = r + vec[0], c + vec[1]
+                if not (0 <= nr < h and 0 <= nc < w):
+                    continue
+                t_col = qgrid[nr][nc]
+                fa = a if first_a is None else first_a
+                passable, is_win, _eta = self._predict_passable(t_col, lat, a)
+
+                if is_win:
+                    cand = (0, cost + 1, fa)
+                    if best_goal is None or cand < best_goal:
+                        best_goal = cand
+                    continue
+
+                if t_col != self.bg_color and t_col != self.agent_color:
+                    ever_tested = any(
+                        (t_col, lat, a2) in self.type_rules and self.type_rules[(t_col, lat, a2)].total > 0
+                        for a2 in self.actions
+                    )
+                    if not ever_tested:
+                        cand = (1, cost + 1, fa)
+                        if best_goal is None or cand < best_goal:
+                            best_goal = cand
+                    elif not passable and len(self.visited_colors) > 0:
+                        explained_other = bool(self.latent_flag_colors) and any(
+                            tc == t_col and lat_k != lat and any(mv for (mv, _, _, _) in st2.outcomes)
+                            for (tc, lat_k, _a2), st2 in self.type_rules.items()
+                        )
+                        if not explained_other:
+                            tested_cur = any(
+                                rec["target_color"] == t_col and rec["visited_before"] == set(vc)
+                                for rec in self.history
+                            )
+                            col_count = sum(1 for row in qgrid for px in row if px == t_col)
+                            if not tested_cur and col_count <= max(4, (h * w) // 10):
+                                cand = (1, cost + 1, fa)
+                                if best_goal is None or cand < best_goal:
+                                    best_goal = cand
+
+                if not passable:
+                    continue
+                nvc = vc | {t_col} if (t_col != self.bg_color and t_col != self.agent_color) else vc
+                nlat = tuple((f"touched_{col[0]}_{col[1]}_{col[2]}", col in nvc) for col in sorted(self.latent_flag_colors))
+                if (nr, nc, nlat) not in self.visited_states:
+                    cand = (2, cost + 1, fa)
+                    if best_goal is None or cand < best_goal:
+                        best_goal = cand
+                if (r, c, a, lat) not in self.tried_interactions:
+                    cand = (3, cost + 1, fa)
+                    if best_goal is None or cand < best_goal:
+                        best_goal = cand
+                state_key = (nr, nc, nvc)
+                if state_key not in visited_bfs:
+                    visited_bfs.add(state_key)
+                    tie += 1
+                    _heapq.heappush(pq, (cost + 1, tie, nr, nc, nvc, fa))
+
+        if best_goal is not None:
+            return best_goal[2]
+        return self.actions[len(self.history) % len(self.actions)]
+
+
+
 
 

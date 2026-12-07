@@ -1162,24 +1162,47 @@ def _try_symbolic_calculus(text: str) -> Optional[Any]:
         except Exception:
             return None
 
-    # Symbolic Taylor series: "taylor series of sin(x) order 5" (zero regex)
-    for tmk in ("taylor series of", "taylor expansion of"):
+    # Symbolic Taylor / Maclaurin series (zero regex; parses `around x0` / `at x = x0` & `order k`)
+    for tmk in ("taylor series of", "taylor expansion of", "maclaurin series of", "maclaurin expansion of"):
         ti = _find_word_ci(bp_low, tmk)
         if ti != -1:
             tail = body_prefix[ti + len(tmk) :].strip().rstrip("?.!")
             deg = 4
+            x0 = Fraction(0)
             oi = _find_word_ci(tail.lower(), "order")
             if oi != -1:
-                dtok = tail[oi + 5 :].strip()
-                if dtok.isdigit():
-                    deg = int(dtok)
-                    head = tail[:oi].strip()
-                    if head.lower().endswith("up to"):
-                        head = head[:-5].strip()
+                dtok_parts = tail[oi + 5 :].strip().lstrip("=: ").split()
+                if dtok_parts and dtok_parts[0].rstrip(",;").isdigit():
+                    deg = int(dtok_parts[0].rstrip(",;"))
+                    head = tail[:oi].strip().rstrip(",;")
+                    for trim_s in ("up to", "to", "of", "with"):
+                        if head.lower().endswith(" " + trim_s):
+                            head = head[: -(len(trim_s) + 1)].strip().rstrip(",;")
                     tail = head
+            for cmk in ("centered at ", "about ", "around ", "at "):
+                ci = _find_word_ci(tail.lower(), cmk.strip())
+                if ci != -1 and tail.lower()[ci:].startswith(cmk):
+                    c_rest = tail[ci + len(cmk) :].strip().rstrip(",;")
+                    if "=" in c_rest:
+                        lhs_v, rhs_v = c_rest.split("=", 1)
+                        lv = lhs_v.strip()
+                        if len(lv) == 1 and lv.isalpha():
+                            var = lv
+                        c_rest = rhs_v.strip()
+                    c_tok = c_rest.split()[0].rstrip(",;") if c_rest.split() else ""
+                    try:
+                        x0 = Fraction(c_tok)
+                        tail = tail[:ci].strip().rstrip(",;")
+                    except Exception:
+                        pass
+                    break
             if tail:
                 try:
-                    return sym_format(sym_taylor(sym_parse(tail), var, Fraction(0), min(deg, 8)))
+                    parsed_t = sym_parse(tail)
+                    # Moxia guard: reject corrupted prose tails containing bogus multi-letter symbols
+                    if any(len(v) > 1 and v not in ("pi",) for v in _free_vars_sexpr(parsed_t)):
+                        return None
+                    return sym_format(sym_taylor(parsed_t, var, x0, min(deg, 8)))
                 except Exception:
                     return None
 
@@ -2128,7 +2151,37 @@ def _solve_higher_math_and_physics(text: str) -> Any:
                                 d_cnt *= 2
                             return d_cnt
                         continue
-                    if "generator" in tl or "automorphism" in tl or "conjugacy" in tl:
+                    def _phi_int(m_val: int) -> int:
+                        res_p, rem_p, pf = m_val, m_val, 2
+                        while pf * pf <= rem_p:
+                            if rem_p % pf == 0:
+                                while rem_p % pf == 0:
+                                    rem_p //= pf
+                                res_p -= res_p // pf
+                            pf += 1 if pf == 2 else 2
+                        if rem_p > 1:
+                            res_p -= res_p // rem_p
+                        return res_p
+
+                    if "generator" in tl:
+                        if code == "Z" and 1 <= nv_g <= 10**12:
+                            return _phi_int(nv_g)
+                        continue
+                    for emk in ("elements of order ", "element of order "):
+                        ei = tl.find(emk)
+                        if ei != -1:
+                            et = tl[ei + len(emk) :].lstrip()
+                            d_str = ""
+                            while len(d_str) < len(et) and et[len(d_str)].isdigit():
+                                d_str += et[len(d_str)]
+                            if d_str and code == "Z" and 1 <= nv_g <= 10**12:
+                                dv = int(d_str)
+                                return _phi_int(dv) if (dv > 0 and nv_g % dv == 0) else 0
+                            nv_g = -1
+                            break
+                    if nv_g < 0:
+                        continue
+                    if "automorphism" in tl or "conjugacy" in tl:
                         continue
                     if any(w in tl for w in ("order", "size", "how many elements", "cardinality", "|")):
                         return _single_group_order(f"{code}_{nv_g}")
@@ -2434,6 +2487,12 @@ def solve_math_prose_v2(text: str) -> Any:
     spc = _solve_sum_prod_combinatorics_q(text)
     if spc is not None:
         return spc
+
+    # 2c. Phase AG3: Zero-regex exact limits (L'Hopital + oo), matrix shorthands, modular remainder,
+    # inclusion-exclusion divisibility, multinomial anagrams, finite coin/dice prob & |linear| eqs
+    ext = _solve_extended_algebra_limits_q(text)
+    if ext is not None:
+        return ext
 
     # 3. Compositional quantitative word-problem relation solver (kinematics, work, %, compound)
     wp = solve_word_problem(text)
@@ -3019,6 +3078,540 @@ def _try_solve_prose_poly_system_q(text: str) -> Optional[List[Dict[str, Any]]]:
     res = solve_poly_system_q(eqs, sorted(vars_set))
     if res.get("certified") and res.get("status") == "verified" and res.get("solutions"):
         return res["solutions"]
+    return None
+
+
+def _split_top_level_div(expr: str) -> Optional[Tuple[str, str]]:
+    """Split `num / den` at a top-level `/` (outside parentheses)."""
+    s = expr.strip()
+    while s.startswith("(") and s.endswith(")"):
+        dep = 0
+        ok = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                dep += 1
+            elif ch == ")":
+                dep -= 1
+                if dep == 0 and i < len(s) - 1:
+                    ok = False
+                    break
+        if ok:
+            s = s[1:-1].strip()
+        else:
+            break
+    dep = 0
+    for i, ch in enumerate(s):
+        if ch == "(":
+            dep += 1
+        elif ch == ")":
+            dep -= 1
+        elif ch == "/" and dep == 0:
+            return s[:i].strip(), s[i + 1 :].strip()
+    return None
+
+
+def _fmt_frac_native(fr: Fraction) -> Union[int, Fraction]:
+    return fr.numerator if fr.denominator == 1 else fr
+
+
+def _extract_leading_poly_term_q(e: SExpr, var: str) -> Optional[Tuple[int, Fraction]]:
+    mp = _sexpr_to_mpoly(e, {var: 0})
+    if mp is None:
+        return None
+    if not mp:
+        return (0, Fraction(0))
+    best_deg = max(m[0] for m in mp)
+    return (best_deg, mp[(best_deg,)])
+
+
+def _solve_symbolic_limit_q(text: str) -> Any:
+    """Zero-regex exact symbolic limits: direct eval, repeated L'Hopital (0/0), & rational x -> oo."""
+    s = text.strip().rstrip("?.!")
+    low = s.lower()
+    head_s = ""
+    for lmk in ("find the limit of ", "evaluate the limit of ", "compute the limit of ", "limit of ", "lim "):
+        li = low.find(lmk)
+        if li != -1:
+            head_s = s[li + len(lmk) :].strip()
+            break
+    if not head_s:
+        return None
+    hl = head_s.lower()
+    ai = hl.rfind(" as ")
+    if ai == -1:
+        return None
+    expr_s = head_s[:ai].strip()
+    cond = head_s[ai + 4 :].strip()
+    arrow = None
+    for arr in ("->", "→", " approaches ", " goes to ", " to "):
+        if arr in cond:
+            arrow = arr
+            break
+    if arrow is None:
+        return None
+    var_s, pt_s = cond.split(arrow, 1)
+    var = var_s.strip()
+    pt = pt_s.strip().rstrip(".,)").lower()
+    if len(var) != 1 or not var.isalpha() or not expr_s:
+        return None
+
+    # Rational limit at infinity: x -> oo / inf / infinity
+    if pt in ("oo", "+oo", "inf", "+inf", "infinity", "+infinity", "∞"):
+        parts = _split_top_level_div(expr_s)
+        if parts is not None:
+            try:
+                en, ed = sym_parse(parts[0]), sym_parse(parts[1])
+                ln = _extract_leading_poly_term_q(en, var)
+                ld = _extract_leading_poly_term_q(ed, var)
+                if ln is not None and ld is not None and ld[1] != 0:
+                    if ln[0] < ld[0]:
+                        return 0
+                    if ln[0] == ld[0]:
+                        return _fmt_frac_native(ln[1] / ld[1])
+                    return "oo" if (ln[1] / ld[1]) > 0 else "-oo"
+            except Exception:
+                return None
+        return None
+
+    try:
+        x0 = Fraction(pt)
+    except Exception:
+        return None
+
+    def _eval_at_x0(ex: SExpr) -> Optional[Fraction]:
+        sub = sym_simplify(sym_subst(ex, var, SNum(x0)))
+        if isinstance(sub, SNum):
+            return sub.val
+        try:
+            fv = sym_eval_float(sub)
+            if math.isfinite(fv):
+                if abs(fv) < 1e-12:
+                    return Fraction(0)
+                fr = Fraction(fv).limit_denominator(10000)
+                if abs(float(fr) - fv) < 1e-10:
+                    return fr
+        except Exception:
+            pass
+        return None
+
+    # Repeated L'Hopital for explicit fraction `num / den`
+    parts = _split_top_level_div(expr_s)
+    if parts is not None:
+        try:
+            num_e = sym_simplify(sym_parse(parts[0]))
+            den_e = sym_simplify(sym_parse(parts[1]))
+            for _step in range(5):
+                vn = _eval_at_x0(num_e)
+                vd = _eval_at_x0(den_e)
+                if vn is None or vd is None:
+                    break
+                if vd != 0:
+                    return _fmt_frac_native(vn / vd)
+                if vn != 0:
+                    return None  # pole / indeterminate sign
+                num_e = sym_simplify(sym_diff(num_e, var))
+                den_e = sym_simplify(sym_diff(den_e, var))
+        except Exception:
+            pass
+
+    # Direct continuous substitution
+    try:
+        ev = _eval_at_x0(sym_simplify(sym_parse(expr_s)))
+        if ev is not None:
+            return _fmt_frac_native(ev)
+    except Exception:
+        pass
+    return None
+
+
+def _eval_abs_expr_q(s: str, var: str, xval: Fraction) -> Optional[Fraction]:
+    """Safely evaluate an expression containing `|...|` bars at `var = xval` over exact Q."""
+    cur = s.strip()
+    for _ in range(12):
+        if "|" not in cur:
+            break
+        # Find innermost non-overlapping `|...|`
+        b0 = cur.find("|")
+        b1 = cur.find("|", b0 + 1)
+        if b1 < 0:
+            return None
+        inner = cur[b0 + 1 : b1]
+        iv = _eval_sexpr_exact_q(sym_parse(inner), {var: xval})
+        if iv is None:
+            return None
+        av = -iv if iv < 0 else iv
+        cur = cur[:b0] + f"({av.numerator}/{av.denominator})" + cur[b1 + 1 :]
+    try:
+        return _eval_sexpr_exact_q(sym_parse(cur), {var: xval})
+    except Exception:
+        return None
+
+
+def _solve_piecewise_abs_linear_q(text: str) -> Any:
+    """Exact Q piecewise linear absolute-value equation solver via 2^k sign-case expansion."""
+    s = text.strip().rstrip("?.!")
+    low = s.lower()
+    if "|" not in s or "=" not in s or "bayes" in low or "p(" in low:
+        return None
+    if s.count("|") % 2 != 0 or s.count("|") > 8:
+        return None
+    for pref in ("solve ", "find all real solutions to ", "find all solutions to ", "find solutions to "):
+        if low.startswith(pref):
+            s = s[len(pref) :].strip()
+            low = s.lower()
+            break
+    if s.count("=") != 1:
+        return None
+    lhs_s, rhs_s = s.split("=", 1)
+    lhs_s, rhs_s = lhs_s.strip(), rhs_s.strip()
+    if " for " in rhs_s.lower():
+        rhs_s = rhs_s[: rhs_s.lower().rfind(" for ")].strip()
+    # Identify single variable
+    letters = sorted({ch for ch in (lhs_s + rhs_s) if ch.isalpha() and ch.islower()} - {"e"})
+    if len(letters) != 1:
+        return None
+    var = letters[0]
+    comb = f"({lhs_s}) - ({rhs_s})"
+    # Collect paired `|...|` spans
+    bars: List[Tuple[int, int]] = []
+    pos = 0
+    while True:
+        b0 = comb.find("|", pos)
+        if b0 < 0:
+            break
+        b1 = comb.find("|", b0 + 1)
+        if b1 < 0:
+            return None
+        bars.append((b0, b1))
+        pos = b1 + 1
+    k = len(bars)
+    if k == 0 or k > 4:
+        return None
+
+    roots: set[Fraction] = set()
+    for mask in range(1 << k):
+        parts_out: List[str] = []
+        last = 0
+        for bi, (b0, b1) in enumerate(bars):
+            parts_out.append(comb[last:b0])
+            sign = "-" if (mask & (1 << bi)) else ""
+            parts_out.append(f"({sign}({comb[b0 + 1 : b1]}))")
+            last = b1 + 1
+        parts_out.append(comb[last:])
+        try:
+            mp = _sexpr_to_mpoly(sym_parse("".join(parts_out)), {var: 0})
+        except Exception:
+            continue
+        if not mp:
+            continue
+        max_d = max(m[0] for m in mp)
+        if max_d == 1:
+            a1 = mp.get((1,), Fraction(0))
+            a0 = mp.get((0,), Fraction(0))
+            if a1 != 0:
+                cand = -a0 / a1
+                lv = _eval_abs_expr_q(lhs_s, var, cand)
+                rv = _eval_abs_expr_q(rhs_s, var, cand)
+                if lv is not None and rv is not None and lv == rv:
+                    roots.add(cand)
+    if not roots:
+        return None
+    ordered = [_fmt_frac_native(r) for r in sorted(roots)]
+    return ordered[0] if len(ordered) == 1 and "all" not in text.lower() else ordered
+
+
+def _solve_extended_algebra_limits_q(text: str) -> Any:
+    """Phase AG3: Zero-regex exact CAS layer retiring `zero_weight_nl_cas_v1` (#7249 -> 0)."""
+    import ast as _ast
+    from collections import Counter as _Counter
+    from itertools import product as _product
+
+    s = text.strip().rstrip("?.!")
+    low = s.lower()
+
+    # 1. Exact symbolic limits (`limit of ... as x -> ...`)
+    if "limit of " in low or low.startswith("lim "):
+        lim = _solve_symbolic_limit_q(s)
+        if lim is not None:
+            return lim
+
+    # 2. Matrix shorthands: `det([[...]])`, `inv([[...]])`, `trace([[...]])`
+    from canonical.runtime._zw_discrete_algs import solve_discrete_math_algorithms
+
+    for sh, full in (("det(", "determinant of "), ("inv(", "inverse of ")):
+        if low.startswith(sh) and s.endswith(")"):
+            inner_m = s[len(sh) : -1].strip()
+            if inner_m.startswith("[["):
+                ans_m = solve_discrete_math_algorithms(full + inner_m)
+                if ans_m is not None:
+                    return ans_m
+    if (low.startswith("trace(") and s.endswith(")")) or low.startswith("trace of "):
+        inner_t = s[6:-1].strip() if low.startswith("trace(") else s[9:].strip()
+        if inner_t.startswith("[["):
+            try:
+                mat = _ast.literal_eval(inner_t)
+                if isinstance(mat, list) and mat and all(isinstance(r, list) and len(r) == len(mat) for r in mat):
+                    tr_q = sum((Fraction(str(mat[i][i])) for i in range(len(mat))), Fraction(0))
+                    return _fmt_frac_native(tr_q)
+            except Exception:
+                pass
+
+    # 3. Modular remainder: "remainder when a^b is divided by m"
+    if "remainder when " in low and " divided by " in low:
+        ri = low.find("remainder when ") + len("remainder when ")
+        di = low.find(" divided by ", ri)
+        lhs_r = s[ri:di].strip()
+        if lhs_r.lower().endswith(" is"):
+            lhs_r = lhs_r[:-3].strip()
+        mod_toks = _extract_nonneg_ints_scan(s[di + len(" divided by ") :])
+        if mod_toks and mod_toks[0] > 0:
+            m_mod = mod_toks[0]
+            for op_p in ("**", "^"):
+                if op_p in lhs_r:
+                    ab = lhs_r.split(op_p, 1)
+                    if ab[0].strip().isdigit() and ab[1].strip().isdigit():
+                        return pow(int(ab[0].strip()), int(ab[1].strip()), m_mod)
+            try:
+                ev_r = _eval_sexpr_exact_q(sym_parse(lhs_r), {})
+                if ev_r is not None and ev_r.denominator == 1:
+                    return ev_r.numerator % m_mod
+            except Exception:
+                pass
+
+    # 4. Exact inclusion-exclusion divisibility sum/count
+    if "divisible by " in low and any(w in low for w in ("integer", "numbers")):
+        mode_ie = "sum" if low.startswith("sum") or " sum " in low else (
+            "count" if any(k in low for k in ("count", "how many")) else None
+        )
+        if mode_ie is not None:
+            dvi = low.find("divisible by ")
+            before_d = low[:dvi]
+            div_txt = low[dvi + len("divisible by ") :]
+            divs = [x for x in _extract_nonneg_ints_scan(div_txt) if x > 0]
+            lo_n = hi_n = None
+            if "from " in before_d and " to " in before_d:
+                nums_r = _extract_nonneg_ints_scan(before_d[before_d.find("from ") :])
+                if len(nums_r) >= 2:
+                    lo_n, hi_n = nums_r[0], nums_r[1]
+            elif "between " in before_d and " and " in before_d:
+                nums_r = _extract_nonneg_ints_scan(before_d[before_d.find("between ") :])
+                if len(nums_r) >= 2:
+                    lo_n, hi_n = nums_r[0], nums_r[1]
+            elif "below " in before_d:
+                nums_r = _extract_nonneg_ints_scan(before_d[before_d.find("below ") :])
+                if nums_r:
+                    lo_n, hi_n = 1, nums_r[0] - 1
+            elif "up to " in before_d:
+                nums_r = _extract_nonneg_ints_scan(before_d[before_d.find("up to ") :])
+                if nums_r:
+                    lo_n, hi_n = 1, nums_r[0]
+            if lo_n is not None and hi_n is not None and hi_n >= lo_n and 1 <= len(divs) <= 12:
+                def _fn_ie(n_v: int, d_v: int) -> int:
+                    if n_v <= 0:
+                        return 0
+                    k_v = n_v // d_v
+                    return d_v * k_v * (k_v + 1) // 2 if mode_ie == "sum" else k_v
+
+                if " and " in div_txt and " or " not in div_txt:
+                    lcm_v = math.lcm(*divs)
+                    return _fn_ie(hi_n, lcm_v) - _fn_ie(lo_n - 1, lcm_v)
+                total_ie = 0
+                for mask in range(1, 1 << len(divs)):
+                    lcm_v, bits = 1, 0
+                    for j, dv in enumerate(divs):
+                        if mask & (1 << j):
+                            lcm_v = math.lcm(lcm_v, dv)
+                            bits += 1
+                    term = _fn_ie(hi_n, lcm_v) - _fn_ie(lo_n - 1, lcm_v)
+                    total_ie += term if (bits & 1) else -term
+                return total_ie
+
+    # 5. Exact multinomial word permutations / anagrams
+    for amk in ("permutations of ", "arrangements of ", "anagrams of "):
+        ai = low.find(amk)
+        if ai != -1:
+            rest_a = s[ai + len(amk) :].strip()
+            for skip_p in ("the letters of ", "the letters in ", "the word ", "the string ", "word ", "string "):
+                if rest_a.lower().startswith(skip_p):
+                    rest_a = rest_a[len(skip_p) :].strip()
+            tok_w = rest_a.split()[0].strip("'\"`.,;:!?") if rest_a.split() else ""
+            if tok_w and tok_w.isalpha() and len(tok_w) <= 60:
+                cnts = _Counter(tok_w.upper())
+                num_a = math.factorial(len(tok_w))
+                den_a = 1
+                for cv in cnts.values():
+                    den_a *= math.factorial(cv)
+                return num_a // den_a
+
+    # 6. Exact finite coin probability & fair k-dice sum probability
+    if "coin" in low and "probability" in low:
+        toks_c = low.replace(",", " ").split()
+        n_c = None
+        for idx_t, tk in enumerate(toks_c):
+            if tk in ("coin", "coins"):
+                for back in range(1, min(4, idx_t + 1)):
+                    if toks_c[idx_t - back].isdigit():
+                        n_c = int(toks_c[idx_t - back])
+                        break
+                break
+        if n_c is not None and 1 <= n_c <= 60:
+            for qm in ("exactly ", "at least ", "at most "):
+                qi = low.find(qm)
+                if qi != -1:
+                    after_q = low[qi + len(qm) :].split()
+                    if len(after_q) >= 2 and after_q[0].isdigit() and after_q[1].startswith(("head", "tail")):
+                        k_c = int(after_q[0])
+                        if qm == "exactly ":
+                            num_c = math.comb(n_c, k_c)
+                        elif qm == "at least ":
+                            num_c = sum(math.comb(n_c, j) for j in range(k_c, n_c + 1))
+                        else:
+                            num_c = sum(math.comb(n_c, j) for j in range(0, min(k_c, n_c) + 1))
+                        return _fmt_frac_native(Fraction(num_c, 1 << n_c))
+
+    if ("dice" in low or "die" in low) and "probability" in low:
+        w2n = {"one": 1, "two": 2, "three": 3, "four": 4, "1": 1, "2": 2, "3": 3, "4": 4}
+        toks_d = low.replace(",", " ").replace(";", " ").split()
+        n_d = None
+        sides = 6
+        for idx_t, tk in enumerate(toks_d):
+            if tk.endswith("-sided") and tk[:-6].isdigit():
+                sides = int(tk[:-6])
+            if tk in ("dice", "die") and n_d is None:
+                for back in range(1, min(4, idx_t + 1)):
+                    if toks_d[idx_t - back] in w2n:
+                        n_d = w2n[toks_d[idx_t - back]]
+                        break
+        if n_d is not None and sides ** n_d <= 100000:
+            def _is_prime_small(kv: int) -> bool:
+                if kv < 2:
+                    return False
+                if kv < 4:
+                    return True
+                if kv % 2 == 0 or kv % 3 == 0:
+                    return False
+                dv = 5
+                while dv * dv <= kv:
+                    if kv % dv == 0 or kv % (dv + 2) == 0:
+                        return False
+                    dv += 6
+                return True
+
+            def _eval_dice_pred_native(roll: Tuple[int, ...], ptxt: str) -> Optional[bool]:
+                pl = ptxt.strip().rstrip("?.!,")
+                if " and " in pl:
+                    subs = pl.split(" and ")
+                    vals = [_eval_dice_pred_native(roll, sp) for sp in subs]
+                    if all(v is not None for v in vals):
+                        return all(bool(v) for v in vals)
+                if " or " in pl:
+                    subs = pl.split(" or ")
+                    vals = [_eval_dice_pred_native(roll, sp) for sp in subs]
+                    if all(v is not None for v in vals):
+                        return any(bool(v) for v in vals)
+                sm_v = sum(roll)
+                if ("both" in pl or "all" in pl) and "odd" in pl:
+                    return all(r % 2 == 1 for r in roll)
+                if ("both" in pl or "all" in pl) and "even" in pl:
+                    return all(r % 2 == 0 for r in roll)
+                if ("both" in pl or "all" in pl) and any(w in pl for w in ("same", "equal")):
+                    return len(set(roll)) == 1
+                if "double" in pl:
+                    return len(set(roll)) == 1
+                if "different" in pl or "distinct" in pl:
+                    return len(set(roll)) == len(roll)
+                if "at least one" in pl:
+                    if "odd" in pl:
+                        return any(r % 2 == 1 for r in roll)
+                    if "even" in pl:
+                        return any(r % 2 == 0 for r in roll)
+                    ns_o = _extract_nonneg_ints_scan(pl[pl.find("at least one") + 12 :])
+                    if ns_o:
+                        return ns_o[0] in roll
+                if "product" in pl:
+                    pr_v = 1
+                    for r in roll:
+                        pr_v *= r
+                    if "even" in pl:
+                        return pr_v % 2 == 0
+                    if "odd" in pl:
+                        return pr_v % 2 == 1
+                    ns_p = _extract_nonneg_ints_scan(pl[pl.find("product") + 7 :])
+                    if ns_p:
+                        t_p = ns_p[0]
+                        if "at least" in pl or ">=" in pl:
+                            return pr_v >= t_p
+                        if "at most" in pl or "<=" in pl:
+                            return pr_v <= t_p
+                        if "greater than" in pl or "more than" in pl or ">" in pl:
+                            return pr_v > t_p
+                        if "less than" in pl or "<" in pl:
+                            return pr_v < t_p
+                        return pr_v == t_p
+                if "sum" in pl:
+                    after_s = pl[pl.find("sum") + 3 :]
+                    if "prime" in after_s:
+                        return _is_prime_small(sm_v)
+                    if "even" in after_s:
+                        return sm_v % 2 == 0
+                    if "odd" in after_s:
+                        return sm_v % 2 == 1
+                    if "divisible by" in after_s or "multiple of" in after_s:
+                        ns_m = _extract_nonneg_ints_scan(after_s)
+                        if ns_m and ns_m[0] > 0:
+                            return sm_v % ns_m[0] == 0
+                    ns_s = _extract_nonneg_ints_scan(after_s)
+                    if ns_s:
+                        tgt = ns_s[0]
+                        if "at least" in after_s or ">=" in after_s:
+                            return sm_v >= tgt
+                        if "at most" in after_s or "<=" in after_s:
+                            return sm_v <= tgt
+                        if "greater than" in after_s or "more than" in after_s or ">" in after_s:
+                            return sm_v > tgt
+                        if "less than" in after_s or "<" in after_s:
+                            return sm_v < tgt
+                        return sm_v == tgt
+                return None
+
+            pi = low.find("probability")
+            ev_full = low[pi + len("probability") :].strip()
+            for spx in ("that ", "of "):
+                if ev_full.startswith(spx):
+                    ev_full = ev_full[len(spx) :].strip()
+            cond_txt = ""
+            if " given " in ev_full:
+                ev_txt, cond_txt = ev_full.split(" given ", 1)
+                if cond_txt.startswith("that "):
+                    cond_txt = cond_txt[5:].strip()
+            else:
+                ev_txt = ev_full
+            hits = cond_hits = 0
+            valid_d = True
+            for roll in _product(range(1, sides + 1), repeat=n_d):
+                if cond_txt:
+                    cv = _eval_dice_pred_native(roll, cond_txt)
+                    if cv is None:
+                        valid_d = False
+                        break
+                    if not cv:
+                        continue
+                cond_hits += 1
+                ev = _eval_dice_pred_native(roll, ev_txt)
+                if ev is None:
+                    valid_d = False
+                    break
+                if ev:
+                    hits += 1
+            if valid_d and cond_hits > 0:
+                return _fmt_frac_native(Fraction(hits, cond_hits))
+
+    # 7. Exact piecewise linear absolute-value equations (`|2x - 5| = x + 1`)
+    if "|" in s and "=" in s:
+        abs_sol = _solve_piecewise_abs_linear_q(s)
+        if abs_sol is not None:
+            return abs_sol
+
     return None
 
 
