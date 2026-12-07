@@ -5276,6 +5276,114 @@ class UnifiedZeroWeightCoreV1:
         return self._get_skill_forge().retrieve_global(issue_text, top_k=top_k)
 
     @staticmethod
+    def semantic_anonymize_python(source: str, test_cases: Sequence[str]) -> Dict[str, Any]:
+        """Phase Y4: `ALBI` (arXiv:2611.05039) metamorphic alpha-renamer replacing user symbols
+        with opaque `_s0/_m0` tokens to verify zero surface-name/template cheating (0 re.)."""
+        from canonical.runtime._zw_swe_terminal_ui import semantic_anonymize_python as _sap
+
+        return _sap(source, test_cases)
+
+    def run_continual_self_play_flywheel(
+        self,
+        clean_programs: Sequence[Mapping[str, Any]],
+        *,
+        max_mutants_per_program: int = 6,
+    ) -> Dict[str, Any]:
+        """Phase Y3: Zero-LLM CPU Self-Play SWE Flywheel (SSR arXiv:2512.18552v3 + SkillForge 2608.18933).
+        Injects consistency-validated semantic faults into clean passing programs, solves them with
+        the zero-weight kernel, compiles verified alpha-lifted skills into `AstDiscrTree` +
+        `EntityJITSkillForge` (successes AND failed-patch pitfalls), and measures Re-Pair SLP ratio."""
+        from canonical.runtime._zw_accel import repair_slp_compress
+        from canonical.runtime._zw_swe_terminal_ui import generate_ssr_fault_mutants
+
+        t0 = time.perf_counter()
+        injected = 0
+        solved = 0
+        pitfalls = 0
+        mode_trace: List[str] = []
+        records: List[Dict[str, Any]] = []
+        for prog in clean_programs:
+            entity = str(prog.get("entity", "anon.py"))
+            src = str(prog["source"])
+            tests = list(prog["test_cases"])
+            mutants = generate_ssr_fault_mutants(src, tests, max_mutants=max_mutants_per_program)
+            injected += len(mutants)
+            for m in mutants:
+                res = self.closed_loop_swe_repair_instant(m["buggy_source"], tests)
+                ok = res.get("status") == "repaired"
+                mode = str(res.get("repair_mode") or "none")
+                stmt_s = ""
+                try:
+                    lines = m["buggy_source"].splitlines()
+                    for cand_fl in (res.get("fault_line"), m["fault_line"]):
+                        if cand_fl is None:
+                            continue
+                        fl_i = int(cand_fl)
+                        if 1 <= fl_i <= len(lines):
+                            cand_l = lines[fl_i - 1].strip()
+                            if cand_l:
+                                ast.parse(cand_l)
+                                stmt_s = cand_l
+                                break
+                except Exception:
+                    stmt_s = ""
+                if ok:
+                    solved += 1
+                    mode_trace.append(f"{m['fault_kind']}=>{mode}")
+                    if stmt_s:
+                        try:
+                            self.index_skill_discrtree(
+                                stmt_s,
+                                {"entity": entity, "fault_kind": m["fault_kind"], "repair_mode": mode},
+                            )
+                        except Exception:
+                            pass
+                    self.record_entity_intervention(
+                        entity,
+                        outcome="success",
+                        summary=f"ssr:{m['fault_kind']} repaired via {mode}",
+                        patch_expr=str(res.get("synthesized_expr") or mode),
+                        stmt_source=stmt_s,
+                    )
+                else:
+                    pitfalls += 1
+                    self.record_entity_intervention(
+                        entity,
+                        outcome="pitfall",
+                        summary=f"ssr_unsolved:{m['fault_kind']} at L{m['fault_line']}",
+                        failure_reason=f"exhausted {res.get('candidates_tried', 0)} cands",
+                        stmt_source=stmt_s,
+                    )
+                records.append({
+                    "entity": entity,
+                    "fault_kind": m["fault_kind"],
+                    "solved": ok,
+                    "repair_mode": mode,
+                    "elapsed_ms": round(float(res.get("elapsed_ms", 0.0)), 2),
+                })
+
+        slp_ratio = 1.0
+        if mode_trace:
+            trace_str = ";".join(mode_trace)
+            if len(trace_str) >= 8:
+                slp = repair_slp_compress(trace_str)
+                slp_ratio = float(slp.get("compression_ratio", 1.0))
+        tree = getattr(self, "_skill_discr_tree", None)
+        return {
+            "programs_seen": len(clean_programs),
+            "mutants_injected": injected,
+            "mutants_solved": solved,
+            "pitfalls_recorded": pitfalls,
+            "solve_rate": round(solved / max(injected, 1), 4),
+            "discrtree_size": int(tree.size) if tree is not None else 0,
+            "slp_compression_ratio": round(slp_ratio, 4),
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "records": records,
+            "weights": 0,
+            "spend_usd": 0.0,
+        }
+
+    @staticmethod
     def groebner_basis_q(
         poly_strings: Sequence[str],
         vars_order: Sequence[str],

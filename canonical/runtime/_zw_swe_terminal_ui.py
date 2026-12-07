@@ -3283,7 +3283,8 @@ def angelic_interior_swe_repair(
                     break
         if fixed_fail >= 1 and len(witnesses) >= 2:
             expr_cands = _synthesize_exact_q_value_exprs(witnesses, max_results=8)
-            # Fallback to C99 COGSObsEGraph for non-polynomial integer expressions (//, %, max, min, abs)
+            synth_mode = "angelic_value_gauss_q"
+            # Phase Y1: Fallback to C99 COGSObsEGraph (FMCAD 2026) for non-polynomial int exprs (max/min/abs///%/if-else)
             if not expr_cands and len(witnesses) >= 2:
                 try:
                     from canonical.runtime._zw_accel import synthesize_cogs_obsegraph
@@ -3293,10 +3294,13 @@ def angelic_interior_swe_repair(
                         if all(k in e and isinstance(e[k], int) and not isinstance(e[k], bool) for e, _ in witnesses)
                     )[:4]
                     if vnames:
-                        io_ex = [(tuple(e[vn] for vn in vnames), y) for e, y in witnesses]
-                        cg = synthesize_cogs_obsegraph(vnames, io_ex, max_size=7, timeout_ms=80.0)
-                        if cg and cg.get("status") == "synthesized" and cg.get("expr"):
+                        io_ex = [(tuple(int(e[vn]) for vn in vnames), int(y)) for e, y in witnesses]
+                        cg = synthesize_cogs_obsegraph(
+                            io_ex, param_names=vnames, max_depth=2, max_terms=1600
+                        )
+                        if cg and cg.get("found") and cg.get("expr"):
                             expr_cands.append(str(cg["expr"]))
+                            synth_mode = "angelic_value_cogs_egraph"
                 except Exception:
                     pass
             for ec in expr_cands:
@@ -3311,7 +3315,7 @@ def angelic_interior_swe_repair(
                         return {
                             "status": "repaired",
                             "fault_line": ln,
-                            "repair_mode": "angelic_value_gauss_q",
+                            "repair_mode": synth_mode,
                             "synthesized_expr": ec,
                             "witnesses": len(witnesses),
                             "candidates_tried": probes_used,
@@ -3534,12 +3538,162 @@ def angelic_interior_swe_repair(
                     pass
         return strs, seqs
 
+    # Phase Y2 helper: Live component-based API discovery (`SyPet` POPL '17 + `APIphany` witness type mining)
+    # Discovers (a) obj.attr, (b) obj.method(), (c) obj.method(local_arg), (d) sibling_fn(orig_or_local)
+    top_helper_fns: List[str] = [
+        nd.name for nd in tree.body if isinstance(nd, ast.FunctionDef) and not nd.name.startswith("_")
+    ]
+    fn_line_ranges: List[Tuple[int, int, str]] = [
+        (
+            int(getattr(nd, "lineno", 0) or 0),
+            int(getattr(nd, "end_lineno", None) or getattr(nd, "lineno", 0) or 0),
+            nd.name,
+        )
+        for nd in ast.walk(tree)
+        if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+
+    def _enclosing_fn_name(line_no: int) -> str:
+        best_n, best_span = "", 10**9
+        for lo, hi, nm in fn_line_ranges:
+            if lo <= line_no <= hi and (hi - lo) < best_span:
+                best_n, best_span = nm, hi - lo
+        return best_n
+
+    def _collect_live_api_cands(
+        raw_locs: Mapping[str, Any],
+        raw_globs: Mapping[str, Any],
+        orig_code: str,
+        orig_rt: Any,
+        skip_var: str,
+        enclosing_fn: str,
+    ) -> List[str]:
+        cands: List[str] = []
+        seen_c: set[str] = {orig_code}
+        arg_locals: List[Tuple[str, Any]] = [
+            (k, v)
+            for k, v in sorted(raw_locs.items())
+            if not k.startswith("_") and k != skip_var and not callable(v)
+        ][:6]
+
+        def _req_params(fn_obj: Any) -> Optional[int]:
+            try:
+                sig = _inspect.signature(fn_obj)
+            except Exception:
+                return None
+            req = 0
+            for p in sig.parameters.values():
+                if p.kind in (_inspect.Parameter.VAR_POSITIONAL, _inspect.Parameter.VAR_KEYWORD):
+                    continue
+                if p.default is _inspect.Parameter.empty:
+                    req += 1
+            return req
+
+        # 1. Live non-primitive instance attributes + 0-arg & 1-arg pure methods
+        obj_cnt = 0
+        for vname, vval in arg_locals:
+            if isinstance(vval, (int, float, bool, str, bytes, type(None), list, tuple, dict, set)):
+                continue
+            obj_cnt += 1
+            if obj_cnt > 4:
+                break
+            for aname in dir(vval)[:48]:
+                if aname.startswith("_"):
+                    continue
+                try:
+                    av = getattr(vval, aname)
+                except Exception:
+                    continue
+                if callable(av):
+                    rp = _req_params(av)
+                    if rp == 0:
+                        try:
+                            getattr(copy.deepcopy(vval), aname)()
+                            ex_s = f"{vname}.{aname}()"
+                            if ex_s not in seen_c:
+                                seen_c.add(ex_s)
+                                cands.append(ex_s)
+                        except Exception:
+                            pass
+                    elif rp == 1:
+                        for an, aval in arg_locals:
+                            if an == vname:
+                                continue
+                            try:
+                                getattr(copy.deepcopy(vval), aname)(copy.deepcopy(aval))
+                                ex_s = f"{vname}.{aname}({an})"
+                                if ex_s not in seen_c:
+                                    seen_c.add(ex_s)
+                                    cands.append(ex_s)
+                            except Exception:
+                                pass
+                else:
+                    ex_s = f"{vname}.{aname}"
+                    if ex_s not in seen_c:
+                        seen_c.add(ex_s)
+                        cands.append(ex_s)
+
+        # 2. Live in-scope sibling / module-level 1-arg pure helper functions (excluding enclosing fn)
+        for hname in top_helper_fns[:12]:
+            if hname == enclosing_fn:
+                continue
+            hobj = raw_globs.get(hname)
+            if not callable(hobj) or isinstance(hobj, type):
+                continue
+            if _req_params(hobj) != 1:
+                continue
+            # Try wrapping original expression value first, then compatible scalar/seq locals
+            try:
+                hobj(copy.deepcopy(orig_rt))
+                ex_h = f"{hname}({orig_code})"
+                if ex_h not in seen_c:
+                    seen_c.add(ex_h)
+                    cands.append(ex_h)
+            except Exception:
+                pass
+            for an, aval in arg_locals[:4]:
+                try:
+                    hobj(copy.deepcopy(aval))
+                    ex_h = f"{hname}({an})"
+                    if ex_h not in seen_c:
+                        seen_c.add(ex_h)
+                        cands.append(ex_h)
+                except Exception:
+                    pass
+        return cands[:40]
+
+    def _replace_return_at(ret_idx: int, new_expr_ast: ast.expr) -> Optional[str]:
+        dup_r = copy.deepcopy(tree)
+        cnt_r = [0]
+        done_r = [False]
+
+        class _SpliceRet(ast.NodeTransformer):
+            def visit_Return(self, nd: ast.Return) -> ast.AST:
+                if nd.value is not None:
+                    cur = cnt_r[0]
+                    cnt_r[0] += 1
+                    if cur == ret_idx:
+                        nd.value = copy.deepcopy(new_expr_ast)
+                        done_r[0] = True
+                        return nd
+                return self.generic_visit(nd)
+
+        nt_r = _SpliceRet().visit(dup_r)
+        if not done_r[0]:
+            return None
+        try:
+            ast.fix_missing_locations(nt_r)
+            return ast.unparse(nt_r) + "\n"
+        except Exception:
+            return None
+
     test_typed = [_extract_test_typed_literals(tc_s) for tc_s, _ in compiled_tests]
     for site_idx, ln, tgt_name, orig_val in asgn_order[:max_sites]:
         hook_call = ast.Call(
             func=ast.Name(id="__zw_ax", ctx=ast.Load()),
             args=[
                 ast.Call(func=ast.Name(id="locals", ctx=ast.Load()), args=[], keywords=[]),
+                ast.Call(func=ast.Name(id="globals", ctx=ast.Load()), args=[], keywords=[]),
                 copy.deepcopy(orig_val),
             ],
             keywords=[],
@@ -3556,67 +3710,27 @@ def angelic_interior_swe_repair(
         str_fixed = 0
         saw_seq_fail = False
         live_obj_cands: List[str] = []
-        seen_obj_c: set[str] = set()
         orig_code = ast.unparse(orig_val)
+        enc_fn = _enclosing_fn_name(ln)
 
         for (_, tc_obj), (t_strs, t_seqs) in zip(compiled_tests, test_typed):
-            raw_rec: List[Tuple[Dict[str, Any], Any]] = []
+            raw_rec: List[Tuple[Dict[str, Any], Dict[str, Any], Any]] = []
 
-            def _hx_base(locs: Dict[str, Any], ov: Any) -> Any:
+            def _hx_base(locs: Dict[str, Any], globs: Dict[str, Any], ov: Any) -> Any:
                 if len(raw_rec) < 2:
-                    raw_rec.append((dict(locs), ov))
+                    raw_rec.append((dict(locs), globs, ov))
                 return ov
 
             probes_used += 1
             ok_b = _run_one(inst_co, tc_obj, "__zw_ax", _hx_base)
             if len(raw_rec) != 1:
                 continue
-            raw_locs, ov0 = raw_rec[0]
+            raw_locs, raw_globs, ov0 = raw_rec[0]
 
             if not ok_b and not live_obj_cands:
-                # X1: JIT inspect live user-defined runtime objects (`dir(obj)`, side-effect-safe deepcopy)
-                obj_cnt = 0
-                for vname, vval in sorted(raw_locs.items()):
-                    if vname.startswith("_") or vname == tgt_name:
-                        continue
-                    if isinstance(vval, (int, float, bool, str, bytes, type(None), list, tuple, dict, set)):
-                        continue
-                    if callable(vval):
-                        continue
-                    obj_cnt += 1
-                    if obj_cnt > 4:
-                        break
-                    for aname in dir(vval)[:48]:
-                        if aname.startswith("_"):
-                            continue
-                        try:
-                            av = getattr(vval, aname)
-                        except Exception:
-                            continue
-                        if callable(av):
-                            try:
-                                sig = _inspect.signature(av)
-                                req = [
-                                    p for p in sig.parameters.values()
-                                    if p.default is _inspect.Parameter.empty
-                                    and p.kind in (
-                                        _inspect.Parameter.POSITIONAL_ONLY,
-                                        _inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                                        _inspect.Parameter.KEYWORD_ONLY,
-                                    )
-                                ]
-                                if req:
-                                    continue
-                                dup_obj = copy.deepcopy(vval)
-                                getattr(dup_obj, aname)()
-                                expr_s = f"{vname}.{aname}()"
-                            except Exception:
-                                continue
-                        else:
-                            expr_s = f"{vname}.{aname}"
-                        if expr_s != orig_code and expr_s not in seen_obj_c:
-                            seen_obj_c.add(expr_s)
-                            live_obj_cands.append(expr_s)
+                live_obj_cands = _collect_live_api_cands(
+                    raw_locs, raw_globs, orig_code, ov0, tgt_name, enc_fn
+                )
 
             if isinstance(ov0, str):
                 s_env = {k: v for k, v in raw_locs.items() if isinstance(v, str) and not k.startswith("_") and k != tgt_name}
@@ -3627,15 +3741,15 @@ def angelic_interior_swe_repair(
                         if sv == ov0:
                             continue
                         probes_used += 1
-                        if _run_one(inst_co, tc_obj, "__zw_ax", lambda _l, _o, _sv=sv: _sv):
+                        if _run_one(inst_co, tc_obj, "__zw_ax", lambda _l, _g, _o, _sv=sv: _sv):
                             str_w.append((s_env, ov0, sv))
                             str_fixed += 1
                             break
             elif isinstance(ov0, (list, tuple)) and not ok_b:
                 saw_seq_fail = True
 
-        # Try X1 live `dir(obj)` candidates first (exact runtime API grounding, 0 weights!)
-        for oc in live_obj_cands[:24]:
+        # Try X1/Y2 live `dir(obj)` + 1-arg method + sibling helper candidates (0 weights!)
+        for oc in live_obj_cands[:32]:
             try:
                 o_ast = ast.parse(oc, mode="eval").body
             except SyntaxError:
@@ -3722,7 +3836,327 @@ def angelic_interior_swe_repair(
                             "candidates_tried": probes_used,
                             "patched_source": cand_q,
                         }
+
+    # --- Class C2 (Phase Y2): Live component-based API reflection on `ast.Return` sites ---
+    ret_order: List[Tuple[int, int, ast.expr]] = []
+
+    class _CollectRet(ast.NodeVisitor):
+        def visit_Return(self, nd: ast.Return) -> None:
+            if nd.value is not None:
+                ret_order.append((len(ret_order), int(getattr(nd, "lineno", 0) or 0), nd.value))
+            self.generic_visit(nd)
+
+    _CollectRet().visit(tree)
+    ret_order.sort(key=lambda x: (fault_rank.get(x[1], 9999), x[1]))
+    for r_idx, r_ln, r_val in ret_order[:max_sites]:
+        r_hook = ast.Call(
+            func=ast.Name(id="__zw_ar", ctx=ast.Load()),
+            args=[
+                ast.Call(func=ast.Name(id="locals", ctx=ast.Load()), args=[], keywords=[]),
+                ast.Call(func=ast.Name(id="globals", ctx=ast.Load()), args=[], keywords=[]),
+                copy.deepcopy(r_val),
+            ],
+            keywords=[],
+        )
+        r_inst = _replace_return_at(r_idx, r_hook)
+        if not r_inst:
+            continue
+        try:
+            r_co = compile(r_inst, "<angel_ret>", "exec")
+        except SyntaxError:
+            continue
+        r_code = ast.unparse(r_val)
+        r_enc = _enclosing_fn_name(r_ln)
+        r_cands: List[str] = []
+        for _, tc_obj in compiled_tests:
+            r_rec: List[Tuple[Dict[str, Any], Dict[str, Any], Any]] = []
+
+            def _hr_base(locs: Dict[str, Any], globs: Dict[str, Any], ov: Any) -> Any:
+                if len(r_rec) < 2:
+                    r_rec.append((dict(locs), globs, ov))
+                return ov
+
+            probes_used += 1
+            ok_r = _run_one(r_co, tc_obj, "__zw_ar", _hr_base)
+            if not ok_r and len(r_rec) == 1:
+                rl, rg, ro = r_rec[0]
+                r_cands = _collect_live_api_cands(rl, rg, r_code, ro, "", r_enc)
+                if r_cands:
+                    break
+        for rc in r_cands[:32]:
+            try:
+                r_ast = ast.parse(rc, mode="eval").body
+            except SyntaxError:
+                continue
+            cand_r = _replace_return_at(r_idx, r_ast)
+            if cand_r and cand_r != source:
+                probes_used += 1
+                if _verify_full(cand_r):
+                    return {
+                        "status": "repaired",
+                        "fault_line": r_ln,
+                        "repair_mode": "angelic_live_obj_reflection",
+                        "synthesized_expr": rc,
+                        "witnesses": len(r_cands),
+                        "candidates_tried": probes_used,
+                        "patched_source": cand_r,
+                    }
     return None
+
+
+# ---------------------------------------------------------------------------
+# Phase Y4: `ALBI` (arXiv:2611.05039) Metamorphic Semantic Anonymization Gate
+#   & Phase Y3: Zero-LLM Self-Play SSR Fault-Injection Continual Skill Flywheel
+#               (inspired by Meta FAIR arXiv:2512.18552v3, CPU ms, $0.00)
+# ---------------------------------------------------------------------------
+
+def semantic_anonymize_python(
+    source: str, test_cases: Sequence[str]
+) -> Dict[str, Any]:
+    """Deterministically alpha-rename all user-defined class, function, parameter, local variable,
+    and custom attribute/method identifiers across `(source, test_cases)` into opaque `_s0, _s1, ...`
+    tokens (0 regex). If a solver passes on original names and FAILS here, it cheated on surface names."""
+    import builtins as _builtins
+    import keyword as _keyword
+
+    reserved: set[str] = set(dir(_builtins)) | set(_keyword.kwlist) | {"self", "cls"}
+    builtin_attrs: set[str] = set()
+    for _bt in (str, bytes, list, tuple, dict, set, int, float, BaseException):
+        builtin_attrs.update(dir(_bt))
+
+    src_tree = ast.parse(source)
+    sym_map: Dict[str, str] = {}
+    attr_map: Dict[str, str] = {}
+
+    def _reg_sym(name: str) -> None:
+        if (
+            name
+            and not (name.startswith("__") and name.endswith("__"))
+            and name not in reserved
+            and name not in sym_map
+        ):
+            sym_map[name] = f"sym{len(sym_map)}"
+
+    def _reg_attr(name: str) -> None:
+        if (
+            name
+            and not (name.startswith("__") and name.endswith("__"))
+            and name not in reserved
+            and name not in builtin_attrs
+            and name not in attr_map
+        ):
+            attr_map[name] = f"att{len(attr_map)}"
+
+    for nd in ast.walk(src_tree):
+        if isinstance(nd, ast.ClassDef):
+            _reg_sym(nd.name)
+            for item in nd.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _reg_attr(item.name)
+        elif isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for a in nd.args.args + nd.args.posonlyargs + nd.args.kwonlyargs:
+                _reg_sym(a.arg)
+            if nd.args.vararg:
+                _reg_sym(nd.args.vararg.arg)
+            if nd.args.kwarg:
+                _reg_sym(nd.args.kwarg.arg)
+        elif isinstance(nd, ast.Name) and isinstance(nd.ctx, ast.Store):
+            _reg_sym(nd.id)
+        elif (
+            isinstance(nd, ast.Attribute)
+            and isinstance(nd.ctx, ast.Store)
+            and isinstance(nd.value, ast.Name)
+            and nd.value.id == "self"
+        ):
+            _reg_attr(nd.attr)
+
+    # Top-level / nested non-method function names
+    method_ids: set[int] = set()
+    for nd in ast.walk(src_tree):
+        if isinstance(nd, ast.ClassDef):
+            for item in nd.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    method_ids.add(id(item))
+    for nd in ast.walk(src_tree):
+        if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(nd) not in method_ids:
+            _reg_sym(nd.name)
+
+    class _AlphaRenamer(ast.NodeTransformer):
+        def __init__(self, meth_ids: set[int]) -> None:
+            self._meth_ids = meth_ids
+
+        def visit_ClassDef(self, nd: ast.ClassDef) -> ast.AST:
+            nd.name = sym_map.get(nd.name, nd.name)
+            return self.generic_visit(nd)
+
+        def visit_FunctionDef(self, nd: ast.FunctionDef) -> ast.AST:
+            if id(nd) in self._meth_ids:
+                nd.name = attr_map.get(nd.name, nd.name)
+            else:
+                nd.name = sym_map.get(nd.name, nd.name)
+            return self.generic_visit(nd)
+
+        def visit_AsyncFunctionDef(self, nd: ast.AsyncFunctionDef) -> ast.AST:
+            if id(nd) in self._meth_ids:
+                nd.name = attr_map.get(nd.name, nd.name)
+            else:
+                nd.name = sym_map.get(nd.name, nd.name)
+            return self.generic_visit(nd)
+
+        def visit_arg(self, nd: ast.arg) -> ast.AST:
+            nd.arg = sym_map.get(nd.arg, nd.arg)
+            return nd
+
+        def visit_Name(self, nd: ast.Name) -> ast.AST:
+            nd.id = sym_map.get(nd.id, nd.id)
+            return nd
+
+        def visit_Attribute(self, nd: ast.Attribute) -> ast.AST:
+            nd.attr = attr_map.get(nd.attr, nd.attr)
+            return self.generic_visit(nd)
+
+        def visit_keyword(self, nd: ast.keyword) -> ast.AST:
+            if nd.arg is not None:
+                nd.arg = sym_map.get(nd.arg, nd.arg)
+            return self.generic_visit(nd)
+
+    anon_src_tree = _AlphaRenamer(method_ids).visit(src_tree)
+    ast.fix_missing_locations(anon_src_tree)
+    anon_src = ast.unparse(anon_src_tree) + "\n"
+    anon_tests: List[str] = []
+    for tc in test_cases:
+        tt = ast.parse(tc)
+        at = _AlphaRenamer(set()).visit(tt)
+        ast.fix_missing_locations(at)
+        anon_tests.append(ast.unparse(at))
+
+    return {
+        "source": anon_src,
+        "test_cases": anon_tests,
+        "symbol_map": sym_map,
+        "attr_map": attr_map,
+        "renamed_count": len(sym_map) + len(attr_map),
+    }
+
+
+def generate_ssr_fault_mutants(
+    clean_source: str, test_cases: Sequence[str], *, max_mutants: int = 12
+) -> List[Dict[str, Any]]:
+    """Zero-LLM bug-injector role (SSR arXiv:2512.18552v3): injects nontrivial semantic faults
+    and keeps ONLY those validated by inverse mutation testing (clean passes 100%, mutant fails >=1)."""
+    try:
+        base_tree = ast.parse(clean_source)
+        compiled_t = [compile(tc, "<ssr_t>", "exec") for tc in test_cases]
+    except SyntaxError:
+        return []
+
+    def _pass_count(src: str) -> int:
+        try:
+            co = compile(src, "<ssr_s>", "exec")
+        except SyntaxError:
+            return -1
+        ns: Dict[str, Any] = {}
+        try:
+            exec(co, ns, ns)
+        except Exception:
+            return 0
+        ok = 0
+        for tco in compiled_t:
+            try:
+                exec(tco, ns, ns)
+                ok += 1
+            except Exception:
+                pass
+        return ok
+
+    n_tests = len(compiled_t)
+    if n_tests == 0 or _pass_count(clean_source) != n_tests:
+        return []
+
+    raw_cands: List[Tuple[str, int, str]] = []
+    seen_s: set[str] = {clean_source}
+
+    def _emit_m(kind: str, ln: int, tr_m: ast.AST) -> None:
+        try:
+            ast.fix_missing_locations(tr_m)
+            s_m = ast.unparse(tr_m) + "\n"
+        except Exception:
+            return
+        if s_m not in seen_s:
+            seen_s.add(s_m)
+            raw_cands.append((kind, ln, s_m))
+
+    cmp_flip: Dict[type, type] = {
+        ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt,
+        ast.Eq: ast.NotEq, ast.NotEq: ast.Eq,
+    }
+    for idx, nd in enumerate(ast.walk(base_tree)):
+        if len(raw_cands) >= max_mutants * 3:
+            break
+        ln = int(getattr(nd, "lineno", 0) or 0)
+        if isinstance(nd, ast.Compare) and len(nd.ops) == 1 and type(nd.ops[0]) in cmp_flip:
+            dup = copy.deepcopy(base_tree)
+            tgt = list(ast.walk(dup))[idx]
+            assert isinstance(tgt, ast.Compare)
+            tgt.ops[0] = cmp_flip[type(tgt.ops[0])]()
+            _emit_m("cmp_boundary", ln, dup)
+        elif isinstance(nd, ast.BoolOp) and len(nd.values) >= 2:
+            dup = copy.deepcopy(base_tree)
+            tgt = list(ast.walk(dup))[idx]
+            assert isinstance(tgt, ast.BoolOp)
+            tgt.op = ast.Or() if isinstance(tgt.op, ast.And) else ast.And()
+            _emit_m("bool_connective", ln, dup)
+        elif isinstance(nd, ast.BinOp) and isinstance(nd.op, (ast.Add, ast.Sub, ast.Mult)):
+            dup = copy.deepcopy(base_tree)
+            tgt = list(ast.walk(dup))[idx]
+            assert isinstance(tgt, ast.BinOp)
+            tgt.op = ast.Sub() if isinstance(tgt.op, ast.Add) else ast.Add()
+            _emit_m("arith_op", ln, dup)
+        elif isinstance(nd, ast.ExceptHandler) and isinstance(nd.type, ast.Tuple) and len(nd.type.elts) >= 2:
+            dup = copy.deepcopy(base_tree)
+            tgt = list(ast.walk(dup))[idx]
+            assert isinstance(tgt, ast.ExceptHandler) and isinstance(tgt.type, ast.Tuple)
+            tgt.type = tgt.type.elts[0] if len(tgt.type.elts) == 2 else ast.Tuple(elts=tgt.type.elts[:-1], ctx=ast.Load())
+            _emit_m("strip_except_member", ln, dup)
+        elif isinstance(nd, ast.Assign) and isinstance(nd.value, ast.Call) and len(nd.value.args) == 1 and not nd.value.keywords:
+            dup = copy.deepcopy(base_tree)
+            tgt = list(ast.walk(dup))[idx]
+            assert isinstance(tgt, ast.Assign) and isinstance(tgt.value, ast.Call)
+            tgt.value = tgt.value.args[0]
+            _emit_m("drop_unary_call", ln, dup)
+        elif isinstance(nd, ast.Assign) and isinstance(nd.value, ast.JoinedStr):
+            # Demote simple f-string to plain string containing `{var}`
+            parts: List[str] = []
+            ok_j = True
+            for v in nd.value.values:
+                if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                    parts.append(v.value)
+                elif isinstance(v, ast.FormattedValue) and isinstance(v.value, ast.Name):
+                    parts.append("{" + v.value.id + "}")
+                else:
+                    ok_j = False
+                    break
+            if ok_j and parts:
+                dup = copy.deepcopy(base_tree)
+                tgt = list(ast.walk(dup))[idx]
+                assert isinstance(tgt, ast.Assign)
+                tgt.value = ast.Constant(value="".join(parts))
+                _emit_m("drop_fstring_prefix", ln, dup)
+
+    valid: List[Dict[str, Any]] = []
+    for kind, ln, s_m in raw_cands:
+        pc = _pass_count(s_m)
+        if 0 <= pc < n_tests:
+            valid.append({
+                "fault_kind": kind,
+                "fault_line": ln,
+                "buggy_source": s_m,
+                "passing_before": pc,
+                "failing_before": n_tests - pc,
+            })
+            if len(valid) >= max_mutants:
+                break
+    return valid
 
 
 # ---------------------------------------------------------------------------
