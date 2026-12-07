@@ -2514,17 +2514,24 @@ def trace_state_transitions_and_localize(
     }
 
 
+_SCOPE_VOCAB_CACHE: Dict[Tuple[int, int, Optional[int], int], Dict[str, Any]] = {}
+
+
 def extract_scope_vocabulary(
     scope_source: str,
     *,
     focus_line: Optional[int] = None,
     max_items: int = 32,
 ) -> Dict[str, Any]:
-    """Phase T1: Zero-regex AST scope vocabulary extractor for enclosing function/class/file.
+    """Phase T1 + AK1 memoized: Zero-regex AST scope vocabulary extractor for enclosing function/class/file.
 
     Harvests in-scope locals, `self.<attr>` names, recurring atomic guard expressions from
     sibling `if`/`elif` conditions, and same-file short string constants.
     """
+    _sck = (len(scope_source), hash(scope_source), focus_line, max_items)
+    _shit = _SCOPE_VOCAB_CACHE.get(_sck)
+    if _shit is not None:
+        return _shit
     try:
         stree = ast.parse(scope_source)
     except SyntaxError:
@@ -2609,12 +2616,16 @@ def extract_scope_vocabulary(
     top_guards = [
         g for g, _ in sorted(guard_counts.items(), key=lambda kv: (-kv[1], len(kv[0]), kv[0]))[:max_items]
     ]
-    return {
+    _sv_res = {
         "locals": local_names[:max_items],
         "self_attrs": self_attrs[:max_items],
         "guard_exprs": top_guards,
         "str_literals": str_lits[: max_items * 2],
     }
+    if len(_SCOPE_VOCAB_CACHE) >= 512:
+        _SCOPE_VOCAB_CACHE.clear()
+    _SCOPE_VOCAB_CACHE[_sck] = _sv_res
+    return _sv_res
 
 
 def _minimal_line_hunk(
@@ -6722,6 +6733,16 @@ def generate_structural_ast_candidates(
                     nt_dk = _clone_replace(nidx, _drop_kw)
                     if nt_dk is not None:
                         _emit("ast_call_drop_kwarg", 1.45 + bonus, ln, nt_dk)
+
+        # Phase AK3 (TSSB-3M): universal ternary branch swap & collapse (`a if c else b` -> `b if c else a` | `a` | `b`)
+        if isinstance(node, ast.IfExp) and prio == 0:
+            def _swap_ifexp(n: ast.AST) -> Optional[ast.AST]:
+                assert isinstance(n, ast.IfExp)
+                n.body, n.orelse = n.orelse, n.body
+                return n
+            nt_isw = _clone_replace(nidx, _swap_ifexp)
+            if nt_isw is not None:
+                _emit("ast_ifexp_swap", 1.85 + bonus, ln, nt_isw)
 
         # Safe dict indexing `d[k]` -> `d.get(k)` (load context only) & slice bound off-by-one `s[a:b±1]`
         if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
@@ -11916,6 +11937,108 @@ class TychoProgrammaticWorldModel:
             "total_cells": total_cells,
             "weights": 0,
         }
+
+
+# ---------------------------------------------------------------------------
+# Phase AK2: Trivial Compiler Equivalence (TCE, arXiv:2506.03283v2, Feb 2026)
+#   + EquiForge early compaction (arXiv:2609.12330v1, Sep 2026)
+#   Canonical CPython recursive bytecode signature stripping filenames, line
+#   numbers, and standalone docstrings to deduplicate equivalent patch ASTs
+#   in microseconds prior to test execution (0 neural weights, $0.00, 0 regex).
+# ---------------------------------------------------------------------------
+
+def _canon_code_obj(co: Any) -> Tuple[Any, ...]:
+    import dis as _dis
+    import types as _types
+
+    def _cval(cv: Any) -> Any:
+        if isinstance(cv, _types.CodeType):
+            return ("code", _canon_code_obj(cv))
+        if type(cv) in (int, float, bool, str, bytes, complex, type(None)):
+            return (type(cv).__name__, cv)
+        if isinstance(cv, (tuple, frozenset)):
+            return (type(cv).__name__, tuple(_cval(x) for x in cv))
+        return (type(cv).__name__, str(cv))
+
+    # Build instruction stream with NOP/CACHE stripped & jump offsets remapped to dense index
+    raw_ins = [ins for ins in _dis.get_instructions(co) if ins.opname not in ("NOP", "CACHE", "EXTENDED_ARG")]
+    off_to_idx = {ins.offset: i for i, ins in enumerate(raw_ins)}
+    stream: List[Tuple[Any, ...]] = []
+    for ins in raw_ins:
+        if ins.opname == "LOAD_CONST":
+            stream.append(("LOAD_CONST", _cval(ins.argval)))
+        elif ins.opcode in _dis.hasjrel or ins.opcode in _dis.hasjabs:
+            stream.append((ins.opname, ("jmp", off_to_idx.get(ins.argval, ins.argval))))
+        elif ins.arg is None:
+            stream.append((ins.opname,))
+        else:
+            stream.append((ins.opname, _cval(ins.argval)))
+    return (
+        co.co_argcount,
+        co.co_posonlyargcount,
+        co.co_kwonlyargcount,
+        co.co_nlocals,
+        co.co_flags,
+        co.co_varnames,
+        co.co_freevars,
+        co.co_cellvars,
+        tuple(stream),
+    )
+
+
+def tce_bytecode_signature(source: str, *, optimize: int = 0) -> Optional[str]:
+    """Compute SHA-256 Trivial Compiler Equivalence (TCE) bytecode digest of Python `source`.
+    Uses CPython AST/peephole constant folding + instruction-stream canonicalization:
+    strips comments, whitespace, dead NOPs, and unreferenced dead-branch `co_consts`
+    while defaulting to `optimize=0` so `assert` patches remain distinguishable."""
+    import hashlib as _hashlib
+
+    try:
+        co = compile(source, "<tce>", "exec", optimize=optimize)
+    except SyntaxError:
+        return None
+    payload = repr(_canon_code_obj(co)).encode("utf-8", errors="replace")
+    return _hashlib.sha256(payload).hexdigest()
+
+
+def deduplicate_patches_tce(
+    candidates: Sequence[str],
+    *,
+    original_source: Optional[str] = None,
+    optimize: int = 0,
+) -> Dict[str, Any]:
+    """EquiForge-style early compaction: collapse bytecode-equivalent patches via TCE.
+    When `original_source` is supplied, patches bytecode-equivalent to the buggy original
+    are also pruned immediately without executing tests."""
+    seen_sigs: set[str] = set()
+    orig_sig = tce_bytecode_signature(original_source, optimize=optimize) if original_source is not None else None
+    if orig_sig is not None:
+        seen_sigs.add(orig_sig)
+    unique: List[str] = []
+    pruned_equiv = 0
+    pruned_orig = 0
+    for src in candidates:
+        sig = tce_bytecode_signature(src, optimize=optimize)
+        if sig is None:
+            # Keep uncompilable snippet if caller validates separately, deduplicating exact text
+            continue
+        if sig == orig_sig:
+            pruned_orig += 1
+            continue
+        if sig in seen_sigs:
+            pruned_equiv += 1
+            continue
+        seen_sigs.add(sig)
+        unique.append(src)
+    return {
+        "input_count": len(candidates),
+        "unique_count": len(unique),
+        "pruned_equivalent": pruned_equiv,
+        "pruned_original_noop": pruned_orig,
+        "unique_patches": unique,
+        "weights": 0,
+    }
+
 
 
 

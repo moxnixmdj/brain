@@ -617,8 +617,37 @@ def _changed_region(
             return None
         return _as_module(b_slice), _as_module(a_slice), "blk"
 
+    b_lines = before_source.splitlines()
+    a_lines = after_source.splitlines()
+    _dump_memo: dict[int, str] = {}
+
+    def _dump_cached(nd: ast.AST) -> str:
+        k = id(nd)
+        v = _dump_memo.get(k)
+        if v is None:
+            v = _ast_dump_structural(nd)
+            _dump_memo[k] = v
+        return v
+
+    def _same_node(bn: ast.AST, an: ast.AST) -> bool:
+        if type(bn) is not type(an):
+            return False
+        bl0 = getattr(bn, "lineno", None)
+        bl1 = getattr(bn, "end_lineno", None)
+        al0 = getattr(an, "lineno", None)
+        al1 = getattr(an, "end_lineno", None)
+        if (
+            bl0 is not None and bl1 is not None and al0 is not None and al1 is not None
+            and (bl1 - bl0) == (al1 - al0)
+            and getattr(bn, "col_offset", None) == getattr(an, "col_offset", None)
+            and getattr(bn, "end_col_offset", None) == getattr(an, "end_col_offset", None)
+            and b_lines[bl0 - 1 : bl1] == a_lines[al0 - 1 : al1]
+        ):
+            return True
+        return _dump_cached(bn) == _dump_cached(an)
+
     def _descend(b_node: ast.AST, a_node: ast.AST) -> tuple[ast.AST, ast.AST] | None:
-        if _ast_dump_structural(b_node) == _ast_dump_structural(a_node):
+        if _same_node(b_node, a_node):
             return None
         if type(b_node) is not type(a_node):
             return (b_node, a_node)
@@ -629,7 +658,7 @@ def _changed_region(
                 continue
             a_val = getattr(a_node, field_name)
             if isinstance(b_val, ast.AST) and isinstance(a_val, ast.AST):
-                if _ast_dump_structural(b_val) != _ast_dump_structural(a_val):
+                if not _same_node(b_val, a_val):
                     diff_children.append((b_val, a_val))
             elif isinstance(b_val, list) and isinstance(a_val, list):
                 if len(b_val) != len(a_val):
@@ -637,7 +666,7 @@ def _changed_region(
                 else:
                     for bi, ai in zip(b_val, a_val):
                         if isinstance(bi, ast.AST) and isinstance(ai, ast.AST):
-                            if _ast_dump_structural(bi) != _ast_dump_structural(ai):
+                            if not _same_node(bi, ai):
                                 diff_children.append((bi, ai))
                         elif bi != ai:
                             scalar_diff = True

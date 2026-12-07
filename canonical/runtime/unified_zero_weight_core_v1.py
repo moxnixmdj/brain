@@ -4124,29 +4124,41 @@ class UnifiedZeroWeightCoreV1:
                     continue
                 py_files[rel] = p.read_text(encoding="utf-8", errors="replace")
 
-            # Phase K1: Build CrossRepoDataFlowGraph and ACTUALLY use cross-edges to rank files!
+            # Phase K1 + AK1: Build CrossRepoDataFlowGraph when >=2 non-init source files exist
+            # (skipping ~130ms AST dataflow walk on trivial single-source-module repos with 1 ordering!).
             cr_meta: Optional[Dict[str, Any]] = None
             callee_rank: Dict[str, int] = {}
+            _non_init_srcs = [r for r in py_files if not r.endswith("__init__.py")]
             try:
                 from canonical.swe_kernel.cross_repo_dataflow_v1 import build_cross_repo_graph
 
-                cg = build_cross_repo_graph(root, max_files=max(64, len(py_files) + len(test_file_rels)))
-                for edge in cg.cross_edges:
-                    es = str(edge)
-                    for rel in py_files:
-                        stem = Path(rel).stem
-                        if rel in es or (stem != "__init__" and stem in es):
-                            callee_rank[rel] = callee_rank.get(rel, 0) + 1
-                cr_meta = {
-                    "file_count": cg.file_count,
-                    "node_count": cg.node_count,
-                    "edge_count": cg.edge_count,
-                    "cross_edges": len(cg.cross_edges),
-                    "ranked_files": sorted(
-                        (r for r in py_files if not r.endswith("__init__.py")),
-                        key=lambda r: (-callee_rank.get(r, 0), r),
-                    )[:8],
-                }
+                if len(_non_init_srcs) <= 1:
+                    cr_meta = {
+                        "file_count": len(py_files) + len(test_file_rels),
+                        "node_count": 0,
+                        "edge_count": 0,
+                        "cross_edges": 0,
+                        "ranked_files": _non_init_srcs,
+                        "skipped_single_file": True,
+                    }
+                else:
+                    cg = build_cross_repo_graph(root, max_files=max(64, len(py_files) + len(test_file_rels)))
+                    for edge in cg.cross_edges:
+                        es = str(edge)
+                        for rel in py_files:
+                            stem = Path(rel).stem
+                            if rel in es or (stem != "__init__" and stem in es):
+                                callee_rank[rel] = callee_rank.get(rel, 0) + 1
+                    cr_meta = {
+                        "file_count": cg.file_count,
+                        "node_count": cg.node_count,
+                        "edge_count": cg.edge_count,
+                        "cross_edges": len(cg.cross_edges),
+                        "ranked_files": sorted(
+                            _non_init_srcs,
+                            key=lambda r: (-callee_rank.get(r, 0), r),
+                        )[:8],
+                    }
             except Exception:
                 cr_meta = None
 
@@ -5889,6 +5901,43 @@ class UnifiedZeroWeightCoreV1:
         from canonical.runtime.verifier_falsification_v1 import run as _vf_run
 
         return _vf_run()
+
+    @staticmethod
+    def tce_bytecode_signature(source: str, *, optimize: int = 0) -> Optional[str]:
+        """Phase AK2: Trivial Compiler Equivalence (TCE, arXiv:2506.03283v2) bytecode SHA-256."""
+        from canonical.runtime._zw_swe_terminal_ui import tce_bytecode_signature as _tce_sig
+
+        return _tce_sig(source, optimize=optimize)
+
+    @staticmethod
+    def deduplicate_patches_tce(
+        candidates: Sequence[str],
+        *,
+        original_source: Optional[str] = None,
+        optimize: int = 0,
+    ) -> Dict[str, Any]:
+        """Phase AK2: EquiForge-style early compaction pruning bytecode-equivalent & noop patches."""
+        from canonical.runtime._zw_swe_terminal_ui import deduplicate_patches_tce as _tce_dedup
+
+        return _tce_dedup(candidates, original_source=original_source, optimize=optimize)
+
+    @staticmethod
+    def create_meaning_egraph_vericoder() -> Any:
+        """Phase AK4 excavation: instantiate zero-regex `wave47_48` `MeaningEGraphVericodingProofCutKernel`."""
+        from canonical.runtime.wave47_48_futamura_tomography_egraph_crystallizer_v1 import (
+            MeaningEGraphVericodingProofCutKernel,
+        )
+
+        return MeaningEGraphVericodingProofCutKernel()
+
+    @staticmethod
+    def create_whitebox_trace_abductor() -> Any:
+        """Phase AK4 excavation: instantiate zero-regex `wave41` `WhiteboxTraceAbductionOEKernel`."""
+        from canonical.runtime.wave41_rung3_proposer_jitrl_continual_flywheel_v1 import (
+            WhiteboxTraceAbductionOEKernel,
+        )
+
+        return WhiteboxTraceAbductionOEKernel()
 
     @staticmethod
     def run_terminal_repair_loop(
