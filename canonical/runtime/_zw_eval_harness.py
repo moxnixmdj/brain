@@ -421,134 +421,225 @@ def run_disk_corpora_scorecard(*, repo_root: Optional[str | Path] = None) -> Dic
     t0 = time.perf_counter()
     core = UnifiedZeroWeightCoreV1()
 
+    import multiprocessing as _mp
+    import os as _os
+    import tempfile
+
+    _n_cpu = max(1, _os.cpu_count() or 2)
     sl45_path = root / "canonical/corpus/single_line_fix_commits_20261123_V1.json"
-    sl45 = _eval_single_line_corpus(sl45_path)
-    if sl45_path.exists():
-        # Anti-Bug #3 honesty annotation: indices [0:15] were inspected during operator design; [15:45] were unviewed.
-        raw_tasks_45 = json.loads(sl45_path.read_text(encoding="utf-8")).get("tasks", [])
-        viewed_old = {str(t.get("old_line", "")).strip()[:80] for t in raw_tasks_45[:15]}
-        sl45["dev_0_15_hits"] = sum(1 for m in sl45.get("matched", ()) if m["old"] in viewed_old)
-        sl45["unviewed_15_45_hits"] = sl45["exact_ast_hits"] - sl45["dev_0_15_hits"]
-    ho8 = _eval_single_line_corpus(root / "canonical/corpus/heldout_unseen_repos_20261124_V1.json")
-    ho8["note"] = "lines_viewed_during_design_disclosed_not_blind"
-
-    # MiniWoB real DOM grounding (8 real captured frames, mapping `box` -> `bbox`)
+    ho8_path = root / "canonical/corpus/heldout_unseen_repos_20261124_V1.json"
     mw_path = root / "canonical/tests/fixtures/real_observations_20261116_frames_v1.json"
-    mw_res: Dict[str, Any] = {"status": "missing"}
-    if mw_path.exists():
-        mw_data = json.loads(mw_path.read_text(encoding="utf-8"))
-        entries: List[Tuple[str, Dict[str, Any]]] = []
-        if isinstance(mw_data, dict):
-            for k, v in mw_data.items():
-                if isinstance(v, dict) and ("observation" in v or "elements" in v):
-                    entries.append((str(k), v))
-        elif isinstance(mw_data, list):
-            entries = [(str(i), v) for i, v in enumerate(mw_data) if isinstance(v, dict)]
-        if entries:
-            grounded = abst = 0
-            per_task: Dict[str, Optional[str]] = {}
-            for tname, fr in entries:
-                instr = str(fr.get("utterance") or fr.get("instruction") or "")
-                obs = fr.get("observation") if isinstance(fr.get("observation"), dict) else fr
-                raw_els = obs.get("elements") or obs.get("dom_elements") or []
-                nodes = []
-                for idx_e, el in enumerate(raw_els):
-                    bx = el.get("bbox") or el.get("box")
-                    if not bx or len(bx) != 4:
-                        continue
-                    prev_el = raw_els[idx_e - 1] if idx_e > 0 else {}
-                    nodes.append({
-                        "id": str(el.get("ref") or el.get("index") or el.get("id") or idx_e),
-                        "dom_id": str(el.get("id") or ""),
-                        "role": str(el.get("tag") or el.get("role") or "div"),
-                        "name": str(el.get("text", "")),
-                        "classes": str(el.get("classes") or el.get("class") or ""),
-                        "parent_classes": str(
-                            el.get("parent_classes")
-                            or (prev_el.get("classes", "") if prev_el.get("box") == bx else "")
-                        ),
-                        "bbox": [float(v) for v in bx],
-                    })
-                got = ground_ui_action_v2(instr, nodes)
-                if got is None:
-                    abst += 1
-                    per_task[tname] = None
-                else:
-                    grounded += 1
-                    per_task[tname] = f"{got.get('node_id')}:{got.get('name')}"
-            mw_res = {"total": len(entries), "grounded": grounded, "abstained": abst, "per_task": per_task}
-
-    # ASTDiffFMIndex + SoftMatcha 2 staged 2-byte bigram directory over systematic_edit_corpus_v1.jsonl
     sec_path = root / "canonical/tests/fixtures/systematic_edit_corpus_v1.jsonl"
-    fm_res: Dict[str, Any] = {"status": "missing"}
-    if sec_path.exists():
-        ft0 = time.perf_counter()
-        idx = ASTDiffFMIndex()
-        meta = idx.index_jsonl(sec_path)
-        build_ms = (time.perf_counter() - ft0) * 1000.0
-        qt0 = time.perf_counter()
-        qh = idx.query_shape("if x is None:")
-        query_ms = (time.perf_counter() - qt0) * 1000.0
-        fm_res = {
-            **meta,
-            "staged_dir": idx.fm._dir_lo is not None,
-            "build_ms": round(build_ms, 2),
-            "query_ms": round(query_ms, 4),
-            "sample_count": qh["count"],
-        }
-
-    # Parallel CoW Zygote throughput (32 candidates, 4 workers)
-    cands_cow = [(f"c{i}", f"def f(x): return x + {1 if i == 17 else 0}\n") for i in range(32)]
-    cow_res = verify_candidates_parallel_cow(cands_cow, "assert f(2) == 3\nassert f(10) == 11\n", max_workers=4)
-
-    # Honest raw n-ary AST E-Stitch compression over 3 kernel files
+    rfp_path = root / "canonical/corpus/real_fix_pairs_20261119_V1.json"
     comp_files = [
         root / "canonical/runtime/_zw_world_kb.py",
         root / "canonical/runtime/_zw_eval_harness.py",
         root / "canonical/runtime/_zw_hcu_autonomous.py",
     ]
-    # Phase O0: `cpu_count()`-matched parallelism — never oversubscribe vCPUs!
-    # Overlap CPU-bound `real_fix_pairs_87_transfer` (forked child) with `estitch_raw_ast_3files`,
-    # and cap `retained_repair_curriculum_6` pre/repair/post workers at `os.cpu_count()` (0 shortcuts!).
-    import multiprocessing as _mp
-    import os as _os
-    import tempfile
-    from concurrent.futures import ThreadPoolExecutor as _TPE
 
-    _n_cpu = max(1, _os.cpu_count() or 2)
-    rfp_path = root / "canonical/corpus/real_fix_pairs_20261119_V1.json"
-    _rfp_q: Any = None
-    _rfp_proc: Any = None
-    if _n_cpu >= 2 and rfp_path.exists() and core.transfer_store is not None:
-        try:
-            _ctx_f = _mp.get_context("fork")
-            _rfp_q = _ctx_f.Queue()
+    def _compute_sl_ho_mw_fm_rfp() -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+        _sl45 = _eval_single_line_corpus(sl45_path)
+        if sl45_path.exists():
+            # Anti-Bug #3 honesty annotation: indices [0:15] were inspected during operator design; [15:45] were unviewed.
+            raw_tasks_45 = json.loads(sl45_path.read_text(encoding="utf-8")).get("tasks", [])
+            viewed_old = {str(t.get("old_line", "")).strip()[:80] for t in raw_tasks_45[:15]}
+            _sl45["dev_0_15_hits"] = sum(1 for m in _sl45.get("matched", ()) if m["old"] in viewed_old)
+            _sl45["unviewed_15_45_hits"] = _sl45["exact_ast_hits"] - _sl45["dev_0_15_hits"]
+        _ho8 = _eval_single_line_corpus(ho8_path)
+        _ho8["note"] = "lines_viewed_during_design_disclosed_not_blind"
 
-            def _run_rfp_child(_q: Any) -> None:
-                rt0 = time.perf_counter()
-                rfp_tasks = json.loads(rfp_path.read_text(encoding="utf-8")).get("tasks", [])
-                raw_learned = 0
-                for tk in rfp_tasks:
-                    raw_learned += core.transfer_store.learn_from_file_pair(tk["before"], tk["after"])
-                _q.put({
-                    "tasks": len(rfp_tasks),
-                    "rules_learned_total": raw_learned,
-                    "unique_rules": len(core.transfer_store.rules()),
-                    "elapsed_ms": round((time.perf_counter() - rt0) * 1000.0, 2),
-                })
+        _mw_res: Dict[str, Any] = {"status": "missing"}
+        if mw_path.exists():
+            mw_data = json.loads(mw_path.read_text(encoding="utf-8"))
+            entries: List[Tuple[str, Dict[str, Any]]] = []
+            if isinstance(mw_data, dict):
+                for k, v in mw_data.items():
+                    if isinstance(v, dict) and ("observation" in v or "elements" in v):
+                        entries.append((str(k), v))
+            elif isinstance(mw_data, list):
+                entries = [(str(i), v) for i, v in enumerate(mw_data) if isinstance(v, dict)]
+            if entries:
+                grounded = abst = 0
+                per_task: Dict[str, Optional[str]] = {}
+                for tname, fr in entries:
+                    instr = str(fr.get("utterance") or fr.get("instruction") or "")
+                    obs = fr.get("observation") if isinstance(fr.get("observation"), dict) else fr
+                    raw_els = obs.get("elements") or obs.get("dom_elements") or []
+                    nodes = []
+                    for idx_e, el in enumerate(raw_els):
+                        bx = el.get("bbox") or el.get("box")
+                        if not bx or len(bx) != 4:
+                            continue
+                        prev_el = raw_els[idx_e - 1] if idx_e > 0 else {}
+                        nodes.append({
+                            "id": str(el.get("ref") or el.get("index") or el.get("id") or idx_e),
+                            "dom_id": str(el.get("id") or ""),
+                            "role": str(el.get("tag") or el.get("role") or "div"),
+                            "name": str(el.get("text", "")),
+                            "classes": str(el.get("classes") or el.get("class") or ""),
+                            "parent_classes": str(
+                                el.get("parent_classes")
+                                or (prev_el.get("classes", "") if prev_el.get("box") == bx else "")
+                            ),
+                            "bbox": [float(v) for v in bx],
+                        })
+                    got = ground_ui_action_v2(instr, nodes)
+                    if got is None:
+                        abst += 1
+                        per_task[tname] = None
+                    else:
+                        grounded += 1
+                        per_task[tname] = f"{got.get('node_id')}:{got.get('name')}"
+                _mw_res = {"total": len(entries), "grounded": grounded, "abstained": abst, "per_task": per_task}
 
-            _rfp_proc = _ctx_f.Process(target=_run_rfp_child, args=(_rfp_q,))
-            _rfp_proc.start()
-        except Exception:
-            _rfp_proc = None
+        _fm_res: Dict[str, Any] = {"status": "missing"}
+        if sec_path.exists():
+            ft0 = time.perf_counter()
+            idx = ASTDiffFMIndex()
+            meta = idx.index_jsonl(sec_path)
+            build_ms = (time.perf_counter() - ft0) * 1000.0
+            qt0 = time.perf_counter()
+            qh = idx.query_shape("if x is None:")
+            query_ms = (time.perf_counter() - qt0) * 1000.0
+            _fm_res = {
+                **meta,
+                "staged_dir": idx.fm._dir_lo is not None,
+                "build_ms": round(build_ms, 2),
+                "query_ms": round(query_ms, 4),
+                "sample_count": qh["count"],
+            }
 
-    rep = core.compress_python_files(
-        [p for p in comp_files if p.exists()],
-        max_macros=48,
-        index_infini_gram=False,
-        include_cons=False,
-        raw_spine_rounds=120,
+        _tr_res: Dict[str, Any] = {"status": "missing"}
+        if rfp_path.exists() and core.transfer_store is not None:
+            rt0 = time.perf_counter()
+            rfp_tasks = json.loads(rfp_path.read_text(encoding="utf-8")).get("tasks", [])
+            raw_learned = 0
+            for tk in rfp_tasks:
+                raw_learned += core.transfer_store.learn_from_file_pair(tk["before"], tk["after"])
+            _tr_res = {
+                "tasks": len(rfp_tasks),
+                "rules_learned_total": raw_learned,
+                "unique_rules": len(core.transfer_store.rules()),
+                "elapsed_ms": round((time.perf_counter() - rt0) * 1000.0, 2),
+            }
+        return _sl45, _ho8, _mw_res, _fm_res, _tr_res
+
+    # Pre-warm C99 shared library before forking so child never races gcc compilation
+    from canonical.runtime._zw_accel import (
+        COGSObsEGraph,
+        ContractingSparseTsetlinMachine,
+        JitRLAdvantageRanker,
+        SEMCACHERing,
+        StagedSuffixArray,
+        fast_u64_jaccard_topk,
+        get_c_accel,
+        oe_hash64_rows,
+        symetric_nearest_row,
     )
+    get_c_accel()
+
+    # Phase P0: Dynamic 2-vCPU work-stealing schedule (zero idle gap, zero shortcuts, full 120 spine rounds!).
+    #   Worker A (parent): `estitch_raw_ast_3files` (120 spine rounds) -> drains `retained_repair_curriculum_6`.
+    #   Worker B (forked): `sl45 + ho8 + miniwob + fm_index + rfp87`   -> drains `retained_repair_curriculum_6`.
+    ret_curr_res: Dict[str, Any] = {"solved": 0, "total": 0}
+    with tempfile.TemporaryDirectory() as td_rc:
+        _rrc_mod: Any = None
+        _rc_cases: List[Dict[str, Any]] = []
+        try:
+            from canonical.tests import retained_repair_curriculum_v1 as _rrc_mod
+
+            _rc_cases = [
+                _rrc_mod.build_case(Path(td_rc) / f"{fam}_{role}", fam, role)
+                for fam in _rrc_mod.FAMILIES
+                for role in ("teaching", "heldout")
+            ]
+        except Exception as exc:
+            ret_curr_res = {"solved": 0, "total": 0, "error": str(exc)[:100]}
+
+        def _solve_one_rc(case_idx: int) -> int:
+            c = _rc_cases[case_idx]
+            pre = _rrc_mod.audit(c)
+            if pre["returncode"] != 0:
+                core.repair_repository(Path(c["project"]), ["test_behavior.py"], engine="zero_weight", apply=True)
+                post = _rrc_mod.audit(c)
+                if post["returncode"] == 0:
+                    return 1
+            return 0
+
+        if _n_cpu >= 2:
+            _ctx_f = _mp.get_context("fork")
+            _next_ci = _ctx_f.Value("i", 0)
+            _n_rc = len(_rc_cases)
+            _res_q = _ctx_f.Queue()
+
+            def _claim_rc() -> int:
+                with _next_ci.get_lock():
+                    ci = int(_next_ci.value)
+                    if ci >= _n_rc:
+                        return -1
+                    _next_ci.value = ci + 1
+                    return ci
+
+            def _worker_b(_rq: Any) -> None:
+                bundle = _compute_sl_ho_mw_fm_rfp()
+                b_rc_t0 = time.perf_counter()
+                b_hits = 0
+                b_done = 0
+                while True:
+                    ci = _claim_rc()
+                    if ci < 0:
+                        break
+                    b_hits += _solve_one_rc(ci)
+                    b_done += 1
+                _rq.put((bundle, b_hits, b_done, time.perf_counter() - b_rc_t0))
+
+            _p_b = _ctx_f.Process(target=_worker_b, args=(_res_q,))
+            _p_b.start()
+
+            rep = core.compress_python_files(
+                [p for p in comp_files if p.exists()],
+                max_macros=48,
+                index_infini_gram=False,
+                include_cons=False,
+                raw_spine_rounds=120,
+            )
+            _a_rc_t0 = time.perf_counter()
+            _a_hits = 0
+            while True:
+                _ci = _claim_rc()
+                if _ci < 0:
+                    break
+                _a_hits += _solve_one_rc(_ci)
+            _a_rc_dt = time.perf_counter() - _a_rc_t0
+
+            (sl45, ho8, mw_res, fm_res, transfer_res), _b_hits, _b_done, _b_rc_dt = _res_q.get(timeout=90)
+            _p_b.join(timeout=5)
+            if _rc_cases:
+                ret_curr_res = {
+                    "solved": _a_hits + int(_b_hits),
+                    "total": len(_rc_cases),
+                    "elapsed_ms": round(max(_a_rc_dt, float(_b_rc_dt)) * 1000.0, 2),
+                    "workers": min(len(_rc_cases), _n_cpu),
+                }
+        else:
+            sl45, ho8, mw_res, fm_res, transfer_res = _compute_sl_ho_mw_fm_rfp()
+            rep = core.compress_python_files(
+                [p for p in comp_files if p.exists()],
+                max_macros=48,
+                index_infini_gram=False,
+                include_cons=False,
+                raw_spine_rounds=120,
+            )
+            if _rc_cases:
+                rc_t0 = time.perf_counter()
+                rc_ok = sum(_solve_one_rc(i) for i in range(len(_rc_cases)))
+                ret_curr_res = {
+                    "solved": rc_ok,
+                    "total": len(_rc_cases),
+                    "elapsed_ms": round((time.perf_counter() - rc_t0) * 1000.0, 2),
+                    "workers": 1,
+                }
+
     estitch_res = {
         "raw_ast_nodes_before": rep.raw_ast_nodes_before,
         "raw_ast_nodes_after": rep.raw_ast_nodes_after,
@@ -561,31 +652,15 @@ def run_disk_corpora_scorecard(*, repo_root: Optional[str | Path] = None) -> Dic
         "mdl_ratio": round(rep.mdl_compression_ratio, 4),
     }
 
-    # Collect parallel `real_fix_pairs_87_transfer` result (or compute inline if single-core)
-    transfer_res: Dict[str, Any] = {"status": "missing"}
-    if _rfp_proc is not None and _rfp_q is not None:
-        transfer_res = _rfp_q.get(timeout=30)
-        _rfp_proc.join(timeout=5)
-    elif rfp_path.exists() and core.transfer_store is not None:
-        rfp_tasks = json.loads(rfp_path.read_text(encoding="utf-8")).get("tasks", [])
-        rt0 = time.perf_counter()
-        raw_learned = 0
-        for tk in rfp_tasks:
-            raw_learned += core.transfer_store.learn_from_file_pair(tk["before"], tk["after"])
-        transfer_res = {
-            "tasks": len(rfp_tasks),
-            "rules_learned_total": raw_learned,
-            "unique_rules": len(core.transfer_store.rules()),
-            "elapsed_ms": round((time.perf_counter() - rt0) * 1000.0, 2),
-        }
+    # Parallel CoW Zygote throughput (32 candidates, 4 workers) — run uncontended right after fork join!
+    cands_cow = [(f"c{i}", f"def f(x): return x + {1 if i == 17 else 0}\n") for i in range(32)]
+    cow_res = verify_candidates_parallel_cow(cands_cow, "assert f(2) == 3\nassert f(10) == 11\n", max_workers=4)
 
     # 8-language tree_sitter_swe fixture count
     ts_dir = root / "canonical/tests/fixtures/tree_sitter_swe"
     ts_langs = sorted(p.name for p in ts_dir.iterdir() if p.is_dir()) if ts_dir.exists() else []
 
     # Phase J1/J3: Fresh C99 SEMCACHE ring + oe_hash64_rows micro-telemetry + retained_repair_projects_v1 inventory
-    from canonical.runtime._zw_accel import SEMCACHERing, oe_hash64_rows, symetric_nearest_row
-
     ring = SEMCACHERing(capacity=1024)
     for ri in range(512):
         ring.record(f"repair module_{ri % 16} assertion error off by one boundary_{ri}", {"idx": ri}, tag="swe")
@@ -598,74 +673,6 @@ def run_disk_corpora_scorecard(*, repo_root: Optional[str | Path] = None) -> Dic
 
     ret_dir = root / "canonical/tests/fixtures/retained_repair_projects_v1"
     ret_py = sorted(p.name for p in ret_dir.glob("*.py")) if ret_dir.exists() else []
-
-    # Fresh LIVE retained_repair_curriculum_v1 (6 executable 2-file cases, cpu_count-matched fork workers!)
-    from canonical.runtime._zw_accel import (
-        COGSObsEGraph,
-        ContractingSparseTsetlinMachine,
-        JitRLAdvantageRanker,
-        StagedSuffixArray,
-    )
-
-    ret_curr_res: Dict[str, Any] = {"solved": 0, "total": 0}
-    try:
-        from canonical.tests import retained_repair_curriculum_v1 as _rrc
-
-        rc_t0 = time.perf_counter()
-        with tempfile.TemporaryDirectory() as td_rc:
-            cases = [
-                _rrc.build_case(Path(td_rc) / f"{fam}_{role}", fam, role)
-                for fam in _rrc.FAMILIES
-                for role in ("teaching", "heldout")
-            ]
-            w_cap = min(len(cases), _n_cpu)
-            if _n_cpu >= 2:
-                _ctx_r = _mp.get_context("fork")
-                _mid = len(cases) // 2
-
-                def _run_half(chunk: List[Dict[str, Any]], _rq: Any) -> None:
-                    hits = 0
-                    for c in chunk:
-                        pre = _rrc.audit(c)
-                        if pre["returncode"] != 0:
-                            core.repair_repository(Path(c["project"]), ["test_behavior.py"], engine="zero_weight", apply=True)
-                            post = _rrc.audit(c)
-                            if post["returncode"] == 0:
-                                hits += 1
-                    _rq.put(hits)
-
-                _rq = _ctx_r.Queue()
-                _p_half = _ctx_r.Process(target=_run_half, args=(cases[_mid:], _rq))
-                _p_half.start()
-                rc_ok = 0
-                for c in cases[:_mid]:
-                    pre = _rrc.audit(c)
-                    if pre["returncode"] != 0:
-                        core.repair_repository(Path(c["project"]), ["test_behavior.py"], engine="zero_weight", apply=True)
-                        post = _rrc.audit(c)
-                        if post["returncode"] == 0:
-                            rc_ok += 1
-                rc_ok += int(_rq.get(timeout=45))
-                _p_half.join(timeout=5)
-            else:
-                with _TPE(max_workers=w_cap) as pool:
-                    pre_results = list(pool.map(_rrc.audit, cases))
-                for c in cases:
-                    core.repair_repository(Path(c["project"]), ["test_behavior.py"], engine="zero_weight", apply=True)
-                with _TPE(max_workers=w_cap) as pool:
-                    post_results = list(pool.map(_rrc.audit, cases))
-                rc_ok = sum(
-                    1 for pre, post in zip(pre_results, post_results)
-                    if pre["returncode"] != 0 and post["returncode"] == 0
-                )
-            ret_curr_res = {
-                "solved": rc_ok,
-                "total": len(cases),
-                "elapsed_ms": round((time.perf_counter() - rc_t0) * 1000.0, 2),
-                "workers": w_cap,
-            }
-    except Exception as exc:
-        ret_curr_res = {"solved": 0, "total": 0, "error": str(exc)[:100]}
 
     # Phase K2/K3: C99 COGS ObsEGraph + SparseTM + JitRL + StagedSA telemetry
     cg_g = COGSObsEGraph()
@@ -762,6 +769,17 @@ def run_disk_corpora_scorecard(*, repo_root: Optional[str | Path] = None) -> Dic
     _cdiags = parse_compiler_and_tool_diagnostics("main.cpp:12:5: error: 'x' was not declared\n")
     _core_lines_chk = (root / "canonical/runtime/unified_zero_weight_core_v1.py").read_text(encoding="utf-8").splitlines()
     _noop_underscore_cnt = sum(1 for _ln in _core_lines_chk if _ln.strip().startswith("_ = "))
+    # Phase P1-P3 live telemetry
+    _dd_t = core.shrink_failing_input_ddmin(list(range(16)), lambda seq: 3 in seq and 11 in seq, max_evals=64)
+    _hyp_t = core.induce_algebraic_hypothesis([(0, 5), (1, 8), (2, 11), (3, 14)])
+    _set_t = core.settle_version_space_and_period([((i,), i % 3) for i in range(12)], max_period=12)
+    _sf_t = core.synthesize_same_file_additions(
+        "def f1(x):\n    if x is None:\n        return 0\n    return x + 1\n"
+        "def f2(y):\n    return y * 2\n",
+        target_func_name="f2",
+        max_candidates=4,
+    )
+    _jac_t = fast_u64_jaccard_topk([10, 20, 30], [[1, 2], [10, 20, 30, 40], [20]], top_k=2)
     ap_o = ApartnessAutomataOracle(["a", "b"])
     ap_o.observe("q0", "a", 1); ap_o.observe("q0", "b", 0)
     ap_o.observe("q1", "a", 1); ap_o.observe("q1", "b", 2)
@@ -858,6 +876,11 @@ def run_disk_corpora_scorecard(*, repo_root: Optional[str | Path] = None) -> Dic
             "infinigram_eff_n": _ig_comp["effective_n"],
             "compiler_diags_ok": len(_cdiags) == 1 and _cdiags[0]["tool"] == "gcc/clang",
             "noop_underscore_lines": _noop_underscore_cnt,
+            "ddmin_shrunk_len": len(_dd_t.get("shrunk", _dd_t.get("minimal", ()))),
+            "hypothesis_fit_ok": bool(_hyp_t.get("fits")),
+            "settlement_period": _set_t.get("structure", {}).get("period"),
+            "same_file_add_cands": len(_sf_t),
+            "c99_jaccard_top_idx": _jac_t[0][0] if _jac_t else -1,
         },
         "cow_zygote_4w": {
             "evals_per_sec": cow_res["evals_per_sec"],

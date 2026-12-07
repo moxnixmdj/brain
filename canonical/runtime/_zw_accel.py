@@ -171,6 +171,15 @@ def get_c_accel() -> Optional[ctypes.CDLL]:
                     i32p, ctypes.c_int32,
                 ]
                 lib.ring_triple_match_u32.restype = ctypes.c_int32
+            if hasattr(lib, "ast_shingle_jaccard_topk_u64"):
+                u64p = ctypes.POINTER(ctypes.c_uint64)
+                f64p = ctypes.POINTER(ctypes.c_double)
+                lib.ast_shingle_jaccard_topk_u64.argtypes = [
+                    u64p, ctypes.c_int32,
+                    u64p, i32p, ctypes.c_int32, ctypes.c_int32,
+                    i32p, f64p,
+                ]
+                lib.ast_shingle_jaccard_topk_u64.restype = ctypes.c_int32
         _LIB_CACHE = lib
     except Exception:
         _LIB_CACHE = None
@@ -4061,8 +4070,69 @@ class ColdMissEscalationSlot:
         }
 
 
+def _fnv1a_64(data: bytes) -> int:
+    """Deterministic 64-bit FNV-1a hash (pure integer, zero regex)."""
+    h = 0xCBF29CE484222325
+    for b in data:
+        h ^= b
+        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
 
 
+def shingle_ast_source_u64(source: str, *, k: int = 3) -> List[int]:
+    """Extract sorted unique 64-bit structural k-shingles from Python source or AST tokens."""
+    toks = lex_alnum_lower(source)
+    if not toks:
+        return []
+    if len(toks) < k:
+        return [_fnv1a_64(" ".join(toks).encode("utf-8"))]
+    out = {_fnv1a_64(" ".join(toks[i : i + k]).encode("utf-8")) for i in range(len(toks) - k + 1)}
+    return sorted(out)
 
 
+def fast_u64_jaccard_topk(
+    query_hashes: Sequence[int],
+    corpus_rows: Sequence[Sequence[int]],
+    *,
+    top_k: int = 5,
+) -> List[Tuple[int, float]]:
+    """Exact sorted-uint64 Jaccard top-K ranker accelerated by C99 `ast_shingle_jaccard_topk_u64`.
 
+    Returns `[(row_idx, score), ...]` sorted by descending score, ascending `row_idx`.
+    Falls back identically to pure Python if the C99 shared object is unavailable.
+    """
+    n_rows = len(corpus_rows)
+    if n_rows == 0 or top_k <= 0:
+        return []
+    k = min(int(top_k), n_rows)
+    q_sorted = sorted({int(x) & 0xFFFFFFFFFFFFFFFF for x in query_hashes})
+    rows_sorted = [sorted({int(x) & 0xFFFFFFFFFFFFFFFF for x in r}) for r in corpus_rows]
+
+    lib = get_c_accel()
+    if lib is not None and hasattr(lib, "ast_shingle_jaccard_topk_u64"):
+        q_len = len(q_sorted)
+        q_arr = (ctypes.c_uint64 * max(1, q_len))(*q_sorted) if q_len else (ctypes.c_uint64 * 1)(0)
+        offsets = [0]
+        flat: List[int] = []
+        for rs in rows_sorted:
+            flat.extend(rs)
+            offsets.append(len(flat))
+        d_arr = (ctypes.c_uint64 * max(1, len(flat)))(*flat) if flat else (ctypes.c_uint64 * 1)(0)
+        o_arr = (ctypes.c_int32 * (n_rows + 1))(*offsets)
+        out_i = (ctypes.c_int32 * k)()
+        out_s = (ctypes.c_double * k)()
+        got = int(lib.ast_shingle_jaccard_topk_u64(q_arr, q_len, d_arr, o_arr, n_rows, k, out_i, out_s))
+        return [(int(out_i[t]), float(out_s[t])) for t in range(got)]
+
+    q_set = set(q_sorted)
+    scored: List[Tuple[float, int]] = []
+    for idx, rs in enumerate(rows_sorted):
+        if not q_set or not rs:
+            sc = 0.0
+        else:
+            inter = len(q_set.intersection(rs))
+            uni = len(q_set) + len(rs) - inter
+            sc = inter / uni if uni else 0.0
+        scored.append((-sc, idx))
+    scored.sort()
+    return [(idx, -neg_sc) for neg_sc, idx in scored[:k]]

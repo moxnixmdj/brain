@@ -148,7 +148,17 @@
     "canonical/runtime/bound_capabilities/python_tests_generate_scaffold.py",
     "canonical/runtime/bound_capabilities/python_repair_apply_verified_v1.py",
     "canonical/runtime/execution_traced_callable_compiler_v1.py",
-    "canonical/runtime/residual_witness_retrieval_compiler_v1.py"
+    "canonical/runtime/residual_witness_retrieval_compiler_v1.py",
+    "canonical/runtime/backward_witness_synthesizer_v1.py",
+    "canonical/runtime/hypothesis_classes_v1.py",
+    "canonical/runtime/settlement_v1.py",
+    "canonical/runtime/counterexample_guided_causal_architecture_synthesizer_v1.py",
+    "canonical/runtime/causal_computer_use_agent_v1.py",
+    "canonical/runtime/repair_candidate_broker_v1.py",
+    "canonical/runtime/residual_witness_backend_router_v1.py",
+    "canonical/runtime/raw_task_acceptance_residual_localizer_v1.py",
+    "canonical/runtime/benchmark_witness_elimination_compiler_v4.py",
+    "canonical/runtime/temporal_proof_transport_v1.py"
   ],
   "legacy_quarantine_note": {
     "non_test_py_files_total_observed": 3491,

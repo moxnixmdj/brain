@@ -1248,6 +1248,58 @@ int32_t ring_triple_match_u32(
     return cnt;
 }
 
-
-
-
+/* =========================================================================
+ * Phase P3: Sorted uint64 shingle Jaccard top-K ranker (CSR row layout).
+ *   - Deterministic tie-breaking by smaller row index.
+ *   - Used by SameFileStatementTemplateSynthesizer & cross-file retrieval.
+ * ========================================================================= */
+int32_t ast_shingle_jaccard_topk_u64(
+    const uint64_t *query,
+    int32_t q_len,
+    const uint64_t *data,
+    const int32_t *offsets,
+    int32_t n_rows,
+    int32_t top_k,
+    int32_t *out_idx,
+    double *out_score
+) {
+    if (!offsets || n_rows <= 0 || top_k <= 0 || !out_idx || !out_score) return 0;
+    if (top_k > n_rows) top_k = n_rows;
+    int32_t k_found = 0;
+    for (int32_t r = 0; r < n_rows; ++r) {
+        int32_t lo = offsets[r];
+        int32_t hi = offsets[r + 1];
+        int32_t r_len = hi - lo;
+        double score = 0.0;
+        if (q_len > 0 && r_len > 0 && query && data) {
+            int32_t i = 0, j = lo, inter = 0;
+            while (i < q_len && j < hi) {
+                uint64_t a = query[i];
+                uint64_t b = data[j];
+                if (a == b) {
+                    inter++;
+                    i++;
+                    j++;
+                } else if (a < b) {
+                    i++;
+                } else {
+                    j++;
+                }
+            }
+            int32_t uni = q_len + r_len - inter;
+            score = (uni > 0) ? ((double)inter / (double)uni) : 0.0;
+        }
+        /* Insert into small sorted top-K buffer (descending score, ascending r) */
+        if (k_found < top_k || score > out_score[k_found - 1]) {
+            int32_t pos = (k_found < top_k) ? k_found++ : (k_found - 1);
+            while (pos > 0 && score > out_score[pos - 1]) {
+                out_score[pos] = out_score[pos - 1];
+                out_idx[pos] = out_idx[pos - 1];
+                pos--;
+            }
+            out_score[pos] = score;
+            out_idx[pos] = r;
+        }
+    }
+    return k_found;
+}

@@ -2384,6 +2384,272 @@ class UnifiedZeroWeightCoreV1:
             )
         return out
 
+    # --- Phase P1-P2: Backward Witness Synthesis, Parametric Hypothesis Induction,
+    #                  Version-Space Settlement, Causal CEGIS & Same-File ADD Templates ---
+
+    @staticmethod
+    def synthesize_same_file_additions(
+        source: str,
+        target_func_name: Optional[str] = None,
+        *,
+        fault_line: Optional[int] = None,
+        max_candidates: int = 24,
+    ) -> List[Dict[str, Any]]:
+        """Phase P2: Same-file AST statement-shape ADD template synthesizer (0 weights, 0 re.).
+        Targets the empirical 32.3% (194/600) same-file addition share measured in
+        `canonical/corpus/fix_vocabulary_taxonomy_20261124_V1.json`."""
+        from canonical.runtime._zw_swe_terminal_ui import SameFileStatementTemplateSynthesizer
+
+        return SameFileStatementTemplateSynthesizer.synthesize_additions(
+            source, target_func_name, fault_line=fault_line, max_candidates=max_candidates
+        )
+
+    @staticmethod
+    def synthesize_backward_witness_fix(
+        source_code: str,
+        func_name: str,
+        examples: Sequence[Tuple[Mapping[str, Any], Any, Any]],
+        *,
+        max_depth: int = 3,
+    ) -> Dict[str, Any]:
+        """Phase P1: Reverse-execution backward deductive witness propagation repair
+        (`backward_witness_synthesizer_v1`, 0 weights, 0 re.).
+        `examples` is a sequence of `(env_dict, actual, expected)` tuples."""
+        from canonical.runtime.backward_witness_synthesizer_v1 import (
+            WitnessExample,
+            backward_propagate_expression,
+            synthesize_function_return_fix,
+        )
+
+        w_examples = [
+            WitnessExample(env=dict(env), actual=act, expected=exp, is_failing=(act != exp))
+            for env, act, exp in examples
+        ]
+        res = synthesize_function_return_fix(source_code, func_name, w_examples, max_depth=max_depth)
+        return {
+            **res,
+            "backward_propagate_ready": callable(backward_propagate_expression),
+            "weights": 0,
+        }
+
+    @staticmethod
+    def shrink_failing_input_ddmin(
+        failing_input: Any,
+        fails_predicate: Any,
+        *,
+        max_evals: int = 128,
+    ) -> Dict[str, Any]:
+        """Phase P1: Zeller ddmin minimal counterexample shrinking (`backward_witness_synthesizer_v1`)."""
+        from canonical.runtime.backward_witness_synthesizer_v1 import ddmin_shrink
+
+        out = ddmin_shrink(failing_input, fails_predicate, max_evals=max_evals)
+        return {**out, "weights": 0} if isinstance(out, dict) else {"minimal": out, "weights": 0}
+
+    @staticmethod
+    def split_test_assertions(
+        test_source: str,
+        failing_func_name: str,
+        *,
+        failing_class_name: Optional[str] = None,
+        max_blocks: int = 32,
+    ) -> Dict[str, Any]:
+        """Phase P1: Split multi-assert test functions into independent atomic witness blocks."""
+        from canonical.runtime.backward_witness_synthesizer_v1 import split_multi_assert_test_blocks
+
+        return split_multi_assert_test_blocks(
+            test_source,
+            failing_func_name,
+            failing_class_name=failing_class_name,
+            max_blocks=max_blocks,
+        )
+
+    @staticmethod
+    def induce_algebraic_hypothesis(
+        points: Sequence[Tuple[Any, Any]],
+        *,
+        families: Sequence[str] = ("affine", "power", "constant"),
+        param_names: Sequence[str] = ("x",),
+        question_family: str = "affine",
+    ) -> Dict[str, Any]:
+        """Phase P1: Parametric hypothesis fitting, piecewise composition, verification &
+        discriminating query synthesis (`hypothesis_classes_v1`, 0 weights, 0 re.)."""
+        from canonical.runtime.hypothesis_classes_v1 import (
+            compile_body,
+            compose_and_verify,
+            determine,
+            fit_all,
+            question_for,
+        )
+
+        scalar_pts = [
+            (x[0] if isinstance(x, tuple) and len(x) == 1 else x, y)
+            for x, y in points
+        ]
+        tuple_pts = [
+            (x if isinstance(x, tuple) else (x,), y)
+            for x, y in points
+        ]
+        fams_no_const = tuple(f for f in families if f != "constant") or ("affine",)
+        fits = fit_all(scalar_pts, families=fams_no_const)
+        det = determine(scalar_pts, families=fams_no_const)
+        comp = compose_and_verify(tuple_pts, param_names=tuple(param_names), families=tuple(families))
+        q = question_for(scalar_pts, family=question_family)
+        compiled_first = compile_body(fits[0]) if fits else None
+        return {
+            "fits": fits,
+            "determination": det,
+            "composed": comp,
+            "compiled_first_body": compiled_first,
+            "next_question": q,
+            "weights": 0,
+        }
+
+    @staticmethod
+    def settle_version_space_and_period(
+        observations: Sequence[Tuple[Tuple[Any, ...], Any]],
+        *,
+        max_period: int = 64,
+        hypotheses: Optional[Sequence[Any]] = None,
+        domain: Optional[Sequence[Tuple[Any, ...]]] = None,
+        oracle: Any = None,
+        max_queries: int = 8,
+    ) -> Dict[str, Any]:
+        """Phase P1: Version-space epistemic settlement & exact periodic dynamics induction
+        (`settlement_v1`, 0 weights, 0 re.)."""
+        from canonical.runtime.settlement_v1 import (
+            Hypothesis,
+            VersionSpace,
+            derive_probe_space,
+            diagnose_structure,
+            induce_periodic_table,
+            settle,
+        )
+
+        struct = diagnose_structure(observations, max_period=max_period)
+        ptable = induce_periodic_table(observations, max_period=max_period, min_compression=2.0)
+        probes = derive_probe_space(observations)
+        out: Dict[str, Any] = {
+            "structure": struct,
+            "periodic_table": ptable,
+            "probe_count": len(probes),
+            "weights": 0,
+        }
+        if hypotheses is not None:
+            h_objs = [
+                h if isinstance(h, Hypothesis) else Hypothesis(key=h[0], predict=h[1])
+                for h in hypotheses
+            ]
+            vs = VersionSpace(h_objs)
+            dom = list(domain) if domain is not None else (probes[:32] or [x for x, _ in observations])
+            s_res = settle(vs, domain=dom, probes=probes or dom, oracle=oracle, max_queries=max_queries)
+            out["settlement"] = s_res
+        return out
+
+    @staticmethod
+    def synthesize_causal_architecture_cegis(manifest: Mapping[str, Any]) -> Dict[str, Any]:
+        """Phase P1: Counterexample-guided causal architecture synthesis
+        (`counterexample_guided_causal_architecture_synthesizer_v1`, 0 weights, 0 re.)."""
+        from canonical.runtime.counterexample_guided_causal_architecture_synthesizer_v1 import (
+            synthesize as _cegis_synth,
+        )
+
+        return _cegis_synth(dict(manifest))
+
+    @staticmethod
+    def run_causal_ui_acquisition(
+        workspace_factory: Any,
+        catalog: Sequence[Sequence[str]],
+        goal_facts: Sequence[str],
+    ) -> Dict[str, Any]:
+        """Phase P1: Goal-directed causal computer-use acquisition strategy comparator
+        (`causal_computer_use_agent_v1`, 0 weights, 0 re.)."""
+        from canonical.runtime.causal_computer_use_agent_v1 import compare_acquisition_strategies
+
+        return compare_acquisition_strategies(workspace_factory, catalog, goal_facts)
+
+    @staticmethod
+    def snapshot_and_compare_repair_candidate(
+        before_root: str | Path,
+        after_root: str | Path,
+        *,
+        target: str,
+        protected_tests: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """Phase P1: Confined project snapshot & protected-test candidate comparator
+        (`repair_candidate_broker_v1`, 0 weights, 0 re.)."""
+        from canonical.runtime.repair_candidate_broker_v1 import compare_candidate, snapshot_project
+
+        snap_b = snapshot_project(before_root)
+        snap_a = snapshot_project(after_root)
+        return compare_candidate(snap_b, snap_a, target=target, protected_tests=tuple(protected_tests))
+
+    @staticmethod
+    def route_residual_witness_actions(
+        program: Mapping[str, Any],
+        state: Mapping[str, Any],
+        *,
+        providers: Optional[Mapping[str, Any]] = None,
+        independent_witness: Optional[Mapping[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Phase P1: Residual witness retrieval backend router & independent witness acceptance
+        (`residual_witness_backend_router_v1`, 0 weights, 0 re.)."""
+        from canonical.runtime.residual_witness_backend_router_v1 import (
+            accept_independent_witness,
+            default_providers,
+            execute_next,
+        )
+
+        provs = providers if providers is not None else default_providers()
+        step = execute_next(program, state, providers=provs)
+        out: Dict[str, Any] = {"step": step, "provider_names": sorted(provs.keys()), "weights": 0}
+        if independent_witness is not None:
+            st_next = step.get("state", state) if isinstance(step, dict) else state
+            out["accepted_state"] = accept_independent_witness(
+                st_next,
+                witness_id=independent_witness["witness_id"],
+                residual_id=independent_witness["residual_id"],
+                source_surface=independent_witness["source_surface"],
+                independent_receipt=independent_witness["independent_receipt"],
+            )
+        return out
+
+    @staticmethod
+    def localize_acceptance_residual(
+        task_contract: Mapping[str, Any],
+        *,
+        candidate_field_schema: Optional[Mapping[str, Mapping[str, str]]] = None,
+    ) -> Dict[str, Any]:
+        """Phase P1: Raw task acceptance residual localizer (`raw_task_acceptance_residual_localizer_v1`)."""
+        from canonical.runtime.raw_task_acceptance_residual_localizer_v1 import localize
+
+        return localize(task_contract, candidate_field_schema=candidate_field_schema)
+
+    @staticmethod
+    def compile_and_evaluate_witness_claim(
+        *,
+        manifest: Optional[Mapping[str, Any]] = None,
+        claim_spec: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Phase P1: Benchmark witness elimination compiler V4 (`benchmark_witness_elimination_compiler_v4`)."""
+        from canonical.runtime.benchmark_witness_elimination_compiler_v4 import (
+            compile_manifest,
+            evaluate_claim,
+        )
+
+        out: Dict[str, Any] = {"weights": 0}
+        if manifest is not None:
+            out["compiled"] = compile_manifest(manifest)
+        if claim_spec is not None:
+            out["verdict"] = evaluate_claim(claim_spec)
+        return out
+
+    @staticmethod
+    def evaluate_temporal_proof_transport(**kwargs: Any) -> Dict[str, Any]:
+        """Phase P1: Temporal proof transport verifier (`temporal_proof_transport_v1`)."""
+        from canonical.runtime.temporal_proof_transport_v1 import evaluate as _eval_tpt
+
+        return _eval_tpt(**kwargs)
+
     @staticmethod
     def induce_and_apply_guarded_skill(
         before_source: str,
@@ -5355,6 +5621,134 @@ class UnifiedFutamuraAccelerationBridge:
                                             pass
                             except Exception:
                                 pass
+
+        # Stage 2a2b: Phase P2 Same-File AST Statement-Shape ADD Template Synthesizer
+        # (`32.3%` empirical share in `fix_vocabulary_taxonomy_20261124_V1.json`, 0 regex!)
+        if tree is not None and len(source) <= 20000:
+            try:
+                from canonical.runtime._zw_swe_terminal_ui import SameFileStatementTemplateSynthesizer
+
+                sf_cands: List[Dict[str, Any]] = []
+                for fln in (ranked[:3] if ranked else [None]):
+                    sf_cands.extend(
+                        SameFileStatementTemplateSynthesizer.synthesize_additions(
+                            source, fault_line=fln, max_candidates=12
+                        )
+                    )
+                seen_sf: set[str] = set()
+                for sc in sf_cands[:20]:
+                    psrc = sc["patched_source"]
+                    if psrc in seen_sf:
+                        continue
+                    seen_sf.add(psrc)
+                    tried += 1
+                    if _passes(psrc):
+                        return {
+                            "status": "repaired",
+                            "fault_line": sc["fault_line"],
+                            "repair_mode": "same_file_stmt_template_add",
+                            "candidates_tried": tried,
+                            "nogoods_pruned": nogoods_pruned,
+                            "patched_source": psrc,
+                            "inserted_stmt": sc["inserted_stmt"],
+                            "source_func": sc["source_func"],
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
+            except Exception:
+                pass
+
+        # Stage 2a2c: Phase P1 Hot-loop Backward Deductive Witness Propagation + Parametric
+        # Algebraic Hypothesis Fitting (`backward_witness_synthesizer_v1` + `hypothesis_classes_v1`)
+        if tree is not None:
+            try:
+                joined_t_p1 = "\n".join(test_cases)
+                ext_p1 = extract_balanced_io_examples(joined_t_p1)
+                if ext_p1:
+                    bw_fn, bw_examples = ext_p1
+                    for fnode in tree.body:
+                        if isinstance(fnode, ast.FunctionDef) and fnode.name == bw_fn and fnode.args.args:
+                            pnames = [a.arg for a in fnode.args.args]
+                            valid_ex = [(a, e) for a, e in bw_examples if len(a) == len(pnames)]
+                            if len(valid_ex) >= 2:
+                                from canonical.runtime.backward_witness_synthesizer_v1 import (
+                                    WitnessExample,
+                                    synthesize_function_return_fix,
+                                )
+
+                                ns_bw: Dict[str, Any] = {}
+                                exec(compile(source, "<bw_orig>", "exec"), ns_bw, ns_bw)
+                                orig_bw = ns_bw.get(bw_fn)
+                                if callable(orig_bw):
+                                    w_list = []
+                                    for a, exp in valid_ex:
+                                        try:
+                                            act = orig_bw(*copy.deepcopy(a))
+                                        except Exception:
+                                            act = None
+                                        w_list.append(WitnessExample(dict(zip(pnames, a)), act, exp, act != exp))
+                                    bw_res = synthesize_function_return_fix(source, bw_fn, w_list, max_depth=3)
+                                    bw_cands: List[str] = []
+                                    if isinstance(bw_res, dict):
+                                        direct_src = bw_res.get("patched_source") or bw_res.get("source")
+                                        if isinstance(direct_src, str) and direct_src.strip():
+                                            bw_cands.append(direct_src)
+                                        for item in (bw_res.get("candidates") or ())[:6]:
+                                            ps = item.get("patched_source") if isinstance(item, dict) else None
+                                            if isinstance(ps, str) and ps.strip():
+                                                bw_cands.append(ps)
+                                    for bw_src in bw_cands:
+                                        tried += 1
+                                        if _passes(bw_src):
+                                            return {
+                                                "status": "repaired",
+                                                "fault_line": fnode.lineno,
+                                                "repair_mode": "backward_witness_propagation",
+                                                "candidates_tried": tried,
+                                                "nogoods_pruned": nogoods_pruned,
+                                                "patched_source": bw_src,
+                                                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                                            }
+                                # 1-parameter numeric algebraic hypothesis synthesis (`hypothesis_classes_v1`)
+                                if len(pnames) == 1 and len(valid_ex) >= 3 and all(
+                                    isinstance(a[0], (int, float)) and not isinstance(a[0], bool)
+                                    and isinstance(e, (int, float)) and not isinstance(e, bool)
+                                    for a, e in valid_ex
+                                ):
+                                    from canonical.runtime.hypothesis_classes_v1 import compose_and_verify
+
+                                    pts = [((a[0],), e) for a, e in valid_ex]
+                                    h_res = compose_and_verify(pts, param_names=(pnames[0],))
+                                    h_body = (
+                                        h_res.get("body") or h_res.get("code") or h_res.get("source")
+                                        if isinstance(h_res, dict) and (h_res.get("verified") or h_res.get("ok") or h_res.get("status") == "VERIFIED")
+                                        else None
+                                    )
+                                    if isinstance(h_body, str) and h_body.strip():
+                                        if not h_body.lstrip().startswith(("return ", "if ", "for ", "while ", "def ")):
+                                            h_body = f"return {h_body}"
+                                        parsed_h = ast.parse(h_body).body
+                                        dup_h = copy.deepcopy(tree)
+                                        for dn in dup_h.body:
+                                            if isinstance(dn, ast.FunctionDef) and dn.name == bw_fn:
+                                                if len(parsed_h) == 1 and isinstance(parsed_h[0], ast.FunctionDef):
+                                                    dn.body = parsed_h[0].body
+                                                else:
+                                                    dn.body = parsed_h
+                                        ast.fix_missing_locations(dup_h)
+                                        h_src = ast.unparse(dup_h) + "\n"
+                                        tried += 1
+                                        if _passes(h_src):
+                                            return {
+                                                "status": "repaired",
+                                                "fault_line": fnode.lineno,
+                                                "repair_mode": "hypothesis_classes_parametric",
+                                                "candidates_tried": tried,
+                                                "nogoods_pruned": nogoods_pruned,
+                                                "patched_source": h_src,
+                                                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                                            }
+            except Exception:
+                pass
 
         # Stage 2a3: Excavated `AngelicForestSyGuSRepairEngine` (`unified_unfamiliar_leapfrog_v1`, 4/4 self_check)
         if tree is not None and len(source) <= 12000:

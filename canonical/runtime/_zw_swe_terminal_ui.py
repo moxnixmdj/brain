@@ -3610,6 +3610,16 @@ def probe_wired_zero_regex_organs() -> Dict[str, Dict[str, Any]]:
         ("python_repair_apply_verified_v1", "canonical.runtime.bound_capabilities.python_repair_apply_verified_v1", "run"),
         ("execution_traced_callable_compiler_v1", "canonical.runtime.execution_traced_callable_compiler_v1", "derive_verified_module_adapter"),
         ("residual_witness_retrieval_compiler_v1", "canonical.runtime.residual_witness_retrieval_compiler_v1", "compile_residual"),
+        ("backward_witness_synthesizer_v1", "canonical.runtime.backward_witness_synthesizer_v1", "synthesize_function_return_fix"),
+        ("hypothesis_classes_v1", "canonical.runtime.hypothesis_classes_v1", "compose_and_verify"),
+        ("settlement_v1", "canonical.runtime.settlement_v1", "settle"),
+        ("counterexample_guided_causal_architecture_synthesizer_v1", "canonical.runtime.counterexample_guided_causal_architecture_synthesizer_v1", "synthesize"),
+        ("causal_computer_use_agent_v1", "canonical.runtime.causal_computer_use_agent_v1", "compare_acquisition_strategies"),
+        ("repair_candidate_broker_v1", "canonical.runtime.repair_candidate_broker_v1", "compare_candidate"),
+        ("residual_witness_backend_router_v1", "canonical.runtime.residual_witness_backend_router_v1", "execute_next"),
+        ("raw_task_acceptance_residual_localizer_v1", "canonical.runtime.raw_task_acceptance_residual_localizer_v1", "localize"),
+        ("benchmark_witness_elimination_compiler_v4", "canonical.runtime.benchmark_witness_elimination_compiler_v4", "compile_manifest"),
+        ("temporal_proof_transport_v1", "canonical.runtime.temporal_proof_transport_v1", "evaluate"),
     ]
     report: Dict[str, Dict[str, Any]] = {}
     for key, mod_name, sym in specs:
@@ -3679,3 +3689,218 @@ def audit_organ_call_tiers(runtime_dir: Optional[Path] = None) -> Dict[str, Any]
         "probe_only": len(probe_only),
         "probe_only_keys": probe_only,
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase P2: Same-File AST Statement-Shape Addition Template Synthesizer
+# Grounded in `canonical/corpus/fix_vocabulary_taxonomy_20261124_V1.json`:
+#   - ADD is 72.3% (482/667) of real fix sites.
+#   - 194/600 (32.3%) of added statements share an AST shape already present
+#     in the SAME file (`addition_shapes.share = 0.323`).
+# Strictly zero-regex, pure `ast` structural template mining + scope-bound
+# identifier instantiation + C99 `fast_u64_jaccard_topk` sibling ranking.
+# ---------------------------------------------------------------------------
+
+def _is_docstring_stmt(stmt: ast.stmt) -> bool:
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    )
+
+
+def _stmt_to_template(
+    stmt: ast.stmt,
+    fn_params: set[str],
+) -> Tuple[ast.stmt, Tuple[str, ...], str]:
+    """Alpha-normalize parameter `ast.Name` references inside a short statement (`If`/`Assign`/`AugAssign`/`Assert`)
+    into positional slots (`__ZW_P0__`, `__ZW_P1__`, ...) while preserving builtins, types, and attributes."""
+    slot_map: Dict[str, str] = {}
+    slot_order: List[str] = []
+
+    class _Norm(ast.NodeTransformer):
+        def visit_Name(self, node: ast.Name) -> ast.AST:
+            if node.id in fn_params:
+                tok = slot_map.get(node.id)
+                if tok is None:
+                    tok = f"__ZW_P{len(slot_order)}__"
+                    slot_map[node.id] = tok
+                    slot_order.append(node.id)
+                return ast.copy_location(ast.Name(id=tok, ctx=copy.deepcopy(node.ctx)), node)
+            return node
+
+    tpl = _Norm().visit(copy.deepcopy(stmt))
+    ast.fix_missing_locations(tpl)
+    sig = ast.dump(tpl, include_attributes=False)
+    return tpl, tuple(slot_order), sig
+
+
+def _instantiate_stmt_template(tpl: ast.stmt, bindings: Dict[str, str]) -> ast.stmt:
+    class _Subst(ast.NodeTransformer):
+        def visit_Name(self, node: ast.Name) -> ast.AST:
+            if node.id in bindings:
+                return ast.copy_location(ast.Name(id=bindings[node.id], ctx=copy.deepcopy(node.ctx)), node)
+            return node
+
+    inst = _Subst().visit(copy.deepcopy(tpl))
+    ast.fix_missing_locations(inst)
+    return inst
+
+
+def _collect_all_funcdefs(tree: ast.AST) -> List[Tuple[Optional[str], ast.FunctionDef]]:
+    out: List[Tuple[Optional[str], ast.FunctionDef]] = []
+    if not isinstance(tree, ast.Module):
+        return out
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            out.append((None, node))
+        elif isinstance(node, ast.ClassDef):
+            for child in node.body:
+                if isinstance(child, ast.FunctionDef):
+                    out.append((node.name, child))
+    return out
+
+
+class SameFileStatementTemplateSynthesizer:
+    """Mines recurring guard / normalization / validation statement templates from sibling
+    functions in the same Python module and instantiates them for a target function using
+    only in-scope parameters, ranked by C99 shingle Jaccard similarity x template frequency."""
+
+    ALLOWED_STMT_TYPES = (ast.If, ast.Assign, ast.AugAssign, ast.Assert)
+
+    @classmethod
+    def synthesize_additions(
+        cls,
+        source: str,
+        target_func_name: Optional[str] = None,
+        *,
+        fault_line: Optional[int] = None,
+        max_candidates: int = 24,
+        max_stmt_nodes: int = 24,
+    ) -> List[Dict[str, Any]]:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
+        from canonical.runtime._zw_accel import fast_u64_jaccard_topk, shingle_ast_source_u64
+
+        funcs = _collect_all_funcdefs(tree)
+        if len(funcs) < 2:
+            return []
+
+        target_idx: Optional[int] = None
+        for i, (_, fn) in enumerate(funcs):
+            if target_func_name and fn.name == target_func_name:
+                target_idx = i
+                break
+        if target_idx is None and fault_line is not None:
+            for i, (_, fn) in enumerate(funcs):
+                end_ln = getattr(fn, "end_lineno", fn.lineno) or fn.lineno
+                if fn.lineno <= fault_line <= end_ln:
+                    target_idx = i
+                    break
+        if target_idx is None:
+            return []
+
+        tgt_cls, tgt_fn = funcs[target_idx]
+        tgt_params = [a.arg for a in tgt_fn.args.args if a.arg not in ("self", "cls")]
+        if not tgt_params:
+            return []
+        existing_dumps = {ast.dump(st, include_attributes=False) for st in tgt_fn.body}
+
+        # Rank sibling functions via C99 uint64 shingle Jaccard similarity
+        tgt_shingles = shingle_ast_source_u64(ast.unparse(tgt_fn), k=2)
+        sib_indices = [i for i in range(len(funcs)) if i != target_idx]
+        sib_rows = [shingle_ast_source_u64(ast.unparse(funcs[i][1]), k=2) for i in sib_indices]
+        ranked_sibs = fast_u64_jaccard_topk(tgt_shingles, sib_rows, top_k=len(sib_indices))
+        sim_by_idx = {sib_indices[pos]: score for pos, score in ranked_sibs}
+
+        # Mine candidate guard/normalization templates from leading statements of sibling functions
+        tpl_info: Dict[str, Dict[str, Any]] = {}
+        for si in sib_indices:
+            scls, sfn = funcs[si]
+            sparams = {a.arg for a in sfn.args.args if a.arg not in ("self", "cls")}
+            same_class_bonus = 1.5 if (tgt_cls is not None and scls == tgt_cls) else 1.0
+            sim = sim_by_idx.get(si, 0.0)
+            body_stmts = [st for st in sfn.body if not _is_docstring_stmt(st)][:4]
+            for pos_in_body, st in enumerate(body_stmts):
+                if not isinstance(st, cls.ALLOWED_STMT_TYPES):
+                    continue
+                if sum(1 for _ in ast.walk(st)) > max_stmt_nodes:
+                    continue
+                # Skip statements referring to sibling-only local variables not in target scope
+                tpl, slots, sig = _stmt_to_template(st, sparams)
+                if not (1 <= len(slots) <= 2):
+                    continue
+                if len(slots) > len(tgt_params):
+                    continue
+                entry = tpl_info.get(sig)
+                wt = same_class_bonus * (1.0 + 2.0 * sim) * (1.0 if pos_in_body == 0 else 0.75)
+                if entry is None:
+                    tpl_info[sig] = {
+                        "tpl": tpl,
+                        "orig_slots": slots,
+                        "count": 1,
+                        "weight": wt,
+                        "source_func": sfn.name,
+                    }
+                else:
+                    entry["count"] += 1
+                    entry["weight"] += wt
+
+        ordered = sorted(tpl_info.values(), key=lambda d: (-d["count"], -d["weight"], len(d["orig_slots"])))
+
+        # Compute insertion index (immediately after optional docstring)
+        ins_idx = 1 if (tgt_fn.body and _is_docstring_stmt(tgt_fn.body[0])) else 0
+        cands: List[Dict[str, Any]] = []
+        seen_srcs: set[str] = set()
+
+        for entry in ordered:
+            if len(cands) >= max_candidates:
+                break
+            tpl = entry["tpl"]
+            orig_slots: Tuple[str, ...] = entry["orig_slots"]
+            arity = len(orig_slots)
+            # Prioritize exact parameter-name matches first, then positional permutations
+            if arity == 1:
+                o0 = orig_slots[0]
+                p_order = sorted(tgt_params, key=lambda p: (0 if p == o0 else 1, tgt_params.index(p)))
+                binding_list = [{f"__ZW_P0__": p} for p in p_order]
+            else:
+                o0, o1 = orig_slots
+                pairs = [(p0, p1) for p0 in tgt_params for p1 in tgt_params if p0 != p1]
+                pairs.sort(key=lambda pr: (
+                    (0 if pr[0] == o0 else 1) + (0 if pr[1] == o1 else 1),
+                    tgt_params.index(pr[0]),
+                    tgt_params.index(pr[1]),
+                ))
+                binding_list = [{"__ZW_P0__": p0, "__ZW_P1__": p1} for p0, p1 in pairs[:6]]
+
+            for bmap in binding_list:
+                if len(cands) >= max_candidates:
+                    break
+                inst = _instantiate_stmt_template(tpl, bmap)
+                if ast.dump(inst, include_attributes=False) in existing_dumps:
+                    continue
+                stmt_src = ast.unparse(inst)
+                dup = copy.deepcopy(tree)
+                dup_funcs = _collect_all_funcdefs(dup)
+                _, dup_fn = dup_funcs[target_idx]
+                dup_fn.body.insert(ins_idx, inst)
+                ast.fix_missing_locations(dup)
+                patched = ast.unparse(dup) + "\n"
+                if patched in seen_srcs:
+                    continue
+                seen_srcs.add(patched)
+                cands.append({
+                    "op": "same_file_stmt_template_add",
+                    "target_func": tgt_fn.name,
+                    "source_func": entry["source_func"],
+                    "support_count": entry["count"],
+                    "score": round(float(entry["weight"]), 4),
+                    "inserted_stmt": stmt_src,
+                    "fault_line": tgt_fn.lineno,
+                    "patched_source": patched,
+                })
+        return cands
+
