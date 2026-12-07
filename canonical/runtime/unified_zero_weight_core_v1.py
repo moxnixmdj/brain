@@ -6720,6 +6720,134 @@ class UnifiedZeroWeightCoreV1:
             want_next_probs=want_next_probs,
         )
 
+    # --- Phase AW zero-weight, 0-regex unified facades (AW1, AW3, AW4, AW5) ---
+
+    @staticmethod
+    def classify_edit_geometry(old_expr: str, new_expr: str) -> Dict[str, Any]:
+        """Phase AW1: Classify AST expression edit geometry via `is_the_fix_a_widening_of_the_site_v1`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import classify_edit_geometry as _fn
+
+        return _fn(old_expr, new_expr)
+
+    @staticmethod
+    def propose_site_widenings(
+        source: str,
+        target_lines: Sequence[int],
+        *,
+        top_k: int = 12,
+    ) -> List[Dict[str, Any]]:
+        """Phase AW1: Mine local & builtin site-rooted AST expression widenings (`site_survives`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import propose_site_widenings as _fn
+
+        return _fn(source, target_lines, top_k=top_k)
+
+    @staticmethod
+    def build_blue_pencil_learner() -> Any:
+        """Phase AW1: Return a `BluePencilEditLearner` (multi-line AST anti-unification & sibling edits)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import BluePencilEditLearner
+
+        return BluePencilEditLearner()
+
+    @staticmethod
+    def rlbwt_compress_text(data: bytes) -> Dict[str, Any]:
+        """Phase AW3a: `Move-r` style O(r) C99 run-length BWT compression + exact round-trip check."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import rlbwt_compress_text as _fn
+
+        return _fn(data)
+
+    @staticmethod
+    def fm_approx_search(
+        index: Any,
+        pattern: bytes,
+        *,
+        max_errors: int = 1,
+        max_hits: int = 16,
+    ) -> Dict[str, Any]:
+        """Phase AW3a: Exact pigeonhole `k`-error Hamming search over `InfiniGramFMIndex`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import fm_approx_search as _fn
+
+        return _fn(index, pattern, max_errors=max_errors, max_hits=max_hits)
+
+    @staticmethod
+    def build_hdc_resonator(
+        factor_labels: Sequence[Sequence[str]],
+        *,
+        n_words: int = 16,
+        seed: int = 2026,
+    ) -> Any:
+        """Phase AW3b: Return a C99-accelerated `BinaryHDCResonator` (`arXiv:2412.00354`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import BinaryHDCResonator
+
+        return BinaryHDCResonator(factor_labels, n_words=n_words, seed=seed)
+
+    @staticmethod
+    def build_residue_hdc(moduli: Sequence[int] = (11, 13, 17, 19, 23)) -> Any:
+        """Phase AW3c: Return a `ResidueHDCEncoder` (exact CRT add+mul integer VSA, `arXiv:2511.08767`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ResidueHDCEncoder
+
+        return ResidueHDCEncoder(moduli)
+
+    @staticmethod
+    def build_enumo_explorer(domain: str = "arith", *, seed: int = 1337) -> Any:
+        """Phase AW4a: Return an `EnumoRuleExplorer` (`candidates_by_diff` theory explorer, `arXiv:2609.14527`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import EnumoRuleExplorer
+
+        return EnumoRuleExplorer(domain, seed=seed)
+
+    @staticmethod
+    def build_conditional_sam() -> Any:
+        """Phase AW4b: Return a `ConditionalSAMLearner` (lifted safe STRIPS + conditional + `forall`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ConditionalSAMLearner
+
+        return ConditionalSAMLearner()
+
+    @staticmethod
+    def build_monty_voter() -> Any:
+        """Phase AW4c: Return a `MontyReferenceFrameVoter` (TBP sensorimotor reference-frame CMP voter)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import MontyReferenceFrameVoter
+
+        return MontyReferenceFrameVoter()
+
+    @staticmethod
+    def build_meme_zset_memory() -> Any:
+        """Phase AW5: Return a `MEMEZSetCascadeMemory` (Z-set retraction + DAG cascade + absence proof)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import MEMEZSetCascadeMemory
+
+        return MEMEZSetCascadeMemory()
+
+    @staticmethod
+    def crystallize_memory_op(
+        operation: str = "self_check",
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Phase AW5: Live bridge to dormant `canonical_memory_crystallizer_v1` 5-timescale bus."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import crystallize_memory_op as _fn
+
+        return _fn(operation, payload)
+
+    @staticmethod
+    def compile_one_shot_gap_contract(
+        gap_spec: Dict[str, Any],
+        *,
+        mode: str = "gap",
+    ) -> Dict[str, Any]:
+        """Phase AW5: Live bridge to dormant `one_shot_reality_closure_v2` residual contract compiler."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import compile_one_shot_gap_contract as _fn
+
+        return _fn(gap_spec, mode=mode)
+
+    @staticmethod
+    def jit_acquire_primitive(
+        attribute: str,
+        *,
+        module: str = "math",
+        probes: Sequence[float] = (-1.0, -0.5, 0.0, 0.5, 1.0),
+    ) -> Dict[str, Any]:
+        """Phase AW5: Live bridge to dormant `h100_jit_primitive_acquisition_v1` deterministic acquisition."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import jit_acquire_primitive as _fn
+
+        return _fn(attribute, module=module, probes=probes)
+
     @staticmethod
     def evaluate_systematic_edit_corpus(
         corpus_path: str = "canonical/tests/fixtures/systematic_edit_corpus_v1.jsonl",

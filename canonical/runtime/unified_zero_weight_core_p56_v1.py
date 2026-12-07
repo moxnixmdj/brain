@@ -278,41 +278,58 @@ def _pattern_has_flex_slot(p: Term) -> bool:
             return True
     return False
 def expand_term(t: Term, macro_map: Dict[str, Term]) -> Term:
-    """Losslessly expand all @M*/@V*/@S*/@F* (incl. variadic `$*k` & head-slot) macros."""
+    """Losslessly expand all @M*/@V*/@S*/@F* (incl. variadic `$*k` & head-slot) macros.
+
+    Phase AW2: strictly linear O(|output|) single-pass substitution — never re-walks
+    already-expanded argument subtrees even when `$*k` variadic slots are present.
+    """
     if not macro_map or type(t) is not tuple or not t:
         return t
-    pat_cache: Dict[str, Term] = {}
-    flex_heads = {k for k, v in macro_map.items() if _pattern_has_flex_slot(v)}
+    _tuple = tuple
+    _str = str
+    mm_get = macro_map.get
+    has_flex = any(_pattern_has_flex_slot(v) for v in macro_map.values())
+
     def _subst(p: Term, args: Tuple[Term, ...]) -> Term:
         tp = type(p)
-        if tp is str and len(p) >= 2 and p[0] == "$" and p[1:].isdigit():
+        if tp is _str and len(p) >= 2 and p[0] == "$" and p[1:].isdigit():
             return args[int(p[1:])]
-        if tp is tuple:
-            if not flex_heads:
-                return tuple(_subst(x, args) for x in p)
-            out: List[Term] = []
-            for x in p:
-                if type(x) is str and len(x) >= 3 and x.startswith("$*") and x[2:].isdigit():
-                    out.extend(args[int(x[2:]):])
-                else:
-                    out.append(_subst(x, args))
-            return tuple(out)
-        return p
-    def _exp_pat(node: Term) -> Term:
-        if type(node) is not tuple or not node:
+        if tp is not _tuple or not p:
+            return p
+        ph = p[0]
+        if type(ph) is _str and len(ph) >= 2 and ph[0] == "$" and ph[1:].isdigit():
+            ph = args[int(ph[1:])]
+        if len(p) > 1:
+            if not has_flex:
+                pc = _tuple(_subst(x, args) for x in p[1:])
+            else:
+                out: List[Term] = []
+                for x in p[1:]:
+                    if type(x) is _str and len(x) >= 3 and x[0] == "$" and x[1] == "*" and x[2:].isdigit():
+                        out.extend(args[int(x[2:]):])
+                    else:
+                        out.append(_subst(x, args))
+                pc = _tuple(out)
+        else:
+            pc = ()
+        if type(ph) is _str:
+            mp = mm_get(ph)
+            if mp is not None:
+                return _subst(mp, pc)
+        return (ph, *pc)
+
+    def _exp(node: Term) -> Term:
+        if type(node) is not _tuple or not node:
             return node
         head = node[0]
-        kids = tuple(_exp_pat(c) if type(c) is tuple else c for c in node[1:])
-        if type(head) is str and head in macro_map:
-            if head in flex_heads:
-                return _exp_pat(_subst(macro_map[head], kids))
-            body = pat_cache.get(head)
-            if body is None:
-                body = _exp_pat(macro_map[head])
-                pat_cache[head] = body
-            return _subst(body, kids)
-        return (head, *kids)
-    return _exp_pat(t)
+        ec = _tuple(_exp(c) if type(c) is _tuple else c for c in node[1:]) if len(node) > 1 else ()
+        if type(head) is _str:
+            pat = mm_get(head)
+            if pat is not None:
+                return _subst(pat, ec)
+        return (head, *ec)
+
+    return _exp(t)
 def _vertical_spine_anti_unify(
     terms: List[Term],
     macro_map: Dict[str, Term],
@@ -732,6 +749,53 @@ def estitch_compress_corpus(
     )
     learned: List[LearnedMacro] = []
     macro_step = 0
+    # Phase AW2: reuse C99 flat-arena E-Stitch Stage-1 fast path on large corpora (exact semantics;
+    # keep full flex-slot Stage-1 anti-unifier when caller asks for high macro budgets > 64).
+    if current and 0 < max_macros <= 64 and total_before >= 15000:
+        try:
+            from canonical.runtime._zw_accel import estitch_arena_compress_fast as _p56_c99
+
+            _c_res = _p56_c99(
+                current,
+                max_macros=max_macros,
+                min_pattern_nodes=min_pattern_nodes,
+                min_occurrences=min_occurrences,
+                max_spine_rounds=0,
+            )
+            if _c_res is not None:
+                _c_cur, _c_mt, _c_mmap = _c_res
+                if all(expand_term(cp, _c_mmap) == orig for orig, cp in zip(current, _c_cur)):
+                    current = _c_cur
+                    for _mn, _mp, _mar, _mocc, _msav in _c_mt:
+                        learned.append(
+                            LearnedMacro(
+                                name=_mn,
+                                pattern=_mp,
+                                arity=_mar,
+                                occurrences=_mocc,
+                                pattern_nodes=term_size(_mp),
+                                net_nodes_saved=max(1, int(_msav)),
+                                digest=hashlib.sha256(repr(_mp).encode("utf-8")).hexdigest()[:16],
+                            )
+                        )
+                    # Also include any Stage-3 @T* tree-repair macros emitted by C99
+                    _seen_nm = {m.name for m in learned}
+                    for _mk, _mp in _c_mmap.items():
+                        if _mk not in _seen_nm:
+                            learned.append(
+                                LearnedMacro(
+                                    name=_mk,
+                                    pattern=_mp,
+                                    arity=0,
+                                    occurrences=2,
+                                    pattern_nodes=term_size(_mp),
+                                    net_nodes_saved=1,
+                                    digest=hashlib.sha256(repr(_mp).encode("utf-8")).hexdigest()[:16],
+                                )
+                            )
+                    macro_step = max_macros
+        except Exception:
+            pass
     while macro_step < max_macros:
         # 1. Collect all subterms and bucket by structural skeleton
         exact_counts: Counter[Term] = Counter()

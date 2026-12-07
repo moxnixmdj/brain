@@ -6139,6 +6139,184 @@ def cmix_adaptive_mix_fast(
     }
 
 
+def rlbwt_encode_runs_fast(bwt: bytes) -> Tuple[bytes, List[int], bool]:
+    """Phase AW3a: `Move-r` style O(r) run-length BWT encoder `(run_syms, run_lens, used_c99)`."""
+    m = len(bwt)
+    if m == 0:
+        return b"", [], False
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "rlbwt_encode_runs_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                    ]
+                    fn.restype = ctypes.c_int32
+                cb = (ctypes.c_uint8 * m).from_buffer_copy(bwt)
+                osym = (ctypes.c_uint8 * m)()
+                olen = (ctypes.c_int32 * m)()
+                nr = int(fn(cb, m, osym, olen, m))
+                if nr >= 0:
+                    return bytes(osym[:nr]), [int(olen[i]) for i in range(nr)], True
+        except Exception:
+            pass
+    syms = bytearray()
+    lens: List[int] = []
+    i = 0
+    while i < m:
+        s = bwt[i]
+        j = i + 1
+        while j < m and bwt[j] == s:
+            j += 1
+        syms.append(s)
+        lens.append(j - i)
+        i = j
+    return bytes(syms), lens, False
+
+
+def rlbwt_decode_fast(run_syms: bytes, run_lens: Sequence[int]) -> Tuple[bytes, bool]:
+    """Phase AW3a: Exact O(m) decoder for run-length BWT `(bwt, used_c99)`."""
+    nr = min(len(run_syms), len(run_lens))
+    if nr == 0:
+        return b"", False
+    total_m = sum(int(x) for x in run_lens[:nr])
+    lib = get_c_accel()
+    if lib is not None and total_m > 0:
+        try:
+            fn = getattr(lib, "rlbwt_decode_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                    ]
+                    fn.restype = ctypes.c_int32
+                cs = (ctypes.c_uint8 * nr).from_buffer_copy(run_syms[:nr])
+                cl = (ctypes.c_int32 * nr)(*(int(x) for x in run_lens[:nr]))
+                ob = (ctypes.c_uint8 * total_m)()
+                rc = int(fn(cs, cl, nr, ob, total_m))
+                if rc == total_m:
+                    return bytes(ob), True
+        except Exception:
+            pass
+    out = bytearray()
+    for i in range(nr):
+        out.extend(bytes((run_syms[i],)) * int(run_lens[i]))
+    return bytes(out), False
+
+
+def hdc_resonator_factorize_fast(
+    target_words: Sequence[int],
+    codebooks: Sequence[Sequence[Sequence[int]]],
+    *,
+    max_iters: int = 24,
+    n_restarts: int = 16,
+    seed: int = 42,
+) -> Tuple[List[int], float, int, bool]:
+    """Phase AW3b: C99 binary VSA Resonator Network factorizer `(indices, sim, steps, used_c99)`."""
+    nf = len(codebooks)
+    nw = len(target_words)
+    if nf == 0 or nw == 0 or any(len(cb) == 0 for cb in codebooks):
+        return [], 0.0, 0, False
+    offsets: List[int] = []
+    sizes: List[int] = []
+    flat: List[int] = []
+    acc_off = 0
+    for cb in codebooks:
+        offsets.append(acc_off)
+        sizes.append(len(cb))
+        acc_off += len(cb)
+        for vec in cb:
+            for w in range(nw):
+                flat.append(int(vec[w]) & 0xFFFFFFFFFFFFFFFF)
+    lib = get_c_accel()
+    if lib is not None and nf <= 16 and nw <= 128:
+        try:
+            fn = getattr(lib, "hdc_resonator_factorize_u64", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_uint64,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_double),
+                    ]
+                    fn.restype = ctypes.c_int32
+                ct = (ctypes.c_uint64 * nw)(*(int(x) & 0xFFFFFFFFFFFFFFFF for x in target_words))
+                cf = (ctypes.c_uint64 * len(flat))(*flat)
+                co = (ctypes.c_int32 * nf)(*offsets)
+                cs = (ctypes.c_int32 * nf)(*sizes)
+                oi = (ctypes.c_int32 * nf)()
+                osim = ctypes.c_double(0.0)
+                steps = int(
+                    fn(
+                        ct, cf, co, cs, nf, nw,
+                        max(1, int(max_iters)), max(1, int(n_restarts)),
+                        int(seed) & 0xFFFFFFFFFFFFFFFF,
+                        oi, ctypes.byref(osim),
+                    )
+                )
+                if steps >= 0:
+                    return [int(oi[k]) for k in range(nf)], float(osim.value), steps, True
+        except Exception:
+            pass
+    # Pure-Python fallback
+    import random as _rnd
+
+    rng = _rnd.Random(seed)
+    total_bits = nw * 64
+    best_ham = total_bits + 1
+    best_idx = [0] * nf
+    steps = 0
+    for rs in range(max(1, int(n_restarts))):
+        cur = [0 if rs == 0 else rng.randrange(len(codebooks[f])) for f in range(nf)]
+        for _ in range(max(1, int(max_iters))):
+            changed = False
+            steps += 1
+            for f in range(nf):
+                q = list(target_words)
+                for j in range(nf):
+                    if j != f:
+                        cv = codebooks[j][cur[j]]
+                        for w in range(nw):
+                            q[w] ^= cv[w]
+                bf, bh = cur[f], total_bits + 1
+                for j, cand in enumerate(codebooks[f]):
+                    hd = sum((q[w] ^ cand[w]).bit_count() for w in range(nw))
+                    if hd < bh:
+                        bh, bf = hd, j
+                        if hd == 0:
+                            break
+                if bf != cur[f]:
+                    cur[f] = bf
+                    changed = True
+                if bh < best_ham:
+                    best_ham = bh
+                    best_idx = list(cur)
+                    if best_ham == 0:
+                        return best_idx, 1.0, steps, False
+            if not changed:
+                break
+    return best_idx, 1.0 - (2.0 * best_ham / total_bits), steps, False
+
+
+
 
 
 

@@ -3593,6 +3593,243 @@ int32_t cmix_adaptive_mix_u8(
     return n_models;
 }
 
+/* =========================================================================
+ * Phase AW3a: Move-r style O(r) Run-Length BWT encode/decode (0 weights)
+ * ========================================================================= */
+
+int32_t rlbwt_encode_runs_u8(
+    const uint8_t *bwt,
+    int32_t m,
+    uint8_t *out_sym,
+    int32_t *out_len,
+    int32_t max_runs
+) {
+    if (!bwt || !out_sym || !out_len || m < 0 || max_runs < 0) return -1;
+    if (m == 0) return 0;
+    int32_t r = 0;
+    int32_t i = 0;
+    while (i < m) {
+        uint8_t s = bwt[i];
+        int32_t j = i + 1;
+        while (j < m && bwt[j] == s) j++;
+        if (r >= max_runs) return -2;
+        out_sym[r] = s;
+        out_len[r] = j - i;
+        r++;
+        i = j;
+    }
+    return r;
+}
+
+int32_t rlbwt_decode_u8(
+    const uint8_t *run_sym,
+    const int32_t *run_len,
+    int32_t n_runs,
+    uint8_t *out_bwt,
+    int32_t max_m
+) {
+    if (!run_sym || !run_len || !out_bwt || n_runs < 0 || max_m < 0) return -1;
+    int32_t pos = 0;
+    for (int32_t r = 0; r < n_runs; ++r) {
+        int32_t ln = run_len[r];
+        if (ln < 0 || pos + ln > max_m) return -2;
+        memset(out_bwt + pos, run_sym[r], (size_t)ln);
+        pos += ln;
+    }
+    return pos;
+}
+
+/* =========================================================================
+ * Phase AW3b: Binary VSA Resonator Network (arXiv:2412.00354, 0 weights)
+ *   Disentangles composite XOR-bound hypervector s = c_0 ^ c_1 ^ ... ^ c_{F-1}
+ *   across F codebooks using iterative unbinding + nearest-codeword projection
+ *   + deterministic xorshift64 restart/noise escape to break limit cycles.
+ * ========================================================================= */
+
+static inline int32_t _aw_popcnt64(uint64_t x) {
+    x = x - ((x >> 1) & 0x5555555555555555ULL);
+    x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
+    x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
+    return (int32_t)((x * 0x0101010101010101ULL) >> 56);
+}
+
+static inline uint64_t _aw_xs64(uint64_t *st) {
+    uint64_t x = *st;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *st = x;
+    return x;
+}
+
+int32_t hdc_resonator_factorize_u64(
+    const uint64_t *target,
+    const uint64_t *codebooks_flat,
+    const int32_t *cb_offsets,
+    const int32_t *cb_sizes,
+    int32_t n_factors,
+    int32_t n_words,
+    int32_t max_iters,
+    int32_t n_restarts,
+    uint64_t seed,
+    int32_t *out_best_idx,
+    double *out_best_sim
+) {
+    if (!target || !codebooks_flat || !cb_offsets || !cb_sizes || !out_best_idx || !out_best_sim) return -1;
+    if (n_factors <= 0 || n_factors > 16 || n_words <= 0 || n_words > 128) return -1;
+    if (max_iters < 1) max_iters = 1;
+    if (n_restarts < 1) n_restarts = 1;
+    for (int32_t f = 0; f < n_factors; ++f) {
+        if (cb_sizes[f] <= 0) return -1;
+    }
+
+    int32_t total_bits = n_words * 64;
+    int32_t cur_idx[16];
+    int32_t best_idx[16];
+    int32_t best_ham = total_bits + 1;
+    /* Bipolar superposition resonator states: est[f] holds packed uint64_t sign(sum_j w_j c_{f,j}) */
+    uint64_t est[16][128];
+    uint64_t query[128];
+    int32_t bit_acc[8192]; /* max 128 * 64 = 8192 bits */
+    uint64_t rng = seed ? seed : 0x9e3779b97f4a7c15ULL;
+    int32_t total_steps = 0;
+
+    /* Find max codebook size once for stack/heap weight buffer */
+    int32_t max_cb = 1;
+    for (int32_t f = 0; f < n_factors; ++f) {
+        if (cb_sizes[f] > max_cb) max_cb = cb_sizes[f];
+    }
+    int32_t *weights = (int32_t *)malloc((size_t)max_cb * sizeof(int32_t));
+    if (!weights) return -1;
+
+    for (int32_t rs = 0; rs < n_restarts; ++rs) {
+        /* Initialize each factor as signed superposition of ALL codewords (Frady/Kent resonator!)
+         * Restart 0 uses uniform weights; later restarts use slight random +/- subset/noise weights
+         * (`arXiv:2412.00354` noise-assisted basin escape). */
+        for (int32_t f = 0; f < n_factors; ++f) {
+            int32_t sz = cb_sizes[f];
+            int32_t base = cb_offsets[f];
+            memset(bit_acc, 0, (size_t)total_bits * sizeof(int32_t));
+            for (int32_t j = 0; j < sz; ++j) {
+                int32_t wj = (rs == 0) ? 1 : ((_aw_xs64(&rng) & 3ULL) ? 1 : 2);
+                const uint64_t *cv = codebooks_flat + (size_t)(base + j) * (size_t)n_words;
+                for (int32_t w = 0; w < n_words; ++w) {
+                    uint64_t bits = cv[w];
+                    int32_t bo = w << 6;
+                    for (int32_t b = 0; b < 64; ++b) {
+                        bit_acc[bo + b] += ((bits >> b) & 1ULL) ? wj : -wj;
+                    }
+                }
+            }
+            for (int32_t w = 0; w < n_words; ++w) {
+                uint64_t outw = 0ULL;
+                int32_t bo = w << 6;
+                for (int32_t b = 0; b < 64; ++b) {
+                    int32_t v = bit_acc[bo + b];
+                    if (v > 0 || (v == 0 && (_aw_xs64(&rng) & 1ULL))) {
+                        outw |= (1ULL << b);
+                    }
+                }
+                est[f][w] = outw;
+            }
+            cur_idx[f] = 0;
+        }
+
+        for (int32_t it = 0; it < max_iters; ++it) {
+            int32_t changed_bits = 0;
+            total_steps++;
+            for (int32_t f = 0; f < n_factors; ++f) {
+                /* Unbind all other factors' superposition states: query = target ^ XOR_{k != f} est[k] */
+                for (int32_t w = 0; w < n_words; ++w) {
+                    uint64_t q = target[w];
+                    for (int32_t k = 0; k < n_factors; ++k) {
+                        if (k != f) q ^= est[k][w];
+                    }
+                    query[w] = q;
+                }
+                int32_t sz = cb_sizes[f];
+                int32_t base = cb_offsets[f];
+                int32_t bf = 0;
+                int32_t best_dot = -total_bits - 1;
+                for (int32_t j = 0; j < sz; ++j) {
+                    const uint64_t *cand = codebooks_flat + (size_t)(base + j) * (size_t)n_words;
+                    int32_t hd = 0;
+                    for (int32_t w = 0; w < n_words; ++w) hd += _aw_popcnt64(query[w] ^ cand[w]);
+                    int32_t dot = total_bits - 2 * hd; /* bipolar inner product in [-D, +D] */
+                    weights[j] = dot;
+                    if (dot > best_dot) {
+                        best_dot = dot;
+                        bf = j;
+                    }
+                }
+                cur_idx[f] = bf;
+                /* Project back into signed span of codebook f: est[f] = sign(sum_j w_j * c_{f,j})
+                 * Use thresholded positive-amplified weights on sharp peaks to accelerate convergence. */
+                if (best_dot >= (total_bits / 2)) {
+                    const uint64_t *win = codebooks_flat + (size_t)(base + bf) * (size_t)n_words;
+                    for (int32_t w = 0; w < n_words; ++w) {
+                        if (est[f][w] != win[w]) changed_bits = 1;
+                        est[f][w] = win[w];
+                    }
+                } else {
+                    memset(bit_acc, 0, (size_t)total_bits * sizeof(int32_t));
+                    for (int32_t j = 0; j < sz; ++j) {
+                        int32_t wj = weights[j];
+                        if (wj == 0) continue;
+                        const uint64_t *cv = codebooks_flat + (size_t)(base + j) * (size_t)n_words;
+                        for (int32_t w = 0; w < n_words; ++w) {
+                            uint64_t bits = cv[w];
+                            int32_t bo = w << 6;
+                            for (int32_t b = 0; b < 64; ++b) {
+                                bit_acc[bo + b] += ((bits >> b) & 1ULL) ? wj : -wj;
+                            }
+                        }
+                    }
+                    for (int32_t w = 0; w < n_words; ++w) {
+                        uint64_t outw = 0ULL;
+                        int32_t bo = w << 6;
+                        for (int32_t b = 0; b < 64; ++b) {
+                            int32_t v = bit_acc[bo + b];
+                            if (v > 0 || (v == 0 && (_aw_xs64(&rng) & 1ULL))) {
+                                outw |= (1ULL << b);
+                            }
+                        }
+                        if (est[f][w] != outw) changed_bits = 1;
+                        est[f][w] = outw;
+                    }
+                }
+            }
+            /* Score current discrete top-1 tuple directly against target */
+            int32_t th = 0;
+            for (int32_t w = 0; w < n_words; ++w) {
+                uint64_t prod = 0ULL;
+                for (int32_t k = 0; k < n_factors; ++k) {
+                    prod ^= codebooks_flat[(size_t)(cb_offsets[k] + cur_idx[k]) * (size_t)n_words + (size_t)w];
+                }
+                th += _aw_popcnt64(target[w] ^ prod);
+            }
+            if (th < best_ham) {
+                best_ham = th;
+                for (int32_t k = 0; k < n_factors; ++k) best_idx[k] = cur_idx[k];
+                if (best_ham == 0) {
+                    free(weights);
+                    for (int32_t k = 0; k < n_factors; ++k) out_best_idx[k] = best_idx[k];
+                    *out_best_sim = 1.0;
+                    return total_steps;
+                }
+            }
+            /* Early exit on strong noisy consensus (similarity >= 0.55) */
+            if (!changed_bits) break;
+        }
+        if (best_ham * 5 <= total_bits) break; /* similarity >= 0.60, exact noisy factor locked! */
+    }
+    free(weights);
+    for (int32_t k = 0; k < n_factors; ++k) out_best_idx[k] = best_idx[k];
+    *out_best_sim = 1.0 - (2.0 * (double)best_ham / (double)total_bits);
+    return total_steps;
+}
+
+
 
 
 

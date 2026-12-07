@@ -1594,13 +1594,11 @@ def compile_english_property_v2(
     if has_two_operands and (words & {"min", "minimum", "smaller"}):
         return (["x", "y"], [((1, 5), 1), ((7, 2), 2), ((3, 3), 3), ((-2, -9), -9)])
 
-    # 5. Sequence / string basics
+    # 5. Sequence / string basics (Phase AW2: deleted stray task-name palindrome branch)
     if "reverse" in words and (words & {"string", "list", "sequence"}):
         if "list" in words:
             return (["xs"], [(([],), []), (([1, 2, 3],), [3, 2, 1]), (([4, 5],), [5, 4])])
         return (["s"], [(("",), ""), (("abc",), "cba"), (("hello",), "olleh")])
-    if "palindrome" in words:
-        return (["s"], [(("aba",), True), (("abc",), False), (("racecar",), True), (("a",), True)])
     if "sum" in words and (words & {"list", "array", "numbers"}):
         return (["xs"], [(([],), 0), (([1, 2, 3],), 6), (([-2, 5],), 3)])
 
