@@ -10235,5 +10235,54 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     return 0
 
 
+def _attach_p56_disjoint_methods() -> None:
+    """Lazily expose disjoint Phases 0-56 methods on UnifiedZeroWeightCoreV1 without overriding main."""
+    import importlib as _imp
+
+    def _p56_cls():
+        return _imp.import_module("canonical.runtime.unified_zero_weight_core_p56_v1").UnifiedZeroWeightCoreV1
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "memory_bus"):
+        def _get_memory_bus(self):
+            bus = self.__dict__.get("memory_bus")
+            if bus is None:
+                syn = _imp.import_module("canonical.runtime.zero_weight_synthesis_v3")
+                bus = syn.UnifiedInstantMemoryBus()
+                self.__dict__["memory_bus"] = bus
+            return bus
+
+        def _set_memory_bus(self, val):
+            self.__dict__["memory_bus"] = val
+
+        UnifiedZeroWeightCoreV1.memory_bus = property(_get_memory_bus, _set_memory_bus)
+
+    _disjoint = (
+        "abduce_cli", "active_inference_step", "compile_goal_to_strips_plan",
+        "compile_guide_tests", "compose_skills_proved", "consolidate_memory_sleep",
+        "cross_lang_anti_unify", "diagnose_cli_error", "ecosearch",
+        "egraph_simplify_phased", "eval_ppm_cmix", "extract_repair_brief",
+        "ground_aria_yaml", "ground_ui_unified", "hybrid_gui_ground",
+        "identify_action_effect", "induce_vocabulary", "induce_word_classes",
+        "learn_register_world", "lift_polyglot_ir", "mine_hole_demands",
+        "plan_cli", "probe_cli_live", "prove_bugs_isl", "query_memory_ppr",
+        "query_os_repertoire", "quotient_patches_semantic", "repair_dynamic",
+        "repair_repository_unified", "solve_sql", "verify_candidates_fast",
+    )
+    for _mname in _disjoint:
+        if hasattr(UnifiedZeroWeightCoreV1, _mname):
+            continue
+
+        def _mk(name: str):
+            def _delegate(self, *args, **kwargs):
+                return getattr(_p56_cls(), name)(self, *args, **kwargs)
+            _delegate.__name__ = name
+            return _delegate
+
+        setattr(UnifiedZeroWeightCoreV1, _mname, _mk(_mname))
+
+
+_attach_p56_disjoint_methods()
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
