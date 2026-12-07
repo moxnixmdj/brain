@@ -3752,13 +3752,21 @@ class UnifiedZeroWeightCoreV1:
         """Delegate to OPINE-World + Kepler + latent-state-splitting autonomous grid controller,
         using Phase AP1 `FactorizedSTRIPSPlusWorldLearner` (lifted emulator + A*) on larger/goal
         worlds and Phase AO3 `MultiObjectActiveWorldSolver` on small resettable worlds."""
-        if pretrained_schemas is not None and goals is not None:
+        _is_rgb = (
+            isinstance(initial_frame, (list, tuple))
+            and initial_frame
+            and isinstance(initial_frame[0], (list, tuple))
+            and initial_frame[0]
+            and isinstance(initial_frame[0][0], (list, tuple))
+            and len(initial_frame[0][0]) >= 3
+        )
+        if _is_rgb or pretrained_schemas is not None:
             lres = self.solve_arc3_lifted_world(
                 env_step, initial_frame, available_actions,
                 reset_fn=reset_fn, goals=goals, max_steps=max_steps,
                 pretrained_schemas=pretrained_schemas,
             )
-            if lres.get("solved"):
+            if lres.get("solved") or _is_rgb:
                 return lres
         res = self.futamura.solve_grid_world_autonomous(
             env_step, initial_frame, available_actions,
@@ -3768,7 +3776,7 @@ class UnifiedZeroWeightCoreV1:
             used = int(res.get("steps") or res.get("actions_taken_count") or 0)
             rem = max(24, max_steps - used)
             rg = reset_fn()
-            if goals is not None and isinstance(rg, (list, tuple)) and len(rg) >= 6:
+            if isinstance(rg, (list, tuple)) and len(rg) >= 6:
                 lfb = self.solve_arc3_lifted_world(
                     env_step, rg, available_actions,
                     reset_fn=reset_fn, goals=goals, max_steps=rem,
@@ -5698,6 +5706,54 @@ class UnifiedZeroWeightCoreV1:
         from canonical.runtime._zw_swe_terminal_ui import FactorizedSTRIPSPlusWorldLearner
 
         return FactorizedSTRIPSPlusWorldLearner(pretrained_schemas=pretrained_schemas)
+
+    @staticmethod
+    def rgb_frame_to_lifted_grid(
+        rgb_frame: Sequence[Sequence[Sequence[int]]],
+        *,
+        quantize_shift: int = 4,
+        tile_size: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Phase AQ1: Lift HxWx3 RGB pixel frame via PR #7254 C99 `segment_rgb_frame_fast` + GCD tile detection."""
+        from canonical.runtime._zw_swe_terminal_ui import rgb_frame_to_lifted_grid as _lift
+
+        pal: Dict[Tuple[int, int, int], str] = {}
+        grid, ts = _lift(rgb_frame, quantize_shift=quantize_shift, tile_size=tile_size, palette=pal)
+        return {
+            "grid": [list(r) for r in grid],
+            "tile_size": ts,
+            "height": len(grid),
+            "width": len(grid[0]) if grid else 0,
+            "palette_size": len(pal),
+            "weights": 0,
+        }
+
+    @staticmethod
+    def index_repo_symbols(sources: Sequence[str]) -> Any:
+        """Phase AQ2: Build a zero-weight `RepoContextSymbolResolver` over repo/sibling Python files."""
+        from canonical.runtime._zw_swe_terminal_ui import RepoContextSymbolResolver
+
+        resolver = RepoContextSymbolResolver()
+        resolver.index_sources(sources)
+        return resolver
+
+    @staticmethod
+    def propose_repo_context_repairs(
+        source: str,
+        fault_lines: Sequence[int] = (),
+        *,
+        sibling_sources: Sequence[str] = (),
+        resolver: Any = None,
+        max_candidates: int = 24,
+    ) -> List[Tuple[str, float, int, str]]:
+        """Phase AQ2: Propose AST repairs grounded in indexed repo definitions, kwargs, and idioms."""
+        from canonical.runtime._zw_swe_terminal_ui import RepoContextSymbolResolver
+
+        r = resolver
+        if r is None:
+            r = RepoContextSymbolResolver()
+            r.index_sources([source, *sibling_sources])
+        return r.propose_repairs(source, fault_lines, max_candidates=max_candidates)
 
     @staticmethod
     def solve_arc3_lifted_world(
@@ -9778,6 +9834,36 @@ class UnifiedFutamuraAccelerationBridge:
                             "candidates_tried": tried,
                             "nogoods_pruned": nogoods_pruned,
                             "patched_source": psrc,
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
+            except Exception:
+                pass
+
+        # Stage 2a2a3: Phase AQ2 Repo-Context Symbol, Signature & Idiom Repair (re=0, 0 weights)
+        # Resolves cross-file/same-file symbol & kwarg typos, dominant sibling kwargs, & repo idioms.
+        if tree is not None and len(source) <= 120000 and (sibling_sources or source.count("def ") >= 2):
+            try:
+                from canonical.runtime._zw_swe_terminal_ui import RepoContextSymbolResolver
+
+                _rcr = RepoContextSymbolResolver()
+                _rcr.index_sources([source, *(sibling_sources or ())])
+                _rc_seen: set[str] = set(_stage0_failed_srcs)
+                for _rop, _rsc, _rln, _rpsrc in _rcr.propose_repairs(
+                    source, ranked[: max(top_k_lines, 6)], max_candidates=16
+                ):
+                    if _rpsrc in _rc_seen:
+                        continue
+                    _rc_seen.add(_rpsrc)
+                    tried += 1
+                    if _passes(_rpsrc):
+                        _induce_instant_skill(_rpsrc, _rop, _rln)
+                        return {
+                            "status": "repaired",
+                            "fault_line": _rln,
+                            "repair_mode": _rop,
+                            "candidates_tried": tried,
+                            "nogoods_pruned": nogoods_pruned,
+                            "patched_source": _rpsrc,
                             "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                         }
             except Exception:

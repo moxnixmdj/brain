@@ -13635,14 +13635,22 @@ class FactorizedSTRIPSPlusWorldLearner:
         self.wall_tokens: set[Any] = set()
         self.pushable_tokens: set[Any] = set()
         self.collectible_tokens: set[Any] = set()
+        self.floor_marker_tokens: set[Any] = set()
         self.door_unlock_map: Dict[Any, Any] = {}
         self.hazard_tokens: set[Any] = set()
+        self.portal_links: Dict[Tuple[int, int], Tuple[int, int]] = {}
+        self.switch_tokens: set[Any] = set()
+        self.switch_gate_tokens: Dict[Any, set[Any]] = {}
         self.known_noop_actions: set[str] = set()
         self.action_obs_count: Dict[str, int] = {}
         self.action_zero_states: Dict[str, set[int]] = {}
         self.probed_state_actions: set[Tuple[int, str]] = set()
         self.action_effect_count: Dict[str, int] = {}
         self.switch_token_effects: Dict[Any, List[Tuple[Any, Any]]] = {}
+        self._rgb_palette: Dict[Tuple[int, int, int], str] = {}
+        self._rgb_tile_size: Optional[int] = None
+        self.rgb_frames_lifted: int = 0
+        self.autonomous_goal_hypotheses: int = 0
         self.schema_revisions: int = 0
         self.log = ProLongTraceLog()
         if pretrained_schemas:
@@ -13656,8 +13664,12 @@ class FactorizedSTRIPSPlusWorldLearner:
             "wall_tokens": sorted(self.wall_tokens, key=str),
             "pushable_tokens": sorted(self.pushable_tokens, key=str),
             "collectible_tokens": sorted(self.collectible_tokens, key=str),
+            "floor_marker_tokens": sorted(self.floor_marker_tokens, key=str),
             "door_unlock_map": dict(self.door_unlock_map),
             "hazard_tokens": sorted(self.hazard_tokens, key=str),
+            "portal_links": [[list(k), list(v)] for k, v in sorted(self.portal_links.items())],
+            "switch_tokens": sorted(self.switch_tokens, key=str),
+            "switch_gate_tokens": {str(k): sorted(v, key=str) for k, v in self.switch_gate_tokens.items()},
             "known_noop_actions": sorted(self.known_noop_actions, key=str),
             "schema_revisions": self.schema_revisions,
         }
@@ -13672,12 +13684,34 @@ class FactorizedSTRIPSPlusWorldLearner:
         self.wall_tokens.update(data.get("wall_tokens") or ())
         self.pushable_tokens.update(data.get("pushable_tokens") or ())
         self.collectible_tokens.update(data.get("collectible_tokens") or ())
+        self.floor_marker_tokens.update(data.get("floor_marker_tokens") or ())
         self.door_unlock_map.update(data.get("door_unlock_map") or {})
         self.hazard_tokens.update(data.get("hazard_tokens") or ())
+        for pair in (data.get("portal_links") or ()):
+            if len(pair) == 2:
+                self.portal_links[(int(pair[0][0]), int(pair[0][1]))] = (int(pair[1][0]), int(pair[1][1]))
+        self.switch_tokens.update(data.get("switch_tokens") or ())
+        for k, vs in (data.get("switch_gate_tokens") or {}).items():
+            self.switch_gate_tokens.setdefault(k, set()).update(vs)
         self.known_noop_actions.update(data.get("known_noop_actions") or ())
 
     @staticmethod
-    def _canon(grid: Any) -> Tuple[Tuple[Any, ...], ...]:
+    def _is_rgb_frame(grid: Any) -> bool:
+        if not isinstance(grid, (list, tuple)) or not grid:
+            return False
+        r0 = grid[0]
+        if not isinstance(r0, (list, tuple)) or not r0:
+            return False
+        px = r0[0]
+        return isinstance(px, (list, tuple)) and len(px) == 3 and isinstance(px[0], int)
+
+    def _canon(self, grid: Any) -> Tuple[Tuple[Any, ...], ...]:
+        if self._is_rgb_frame(grid):
+            lifted, self._rgb_tile_size = rgb_frame_to_lifted_grid(
+                grid, palette=self._rgb_palette, tile_size=self._rgb_tile_size
+            )
+            self.rgb_frames_lifted += 1
+            return lifted
         return tuple(tuple(row) for row in grid)
 
     @staticmethod
@@ -13779,57 +13813,85 @@ class FactorizedSTRIPSPlusWorldLearner:
                 elif o1 == self.ego_token and n0 == self.ego_token:
                     src_d, dst_d = (r1, c1, o1, n1), (r0, c0, o0, n0)
             if src_d is not None and dst_d is not None:
-                sr, sc, mover, _ = src_d
+                sr, sc, mover, revealed = src_d
                 tr, tc, stepped_on, _ = dst_d
                 vec = (tr - sr, tc - sc)
                 if self.ego_token is None and abs(vec[0]) + abs(vec[1]) == 1:
                     self.ego_token = mover
                     self.schema_revisions += 1
                 if mover == self.ego_token:
-                    if self.action_vec.get(action) != vec:
-                        self.action_vec[action] = vec
-                        self.schema_revisions += 1
-                    if outcome == "game_over" and stepped_on != self.bg_token:
-                        if stepped_on not in self.hazard_tokens:
-                            self.hazard_tokens.add(stepped_on)
-                            self.wall_tokens.discard(stepped_on)
+                    # Revealed static floor marker when ego stepped off it (e.g. target pad 'G'!)
+                    if revealed != self.bg_token and revealed != mover:
+                        if revealed not in self.floor_marker_tokens:
+                            self.floor_marker_tokens.add(revealed)
+                            self.collectible_tokens.discard(revealed)
+                            self.wall_tokens.discard(revealed)
                             self.schema_revisions += 1
-                    elif stepped_on != self.bg_token and stepped_on != mover:
-                        if stepped_on in self.wall_tokens and holding:
-                            # Previously blocked us, now let us pass while holding an item => LOCKED DOOR!
-                            self.wall_tokens.discard(stepped_on)
-                            self.door_unlock_map[stepped_on] = next(iter(sorted(holding, key=str)))
+                    is_fatal = outcome in ("game_over", "reset", "death", "hazard")
+                    if is_fatal:
+                        hz_tok = None
+                        if action in self.action_vec:
+                            hdr, hdc = self.action_vec[action]
+                            hr, hc = sr + hdr, sc + hdc
+                            if 0 <= hr < h and 0 <= hc < w:
+                                cand_hz = g0[hr][hc]
+                                if cand_hz != self.bg_token and cand_hz != mover:
+                                    hz_tok = cand_hz
+                        elif stepped_on != self.bg_token and stepped_on != mover:
+                            hz_tok = stepped_on
+                        if hz_tok is not None and hz_tok not in self.hazard_tokens:
+                            self.hazard_tokens.add(hz_tok)
+                            self.wall_tokens.discard(hz_tok)
                             self.schema_revisions += 1
-                        elif stepped_on not in self.door_unlock_map:
-                            self.collectible_tokens.add(stepped_on)
-                            self.wall_tokens.discard(stepped_on)
-                            collected_tok = stepped_on
+                    else:
+                        # Non-adjacent jump => TELEPORTER portal link!
+                        if abs(vec[0]) + abs(vec[1]) > 1 and action in self.action_vec:
+                            pdr, pdc = self.action_vec[action]
+                            entry_p = (sr + pdr, sc + pdc)
+                            if self.portal_links.get(entry_p) != (tr, tc):
+                                self.portal_links[entry_p] = (tr, tc)
+                                self.schema_revisions += 1
+                        elif abs(vec[0]) + abs(vec[1]) == 1 and self.action_vec.get(action) != vec:
+                            self.action_vec[action] = vec
                             self.schema_revisions += 1
-            elif outcome == "game_over" and self.ego_token is not None:
+                        if stepped_on != self.bg_token and stepped_on != mover:
+                            if stepped_on in self.wall_tokens and holding:
+                                # Previously blocked us, now let us pass while holding an item => LOCKED DOOR!
+                                self.wall_tokens.discard(stepped_on)
+                                self.door_unlock_map[stepped_on] = next(iter(sorted(holding, key=str)))
+                                self.schema_revisions += 1
+                            elif stepped_on not in self.door_unlock_map and stepped_on not in self.floor_marker_tokens:
+                                self.collectible_tokens.add(stepped_on)
+                                self.wall_tokens.discard(stepped_on)
+                                collected_tok = stepped_on
+                                self.schema_revisions += 1
+            elif outcome in ("game_over", "reset", "death", "hazard") and self.ego_token is not None:
                 for rr, cc, ov, nv in deltas:
                     if ov != self.ego_token and ov != self.bg_token:
                         self.hazard_tokens.add(ov)
                         self.schema_revisions += 1
 
-        # Case 2: >=3-cell collinear delta => 2-body / chain Sokoban push!
+        # Case 2: >=3-cell delta => collinear Sokoban push chain OR remote switch -> gate toggle!
         elif len(deltas) >= 3:
             src_cell = None
             for r, c, ov, nv in deltas:
-                if (self.ego_token is None or ov == self.ego_token) and nv == self.bg_token:
+                if (self.ego_token is None or ov == self.ego_token) and (nv == self.bg_token or nv in self.floor_marker_tokens):
                     src_cell = (r, c, ov)
                     break
             if src_cell is not None:
                 sr, sc, ego_t = src_cell
                 if self.ego_token is None:
                     self.ego_token = ego_t
-                # Identify direction where ego moved
                 d_map = {(r, c): (ov, nv) for r, c, ov, nv in deltas}
+                matched_push = False
                 for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
                     nxt = (sr + dr, sc + dc)
                     if nxt in d_map and d_map[nxt][1] == ego_t:
                         self.action_vec[action] = (dr, dc)
+                        stepped_tok = d_map[nxt][0]
                         # Follow push chain
                         cr, cc = nxt
+                        pushed_cells = {(sr, sc), nxt}
                         while (cr, cc) in d_map:
                             pushed_tok = d_map[(cr, cc)][0]
                             nn = (cr + dr, cc + dc)
@@ -13838,9 +13900,22 @@ class FactorizedSTRIPSPlusWorldLearner:
                                     self.pushable_tokens.add(pushed_tok)
                                     self.wall_tokens.discard(pushed_tok)
                                     self.schema_revisions += 1
+                                pushed_cells.add(nn)
+                                matched_push = True
                                 cr, cc = nn
                             else:
                                 break
+                        # Non-local cells changed simultaneously => REMOTE SWITCH -> GATE toggle!
+                        remote = [(r, c, ov, nv) for r, c, ov, nv in deltas if (r, c) not in pushed_cells]
+                        if remote and stepped_tok != self.bg_token and stepped_tok != ego_t and not matched_push:
+                            self.switch_tokens.add(stepped_tok)
+                            self.floor_marker_tokens.discard(stepped_tok)
+                            self.collectible_tokens.discard(stepped_tok)
+                            gb = self.switch_gate_tokens.setdefault(stepped_tok, set())
+                            for _, _, rov, rnv in remote:
+                                if rov != self.bg_token and rnv == self.bg_token:
+                                    gb.add(rov)
+                            self.schema_revisions += 1
                         break
         return deltas, collected_tok
 
@@ -13939,6 +14014,10 @@ class FactorizedSTRIPSPlusWorldLearner:
             itok = item_pos[(nr, nc)]
             holding = holding | {itok}
             items = tuple((t, r, c) for t, r, c in items if (r, c) != (nr, nc))
+
+        # Teleporter / portal link induced online from non-adjacent ego jumps
+        if (nr, nc) in self.portal_links:
+            nr, nc = self.portal_links[(nr, nc)]
 
         return ((nr, nc), boxes, items, doors, holding), False
 
@@ -14184,20 +14263,114 @@ class FactorizedSTRIPSPlusWorldLearner:
                             return True
             return False
 
+        tried_hyp_goals: set[Tuple[Any, int, int]] = set()
+        active_hyp_goal: Optional[Tuple[Any, int, int]] = None
+        ego_visited_cells: set[Tuple[int, int]] = set()
+        unreach_hyp_goals: set[Tuple[Any, int, int]] = set()
+
+        def _propose_autonomous_goal() -> Optional[Tuple[Any, int, int]]:
+            """No-goal-oracle ARC-AGI-3 goal hypothesis ranker using token rarity + ProLong trace."""
+            if self.ego_token is None:
+                return None
+            ep = self._find_token(cur_g, self.ego_token)
+            if not ep:
+                return None
+            blocked_hyps = tried_hyp_goals | unreach_hyp_goals
+            er, ec = ep[0]
+            counts: Dict[Any, int] = {}
+            positions: Dict[Any, List[Tuple[int, int]]] = {}
+            for r in range(h):
+                for c in range(w):
+                    v = cur_g[r][c]
+                    if v == self.bg_token or v == self.ego_token:
+                        continue
+                    counts[v] = counts.get(v, 0) + 1
+                    positions.setdefault(v, []).append((r, c))
+
+            ranked_hyps: List[Tuple[int, int, Tuple[Any, int, int]]] = []
+            # Priority 0: Push a known pushable onto an observed static floor marker (e.g. Sokoban pad 'G'!)
+            if self.pushable_tokens and self.floor_marker_tokens:
+                for btok in sorted(self.pushable_tokens, key=str):
+                    for mtok in sorted(self.floor_marker_tokens, key=str):
+                        for mr, mc in positions.get(mtok, ()):
+                            cand = (btok, mr, mc)
+                            if cand not in blocked_hyps:
+                                ranked_hyps.append((0, abs(mr - er) + abs(mc - ec), cand))
+            # Priority 1: Step ego onto rare unvisited non-wall, non-hazard, non-pushable tokens (markers/switches/keys/exits)
+            for tok, pts in positions.items():
+                if tok in self.wall_tokens or tok in self.hazard_tokens or tok in self.pushable_tokens:
+                    continue
+                if counts.get(tok, 999) <= 4:
+                    for tr, tc in pts:
+                        cand = (self.ego_token, tr, tc)
+                        if cand not in blocked_hyps and (tr, tc) not in ego_visited_cells:
+                            pri = 1 if tok not in self.floor_marker_tokens else 2
+                            ranked_hyps.append((pri, abs(tr - er) + abs(tc - ec), cand))
+            # Priority 2: If a pushable exists AND a rare visited token remains visible, try pushing box onto it!
+            if self.pushable_tokens:
+                for btok in sorted(self.pushable_tokens, key=str):
+                    for tok, pts in positions.items():
+                        if tok in self.wall_tokens or tok in self.hazard_tokens or tok in self.pushable_tokens:
+                            continue
+                        if counts.get(tok, 999) <= 3:
+                            for tr, tc in pts:
+                                cand = (btok, tr, tc)
+                                if cand not in blocked_hyps:
+                                    ranked_hyps.append((3, abs(tr - er) + abs(tc - ec), cand))
+            # Priority 3: Reach unlocked portal exit region / unvisited interior cell
+            if not ranked_hyps:
+                for r in range(h):
+                    for c in range(w):
+                        if cur_g[r][c] == self.bg_token and (r, c) not in ego_visited_cells:
+                            cand = (self.ego_token, r, c)
+                            if cand not in blocked_hyps:
+                                ranked_hyps.append((4, abs(r - er) + abs(c - ec), cand))
+                                if len(ranked_hyps) >= 12:
+                                    break
+                    if len(ranked_hyps) >= 12:
+                        break
+            if not ranked_hyps:
+                return None
+            ranked_hyps.sort(key=lambda x: (x[0], x[1]))
+            return ranked_hyps[0][2]
+
+        last_rev_seen = self.schema_revisions
         while steps < max_steps:
-            if not plan_queue and goals and self.ego_token is not None and len(self.action_vec) >= 2:
+            if self.schema_revisions != last_rev_seen:
+                unreach_hyp_goals.clear()
+                last_rev_seen = self.schema_revisions
+            if self.ego_token is not None:
+                _ep_now = self._find_token(cur_g, self.ego_token)
+                if _ep_now:
+                    ego_visited_cells.add(_ep_now[0])
+            eff_goals = goals
+            actions_ready = (len(self.action_vec) >= len(actions)) or (
+                steps >= len(actions) + 2 and len(self.action_vec) >= 2
+            )
+            if eff_goals is None and not plan_queue and self.ego_token is not None and actions_ready:
+                # Only fire autonomous goal planning once all actions are explored or tried
+                hyp = _propose_autonomous_goal()
+                if hyp is not None:
+                    active_hyp_goal = hyp
+                    eff_goals = {hyp[0]: (hyp[1], hyp[2])}
+                    self.autonomous_goal_hypotheses += 1
+
+            if not plan_queue and eff_goals and self.ego_token is not None and len(self.action_vec) >= 2:
                 # Only compute full A* plan when all non-ego goal tokens are already classified as pushable (or ego goal)
                 need_push_probe = any(
-                    gtok != self.ego_token and gtok not in self.pushable_tokens for gtok in goals
+                    gtok != self.ego_token and gtok not in self.pushable_tokens for gtok in eff_goals
                 )
                 if not need_push_probe:
-                    if _any_box_deadlocked() and reset_fn is not None and resets_used < max_resets:
+                    if goals and _any_box_deadlocked() and reset_fn is not None and resets_used < max_resets:
                         _do_reset()
-                    p = self.plan_astar(cur_g, goals, holding=holding, max_expansions=max_expansions)
+                    p = self.plan_astar(cur_g, eff_goals, holding=holding, max_expansions=max_expansions)
                     plans_computed += 1
                     if p:
                         plan_queue = list(p)
-                    elif p is None and _any_box_deadlocked() and reset_fn is not None and resets_used < max_resets:
+                    elif goals is None and active_hyp_goal is not None:
+                        unreach_hyp_goals.add(active_hyp_goal)
+                        active_hyp_goal = None
+                    elif p is None and goals and _any_box_deadlocked() and reset_fn is not None and resets_used < max_resets:
                         _do_reset()
                         continue
 
@@ -14205,6 +14378,10 @@ class FactorizedSTRIPSPlusWorldLearner:
             act = plan_queue.pop(0) if using_plan else _active_explore_action()
             if act is None:
                 break
+            if goals is None and using_plan and not plan_queue and active_hyp_goal is not None:
+                # Last step of autonomous hypothesis plan — mark attempted so if not winning we refute & pick next!
+                tried_hyp_goals.add(active_hyp_goal)
+                active_hyp_goal = None
 
             # Predict before moving (Tufa/OPINE-World emulator check!)
             pred_state = None
@@ -14222,8 +14399,15 @@ class FactorizedSTRIPSPlusWorldLearner:
             out_s = str((info or {}).get("outcome") or ("level_complete" if done else "running"))
             sc_v = float((info or {}).get("score") or (1.0 if done else 0.0))
             _, got_item = self.observe(cur_g, act, nxt_g, outcome=out_s, holding=holding, step=steps, attempt=attempt, score=sc_v)
-            if got_item is not None:
+            if out_s in ("reset", "death", "hazard"):
+                holding = frozenset()
+                plan_queue = []
+                attempt += 1
+            elif got_item is not None and got_item not in self.floor_marker_tokens:
                 holding = holding | {got_item}
+                unreach_hyp_goals.clear()
+            if self.floor_marker_tokens and (holding & self.floor_marker_tokens):
+                holding = holding - self.floor_marker_tokens
             cur_g = nxt_g
 
             if done or out_s == "level_complete":
@@ -14235,6 +14419,8 @@ class FactorizedSTRIPSPlusWorldLearner:
                     "plans_computed": plans_computed,
                     "emulator_mismatches": emulator_mismatches,
                     "schema_revisions": self.schema_revisions,
+                    "autonomous_goal_hypotheses": self.autonomous_goal_hypotheses,
+                    "rgb_frames_lifted": self.rgb_frames_lifted,
                     "schemas": self.export_schemas(),
                     "log_entries": len(self.log.entries),
                     "actions_taken": history,
@@ -14261,12 +14447,390 @@ class FactorizedSTRIPSPlusWorldLearner:
             "plans_computed": plans_computed,
             "emulator_mismatches": emulator_mismatches,
             "schema_revisions": self.schema_revisions,
+            "autonomous_goal_hypotheses": self.autonomous_goal_hypotheses,
+            "rgb_frames_lifted": self.rgb_frames_lifted,
             "schemas": self.export_schemas(),
             "log_entries": len(self.log.entries),
             "actions_taken": history,
             "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
             "weights": 0,
         }
+
+
+def _detect_tile_size_gcd(grid: Sequence[Sequence[Any]]) -> int:
+    """Detect uniform k x k tile size via exact row/column run-length GCD (re=0, O(H*W))."""
+    from math import gcd as _gcd
+
+    h = len(grid)
+    w = len(grid[0]) if h else 0
+    if h < 4 or w < 4:
+        return 1
+    g_val = 0
+    for row in grid:
+        run = 1
+        prev = row[0]
+        for c in range(1, w):
+            if row[c] == prev:
+                run += 1
+            else:
+                g_val = run if g_val == 0 else _gcd(g_val, run)
+                if g_val == 1:
+                    return 1
+                prev = row[c]
+                run = 1
+        g_val = run if g_val == 0 else _gcd(g_val, run)
+        if g_val == 1:
+            return 1
+    for c in range(0, w, max(1, g_val)):
+        run = 1
+        prev = grid[0][c]
+        for r in range(1, h):
+            if grid[r][c] == prev:
+                run += 1
+            else:
+                g_val = _gcd(g_val, run)
+                if g_val == 1:
+                    return 1
+                prev = grid[r][c]
+                run = 1
+        g_val = _gcd(g_val, run)
+        if g_val == 1:
+            return 1
+    return g_val if (g_val >= 2 and h % g_val == 0 and w % g_val == 0) else 1
+
+
+def rgb_frame_to_lifted_grid(
+    rgb_frame: Sequence[Sequence[Sequence[int]]],
+    *,
+    quantize_shift: int = 4,
+    tile_size: Optional[int] = None,
+    palette: Optional[Dict[Tuple[int, int, int], str]] = None,
+) -> Tuple[Tuple[Tuple[str, ...], ...], int]:
+    """Phase AQ1: Lift raw HxWx3 RGB pixel frames into a stable discrete token grid.
+
+    Reuses PR #7254's C99 `zero_weight_primitives_v1.segment_rgb_frame_fast` (`_core_fast.c`)
+    for fast quantized segmentation, with consistent cross-frame palette tokens and automatic
+    k x k sprite tile-size downsampling via run-length GCD (e.g. 64x64x3 -> 16x16 or 8x8).
+    """
+    h = len(rgb_frame)
+    w = len(rgb_frame[0]) if h else 0
+    if h == 0 or w == 0:
+        return (), 1
+    pal = palette if palette is not None else {}
+    mask_shift = max(0, min(6, int(quantize_shift)))
+
+    q_grid: List[List[str]] = []
+    used_c99 = False
+    try:
+        from canonical.runtime.zero_weight_primitives_v1 import segment_rgb_frame_fast
+
+        seg_grid, _seg_objs = segment_rgb_frame_fast(rgb_frame, quantize_shift=mask_shift)
+        local_to_rgb: Dict[Any, Tuple[int, int, int]] = {}
+        for r in range(h):
+            srow = seg_grid[r]
+            rrow = rgb_frame[r]
+            for c in range(w):
+                lt = srow[c]
+                if lt not in local_to_rgb:
+                    px = rrow[c]
+                    local_to_rgb[lt] = (int(px[0]) >> mask_shift, int(px[1]) >> mask_shift, int(px[2]) >> mask_shift)
+        for rgb_k in sorted(local_to_rgb.values()):
+            if rgb_k not in pal:
+                pal[rgb_k] = f"C{len(pal)}"
+        for r in range(h):
+            srow = seg_grid[r]
+            q_grid.append([pal[local_to_rgb[srow[c]]] for c in range(w)])
+        used_c99 = True
+    except Exception:
+        used_c99 = False
+
+    if not used_c99:
+        for r in range(h):
+            rrow = rgb_frame[r]
+            out_r: List[str] = []
+            for c in range(w):
+                px = rrow[c]
+                qk = (int(px[0]) >> mask_shift, int(px[1]) >> mask_shift, int(px[2]) >> mask_shift)
+                tok = pal.get(qk)
+                if tok is None:
+                    tok = f"C{len(pal)}"
+                    pal[qk] = tok
+                out_r.append(tok)
+            q_grid.append(out_r)
+
+    ts = int(tile_size) if (tile_size is not None and tile_size >= 1) else _detect_tile_size_gcd(q_grid)
+    if ts > 1 and h % ts == 0 and w % ts == 0:
+        down = tuple(
+            tuple(q_grid[r][c] for c in range(0, w, ts))
+            for r in range(0, h, ts)
+        )
+        return down, ts
+    return tuple(tuple(row) for row in q_grid), 1
+
+
+# ---------------------------------------------------------------------------
+# Phase AQ2: Repo-Context Symbol, Signature & Idiom Resolver (re=0, 0 weights)
+# Fixes novel repo-local symbols, keyword argument typos, missing sibling call
+# kwargs, attribute/method typos, and same-repo wrapper/method idioms.
+# ---------------------------------------------------------------------------
+
+class RepoContextSymbolResolver:
+    """Indexes repository/sibling Python files into exact symbol, call-sig, and idiom tables."""
+
+    def __init__(self) -> None:
+        self.func_defs: Dict[str, int] = {}
+        self.class_defs: Dict[str, int] = {}
+        self.const_names: Dict[str, int] = {}
+        self.method_defs: Dict[str, int] = {}
+        self.attr_names: Dict[str, int] = {}
+        self.func_def_params: Dict[str, set[str]] = {}
+        self.func_has_varkw: set[str] = set()
+        self.call_kw_sigs: Dict[str, Dict[str, int]] = {}
+        self.call_kw_defaults: Dict[str, Dict[str, Dict[str, int]]] = {}
+        self.var_methods: Dict[str, Dict[str, int]] = {}
+        self.var_wrappers: Dict[str, Dict[str, int]] = {}
+        self.files_indexed: int = 0
+
+    def index_sources(self, sources: Sequence[str]) -> Dict[str, int]:
+        for src in sources:
+            if not isinstance(src, str) or not src.strip():
+                continue
+            try:
+                tree = ast.parse(src)
+            except SyntaxError:
+                continue
+            self.files_indexed += 1
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    nm = node.name
+                    self.func_defs[nm] = self.func_defs.get(nm, 0) + 1
+                    args_all = list(node.args.args) + list(node.args.kwonlyargs)
+                    p_set = self.func_def_params.setdefault(nm, set())
+                    kws = self.call_kw_sigs.setdefault(nm, {})
+                    if node.args.kwarg is not None:
+                        self.func_has_varkw.add(nm)
+                    for a in args_all:
+                        if a.arg not in ("self", "cls"):
+                            p_set.add(a.arg)
+                            kws[a.arg] = kws.get(a.arg, 0) + 2
+                elif isinstance(node, ast.ClassDef):
+                    self.class_defs[node.name] = self.class_defs.get(node.name, 0) + 1
+                    for item in node.body:
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            self.method_defs[item.name] = self.method_defs.get(item.name, 0) + 1
+                elif isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name) and (tgt.id.isupper() or len(tgt.id) >= 3):
+                            self.const_names[tgt.id] = self.const_names.get(tgt.id, 0) + 1
+                elif isinstance(node, ast.Attribute):
+                    self.attr_names[node.attr] = self.attr_names.get(node.attr, 0) + 1
+                elif isinstance(node, ast.Call):
+                    fn_name: Optional[str] = None
+                    if isinstance(node.func, ast.Name):
+                        fn_name = node.func.id
+                        if len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.Name):
+                            vn = node.args[0].id
+                            wb = self.var_wrappers.setdefault(vn, {})
+                            wb[fn_name] = wb.get(fn_name, 0) + 1
+                    elif isinstance(node.func, ast.Attribute):
+                        fn_name = node.func.attr
+                        if isinstance(node.func.value, ast.Name) and not node.args and not node.keywords:
+                            vn = node.func.value.id
+                            if vn not in ("self", "cls"):
+                                mb = self.var_methods.setdefault(vn, {})
+                                mb[fn_name] = mb.get(fn_name, 0) + 1
+                    if fn_name and node.keywords:
+                        kws = self.call_kw_sigs.setdefault(fn_name, {})
+                        kdef = self.call_kw_defaults.setdefault(fn_name, {})
+                        for kw in node.keywords:
+                            if kw.arg:
+                                kws[kw.arg] = kws.get(kw.arg, 0) + 1
+                                try:
+                                    val_s = ast.unparse(kw.value)
+                                    if len(val_s) <= 24:
+                                        vb = kdef.setdefault(kw.arg, {})
+                                        vb[val_s] = vb.get(val_s, 0) + 1
+                                except Exception:
+                                    pass
+        return {
+            "files_indexed": self.files_indexed,
+            "func_defs": len(self.func_defs),
+            "class_defs": len(self.class_defs),
+            "method_defs": len(self.method_defs),
+            "attr_names": len(self.attr_names),
+            "call_sigs": len(self.call_kw_sigs),
+        }
+
+    def propose_repairs(
+        self,
+        source: str,
+        fault_lines: Sequence[int] = (),
+        *,
+        max_candidates: int = 24,
+    ) -> List[Tuple[str, float, int, str]]:
+        """Propose `(op, score, lineno, patched_source)` repairs grounded in indexed repo symbols."""
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
+        fset = set(fault_lines)
+        known_syms = set(self.func_defs) | set(self.class_defs) | set(self.const_names)
+        known_attrs = set(self.method_defs) | set(self.attr_names)
+        out: List[Tuple[str, float, int, str]] = []
+        seen: set[str] = {source}
+
+        src_lines = source.splitlines(keepends=True)
+
+        def _emit(op: str, sc: float, ln: int, repl_node: ast.AST, target_node: ast.AST) -> None:
+            if len(out) >= max_candidates:
+                return
+            try:
+                repl_str = ast.unparse(repl_node)
+            except Exception:
+                return
+            psrc = _splice_expr_utf8(src_lines, target_node, repl_str)
+            if psrc and psrc not in seen:
+                seen.add(psrc)
+                out.append((op, sc, ln, psrc))
+
+        local_defined: set[str] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                local_defined.add(n.name)
+            elif isinstance(n, ast.arg):
+                local_defined.add(n.arg)
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                local_defined.add(n.id)
+            elif isinstance(n, ast.alias):
+                local_defined.add(n.asname or n.name.split(".")[0])
+
+        import builtins as _bi
+        builtins_set = set(dir(_bi))
+
+        for node in ast.walk(tree):
+            if len(out) >= max_candidates:
+                break
+            ln = int(getattr(node, "lineno", 0) or 0)
+            if fset and ln not in fset:
+                continue
+            if isinstance(node, ast.Call):
+                fn_nm = (
+                    node.func.id if isinstance(node.func, ast.Name)
+                    else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
+                )
+                if fn_nm and (fn_nm in self.func_def_params or fn_nm in self.call_kw_sigs):
+                    def_params = self.func_def_params.get(fn_nm)
+                    valid_kws = self.call_kw_sigs.get(fn_nm, {})
+                    strict_def = def_params is not None and fn_nm not in self.func_has_varkw
+                    present = {kw.arg for kw in node.keywords if kw.arg}
+                    for ki, kw in enumerate(node.keywords):
+                        if not kw.arg:
+                            continue
+                        is_suspect = (
+                            (kw.arg not in def_params) if strict_def
+                            else (valid_kws.get(kw.arg, 0) <= 1)
+                        )
+                        if is_suspect:
+                            pool = def_params if strict_def else {k for k, v in valid_kws.items() if v >= 2}
+                            cands = [
+                                (valid_kws.get(vk, 2), vk)
+                                for vk in pool
+                                if vk != kw.arg and vk not in present and _edit_dist_le_2(kw.arg, vk)
+                            ]
+                            cands.sort(reverse=True)
+                            for freq, vk in cands[:3]:
+                                kln = int(getattr(kw, "lineno", 0) or ln)
+                                kcol = getattr(kw, "col_offset", None)
+                                if kcol is not None and 1 <= kln <= len(src_lines):
+                                    raw_b = src_lines[kln - 1].encode("utf-8")
+                                    old_b = kw.arg.encode("utf-8")
+                                    if raw_b[kcol : kcol + len(old_b)] == old_b:
+                                        new_line = (raw_b[:kcol] + vk.encode("utf-8") + raw_b[kcol + len(old_b) :]).decode("utf-8")
+                                        psrc = "".join(src_lines[: kln - 1]) + new_line + "".join(src_lines[kln:])
+                                        if psrc not in seen and len(out) < max_candidates:
+                                            seen.add(psrc)
+                                            out.append(("repo_kwarg_typo_fix", 3.2 + 0.05 * min(freq, 20), kln, psrc))
+                                        continue
+                                dup_call = ast.parse(ast.unparse(node), mode="eval").body
+                                if isinstance(dup_call, ast.Call) and ki < len(dup_call.keywords):
+                                    dup_call.keywords[ki].arg = vk
+                                    _emit("repo_kwarg_typo_fix", 3.2 + 0.05 * min(freq, 20), ln, dup_call, node)
+                    kdef_map = self.call_kw_defaults.get(fn_nm) or {}
+                    for vk, val_counts in sorted(kdef_map.items(), key=lambda kv: -sum(kv[1].values()))[:3]:
+                        if vk in present:
+                            continue
+                        top_val, top_cnt = max(val_counts.items(), key=lambda x: x[1])
+                        if top_cnt >= 2:
+                            try:
+                                ve = ast.parse(top_val, mode="eval").body
+                                dup_call = ast.parse(ast.unparse(node), mode="eval").body
+                                if isinstance(dup_call, ast.Call):
+                                    dup_call.keywords.append(ast.keyword(arg=vk, value=ve))
+                                    _emit("repo_add_sibling_kwarg", 2.4 + 0.05 * min(top_cnt, 20), ln, dup_call, node)
+                            except SyntaxError:
+                                pass
+
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                nm = node.id
+                if nm not in local_defined and nm not in builtins_set and len(nm) >= 3:
+                    matches = [
+                        (self.func_defs.get(ks, 0) + self.class_defs.get(ks, 0) + self.const_names.get(ks, 0), ks)
+                        for ks in known_syms
+                        if ks != nm and _edit_dist_le_2(nm, ks)
+                    ]
+                    matches.sort(reverse=True)
+                    for freq, ks in matches[:3]:
+                        _emit("repo_symbol_typo_fix", 3.5 + 0.05 * min(freq, 20), ln, ast.Name(id=ks, ctx=ast.Load()), node)
+                if nm in self.var_wrappers:
+                    top_w = sorted(self.var_wrappers[nm].items(), key=lambda x: -x[1])
+                    for wfn, wcnt in top_w[:2]:
+                        if wcnt >= 2 and wfn != nm:
+                            _emit(
+                                "repo_var_wrapper_idiom",
+                                1.8 + 0.05 * min(wcnt, 20),
+                                ln,
+                                ast.Call(func=ast.Name(id=wfn, ctx=ast.Load()), args=[ast.Name(id=nm, ctx=ast.Load())], keywords=[]),
+                                node,
+                            )
+                if nm in self.var_methods:
+                    top_m = sorted(self.var_methods[nm].items(), key=lambda x: -x[1])
+                    for mfn, mcnt in top_m[:2]:
+                        if mcnt >= 2:
+                            _emit(
+                                "repo_var_method_idiom",
+                                1.7 + 0.05 * min(mcnt, 20),
+                                ln,
+                                ast.Call(
+                                    func=ast.Attribute(value=ast.Name(id=nm, ctx=ast.Load()), attr=mfn, ctx=ast.Load()),
+                                    args=[], keywords=[],
+                                ),
+                                node,
+                            )
+
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+                if not (isinstance(node.value, ast.Name) and node.value.id == "self"):
+                    at = node.attr
+                    is_known_attr = (at in self.method_defs) or (self.attr_names.get(at, 0) >= 2)
+                    if not is_known_attr and len(at) >= 3:
+                        am = [
+                            (self.method_defs.get(ka, 0) * 2 + self.attr_names.get(ka, 0), ka)
+                            for ka in known_attrs
+                            if ka != at
+                            and (ka in self.method_defs or self.attr_names.get(ka, 0) >= 2)
+                            and _edit_dist_le_2(at, ka)
+                        ]
+                        am.sort(reverse=True)
+                        for freq, ka in am[:3]:
+                            _emit(
+                                "repo_attr_typo_fix",
+                                3.1 + 0.05 * min(freq, 20),
+                                ln,
+                                ast.Attribute(value=node.value, attr=ka, ctx=ast.Load()),
+                                node,
+                            )
+
+        out.sort(key=lambda x: -x[1])
+        return out[:max_candidates]
 
 
 # ---------------------------------------------------------------------------

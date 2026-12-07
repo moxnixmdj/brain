@@ -250,6 +250,8 @@ def _lift_shared_compound_subexprs(db: ast.expr, da: ast.expr) -> tuple[ast.expr
 
 def extract_function_ast_deltas(before_src: str, after_src: str) -> list[tuple[ast.expr, ast.expr]]:
     """Parse full before/after Python files and return minimal changed expression subtree pairs."""
+    if before_src == after_src:
+        return []
     try:
         t1, t2 = ast.parse(before_src), ast.parse(after_src)
     except SyntaxError:
@@ -259,13 +261,12 @@ def extract_function_ast_deltas(before_src: str, after_src: str) -> list[tuple[a
     out: list[tuple[ast.expr, ast.expr]] = []
     for name in sorted(set(f1) & set(f2)):
         n1, n2 = f1[name], f2[name]
-        # Phase AI1: O(len) line-slice fast-path skips ast.dump on unchanged functions (~98% of pairs)
+        # Phase AI1/AQ3: O(len) line-slice fast-path skips unchanged functions; walk_body does
+        # statement-level raw-line trimming directly, deleting redundant full-function ast.dump!
         e1, e2 = getattr(n1, "end_lineno", None), getattr(n2, "end_lineno", None)
         if e1 is not None and e2 is not None and (e1 - n1.lineno) == (e2 - n2.lineno):
             if l1[n1.lineno - 1 : e1] == l2[n2.lineno - 1 : e2]:
                 continue
-        if ast.dump(n1) == ast.dump(n2):
-            continue
 
         def walk_body(b1: list[ast.stmt], b2: list[ast.stmt]) -> None:
             # Phase AM1: O(1) raw-line prefix/suffix trim skips ast.unparse on unchanged statements (~90%+)
