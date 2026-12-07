@@ -38,6 +38,22 @@ class MinimalSubtreeRule:
     example: str = ""
 
 
+def _wrap_isolated_line(line: str) -> str:
+    """Wrap a standalone Python diff line into minimal syntactically parseable Python."""
+    s = line.strip()
+    if s.startswith(("return ", "raise ", "yield ", "break", "continue")):
+        return f"def _f():\n    {s}\n"
+    if s.startswith("except ") or s == "except:":
+        return f"def _f():\n    try:\n        pass\n    {s}\n        pass\n"
+    if s.startswith("elif "):
+        return f"def _f():\n    if True:\n        pass\n    {s}\n        pass\n"
+    if s.endswith(":") and not s.startswith(("def ", "class ")):
+        return f"def _f():\n    {s}\n        pass\n"
+    if s.startswith(("def ", "class ")) and s.endswith(":"):
+        return f"{s}\n    pass\n"
+    return s + "\n"
+
+
 def _collect_functions(tree: ast.Module) -> dict[str, ast.AST]:
     out: dict[str, ast.AST] = {}
     for node in tree.body:
@@ -547,6 +563,8 @@ class MinimalSubtreeTransferStore:
         self._rules: dict[tuple[str, str], MinimalSubtreeRule] = {}
         self._free_vars: dict[tuple[str, str], tuple[str, ...]] = {}
         self._free_attrs: dict[tuple[str, str], tuple[str, ...]] = {}
+        self._introduced_syms: dict[tuple[str, str], list[str]] = {}
+        self._introduced_attrs: dict[tuple[str, str], list[str]] = {}
 
     def _register_pair(
         self,
@@ -579,6 +597,23 @@ class MinimalSubtreeTransferStore:
             pass
         key = (lhs_sig, rhs_sig)
         self._counts[key] += 1
+        # Phase AN1: remember concrete RHS symbol/attr introduced into a 1-hole slot so
+        # 1-shot within-commit / within-repo systematic edits transfer introduced helpers verbatim
+        # (without changing rule count — preserves exact rfp_87 117/79 contract!).
+        if len(free_v) == 1 and not free_a:
+            inv_v = {v: k for k, v in env.items()}
+            orig_sym = inv_v.get(free_v[0])
+            if orig_sym and not orig_sym.startswith("__LGG"):
+                bucket = self._introduced_syms.setdefault(key, [])
+                if orig_sym not in bucket and len(bucket) < 4:
+                    bucket.append(orig_sym)
+        elif len(free_a) == 1 and not free_v and attr_env is not None:
+            inv_a = {v: k for k, v in attr_env.items()}
+            orig_attr = inv_a.get(free_a[0])
+            if orig_attr:
+                abucket = self._introduced_attrs.setdefault(key, [])
+                if orig_attr not in abucket and len(abucket) < 4:
+                    abucket.append(orig_attr)
         if key not in self._rules:
             self._free_vars[key] = free_v
             self._free_attrs[key] = free_a
@@ -609,6 +644,70 @@ class MinimalSubtreeTransferStore:
             if has_attr:
                 added += self._register_pair(db, da, example_str=f"[ATTR] {ex}", generalize_attrs=True)
         return added
+
+    def learn_from_unified_diff(
+        self,
+        diff_text: str,
+        *,
+        exclude_lines: set[str] | frozenset[str] | None = None,
+    ) -> dict[str, int]:
+        """Instant-learn minimal AST expression deltas + Plotkin LGG rules from a raw unified diff.
+
+        Strictly skips any normalized old line contained in `exclude_lines` (anti-leakage guard).
+        """
+        lines = diff_text.splitlines()
+        pairs_seen = 0
+        rules_added = 0
+        lines_skipped = 0
+        i = 0
+        n_lines = len(lines)
+        while i < n_lines:
+            ln = lines[i]
+            if ln.startswith("-") and not ln.startswith("---"):
+                dels: list[str] = []
+                while i < n_lines and lines[i].startswith("-") and not lines[i].startswith("---"):
+                    dels.append(lines[i][1:].strip())
+                    i += 1
+                adds: list[str] = []
+                while i < n_lines and lines[i].startswith("+") and not lines[i].startswith("+++"):
+                    adds.append(lines[i][1:].strip())
+                    i += 1
+                if len(dels) == 1 and len(adds) == 1:
+                    ol, nl = dels[0], adds[0]
+                    if not ol or not nl or ol == nl or ol.startswith("#") or nl.startswith("#"):
+                        continue
+                    if exclude_lines and " ".join(ol.split()) in exclude_lines:
+                        lines_skipped += 1
+                        continue
+                    wo = _wrap_isolated_line(ol)
+                    wn = _wrap_isolated_line(nl)
+                    try:
+                        to, tn = ast.parse(wo), ast.parse(wn)
+                    except SyntaxError:
+                        continue
+                    if ast.dump(to) == ast.dump(tn):
+                        continue
+                    pairs_seen += 1
+                    for db, da in minimal_changed_subtrees(to, tn):
+                        if isinstance(db, ast.expr) and isinstance(da, ast.expr):
+                            ex = f"{ast.unparse(db)[:50]} -> {ast.unparse(da)[:50]}"
+                            rules_added += self._register_pair(db, da, example_str=ex, generalize_attrs=False)
+                            lifted = _lift_shared_compound_subexprs(db, da)
+                            if lifted is not None:
+                                rules_added += self._register_pair(
+                                    lifted[0], lifted[1], example_str=f"[LGG] {ex}", generalize_attrs=False
+                                )
+                                if any(isinstance(n, ast.Attribute) for n in ast.walk(lifted[0])):
+                                    rules_added += self._register_pair(
+                                        lifted[0], lifted[1], example_str=f"[LGG+ATTR] {ex}", generalize_attrs=True
+                                    )
+                            if any(isinstance(n, ast.Attribute) for n in ast.walk(db)):
+                                rules_added += self._register_pair(
+                                    db, da, example_str=f"[ATTR] {ex}", generalize_attrs=True
+                                )
+                continue
+            i += 1
+        return {"pairs_seen": pairs_seen, "rules_added": rules_added, "lines_skipped": lines_skipped}
 
     def learn_from_git_repo(
         self,
@@ -735,6 +834,8 @@ class MinimalSubtreeTransferStore:
         new_counts: Counter[tuple[str, str]] = Counter()
         new_fv: dict[tuple[str, str], tuple[str, ...]] = {}
         new_fa: dict[tuple[str, str], tuple[str, ...]] = {}
+        new_isym: dict[tuple[str, str], list[str]] = {}
+        new_iattr: dict[tuple[str, str], list[str]] = {}
         merged = 0
         for key, rule in sorted(self._rules.items(), key=lambda kv: -self._counts[kv[0]]):
             fv = self._free_vars.get(key, ())
@@ -750,13 +851,27 @@ class MinimalSubtreeTransferStore:
                 new_counts[key] = self._counts[key]
                 new_fv[key] = fv
                 new_fa[key] = fa
+                if key in self._introduced_syms:
+                    new_isym[key] = list(self._introduced_syms[key])
+                if key in self._introduced_attrs:
+                    new_iattr[key] = list(self._introduced_attrs[key])
             else:
                 new_counts[canon] += self._counts[key]
+                for s_it in self._introduced_syms.get(key, ()):
+                    bk = new_isym.setdefault(canon, [])
+                    if s_it not in bk and len(bk) < 4:
+                        bk.append(s_it)
+                for a_it in self._introduced_attrs.get(key, ()):
+                    abk = new_iattr.setdefault(canon, [])
+                    if a_it not in abk and len(abk) < 4:
+                        abk.append(a_it)
                 merged += 1
         self._rules = new_rules
         self._counts = new_counts
         self._free_vars = new_fv
         self._free_attrs = new_fa
+        self._introduced_syms = new_isym
+        self._introduced_attrs = new_iattr
         after_n = len(self._rules)
         return {
             "rules_before": before_n,
@@ -781,7 +896,18 @@ class MinimalSubtreeTransferStore:
         pool = list(scope_names) + list(_SAFE_SCOPE_BUILTINS)
         attr_pool = list(attr_names)
         target_variants = _canonical_eclass_variants(expr_node, max_variants=3) if use_egraph else [expr_node]
-        for rule in sorted(self.rules(), key=lambda r: -r.support_count):
+        # Phase AN1: Specificity-first ranking — exact 0-hole structural rules BEFORE 1-hole wildcards,
+        # non-leaf LHS before bare-variable LHS, concrete symbols before fully parameterized templates.
+        def _rule_rank_key(r: MinimalSubtreeRule) -> tuple[int, int, int, int]:
+            rk = (r.lhs_sig, r.rhs_sig)
+            n_holes = len(self._free_vars.get(rk, ())) + len(self._free_attrs.get(rk, ()))
+            is_bare_var = 1 if r.lhs_sig.startswith("__V") else 0
+            # Penalize noisy wildcard rules that only replace a callee name/attr on the same arity
+            n_wild = r.lhs_sig.count("__V") + r.lhs_sig.count("__A")
+            specificity = len(r.lhs_sig) - 5 * n_wild
+            return (n_holes, is_bare_var, -r.support_count, -specificity)
+
+        for rule in sorted(self.rules(), key=_rule_rank_key):
             matched_bindings: dict[str, ast.AST] | None = None
             matched_attrs: dict[str, str] = {}
             for cand_expr in target_variants:
@@ -807,7 +933,14 @@ class MinimalSubtreeTransferStore:
                         out.append((rule, src))
             elif len(free_v) == 1 and not free_a:
                 hv = free_v[0]
-                for sym in pool:
+                intro_v = self._introduced_syms.get(key, ())
+                scope_set = set(scope_names)
+                ordered_pool = list(dict.fromkeys(
+                    [s for s in intro_v if s in scope_set]
+                    + list(intro_v[:2])
+                    + pool
+                ))
+                for sym in ordered_pool:
                     b2 = dict(bindings)
                     b2[hv] = ast.Name(id=sym, ctx=ast.Load())
                     inst = _instantiate_template(rule.rhs_template, b2, attr_bindings)
@@ -816,9 +949,16 @@ class MinimalSubtreeTransferStore:
                         if src not in seen:
                             seen.add(src)
                             out.append((rule, src))
-            elif len(free_a) == 1 and not free_v and attr_pool:
+            elif len(free_a) == 1 and not free_v:
                 ha = free_a[0]
-                for asym in attr_pool[:32]:
+                intro_a = self._introduced_attrs.get(key, ())
+                aset = set(attr_pool)
+                ordered_attrs = list(dict.fromkeys(
+                    [a for a in intro_a if a in aset]
+                    + list(intro_a[:2])
+                    + attr_pool[:32]
+                ))
+                for asym in ordered_attrs:
                     a2 = dict(attr_bindings)
                     a2[ha] = asym
                     inst = _instantiate_template(rule.rhs_template, bindings, a2)
@@ -891,7 +1031,7 @@ class MinimalSubtreeTransferStore:
                 rewrites = self.apply_to_expr(expr_node, scope_names=scope, attr_names=attrs)
                 if not rewrites:
                     continue
-                for rule, new_expr_src in rewrites[:4]:
+                for rule, new_expr_src in rewrites[:6]:
                     if len(candidates) >= max_candidates:
                         return
                     try:
@@ -914,12 +1054,14 @@ class MinimalSubtreeTransferStore:
                             old_val[idx] = expr_node
                     if new_src and new_src not in seen_src:
                         seen_src.add(new_src)
+                        ln_val = int(getattr(expr_node, "lineno", 0) or 0)
                         candidates.append({
                             "source": new_src,
                             "op_kind": f"subtree_rule:{rule.lhs_sig[:24]}->{rule.rhs_sig[:24]}",
                             "rule_example": rule.example,
                             "support_count": rule.support_count,
-                            "lineno": int(getattr(expr_node, "lineno", 0) or 0),
+                            "lineno": ln_val,
+                            "line": ln_val,
                         })
 
         for fn_nm, fn in _collect_functions(tree).items():
@@ -928,6 +1070,19 @@ class MinimalSubtreeTransferStore:
             cls_attrs = collect_class_attrs(tree, fn_nm)
             merged_attrs = list(dict.fromkeys(cls_attrs + file_attrs))
             walk_fn(fn, collect_function_scope(fn), merged_attrs)
+        # Phase AN1 fix: also propose rewrites on module-level statements (assignments, calls,
+        # expressions, class headers) previously skipped when `_collect_functions(tree)` was empty!
+        if len(candidates) < max_candidates:
+            top_stmts = [
+                st for st in tree.body
+                if not isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            ]
+            if top_stmts:
+                mod_scope = collect_function_scope(tree)
+                for st in top_stmts:
+                    if len(candidates) >= max_candidates:
+                        break
+                    walk_fn(st, mod_scope, file_attrs)
         return candidates
 
     def evaluate_heldout_pairs(self, heldout_pairs: Sequence[tuple[str, str]]) -> dict[str, Any]:

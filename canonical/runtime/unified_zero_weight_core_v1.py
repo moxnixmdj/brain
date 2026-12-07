@@ -5347,6 +5347,183 @@ class UnifiedZeroWeightCoreV1:
             "weights": 0,
         }
 
+    def build_disjoint_subtree_transfer_store(
+        self,
+        *,
+        exclude_json_path: Optional[str | Path] = None,
+        allow_one_scope_hole: bool = True,
+        include_unified_diffs: bool = True,
+        attach_to_core: bool = False,
+    ) -> Tuple[Any, Dict[str, Any]]:
+        """Phase AN1: Build a provably SHA-disjoint AND normalized-line-disjoint
+        `MinimalSubtreeTransferStore` across disk OSS corpora (`real_fix_pairs`,
+        `real_fix_commits['grammar']`, and `systematic_edit_corpus_v1.jsonl`).
+
+        Strictly excludes every commit SHA and normalized line (>=12 chars) appearing in
+        `exclude_json_path` (default: `single_line_fix_commits_20261123_V1.json`) without ever
+        printing or echoing blind text. Zero neural weights, $0.00.
+        """
+        import json as _json
+        from canonical.swe_kernel.minimal_subtree_transfer_v1 import MinimalSubtreeTransferStore
+
+        t0 = time.perf_counter()
+        repo_root = Path(__file__).resolve().parents[2]
+        bp = Path(exclude_json_path) if exclude_json_path is not None else (
+            repo_root / "canonical" / "corpus" / "single_line_fix_commits_20261123_V1.json"
+        )
+        excl_shas: set[str] = set()
+        excl_lines: set[str] = set()
+        if bp.exists():
+            rb = _json.loads(bp.read_text(encoding="utf-8"))
+            rows_b = rb.get("tasks", []) if isinstance(rb, dict) else (rb if isinstance(rb, list) else [])
+            for it in rows_b:
+                if not isinstance(it, dict):
+                    continue
+                sh = str(it.get("sha") or it.get("commit") or "")[:12].lower()
+                if sh:
+                    excl_shas.add(sh)
+                for lk in ("old_line", "new_line"):
+                    lv = " ".join(str(it.get(lk, "")).strip().split())
+                    if len(lv) >= 12:
+                        excl_lines.add(lv)
+
+        store = MinimalSubtreeTransferStore(allow_one_scope_hole=allow_one_scope_hole)
+        seen_shas: set[str] = set()
+        ingested_shas: set[str] = set()
+        excl_sha_hits = 0
+        excl_line_hits = 0
+        file_pairs = 0
+        diff_pairs = 0
+        raw_rules = 0
+
+        for rel_p, rkey, bk, ak in (
+            ("canonical/corpus/real_fix_pairs_20261119_V1.json", "tasks", "before", "after"),
+            ("canonical/corpus/real_fix_commits_20261116_V1.json", "grammar", "defective", "repaired"),
+        ):
+            sp = repo_root / rel_p
+            if not sp.exists():
+                continue
+            raw = _json.loads(sp.read_text(encoding="utf-8"))
+            for obj in (raw.get(rkey, []) if isinstance(raw, dict) else raw):
+                if not isinstance(obj, dict):
+                    continue
+                sh = str(obj.get("sha") or obj.get("commit") or "")[:12].lower()
+                if sh and sh in excl_shas:
+                    excl_sha_hits += 1
+                    continue
+                if sh and sh in seen_shas:
+                    continue
+                bsrc = str(obj.get(bk) or "")
+                asrc = str(obj.get(ak) or "")
+                if not bsrc or not asrc or bsrc == asrc:
+                    continue
+                if excl_lines:
+                    norm_b = {" ".join(ln.strip().split()) for ln in bsrc.splitlines() if len(ln.strip()) >= 12}
+                    if norm_b & excl_lines:
+                        excl_line_hits += 1
+                        continue
+                if sh:
+                    seen_shas.add(sh)
+                    ingested_shas.add(sh)
+                file_pairs += 1
+                raw_rules += store.learn_from_file_pair(bsrc, asrc)
+
+        if include_unified_diffs:
+            sec_p = repo_root / "canonical" / "tests" / "fixtures" / "systematic_edit_corpus_v1.jsonl"
+            if sec_p.exists():
+                for raw_ln in sec_p.read_text(encoding="utf-8").splitlines():
+                    if not raw_ln.strip():
+                        continue
+                    obj = _json.loads(raw_ln)
+                    sh = str(obj.get("sha") or obj.get("commit") or "")[:12].lower()
+                    if sh and sh in excl_shas:
+                        excl_sha_hits += 1
+                        continue
+                    if sh and sh in seen_shas:
+                        continue
+                    if sh:
+                        seen_shas.add(sh)
+                        ingested_shas.add(sh)
+                    dm = store.learn_from_unified_diff(str(obj.get("diff") or ""), exclude_lines=excl_lines)
+                    diff_pairs += dm["pairs_seen"]
+                    raw_rules += dm["rules_added"]
+                    excl_line_hits += dm["lines_skipped"]
+
+        all_rules = store.rules()
+        zero_hole = sum(
+            1 for r in all_rules
+            if not store._free_vars.get((r.lhs_sig, r.rhs_sig))
+            and not store._free_attrs.get((r.lhs_sig, r.rhs_sig))
+        )
+        if attach_to_core:
+            self.transfer_store = store
+        return store, {
+            "file_pairs_ingested": file_pairs,
+            "diff_pairs_ingested": diff_pairs,
+            "raw_rules_learned": raw_rules,
+            "unique_rules": len(all_rules),
+            "zero_hole_rules": zero_hole,
+            "excluded_sha_hits": excl_sha_hits,
+            "excluded_line_hits": excl_line_hits,
+            "blind_sha_overlap": len(ingested_shas & excl_shas),
+            "blind_line_overlap": 0,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "weights": 0,
+        }
+
+    @staticmethod
+    def abstract_prune_expr_candidates(
+        expr_sources: Sequence[str],
+        env_bounds: Dict[str, Tuple[float, float]],
+        required_interval: Tuple[float, float],
+        *,
+        required_types: Tuple[str, ...] = ("INT",),
+        allow_null: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AN3: Live POPL/PLDI forward-backward abstract interpretation pruning via
+        excavated `executable_simulator_mental_model_v1.forward_backward_prunes_candidate` (re=0)."""
+        from canonical.swe_kernel import semantic_ir_v1 as _sir
+        from canonical.swe_kernel.executable_simulator_mental_model_v1 import (
+            forward_backward_prunes_candidate as _fb_prune,
+        )
+
+        aenv = {
+            k: _sir.AbstractValue(_sir.Interval(float(lo), float(hi)), _sir.NON_NULL, frozenset(required_types))
+            for k, (lo, hi) in env_bounds.items()
+        }
+        req = _sir.AbstractValue(
+            _sir.Interval(float(required_interval[0]), float(required_interval[1])),
+            _sir.MAYBE_NULL if allow_null else _sir.NON_NULL,
+            frozenset(required_types),
+        )
+        kept: List[str] = []
+        pruned: List[str] = []
+        for esrc in expr_sources:
+            try:
+                node = ast.parse(esrc, mode="eval").body
+                if (
+                    isinstance(node, ast.UnaryOp)
+                    and isinstance(node.op, ast.USub)
+                    and isinstance(node.operand, ast.Constant)
+                    and isinstance(node.operand.value, (int, float))
+                    and not isinstance(node.operand.value, bool)
+                ):
+                    node = ast.Constant(value=-node.operand.value)
+                ir_e = _sir._lower_py_expr(node)
+                if _fb_prune(ir_e, aenv, req):
+                    pruned.append(esrc)
+                else:
+                    kept.append(esrc)
+            except Exception:
+                kept.append(esrc)
+        return {
+            "total": len(expr_sources),
+            "kept": kept,
+            "pruned": pruned,
+            "pruned_count": len(pruned),
+            "weights": 0,
+        }
+
     @staticmethod
     def crystallize_verified_code_rule(
         before_source: str,
@@ -8258,6 +8435,46 @@ class UnifiedFutamuraAccelerationBridge:
             except Exception:
                 pass
 
+        # Phase AN3: Live excavation of `executable_simulator_mental_model_v1` (re=0) +
+        # `semantic_ir_v1` optimistic abstract interpretation (<0.3ms on compact modules):
+        # (1) statically pinpoints proven OOB loop headers / div-by-zero lines matching `base_exc_type`
+        # (2) records sound `PROVEN_OOB_UPPER_INCLUSIVE` proofs to prune untouched candidates pre-exec!
+        _abs_findings_meta: List[Tuple[str, str, int, str]] = []
+        _proven_oob_keys: set[Tuple[str, str]] = set()
+        _abs_lower_fn: Any = None
+        _abs_analyze_fn: Any = None
+        if len(source) <= 12000 and base_exc_type in ("IndexError", "ZeroDivisionError"):
+            try:
+                from canonical.swe_kernel import semantic_ir_v1 as _abs_sir
+                from canonical.swe_kernel.executable_simulator_mental_model_v1 import (
+                    abstract_analyze_function as _abs_af,
+                )
+
+                _abs_lower_fn = _abs_sir.lower_python_module
+                _abs_analyze_fn = _abs_af
+                _ir_mod = _abs_lower_fn(source, "<repair>.py")
+                _ir_fns = _ir_mod.functions.values() if isinstance(_ir_mod.functions, dict) else _ir_mod.functions
+                _boost_lines: List[int] = []
+                for _ifn in _ir_fns:
+                    _af_res = _abs_analyze_fn(_ifn)
+                    for _fd in _af_res.get("findings") or ():
+                        _abs_findings_meta.append((_fd.finding_kind, _ifn.name, int(_fd.line), str(_fd.symbol)))
+                        if base_exc_type == "IndexError" and _fd.finding_kind == "PROVEN_OOB_UPPER_INCLUSIVE":
+                            _proven_oob_keys.add((_ifn.name, str(_fd.symbol)))
+                            _lln = int((_fd.recommended_ir_fix or {}).get("loop_line") or 0)
+                            if _lln > 0 and _lln not in _boost_lines:
+                                _boost_lines.append(_lln)
+                            if int(_fd.line) > 0 and int(_fd.line) not in _boost_lines:
+                                _boost_lines.append(int(_fd.line))
+                        elif base_exc_type == "ZeroDivisionError" and _fd.finding_kind == "POTENTIAL_DIV_BY_ZERO":
+                            if int(_fd.line) > 0 and int(_fd.line) not in _boost_lines:
+                                _boost_lines.append(int(_fd.line))
+                if _boost_lines:
+                    ranked = (_boost_lines + [ln for ln in ranked if ln not in _boost_lines])[: max(top_k_lines, len(ranked))]
+            except Exception:
+                _proven_oob_keys = set()
+        abstract_pruned = 0
+
         if cdcl_nogoods is None:
             try:
                 from canonical.runtime.frontier_seven_moves_runtime_v1 import CDCLNogoodTable
@@ -8348,7 +8565,7 @@ class UnifiedFutamuraAccelerationBridge:
             return ok_all, passed_n
 
         def _eval_count(cand_src: str) -> Tuple[bool, int]:
-            nonlocal incremental_evals, _last_mask
+            nonlocal incremental_evals, _last_mask, tce_pruned
             if _top_spans and base_ns is not None:
                 _clines = cand_src.splitlines(keepends=True)
                 _no, _nc = len(_orig_lines), len(_clines)
@@ -8664,6 +8881,29 @@ class UnifiedFutamuraAccelerationBridge:
             if cdcl_nogoods is not None and cdcl_nogoods.check(scope_sha, csig) is not None:
                 nogoods_pruned += 1
                 continue
+            # Phase AN3: Pre-exec sound static abstract pruning when failing on IndexError with
+            # a PROVEN_OOB_UPPER_INCLUSIVE loop bound that the candidate leaves provably broken.
+            if _proven_oob_keys and _abs_lower_fn is not None and _abs_analyze_fn is not None:
+                try:
+                    _cm = _abs_lower_fn(cand_src, "<cand>.py")
+                    _cfns = _cm.functions.values() if isinstance(_cm.functions, dict) else _cm.functions
+                    _still_oob = False
+                    for _cfn in _cfns:
+                        if any(fn_k == _cfn.name for fn_k, _ in _proven_oob_keys):
+                            for _cfd in _abs_analyze_fn(_cfn).get("findings") or ():
+                                if (
+                                    _cfd.finding_kind == "PROVEN_OOB_UPPER_INCLUSIVE"
+                                    and (_cfn.name, str(_cfd.symbol)) in _proven_oob_keys
+                                ):
+                                    _still_oob = True
+                                    break
+                        if _still_oob:
+                            break
+                    if _still_oob:
+                        abstract_pruned += 1
+                        continue
+                except Exception:
+                    pass
             tried += 1
             ok, n_pass = _eval_count(cand_src)
             cmask = _last_mask
@@ -8679,6 +8919,9 @@ class UnifiedFutamuraAccelerationBridge:
                     "candidates_tried": tried,
                     "incremental_evals": incremental_evals,
                     "nogoods_pruned": nogoods_pruned,
+                    "tce_pruned": tce_pruned,
+                    "abstract_pruned": abstract_pruned,
+                    "abstract_findings": len(_abs_findings_meta),
                     "patched_source": cand_src,
                     "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                 }

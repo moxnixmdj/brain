@@ -6404,6 +6404,31 @@ def _ident_stems(name: str) -> set[str]:
     return {tok for tok in name.lower().split("_") if len(tok) >= 2}
 
 
+def _edit_dist_le_2(a: str, b: str) -> bool:
+    """Fast Damerau-Levenshtein <= 2 check for TSSB-3M identifier/attr typo repair (zero regex)."""
+    la, lb = len(a), len(b)
+    if a == b or abs(la - lb) > 2 or min(la, lb) < 3:
+        return False
+    prev2: List[int] = []
+    prev = list(range(lb + 1))
+    for i in range(1, la + 1):
+        cur = [i] + [0] * lb
+        ai = a[i - 1]
+        row_min = i
+        for j in range(1, lb + 1):
+            cost = 0 if ai == b[j - 1] else 1
+            v = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if i > 1 and j > 1 and ai == b[j - 2] and a[i - 2] == b[j - 1]:
+                v = min(v, prev2[j - 2] + 1)
+            cur[j] = v
+            if v < row_min:
+                row_min = v
+        if row_min > 2:
+            return False
+        prev2, prev = prev, cur
+    return prev[lb] <= 2
+
+
 def generate_structural_ast_candidates(
     source: str,
     fault_lines: Sequence[int] = (),
@@ -6560,6 +6585,33 @@ def generate_structural_ast_candidates(
             if i == target_idx:
                 r = repl_fn(n)
                 return dup if r is not None else None
+        return None
+
+    def _replace_node_at(target_idx: int, new_node_fn: Callable[[ast.AST], Optional[ast.AST]]) -> Optional[ast.Module]:
+        """Type-changing AST subtree replacement by `ast.walk` index (avoids NodeTransformer boilerplate)."""
+        dup = copy.deepcopy(tree)
+        target: Optional[ast.AST] = None
+        for i, n in enumerate(ast.walk(dup)):
+            if i == target_idx:
+                target = n
+                break
+        if target is None:
+            return None
+        repl = new_node_fn(target)
+        if repl is None:
+            return None
+        if repl is target:
+            return dup
+        for parent in ast.walk(dup):
+            for fname, fval in ast.iter_fields(parent):
+                if fval is target:
+                    setattr(parent, fname, repl)
+                    return dup
+                if isinstance(fval, list):
+                    for li, el in enumerate(fval):
+                        if el is target:
+                            fval[li] = repl
+                            return dup
         return None
 
     # Pass A: Structural AST operator / boundary / off-by-one / boolean mutations
@@ -6734,7 +6786,8 @@ def generate_structural_ast_candidates(
                     if nt_dk is not None:
                         _emit("ast_call_drop_kwarg", 1.45 + bonus, ln, nt_dk)
 
-        # Phase AK3 (TSSB-3M): universal ternary branch swap & collapse (`a if c else b` -> `b if c else a` | `a` | `b`)
+        # Phase AK3 + AN2 (TSSB-3M): universal ternary branch swap & collapse
+        # (`a if c else b` -> `b if c else a` | `x or y` | `a` | `b`)
         if isinstance(node, ast.IfExp) and prio == 0:
             def _swap_ifexp(n: ast.AST) -> Optional[ast.AST]:
                 assert isinstance(n, ast.IfExp)
@@ -6743,6 +6796,63 @@ def generate_structural_ast_candidates(
             nt_isw = _clone_replace(nidx, _swap_ifexp)
             if nt_isw is not None:
                 _emit("ast_ifexp_swap", 1.85 + bonus, ln, nt_isw)
+            # `x if x else y` / `x if x is not None else y` / `y if x is None else x` -> `x or y`
+            def _ifexp_to_or(n: ast.AST) -> Optional[ast.AST]:
+                assert isinstance(n, ast.IfExp)
+                bd = ast.dump(n.body)
+                if ast.dump(n.test) == bd:
+                    return ast.BoolOp(op=ast.Or(), values=[n.body, n.orelse])
+                if (
+                    isinstance(n.test, ast.Compare)
+                    and len(n.test.ops) == 1
+                    and isinstance(n.test.comparators[0], ast.Constant)
+                    and n.test.comparators[0].value is None
+                ):
+                    ld = ast.dump(n.test.left)
+                    if isinstance(n.test.ops[0], ast.IsNot) and ld == bd:
+                        return ast.BoolOp(op=ast.Or(), values=[n.body, n.orelse])
+                    if isinstance(n.test.ops[0], ast.Is) and ld == ast.dump(n.orelse):
+                        return ast.BoolOp(op=ast.Or(), values=[n.orelse, n.body])
+                return None
+            nt_ior = _replace_node_at(nidx, _ifexp_to_or)
+            if nt_ior is not None:
+                _emit("ast_ifexp_to_or", 1.82 + bonus, ln, nt_ior)
+            for _keep_body in (True, False):
+                nt_ic = _replace_node_at(
+                    nidx,
+                    lambda n, kb=_keep_body: (n.body if kb else n.orelse) if isinstance(n, ast.IfExp) else None,
+                )
+                if nt_ic is not None:
+                    _emit("ast_ifexp_drop_branch", 1.38 + bonus, ln, nt_ic)
+
+        # Phase AN2: Python 3 zero-arg `super(Cls, self)` -> `super()` & `class C(object):` -> `class C:`
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "super"
+            and len(node.args) == 2
+            and not node.keywords
+        ):
+            def _zero_super(n: ast.AST) -> Optional[ast.AST]:
+                assert isinstance(n, ast.Call)
+                n.args = []
+                return n
+            nt_sup = _clone_replace(nidx, _zero_super)
+            if nt_sup is not None:
+                _emit("ast_super_zero_arg", 1.92 + bonus, ln, nt_sup)
+        if (
+            isinstance(node, ast.ClassDef)
+            and len(node.bases) == 1
+            and isinstance(node.bases[0], ast.Name)
+            and node.bases[0].id == "object"
+        ):
+            def _drop_obj_base(n: ast.AST) -> Optional[ast.AST]:
+                assert isinstance(n, ast.ClassDef)
+                n.bases = []
+                return n
+            nt_cls = _clone_replace(nidx, _drop_obj_base)
+            if nt_cls is not None:
+                _emit("ast_class_drop_object_base", 1.92 + bonus, ln, nt_cls)
 
         # Safe dict indexing `d[k]` -> `d.get(k)` (load context only) & slice bound off-by-one `s[a:b±1]`
         if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
@@ -6996,22 +7106,20 @@ def generate_structural_ast_candidates(
                     _emit("ast_except_narrow_or_widen", 1.8 + bonus, ln, nt_e)
             elif isinstance(node.type, ast.Tuple):
                 existing_ex = {e.id for e in node.type.elts if isinstance(e, ast.Name)}
-                if {"TypeError", "ValueError"}.issubset(existing_ex) and "OverflowError" not in existing_ex:
-                    def _exc_ovf(n: ast.AST) -> Optional[ast.AST]:
-                        assert isinstance(n, ast.ExceptHandler) and isinstance(n.type, ast.Tuple)
-                        n.type.elts.append(ast.Name(id="OverflowError", ctx=ast.Load()))
-                        return n
-                    nt_e = _clone_replace(nidx, _exc_ovf)
-                    if nt_e is not None:
-                        _emit("ast_except_add_overflow", 1.75 + bonus, ln, nt_e)
-                elif "KeyError" in existing_ex and "AttributeError" not in existing_ex:
-                    def _exc_attr(n: ast.AST) -> Optional[ast.AST]:
-                        assert isinstance(n, ast.ExceptHandler) and isinstance(n.type, ast.Tuple)
-                        n.type.elts.append(ast.Name(id="AttributeError", ctx=ast.Load()))
-                        return n
-                    nt_e = _clone_replace(nidx, _exc_attr)
-                    if nt_e is not None:
-                        _emit("ast_except_add_attr", 1.5 + bonus, ln, nt_e)
+                # Elon Step-2 simplification: unified table-driven exception-tuple widener
+                for _req_ex, _add_ex, _etag, _esc in (
+                    (("TypeError", "ValueError"), "OverflowError", "ast_except_add_overflow", 1.75),
+                    (("KeyError",), "AttributeError", "ast_except_add_attr", 1.50),
+                ):
+                    if all(r in existing_ex for r in _req_ex) and _add_ex not in existing_ex:
+                        def _exc_add(n: ast.AST, ae: str = _add_ex) -> Optional[ast.AST]:
+                            assert isinstance(n, ast.ExceptHandler) and isinstance(n.type, ast.Tuple)
+                            n.type.elts.append(ast.Name(id=ae, ctx=ast.Load()))
+                            return n
+                        nt_e = _clone_replace(nidx, _exc_add)
+                        if nt_e is not None:
+                            _emit(_etag, _esc + bonus, ln, nt_e)
+                        break
 
         # Accidental trailing-comma 1-tuple unwrap (`x = expr,` -> `x = expr`) & RHS container coercion (`tuple(call())` / `list(call())`)
         if isinstance(node, ast.Assign):
@@ -7325,6 +7433,337 @@ def generate_structural_ast_candidates(
                     if nt is not None:
                         _emit(tag, 1.3 + bonus, ln, nt)
 
+    # Pass A2 (Phase AN2 — TSSB-3M arXiv:2201.12046 universal Python 3 compositional AST operators):
+    # Placed AFTER Pass A so high-precision mutations keep top slots on tight budgets, while filling
+    # unused candidate budget (`median=2 -> ~18-60` of 160) with general grammar-closed rewrites.
+    _proj_emitted = 0
+    _ident_swaps = 0
+    _NON_COMM_BINOPS = (ast.Sub, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.LShift, ast.RShift)
+    _DROP_BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.BitOr, ast.BitAnd, ast.BitXor)
+    _CORE_KEEP_NAMES = frozenset({
+        "self", "cls", "None", "True", "False", "int", "str", "float", "bool",
+        "list", "dict", "set", "tuple", "len", "isinstance", "bytes", "repr",
+        "type", "any", "all", "min", "max", "sum", "sorted", "super", "object", "range",
+    })
+    for prio, nidx, node in all_nodes:
+        if len(out) >= max_candidates:
+            break
+        if prio != 0:
+            continue
+        ln = int(getattr(node, "lineno", 1) or 1)
+
+        # (1) TSSB-3M `Same Function Less Args` (50K/169K): drop 1 positional argument
+        if isinstance(node, ast.Call) and 1 <= len(node.args) <= 5:
+            _fn_nm = node.func.id if isinstance(node.func, ast.Name) else ""
+            if _fn_nm != "super":
+                for _di in range(len(node.args) - 1, -1, -1):
+                    def _drop_arg(n: ast.AST, di: int = _di) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Call)
+                        del n.args[di]
+                        return n
+                    nt_da = _clone_replace(nidx, _drop_arg)
+                    if nt_da is not None:
+                        _emit("ast_call_drop_arg", 1.24, ln, nt_da)
+
+        # (2) Python falsy-vs-None ternary & BoolOp adjacent operand reorder (mined in disjoint OSS diffs)
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.Or) and len(node.values) == 2:
+                def _or_to_is_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.BoolOp)
+                    a_e, b_e = n.values[0], n.values[1]
+                    return ast.IfExp(
+                        test=ast.Compare(left=copy.deepcopy(a_e), ops=[ast.Is()], comparators=[ast.Constant(value=None)]),
+                        body=b_e,
+                        orelse=a_e,
+                    )
+                def _or_to_not_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.BoolOp)
+                    a_e, b_e = n.values[0], n.values[1]
+                    return ast.IfExp(
+                        test=ast.Compare(left=copy.deepcopy(a_e), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]),
+                        body=a_e,
+                        orelse=b_e,
+                    )
+                for _fn_o, _sc_o in ((_or_to_is_none, 1.32), (_or_to_not_none, 1.28)):
+                    nt_on = _replace_node_at(nidx, _fn_o)
+                    if nt_on is not None:
+                        _emit("ast_or_to_none_ifexp", _sc_o, ln, nt_on)
+            if 2 <= len(node.values) <= 4:
+                for _bi in range(len(node.values) - 1):
+                    def _swap_bool_ops(n: ast.AST, bi: int = _bi) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.BoolOp)
+                        n.values[bi], n.values[bi + 1] = n.values[bi + 1], n.values[bi]
+                        return n
+                    nt_bs = _clone_replace(nidx, _swap_bool_ops)
+                    if nt_bs is not None:
+                        _emit("ast_bool_swap_operands", 1.26, ln, nt_bs)
+
+        # (3) TSSB-3M Binary operand drop & non-commutative swap (`a - b -> a | b | b - a`)
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, _DROP_BINOPS):
+                for _keep_l in (True, False):
+                    nt_bd = _replace_node_at(
+                        nidx,
+                        lambda n, kl=_keep_l: (n.left if kl else n.right) if isinstance(n, ast.BinOp) else None,
+                    )
+                    if nt_bd is not None:
+                        _emit("ast_binop_drop_operand", 1.18, ln, nt_bd)
+            if isinstance(node.op, _NON_COMM_BINOPS):
+                def _swap_bin_ops(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.BinOp)
+                    n.left, n.right = n.right, n.left
+                    return n
+                nt_bo = _clone_replace(nidx, _swap_bin_ops)
+                if nt_bo is not None:
+                    _emit("ast_binop_swap_operands", 1.20, ln, nt_bo)
+
+        # (4) TSSB-3M `More/Less Specific If`: truthiness <-> explicit `is None` / `is not None`
+        if isinstance(node, (ast.If, ast.While, ast.IfExp)):
+            _tst = node.test
+            if isinstance(_tst, (ast.Name, ast.Attribute, ast.Subscript)):
+                def _to_is_not_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.If, ast.While, ast.IfExp))
+                    n.test = ast.Compare(left=n.test, ops=[ast.IsNot()], comparators=[ast.Constant(value=None)])
+                    return n
+                nt_tn = _clone_replace(nidx, _to_is_not_none)
+                if nt_tn is not None:
+                    _emit("ast_none_truthy_toggle", 1.30, ln, nt_tn)
+            elif (
+                isinstance(_tst, ast.UnaryOp)
+                and isinstance(_tst.op, ast.Not)
+                and isinstance(_tst.operand, (ast.Name, ast.Attribute, ast.Subscript))
+            ):
+                def _to_is_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.If, ast.While, ast.IfExp)) and isinstance(n.test, ast.UnaryOp)
+                    n.test = ast.Compare(left=n.test.operand, ops=[ast.Is()], comparators=[ast.Constant(value=None)])
+                    return n
+                nt_tn = _clone_replace(nidx, _to_is_none)
+                if nt_tn is not None:
+                    _emit("ast_none_truthy_toggle", 1.30, ln, nt_tn)
+            elif (
+                isinstance(_tst, ast.Compare)
+                and len(_tst.ops) == 1
+                and isinstance(_tst.comparators[0], ast.Constant)
+                and _tst.comparators[0].value is None
+                and isinstance(_tst.ops[0], (ast.Is, ast.IsNot))
+            ):
+                def _from_is_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.If, ast.While, ast.IfExp)) and isinstance(n.test, ast.Compare)
+                    lhs_e = n.test.left
+                    n.test = lhs_e if isinstance(n.test.ops[0], ast.IsNot) else ast.UnaryOp(op=ast.Not(), operand=lhs_e)
+                    return n
+                nt_tn = _clone_replace(nidx, _from_is_none)
+                if nt_tn is not None:
+                    _emit("ast_none_truthy_toggle", 1.29, ln, nt_tn)
+
+        # (5) TSSB-3M `Add Method Call` (60K/118K): case/whitespace string normalization & membership swap
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            _op0 = node.ops[0]
+            _cmp0 = node.comparators[0]
+            if isinstance(_op0, (ast.In, ast.NotIn)):
+                def _swap_in(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.Compare)
+                    n.left, n.comparators[0] = n.comparators[0], n.left
+                    return n
+                nt_si = _clone_replace(nidx, _swap_in)
+                if nt_si is not None:
+                    _emit("ast_cmp_swap_operands", 1.15, ln, nt_si)
+            if isinstance(_op0, (ast.Eq, ast.NotEq)) and isinstance(_cmp0, ast.Constant) and isinstance(_cmp0.value, str):
+                _sv_c = _cmp0.value
+                if (
+                    isinstance(node.left, ast.Call)
+                    and isinstance(node.left.func, ast.Attribute)
+                    and node.left.func.attr in ("lower", "upper", "strip", "casefold")
+                    and not node.left.args
+                    and not node.left.keywords
+                ):
+                    def _unwrap_case(n: ast.AST) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Compare) and isinstance(n.left, ast.Call) and isinstance(n.left.func, ast.Attribute)
+                        n.left = n.left.func.value
+                        return n
+                    nt_uc = _clone_replace(nidx, _unwrap_case)
+                    if nt_uc is not None:
+                        _emit("ast_case_norm_cmp", 1.22, ln, nt_uc)
+                elif any(ch.isalpha() for ch in _sv_c):
+                    for _meth_c, _norm_s in (("lower", _sv_c.lower()), ("upper", _sv_c.upper())):
+                        if _norm_s != _sv_c or _meth_c == "lower":
+                            def _add_case(n: ast.AST, mc: str = _meth_c, ns: str = _norm_s) -> Optional[ast.AST]:
+                                assert isinstance(n, ast.Compare)
+                                n.left = ast.Call(
+                                    func=ast.Attribute(value=n.left, attr=mc, ctx=ast.Load()),
+                                    args=[], keywords=[],
+                                )
+                                n.comparators[0] = ast.Constant(value=ns)
+                                return n
+                            nt_ac = _clone_replace(nidx, _add_case)
+                            if nt_ac is not None:
+                                _emit("ast_case_norm_cmp", 1.25, ln, nt_ac)
+
+        # (6) TSSB-3M `Change Unary Operator` (15K/23K): unwrap `not x`, `-x`, `~x`, `+x` in any expression
+        if isinstance(node, ast.UnaryOp):
+            nt_uu = _replace_node_at(
+                nidx, lambda n: n.operand if isinstance(n, ast.UnaryOp) else None
+            )
+            if nt_uu is not None:
+                _emit("ast_unary_unwrap", 1.24, ln, nt_uu)
+
+        # (7) Call & subscript unwrap / `.get(k)` -> `[k]` / missing `()` call toggle
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute):
+                if node.func.attr == "get" and 1 <= len(node.args) <= 2 and not node.keywords:
+                    nt_dg = _replace_node_at(
+                        nidx,
+                        lambda n: ast.Subscript(
+                            value=n.func.value, slice=n.args[0], ctx=ast.Load()
+                        ) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) else None,
+                    )
+                    if nt_dg is not None:
+                        _emit("ast_call_unwrap_expr", 1.22, ln, nt_dg)
+                elif not node.args and not node.keywords:
+                    nt_um = _replace_node_at(
+                        nidx,
+                        lambda n: n.func.value if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) else None,
+                    )
+                    if nt_um is not None:
+                        _emit("ast_call_unwrap_expr", 1.12, ln, nt_um)
+            elif len(node.args) == 1 and not node.keywords and not isinstance(node.args[0], ast.Starred):
+                nt_uc1 = _replace_node_at(
+                    nidx, lambda n: n.args[0] if isinstance(n, ast.Call) and n.args else None
+                )
+                if nt_uc1 is not None:
+                    _emit("ast_call_unwrap_expr", 1.16, ln, nt_uc1)
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            nt_us = _replace_node_at(
+                nidx, lambda n: n.value if isinstance(n, ast.Subscript) else None
+            )
+            if nt_us is not None:
+                _emit("ast_call_unwrap_expr", 1.10, ln, nt_us)
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and _proj_emitted < 6:
+            # Skip callees of Call nodes; only project value-position attributes (`x.attr` -> `x.attr()` / `x.attr[0|1|-1]`)
+            _is_callee = any(isinstance(p, ast.Call) and p.func is node for p in ast.walk(tree))
+            if not _is_callee:
+                _proj_emitted += 1
+                for _pidx in (0, 1, -1):
+                    nt_pi = _replace_node_at(
+                        nidx,
+                        lambda n, pi=_pidx: ast.Subscript(
+                            value=n, slice=ast.Constant(value=pi), ctx=ast.Load()
+                        ) if isinstance(n, ast.Attribute) else None,
+                    )
+                    if nt_pi is not None:
+                        _emit("ast_attr_index_proj", 0.96, ln, nt_pi)
+                nt_cp = _replace_node_at(
+                    nidx,
+                    lambda n: ast.Call(func=n, args=[], keywords=[]) if isinstance(n, ast.Attribute) else None,
+                )
+                if nt_cp is not None:
+                    _emit("ast_call_add_parens", 1.02, ln, nt_cp)
+
+        # (8) Container element drop, type coercion (`[] <-> () <-> {}`), & 1-element clear
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)) and isinstance(getattr(node, "ctx", ast.Load()), ast.Load):
+            _nel = len(node.elts)
+            if 2 <= _nel <= 6:
+                for _ei in range(_nel - 1, -1, -1):
+                    def _drop_elt(n: ast.AST, ei: int = _ei) -> Optional[ast.AST]:
+                        assert isinstance(n, (ast.List, ast.Tuple, ast.Set))
+                        del n.elts[ei]
+                        return n
+                    nt_de = _clone_replace(nidx, _drop_elt)
+                    if nt_de is not None:
+                        _emit("ast_container_edit", 1.14, ln, nt_de)
+            elif _nel == 1:
+                nt_ce = _replace_node_at(
+                    nidx,
+                    lambda n: (
+                        ast.List(elts=[], ctx=ast.Load()) if isinstance(n, ast.List)
+                        else (ast.Tuple(elts=[], ctx=ast.Load()) if isinstance(n, ast.Tuple)
+                              else ast.Call(func=ast.Name(id="set", ctx=ast.Load()), args=[], keywords=[]))
+                    ) if isinstance(n, (ast.List, ast.Tuple, ast.Set)) else None,
+                )
+                if nt_ce is not None:
+                    _emit("ast_container_edit", 1.05, ln, nt_ce)
+            if 1 <= _nel <= 5:
+                for _ct in (ast.List, ast.Tuple, ast.Set):
+                    if type(node) is _ct:
+                        continue
+                    nt_cc = _replace_node_at(
+                        nidx,
+                        lambda n, ct=_ct: (
+                            ct(elts=n.elts) if ct is ast.Set else ct(elts=n.elts, ctx=ast.Load())
+                        ) if isinstance(n, (ast.List, ast.Tuple, ast.Set)) else None,
+                    )
+                    if nt_cc is not None:
+                        _emit("ast_container_edit", 1.04, ln, nt_cc)
+
+        # (9) FunctionDef parameter normalization (skip synthetic `_f` wrapper!) & multi-import drop
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name != "_f":
+            _pos_args = node.args.args
+            if len(_pos_args) >= 2 and _pos_args[-1].arg not in ("self", "cls"):
+                def _drop_param(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    n.args.args.pop()
+                    if n.args.defaults:
+                        n.args.defaults.pop()
+                    return n
+                nt_dp = _clone_replace(nidx, _drop_param)
+                if nt_dp is not None:
+                    _emit("ast_def_param_norm", 1.16, ln, nt_dp)
+            if node.args.vararg is None and node.args.kwarg is None:
+                def _add_varargs(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    n.args.vararg = ast.arg(arg="args")
+                    n.args.kwarg = ast.arg(arg="kwargs")
+                    return n
+                nt_va = _clone_replace(nidx, _add_varargs)
+                if nt_va is not None:
+                    _emit("ast_def_param_norm", 1.02, ln, nt_va)
+        if isinstance(node, ast.ImportFrom) and 2 <= len(node.names) <= 8:
+            for _ai in range(len(node.names) - 1, -1, -1):
+                def _drop_imp(n: ast.AST, ai: int = _ai) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.ImportFrom)
+                    del n.names[ai]
+                    return n
+                nt_di = _clone_replace(nidx, _drop_imp)
+                if nt_di is not None:
+                    _emit("ast_import_drop_alias", 1.08, ln, nt_di)
+
+        # (10) TSSB-3M #1 `Change Identifier Used` (237K/659K = 18%): same-statement loaded Name swap
+        if isinstance(node, (ast.Return, ast.Assign, ast.AugAssign, ast.Expr, ast.If)) and _ident_swaps < 6:
+            _stmt_names = sorted({
+                sn.id for sn in ast.walk(node)
+                if isinstance(sn, ast.Name) and isinstance(sn.ctx, ast.Load) and sn.id not in _CORE_KEEP_NAMES
+            })
+            if 2 <= len(_stmt_names) <= 5:
+                for _i1 in range(len(_stmt_names)):
+                    for _i2 in range(_i1 + 1, len(_stmt_names)):
+                        if _ident_swaps >= 6 or len(out) >= max_candidates:
+                            break
+                        _n1, _n2 = _stmt_names[_i1], _stmt_names[_i2]
+                        def _swap_ids(n: ast.AST, a_id: str = _n1, b_id: str = _n2) -> Optional[ast.AST]:
+                            for sn in ast.walk(n):
+                                if isinstance(sn, ast.Name) and isinstance(sn.ctx, ast.Load):
+                                    if sn.id == a_id:
+                                        sn.id = b_id
+                                    elif sn.id == b_id:
+                                        sn.id = a_id
+                            return n
+                        nt_id = _clone_replace(nidx, _swap_ids)
+                        if nt_id is not None:
+                            _emit("ast_same_line_ident_swap", 0.98, ln, nt_id)
+                            _ident_swaps += 1
+
+        # (11) Scope-grounded Damerau-Levenshtein <= 2 local Name typo repair (TSSB-3M: >=20% typos!)
+        # Note: live `self.<attr>` typos stay owned by DynaFix Stage 1f (avoids duplicating runtime frame fixes).
+        if _scope_vocab is not None:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in _CORE_KEEP_NAMES:
+                for _lv in _scope_vocab.get("locals", ()):
+                    if _edit_dist_le_2(node.id, _lv):
+                        nt_ty = _clone_replace(
+                            nidx, lambda n, lv=_lv: (setattr(n, "id", lv) or n) if isinstance(n, ast.Name) else None
+                        )
+                        if nt_ty is not None:
+                            _emit("ast_scope_typo_fix", 1.35, ln, nt_ty)
+
     # Pass B: `ADD`-first entry guard synthesis (None / empty / zero / negative / Plastic-Surgery donors)
     for fi, fnode in enumerate(tree.body):
         if not isinstance(fnode, ast.FunctionDef) or len(out) >= max_candidates:
@@ -7386,7 +7825,7 @@ def generate_structural_ast_candidates(
         try:
             focus = set(fault_set) if fault_set else None
             rem = max_candidates - len(out)
-            props = transfer_store.propose_source_rewrites(source, focus_lines=focus, max_candidates=min(rem, 24))
+            props = transfer_store.propose_source_rewrites(source, focus_lines=focus, max_candidates=min(rem, 48))
             for prop in props:
                 psrc = prop.get("source")
                 if not isinstance(psrc, str) or psrc in seen:
@@ -7396,7 +7835,7 @@ def generate_structural_ast_candidates(
                 except SyntaxError:
                     continue
                 seen.add(psrc)
-                pln = int(prop.get("line", 1) or 1)
+                pln = int(prop.get("lineno") or prop.get("line") or 1)
                 out.append(("minimal_subtree_transfer", 1.85, pln, psrc))
                 if len(out) >= max_candidates:
                     break
