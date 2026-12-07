@@ -3486,10 +3486,10 @@ class UnifiedZeroWeightCoreV1:
 
     @staticmethod
     def load_dormant_swe_organ(module_name: str) -> Optional[Any]:
-        """Lazily load a verified non-quarantined SWE organ."""
-        from canonical.runtime.zero_weight_swe_v1 import load_dormant_swe_organ
+        """Lazily load a verified, non-quarantined SWE organ (native `_zw_swe_terminal_ui`, decoupled from #7249)."""
+        from canonical.runtime._zw_swe_terminal_ui import load_dormant_swe_organ_native
 
-        return load_dormant_swe_organ(module_name)
+        return load_dormant_swe_organ_native(module_name)
 
     def persist_compounding_bank(self, path: str | Path | None = None) -> Dict[str, Any]:
         """Upgrade 4: Merge in-memory macros/bodies/constants into the persistent Compounding Bank JSON.
@@ -5365,23 +5365,21 @@ class UnifiedZeroWeightCoreV1:
             try:
                 for m in mutants:
                     bug_src = m["buggy_source"]
-                    if pkg_name:
-                        # Bind relative-import context cleanly inside standalone exec without altering source semantics
-                        exec_src = f"__package__ = {str(pkg_name)!r}\n" + bug_src
-                        res = self.closed_loop_swe_repair_instant(exec_src, tests)
-                        fl_offset = -1
-                    elif m.get("higher_order"):
-                        res = self.futamura.closed_loop_swe_repair(bug_src, tests)
-                        fl_offset = 0
+                    pkg_globals = (
+                        {"__package__": str(pkg_name), "__name__": f"{pkg_name}.__ssr_target__"}
+                        if pkg_name
+                        else None
+                    )
+                    if pkg_globals is not None or m.get("higher_order"):
+                        res = self.futamura.closed_loop_swe_repair(bug_src, tests, base_globals=pkg_globals)
                     else:
                         res = self.closed_loop_swe_repair_instant(bug_src, tests)
-                        fl_offset = 0
                     ok = res.get("status") == "repaired"
                     mode = str(res.get("repair_mode") or "none")
                     stmt_s = ""
                     raw_fl = res.get("fault_line")
                     cand_lines = [
-                        (int(raw_fl) + fl_offset) if raw_fl is not None else None,
+                        int(raw_fl) if raw_fl is not None else None,
                         int(m["fault_line"]) if m.get("fault_line") is not None else None,
                     ]
                     for cand_fl in cand_lines:
@@ -5503,6 +5501,22 @@ class UnifiedZeroWeightCoreV1:
         from canonical.runtime._zw_swe_terminal_ui import anti_unify_python_ast
 
         return anti_unify_python_ast(src_a, src_b, modulo_ac=modulo_ac)
+
+    @staticmethod
+    def learn_getafix_edit_rule(edit_pairs: Sequence[Tuple[str, str]]) -> Dict[str, Any]:
+        """Phase AB3: `Getafix` (arXiv:1902.06111v2) paired before->after AST edit-rule learner
+        with ONE shared substitution table (zero weights, zero regex)."""
+        from canonical.runtime._zw_swe_terminal_ui import learn_getafix_edit_rule
+
+        return learn_getafix_edit_rule(edit_pairs)
+
+    @staticmethod
+    def apply_getafix_edit_rule(rule: Mapping[str, Any], source: str) -> Dict[str, Any]:
+        """Phase AB3: Apply a learned `Getafix` paired AST edit rule 1-shot across `source`
+        with ECTA-style non-linear hole equality constraints (`?h0 == ?h0`)."""
+        from canonical.runtime._zw_swe_terminal_ui import apply_getafix_edit_rule
+
+        return apply_getafix_edit_rule(rule, source)
 
     @staticmethod
     def compress_a11y_tree(dom_or_elements: Any) -> Dict[str, Any]:
@@ -7008,10 +7022,10 @@ class UnifiedFutamuraAccelerationBridge:
         quant_step: int = 32,
         min_area: int = 1,
     ) -> Tuple[List[List[int]], List[Dict[str, Any]]]:
-        """C-accelerated quantized 4-CC RGB segmentation (unbounded int IDs, PR #7249 compat)."""
-        from canonical.runtime.zero_weight_env_v1 import segment_rgb_frame_v2
+        """Zero-regex quantized 4-CC RGB segmentation (native `_zw_swe_terminal_ui`, decoupled from #7249)."""
+        from canonical.runtime._zw_swe_terminal_ui import segment_rgb_frame_native
 
-        return segment_rgb_frame_v2(rgb_frame, quant_step=quant_step, min_area=min_area)
+        return segment_rgb_frame_native(rgb_frame, quant_step=quant_step, min_area=min_area)
 
     @staticmethod
     def motion_delta_segment(
@@ -7019,10 +7033,10 @@ class UnifiedFutamuraAccelerationBridge:
         curr_frame: Sequence[Sequence[Tuple[int, int, int]]],
         threshold: int = 24,
     ) -> Dict[str, Any]:
-        """C-accelerated inter-frame motion detector (PR #7249 compat)."""
-        from canonical.runtime.zero_weight_env_v1 import motion_delta_segment
+        """Zero-regex inter-frame RGB L1 motion detector (native `_zw_swe_terminal_ui`, decoupled from #7249)."""
+        from canonical.runtime._zw_swe_terminal_ui import motion_delta_segment_native
 
-        return motion_delta_segment(prev_frame, curr_frame, threshold=threshold)
+        return motion_delta_segment_native(prev_frame, curr_frame, threshold=threshold)
 
     @staticmethod
     def compress_a11y_tree(dom_or_elements: Any) -> Dict[str, Any]:
@@ -7055,10 +7069,10 @@ class UnifiedFutamuraAccelerationBridge:
 
     @staticmethod
     def compile_cli_help_v2(cmd_name: str, help_text: Optional[str] = None) -> Dict[str, Any]:
-        """Compile real CLI `--help` output via dormant `epistemic_doc_compiler_agent_v1`."""
-        from canonical.runtime.zero_weight_env_v1 import compile_cli_help_v2
+        """Compile real CLI `--help` output into typed option/safety contracts (native `_zw_swe_terminal_ui`)."""
+        from canonical.runtime._zw_swe_terminal_ui import compile_cli_help_native
 
-        return compile_cli_help_v2(cmd_name, help_text=help_text)
+        return compile_cli_help_native(cmd_name, help_text=help_text)
 
     @staticmethod
     def ground_ui_action(
@@ -8216,6 +8230,68 @@ class UnifiedFutamuraAccelerationBridge:
                         "patched_source": cand_src,
                         "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                     }
+
+        # Phase AB1: Traceback-guided imported-module constructor/factory reflection on AttributeError
+        _attr_msgs: List[str] = []
+        if isinstance(base_load_err, AttributeError):
+            _attr_msgs.append(str(base_load_err))
+        elif base_exc_type == "AttributeError" and base_ns is not None:
+            for _, _c_tc in compiled_tests:
+                if _c_tc is None:
+                    continue
+                try:
+                    exec(_c_tc, dict(base_ns))
+                except AttributeError as _ae:
+                    _attr_msgs.append(str(_ae))
+                    break
+                except Exception:
+                    pass
+        if _attr_msgs:
+            from canonical.runtime._zw_swe_terminal_ui import generate_attr_error_factory_patches
+
+            for _fmode, _fsrc, _fln in generate_attr_error_factory_patches(
+                source, _attr_msgs[0], base_globals=base_globals, max_candidates=24
+            ):
+                tried += 1
+                if _passes(_fsrc):
+                    _sk_ok = _induce_instant_skill(_fsrc, _fmode, _fln)
+                    return {
+                        "status": "repaired",
+                        "fault_line": _fln,
+                        "repair_mode": _fmode,
+                        "skill_induced": _sk_ok,
+                        "candidates_tried": tried,
+                        "incremental_evals": incremental_evals,
+                        "patched_source": _fsrc,
+                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                    }
+            # Also allow 2-hunk recovery when a dropped factory masked an interior bug!
+            if isinstance(base_load_err, AttributeError):
+                for _fmode, _fsrc, _fln in generate_attr_error_factory_patches(
+                    source, _attr_msgs[0], base_globals=base_globals, max_candidates=8
+                ):
+                    try:
+                        _chk_ns = dict(_init_globals)
+                        exec(compile(_fsrc, "<ab_chk>", "exec"), _chk_ns, _chk_ns)
+                    except Exception:
+                        continue
+                    _sub = UnifiedFutamuraAccelerationBridge.closed_loop_swe_repair(
+                        _fsrc,
+                        test_cases,
+                        top_k_lines=min(top_k_lines, 6),
+                        base_globals=base_globals,
+                    )
+                    if _sub.get("status") == "repaired":
+                        return {
+                            "status": "repaired",
+                            "fault_line": _fln,
+                            "repair_mode": f"ho2:{_fmode}+{_sub.get('repair_mode', 'patch')}",
+                            "skill_induced": bool(_sub.get("skill_induced")),
+                            "candidates_tried": tried + int(_sub.get("candidates_tried", 0)),
+                            "incremental_evals": incremental_evals + int(_sub.get("incremental_evals", 0)),
+                            "patched_source": _sub["patched_source"],
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
 
         # Optional pluggable Rung-3 proposer hook (strictly None / $0 by default)
         if proposer is not None:
