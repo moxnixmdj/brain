@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "45896ec02cd5c8e532350525d18916bb613e18087223be03e2680b5ec07a603f"
+  "value": "366fece7c0dcd0acc7399699388fa4fcb552ae743c71b0ff7a468f9da36cc8f9"
  },
  "engines": [
   {
@@ -95164,7 +95164,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/compile_brain_unified_model_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "809cf25cb8beaec6077a79a9ce675421dd27d0e0928d21b0eeb04321cb26e4ff",
+   "sha256": "42f10d478f7ebd94aa774c4bc1e15357dcaf7907e486c4c41dd0916a0f03169b",
    "summary": "Compile the whole live Brain into one content-addressed model artifact.",
    "triggers": [
     "compile",
@@ -96538,7 +96538,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "7e6afc1e9b1c012909c1420713d6d5231c5a0f1f3a7edd183785785e3816f038",
+   "sha256": "81dc0d372805923eb42db1ed2955502324a5b985aff2ad44f1fdf6d2edafad2b",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171433,14 +171433,14 @@
  },
  "provenance": {
   "compiler": "canonical/runtime/compile_brain_unified_model_v1.py",
-  "compiler_sha256": "809cf25cb8beaec6077a79a9ce675421dd27d0e0928d21b0eeb04321cb26e4ff",
+  "compiler_sha256": "42f10d478f7ebd94aa774c4bc1e15357dcaf7907e486c4c41dd0916a0f03169b",
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
   "included_source_count": 2576,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "03eee9476b0ecbd5b42054243000099902917244494b9b28f0a56d79020029d6"
+  "source_tree_digest": "d2811e26f4fe64c7ad2be9579b702d1c17ea9ee855271f708fc23aa1809b2cd2"
  },
  "research_index": [
   {
@@ -352551,9 +352551,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_accel.py",
-   "sha256": "106b15bf0a03975c8f650fb636060202c7ec7c2a74468af1e960baa43985ded4",
+   "sha256": "aac0d9d1f77035b76af8c53a60cb08f8edc8a8e40ed4ab84b0c4c4d82006181c",
    "summary": "Zero-weight C99 accelerator bridge + Dual Suffix-Array infini-gram prior.",
-   "symbol_count": 57,
+   "symbol_count": 61,
    "symbols": [
     "ACEDeltaPlaybook",
     "ASTDiffFMIndex",
@@ -352927,34 +352927,34 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "063dd9ff8d753f48d10e1f409cbde9d0804dcef6a0c0cbea6dd1258c505640cd",
+   "sha256": "f6e94fb334c5bec997c4a633cc37ead62b80fe5048ddc450775b6101d85c9cba",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
-   "symbol_count": 24,
+   "symbol_count": 46,
    "symbols": [
+    "AxiomBMRMixtureLearner",
     "DBSPBiTemporalMemory",
+    "DWNLut6Classifier",
+    "GraphTsetlinASTClassifier",
+    "HindsightCounterfactualMemoryProbe",
+    "LZ78UniversalPredictor",
+    "PolySkillInterfaceRegistry",
     "ResidualOperatorGuide",
     "SafeNumericActionModelLearner",
     "SkillDroidReplayBank",
+    "SuperpositionPrefixEvaluator",
     "TinyBoostedTreeScorer",
+    "UnifiedAddSynthesizer",
+    "_alpha_normalize_stmt_ast",
     "_freeze_val",
     "_gauss_jordan_solve",
     "_get_core_fast_lib",
+    "_instantiate_donor_template",
     "_is_sorted_seq",
     "_mean_vec",
+    "_mix_prefix_u64",
     "_run_tests_ok",
     "_safe_len",
-    "_tokenize_plain",
-    "batch_union_find_c99",
-    "bmove_index_query_c99",
-    "bridge_angelic_force_expressions",
-    "bridge_failing_run_relation",
-    "extract_transform_features",
-    "flat_arena_hash_freq_c99",
-    "generate_self_play_bugs",
-    "ochiai_sbfl_c99",
-    "ppr_graph_rank_c99",
-    "run_ssr_self_play_warmup",
-    "synthesize_guided_chain"
+    "_stmt_defs_uses"
    ],
    "terms": {
     "0.00": 1,
@@ -368030,9 +368030,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/compile_brain_unified_model_v1.py",
-   "sha256": "809cf25cb8beaec6077a79a9ce675421dd27d0e0928d21b0eeb04321cb26e4ff",
+   "sha256": "42f10d478f7ebd94aa774c4bc1e15357dcaf7907e486c4c41dd0916a0f03169b",
    "summary": "Compile the whole live Brain into one content-addressed model artifact.",
-   "symbol_count": 48,
+   "symbol_count": 49,
    "symbols": [
     "UnifiedModelCompileError",
     "_DBSPCompileCache",
@@ -429230,7 +429230,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "7e6afc1e9b1c012909c1420713d6d5231c5a0f1f3a7edd183785785e3816f038",
+   "sha256": "81dc0d372805923eb42db1ed2955502324a5b985aff2ad44f1fdf6d2edafad2b",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 44,
    "symbols": [

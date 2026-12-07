@@ -1551,4 +1551,1357 @@ int32_t residual_cosine_batch_f64(
     return n_ops;
 }
 
+/* ============================================================================
+ * Phase AT1 + AT3 C99 Kernels (0 neural weights, 0 -lm dependency):
+ *   1. dwn_lut6_score_batch_u64    — Differentiable Weightless Network (LUT-6, 0 FLOPs)
+ *   2. lz78_prefix_score_u32       — LZ78 universal sequential probability assignment
+ *   3. superposition_partition_u64 — HVM3/HVM4 superposition-shared prefix deduplication
+ *   4. estitch_arena_compress_c99  — Full L2-resident flat-arena E-Stitch + Spine + TreeRePair
+ * ============================================================================ */
+
+static double _zw_fast_log2(double x) {
+    if (x <= 0.0) return -1e9;
+    union { double d; uint64_t u; } v;
+    v.d = x;
+    int32_t e = (int32_t)((v.u >> 52) & 0x7FFULL) - 1023;
+    v.u = (v.u & 0x000FFFFFFFFFFFFFULL) | (1023ULL << 52);
+    double m = v.d; /* in [1.0, 2.0) */
+    double y = (m - 1.0) / (m + 1.0);
+    double y2 = y * y;
+    double ln_m = 2.0 * y * (1.0 + y2 * (1.0 / 3.0 + y2 * (1.0 / 5.0 + y2 * (1.0 / 7.0 + y2 * (1.0 / 9.0 + y2 * (1.0 / 11.0))))));
+    return (double)e + ln_m * 1.44269504088896340736;
+}
+
+/* Phase AT3a (arXiv:2410.11112): Differentiable Weightless Network (LUT-6) — ZERO FLOPs!
+ * Each uint64_t entry in `lut_bits[n_luts]` holds a complete 2^6 = 64-bit truth table.
+ * Inputs are packed binary features `x_bits[n_rows * n_words]`.
+ * LUTs are divided evenly across `n_classes` discriminators (luts_per_class = n_luts / n_classes).
+ * Returns integer popcount score per (row, class) in `out_scores[n_rows * n_classes]`. */
+int32_t dwn_lut6_score_batch_u64(
+    const uint64_t *x_bits,
+    int32_t n_rows,
+    int32_t n_words,
+    const uint64_t *lut_bits,
+    const int32_t *wire_map,
+    int32_t n_luts,
+    int32_t n_classes,
+    int32_t *out_scores
+) {
+    if (!x_bits || !lut_bits || !wire_map || !out_scores) return 0;
+    if (n_rows <= 0 || n_words <= 0 || n_luts <= 0 || n_classes <= 0) return 0;
+    int32_t lpc = n_luts / n_classes;
+    if (lpc <= 0) return 0;
+    int32_t max_bit = n_words * 64;
+    for (int32_t r = 0; r < n_rows; ++r) {
+        const uint64_t *xr = x_bits + (size_t)r * (size_t)n_words;
+        int32_t *sr = out_scores + (size_t)r * (size_t)n_classes;
+        for (int32_t c = 0; c < n_classes; ++c) {
+            int32_t acc = 0;
+            int32_t base = c * lpc;
+            for (int32_t l = 0; l < lpc; ++l) {
+                const int32_t *wm = wire_map + (size_t)(base + l) * 6;
+                uint32_t addr = 0;
+                for (int32_t k = 0; k < 6; ++k) {
+                    int32_t b = wm[k];
+                    if (b >= 0 && b < max_bit) {
+                        uint32_t bit = (uint32_t)((xr[b >> 6] >> (b & 63)) & 1ULL);
+                        addr |= (bit << k);
+                    }
+                }
+                acc += (int32_t)((lut_bits[base + l] >> addr) & 1ULL);
+            }
+            sr[c] = acc;
+        }
+    }
+    return n_rows;
+}
+
+/* Phase AT3b (arXiv:2410.06589v2): Incremental LZ78 Universal Sequential Probability Assignment.
+ * Builds an open-addressed LZ78 prefix-tree over `train[n_train]` (alphabet size `vocab_size`),
+ * then scores total codelength (bits) of `query[n_query]` with Dirichlet smoothing `gamma`. */
+double lz78_prefix_score_u32(
+    const uint32_t *train,
+    int32_t n_train,
+    const uint32_t *query,
+    int32_t n_query,
+    int32_t vocab_size,
+    double gamma
+) {
+    if (vocab_size <= 1) vocab_size = 2;
+    if (gamma <= 0.0) gamma = 0.5;
+    if (!query || n_query <= 0) return 0.0;
+    int32_t cap = 64;
+    int32_t need = (n_train > 0 ? n_train : 1) * 2 + 64;
+    while (cap < need && cap < (1 << 21)) cap <<= 1;
+    uint32_t mask = (uint32_t)(cap - 1);
+    uint64_t *keys = (uint64_t *)calloc((size_t)cap, sizeof(uint64_t));
+    int32_t *child_id = (int32_t *)malloc((size_t)cap * sizeof(int32_t));
+    int32_t *edge_cnt = (int32_t *)calloc((size_t)cap, sizeof(int32_t));
+    int32_t max_nodes = (n_train > 0 ? n_train : 0) + 4;
+    int32_t *node_tot = (int32_t *)calloc((size_t)max_nodes, sizeof(int32_t));
+    if (!keys || !child_id || !edge_cnt || !node_tot) {
+        free(keys); free(child_id); free(edge_cnt); free(node_tot);
+        return (double)n_query * _zw_fast_log2((double)vocab_size);
+    }
+    for (int32_t i = 0; i < cap; ++i) child_id[i] = -1;
+    int32_t next_node = 1;
+    int32_t cur = 0;
+    for (int32_t i = 0; i < n_train; ++i) {
+        uint32_t sym = train[i];
+        uint64_t k = (((uint64_t)(uint32_t)cur) << 32) | (uint64_t)sym | (1ULL << 63);
+        uint32_t h = (uint32_t)((k * 0x9E3779B97F4A7C15ULL) >> 32) & mask;
+        node_tot[cur] += 1;
+        int32_t found = 0;
+        for (int32_t p = 0; p < cap; ++p) {
+            uint32_t slot = (h + (uint32_t)p) & mask;
+            if (keys[slot] == 0ULL) {
+                keys[slot] = k;
+                edge_cnt[slot] = 1;
+                if (next_node < max_nodes) child_id[slot] = next_node++;
+                cur = 0;
+                found = 1;
+                break;
+            }
+            if (keys[slot] == k) {
+                edge_cnt[slot] += 1;
+                cur = (child_id[slot] >= 0) ? child_id[slot] : 0;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) cur = 0;
+    }
+    double total_bits = 0.0;
+    double g_denom = gamma * (double)vocab_size;
+    cur = 0;
+    for (int32_t i = 0; i < n_query; ++i) {
+        uint32_t sym = query[i];
+        uint64_t k = (((uint64_t)(uint32_t)cur) << 32) | (uint64_t)sym | (1ULL << 63);
+        uint32_t h = (uint32_t)((k * 0x9E3779B97F4A7C15ULL) >> 32) & mask;
+        int32_t ec = 0;
+        int32_t nxt = 0;
+        for (int32_t p = 0; p < cap; ++p) {
+            uint32_t slot = (h + (uint32_t)p) & mask;
+            if (keys[slot] == 0ULL) break;
+            if (keys[slot] == k) {
+                ec = edge_cnt[slot];
+                nxt = (child_id[slot] >= 0) ? child_id[slot] : 0;
+                break;
+            }
+        }
+        int32_t nt = node_tot[cur];
+        double prob = ((double)ec + gamma) / ((double)nt + g_denom);
+        total_bits -= _zw_fast_log2(prob);
+        cur = (ec > 0) ? nxt : 0;
+    }
+    free(keys); free(child_id); free(edge_cnt); free(node_tot);
+    return total_bits;
+}
+
+/* Phase AT1b (HVM3/HVM4 superposition-sharing): Partition `n_items` context hashes into
+ * unique equivalence group IDs `out_group[n_items]` so shared prefixes evaluate ONCE.
+ * Returns number of unique groups `K` (`1 - K/N` = eliminated duplicate work). */
+int32_t superposition_partition_u64(
+    const uint64_t *hashes,
+    int32_t n_items,
+    int32_t *out_group
+) {
+    if (!hashes || !out_group || n_items <= 0) return 0;
+    int32_t cap = 16;
+    while (cap < n_items * 2) cap <<= 1;
+    uint32_t mask = (uint32_t)(cap - 1);
+    uint64_t *tk = (uint64_t *)calloc((size_t)cap, sizeof(uint64_t));
+    int32_t *tv = (int32_t *)malloc((size_t)cap * sizeof(int32_t));
+    uint8_t *used = (uint8_t *)calloc((size_t)cap, sizeof(uint8_t));
+    if (!tk || !tv || !used) {
+        free(tk); free(tv); free(used);
+        for (int32_t i = 0; i < n_items; ++i) out_group[i] = i;
+        return n_items;
+    }
+    int32_t ng = 0;
+    for (int32_t i = 0; i < n_items; ++i) {
+        uint64_t hv = hashes[i];
+        uint32_t slot = (uint32_t)((hv ^ (hv >> 30)) * 0xBF58476D1CE4E5B9ULL >> 32) & mask;
+        while (used[slot] && tk[slot] != hv) slot = (slot + 1U) & mask;
+        if (!used[slot]) {
+            used[slot] = 1;
+            tk[slot] = hv;
+            tv[slot] = ng++;
+        }
+        out_group[i] = tv[slot];
+    }
+    free(tk); free(tv); free(used);
+    return ng;
+}
+
+/* ============================================================================
+ * Phase AT1a: Full L2-cache-resident flat-arena E-Stitch + Vertical-Spine
+ * Anti-Unification + TreeRePair compressor (`100%` exact parity with Python
+ * `estitch_compress_corpus`, hash-consed O(1) subtree equality `nid_a == nid_b`).
+ *
+ * Node encoding in the flat arena:
+ *   arity == -1 : scalar atom (sym = atom_id >= 0, type_id = atom_type_id < 0, size=1, depth=1)
+ *   arity == -2 : empty tuple () (sym = -1, type_id = tuple_type_id, size=1, depth=1)
+ *   arity == -3 : pattern variable $k (sym = k >= 0, size=1, depth=1)
+ *   arity >=  0 : tuple (head, c_0, ..., c_{arity-1}), where sym = head atom_id >= 0,
+ *                 children live at ch[first_child .. first_child + arity - 1].
+ * ============================================================================ */
+
+static inline uint64_t _ea_mix64(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+typedef struct {
+    int32_t *sym;
+    int32_t *arity;
+    int32_t *first_ch;
+    int32_t *size;
+    int32_t *depth;
+    int32_t *ctag;    /* for tuple: sym; for atom: atom_type_id (<0); for (): tuple_type_id */
+    uint64_t *hash;
+    int32_t n_nodes, cap_nodes;
+
+    int32_t *ch;
+    int32_t n_ch, cap_ch;
+
+    /* Hash-cons table: maps (sym, arity, ch[0..arity-1]) -> nid */
+    int32_t *hc_tab;
+    int32_t hc_cap;
+
+    const uint8_t *sym_is_str;
+    int32_t n_init_syms;
+    int32_t next_sym;
+    int32_t tuple_type_id;
+    int32_t oom;
+} EArena;
+
+static int _ea_grow_nodes(EArena *A, int32_t need) {
+    if (need <= A->cap_nodes) return 1;
+    int32_t nc = A->cap_nodes ? A->cap_nodes * 2 : 16384;
+    while (nc < need) nc *= 2;
+    int32_t *s = (int32_t *)realloc(A->sym, (size_t)nc * sizeof(int32_t));
+    int32_t *a = (int32_t *)realloc(A->arity, (size_t)nc * sizeof(int32_t));
+    int32_t *f = (int32_t *)realloc(A->first_ch, (size_t)nc * sizeof(int32_t));
+    int32_t *z = (int32_t *)realloc(A->size, (size_t)nc * sizeof(int32_t));
+    int32_t *d = (int32_t *)realloc(A->depth, (size_t)nc * sizeof(int32_t));
+    int32_t *ct = (int32_t *)realloc(A->ctag, (size_t)nc * sizeof(int32_t));
+    uint64_t *h = (uint64_t *)realloc(A->hash, (size_t)nc * sizeof(uint64_t));
+    if (!s || !a || !f || !z || !d || !ct || !h) { A->oom = 1; return 0; }
+    A->sym = s; A->arity = a; A->first_ch = f; A->size = z; A->depth = d; A->ctag = ct; A->hash = h;
+    A->cap_nodes = nc;
+    return 1;
+}
+
+static int _ea_grow_ch(EArena *A, int32_t need) {
+    if (need <= A->cap_ch) return 1;
+    int32_t nc = A->cap_ch ? A->cap_ch * 2 : 32768;
+    while (nc < need) nc *= 2;
+    int32_t *c = (int32_t *)realloc(A->ch, (size_t)nc * sizeof(int32_t));
+    if (!c) { A->oom = 1; return 0; }
+    A->ch = c; A->cap_ch = nc;
+    return 1;
+}
+
+static int _ea_rehash_hc(EArena *A, int32_t nc) {
+    int32_t *nt = (int32_t *)malloc((size_t)nc * sizeof(int32_t));
+    if (!nt) { A->oom = 1; return 0; }
+    for (int32_t i = 0; i < nc; ++i) nt[i] = -1;
+    uint32_t mask = (uint32_t)(nc - 1);
+    for (int32_t id = 0; id < A->n_nodes; ++id) {
+        uint32_t sl = (uint32_t)(A->hash[id] >> 32) & mask;
+        while (nt[sl] >= 0) sl = (sl + 1U) & mask;
+        nt[sl] = id;
+    }
+    free(A->hc_tab);
+    A->hc_tab = nt;
+    A->hc_cap = nc;
+    return 1;
+}
+
+static int32_t _ea_intern(EArena *A, int32_t sym, int32_t arity, int32_t ctag_atom, const int32_t *kids) {
+    if (A->oom) return -1;
+    uint64_t h = _ea_mix64(((uint64_t)(uint32_t)sym << 32) | (uint32_t)(arity + 8));
+    if (arity == -1) h = _ea_mix64(h ^ (uint64_t)(uint32_t)ctag_atom);
+    for (int32_t i = 0; i < arity; ++i) h = _ea_mix64(h ^ ((uint64_t)(uint32_t)kids[i] + (uint64_t)i * 0x9E3779B9ULL));
+    if (A->n_nodes * 2 >= A->hc_cap) {
+        if (!_ea_rehash_hc(A, A->hc_cap ? A->hc_cap * 2 : 32768)) return -1;
+    }
+    uint32_t mask = (uint32_t)(A->hc_cap - 1);
+    uint32_t sl = (uint32_t)(h >> 32) & mask;
+    while (A->hc_tab[sl] >= 0) {
+        int32_t ex = A->hc_tab[sl];
+        if (A->hash[ex] == h && A->sym[ex] == sym && A->arity[ex] == arity) {
+            if (arity <= 0) {
+                if (arity != -1 || A->ctag[ex] == ctag_atom) return ex;
+            } else {
+                const int32_t *ek = A->ch + A->first_ch[ex];
+                int eq = 1;
+                for (int32_t i = 0; i < arity; ++i) {
+                    if (ek[i] != kids[i]) { eq = 0; break; }
+                }
+                if (eq) return ex;
+            }
+        }
+        sl = (sl + 1U) & mask;
+    }
+    if (!_ea_grow_nodes(A, A->n_nodes + 1)) return -1;
+    int32_t fc = A->n_ch;
+    if (arity > 0) {
+        if (!_ea_grow_ch(A, A->n_ch + arity)) return -1;
+        for (int32_t i = 0; i < arity; ++i) A->ch[A->n_ch + i] = kids[i];
+        A->n_ch += arity;
+    }
+    int32_t id = A->n_nodes++;
+    A->sym[id] = sym;
+    A->arity[id] = arity;
+    A->first_ch[id] = fc;
+    A->hash[id] = h;
+    if (arity < 0) {
+        A->size[id] = 1;
+        A->depth[id] = 1;
+        A->ctag[id] = (arity == -1) ? ctag_atom : A->tuple_type_id;
+    } else {
+        int32_t sz = 1, md = 0;
+        for (int32_t i = 0; i < arity; ++i) {
+            int32_t k = A->ch[fc + i];
+            sz += A->size[k];
+            if (A->depth[k] > md) md = A->depth[k];
+        }
+        A->size[id] = sz;
+        A->depth[id] = 1 + md;
+        A->ctag[id] = sym;
+    }
+    A->hc_tab[sl] = id;
+    return id;
+}
+
+/* Skeleton key: (head, arity, c0, c1, c2, c3) */
+typedef struct {
+    int32_t k[6];
+} ESkel;
+
+static inline uint64_t _ea_skel_hash(const ESkel *s) {
+    uint64_t h = _ea_mix64(((uint64_t)(uint32_t)s->k[0] << 32) | (uint32_t)s->k[1]);
+    h = _ea_mix64(h ^ (((uint64_t)(uint32_t)s->k[2] << 32) | (uint32_t)s->k[3]));
+    h = _ea_mix64(h ^ (((uint64_t)(uint32_t)s->k[4] << 32) | (uint32_t)s->k[5]));
+    return h;
+}
+
+static inline int _ea_skel_eq(const ESkel *a, const ESkel *b) {
+    return a->k[0]==b->k[0] && a->k[1]==b->k[1] && a->k[2]==b->k[2] &&
+           a->k[3]==b->k[3] && a->k[4]==b->k[4] && a->k[5]==b->k[5];
+}
+
+static inline ESkel _ea_make_skel(const EArena *A, int32_t nid, int max_ct) {
+    ESkel s;
+    int32_t ar = A->arity[nid];
+    s.k[0] = A->sym[nid];
+    s.k[1] = ar;
+    s.k[2] = s.k[3] = s.k[4] = s.k[5] = 0x7FFFFFFF;
+    int lim = ar < max_ct ? ar : max_ct;
+    int32_t fc = A->first_ch[nid];
+    for (int i = 0; i < lim; ++i) s.k[2 + i] = A->ctag[A->ch[fc + i]];
+    return s;
+}
+
+/* Anti-unify (exact match to Python anti_unify) */
+typedef struct {
+    uint64_t pairs[256];
+    int32_t vars[256];
+    int32_t n_vars;
+} EAUCtx;
+
+static int32_t _ea_lgg(EArena *A, int32_t a, int32_t b, EAUCtx *ctx) {
+    if (a == b) return a;
+    int32_t aa = A->arity[a], ba = A->arity[b];
+    if (aa >= 0 && ba == aa && A->sym[a] == A->sym[b]) {
+        if (aa == 0) return a;
+        int32_t stack_kids[32];
+        int32_t *kids = (aa <= 32) ? stack_kids : (int32_t *)malloc((size_t)aa * sizeof(int32_t));
+        if (!kids) { A->oom = 1; return -1; }
+        int32_t fa = A->first_ch[a], fb = A->first_ch[b];
+        for (int32_t i = 0; i < aa; ++i) {
+            /* Reload base indices after potential realloc inside recursion */
+            int32_t ka = A->ch[A->first_ch[a] + i];
+            int32_t kb = A->ch[A->first_ch[b] + i];
+            kids[i] = _ea_lgg(A, ka, kb, ctx);
+            (void)fa; (void)fb;
+        }
+        int32_t res = _ea_intern(A, A->sym[a], aa, 0, kids);
+        if (aa > 32) free(kids);
+        return res;
+    }
+    uint64_t pk = ((uint64_t)(uint32_t)a << 32) | (uint32_t)b;
+    for (int32_t i = 0; i < ctx->n_vars; ++i) {
+        if (ctx->pairs[i] == pk) return ctx->vars[i];
+    }
+    int32_t vid = ctx->n_vars;
+    int32_t vn = _ea_intern(A, vid, -3, 0, NULL);
+    if (ctx->n_vars < 256) {
+        ctx->pairs[ctx->n_vars] = pk;
+        ctx->vars[ctx->n_vars] = vn;
+        ctx->n_vars++;
+    } else {
+        ctx->n_vars++;
+    }
+    return vn;
+}
+
+static int _ea_match(const EArena *A, int32_t pat, int32_t node, int32_t *env, int32_t max_env) {
+    int32_t pa = A->arity[pat];
+    if (pa == -3) {
+        int32_t vk = A->sym[pat];
+        if (vk < 0 || vk >= max_env) return 0;
+        if (env[vk] >= 0) return env[vk] == node;
+        env[vk] = node;
+        return 1;
+    }
+    if (pat == node) return 1;
+    if (pa != A->arity[node] || A->sym[pat] != A->sym[node]) return 0;
+    if (pa <= 0) return (pa != -1) || (A->ctag[pat] == A->ctag[node]);
+    int32_t fp = A->first_ch[pat], fn = A->first_ch[node];
+    for (int32_t i = 0; i < pa; ++i) {
+        if (!_ea_match(A, A->ch[fp + i], A->ch[fn + i], env, max_env)) return 0;
+    }
+    return 1;
+}
+
+static int32_t _ea_rewrite(EArena *A, int32_t node, int32_t pat, int32_t macro_sym, int32_t arity, int32_t *hits) {
+    int32_t na = A->arity[node];
+    if (na < 0) return node;
+    int32_t cur = node;
+    if (na > 0) {
+        int32_t stack_kids[32];
+        int32_t *kids = (na <= 32) ? stack_kids : (int32_t *)malloc((size_t)na * sizeof(int32_t));
+        if (!kids) { A->oom = 1; return node; }
+        int changed = 0;
+        for (int32_t i = 0; i < na; ++i) {
+            int32_t c = A->ch[A->first_ch[node] + i];
+            int32_t rc = (A->arity[c] >= 0) ? _ea_rewrite(A, c, pat, macro_sym, arity, hits) : c;
+            kids[i] = rc;
+            if (rc != c) changed = 1;
+        }
+        if (changed) cur = _ea_intern(A, A->sym[node], na, 0, kids);
+        if (na > 32) free(kids);
+    }
+    if (arity == 0) {
+        if (cur == pat) {
+            (*hits)++;
+            return _ea_intern(A, macro_sym, 0, 0, NULL);
+        }
+        return cur;
+    }
+    if (A->arity[cur] == A->arity[pat] && A->sym[cur] == A->sym[pat]) {
+        int32_t env[256];
+        int32_t lim = arity < 256 ? arity : 256;
+        for (int32_t i = 0; i < lim; ++i) env[i] = -1;
+        if (_ea_match(A, pat, cur, env, lim)) {
+            int32_t args[256];
+            int32_t n_args = 0;
+            for (int32_t i = 0; i < lim; ++i) {
+                if (env[i] >= 0) args[n_args++] = env[i];
+            }
+            (*hits)++;
+            return _ea_intern(A, macro_sym, n_args, 0, args);
+        }
+    }
+    return cur;
+}
+
+static int32_t _ea_rewrite_dg(EArena *A, int32_t node, int32_t ph, int32_t pa, int32_t ci, int32_t ch, int32_t ca, int32_t m_sym, int32_t *hits) {
+    int32_t na = A->arity[node];
+    if (na <= 0) return node;
+    int32_t cur = node;
+    int32_t stack_kids[32];
+    int32_t *kids = (na <= 32) ? stack_kids : (int32_t *)malloc((size_t)na * sizeof(int32_t));
+    if (!kids) { A->oom = 1; return node; }
+    int changed = 0;
+    for (int32_t i = 0; i < na; ++i) {
+        int32_t c = A->ch[A->first_ch[node] + i];
+        int32_t rc = (A->arity[c] > 0) ? _ea_rewrite_dg(A, c, ph, pa, ci, ch, ca, m_sym, hits) : c;
+        kids[i] = rc;
+        if (rc != c) changed = 1;
+    }
+    if (changed) cur = _ea_intern(A, A->sym[node], na, 0, kids);
+    if (na > 32) free(kids);
+    if (A->sym[cur] == ph && A->arity[cur] == pa) {
+        int32_t target = A->ch[A->first_ch[cur] + ci];
+        if (A->arity[target] == ca && A->sym[target] == ch) {
+            int32_t fl[64];
+            int32_t nf = 0;
+            int32_t fcur = A->first_ch[cur], ft = A->first_ch[target];
+            for (int32_t i = 0; i < pa; ++i) {
+                if (i == ci) {
+                    for (int32_t j = 0; j < ca; ++j) fl[nf++] = A->ch[ft + j];
+                } else {
+                    fl[nf++] = A->ch[fcur + i];
+                }
+            }
+            (*hits)++;
+            return _ea_intern(A, m_sym, nf, 0, fl);
+        }
+    }
+    return cur;
+}
+
+/* Generic insertion-ordered counter for int32 nid keys */
+typedef struct {
+    int32_t *keys;
+    int32_t *vals;
+    int32_t *tab;
+    int32_t n, cap, tcap;
+} EIntMap;
+
+static void _eim_init(EIntMap *M, int32_t init_cap) {
+    M->n = 0; M->cap = init_cap; M->tcap = init_cap * 2;
+    M->keys = (int32_t *)malloc((size_t)M->cap * sizeof(int32_t));
+    M->vals = (int32_t *)malloc((size_t)M->cap * sizeof(int32_t));
+    M->tab = (int32_t *)malloc((size_t)M->tcap * sizeof(int32_t));
+    for (int32_t i = 0; i < M->tcap; ++i) M->tab[i] = -1;
+}
+
+static void _eim_free(EIntMap *M) {
+    free(M->keys); free(M->vals); free(M->tab);
+    M->keys = M->vals = M->tab = NULL; M->n = M->cap = M->tcap = 0;
+}
+
+static void _eim_add(EIntMap *M, int32_t k, int32_t delta) {
+    if (M->n >= M->cap) {
+        M->cap *= 2;
+        M->keys = (int32_t *)realloc(M->keys, (size_t)M->cap * sizeof(int32_t));
+        M->vals = (int32_t *)realloc(M->vals, (size_t)M->cap * sizeof(int32_t));
+    }
+    if (M->n * 2 >= M->tcap) {
+        M->tcap *= 2;
+        free(M->tab);
+        M->tab = (int32_t *)malloc((size_t)M->tcap * sizeof(int32_t));
+        for (int32_t i = 0; i < M->tcap; ++i) M->tab[i] = -1;
+        uint32_t mm = (uint32_t)(M->tcap - 1);
+        for (int32_t i = 0; i < M->n; ++i) {
+            if (M->vals[i] <= 0) continue;
+            uint32_t sl = (uint32_t)(_ea_mix64((uint32_t)M->keys[i]) >> 32) & mm;
+            while (M->tab[sl] >= 0) sl = (sl + 1U) & mm;
+            M->tab[sl] = i;
+        }
+    }
+    uint32_t mask = (uint32_t)(M->tcap - 1);
+    uint32_t sl = (uint32_t)(_ea_mix64((uint32_t)k) >> 32) & mask;
+    int32_t dead_sl = -1;
+    while (M->tab[sl] >= 0) {
+        int32_t idx = M->tab[sl];
+        if (M->keys[idx] == k) {
+            if (M->vals[idx] > 0) {
+                M->vals[idx] += delta;
+                if (M->vals[idx] <= 0) M->vals[idx] = 0;
+                return;
+            }
+            if (dead_sl < 0) dead_sl = (int32_t)sl;
+        } else if (M->vals[idx] <= 0 && dead_sl < 0) {
+            dead_sl = (int32_t)sl;
+        }
+        sl = (sl + 1U) & mask;
+    }
+    if (delta <= 0) return;
+    int32_t idx = M->n++;
+    M->keys[idx] = k;
+    M->vals[idx] = delta;
+    M->tab[(dead_sl >= 0) ? (uint32_t)dead_sl : sl] = idx;
+}
+
+/* Insertion-ordered skeleton bucket map (holds up to 20 items per tree or 28 global) */
+typedef struct {
+    ESkel sk;
+    int32_t total_cnt;
+    int32_t depth_sum;
+    int32_t n_items;
+    int32_t items[28];
+    int32_t item_d[28];
+} ESkelEntry;
+
+typedef struct {
+    ESkelEntry *ent;
+    int32_t *tab;
+    int32_t n, cap, tcap;
+} ESkelMap;
+
+static void _esm_init(ESkelMap *M, int32_t init_cap) {
+    M->n = 0; M->cap = init_cap; M->tcap = init_cap * 2;
+    M->ent = (ESkelEntry *)malloc((size_t)M->cap * sizeof(ESkelEntry));
+    M->tab = (int32_t *)malloc((size_t)M->tcap * sizeof(int32_t));
+    for (int32_t i = 0; i < M->tcap; ++i) M->tab[i] = -1;
+}
+
+static void _esm_free(ESkelMap *M) {
+    free(M->ent); free(M->tab);
+    M->ent = NULL; M->tab = NULL; M->n = M->cap = M->tcap = 0;
+}
+
+static int32_t _esm_get_or_add(ESkelMap *M, const ESkel *sk) {
+    if (M->n >= M->cap) {
+        M->cap *= 2;
+        M->ent = (ESkelEntry *)realloc(M->ent, (size_t)M->cap * sizeof(ESkelEntry));
+    }
+    if (M->n * 2 >= M->tcap) {
+        M->tcap *= 2;
+        free(M->tab);
+        M->tab = (int32_t *)malloc((size_t)M->tcap * sizeof(int32_t));
+        for (int32_t i = 0; i < M->tcap; ++i) M->tab[i] = -1;
+        uint32_t mm = (uint32_t)(M->tcap - 1);
+        for (int32_t i = 0; i < M->n; ++i) {
+            if (M->ent[i].total_cnt < 0) continue;
+            uint32_t sl = (uint32_t)(_ea_skel_hash(&M->ent[i].sk) >> 32) & mm;
+            while (M->tab[sl] >= 0) sl = (sl + 1U) & mm;
+            M->tab[sl] = i;
+        }
+    }
+    uint32_t mask = (uint32_t)(M->tcap - 1);
+    uint32_t sl = (uint32_t)(_ea_skel_hash(sk) >> 32) & mask;
+    int32_t dead_sl = -1;
+    while (M->tab[sl] >= 0) {
+        int32_t idx = M->tab[sl];
+        if (M->ent[idx].total_cnt >= 0 && _ea_skel_eq(&M->ent[idx].sk, sk)) return idx;
+        if (M->ent[idx].total_cnt < 0 && dead_sl < 0) dead_sl = (int32_t)sl;
+        sl = (sl + 1U) & mask;
+    }
+    int32_t idx = M->n++;
+    M->ent[idx].sk = *sk;
+    M->ent[idx].total_cnt = 0;
+    M->ent[idx].depth_sum = 0;
+    M->ent[idx].n_items = 0;
+    M->tab[(dead_sl >= 0) ? (uint32_t)dead_sl : sl] = idx;
+    return idx;
+}
+
+static int32_t _esm_find(const ESkelMap *M, const ESkel *sk) {
+    uint32_t mask = (uint32_t)(M->tcap - 1);
+    uint32_t sl = (uint32_t)(_ea_skel_hash(sk) >> 32) & mask;
+    while (M->tab[sl] >= 0) {
+        int32_t idx = M->tab[sl];
+        if (M->ent[idx].total_cnt >= 0 && _ea_skel_eq(&M->ent[idx].sk, sk)) return idx;
+        sl = (sl + 1U) & mask;
+    }
+    return -1;
+}
+
+/* Exact CPython 3.11 set[int] open-addressing iteration order for bit-exact tie parity */
+typedef struct {
+    int32_t *tab;
+    int32_t mask, fill, used;
+    int32_t inline_tab[8];
+} ECpySet;
+
+static void _ecset_init(ECpySet *S) {
+    S->tab = S->inline_tab;
+    S->mask = 7; S->fill = 0; S->used = 0;
+    for (int i = 0; i < 8; ++i) S->inline_tab[i] = -1;
+}
+static void _ecset_free(ECpySet *S) {
+    if (S->tab && S->tab != S->inline_tab) free(S->tab);
+    S->tab = NULL;
+}
+static void _ecset_insert_clean(int32_t *tab, size_t mask, int32_t key) {
+    size_t h = (size_t)(uint32_t)key;
+    size_t i = h & mask;
+    size_t perturb = h;
+    for (;;) {
+        if (tab[i] == -1) { tab[i] = key; return; }
+        if (i + 9 <= mask) {
+            for (size_t j = 1; j <= 9; ++j) {
+                if (tab[i + j] == -1) { tab[i + j] = key; return; }
+            }
+        }
+        perturb >>= 5;
+        i = (i * 5 + 1 + perturb) & mask;
+    }
+}
+static void _ecset_add(ECpySet *S, int32_t key) {
+    size_t mask = (size_t)S->mask;
+    size_t h = (size_t)(uint32_t)key;
+    size_t i = h & mask;
+    size_t perturb = h;
+    int32_t *freeslot = NULL;
+    for (;;) {
+        int32_t v = S->tab[i];
+        if (v == -1) {
+            if (freeslot) { *freeslot = key; S->used++; return; }
+            S->tab[i] = key; S->fill++; S->used++;
+            break;
+        }
+        if (v == key) return;
+        if (v == -2 && !freeslot) freeslot = &S->tab[i];
+        if (i + 9 <= mask) {
+            for (size_t j = 1; j <= 9; ++j) {
+                int32_t vj = S->tab[i + j];
+                if (vj == -1) {
+                    if (freeslot) { *freeslot = key; S->used++; return; }
+                    S->tab[i + j] = key; S->fill++; S->used++;
+                    goto check_grow;
+                }
+                if (vj == key) return;
+                if (vj == -2 && !freeslot) freeslot = &S->tab[i + j];
+            }
+        }
+        perturb >>= 5;
+        i = (i * 5 + 1 + perturb) & mask;
+    }
+check_grow:
+    if (S->fill * 5 >= S->mask * 3) {
+        size_t minused = (size_t)S->used * 4;
+        size_t ns = 8;
+        while (ns <= minused) ns <<= 1;
+        int32_t *nt = (int32_t *)malloc(ns * sizeof(int32_t));
+        for (size_t k = 0; k < ns; ++k) nt[k] = -1;
+        for (size_t k = 0; k <= (size_t)S->mask; ++k) {
+            if (S->tab[k] >= 0) _ecset_insert_clean(nt, ns - 1, S->tab[k]);
+        }
+        if (S->tab != S->inline_tab) free(S->tab);
+        S->tab = nt; S->mask = (int32_t)(ns - 1); S->fill = S->used;
+    }
+}
+static void _ecset_discard(ECpySet *S, int32_t key) {
+    size_t mask = (size_t)S->mask;
+    size_t h = (size_t)(uint32_t)key;
+    size_t i = h & mask;
+    size_t perturb = h;
+    for (;;) {
+        int32_t v = S->tab[i];
+        if (v == -1) return;
+        if (v == key) { S->tab[i] = -2; S->used--; return; }
+        if (i + 9 <= mask) {
+            for (size_t j = 1; j <= 9; ++j) {
+                int32_t vj = S->tab[i + j];
+                if (vj == -1) return;
+                if (vj == key) { S->tab[i + j] = -2; S->used--; return; }
+            }
+        }
+        perturb >>= 5;
+        i = (i * 5 + 1 + perturb) & mask;
+    }
+}
+
+typedef struct {
+    int32_t ver, c_ver, c_sc, c_pat, c_ar;
+} ESpCache;
+
+static void _ea_collect_m1(const EArena *A, int32_t nid, int32_t min_sz, EIntMap *ec, ESkelMap *tb) {
+    int32_t ar = A->arity[nid];
+    if (ar < 0) return;
+    int32_t fc = A->first_ch[nid];
+    for (int32_t i = 0; i < ar; ++i) {
+        int32_t c = A->ch[fc + i];
+        if (A->arity[c] >= 0) _ea_collect_m1(A, c, min_sz, ec, tb);
+    }
+    if (A->size[nid] >= min_sz) {
+        _eim_add(ec, nid, 1);
+        ESkel sk = _ea_make_skel(A, nid, 4);
+        int32_t si = _esm_get_or_add(tb, &sk);
+        ESkelEntry *e = &tb->ent[si];
+        if (e->n_items < 20) {
+            e->items[e->n_items++] = nid;
+            e->total_cnt++;
+        }
+    }
+}
+
+static void _ea_collect_sp(const EArena *A, int32_t nid, int32_t min_d, ESkelMap *tb) {
+    int32_t ar = A->arity[nid];
+    if (ar <= 0) return;
+    int32_t fc = A->first_ch[nid];
+    for (int32_t i = 0; i < ar; ++i) {
+        int32_t c = A->ch[fc + i];
+        if (A->arity[c] > 0) _ea_collect_sp(A, c, min_d, tb);
+    }
+    int32_t d = A->depth[nid];
+    if (d >= min_d) {
+        ESkel sk = _ea_make_skel(A, nid, 3);
+        int32_t si = _esm_get_or_add(tb, &sk);
+        ESkelEntry *e = &tb->ent[si];
+        if (e->n_items < 16) {
+            e->items[e->n_items] = nid;
+            e->item_d[e->n_items] = d;
+            e->n_items++;
+            e->total_cnt++;
+            e->depth_sum += d;
+        } else if (d > e->item_d[15]) {
+            e->depth_sum += (d - e->item_d[15]);
+            e->items[15] = nid;
+            e->item_d[15] = d;
+        }
+    }
+}
+
+static void _ea_collect_dg(const EArena *A, int32_t nid, ESkelMap *dm) {
+    int32_t pa = A->arity[nid];
+    if (pa <= 0) return;
+    int32_t ph = A->sym[nid];
+    int32_t fc = A->first_ch[nid];
+    for (int32_t i = 0; i < pa; ++i) {
+        int32_t c = A->ch[fc + i];
+        int32_t ca = A->arity[c];
+        if (ca >= 0) {
+            if (pa <= 24 && ca <= 24) {
+                ESkel dk;
+                dk.k[0] = ph; dk.k[1] = pa; dk.k[2] = i + 1; dk.k[3] = A->sym[c]; dk.k[4] = ca; dk.k[5] = 0;
+                int32_t di = _esm_get_or_add(dm, &dk);
+                dm->ent[di].total_cnt++;
+            }
+            if (ca > 0) _ea_collect_dg(A, c, dm);
+        }
+    }
+}
+
+/* Output serialized arena format:
+ *   Returns macro count (>=0) or -1 on error.
+ *   `out_roots[n_trees]` holds compressed root nids in the returned arena.
+ *   `out_macro_meta` has 4 ints per macro: [kind(0=M,1=V), sym_id, pat_nid, arity, occ, net_saved] (6 ints!).
+ *   Caller allocates generous buffers (e.g. out_node_cap >= 262144, out_ch_cap >= 524288). */
+int32_t estitch_arena_compress_c99(
+    const int32_t *in_sym,
+    const int32_t *in_arity,
+    const int32_t *in_first_ch,
+    const int32_t *in_ctag,
+    int32_t in_n_nodes,
+    const int32_t *in_ch,
+    int32_t in_n_ch,
+    const int32_t *in_roots,
+    int32_t n_trees,
+    int32_t n_init_syms,
+    int32_t tuple_type_id,
+    int32_t max_macros,
+    int32_t min_pattern_nodes,
+    int32_t min_occurrences,
+    int32_t max_spine_rounds,
+    int32_t *out_roots,
+    int32_t *out_macro_meta,   /* stride 6: kind, sym, pat_nid, arity, occ, net_saved */
+    int32_t max_out_macros,
+    int32_t *out_sym,
+    int32_t *out_arity,
+    int32_t *out_first_ch,
+    int32_t *out_ctag,
+    int32_t out_node_cap,
+    int32_t *out_ch,
+    int32_t out_ch_cap,
+    int32_t *out_counts        /* [0]=n_nodes, [1]=n_ch, [2]=n_macros */
+) {
+    if (!in_sym || !in_arity || !in_roots || n_trees <= 0 || in_n_nodes <= 0) return -1;
+    EArena A;
+    memset(&A, 0, sizeof(A));
+    A.n_init_syms = n_init_syms;
+    A.next_sym = n_init_syms;
+    A.tuple_type_id = tuple_type_id;
+    _ea_grow_nodes(&A, in_n_nodes * 2 + 1024);
+    _ea_grow_ch(&A, in_n_ch * 2 + 2048);
+
+    int32_t *id_map = (int32_t *)malloc((size_t)in_n_nodes * sizeof(int32_t));
+    int32_t *roots = (int32_t *)malloc((size_t)n_trees * sizeof(int32_t));
+    if (!id_map || !roots || A.oom) {
+        free(id_map); free(roots);
+        free(A.sym); free(A.arity); free(A.first_ch); free(A.size); free(A.depth); free(A.ctag); free(A.hash); free(A.ch); free(A.hc_tab);
+        return -1;
+    }
+    /* Input nodes MUST be post-order (children appear before parent) */
+    for (int32_t i = 0; i < in_n_nodes; ++i) {
+        int32_t ar = in_arity[i];
+        if (ar <= 0) {
+            id_map[i] = _ea_intern(&A, in_sym[i], ar, in_ctag[i], NULL);
+        } else {
+            int32_t sk[64];
+            int32_t *kp = (ar <= 64) ? sk : (int32_t *)malloc((size_t)ar * sizeof(int32_t));
+            int32_t fc = in_first_ch[i];
+            for (int32_t j = 0; j < ar; ++j) kp[j] = id_map[in_ch[fc + j]];
+            id_map[i] = _ea_intern(&A, in_sym[i], ar, 0, kp);
+            if (ar > 64) free(kp);
+        }
+    }
+    for (int32_t ti = 0; ti < n_trees; ++ti) roots[ti] = id_map[in_roots[ti]];
+    free(id_map);
+
+    int32_t n_macros_out = 0;
+
+    /* ---- Stage 1: max_macros (persistent incremental maps for exact Python dict order!) ---- */
+    if (max_macros > 0) {
+        ESkelMap *tree_tb = (ESkelMap *)calloc((size_t)n_trees, sizeof(ESkelMap));
+        EIntMap *tree_ec = (EIntMap *)calloc((size_t)n_trees, sizeof(EIntMap));
+        EIntMap g_ec; _eim_init(&g_ec, 4096);
+        EIntMap g_mc; _eim_init(&g_mc, 1024); /* exact multi_counts insertion order! */
+        ESkelMap g_sk; _esm_init(&g_sk, 1024);
+        for (int32_t ti = 0; ti < n_trees; ++ti) {
+            _eim_init(&tree_ec[ti], 64);
+            _esm_init(&tree_tb[ti], 32);
+            _ea_collect_m1(&A, roots[ti], min_pattern_nodes, &tree_ec[ti], &tree_tb[ti]);
+            for (int32_t i = 0; i < tree_ec[ti].n; ++i) _eim_add(&g_ec, tree_ec[ti].keys[i], tree_ec[ti].vals[i]);
+            for (int32_t i = 0; i < tree_tb[ti].n; ++i) {
+                int32_t gi = _esm_get_or_add(&g_sk, &tree_tb[ti].ent[i].sk);
+                g_sk.ent[gi].total_cnt += tree_tb[ti].ent[i].n_items;
+            }
+        }
+        for (int32_t i = 0; i < g_ec.n; ++i) {
+            if (g_ec.vals[i] >= min_occurrences) _eim_add(&g_mc, g_ec.keys[i], g_ec.vals[i]);
+        }
+        for (int32_t step = 0; step < max_macros && n_macros_out < max_out_macros; ++step) {
+            /* Top-32 exact subterms from multi_counts (stable descending) */
+            int32_t top_e_idx[32]; int32_t top_e_val[32]; int32_t n_te = 0;
+            for (int32_t i = 0; i < g_mc.n; ++i) {
+                int32_t fr = g_mc.vals[i];
+                if (fr < min_occurrences) continue;
+                int32_t pos = n_te;
+                while (pos > 0 && fr > top_e_val[pos - 1]) {
+                    if (pos < 32) { top_e_idx[pos] = top_e_idx[pos - 1]; top_e_val[pos] = top_e_val[pos - 1]; }
+                    pos--;
+                }
+                if (pos < 32) { top_e_idx[pos] = i; top_e_val[pos] = fr; if (n_te < 32) n_te++; }
+            }
+            int32_t best_gain = 0, best_pat = -1, best_ar = 0;
+            int32_t seen_p[512]; int32_t n_sp = 0;
+            for (int32_t i = 0; i < n_te; ++i) {
+                int32_t sub = g_mc.keys[top_e_idx[i]];
+                int32_t fr = top_e_val[i];
+                int32_t pn = A.size[sub];
+                int32_t g = (pn - 1) * fr - pn;
+                if (g > 0) {
+                    int dup = 0;
+                    for (int32_t z = 0; z < n_sp; ++z) if (seen_p[z] == sub) { dup = 1; break; }
+                    if (!dup) {
+                        if (n_sp < 512) seen_p[n_sp++] = sub;
+                        if (g > best_gain) { best_gain = g; best_pat = sub; best_ar = 0; }
+                    }
+                }
+            }
+            /* Top-22 skeletons descending (stable) */
+            int32_t top_s_idx[22]; int32_t top_s_val[22]; int32_t n_ts = 0;
+            for (int32_t i = 0; i < g_sk.n; ++i) {
+                int32_t sc = g_sk.ent[i].total_cnt;
+                if (sc < min_occurrences) continue;
+                int32_t pos = n_ts;
+                while (pos > 0 && sc > top_s_val[pos - 1]) {
+                    if (pos < 22) { top_s_idx[pos] = top_s_idx[pos - 1]; top_s_val[pos] = top_s_val[pos - 1]; }
+                    pos--;
+                }
+                if (pos < 22) { top_s_idx[pos] = i; top_s_val[pos] = sc; if (n_ts < 22) n_ts++; }
+            }
+            for (int32_t si = 0; si < n_ts; ++si) {
+                ESkel target_sk = g_sk.ent[top_s_idx[si]].sk;
+                int32_t b_items[20]; int32_t nb = 0;
+                for (int32_t ti = 0; ti < n_trees && nb < 20; ++ti) {
+                    int32_t fi = _esm_find(&tree_tb[ti], &target_sk);
+                    if (fi >= 0) {
+                        ESkelEntry *te = &tree_tb[ti].ent[fi];
+                        for (int32_t q = 0; q < te->n_items && nb < 20; ++q) b_items[nb++] = te->items[q];
+                    }
+                }
+                if (nb < min_occurrences) continue;
+                int32_t rlim = nb < 3 ? nb : 3;
+                int32_t sk_seen[64]; int32_t n_ss = 0;
+                for (int32_t i = 0; i < rlim; ++i) {
+                    int32_t jend = (i + 5 < nb) ? (i + 5) : nb;
+                    for (int32_t j = i + 1; j < jend; ++j) {
+                        if (b_items[i] == b_items[j]) continue;
+                        EAUCtx ctx; ctx.n_vars = 0;
+                        int32_t pat = _ea_lgg(&A, b_items[i], b_items[j], &ctx);
+                        if (pat < 0 || A.arity[pat] < 0) continue;
+                        int dup = 0;
+                        for (int32_t z = 0; z < n_ss; ++z) if (sk_seen[z] == pat) { dup = 1; break; }
+                        if (dup) continue;
+                        int32_t ar = ctx.n_vars;
+                        int32_t pn = A.size[pat];
+                        int32_t max_ar = (pn - 2 > 8) ? (pn - 2) : 8;
+                        if (pn < min_pattern_nodes || ar > max_ar || ar > 255) continue;
+                        int32_t non_hole = pn - ar;
+                        int32_t hits = 0;
+                        int32_t env[256];
+                        for (int32_t q = 0; q < nb; ++q) {
+                            if (q == i || q == j) { hits++; continue; }
+                            for (int32_t e = 0; e < ar; ++e) env[e] = -1;
+                            if (_ea_match(&A, pat, b_items[q], env, ar)) hits++;
+                        }
+                        if (hits < min_occurrences) continue;
+                        int32_t pd = A.depth[pat];
+                        int32_t dm = (pd - 1 > 1) ? (pd - 1) : 1;
+                        int32_t g = ((non_hole - 1) * hits - pn) * dm;
+                        if (g > 0) {
+                            if (n_ss < 64) sk_seen[n_ss++] = pat;
+                            int gdup = 0;
+                            for (int32_t z = 0; z < n_sp; ++z) if (seen_p[z] == pat) { gdup = 1; break; }
+                            if (!gdup) {
+                                if (n_sp < 512) seen_p[n_sp++] = pat;
+                                if (g > best_gain) { best_gain = g; best_pat = pat; best_ar = ar; }
+                            }
+                        }
+                    }
+                }
+            }
+            if (best_pat < 0) break;
+
+            int32_t m_sym = A.next_sym++;
+            int32_t total_hits = 0, delta_sz = 0;
+            int32_t *new_r = (int32_t *)malloc((size_t)n_trees * sizeof(int32_t));
+            uint8_t *chg = (uint8_t *)calloc((size_t)n_trees, sizeof(uint8_t));
+            for (int32_t ti = 0; ti < n_trees; ++ti) {
+                int32_t h = 0;
+                int32_t rw = _ea_rewrite(&A, roots[ti], best_pat, m_sym, best_ar, &h);
+                new_r[ti] = rw;
+                if (h > 0) {
+                    chg[ti] = 1;
+                    total_hits += h;
+                    delta_sz += (A.size[rw] - A.size[roots[ti]]);
+                }
+            }
+            if (total_hits < min_occurrences || (-delta_sz) <= 0) {
+                A.next_sym--;
+                free(new_r); free(chg);
+                break;
+            }
+            for (int32_t ti = 0; ti < n_trees; ++ti) {
+                if (!chg[ti]) continue;
+                /* Remove old tree contributions incrementally */
+                for (int32_t i = 0; i < tree_ec[ti].n; ++i) {
+                    int32_t kk = tree_ec[ti].keys[i], vv = tree_ec[ti].vals[i];
+                    _eim_add(&g_ec, kk, -vv);
+                    /* Look up updated count in g_ec */
+                    uint32_t mm = (uint32_t)(g_ec.tcap - 1);
+                    uint32_t sl = (uint32_t)(_ea_mix64((uint32_t)kk) >> 32) & mm;
+                    int32_t nv = 0;
+                    while (g_ec.tab[sl] >= 0) {
+                        int32_t ix = g_ec.tab[sl];
+                        if (g_ec.keys[ix] == kk && g_ec.vals[ix] > 0) { nv = g_ec.vals[ix]; break; }
+                        sl = (sl + 1U) & mm;
+                    }
+                    uint32_t m2 = (uint32_t)(g_mc.tcap - 1);
+                    uint32_t s2 = (uint32_t)(_ea_mix64((uint32_t)kk) >> 32) & m2;
+                    while (g_mc.tab[s2] >= 0) {
+                        int32_t ix = g_mc.tab[s2];
+                        if (g_mc.keys[ix] == kk && g_mc.vals[ix] > 0) {
+                            g_mc.vals[ix] = (nv >= min_occurrences) ? nv : 0;
+                            break;
+                        }
+                        s2 = (s2 + 1U) & m2;
+                    }
+                }
+                for (int32_t i = 0; i < tree_tb[ti].n; ++i) {
+                    int32_t gi = _esm_find(&g_sk, &tree_tb[ti].ent[i].sk);
+                    if (gi >= 0) {
+                        g_sk.ent[gi].total_cnt -= tree_tb[ti].ent[i].n_items;
+                        if (g_sk.ent[gi].total_cnt <= 0) g_sk.ent[gi].total_cnt = -1;
+                    }
+                }
+                roots[ti] = new_r[ti];
+                _eim_free(&tree_ec[ti]); _esm_free(&tree_tb[ti]);
+                _eim_init(&tree_ec[ti], 64); _esm_init(&tree_tb[ti], 32);
+                _ea_collect_m1(&A, roots[ti], min_pattern_nodes, &tree_ec[ti], &tree_tb[ti]);
+                for (int32_t i = 0; i < tree_ec[ti].n; ++i) {
+                    int32_t kk = tree_ec[ti].keys[i], vv = tree_ec[ti].vals[i];
+                    _eim_add(&g_ec, kk, vv);
+                    uint32_t mm = (uint32_t)(g_ec.tcap - 1);
+                    uint32_t sl = (uint32_t)(_ea_mix64((uint32_t)kk) >> 32) & mm;
+                    int32_t nv = 0;
+                    while (g_ec.tab[sl] >= 0) {
+                        int32_t ix = g_ec.tab[sl];
+                        if (g_ec.keys[ix] == kk && g_ec.vals[ix] > 0) { nv = g_ec.vals[ix]; break; }
+                        sl = (sl + 1U) & mm;
+                    }
+                    if (nv >= min_occurrences) {
+                        /* Update in-place if present, else append */
+                        uint32_t m2 = (uint32_t)(g_mc.tcap - 1);
+                        uint32_t s2 = (uint32_t)(_ea_mix64((uint32_t)kk) >> 32) & m2;
+                        int upd = 0;
+                        while (g_mc.tab[s2] >= 0) {
+                            int32_t ix = g_mc.tab[s2];
+                            if (g_mc.keys[ix] == kk && g_mc.vals[ix] > 0) { g_mc.vals[ix] = nv; upd = 1; break; }
+                            s2 = (s2 + 1U) & m2;
+                        }
+                        if (!upd) _eim_add(&g_mc, kk, nv);
+                    }
+                }
+                for (int32_t i = 0; i < tree_tb[ti].n; ++i) {
+                    int32_t gi = _esm_get_or_add(&g_sk, &tree_tb[ti].ent[i].sk);
+                    g_sk.ent[gi].total_cnt += tree_tb[ti].ent[i].n_items;
+                }
+            }
+            free(new_r); free(chg);
+            int32_t *mm = out_macro_meta + (size_t)n_macros_out * 6;
+            mm[0] = 0; mm[1] = m_sym; mm[2] = best_pat; mm[3] = best_ar; mm[4] = total_hits; mm[5] = -delta_sz;
+            n_macros_out++;
+        }
+        _eim_free(&g_ec); _eim_free(&g_mc); _esm_free(&g_sk);
+        for (int32_t ti = 0; ti < n_trees; ++ti) { _eim_free(&tree_ec[ti]); _esm_free(&tree_tb[ti]); }
+        free(tree_ec); free(tree_tb);
+    }
+
+    /* ---- Stage 2: Vertical-spine anti-unification (`min_depth=3`, persistent map + skel_best cache!) ---- */
+    if (max_spine_rounds > 0) {
+        ESkelMap *sp_tb = (ESkelMap *)calloc((size_t)n_trees, sizeof(ESkelMap));
+        ESkelMap g_sp; _esm_init(&g_sp, 1024);
+        int32_t sp_cap = 1024;
+        ECpySet *sp_sets = (ECpySet *)malloc((size_t)sp_cap * sizeof(ECpySet));
+        ESpCache *sp_cache = (ESpCache *)calloc((size_t)sp_cap, sizeof(ESpCache));
+        int32_t sp_inited = 0;
+        #define ENSURE_SP_META(gi) do { \
+            if ((gi) >= sp_cap) { \
+                int32_t oldc = sp_cap; \
+                while (sp_cap <= (gi)) sp_cap *= 2; \
+                sp_sets = (ECpySet *)realloc(sp_sets, (size_t)sp_cap * sizeof(ECpySet)); \
+                sp_cache = (ESpCache *)realloc(sp_cache, (size_t)sp_cap * sizeof(ESpCache)); \
+                for (int32_t _k = 0; _k < sp_inited; ++_k) { \
+                    if (sp_sets[_k].mask == 7) sp_sets[_k].tab = sp_sets[_k].inline_tab; \
+                } \
+                memset(sp_cache + oldc, 0, (size_t)(sp_cap - oldc) * sizeof(ESpCache)); \
+            } \
+            while (sp_inited <= (gi)) { \
+                _ecset_init(&sp_sets[sp_inited]); \
+                sp_cache[sp_inited].ver = 0; sp_cache[sp_inited].c_ver = -1; sp_cache[sp_inited].c_pat = -1; \
+                sp_inited++; \
+            } \
+        } while (0)
+        for (int32_t ti = 0; ti < n_trees; ++ti) {
+            _esm_init(&sp_tb[ti], 32);
+            _ea_collect_sp(&A, roots[ti], 3, &sp_tb[ti]);
+            for (int32_t i = 0; i < sp_tb[ti].n; ++i) {
+                int32_t gi = _esm_get_or_add(&g_sp, &sp_tb[ti].ent[i].sk);
+                ENSURE_SP_META(gi);
+                _ecset_add(&sp_sets[gi], ti);
+                g_sp.ent[gi].total_cnt += sp_tb[ti].ent[i].n_items;
+                g_sp.ent[gi].depth_sum += sp_tb[ti].ent[i].depth_sum;
+            }
+        }
+        for (int32_t rnd = 0; rnd < max_spine_rounds && n_macros_out < max_out_macros; ++rnd) {
+            int32_t top_idx[24]; int64_t top_key[24]; int32_t n_top = 0;
+            for (int32_t i = 0; i < g_sp.n; ++i) {
+                int32_t cnt = g_sp.ent[i].total_cnt;
+                if (cnt < 2) continue;
+                int32_t mc = cnt < 28 ? cnt : 28;
+                int64_t kv = (int64_t)g_sp.ent[i].depth_sum * (int64_t)mc;
+                int32_t pos = n_top;
+                while (pos > 0 && kv > top_key[pos - 1]) {
+                    if (pos < 24) { top_idx[pos] = top_idx[pos - 1]; top_key[pos] = top_key[pos - 1]; }
+                    pos--;
+                }
+                if (pos < 24) { top_idx[pos] = i; top_key[pos] = kv; if (n_top < 24) n_top++; }
+            }
+            int32_t best_sc = 0, best_pat = -1, best_ar = 0;
+            for (int32_t si = 0; si < n_top; ++si) {
+                int32_t gi = top_idx[si];
+                ESpCache *cc = &sp_cache[gi];
+                if (cc->c_ver == cc->ver) {
+                    if (cc->c_pat >= 0 && cc->c_sc > best_sc) {
+                        best_sc = cc->c_sc; best_pat = cc->c_pat; best_ar = cc->c_ar;
+                    }
+                    continue;
+                }
+                ESkel target_sk = g_sp.ent[gi].sk;
+                int32_t b_id[28]; int32_t b_d[28]; int32_t nb = 0;
+                ECpySet *cs = &sp_sets[gi];
+                for (int32_t slot = 0; slot <= cs->mask; ++slot) {
+                    int32_t ti = cs->tab[slot];
+                    if (ti < 0) continue;
+                    int32_t found = _esm_find(&sp_tb[ti], &target_sk);
+                    if (found < 0) continue;
+                    ESkelEntry *te = &sp_tb[ti].ent[found];
+                    for (int32_t q = 0; q < te->n_items; ++q) {
+                        int32_t dd = te->item_d[q], nd = te->items[q];
+                        int32_t pos = nb;
+                        while (pos > 0 && dd > b_d[pos - 1]) {
+                            if (pos < 28) { b_id[pos] = b_id[pos - 1]; b_d[pos] = b_d[pos - 1]; }
+                            pos--;
+                        }
+                        if (pos < 28) { b_id[pos] = nd; b_d[pos] = dd; if (nb < 28) nb++; }
+                    }
+                }
+                int32_t rlim = nb > 4 ? 4 : nb;
+                int32_t sk_best_sc = 0, sk_pat = -1, sk_ar = 0;
+                int32_t seen_v[64]; int32_t n_sv = 0;
+                for (int32_t i = 0; i < rlim; ++i) {
+                    int32_t jend = (i + 6 < nb) ? (i + 6) : nb;
+                    for (int32_t j = i + 1; j < jend; ++j) {
+                        if (b_id[i] == b_id[j]) continue;
+                        EAUCtx ctx; ctx.n_vars = 0;
+                        int32_t pat = _ea_lgg(&A, b_id[i], b_id[j], &ctx);
+                        if (pat < 0 || A.arity[pat] < 0) continue;
+                        int dup = 0;
+                        for (int32_t z = 0; z < n_sv; ++z) if (seen_v[z] == pat) { dup = 1; break; }
+                        if (dup) continue;
+                        if (n_sv < 64) seen_v[n_sv++] = pat;
+                        int32_t pd = A.depth[pat];
+                        int32_t ar = ctx.n_vars;
+                        int32_t pn = A.size[pat];
+                        int32_t non_hole = pn - ar;
+                        if (pd < 2 || (pd == 2 && non_hole < 3) || non_hole < 2 || ar > 255) continue;
+                        if ((non_hole - 1) * nb - pn <= 0) continue;
+                        int32_t w_pd = (pd * pd) * non_hole;
+                        if (w_pd * nb <= sk_best_sc) continue;
+                        int32_t mh1 = pn / (non_hole - 1) + 1;
+                        int32_t mh2 = sk_best_sc / w_pd + 1;
+                        int32_t min_h = 2;
+                        if (mh1 > min_h) min_h = mh1;
+                        if (mh2 > min_h) min_h = mh2;
+                        int32_t hits = 2, rem = nb - 2;
+                        int32_t env[256];
+                        for (int32_t q = 0; q < nb; ++q) {
+                            if (q == i || q == j) continue;
+                            if (hits + rem < min_h) break;
+                            rem--;
+                            for (int32_t e = 0; e < ar; ++e) env[e] = -1;
+                            if (_ea_match(&A, pat, b_id[q], env, ar)) hits++;
+                        }
+                        if (hits < min_h) continue;
+                        int32_t sc = w_pd * hits;
+                        if (sc > sk_best_sc) { sk_best_sc = sc; sk_pat = pat; sk_ar = ar; }
+                    }
+                }
+                cc->c_ver = cc->ver; cc->c_sc = sk_best_sc; cc->c_pat = sk_pat; cc->c_ar = sk_ar;
+                if (sk_pat >= 0 && sk_best_sc > best_sc) {
+                    best_sc = sk_best_sc; best_pat = sk_pat; best_ar = sk_ar;
+                }
+            }
+            if (best_pat < 0) break;
+            int32_t m_sym = A.next_sym++;
+            int32_t total_hits = 0, delta_sz = 0;
+            int32_t *new_r = (int32_t *)malloc((size_t)n_trees * sizeof(int32_t));
+            uint8_t *chg = (uint8_t *)calloc((size_t)n_trees, sizeof(uint8_t));
+            for (int32_t ti = 0; ti < n_trees; ++ti) {
+                int32_t h = 0;
+                int32_t rw = _ea_rewrite(&A, roots[ti], best_pat, m_sym, best_ar, &h);
+                new_r[ti] = rw;
+                if (h > 0) { chg[ti] = 1; total_hits += h; delta_sz += (A.size[rw] - A.size[roots[ti]]); }
+            }
+            if (total_hits < 2) {
+                A.next_sym--; free(new_r); free(chg); break;
+            }
+            for (int32_t ti = 0; ti < n_trees; ++ti) {
+                if (!chg[ti]) continue;
+                for (int32_t i = 0; i < sp_tb[ti].n; ++i) {
+                    int32_t gi = _esm_find(&g_sp, &sp_tb[ti].ent[i].sk);
+                    if (gi >= 0) {
+                        _ecset_discard(&sp_sets[gi], ti);
+                        sp_cache[gi].ver++;
+                        g_sp.ent[gi].total_cnt -= sp_tb[ti].ent[i].n_items;
+                        g_sp.ent[gi].depth_sum -= sp_tb[ti].ent[i].depth_sum;
+                        if (sp_sets[gi].used == 0) g_sp.ent[gi].total_cnt = -1;
+                    }
+                }
+                roots[ti] = new_r[ti];
+                _esm_free(&sp_tb[ti]);
+                _esm_init(&sp_tb[ti], 32);
+                _ea_collect_sp(&A, roots[ti], 3, &sp_tb[ti]);
+                for (int32_t i = 0; i < sp_tb[ti].n; ++i) {
+                    int32_t gi = _esm_get_or_add(&g_sp, &sp_tb[ti].ent[i].sk);
+                    ENSURE_SP_META(gi);
+                    _ecset_add(&sp_sets[gi], ti);
+                    sp_cache[gi].ver++;
+                    g_sp.ent[gi].total_cnt += sp_tb[ti].ent[i].n_items;
+                    g_sp.ent[gi].depth_sum += sp_tb[ti].ent[i].depth_sum;
+                }
+            }
+            free(new_r); free(chg);
+            int32_t *mm = out_macro_meta + (size_t)n_macros_out * 6;
+            mm[0] = 1; mm[1] = m_sym; mm[2] = best_pat; mm[3] = best_ar; mm[4] = total_hits; mm[5] = -delta_sz;
+            n_macros_out++;
+        }
+        #undef ENSURE_SP_META
+        for (int32_t k = 0; k < sp_inited; ++k) _ecset_free(&sp_sets[k]);
+        free(sp_sets); free(sp_cache);
+        _esm_free(&g_sp);
+        for (int32_t ti = 0; ti < n_trees; ++ti) _esm_free(&sp_tb[ti]);
+        free(sp_tb);
+
+        /* ---- Stage 3: TreeRePair vertical digram folding (persistent map!) ---- */
+        int32_t tr_rounds = max_spine_rounds < 64 ? max_spine_rounds : 64;
+        ESkelMap *dg_tb = (ESkelMap *)calloc((size_t)n_trees, sizeof(ESkelMap));
+        ESkelMap g_dg; _esm_init(&g_dg, 1024);
+        for (int32_t ti = 0; ti < n_trees; ++ti) {
+            _esm_init(&dg_tb[ti], 32);
+            _ea_collect_dg(&A, roots[ti], &dg_tb[ti]);
+            for (int32_t i = 0; i < dg_tb[ti].n; ++i) {
+                int32_t gi = _esm_get_or_add(&g_dg, &dg_tb[ti].ent[i].sk);
+                g_dg.ent[gi].total_cnt += dg_tb[ti].ent[i].total_cnt;
+            }
+        }
+        for (int32_t r = 0; r < tr_rounds && n_macros_out < max_out_macros; ++r) {
+            int32_t best_gain = 0, best_gi = -1;
+            for (int32_t i = 0; i < g_dg.n; ++i) {
+                int32_t fr = g_dg.ent[i].total_cnt;
+                if (fr < 5) continue;
+                ESkel *dk = &g_dg.ent[i].sk;
+                int32_t pn = dk->k[1] + dk->k[4] + 1;
+                int32_t thr = (pn + 2 > 5) ? (pn + 2) : 5;
+                int32_t g = fr - pn;
+                if (fr >= thr && g > best_gain) { best_gain = g; best_gi = i; }
+            }
+            if (best_gi < 0) break;
+            ESkel bdk = g_dg.ent[best_gi].sk;
+            int32_t ph = bdk.k[0], pa = bdk.k[1], ci = bdk.k[2] - 1, ch = bdk.k[3], ca = bdk.k[4];
+            int32_t m_sym = A.next_sym++;
+            int32_t dhits = 0, delta_sz = 0;
+            int32_t *new_r = (int32_t *)malloc((size_t)n_trees * sizeof(int32_t));
+            uint8_t *chg = (uint8_t *)calloc((size_t)n_trees, sizeof(uint8_t));
+            for (int32_t ti = 0; ti < n_trees; ++ti) {
+                int32_t h = 0;
+                int32_t rw = _ea_rewrite_dg(&A, roots[ti], ph, pa, ci, ch, ca, m_sym, &h);
+                new_r[ti] = rw;
+                if (h > 0) { chg[ti] = 1; dhits += h; delta_sz += (A.size[rw] - A.size[roots[ti]]); }
+            }
+            if (dhits <= pa + ca + 2) {
+                A.next_sym--; free(new_r); free(chg); break;
+            }
+            int32_t p_args[32], c_args[32];
+            int32_t hi = 0;
+            for (int32_t i = 0; i < pa; ++i) {
+                if (i == ci) {
+                    for (int32_t j = 0; j < ca; ++j) c_args[j] = _ea_intern(&A, hi + j, -3, 0, NULL);
+                    p_args[i] = _ea_intern(&A, ch, ca, 0, c_args);
+                    hi += ca;
+                } else {
+                    p_args[i] = _ea_intern(&A, hi, -3, 0, NULL);
+                    hi += 1;
+                }
+            }
+            int32_t pat_dg = _ea_intern(&A, ph, pa, 0, p_args);
+            for (int32_t ti = 0; ti < n_trees; ++ti) {
+                if (!chg[ti]) continue;
+                for (int32_t i = 0; i < dg_tb[ti].n; ++i) {
+                    int32_t gi = _esm_find(&g_dg, &dg_tb[ti].ent[i].sk);
+                    if (gi >= 0) {
+                        g_dg.ent[gi].total_cnt -= dg_tb[ti].ent[i].total_cnt;
+                        if (g_dg.ent[gi].total_cnt <= 0) g_dg.ent[gi].total_cnt = -1;
+                    }
+                }
+                roots[ti] = new_r[ti];
+                _esm_free(&dg_tb[ti]);
+                _esm_init(&dg_tb[ti], 32);
+                _ea_collect_dg(&A, roots[ti], &dg_tb[ti]);
+                for (int32_t i = 0; i < dg_tb[ti].n; ++i) {
+                    int32_t gi = _esm_get_or_add(&g_dg, &dg_tb[ti].ent[i].sk);
+                    g_dg.ent[gi].total_cnt += dg_tb[ti].ent[i].total_cnt;
+                }
+            }
+            free(new_r); free(chg);
+            int32_t *mm = out_macro_meta + (size_t)n_macros_out * 6;
+            mm[0] = 1; mm[1] = m_sym; mm[2] = pat_dg; mm[3] = hi; mm[4] = dhits; mm[5] = -delta_sz;
+            n_macros_out++;
+        }
+        _esm_free(&g_dg);
+        for (int32_t ti = 0; ti < n_trees; ++ti) _esm_free(&dg_tb[ti]);
+        free(dg_tb);
+    }
+
+    int32_t rc = -1;
+    if (!A.oom && A.n_nodes <= out_node_cap && A.n_ch <= out_ch_cap) {
+        memcpy(out_roots, roots, (size_t)n_trees * sizeof(int32_t));
+        memcpy(out_sym, A.sym, (size_t)A.n_nodes * sizeof(int32_t));
+        memcpy(out_arity, A.arity, (size_t)A.n_nodes * sizeof(int32_t));
+        memcpy(out_first_ch, A.first_ch, (size_t)A.n_nodes * sizeof(int32_t));
+        memcpy(out_ctag, A.ctag, (size_t)A.n_nodes * sizeof(int32_t));
+        if (A.n_ch > 0) memcpy(out_ch, A.ch, (size_t)A.n_ch * sizeof(int32_t));
+        out_counts[0] = A.n_nodes;
+        out_counts[1] = A.n_ch;
+        out_counts[2] = n_macros_out;
+        rc = n_macros_out;
+    }
+    free(roots);
+    free(A.sym); free(A.arity); free(A.first_ch); free(A.size); free(A.depth); free(A.ctag); free(A.hash); free(A.ch); free(A.hc_tab);
+    return rc;
+}
+
 

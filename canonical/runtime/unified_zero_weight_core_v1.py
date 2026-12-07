@@ -993,6 +993,91 @@ def estitch_compress_corpus(
     )
     mdl_before = _term_mdl_bits(current)
 
+    # Phase AT1a: C99 hash-consed flat term arena fast path (bit-exact S1+S2+S3 parity).
+    _c99_used = False
+    _c99_res = None
+    if n_trees > 0:
+        try:
+            from canonical.runtime._zw_accel import estitch_arena_compress_fast
+            _c99_res = estitch_arena_compress_fast(
+                current,
+                max_macros=max_macros,
+                min_pattern_nodes=min_pattern_nodes,
+                min_occurrences=min_occurrences,
+                max_spine_rounds=max_spine_rounds,
+            )
+        except Exception:
+            _c99_res = None
+    if _c99_res is not None:
+        current, _m_tuples, macro_map = _c99_res
+        total_before = sum(term_size(t) for t in terms)
+        learned: List[LearnedMacro] = [
+            LearnedMacro(
+                name=_mn,
+                pattern=_mp,
+                arity=_mar,
+                occurrences=_mocc,
+                pattern_nodes=term_size(_mp),
+                net_nodes_saved=_msav,
+                digest=hashlib.sha256(repr(_mp).encode("utf-8")).hexdigest()[:16],
+            )
+            for (_mn, _mp, _mar, _mocc, _msav) in _m_tuples
+        ]
+        # Verify 100% bit-for-bit lossless reconstruction on every compressed term
+        _rt_ok = True
+        for orig, comp in zip(terms, current):
+            if expand_term(comp, macro_map) != orig:
+                _rt_ok = False
+                break
+        if _rt_ok:
+            _c99_used = True
+        else:
+            current = list(terms)
+
+    if _c99_used:
+        total_after = sum(term_size(t) for t in current)
+        dict_nodes = sum(term_size(m.pattern) for m in learned)
+        spine_dict_nodes = sum(term_size(p) for k, p in macro_map.items() if k.startswith("@V"))
+        true_mdl_nodes = total_after + dict_nodes + spine_dict_nodes
+        true_mdl_ratio = total_before / true_mdl_nodes if true_mdl_nodes > 0 else 1.0
+        lib_nodes = sum(term_size(p) for p in macro_map.values())
+        mdl_after = _term_mdl_bits(current, macro_map)
+        mean_depth_after = (
+            sum(term_depth(t) for t in current) / len(current) if current else 0.0
+        )
+        depth_k = (
+            mean_depth_before / mean_depth_after if mean_depth_after > 0 else 1.0
+        )
+        node_ratio = total_before / total_after if total_after > 0 else 1.0
+        mdl_ratio = mdl_before / mdl_after if mdl_after > 0 else 1.0
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        return current, CompressionReport(
+            corpus_size=len(terms),
+            total_nodes_before=total_before,
+            total_nodes_after=total_after,
+            mean_depth_before=round(mean_depth_before, 3),
+            mean_depth_after=round(mean_depth_after, 3),
+            depth_collapse_k=round(depth_k, 3),
+            node_compression_ratio=round(node_ratio, 3),
+            macros_learned=learned,
+            dictionary_nodes=dict_nodes,
+            spine_dictionary_nodes=spine_dict_nodes,
+            true_mdl_nodes_after=true_mdl_nodes,
+            true_mdl_compression_ratio=round(true_mdl_ratio, 3),
+            elapsed_ms=round(elapsed_ms, 2),
+            raw_ast_nodes_before=total_before,
+            raw_ast_nodes_after=total_after,
+            raw_ast_mean_depth_before=round(mean_depth_before, 3),
+            raw_ast_mean_depth_after=round(mean_depth_after, 3),
+            raw_ast_depth_collapse_k=round(depth_k, 3),
+            raw_ast_node_compression_ratio=round(node_ratio, 3),
+            library_definition_nodes=lib_nodes,
+            mdl_bits_before=mdl_before,
+            mdl_bits_after=mdl_after,
+            mdl_compression_ratio=round(mdl_ratio, 3),
+            metric_mode="direct_term_and_mdl",
+        )
+
     size_map: Dict[Term, int] = {}
     tree_sizes: List[int] = [0] * n_trees
     tree_counts: List[Counter[Term]] = []
@@ -5906,6 +5991,136 @@ class UnifiedZeroWeightCoreV1:
 
         return _bm(text, patterns)
 
+    # ---- Phase AT facades (AT1b–AT4; 0 neural weights, $0.00, 0 re.* calls) ----
+
+    @staticmethod
+    def superposition_evaluate_pool(
+        initial_state: Any,
+        programs: Sequence[Sequence[str]],
+        step_fn: Callable[[Any, str], Any],
+    ) -> Dict[str, Any]:
+        """Phase AT1b: HVM3/HVM4 superposition-sharing prefix deduplication via C99."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import SuperpositionPrefixEvaluator
+
+        return SuperpositionPrefixEvaluator().evaluate_pool(initial_state, programs, step_fn)
+
+    @staticmethod
+    def arise_def_use_slice(
+        source: str,
+        target_lines: Sequence[int],
+        *,
+        max_hops: int = 3,
+        direction: str = "both",
+    ) -> Dict[str, Any]:
+        """Phase AT2: ARISE intra-procedural statement-level def-use data-flow slice."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import arise_def_use_slice as _sl
+
+        return _sl(source, target_lines, max_hops=max_hops, direction=direction)
+
+    @staticmethod
+    def build_add_synthesizer(*, max_templates: int = 256) -> Any:
+        """Phase AT2: Unified novel `ADD` synthesizer (angelic OE + reverse tomography + demand + ARISE + LZ78)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import UnifiedAddSynthesizer
+
+        return UnifiedAddSynthesizer(max_templates=max_templates)
+
+    @staticmethod
+    def evaluate_add_sha_split(
+        corpus_path: str = "canonical/corpus/real_fix_commits_20261116_V1.json",
+        *,
+        train_frac: float = 0.70,
+        top_k: int = 20,
+        mode: str = "sha_split",
+        max_eval: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Phase AT2: Non-circular SHA-disjoint / repo-disjoint unconditional ADD benchmark."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_add_benchmark_sha_split as _ev
+
+        return _ev(corpus_path, train_frac=train_frac, top_k=top_k, mode=mode, max_eval=max_eval)
+
+    def azr_three_mode_warmup(
+        self,
+        source: str,
+        test_snippets: Sequence[str],
+        *,
+        sample_inputs: Sequence[Tuple[str, Tuple[Any, ...]]] = (),
+        max_bugs: int = 4,
+    ) -> Dict[str, Any]:
+        """Phase AT2: 3-mode AZR (deduction/abduction/induction) + GRASP/STAIR SSR warmup."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import azr_three_mode_ssr_warmup as _az
+
+        return _az(self, source, test_snippets, sample_inputs=sample_inputs, max_bugs=max_bugs)
+
+    @staticmethod
+    def build_dwn_lut6_classifier(*, n_luts_per_class: int = 32, therm_bits: int = 6, seed: int = 17) -> Any:
+        """Phase AT3: 0-FLOP weightless DWN LUT-6 classifier backed by C99."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import DWNLut6Classifier
+
+        return DWNLut6Classifier(n_luts_per_class=n_luts_per_class, therm_bits=therm_bits, seed=seed)
+
+    @staticmethod
+    def build_lz78_predictor(*, vocab_size: int = 256, gamma: float = 0.5) -> Any:
+        """Phase AT3: Incremental LZ78 universal SPA predictor backed by C99."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import LZ78UniversalPredictor
+
+        return LZ78UniversalPredictor(vocab_size=vocab_size, gamma=gamma)
+
+    @staticmethod
+    def build_graph_tsetlin_ast(*, n_clauses_per_class: int = 24, threshold_t: int = 12, seed: int = 42) -> Any:
+        """Phase AT3: Dormant `semantic_fm_jit_organ_v1.GraphTsetlinMachine` over Python AST graphs."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import GraphTsetlinASTClassifier
+
+        return GraphTsetlinASTClassifier(n_clauses_per_class=n_clauses_per_class, threshold_t=threshold_t, seed=seed)
+
+    @staticmethod
+    def ctw_score_c99(train: Sequence[int], test: Sequence[int], vocab_size: int, max_depth: int = 6) -> Dict[str, Any]:
+        """Phase AT3: Context Tree Weighting bits via `_core_fast.c::ctw_score_u32`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ctw_score_c99 as _fn
+
+        return _fn(train, test, vocab_size, max_depth=max_depth)
+
+    @staticmethod
+    def ppm_cmix_bits_c99(data: bytes, eval_start: int = 0, max_order: int = 5, table_bits: int = 16) -> Dict[str, Any]:
+        """Phase AT3: PPM byte compression bits via `_core_fast.c::ppm_cmix_bits_u8`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ppm_cmix_bits_c99 as _fn
+
+        return _fn(data, eval_start=eval_start, max_order=max_order, table_bits=table_bits)
+
+    @staticmethod
+    def hdc_hamming_batch_c99(query_words: Sequence[int], bank_words: Sequence[Sequence[int]], n_words: int) -> Dict[str, Any]:
+        """Phase AT3: Hypervector Hamming similarities via `_core_fast.c::hdc_hamming_batch_u64`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import hdc_hamming_batch_c99 as _fn
+
+        return _fn(query_words, bank_words, n_words)
+
+    @staticmethod
+    def build_axiom_bmr_learner(*, dim: int, spawn_dist2: float = 4.0) -> Any:
+        """Phase AT4: Zero-backprop online expanding mixture + exact Bayesian Model Reduction."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import AxiomBMRMixtureLearner
+
+        return AxiomBMRMixtureLearner(dim=dim, spawn_dist2=spawn_dist2)
+
+    @staticmethod
+    def build_polyskill_registry() -> Any:
+        """Phase AT4: PolySkill abstract domain-interface GUI skill compiler."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import PolySkillInterfaceRegistry
+
+        return PolySkillInterfaceRegistry()
+
+    @staticmethod
+    def hindsight_counterfactual_probe(memories: Sequence[Any], eval_fn: Callable[[List[Any]], float], *, eps: float = 1e-6) -> Dict[str, Any]:
+        """Phase AT4: Hindsight Memory-PRM single-deletion counterfactual memory probe."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import HindsightCounterfactualMemoryProbe
+
+        return HindsightCounterfactualMemoryProbe().probe_and_prune(memories, eval_fn, eps=eps)
+
+    @staticmethod
+    def parse_refusal_specification(refusal_text: str, **kwargs: Any) -> Dict[str, Any]:
+        """Phase AT4: Activate dormant `a_refusal_is_a_specification_v1` CLI refusal parser/repair."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import parse_and_repair_refusal_spec as _fn
+
+        return _fn(refusal_text, **kwargs)
+
     @staticmethod
     def rgb_frame_to_lifted_grid(
         rgb_frame: Sequence[Sequence[Sequence[int]]],
@@ -10546,9 +10761,20 @@ class UnifiedFutamuraAccelerationBridge:
         if donor_prior is not None:
             prior = donor_prior
         else:
-            prior = ASTInfiniGramPrior()
-            # Index reasonable-size source set fast (also mines donor guards from large files!)
-            prior.index_python_sources([src for fn, src in files.items() if fn.endswith(".py")])
+            _py_srcs = [src for fn, src in sorted(files.items()) if fn.endswith(".py")]
+            _pkey = hashlib.sha256("\0".join(_py_srcs).encode("utf-8", errors="replace")).hexdigest()[:24]
+            _pcache = getattr(UnifiedZeroWeightCoreV1, "_AT_PRIOR_CACHE", None)
+            if _pcache is None:
+                _pcache = {}
+                setattr(UnifiedZeroWeightCoreV1, "_AT_PRIOR_CACHE", _pcache)
+            prior = _pcache.get(_pkey)
+            if prior is None:
+                prior = ASTInfiniGramPrior()
+                # Index reasonable-size source set fast (also mines donor guards from large files!)
+                prior.index_python_sources(_py_srcs)
+                if len(_pcache) >= 16:
+                    _pcache.pop(next(iter(_pcache)))
+                _pcache[_pkey] = prior
 
         def _mod_names() -> List[str]:
             names: List[str] = []

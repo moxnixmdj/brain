@@ -2875,10 +2875,80 @@ def write_model(
         core_json = json.dumps(core_payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False) + "\n"
         core_path.write_text(core_json, encoding="utf-8")
         if target.resolve() == (ROOT / DEFAULT_OUTPUT).resolve():
-            from canonical.runtime.brain_unified_model_v1 import prewarm_sidecar_caches
+            from canonical.runtime.brain_unified_model_v1 import prewarm_sidecar_caches, _core_cache_dir
 
             prewarm_sidecar_caches(model, target)
+            _prune_stale_untracked_sidecar_caches(
+                _core_cache_dir(),
+                hashlib.sha256(raw_bytes).hexdigest()[:24],
+                ROOT,
+            )
     return target
+
+
+def _prune_stale_untracked_sidecar_caches(
+    cache_dir: Path,
+    active_sha_prefix: str,
+    repo_root: Path,
+) -> dict[str, int]:
+    """Phase AT5: Remove stale *untracked* `unified_model_*` sidecar caches after prewarm.
+
+    Never deletes git-tracked files, never touches the freshly prewarmed digest
+    (`active_sha_prefix`), and never alters `BRAIN_UNIFIED_MODEL_V1.json` schema.
+    """
+    if not cache_dir.is_dir() or len(active_sha_prefix) < 16:
+        return {"removed_files": 0, "reclaimed_bytes": 0}
+    tracked: set[str] = set()
+    try:
+        import subprocess as _sp
+        rel_dir = cache_dir.resolve().relative_to(repo_root.resolve()).as_posix()
+        proc = _sp.run(
+            ["git", "ls-files", "-z", "--", rel_dir],
+            cwd=str(repo_root),
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return {"removed_files": 0, "reclaimed_bytes": 0}
+        for raw_p in proc.stdout.split(b"\0"):
+            if raw_p:
+                tracked.add(raw_p.decode("utf-8", errors="replace"))
+    except Exception:
+        return {"removed_files": 0, "reclaimed_bytes": 0}
+
+    _prefixes = (
+        "unified_model_core_",
+        "unified_model_sec_",
+        "unified_model_csr_",
+        "unified_model_fts5_",
+        "unified_model_hot_",
+        ".unified_model_",
+    )
+    removed = 0
+    reclaimed = 0
+    for entry in sorted(cache_dir.iterdir()):
+        if not entry.is_file():
+            continue
+        name = entry.name
+        if not name.startswith(_prefixes):
+            continue
+        if active_sha_prefix in name:
+            continue
+        try:
+            rel_entry = entry.resolve().relative_to(repo_root.resolve()).as_posix()
+        except Exception:
+            continue
+        if rel_entry in tracked:
+            continue
+        try:
+            sz = entry.stat().st_size
+            entry.unlink()
+            removed += 1
+            reclaimed += sz
+        except OSError:
+            pass
+    return {"removed_files": removed, "reclaimed_bytes": reclaimed}
 
 
 def main(argv: list[str] | None = None) -> int:

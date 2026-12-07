@@ -5302,4 +5302,365 @@ def residual_cosine_batch_fast(
     return res_py, False
 
 
+def dwn_lut6_score_batch_fast(
+    x_bits_rows: Sequence[Sequence[int]],
+    n_words: int,
+    lut_bits: Sequence[int],
+    wire_map: Sequence[int],
+    n_classes: int,
+) -> Tuple[List[List[int]], bool]:
+    """Phase AT3a (arXiv:2410.11112): C99 0-FLOP LUT-6 Differentiable Weightless Network scorer."""
+    n_rows = len(x_bits_rows)
+    n_luts = len(lut_bits)
+    if n_rows == 0 or n_words <= 0 or n_luts == 0 or n_classes <= 0 or (n_luts // n_classes) <= 0:
+        return [[0] * max(0, n_classes) for _ in range(n_rows)], False
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "dwn_lut6_score_batch_u64", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                flat_x = [int(w) & 0xFFFFFFFFFFFFFFFF for row in x_bits_rows for w in row]
+                cx = (ctypes.c_uint64 * len(flat_x))(*flat_x)
+                cl = (ctypes.c_uint64 * n_luts)(*(int(v) & 0xFFFFFFFFFFFFFFFF for v in lut_bits))
+                cw = (ctypes.c_int32 * len(wire_map))(*(int(v) for v in wire_map))
+                co = (ctypes.c_int32 * (n_rows * n_classes))()
+                if fn(cx, n_rows, n_words, cl, cw, n_luts, n_classes, co) == n_rows:
+                    out = [list(co[r * n_classes : (r + 1) * n_classes]) for r in range(n_rows)]
+                    return out, True
+        except Exception:
+            pass
+    lpc = n_luts // n_classes
+    max_bit = n_words * 64
+    out_py: List[List[int]] = []
+    for xr in x_bits_rows:
+        sr: List[int] = []
+        for c in range(n_classes):
+            acc = 0
+            base = c * lpc
+            for l in range(lpc):
+                addr = 0
+                wb = (base + l) * 6
+                for k in range(6):
+                    b = int(wire_map[wb + k])
+                    if 0 <= b < max_bit and ((int(xr[b >> 6]) >> (b & 63)) & 1):
+                        addr |= 1 << k
+                acc += (int(lut_bits[base + l]) >> addr) & 1
+            sr.append(acc)
+        out_py.append(sr)
+    return out_py, False
+
+
+def lz78_prefix_score_fast(
+    train_tokens: Sequence[int],
+    query_tokens: Sequence[int],
+    vocab_size: int,
+    gamma: float = 0.5,
+) -> Tuple[float, bool]:
+    """Phase AT3b (arXiv:2410.06589v2): C99 incremental LZ78 universal sequential codelength (bits)."""
+    if not query_tokens:
+        return 0.0, False
+    vs = max(2, int(vocab_size))
+    gm = float(gamma) if gamma > 0.0 else 0.5
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "lz78_prefix_score_u32", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_double:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint32),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint32),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_double,
+                    ]
+                    fn.restype = ctypes.c_double
+                nt = len(train_tokens)
+                nq = len(query_tokens)
+                ct = (ctypes.c_uint32 * max(1, nt))(*(int(x) & 0xFFFFFFFF for x in train_tokens)) if nt else (ctypes.c_uint32 * 1)(0)
+                cq = (ctypes.c_uint32 * nq)(*(int(x) & 0xFFFFFFFF for x in query_tokens))
+                bits = float(fn(ct, nt, cq, nq, vs, gm))
+                return bits, True
+        except Exception:
+            pass
+    import math as _m
+
+    edges: Dict[Tuple[int, int], List[int]] = {}
+    ntot: Dict[int, int] = {}
+    nxt_id = 1
+    cur = 0
+    for s in train_tokens:
+        si = int(s)
+        ntot[cur] = ntot.get(cur, 0) + 1
+        rec = edges.get((cur, si))
+        if rec is None:
+            edges[(cur, si)] = [1, nxt_id]
+            nxt_id += 1
+            cur = 0
+        else:
+            rec[0] += 1
+            cur = rec[1]
+    tot = 0.0
+    gd = gm * vs
+    cur = 0
+    for s in query_tokens:
+        si = int(s)
+        rec = edges.get((cur, si))
+        ec = rec[0] if rec is not None else 0
+        tot -= _m.log2((ec + gm) / (ntot.get(cur, 0) + gd))
+        cur = rec[1] if rec is not None else 0
+    return tot, False
+
+
+def superposition_partition_fast(hashes: Sequence[int]) -> Tuple[List[int], int, bool]:
+    """Phase AT1b (HVM3/HVM4 superposition): Deduplicate shared AST/context hashes in C99."""
+    n = len(hashes)
+    if n == 0:
+        return [], 0, False
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "superposition_partition_u64", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                ch = (ctypes.c_uint64 * n)(*(int(v) & 0xFFFFFFFFFFFFFFFF for v in hashes))
+                co = (ctypes.c_int32 * n)()
+                ng = int(fn(ch, n, co))
+                return list(co), ng, True
+        except Exception:
+            pass
+    seen: Dict[int, int] = {}
+    out: List[int] = []
+    for h in hashes:
+        hi = int(h)
+        g = seen.get(hi)
+        if g is None:
+            g = len(seen)
+            seen[hi] = g
+        out.append(g)
+    return out, len(seen), False
+
+
+def estitch_arena_compress_fast(
+    terms: Sequence[Any],
+    *,
+    max_macros: int = 48,
+    min_pattern_nodes: int = 3,
+    min_occurrences: int = 2,
+    max_spine_rounds: int = 120,
+) -> Optional[Tuple[List[Any], List[Tuple[str, Any, int, int, int]], Dict[str, Any]]]:
+    """Phase AT1a: C99 flat-arena E-Stitch + Vertical-Spine + TreeRePair compressor.
+
+    Returns `(compressed_terms, m_macro_tuples, macro_map)` or `None` to fall back to Python.
+    """
+    if not terms:
+        return None
+    lib = get_c_accel()
+    if lib is None:
+        return None
+    fn = getattr(lib, "estitch_arena_compress_c99", None)
+    if fn is None:
+        return None
+    try:
+        if fn.restype is not ctypes.c_int32:
+            p_i32 = ctypes.POINTER(ctypes.c_int32)
+            fn.argtypes = [
+                p_i32, p_i32, p_i32, p_i32, ctypes.c_int32,
+                p_i32, ctypes.c_int32,
+                p_i32, ctypes.c_int32,
+                ctypes.c_int32, ctypes.c_int32,
+                ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+                p_i32, p_i32, ctypes.c_int32,
+                p_i32, p_i32, p_i32, p_i32, ctypes.c_int32,
+                p_i32, ctypes.c_int32,
+                p_i32,
+            ]
+            fn.restype = ctypes.c_int32
+        _tuple = tuple
+        _type = type
+        sym_map: Dict[Any, int] = {}
+        id_to_sym: List[Any] = []
+        type_map: Dict[type, int] = {}
+        tuple_type_id = -1
+        type_map[tuple] = tuple_type_id
+        next_tid = [-2]
+
+        def _get_sym(val: Any) -> int:
+            key = (val,) if _type(val) is str else (_type(val), val)
+            sid = sym_map.get(key)
+            if sid is None:
+                sid = len(id_to_sym)
+                sym_map[key] = sid
+                id_to_sym.append(val)
+            return sid
+
+        def _get_tid(tp: type) -> int:
+            tid = type_map.get(tp)
+            if tid is None:
+                tid = next_tid[0]
+                next_tid[0] -= 1
+                type_map[tp] = tid
+            return tid
+
+        in_sym: List[int] = []
+        in_arity: List[int] = []
+        in_fc: List[int] = []
+        in_ctag: List[int] = []
+        in_ch: List[int] = []
+        atom_nid: Dict[Any, int] = {}
+
+        def _flat(nd: Any) -> int:
+            tp = _type(nd)
+            if tp is not _tuple:
+                ak = (nd,) if tp is str else (tp, nd)
+                ex = atom_nid.get(ak)
+                if ex is not None:
+                    return ex
+                nid = len(in_sym)
+                in_sym.append(_get_sym(nd))
+                in_arity.append(-1)
+                in_fc.append(0)
+                in_ctag.append(_get_tid(tp))
+                atom_nid[ak] = nid
+                return nid
+            ln = len(nd)
+            if ln == 0:
+                nid = len(in_sym)
+                in_sym.append(-1)
+                in_arity.append(-2)
+                in_fc.append(0)
+                in_ctag.append(tuple_type_id)
+                return nid
+            head = nd[0]
+            if _type(head) is _tuple:
+                raise ValueError("tuple_head")
+            if ln > 1:
+                cids = [_flat(nd[i]) for i in range(1, ln)]
+                fc = len(in_ch)
+                in_ch.extend(cids)
+            else:
+                fc = 0
+            nid = len(in_sym)
+            in_sym.append(_get_sym(head))
+            in_arity.append(ln - 1)
+            in_fc.append(fc)
+            in_ctag.append(0)
+            return nid
+
+        in_roots = [_flat(t) for t in terms]
+        nn = len(in_sym)
+        nc = len(in_ch)
+        nt = len(in_roots)
+        n_init_syms = len(id_to_sym)
+        max_out_m = max(1, max_macros + max_spine_rounds + 68)
+        out_node_cap = max(65536, nn * 6)
+        out_ch_cap = max(131072, nc * 6 + 4096)
+
+        c_in_sym = (ctypes.c_int32 * nn)(*in_sym)
+        c_in_ar = (ctypes.c_int32 * nn)(*in_arity)
+        c_in_fc = (ctypes.c_int32 * nn)(*in_fc)
+        c_in_ct = (ctypes.c_int32 * nn)(*in_ctag)
+        c_in_ch = (ctypes.c_int32 * max(1, nc))(*in_ch) if nc else (ctypes.c_int32 * 1)(0)
+        c_in_rt = (ctypes.c_int32 * nt)(*in_roots)
+
+        c_out_rt = (ctypes.c_int32 * nt)()
+        c_out_mm = (ctypes.c_int32 * (max_out_m * 6))()
+        c_out_sym = (ctypes.c_int32 * out_node_cap)()
+        c_out_ar = (ctypes.c_int32 * out_node_cap)()
+        c_out_fc = (ctypes.c_int32 * out_node_cap)()
+        c_out_ct = (ctypes.c_int32 * out_node_cap)()
+        c_out_ch = (ctypes.c_int32 * out_ch_cap)()
+        c_out_cnt = (ctypes.c_int32 * 3)()
+
+        rc = int(fn(
+            c_in_sym, c_in_ar, c_in_fc, c_in_ct, nn,
+            c_in_ch, nc,
+            c_in_rt, nt,
+            n_init_syms, tuple_type_id,
+            int(max_macros), int(min_pattern_nodes), int(min_occurrences), int(max_spine_rounds),
+            c_out_rt, c_out_mm, max_out_m,
+            c_out_sym, c_out_ar, c_out_fc, c_out_ct, out_node_cap,
+            c_out_ch, out_ch_cap,
+            c_out_cnt,
+        ))
+        if rc < 0:
+            return None
+        # Assign macro names to new symbol IDs
+        m_idx = 0
+        v_idx = 0
+        macro_names_by_sym: Dict[int, str] = {}
+        meta_rows: List[Tuple[int, str, int, int, int, int]] = []
+        for mi in range(rc):
+            base = mi * 6
+            kind = int(c_out_mm[base])
+            msym = int(c_out_mm[base + 1])
+            pnid = int(c_out_mm[base + 2])
+            ar = int(c_out_mm[base + 3])
+            occ = int(c_out_mm[base + 4])
+            saved = int(c_out_mm[base + 5])
+            if kind == 0:
+                mname = f"@M{m_idx}"
+                m_idx += 1
+            else:
+                mname = f"@V{v_idx}"
+                v_idx += 1
+            macro_names_by_sym[msym] = mname
+            meta_rows.append((kind, mname, pnid, ar, occ, saved))
+
+        memo: Dict[int, Any] = {}
+
+        def _unflat(nid: int) -> Any:
+            ex = memo.get(nid)
+            if ex is not None:
+                return ex
+            ar = int(c_out_ar[nid])
+            if ar == -1:
+                v = id_to_sym[int(c_out_sym[nid])]
+            elif ar == -2:
+                v = ()
+            elif ar == -3:
+                v = f"${int(c_out_sym[nid])}"
+            else:
+                sy = int(c_out_sym[nid])
+                hd = id_to_sym[sy] if sy < n_init_syms else macro_names_by_sym[sy]
+                if ar == 0:
+                    v = (hd,)
+                else:
+                    fc = int(c_out_fc[nid])
+                    v = (hd,) + tuple(_unflat(int(c_out_ch[fc + j])) for j in range(ar))
+            memo[nid] = v
+            return v
+
+        comp_terms = [_unflat(int(c_out_rt[ti])) for ti in range(nt)]
+        macro_map: Dict[str, Any] = {}
+        m_tuples: List[Tuple[str, Any, int, int, int]] = []
+        for kind, mname, pnid, ar, occ, saved in meta_rows:
+            pat = _unflat(pnid)
+            macro_map[mname] = pat
+            if kind == 0:
+                m_tuples.append((mname, pat, ar, occ, saved))
+        return comp_terms, m_tuples, macro_map
+    except Exception:
+        return None
+
+
 
