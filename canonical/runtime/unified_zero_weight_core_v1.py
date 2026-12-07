@@ -6857,8 +6857,11 @@ class UnifiedZeroWeightCoreV1:
         max_eval: Optional[int] = None,
         causal_online: bool = True,
         use_blue_pencil: bool = True,
+        use_jitrl: bool = True,
+        jitrl_beta: float = 16.0,
+        precision_gate: bool = False,
     ) -> Dict[str, Any]:
-        """Phase AV1 + AX1: Live chronological non-circular eval on 393 real upstream diffs."""
+        """Phase AV1 + AX1 + AY2b: Live chronological non-circular eval on real upstream diffs."""
         from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_systematic_edit_corpus as _fn
 
         return _fn(
@@ -6868,6 +6871,9 @@ class UnifiedZeroWeightCoreV1:
             max_eval=max_eval,
             causal_online=causal_online,
             use_blue_pencil=use_blue_pencil,
+            use_jitrl=use_jitrl,
+            jitrl_beta=jitrl_beta,
+            precision_gate=precision_gate,
         )
 
     # --- Phase AX unified loop facades (zero new standalone islands, 0-wt, 0 re.*) ---
@@ -6879,11 +6885,12 @@ class UnifiedZeroWeightCoreV1:
         *,
         donor_pairs: Sequence[Tuple[str, str]] = (),
         edit_examples: Sequence[Tuple[str, str]] = (),
+        instruction: str = "",
         top_k: int = 20,
         use_cmix_rerank: bool = True,
         verify_isl_witnesses: bool = False,
     ) -> Dict[str, Any]:
-        """Phase AX1: 4-stage unified zero-weight repair loop (ISL + dormant angelic/zipper/cegis + BluePencil + cmix)."""
+        """Phase AX1 + AY2: 4-stage unified zero-weight repair loop bridging dormant swe_kernel engines + LZ78 + cmix."""
         from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import run_unified_repair_pipeline as _fn
 
         return _fn(
@@ -6891,6 +6898,7 @@ class UnifiedZeroWeightCoreV1:
             target_lines,
             donor_pairs=donor_pairs,
             edit_examples=edit_examples,
+            instruction=instruction,
             top_k=top_k,
             use_cmix_rerank=use_cmix_rerank,
             verify_isl_witnesses=verify_isl_witnesses,
@@ -6914,17 +6922,121 @@ class UnifiedZeroWeightCoreV1:
         *,
         derived_rules: Sequence[Tuple[str, Sequence[str], Any]] = (),
     ) -> Dict[str, Any]:
-        """Phase AX3: DBSP Z-set + DAG cascade + NARS multi-hop conflict resolution & selective forgetting."""
+        """Phase AX3 + AY4: DBSP Z-set + DAG cascade + NARS + EGTJ/HDC + question-type operator router."""
         from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import consolidate_incremental_facts as _fn
 
         return _fn(chunks, queries, derived_rules=derived_rules)
 
     @staticmethod
     def build_interactive_world_loop() -> Any:
-        """Phase AX5: Persistent cross-turn world loop (Monty + CondSAM + TwinGate + WebMCP + searchable history)."""
+        """Phase AX5 + AY3: Persistent cross-turn world loop (Monty + CondSAM + √LTS + L# + TwinGate + WebMCP)."""
         from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import UnifiedInteractiveWorldLoop
 
         return UnifiedInteractiveWorldLoop()
+
+    # --- Phase AY thin facades (unfamiliar-name zero-weight search, retrieval & Futamura I specializer) ---
+
+    @staticmethod
+    def egtj_retrieve(
+        query: str,
+        documents: Sequence[Tuple[str, str]],
+        *,
+        top_k: int = 5,
+        prefilter_m: int = 32,
+        use_random_indexing: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AY4: Training-free BM25 + unigram zlib NCD + Jaccard + RandomIndexing retrieval."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import egtj_retrieve as _fn
+
+        return _fn(query, documents, top_k=top_k, prefilter_m=prefilter_m, use_random_indexing=use_random_indexing)
+
+    @staticmethod
+    def root_levin_tree_search(
+        start_state: Any,
+        is_goal: Any,
+        successors_fn: Any,
+        *,
+        reroot_fn: Any = None,
+        context_key_fn: Any = None,
+        demo_trajectories: Sequence[Sequence[Tuple[Any, Any]]] = (),
+        max_expansions: int = 4096,
+        state_key_fn: Any = None,
+    ) -> Dict[str, Any]:
+        """Phase AY3: Rerooting Levin Tree Search with convex online context models (√LTS+CM)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import root_levin_tree_search as _fn
+
+        return _fn(
+            start_state,
+            is_goal,
+            successors_fn,
+            reroot_fn=reroot_fn,
+            context_key_fn=context_key_fn,
+            demo_trajectories=demo_trajectories,
+            max_expansions=max_expansions,
+            state_key_fn=state_key_fn,
+        )
+
+    @staticmethod
+    def bee_search_synthesize(
+        examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+        terminals: Sequence[Tuple[str, Any, int]],
+        operators: Sequence[Tuple[str, int, Any, int]],
+        *,
+        max_cost: int = 12,
+        max_allocations: int = 8000,
+    ) -> Dict[str, Any]:
+        """Phase AY3: Cost-space best-first bottom-up synthesis (Bee Search, zero wasted over-cost allocations)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import bee_search_synthesize as _fn
+
+        return _fn(examples, terminals, operators, max_cost=max_cost, max_allocations=max_allocations)
+
+    @staticmethod
+    def popper_maxsynth_learn(
+        positives: Sequence[Any],
+        negatives: Sequence[Any],
+        predicates: Dict[str, Any],
+        *,
+        max_body_literals: int = 3,
+        max_clauses: int = 3,
+        allow_noise: bool = True,
+        include_negated: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AY3: Popper + MaxSynth Learning-From-Failures noise-tolerant MDL ILP learner."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import popper_maxsynth_learn as _fn
+
+        return _fn(
+            positives,
+            negatives,
+            predicates,
+            max_body_literals=max_body_literals,
+            max_clauses=max_clauses,
+            allow_noise=allow_noise,
+            include_negated=include_negated,
+        )
+
+    @staticmethod
+    def compile_world_jit(
+        *,
+        workspace_dir: Optional[str] = None,
+        refusal_texts: Sequence[str] = (),
+        guide_texts: Sequence[str] = (),
+        numeric_transitions: Sequence[Tuple[Any, Tuple[str, Tuple[str, ...]], Any]] = (),
+        ui_trajectories: Sequence[Any] = (),
+        knowledge_queries: Sequence[str] = (),
+        allow_network: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AY5: Futamura I Tier-2 guarded world compiler unifying seed corpus, refusals, guides, N-SAM*, SkillDroid & JIT knowledge."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import compile_world_jit as _fn
+
+        return _fn(
+            workspace_dir=workspace_dir,
+            refusal_texts=refusal_texts,
+            guide_texts=guide_texts,
+            numeric_transitions=numeric_transitions,
+            ui_trajectories=ui_trajectories,
+            knowledge_queries=knowledge_queries,
+            allow_network=allow_network,
+        )
 
     @staticmethod
     def evaluate_historical_repair_fixtures(

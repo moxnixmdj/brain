@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "a48aef4c8e1ec43c3e4021d440cbded83fa56148541c36edd1d9097c26b68985"
+  "value": "7f83c35831483dc849850d9e39e20ba2d9d1d44323f2d7862a0143b66db20a7a"
  },
  "engines": [
   {
@@ -96516,7 +96516,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_p56_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "3a6fca38224dedea01743c5ecf14195063ac8d3e4a5472fa7f917525e1c53325",
+   "sha256": "51c1467637bee021df5db36cdecb9d82452340d6eadef8dc90cf7acbe3dea71e",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -96540,7 +96540,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "a8a4d1e69a91dc569821fc5f4e3e39e9f5b5ca60e8fca3a3d3678f9da299245d",
+   "sha256": "c4a6d438533caa181ba4b3242370581d09e879d56dd1e963b86eb860f68761ec",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171442,7 +171442,7 @@
   "included_source_count": 2576,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "85a2acb9f178904523df8c6cd93d4f01b833193b3a8dc47ecd8288c831535403"
+  "source_tree_digest": "c7842d8d15209a4b12b42198d15d0e3f292e56354b712229c9742fd8746e550f"
  },
  "research_index": [
   {
@@ -352929,9 +352929,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "6ca93e7ba14c6f7ed74a7aef8d00788f953be8569b113824aa120dfd4f736384",
+   "sha256": "4f234b938ed1402625a49e0d08ee124e8b310014f7845bdbe1aff7da07c3d64f",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
-   "symbol_count": 105,
+   "symbol_count": 111,
    "symbols": [
     "AxiomBMRMixtureLearner",
     "BinaryHDCEpisodicBridge",
@@ -429160,7 +429160,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_p56_v1.py",
-   "sha256": "3a6fca38224dedea01743c5ecf14195063ac8d3e4a5472fa7f917525e1c53325",
+   "sha256": "51c1467637bee021df5db36cdecb9d82452340d6eadef8dc90cf7acbe3dea71e",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 51,
    "symbols": [
@@ -429232,7 +429232,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "a8a4d1e69a91dc569821fc5f4e3e39e9f5b5ca60e8fca3a3d3678f9da299245d",
+   "sha256": "c4a6d438533caa181ba4b3242370581d09e879d56dd1e963b86eb860f68761ec",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 45,
    "symbols": [

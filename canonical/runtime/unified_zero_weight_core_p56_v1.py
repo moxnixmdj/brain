@@ -108,12 +108,16 @@ def python_ast_to_term(node: ast.AST) -> Term:
             children.append((field_name, repr(val)))
     return (type(node).__name__, *children)
 def term_size(t: Term) -> int:
-    if type(t) is not tuple or not t:
+    _tuple = tuple
+    if type(t) is not _tuple or len(t) <= 1:
         return 1
     total = 1
     for i in range(1, len(t)):
         c = t[i]
-        total += term_size(c) if type(c) is tuple else 1
+        if type(c) is _tuple and len(c) > 1:
+            total += term_size(c)
+        else:
+            total += 1
     return total
 def term_depth(t: Term) -> int:
     if type(t) is not tuple or len(t) <= 1:
@@ -160,45 +164,76 @@ def anti_unify(t1: Term, t2: Term) -> Tuple[Term, Dict[str, Tuple[Term, Term]]]:
     return pattern, subst
 def match_pattern(pattern: Term, target: Term) -> Optional[Dict[str, Term]]:
     """Fast tight-loop matcher for generalized patterns (with $0, $1, ... holes)."""
-    if type(pattern) is tuple:
-        if type(target) is not tuple or len(pattern) != len(target) or (pattern and pattern[0] != target[0]):
+    _tuple = tuple
+    _str = str
+    if type(pattern) is _tuple:
+        if type(target) is not _tuple or len(pattern) != len(target) or (pattern and pattern[0] != target[0]):
             return None
     env: Dict[str, Term] = {}
-    def _match(p: Term, t: Term) -> bool:
+    eget = env.get
+    stack: List[Tuple[Term, Term]] = [(pattern, target)]
+    pop = stack.pop
+    append = stack.append
+    while stack:
+        p, t = pop()
         tp = type(p)
-        if tp is str and len(p) >= 2 and p[0] == "$" and p[1:].isdigit():
-            prev = env.get(p)
-            if prev is not None:
-                return prev == t
-            env[p] = t
-            return True
-        if tp is tuple:
-            if type(t) is not tuple or len(p) != len(t):
-                return False
+        if tp is _tuple:
+            if type(t) is not _tuple:
+                return None
             n = len(p)
+            if n != len(t):
+                return None
             if n and p[0] != t[0]:
-                return False
+                return None
             for i in range(1, n):
-                if not _match(p[i], t[i]):
-                    return False
-            return True
-        return p == t
-    return env if _match(pattern, target) else None
+                pi = p[i]
+                ti = t[i]
+                tpi = type(pi)
+                if tpi is _tuple:
+                    if type(ti) is not _tuple or len(pi) != len(ti) or (pi and pi[0] != ti[0]):
+                        return None
+                    if len(pi) > 1:
+                        append((pi, ti))
+                elif tpi is _str and len(pi) >= 2 and pi[0] == "$" and pi[1:].isdigit():
+                    prev = eget(pi)
+                    if prev is not None:
+                        if prev != ti:
+                            return None
+                    else:
+                        env[pi] = ti
+                elif pi != ti:
+                    return None
+        elif tp is _str and len(p) >= 2 and p[0] == "$" and p[1:].isdigit():
+            prev = eget(p)
+            if prev is not None:
+                if prev != t:
+                    return None
+            else:
+                env[p] = t
+        elif p != t:
+            return None
+    return env
 # Part 3: Domain-Agnostic E-Stitch Library Learner & Depth-Collapse Engine
 def _iter_subterms(t: Term, min_size: int = 3) -> Iterable[Term]:
     """Single-pass O(N) bottom-up subterm collector (avoids quadratic term_size recursion)."""
     out: List[Term] = []
+    _tuple = tuple
+    append = out.append
     def _walk(node: Term) -> int:
-        if not isinstance(node, tuple) or not node:
+        if type(node) is not _tuple:
+            return 1
+        n = len(node)
+        if n <= 1:
             return 1
         sz = 1
-        for c in node[1:]:
-            if isinstance(c, tuple):
+        for i in range(1, n):
+            c = node[i]
+            if type(c) is _tuple and len(c) > 1:
                 sz += _walk(c)
             else:
                 sz += 1
         if sz >= min_size:
-            out.append(node)
+            append(node)
         return sz
     _walk(t)
     return out
