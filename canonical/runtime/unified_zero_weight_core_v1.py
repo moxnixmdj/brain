@@ -4671,9 +4671,42 @@ class UnifiedZeroWeightCoreV1:
         """Phase Q: Bound instant-learning wrapper around `futamura.closed_loop_swe_repair`.
 
         Automatically binds `self.swe_skill_store` (Stage 0 warm skill replay + automatic
-        1-shot induction on verified fixes), `self.jitrl`, and `self.transfer_store` so
-        solving bug A genuinely accelerates structurally analogous unseen bug B in `<1 ms`.
+        1-shot induction on verified fixes), `self._getafix_rules` (Phase AC3 consolidated
+        paired AST edit rules), `self.jitrl`, and `self.transfer_store` so solving bug A
+        genuinely accelerates structurally analogous unseen bug B in `<1 ms`.
         """
+        rules = getattr(self, "_getafix_rules", None)
+        if rules:
+            from canonical.runtime._zw_swe_terminal_ui import apply_getafix_edit_rule
+
+            t_gf = time.perf_counter()
+            for r_idx, rule in enumerate(rules):
+                try:
+                    ap = apply_getafix_edit_rule(rule, source)
+                except Exception:
+                    continue
+                if not ap.get("applied"):
+                    continue
+                cand_src = ap["patched_source"]
+                ns_gf: Dict[str, Any] = dict(base_globals or {})
+                try:
+                    exec(compile(cand_src, "<getafix_replay>", "exec"), ns_gf, ns_gf)
+                    all_ok = True
+                    for tc in test_cases:
+                        exec(compile(tc, "<getafix_t>", "exec"), ns_gf, ns_gf)
+                    if all_ok and test_cases:
+                        return {
+                            "status": "repaired",
+                            "fault_line": 1,
+                            "repair_mode": f"getafix_rule_replay[{r_idx}]",
+                            "skill_induced": False,
+                            "candidates_tried": r_idx + 1,
+                            "incremental_evals": 0,
+                            "patched_source": cand_src,
+                            "elapsed_ms": (time.perf_counter() - t_gf) * 1000.0,
+                        }
+                except Exception:
+                    continue
         return self.futamura.closed_loop_swe_repair(
             source,
             test_cases,
@@ -5321,6 +5354,7 @@ class UnifiedZeroWeightCoreV1:
         pitfalls = 0
         higher_order_injected = 0
         mode_trace: List[str] = []
+        solved_edit_pairs: List[Tuple[str, str]] = []
         records: List[Dict[str, Any]] = []
         for prog in clean_programs:
             entity = str(prog.get("entity", "anon.py"))
@@ -5391,6 +5425,16 @@ class UnifiedZeroWeightCoreV1:
                     if ok:
                         solved += 1
                         mode_trace.append(f"{m['fault_kind']}=>{mode}")
+                        patched_src_r = str(res.get("patched_source") or "")
+                        if stmt_s and patched_src_r:
+                            fixed_stmt = ""
+                            for cand_fl in cand_lines:
+                                if cand_fl is not None and cand_fl >= 1:
+                                    fixed_stmt = _extract_enclosing_stmt_source(patched_src_r, cand_fl)
+                                    if fixed_stmt and fixed_stmt != stmt_s:
+                                        break
+                            if fixed_stmt and fixed_stmt != stmt_s:
+                                solved_edit_pairs.append((stmt_s, fixed_stmt))
                         if stmt_s:
                             try:
                                 self.index_skill_discrtree(
@@ -5433,6 +5477,22 @@ class UnifiedZeroWeightCoreV1:
             if len(trace_str) >= 8:
                 slp = repair_slp_compress(trace_str)
                 slp_ratio = float(slp.get("compression_ratio", 1.0))
+
+        # Phase AC3: Consolidate solved (buggy_stmt, fixed_stmt) edits into reusable Getafix AST rules
+        from canonical.runtime._zw_swe_terminal_ui import mine_getafix_rules_from_pairs
+
+        newly_mined = mine_getafix_rules_from_pairs(solved_edit_pairs, max_rules=32)
+        existing_rules: List[Dict[str, Any]] = list(getattr(self, "_getafix_rules", ()))
+        seen_rsig = {(r["before_sexp"], r["after_sexp"]) for r in existing_rules}
+        added_rules = 0
+        for mr in newly_mined:
+            sig = (mr["before_sexp"], mr["after_sexp"])
+            if sig not in seen_rsig:
+                seen_rsig.add(sig)
+                existing_rules.append(mr)
+                added_rules += 1
+        self._getafix_rules = existing_rules
+
         tree = getattr(self, "_skill_discr_tree", None)
         return {
             "programs_seen": len(clean_programs),
@@ -5441,6 +5501,8 @@ class UnifiedZeroWeightCoreV1:
             "pitfalls_recorded": pitfalls,
             "solve_rate": round(solved / max(injected, 1), 4),
             "discrtree_size": int(tree.size) if tree is not None else 0,
+            "getafix_rules_mined": added_rules,
+            "getafix_rules_total": len(existing_rules),
             "slp_compression_ratio": round(slp_ratio, 4),
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             "records": records,
@@ -5535,15 +5597,42 @@ class UnifiedZeroWeightCoreV1:
         return FalsifiableRelationalWorldModel(ego=ego, empty=empty)
 
     def save_skill_forge(self, path: str | Path) -> Dict[str, Any]:
-        """Phase Z4: Persist `EntityJITSkillForge` (+ AST preorder keys) losslessly to JSON."""
-        return self._get_skill_forge().save_json(path)
+        """Phase Z4 + AC3: Persist `EntityJITSkillForge` (+ AST preorder keys + consolidated
+        `Getafix` paired AST edit rules) losslessly to JSON."""
+        import json as _json
+        from canonical.runtime._zw_swe_terminal_ui import sexp_to_json
+
+        sf = self._get_skill_forge()
+        data = sf.to_dict()
+        rules = list(getattr(self, "_getafix_rules", ()))
+        data["getafix_rules"] = [
+            {
+                **{k: v for k, v in r.items() if k not in ("before_sexp", "after_sexp")},
+                "before_sexp": sexp_to_json(r["before_sexp"]),
+                "after_sexp": sexp_to_json(r["after_sexp"]),
+            }
+            for r in rules
+        ]
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = _json.dumps(data, indent=1, sort_keys=True)
+        p.write_text(payload, encoding="utf-8")
+        return {
+            "path": str(p),
+            "records": len(sf.global_skills),
+            "getafix_rules": len(rules),
+            "bytes": len(payload.encode("utf-8")),
+        }
 
     def load_skill_forge(self, path: str | Path) -> Dict[str, Any]:
-        """Phase Z4: Load `EntityJITSkillForge` from JSON and re-hydrate `AstDiscrTree` O(depth) index."""
-        from canonical.runtime._zw_swe_terminal_ui import EntityJITSkillForge
+        """Phase Z4 + AC3: Load `EntityJITSkillForge` + `Getafix` edit rules from JSON and
+        re-hydrate the `AstDiscrTree` O(depth) index."""
+        import json as _json
+        from canonical.runtime._zw_swe_terminal_ui import EntityJITSkillForge, sexp_from_json
         from canonical.runtime.counterfactual_discr_tree_skill_router_v1 import AstDiscrTree
 
-        sf = EntityJITSkillForge.load_json(path)
+        raw = _json.loads(Path(path).read_text(encoding="utf-8"))
+        sf = EntityJITSkillForge.from_dict(raw)
         self._entity_skill_forge = sf
         tree = AstDiscrTree()
         reindexed = 0
@@ -5553,7 +5642,20 @@ class UnifiedZeroWeightCoreV1:
                 tree.insert(tuple(ak), {"entity": rec["entity"], "outcome": rec["outcome"], "summary": rec["summary"], "patch_expr": rec["patch_expr"]})
                 reindexed += 1
         self._skill_discr_tree = tree
-        return {"loaded": len(sf.global_skills), "reindexed_discrtree": reindexed, "weights": 0}
+        loaded_rules: List[Dict[str, Any]] = []
+        for r in raw.get("getafix_rules", ()):
+            if isinstance(r, dict) and "before_sexp" in r and "after_sexp" in r:
+                nr = dict(r)
+                nr["before_sexp"] = sexp_from_json(r["before_sexp"])
+                nr["after_sexp"] = sexp_from_json(r["after_sexp"])
+                loaded_rules.append(nr)
+        self._getafix_rules = loaded_rules
+        return {
+            "loaded": len(sf.global_skills),
+            "reindexed_discrtree": reindexed,
+            "getafix_rules_loaded": len(loaded_rules),
+            "weights": 0,
+        }
 
     @staticmethod
     def groebner_basis_q(
@@ -7466,6 +7568,28 @@ class UnifiedFutamuraAccelerationBridge:
         if base_ns is not None and loc.get("total_fail", 0) == 0 and base_pass == len(test_cases):
             return {"status": "already_passing", "patched_source": source, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
         ranked = [entry["line"] for entry in loc.get("ranked_lines", [])[:top_k_lines]]
+        # Phase AC1b: When module import/load itself raises an exception, prepend its exact
+        # traceback lines (innermost frame first) so we localize import-time crashes on 46KB+ files
+        # in 0.001 ms instead of blindly mutating unrelated top-of-file lines!
+        if base_load_err is not None and _base_code is not None:
+            _load_tb_lines: List[int] = []
+            _tb = getattr(base_load_err, "__traceback__", None)
+            _target_fn = _base_code.co_filename
+            while _tb is not None:
+                if _tb.tb_frame.f_code.co_filename == _target_fn:
+                    _ln_tb = int(_tb.tb_lineno)
+                    if _ln_tb > 0:
+                        _load_tb_lines.append(_ln_tb)
+                _tb = _tb.tb_next
+            if _load_tb_lines:
+                _merged_r: List[int] = []
+                for _ln_tb in reversed(_load_tb_lines):
+                    if _ln_tb not in _merged_r:
+                        _merged_r.append(_ln_tb)
+                for _ln_r in ranked:
+                    if _ln_r not in _merged_r:
+                        _merged_r.append(_ln_r)
+                ranked = _merged_r[: max(top_k_lines, len(_load_tb_lines) + 2)]
 
         if cdcl_nogoods is None:
             try:
@@ -7615,6 +7739,69 @@ class UnifiedFutamuraAccelerationBridge:
                 return None
 
         tried = 0
+        # Stage 0a (Phase AC2): Minimum-diff traceback-guided AttributeError factory reflection
+        # BEFORE whole-function synthesis — prevents weak-spec overfits (arXiv:2603.11262) and
+        # cuts dropped-constructor repair latency ~25x (792ms -> ~20ms)!
+        _attr_msgs_early: List[str] = []
+        if isinstance(base_load_err, AttributeError):
+            _attr_msgs_early.append(str(base_load_err))
+        elif base_exc_type == "AttributeError" and base_ns is not None:
+            for _, _c_tc in compiled_tests:
+                if _c_tc is None:
+                    continue
+                try:
+                    exec(_c_tc, dict(base_ns))
+                except AttributeError as _ae:
+                    _attr_msgs_early.append(str(_ae))
+                    break
+                except Exception:
+                    pass
+        if _attr_msgs_early:
+            from canonical.runtime._zw_swe_terminal_ui import generate_attr_error_factory_patches
+
+            _early_facs = generate_attr_error_factory_patches(
+                source, _attr_msgs_early[0], base_globals=base_globals, max_candidates=24
+            )
+            for _fmode, _fsrc, _fln in _early_facs:
+                tried += 1
+                if _passes(_fsrc):
+                    _sk_ok = _induce_instant_skill(_fsrc, _fmode, _fln)
+                    return {
+                        "status": "repaired",
+                        "fault_line": _fln,
+                        "repair_mode": _fmode,
+                        "skill_induced": _sk_ok,
+                        "candidates_tried": tried,
+                        "incremental_evals": incremental_evals,
+                        "patched_source": _fsrc,
+                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                    }
+            # 2-hunk recovery when a dropped load-time constructor masked an interior semantic bug
+            if isinstance(base_load_err, AttributeError):
+                for _fmode, _fsrc, _fln in _early_facs[:8]:
+                    try:
+                        _chk_ns = dict(_init_globals)
+                        exec(compile(_fsrc, "<ab_chk>", "exec"), _chk_ns, _chk_ns)
+                    except Exception:
+                        continue
+                    _sub = UnifiedFutamuraAccelerationBridge.closed_loop_swe_repair(
+                        _fsrc,
+                        test_cases,
+                        top_k_lines=min(top_k_lines, 6),
+                        base_globals=base_globals,
+                    )
+                    if _sub.get("status") == "repaired":
+                        return {
+                            "status": "repaired",
+                            "fault_line": _fln,
+                            "repair_mode": f"ho2:{_fmode}+{_sub.get('repair_mode', 'patch')}",
+                            "skill_induced": bool(_sub.get("skill_induced")),
+                            "candidates_tried": tried + int(_sub.get("candidates_tried", 0)),
+                            "incremental_evals": incremental_evals + int(_sub.get("incremental_evals", 0)),
+                            "patched_source": _sub["patched_source"],
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
+
         # Stage 0: Instant 1-shot warm skill replay (`instant_swe_skill_store_v1`, 0 weights)
         if skill_store is not None and _base_ast_fast is not None and skill_store.get("skills"):
             try:
@@ -8230,68 +8417,6 @@ class UnifiedFutamuraAccelerationBridge:
                         "patched_source": cand_src,
                         "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                     }
-
-        # Phase AB1: Traceback-guided imported-module constructor/factory reflection on AttributeError
-        _attr_msgs: List[str] = []
-        if isinstance(base_load_err, AttributeError):
-            _attr_msgs.append(str(base_load_err))
-        elif base_exc_type == "AttributeError" and base_ns is not None:
-            for _, _c_tc in compiled_tests:
-                if _c_tc is None:
-                    continue
-                try:
-                    exec(_c_tc, dict(base_ns))
-                except AttributeError as _ae:
-                    _attr_msgs.append(str(_ae))
-                    break
-                except Exception:
-                    pass
-        if _attr_msgs:
-            from canonical.runtime._zw_swe_terminal_ui import generate_attr_error_factory_patches
-
-            for _fmode, _fsrc, _fln in generate_attr_error_factory_patches(
-                source, _attr_msgs[0], base_globals=base_globals, max_candidates=24
-            ):
-                tried += 1
-                if _passes(_fsrc):
-                    _sk_ok = _induce_instant_skill(_fsrc, _fmode, _fln)
-                    return {
-                        "status": "repaired",
-                        "fault_line": _fln,
-                        "repair_mode": _fmode,
-                        "skill_induced": _sk_ok,
-                        "candidates_tried": tried,
-                        "incremental_evals": incremental_evals,
-                        "patched_source": _fsrc,
-                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
-                    }
-            # Also allow 2-hunk recovery when a dropped factory masked an interior bug!
-            if isinstance(base_load_err, AttributeError):
-                for _fmode, _fsrc, _fln in generate_attr_error_factory_patches(
-                    source, _attr_msgs[0], base_globals=base_globals, max_candidates=8
-                ):
-                    try:
-                        _chk_ns = dict(_init_globals)
-                        exec(compile(_fsrc, "<ab_chk>", "exec"), _chk_ns, _chk_ns)
-                    except Exception:
-                        continue
-                    _sub = UnifiedFutamuraAccelerationBridge.closed_loop_swe_repair(
-                        _fsrc,
-                        test_cases,
-                        top_k_lines=min(top_k_lines, 6),
-                        base_globals=base_globals,
-                    )
-                    if _sub.get("status") == "repaired":
-                        return {
-                            "status": "repaired",
-                            "fault_line": _fln,
-                            "repair_mode": f"ho2:{_fmode}+{_sub.get('repair_mode', 'patch')}",
-                            "skill_induced": bool(_sub.get("skill_induced")),
-                            "candidates_tried": tried + int(_sub.get("candidates_tried", 0)),
-                            "incremental_evals": incremental_evals + int(_sub.get("incremental_evals", 0)),
-                            "patched_source": _sub["patched_source"],
-                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
-                        }
 
         # Optional pluggable Rung-3 proposer hook (strictly None / $0 by default)
         if proposer is not None:

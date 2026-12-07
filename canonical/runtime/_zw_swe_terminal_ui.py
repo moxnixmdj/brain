@@ -4528,7 +4528,9 @@ def generate_ssr_fault_mutants(
     except SyntaxError:
         return []
 
-    def _pass_count(src: str) -> int:
+    def _pass_count(src: str, *, record_lines: Optional[set[int]] = None) -> int:
+        import sys as _sys
+
         try:
             co = compile(src, "<ssr_s>", "exec")
         except SyntaxError:
@@ -4537,22 +4539,39 @@ def generate_ssr_fault_mutants(
         if package_name:
             ns["__package__"] = package_name
             ns["__name__"] = f"{package_name}.__ssr_target__"
+        prev_trace = _sys.gettrace() if record_lines is not None else None
+        if record_lines is not None:
+            def _tracer(frame: Any, event: str, arg: Any) -> Any:
+                if event == "line" and frame.f_code.co_filename == "<ssr_s>":
+                    record_lines.add(int(frame.f_lineno))
+                return _tracer
+
+            _sys.settrace(_tracer)
         try:
-            exec(co, ns, ns)
-        except Exception:
-            return 0
-        ok = 0
-        for tco in compiled_t:
             try:
-                exec(tco, ns, ns)
-                ok += 1
+                exec(co, ns, ns)
             except Exception:
-                pass
-        return ok
+                return 0
+            ok = 0
+            for tco in compiled_t:
+                try:
+                    exec(tco, ns, ns)
+                    ok += 1
+                except Exception:
+                    pass
+            return ok
+        finally:
+            if record_lines is not None:
+                _sys.settrace(prev_trace)
 
     saved_pkg = _mount_temp_package(package_name, package_modules)
     try:
-        return _generate_ssr_fault_mutants_inner(base_tree, clean_source, _pass_count, len(compiled_t), max_mutants)
+        executed_lines: set[int] = set()
+        if len(compiled_t) == 0 or _pass_count(clean_source, record_lines=executed_lines) != len(compiled_t):
+            return []
+        return _generate_ssr_fault_mutants_inner(
+            base_tree, clean_source, _pass_count, len(compiled_t), max_mutants, executed_lines=executed_lines
+        )
     finally:
         _unmount_temp_package(saved_pkg)
 
@@ -4563,10 +4582,9 @@ def _generate_ssr_fault_mutants_inner(
     _pass_count: Callable[[str], int],
     n_tests: int,
     max_mutants: int,
+    *,
+    executed_lines: Optional[set[int]] = None,
 ) -> List[Dict[str, Any]]:
-    if n_tests == 0 or _pass_count(clean_source) != n_tests:
-        return []
-
     raw_cands: List[Tuple[str, int, str]] = []
     seen_s: set[str] = {clean_source}
 
@@ -4584,10 +4602,15 @@ def _generate_ssr_fault_mutants_inner(
         ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt,
         ast.Eq: ast.NotEq, ast.NotEq: ast.Eq,
     }
+    # Phase AC1: On large files, filter mutation sites to lines actually executed by the tests
+    # (`sys.settrace`) so we don't waste the candidate budget on unexecuted top-of-file helpers.
+    use_trace_filter = bool(executed_lines) and len(clean_source.splitlines()) > 60
     for idx, nd in enumerate(ast.walk(base_tree)):
         if len(raw_cands) >= max_mutants * 3:
             break
         ln = int(getattr(nd, "lineno", 0) or 0)
+        if use_trace_filter and executed_lines is not None and ln not in executed_lines:
+            continue
         if isinstance(nd, ast.Compare) and len(nd.ops) == 1 and type(nd.ops[0]) in cmp_flip:
             dup = copy.deepcopy(base_tree)
             tgt = list(ast.walk(dup))[idx]
@@ -6043,6 +6066,75 @@ def apply_getafix_edit_rule(rule: Mapping[str, Any], source: str) -> Dict[str, A
     ast.fix_missing_locations(new_tree)
     patched = ast.unparse(new_tree) + "\n" if hits[0] > 0 else source
     return {"patched_source": patched, "matches": hits[0], "applied": hits[0] > 0, "weights": 0}
+
+
+def sexp_to_json(obj: Any) -> Any:
+    """Losslessly convert nested `Getafix` s-expression tuples into JSON-safe lists."""
+    if isinstance(obj, tuple):
+        return [sexp_to_json(x) for x in obj]
+    if isinstance(obj, list):
+        return [sexp_to_json(x) for x in obj]
+    if isinstance(obj, bytes):
+        return {"__bytes_latin1__": obj.decode("latin1")}
+    return obj
+
+
+def sexp_from_json(obj: Any) -> Any:
+    """Restore JSON-loaded `Getafix` s-expression lists back to hashable tuples."""
+    if isinstance(obj, list):
+        return tuple(sexp_from_json(x) for x in obj)
+    if isinstance(obj, dict) and "__bytes_latin1__" in obj and len(obj) == 1:
+        return str(obj["__bytes_latin1__"]).encode("latin1")
+    return obj
+
+
+def mine_getafix_rules_from_pairs(
+    pairs: Sequence[Tuple[str, str]],
+    *,
+    max_rules: int = 32,
+) -> List[Dict[str, Any]]:
+    """Phase AC3: Consolidate verified `(before_src, after_src)` edits by `(before_type, after_type)`
+    into non-trivial parameterized `Getafix` AST rewrite rules (dropping degenerate `?h0 -> ?h1`)."""
+    buckets: Dict[Tuple[str, str], List[Tuple[str, str]]] = {}
+    seen_p: set[Tuple[str, str]] = set()
+    for bef, aft in pairs:
+        bs, as_ = bef.strip(), aft.strip()
+        if not bs or not as_ or bs == as_ or (bs, as_) in seen_p:
+            continue
+        try:
+            nb = _parse_snippet_node(bs)
+            na = _parse_snippet_node(as_)
+        except SyntaxError:
+            continue
+        seen_p.add((bs, as_))
+        key = (type(nb).__name__, type(na).__name__)
+        buckets.setdefault(key, []).append((bs, as_))
+
+    mined: List[Dict[str, Any]] = []
+    seen_sig: set[Tuple[Any, Any]] = set()
+    for _k, grp in sorted(buckets.items()):
+        if len(grp) < 2:
+            continue
+        # Pairwise anti-unification captures finer-grained clusters without over-generalizing
+        for i in range(len(grp)):
+            for j in range(i + 1, len(grp)):
+                if len(mined) >= max_rules:
+                    return mined
+                try:
+                    rule = learn_getafix_edit_rule([grp[i], grp[j]])
+                except Exception:
+                    continue
+                bsx, asx = rule["before_sexp"], rule["after_sexp"]
+                if not rule.get("applicable"):
+                    continue
+                if isinstance(bsx, tuple) and bsx and bsx[0] == "HOLE":
+                    continue
+                sig = (bsx, asx)
+                if sig in seen_sig:
+                    continue
+                seen_sig.add(sig)
+                mined.append(rule)
+    return mined
 
 
 # ---------------------------------------------------------------------------

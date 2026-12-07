@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "fb88981944c9c1210221525559f0a9fb559eb63bbe2d65137ffd884f2c2fba9b"
+  "value": "8db09a62c0be17fca8f0514afb94356c4fd9d9e4935e9865958243a7c49aff5f"
  },
  "engines": [
   {
@@ -93825,7 +93825,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "b333fe87f21830ab7adb9404ccdd5a16ed5a3895bb6d7de28b90a2403a347c47",
+   "sha256": "8faec1e15cdd52821901e64a9c4f147ed766846cfca9ceb401882fa55bb78c76",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -96390,7 +96390,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "c7aad7e438d32fef5cc445b3fe1dae8fd71ed46e52a698073a113b91c7d89b26",
+   "sha256": "f0b1e9ba11b7450fe3ef3afd91f7a79178d0d04d67cd2ca6cff985c5ff127d0c",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171228,7 +171228,7 @@
   "included_source_count": 2571,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "07c9ae36209b7f66792ca7c43577c88ace1a7887a61d3130fe4f2582af69ddb4"
+  "source_tree_digest": "f9e3e187b6d9d8b98dfb3e0d344da4288244a14dd2624ee5a4946242ce4676c7"
  },
  "research_index": [
   {
@@ -352665,9 +352665,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "b333fe87f21830ab7adb9404ccdd5a16ed5a3895bb6d7de28b90a2403a347c47",
+   "sha256": "8faec1e15cdd52821901e64a9c4f147ed766846cfca9ceb401882fa55bb78c76",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
-   "symbol_count": 91,
+   "symbol_count": 94,
    "symbols": [
     "EntityJITSkillForge",
     "FalsifiableRelationalWorldModel",
@@ -428818,7 +428818,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "c7aad7e438d32fef5cc445b3fe1dae8fd71ed46e52a698073a113b91c7d89b26",
+   "sha256": "f0b1e9ba11b7450fe3ef3afd91f7a79178d0d04d67cd2ca6cff985c5ff127d0c",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 38,
    "symbols": [
