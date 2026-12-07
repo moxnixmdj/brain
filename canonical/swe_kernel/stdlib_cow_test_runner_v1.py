@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import ast
 import importlib.abc
+import hashlib
 import importlib.machinery
 import importlib.util
 import inspect
@@ -37,6 +38,26 @@ import time
 import traceback
 import unittest
 from typing import Any, Mapping, Sequence
+
+# Pure content-addressed memo of immutable CPython `code` objects for assert-rewritten test
+# modules. Every fork still execs into a FRESH module dict; only deterministic parse+rewrite+
+# compile of identical bytes is shared (saves ~250 ms/fork on 7,000-line upstream test files).
+_COMPILED_TEST_CODE_MEMO: dict[tuple[str, str], Any] = {}
+
+
+def _compile_test_module(raw_src: str, filename: str) -> Any:
+    key = (filename, hashlib.sha256(raw_src.encode("utf-8", errors="surrogatepass")).hexdigest())
+    hit = _COMPILED_TEST_CODE_MEMO.get(key)
+    if hit is not None:
+        return hit
+    tree = ast.parse(raw_src, filename=filename)
+    tree = _AssertValueRewrite().visit(tree)
+    ast.fix_missing_locations(tree)
+    code = compile(tree, filename, "exec")
+    if len(_COMPILED_TEST_CODE_MEMO) >= 32:
+        _COMPILED_TEST_CODE_MEMO.pop(next(iter(_COMPILED_TEST_CODE_MEMO)))
+    _COMPILED_TEST_CODE_MEMO[key] = code
+    return code
 
 
 class _AssertValueRewrite(ast.NodeTransformer):
@@ -184,6 +205,19 @@ def _discover_test_targets(
         fn_name = parts[2] if len(parts) >= 3 else (parts[1] if len(parts) == 2 else None)
         cand = (repo_root / path_part).resolve() if not os.path.isabs(path_part) else pathlib.Path(path_part).resolve()
         if cand.is_file() and cand.suffix == ".py":
+            if len(parts) == 2 and fn_name is not None:
+                # `file.py::TestClass` selects a class, NOT a module-level function.
+                # Previously this set fn_name="TestClass" and silently ran 0 tests!
+                try:
+                    top_tree = ast.parse(cand.read_text(encoding="utf-8"))
+                    if any(isinstance(n, ast.ClassDef) and n.name == fn_name for n in top_tree.body):
+                        cls_name, fn_name = fn_name, None
+                except Exception:
+                    if fn_name[:1].isupper():
+                        cls_name, fn_name = fn_name, None
+            # Skip `file.py::Cls::meth` when `file.py::Cls` is already scheduled.
+            if cls_name is not None and fn_name is not None and (str(cand), cls_name, None) in seen:
+                continue
             key = (str(cand), cls_name, fn_name)
             if key not in seen:
                 seen.add(key)
@@ -337,10 +371,7 @@ def _execute_suite_in_current_process(
                 raw_src = abs_overlays.get(str(tfile))
                 if raw_src is None:
                     raw_src = tfile.read_text(encoding="utf-8")
-                tree = ast.parse(raw_src, filename=str(tfile))
-                tree = _AssertValueRewrite().visit(tree)
-                ast.fix_missing_locations(tree)
-                code = compile(tree, str(tfile), "exec")
+                code = _compile_test_module(raw_src, str(tfile))
                 mod_name = f"_pb_test_mod_{idx}_{tfile.stem}"
                 spec = importlib.util.spec_from_file_location(mod_name, str(tfile))
                 if spec is None:
@@ -388,6 +419,10 @@ def _execute_suite_in_current_process(
                         continue
                     for m_name in dir(obj):
                         if not m_name.startswith("test_"):
+                            continue
+                        # Classes may define data tables named `test_*` (e.g. `test_inputs = [...]`);
+                        # pytest only collects callable test methods. Calling a list raised TypeError.
+                        if not callable(getattr(obj, m_name, None)):
                             continue
                         if want_fn is not None and m_name != want_fn:
                             continue

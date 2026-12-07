@@ -1558,9 +1558,13 @@ class FutamuraSelfCompilingCascade:
         is passed explicitly). Otherwise a fresh cascade never hydrates stale laws
         from or writes laws into the checked-in repository state file.
         """
-        explicit_store = store_path is not None or bool(os.environ.get("BRAIN_FUTAMURA_STORE"))
-        do_persist = explicit_store if persist is None else bool(persist)
-        do_hydrate = do_persist if persist_on_init is None else bool(persist_on_init)
+        from canonical.runtime.memory_policy_v1 import can_read_memory, can_write_memory
+
+        explicit_store = store_path is not None or (
+            bool(os.environ.get("BRAIN_FUTAMURA_STORE")) and (can_read_memory() or can_write_memory())
+        )
+        do_persist = (explicit_store if persist is None else bool(persist)) and can_write_memory()
+        do_hydrate = (do_persist if persist_on_init is None else bool(persist_on_init)) and can_read_memory()
         self._persist: bool = do_persist
         self._store_path: Path | None = Path(store_path) if store_path is not None else None
         self._rung0_by_key: dict[tuple[str, ...], list[CompiledRung0Rule]] = {}
@@ -3063,10 +3067,22 @@ class MultifileFutamuraRepoSolver:
         alpha: float = 0.05,
         timeout_s: float = 10.0,
         max_candidates_per_file: int = 96,
+        max_wall_s: float | None = None,
+        baseline_result: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         from canonical.swe_kernel import stdlib_cow_test_runner_v1 as cow_tr
 
         t0 = time.perf_counter()
+        wall_deadline = (t0 + max(0.05, float(max_wall_s))) if max_wall_s is not None else None
+
+        def _out_of_time() -> bool:
+            return wall_deadline is not None and time.perf_counter() >= wall_deadline
+
+        def _fork_timeout(cap_s: float) -> float:
+            if wall_deadline is None:
+                return max(0.1, float(cap_s))
+            return max(0.1, min(float(cap_s), wall_deadline - time.perf_counter()))
+
         root = Path(repo_dir).resolve()
         targets = [str(t) for t in test_targets]
         if not targets:
@@ -3076,7 +3092,11 @@ class MultifileFutamuraRepoSolver:
             )
 
         # 0. Baseline CoW fork test + Anti-Vacuous Verifier Audit (`judge_the_judge` principle)
-        base_res = cow_tr.run_targets_cow_fork(root, targets, timeout_s=timeout_s, capture_frames=True)
+        base_res = (
+            dict(baseline_result)
+            if baseline_result is not None
+            else cow_tr.run_targets_cow_fork(root, targets, timeout_s=_fork_timeout(timeout_s), capture_frames=True)
+        )
         if base_res.get("ok"):
             if reject_vacuous_verifier:
                 return {
@@ -3136,12 +3156,16 @@ class MultifileFutamuraRepoSolver:
 
         # 1. Rung 0: Fast multi-file Futamura compiled skill scan (< 2 ms lookup)
         t_r0 = time.perf_counter()
-        if self.cascade._rung0_by_key:
+        if self.cascade._rung0_by_key and not _out_of_time():
             for rel in ordered_files:
+                if _out_of_time():
+                    break
                 src = orig_sources[rel]
                 src_sig = hashlib.sha256(src.encode("utf-8")).hexdigest()[:16]
                 r0_matches = self._try_rung0_on_source(src)
                 for rule_id, cand_src in r0_matches:
+                    if _out_of_time():
+                        break
                     p_sig = hashlib.sha256(f"{rel}:{cand_src}".encode("utf-8")).hexdigest()[:16]
                     if not self.cascade.belief_bus.check_pre_commit_gate(src_sig, p_sig)["allowed"]:
                         failure_gate_skips += 1
@@ -3151,7 +3175,7 @@ class MultifileFutamuraRepoSolver:
                     if rule is not None:
                         rule.hits += 1
                     chk = cow_tr.run_targets_cow_fork(
-                        root, targets, overlays={rel: cand_src}, timeout_s=timeout_s
+                        root, targets, overlays={rel: cand_src}, timeout_s=_fork_timeout(timeout_s)
                     )
                     if chk.get("ok"):
                         if rule is not None:
@@ -3171,9 +3195,11 @@ class MultifileFutamuraRepoSolver:
 
         # 2. Rung 2: Multi-file dynamic coverage + extended AST synthesis in pure-RAM CoW overlay
         screen_timeout_s = min(float(timeout_s), 1.5)
-        if winning_overlays is None:
+        if winning_overlays is None and not _out_of_time():
             per_file_cands: dict[str, list[tuple[str, str]]] = {}
             for rel in ordered_files:
+                if _out_of_time():
+                    break
                 src = orig_sources[rel]
                 sus_lines = sorted(covered_map.get(rel) or ())
                 cands = _generate_extended_ast_candidates(
@@ -3182,7 +3208,7 @@ class MultifileFutamuraRepoSolver:
                     failure_witnesses=failure_witnesses,
                     max_candidates=max_candidates_per_file,
                 )
-                if not cands and sus_lines:
+                if not cands and sus_lines and not _out_of_time():
                     cands = _generate_extended_ast_candidates(
                         src,
                         suspect_lines=None,
@@ -3192,13 +3218,15 @@ class MultifileFutamuraRepoSolver:
                 per_file_cands[rel] = cands
                 src_sig = hashlib.sha256(src.encode("utf-8")).hexdigest()[:16]
                 for _label, cand_src in cands:
+                    if _out_of_time():
+                        break
                     p_sig = hashlib.sha256(f"{rel}:{cand_src}".encode("utf-8")).hexdigest()[:16]
                     if not self.cascade.belief_bus.check_pre_commit_gate(src_sig, p_sig)["allowed"]:
                         failure_gate_skips += 1
                         continue
                     candidates_evaluated += 1
                     chk = cow_tr.run_targets_cow_fork(
-                        root, targets, overlays={rel: cand_src}, timeout_s=screen_timeout_s
+                        root, targets, overlays={rel: cand_src}, timeout_s=_fork_timeout(screen_timeout_s)
                     )
                     if chk.get("ok"):
                         winning_overlays = {rel: cand_src}
@@ -3207,30 +3235,32 @@ class MultifileFutamuraRepoSolver:
                     self.cascade.belief_bus.record_failure_witness(
                         src_sig, p_sig, witness="COW_OVERLAY_FAIL"
                     )
-                if winning_overlays is not None:
+                if winning_overlays is not None or _out_of_time():
                     break
 
             # 2b. Coordinated 2-file edit search (for genuine multi-file coupled bugs!)
-            if winning_overlays is None and len(ordered_files) >= 2:
+            if winning_overlays is None and len(ordered_files) >= 2 and not _out_of_time():
                 top_files = [f for f in ordered_files if per_file_cands.get(f)][:4]
                 for i in range(len(top_files)):
-                    if winning_overlays is not None:
+                    if winning_overlays is not None or _out_of_time():
                         break
                     fa = top_files[i]
                     for j in range(i + 1, len(top_files)):
-                        if winning_overlays is not None:
+                        if winning_overlays is not None or _out_of_time():
                             break
                         fb = top_files[j]
                         for _la, ca in per_file_cands[fa][:16]:
-                            if winning_overlays is not None:
+                            if winning_overlays is not None or _out_of_time():
                                 break
                             for _lb, cb in per_file_cands[fb][:16]:
+                                if _out_of_time():
+                                    break
                                 candidates_evaluated += 1
                                 chk = cow_tr.run_targets_cow_fork(
                                     root,
                                     targets,
                                     overlays={fa: ca, fb: cb},
-                                    timeout_s=screen_timeout_s,
+                                    timeout_s=_fork_timeout(screen_timeout_s),
                                 )
                                 if chk.get("ok"):
                                     winning_overlays = {fa: ca, fb: cb}
@@ -3238,7 +3268,7 @@ class MultifileFutamuraRepoSolver:
                                     break
 
             # 2b-bis (Wave 38): Unwired 13-law Statement-Shaped Residual Wall Closers (`residual_wall_closers_v1`)
-            if winning_overlays is None and use_residual_wall_closers:
+            if winning_overlays is None and use_residual_wall_closers and not _out_of_time():
                 try:
                     from canonical.swe_kernel import residual_wall_closers_v1 as rwc
 
@@ -3250,7 +3280,7 @@ class MultifileFutamuraRepoSolver:
                         if tp.is_file():
                             test_src_list.append(tp.read_text(encoding="utf-8", errors="replace"))
                     for rel in ordered_files[:8]:
-                        if winning_overlays is not None:
+                        if winning_overlays is not None or _out_of_time():
                             break
                         src = orig_sources[rel]
                         src_sig = hashlib.sha256(src.encode("utf-8")).hexdigest()[:16]
@@ -3261,7 +3291,7 @@ class MultifileFutamuraRepoSolver:
                         func_names = list(rwc._functions(mod_tree).keys())
                         seen_wall: set[str] = {src}
                         for fn_name in func_names[:24]:
-                            if winning_overlays is not None:
+                            if winning_overlays is not None or _out_of_time():
                                 break
                             wall_cands = closer.mine_all(
                                 src,
@@ -3271,6 +3301,8 @@ class MultifileFutamuraRepoSolver:
                                 test_sources=test_src_list,
                             )
                             for wc in wall_cands[:32]:
+                                if _out_of_time():
+                                    break
                                 cand_src = str(getattr(wc, "patched_module_source", "") or "")
                                 if not cand_src or cand_src in seen_wall:
                                     continue
@@ -3281,7 +3313,7 @@ class MultifileFutamuraRepoSolver:
                                     continue
                                 candidates_evaluated += 1
                                 chk = cow_tr.run_targets_cow_fork(
-                                    root, targets, overlays={rel: cand_src}, timeout_s=screen_timeout_s
+                                    root, targets, overlays={rel: cand_src}, timeout_s=_fork_timeout(screen_timeout_s)
                                 )
                                 if chk.get("ok"):
                                     winning_overlays = {rel: cand_src}
@@ -3295,7 +3327,7 @@ class MultifileFutamuraRepoSolver:
                     pass
 
             # 2b-ter (Wave 38): Unwired Repo-Native Component Petri-Net Synthesis (`repo_component_petri_v1`)
-            if winning_overlays is None and use_repo_component_petri:
+            if winning_overlays is None and use_repo_component_petri and not _out_of_time():
                 try:
                     import re as _re
                     from canonical.swe_kernel import repo_component_petri_v1 as rcp
@@ -3310,7 +3342,7 @@ class MultifileFutamuraRepoSolver:
                         if all(e.get("exc_type") != ename for e in esc_excs):
                             esc_excs.append({"exc_type": ename, "message": err_text[:200]})
                     for rel in ordered_files[:6]:
-                        if winning_overlays is not None:
+                        if winning_overlays is not None or _out_of_time():
                             break
                         src = orig_sources[rel]
                         src_sig = hashlib.sha256(src.encode("utf-8")).hexdigest()[:16]
@@ -3327,7 +3359,7 @@ class MultifileFutamuraRepoSolver:
                         sus_lines = sus_lines[:16]
                         seen_petri: set[str] = {src}
                         for ln in sus_lines:
-                            if winning_overlays is not None:
+                            if winning_overlays is not None or _out_of_time():
                                 break
                             petri_cands, _n_mined = rcp.synthesize_repo_petri_repairs(
                                 repo_root=root,
@@ -3342,6 +3374,8 @@ class MultifileFutamuraRepoSolver:
                                 parsed_tree=parsed,
                             )
                             for cand_src, label in petri_cands[:24]:
+                                if _out_of_time():
+                                    break
                                 if not cand_src or cand_src in seen_petri:
                                     continue
                                 seen_petri.add(cand_src)
@@ -3351,7 +3385,7 @@ class MultifileFutamuraRepoSolver:
                                     continue
                                 candidates_evaluated += 1
                                 chk = cow_tr.run_targets_cow_fork(
-                                    root, targets, overlays={rel: cand_src}, timeout_s=screen_timeout_s
+                                    root, targets, overlays={rel: cand_src}, timeout_s=_fork_timeout(screen_timeout_s)
                                 )
                                 if chk.get("ok"):
                                     winning_overlays = {rel: cand_src}
@@ -3430,7 +3464,8 @@ class MultifileFutamuraRepoSolver:
             return {
                 "schema": "BRAIN_MULTIFILE_FUTAMURA_SOLVE_V1",
                 "pass": False,
-                "rung": "UNSOLVED",
+                "rung": "STAGE_DEADLINE_EXCEEDED" if _out_of_time() else "UNSOLVED",
+                "stage_deadline_exceeded": _out_of_time(),
                 "vacuous_verifier": False,
                 "repo_dir": str(root),
                 "suspect_files": ordered_files,
@@ -3450,15 +3485,19 @@ class MultifileFutamuraRepoSolver:
         egate.observe("cow_overlay_suite_pass", passed=True, null_pass_prob=0.10)
 
         for rel in sorted(winning_overlays):
+            if _out_of_time():
+                break
             before_src = orig_sources[rel]
             after_src = minimized_overlays[rel]
             other_ov = {k: v for k, v in minimized_overlays.items() if k != rel}
 
             def _make_oracle(r_key: str, others: dict[str, str]) -> Callable[[str], bool]:
                 def _oracle(cand_text: str) -> bool:
+                    if _out_of_time():
+                        return False
                     ov = dict(others)
                     ov[r_key] = cand_text
-                    return bool(cow_tr.run_targets_cow_fork(root, targets, overlays=ov, timeout_s=timeout_s).get("ok"))
+                    return bool(cow_tr.run_targets_cow_fork(root, targets, overlays=ov, timeout_s=_fork_timeout(timeout_s)).get("ok"))
                 return _oracle
 
             file_oracle = _make_oracle(rel, other_ov)
@@ -3543,6 +3582,7 @@ class MultifileFutamuraRepoSolver:
             "compiled_rules_total": len(self.cascade._rules_by_id),
             "repo_dir": str(root),
             "modified_files": sorted(minimized_overlays),
+            "patched_files": dict(minimized_overlays),
             "candidates_evaluated": candidates_evaluated,
             "failure_gate_skips": failure_gate_skips,
             "proposer_calls": proposer_calls,

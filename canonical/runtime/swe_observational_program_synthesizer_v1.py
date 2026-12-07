@@ -21,7 +21,10 @@ from __future__ import annotations
 import ast
 import inspect
 import math
+import os
 import pathlib
+import re
+import sys
 from typing import Any, Mapping, Sequence
 
 SCHEMA = "PROJECT_BRAIN_SWE_OBSERVATIONAL_PROGRAM_SYNTHESIZER_V1"
@@ -2049,8 +2052,16 @@ def architect_multi_module_package(
     package_root: pathlib.Path,
     modules_spec: Sequence[Mapping[str, Any]],
     tests_spec: Sequence[Mapping[str, Any]] = (),
+    *,
+    learned_templates: Sequence[tuple[str, int, Sequence[tuple[int, int]]]] = (),
+    verify_tests: bool = False,
+    python_exe: str | None = None,
 ) -> dict[str, Any]:
-    """Build a multi-module Python package in topological order, synthesizing `SYNTHESIZE` bodies."""
+    """Build a multi-module Python package in topological order, synthesizing `SYNTHESIZE` bodies.
+
+    When `verify_tests=True`, runs `tests_spec` via isolated pytest before committing;
+    any test failure triggers full atomic byte rollback of every touched file.
+    """
     from canonical.runtime.bound_capabilities import _swe_static_soundness_v1 as soundness
 
     repo = repo.resolve()
@@ -2116,6 +2127,7 @@ def architect_multi_module_package(
             written_files.append(t_path.relative_to(repo).as_posix())
 
         ns_accum: dict[str, Any] = {"__builtins__": _SAFE_EVAL_BUILTINS}
+        topo_lib = _TopologicalConceptAdapter()
         for rel_p in ordered:
             m_row = by_rel[rel_p]
             m_path = (pkg / rel_p).resolve()
@@ -2148,16 +2160,47 @@ def architect_multi_module_package(
                     body = fn_spec.get("body")
                     if not body or str(body).strip() == "SYNTHESIZE":
                         exs, consts = extract_io_examples_from_test_source(combined_test_src, fname, ns_accum)
-                        synth_body = synthesize_python_function_body(params, exs, consts)
+                        explicit_exs = [
+                            (tuple(a), out) for a, out in (fn_spec.get("examples") or ())
+                        ]
+                        seen_ex = {(repr(a), repr(o)) for a, o in exs}
+                        for a, o in explicit_exs:
+                            if (repr(a), repr(o)) not in seen_ex:
+                                exs.append((a, o))
+                                seen_ex.add((repr(a), repr(o)))
+                        extra_consts = list(consts) + list(fn_spec.get("extra_constants") or ())
+                        synth_body = synthesize_python_function_body(
+                            params, exs, extra_constants=extra_consts,
+                            concept_library=topo_lib, learned_templates=learned_templates,
+                        )
                         if not synth_body:
                             raise RuntimeError(f"SYNTHESIS_UNRESOLVED:{fname}")
                         body = synth_body
                         synthesized_functions.append(f"{rel_p}:{fname}")
-                    indented = "\n".join("    " + ln for ln in str(body).splitlines())
-                    fn_code = f"def {fname}{sig_str}:\n{indented}\n"
+                    doc = fn_spec.get("docstring")
+                    body_txt = str(body)
+                    if doc and str(doc).strip():
+                        import json as _json
+                        doc_lines = str(doc).strip().splitlines()
+                        if len(doc_lines) == 1:
+                            doc_stmt = f"    {_json.dumps(doc_lines[0])}\n"
+                        else:
+                            inner = "\n".join(("    " + dl) if dl.strip() else "" for dl in doc_lines)
+                            doc_stmt = f'    """\n{inner}\n    """\n'
+                        body_txt = doc_stmt + "\n".join("    " + ln for ln in body_txt.splitlines())
+                        fn_code = f"def {fname}{sig_str}:\n{body_txt}\n"
+                    else:
+                        indented = "\n".join("    " + ln for ln in body_txt.splitlines())
+                        fn_code = f"def {fname}{sig_str}:\n{indented}\n"
                     chunks.append(fn_code)
                     try:
                         exec(compile(fn_code, str(m_path), "exec"), ns_accum, ns_accum)  # noqa: S102
+                        _fn_exs = list(fn_spec.get("examples") or ())
+                        if callable(ns_accum.get(fname)):
+                            topo_lib.add_verified_function(
+                                fname, params, str(body), ns_accum[fname],
+                                sample_args=tuple(_fn_exs[0][0]) if _fn_exs else (),
+                            )
                     except Exception:
                         pass
                 src_text = "\n".join(chunks).rstrip() + "\n"
@@ -2170,9 +2213,33 @@ def architect_multi_module_package(
         if not snd.get("sound"):
             raise RuntimeError(f"STATIC_SOUNDNESS_FAILED:{snd.get('errors')}")
 
+        tests_passed: int | None = None
+        if verify_tests and tests_spec:
+            from canonical.swe_kernel import metamorphic_habitation_zipper_v1 as _mhz
+
+            t_rels = [str(t["path"]).replace("\\", "/") for t in tests_spec]
+            env = _mhz._repo_python_env(pkg)
+            env["PYTHONPATH"] = os.pathsep.join([str(pkg), str(repo), env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
+            import subprocess as _sp
+            cmd = [
+                python_exe or sys.executable, "-m", "pytest", "-q", "--tb=short", "--no-header",
+                "-p", "no:cacheprovider", "-o", "addopts=", *t_rels,
+            ]
+            proc = _sp.run(cmd, cwd=str(pkg), env=env, capture_output=True, text=True, timeout=30.0)
+            out_txt = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+            failed_nids = _mhz.parse_pytest_failures(out_txt)
+            passed_n = _mhz._pytest_passed_count(out_txt)
+            if proc.returncode != 0 or failed_nids or passed_n <= 0:
+                raise RuntimeError(
+                    f"ARCHITECT_PACKAGE_TESTS_FAILED:rc={proc.returncode}:failed={failed_nids[:4]}:{out_txt[-400:]}"
+                )
+            tests_passed = passed_n
+
         return {
             "schema": SCHEMA,
             "sound": True,
+            "tests_verified": bool(verify_tests and tests_spec),
+            "tests_passed": tests_passed,
             "modules_ordered": ordered,
             "files_written": sorted(set(written_files)),
             "synthesized_functions": synthesized_functions,
@@ -2180,3 +2247,342 @@ def architect_multi_module_package(
     except Exception:
         _rollback()
         raise
+
+
+class _TopologicalConceptAdapter:
+    """Request-scoped, in-memory concept view of functions already verified earlier in topological order.
+
+    Implements the `concepts()` / `callable_map()` protocol consumed by
+    `synthesize_python_function_body` WITHOUT touching persistent memory (works under `OFF`).
+    """
+
+    def __init__(self) -> None:
+        from canonical.swe_kernel.concept_library_v1 import ConceptEntry
+
+        self._entry_cls = ConceptEntry
+        self._entries: dict[str, Any] = {}
+        self._callables: dict[str, Any] = {}
+
+    def add_verified_function(
+        self,
+        fname: str,
+        params: Sequence[str],
+        body_stmts: str,
+        fn_callable: Any,
+        *,
+        sample_args: Sequence[Any] = (),
+    ) -> None:
+        cid = f"concept_{fname}"
+        if cid in self._entries:
+            return
+        dom = "any"
+        if sample_args:
+            v0 = sample_args[0]
+            if isinstance(v0, str):
+                dom = "string"
+            elif isinstance(v0, (int, float)) and not isinstance(v0, bool):
+                dom = "numeric"
+            elif isinstance(v0, (list, tuple, set)):
+                dom = "sequence"
+        # Strip any docstring from helper body (docstring already rendered on outer function).
+        clean_lines = [ln for ln in str(body_stmts).splitlines() if ln.strip()]
+        entry = self._entry_cls(
+            concept_id=cid,
+            arity=len(params),
+            param_names=tuple(str(p) for p in params),
+            body_expr="",
+            domain_kind=dom,
+            mdl_gain_bytes=max(1, sum(len(ln) for ln in clean_lines)),
+            corpus_sites=1,
+            verified_hits=1,
+            body_stmts="\n".join(clean_lines),
+        )
+        self._entries[cid] = entry
+        self._callables[cid] = fn_callable
+
+    def concepts(self) -> list[Any]:
+        return list(self._entries.values())
+
+    def callable_map(self) -> dict[str, Any]:
+        return dict(self._callables)
+
+    def record_concept_outcome(self, cid: str, helped: Any = None) -> None:
+        return None
+
+
+_PRD_MODULE_RE = re.compile(
+    r"^module\s+`?([A-Za-z0-9_./-]+\.py)`?(?:\s+depends\s+on\s+(.+?))?\s*$", re.IGNORECASE
+)
+_PRD_FUNC_RE = re.compile(
+    r"^function\s+`?([A-Za-z_][A-Za-z0-9_]*)`?\s*\(([^)]*)\)\s*(?:->\s*([A-Za-z0-9_.\[\], ]+?))?\s*(?::\s*(.*))?$",
+    re.IGNORECASE,
+)
+_PRD_EXAMPLE_RE = re.compile(
+    r"^(?:example|doctest)\s*:\s*`?([A-Za-z_][A-Za-z0-9_]*\s*\(.*?\))\s*(?:==|->|=>)\s*(.+?)`?\s*$",
+    re.IGNORECASE,
+)
+_PRD_PROP_RE = re.compile(r"^(?:property|properties|invariant|law)\s*:\s*(.+?)\s*$", re.IGNORECASE)
+_PRD_IMPORT_RE = re.compile(r"^import\s*:\s*(.+?)\s*$", re.IGNORECASE)
+_PRD_BODY_RE = re.compile(r"^(?:provide|implementation|body)\s*:\s*(.+?)\s*$", re.IGNORECASE)
+
+_KNOWN_PROPERTIES = {"idempotent", "involution", "self_inverse", "non_negative"}
+
+
+def _literal_eval_safe(expr_txt: str) -> Any:
+    tree = ast.parse(expr_txt.strip(), mode="eval")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) or isinstance(node, ast.Attribute) or isinstance(node, ast.Name):
+            if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)):
+                raise ValueError("NON_LITERAL_EXAMPLE")
+    return ast.literal_eval(tree)
+
+
+def compile_prd_to_contract_graph(
+    prd_text: str,
+    *,
+    spec_learner: Any | None = None,
+) -> dict[str, Any]:
+    """Compile a structured English PRD into a typed module/interface contract graph + tests.
+
+    Grammar (domain-general, zero task-specific vocabulary):
+      module <rel_path.py> [depends on <dep1.py>, <dep2.py>]
+        [import: <python import stmt>]
+        function <name>(<p>: <T>, ...) -> <RetT>[: <summary>]
+          example: <name>(<literal args>) == <literal expected>   (or `->`)
+          property: idempotent | involution | non_negative
+          provide: <explicit python body, single line>            (otherwise SYNTHESIZE)
+
+    Emits `modules_spec` + `tests_spec` for `architect_multi_module_package`, plus synthesized
+    metamorphic property assertions over in-domain example inputs and inverse-realized docstrings.
+    """
+    modules: list[dict[str, Any]] = []
+    by_path: dict[str, dict[str, Any]] = {}
+    cur_mod: dict[str, Any] | None = None
+    cur_fn: dict[str, Any] | None = None
+    unparsed: list[str] = []
+
+    for raw_ln in prd_text.splitlines():
+        ln = raw_ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        ln = re.sub(r"^[-*•]\s+", "", ln)
+        if ln.lower().startswith("package "):
+            continue
+        m_mod = _PRD_MODULE_RE.match(ln)
+        if m_mod:
+            path = m_mod.group(1).replace("\\", "/")
+            deps_raw = m_mod.group(2) or ""
+            deps = [d.strip().strip("`'\"") for d in re.split(r"[,\s]+(?:and\s+)?", deps_raw) if d.strip().strip("`\"")]
+            deps = [d if d.endswith(".py") else d + ".py" for d in deps]
+            cur_mod = {"path": path, "depends_on": deps, "imports": [], "functions": []}
+            modules.append(cur_mod)
+            by_path[path] = cur_mod
+            cur_fn = None
+            continue
+        m_fn = _PRD_FUNC_RE.match(ln)
+        if m_fn:
+            if cur_mod is None:
+                cur_mod = {"path": "core.py", "depends_on": [], "imports": [], "functions": []}
+                modules.append(cur_mod)
+                by_path["core.py"] = cur_mod
+            params: list[str] = []
+            param_types: dict[str, str] = {}
+            for p_raw in (m_fn.group(2) or "").split(","):
+                p_raw = p_raw.strip()
+                if not p_raw:
+                    continue
+                if ":" in p_raw:
+                    p_name, p_ty = p_raw.split(":", 1)
+                    param_types[p_name.strip()] = p_ty.strip()
+                    params.append(p_name.strip())
+                else:
+                    params.append(p_raw.split("=")[0].strip())
+            cur_fn = {
+                "name": m_fn.group(1),
+                "params": params,
+                "param_types": param_types,
+                "returns": (m_fn.group(3) or "Any").strip(),
+                "summary": (m_fn.group(4) or "").strip(),
+                "examples": [],
+                "properties": [],
+                "body": "SYNTHESIZE",
+            }
+            cur_mod["functions"].append(cur_fn)
+            continue
+        m_imp = _PRD_IMPORT_RE.match(ln)
+        if m_imp and cur_mod is not None:
+            cur_mod["imports"].append(m_imp.group(1).strip().strip("`"))
+            continue
+        m_ex = _PRD_EXAMPLE_RE.match(ln)
+        if m_ex:
+            call_txt, out_txt = m_ex.group(1).strip(), m_ex.group(2).strip().rstrip(".")
+            try:
+                call_tree = ast.parse(call_txt, mode="eval").body
+                if not isinstance(call_tree, ast.Call) or not isinstance(call_tree.func, ast.Name):
+                    raise ValueError("NOT_SIMPLE_CALL")
+                fname = call_tree.func.id
+                args = tuple(ast.literal_eval(a) for a in call_tree.args)
+                expected = _literal_eval_safe(out_txt)
+            except Exception:
+                unparsed.append(ln)
+                continue
+            target_fn = cur_fn if (cur_fn is not None and cur_fn["name"] == fname) else None
+            if target_fn is None:
+                for m_row in reversed(modules):
+                    for f_row in reversed(m_row["functions"]):
+                        if f_row["name"] == fname:
+                            target_fn = f_row
+                            break
+                    if target_fn is not None:
+                        break
+            if target_fn is not None:
+                target_fn["examples"].append((args, expected))
+            else:
+                unparsed.append(ln)
+            continue
+        m_pr = _PRD_PROP_RE.match(ln)
+        if m_pr and cur_fn is not None:
+            props = [p.strip().lower().replace("-", "_") for p in re.split(r"[,;]|\band\b", m_pr.group(1)) if p.strip()]
+            cur_fn["properties"].extend(p for p in props if p in _KNOWN_PROPERTIES)
+            continue
+        m_bd = _PRD_BODY_RE.match(ln)
+        if m_bd and cur_fn is not None:
+            cur_fn["body"] = m_bd.group(1).strip().strip("`").replace("\\n", "\n")
+            continue
+        if cur_fn is not None and not cur_fn["summary"] and not ln.lower().startswith(("example", "property")):
+            cur_fn["summary"] = ln.strip("`")
+            continue
+        unparsed.append(ln)
+
+    if not modules:
+        raise ValueError("PRD_NO_MODULES_OR_FUNCTIONS_GROUNDED")
+
+    # Compile contract + metamorphic property tests in topological module order.
+    test_lines: list[str] = ["# Auto-generated from typed PRD contract graph (examples + metamorphic laws)."]
+    fn_to_mod: dict[str, str] = {}
+    docstring_sources: dict[str, str] = {}
+    for m_row in modules:
+        mod_stem = pathlib.Path(m_row["path"]).stem
+        for f_row in m_row["functions"]:
+            fname = f_row["name"]
+            fn_to_mod[fname] = mod_stem
+            # Realize docstring via the shared bidirectional grammar when possible.
+            doc = None
+            if spec_learner is not None and hasattr(spec_learner, "realize"):
+                for cand_term in (
+                    ("FuncDoc", fname, len(f_row["params"]), f_row["returns"], f_row["summary"]),
+                    ("FuncSummary", fname, f_row["summary"]),
+                    ("Summary", f_row["summary"]),
+                ):
+                    if not f_row["summary"] and cand_term[0] != "FuncDoc":
+                        continue
+                    try:
+                        doc = spec_learner.realize(cand_term)
+                    except Exception:
+                        doc = None
+                    if doc:
+                        docstring_sources[f"{m_row['path']}:{fname}"] = "spec_learner_inverse"
+                        break
+            if not doc:
+                sig_desc = ", ".join(
+                    f"{p}: {f_row['param_types'][p]}" if p in f_row["param_types"] else p
+                    for p in f_row["params"]
+                )
+                base = f_row["summary"] or f"Realize contract `{fname}`."
+                prop_note = f" Properties: {', '.join(f_row['properties'])}." if f_row["properties"] else ""
+                doc = f"{base}\n\nContract: {fname}({sig_desc}) -> {f_row['returns']}.{prop_note}"
+                docstring_sources[f"{m_row['path']}:{fname}"] = "formal_contract_fallback"
+            f_row["docstring"] = doc
+            # Collect domain constants from examples so synthesizer can use thresholds/steps.
+            consts: list[Any] = []
+            for args, expected in f_row["examples"]:
+                for v in list(args) + ([expected] if isinstance(expected, (int, float)) else []):
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and v not in consts:
+                        consts.append(v)
+            f_row["extra_constants"] = consts
+
+    imported: set[str] = set()
+    for f_row in [f for m in modules for f in m["functions"]]:
+        mod_stem = fn_to_mod[f_row["name"]]
+        if mod_stem not in imported:
+            test_lines.append(f"import {mod_stem}")
+            imported.add(mod_stem)
+    test_lines.append("")
+
+    for m_row in modules:
+        mod_stem = pathlib.Path(m_row["path"]).stem
+        for f_row in m_row["functions"]:
+            fname = f_row["name"]
+            tname = f"test_contract_{mod_stem}_{fname}"
+            test_lines.append(f"def {tname}():")
+            body_emitted = False
+            for args, expected in f_row["examples"]:
+                call_s = f"{mod_stem}.{fname}({', '.join(repr(a) for a in args)})"
+                test_lines.append(f"    assert {call_s} == {expected!r}")
+                body_emitted = True
+            first_ty = (f_row["param_types"].get(f_row["params"][0], "") if f_row["params"] else "").lower()
+            same_ty = (not first_ty) or (first_ty == f_row["returns"].lower()) or f_row["returns"] == "Any"
+            for prop in f_row["properties"]:
+                for idx_p, (args, _expected) in enumerate(f_row["examples"][:4]):
+                    call_s = f"{mod_stem}.{fname}({', '.join(repr(a) for a in args)})"
+                    if prop == "idempotent" and same_ty and args:
+                        rest = (", " + ", ".join(repr(a) for a in args[1:])) if len(args) > 1 else ""
+                        test_lines.append(
+                            f"    _v_{idx_p} = {call_s}\n"
+                            f"    assert {mod_stem}.{fname}(_v_{idx_p}{rest}) == _v_{idx_p}"
+                        )
+                        body_emitted = True
+                    elif prop in ("involution", "self_inverse") and same_ty and len(args) == 1:
+                        test_lines.append(
+                            f"    assert {mod_stem}.{fname}({mod_stem}.{fname}({args[0]!r})) == {args[0]!r}"
+                        )
+                        body_emitted = True
+                    elif prop == "non_negative":
+                        test_lines.append(f"    assert {call_s} >= 0")
+                        body_emitted = True
+            if not body_emitted:
+                test_lines.append(f"    assert callable({mod_stem}.{fname})")
+            test_lines.append("")
+
+    tests_spec = [{"path": "tests/test_prd_contracts.py", "source": "\n".join(test_lines).rstrip() + "\n"}]
+    return {
+        "schema": "PROJECT_BRAIN_PRD_CONTRACT_GRAPH_V1",
+        "modules_spec": modules,
+        "tests_spec": tests_spec,
+        "docstring_sources": docstring_sources,
+        "unparsed_lines": unparsed,
+        "grounded_functions": sum(len(m["functions"]) for m in modules),
+        "grounded_examples": sum(len(f["examples"]) for m in modules for f in m["functions"]),
+    }
+
+
+def synthesize_package_from_prd(
+    repo: pathlib.Path,
+    package_root: pathlib.Path,
+    prd_text: str,
+    *,
+    spec_learner: Any | None = None,
+    learned_templates: Sequence[tuple[str, int, Sequence[tuple[int, int]]]] = (),
+    verify_tests: bool = True,
+    python_exe: str | None = None,
+) -> dict[str, Any]:
+    """PRD -> typed contract graph + metamorphic tests -> topological synthesis -> verified commit/rollback."""
+    graph = compile_prd_to_contract_graph(prd_text, spec_learner=spec_learner)
+    arch = architect_multi_module_package(
+        repo,
+        package_root,
+        graph["modules_spec"],
+        graph["tests_spec"],
+        learned_templates=learned_templates,
+        verify_tests=verify_tests,
+        python_exe=python_exe,
+    )
+    return {
+        **arch,
+        "contract_graph": {
+            "grounded_functions": graph["grounded_functions"],
+            "grounded_examples": graph["grounded_examples"],
+            "docstring_sources": graph["docstring_sources"],
+            "unparsed_lines": graph["unparsed_lines"],
+        },
+    }

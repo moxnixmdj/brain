@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
 import re
 import sys
 import time
@@ -277,6 +278,48 @@ def tokenize_surface(text: str) -> Term:
     return ("Tok", *tokens)
 
 
+def detokenize_surface(tokens: Iterable[Any]) -> str:
+    """Canonical inverse of `tokenize_surface`: `tokenize_surface(detokenize_surface(toks)) == ("Tok", *toks)`."""
+    toks = [str(t) for t in tokens if str(t) != ""]
+    out = ""
+    prev = ""
+    word_c = re.compile(r"[A-Za-z0-9_]")
+    ident_tail = re.compile(r"^[A-Za-z_].*[.\-]$")
+    for s in toks:
+        if not out:
+            out = s
+        else:
+            p_last, s_first = prev[-1], s[0]
+            p_word, s_word = bool(word_c.match(p_last)), bool(word_c.match(s_first))
+            # Join ONLY when the tokenizer cannot merge `prev` and `s`:
+            # (a) punct->word unless `prev` is an identifier ending in '.'/'-' (which absorbs words),
+            # (b) word->punct unless s starts with '.'/'-' (`foo.bar`/`x-1` would absorb).
+            absorb_tail = bool(ident_tail.match(prev))
+            if (s_word and not p_word and not absorb_tail) or (p_word and not s_word and s_first not in ".-"):
+                out += s
+            else:
+                out += " " + s
+        prev = s
+    return out
+
+
+def _leaf_to_surface_text(val: Any) -> str:
+    if isinstance(val, tuple):
+        if val and val[0] == "Tok":
+            return detokenize_surface(val[1:])
+        return detokenize_surface(_flatten_term_tokens(val))
+    return str(val)
+
+
+def _flatten_term_tokens(t: Any) -> List[str]:
+    if isinstance(t, tuple):
+        out: List[str] = []
+        for c in t:
+            out.extend(_flatten_term_tokens(c))
+        return out
+    return [str(t)]
+
+
 def _lcs_anchors(a: Sequence[str], b: Sequence[str]) -> List[Tuple[int, int]]:
     """Compute Longest Common Subsequence anchor index pairs (i, j) for two token lists."""
     m, n = len(a), len(b)
@@ -369,10 +412,12 @@ class BidirectionalSpecLearner:
         self.examples: List[Tuple[Term, Term]] = []
         self.rules: List[Tuple[Term, Term, int]] = []  # (surf_pat, form_pat, specificity)
         self.varlen_rules: List[Tuple[Tuple[str, ...], Term, int]] = []
+        self.surface_texts: Dict[Term, str] = {}  # exact verbatim surface per token term
 
     def learn(self, surface_text: str, formal_term: Term) -> int:
         """Ingest one grounded `(surface_text, formal_term)` pair and induce general rules."""
         s_term = tokenize_surface(surface_text)
+        self.surface_texts.setdefault(s_term, surface_text)
         s_toks = tuple(str(x) for x in s_term[1:])
         new_rules = 0
         for prev_s, prev_f in self.examples:
@@ -452,6 +497,9 @@ class BidirectionalSpecLearner:
             "varlen_rules_count": len(self.varlen_rules),
             "rules": [[list(sp), list(fp) if isinstance(fp, tuple) else fp, spec] for sp, fp, spec in self.rules],
             "varlen_rules": [[list(vp), list(fp) if isinstance(fp, tuple) else fp, anc] for vp, fp, anc in self.varlen_rules],
+            "surface_texts": [
+                [_term_to_json(st), txt] for st, txt in self.surface_texts.items()
+            ],
         }
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -468,6 +516,9 @@ class BidirectionalSpecLearner:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         self.rules = [(_to_tuple(sp), _to_tuple(fp), int(spec)) for sp, fp, spec in data.get("rules", [])]
         self.varlen_rules = [(tuple(vp), _to_tuple(fp), int(anc)) for vp, fp, anc in data.get("varlen_rules", [])]
+        self.surface_texts = {
+            _to_tuple(st): str(txt) for st, txt in data.get("surface_texts", [])
+        }
         return len(self.rules) + len(self.varlen_rules)
 
     def parse(self, surface_text: str) -> Optional[Term]:
@@ -504,6 +555,53 @@ class BidirectionalSpecLearner:
                     return t
 
                 return _vinst(f_pat)
+        return None
+
+    def realize(self, formal_term: Term) -> Optional[str]:
+        """Inverse of `parse` over the EXACT SAME rule bank (term -> surface generation).
+
+        Uses verbatim paired text for exact matches, then most-specific fixed-arity
+        anti-unified rules, then `$*k` variable-length LCS rules. Guaranteed
+        `parse(realize(t)) == t` whenever `t` lies in the induced grammar's formal image.
+        """
+        for ex_s, ex_f in self.examples:
+            if ex_f == formal_term and isinstance(ex_s, tuple):
+                return self.surface_texts.get(ex_s) or detokenize_surface(ex_s[1:])
+        for s_pat, f_pat, _ in self.rules:
+            env = match_pattern(f_pat, formal_term)
+            if env is None or not isinstance(s_pat, tuple):
+                continue
+            toks: List[str] = []
+            ok = True
+            for tok in s_pat[1:]:
+                if is_var(tok):
+                    assert isinstance(tok, str)
+                    if tok not in env:
+                        ok = False
+                        break
+                    toks.extend(_flatten_term_tokens(env[tok]) if isinstance(env[tok], tuple) else [str(env[tok])])
+                else:
+                    toks.append(str(tok))
+            if ok:
+                return detokenize_surface(toks)
+        for v_pat, f_pat, _ in self.varlen_rules:
+            env = match_pattern(f_pat, formal_term)
+            if env is None:
+                continue
+            toks = []
+            ok = True
+            for tok in v_pat:
+                if tok.startswith("$*"):
+                    if tok not in env:
+                        ok = False
+                        break
+                    val = env[tok]
+                    span = detokenize_surface(_flatten_term_tokens(val)) if isinstance(val, tuple) else str(val)
+                    toks.extend(str(x) for x in tokenize_surface(span)[1:])
+                else:
+                    toks.append(tok)
+            if ok:
+                return detokenize_surface(toks)
         return None
 
 
@@ -2471,7 +2569,9 @@ class UnifiedZeroWeightCoreV1:
         self.spec_learner = BidirectionalSpecLearner()
         self.ccg = ZeroWeightCCGParser()
         self.futamura = UnifiedFutamuraAccelerationBridge()
-        if load_persistent:
+        from canonical.runtime.memory_policy_v1 import can_read_memory
+
+        if load_persistent and can_read_memory():
             self.load_compounding_bank(self.store_path)
 
     def parse_ccg(self, sentence: str) -> List[Tuple[str, Any]]:
@@ -2678,7 +2778,10 @@ class UnifiedZeroWeightCoreV1:
             except SyntaxError:
                 pass
             if self.persist:
-                self.persist_compounding_bank(self.store_path)
+                from canonical.runtime.memory_policy_v1 import can_write_memory
+
+                if can_write_memory():
+                    self.persist_compounding_bank(self.store_path)
         return body
 
     def recall_jit(self, query: str, limit: int = 5) -> Dict[str, Any]:
@@ -2687,20 +2790,382 @@ class UnifiedZeroWeightCoreV1:
         model = open_model()
         return model.recall(query, top_k=limit)
 
+    def build_package_from_spec(
+        self,
+        repo_path: str | Path,
+        package_root: str | Path,
+        spec: Mapping[str, Any] | None = None,
+        *,
+        prd_text: str | None = None,
+        verify_tests: bool = True,
+        python_exe: str | None = None,
+    ) -> Dict[str, Any]:
+        """PRD / typed contract graph -> metamorphic tests -> topological ObsEquiv/MITM synthesis.
+
+        Docstrings are realized from formal contracts via `self.spec_learner.realize` (inverse
+        of `parse` over the same rule bank) with an explicit formal fallback. Any failing
+        contract test rolls back every written byte atomically.
+        """
+        from canonical.runtime.swe_observational_program_synthesizer_v1 import (
+            architect_multi_module_package,
+            synthesize_package_from_prd,
+        )
+
+        repo = Path(repo_path)
+        pkg = Path(package_root)
+        if prd_text is not None:
+            return synthesize_package_from_prd(
+                repo,
+                pkg,
+                prd_text,
+                spec_learner=self.spec_learner,
+                learned_templates=list(self.learned_expression_templates),
+                verify_tests=verify_tests,
+                python_exe=python_exe or sys.executable,
+            )
+        if spec is None:
+            raise ValueError("MISSING_SPEC_OR_PRD_TEXT")
+        return architect_multi_module_package(
+            repo,
+            pkg,
+            list(spec.get("modules") or spec.get("modules_spec") or ()),
+            list(spec.get("tests") or spec.get("tests_spec") or ()),
+            learned_templates=list(self.learned_expression_templates),
+            verify_tests=verify_tests,
+            python_exe=python_exe or sys.executable,
+        )
+
     def repair_repository(
         self,
         repo_path: str | Path,
-        test_targets: Sequence[str],
+        test_targets: Sequence[str] = (),
+        *,
+        issue_text: str | None = None,
+        apply_to_disk: bool = False,
+        timeout_s: float = 30.0,
+        futamura_budget_s: float = 2.0,
+        neighbor_slice: bool = True,
+        pristine_regrade: bool = True,
+        enable_whole_body_resynthesis: bool = True,
+        skill_store: Any = None,
+        persist_skills: bool = False,
+        python_exe: str | None = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        from canonical.runtime.causal_angelic_swe_engine_v1 import solve_repository
+        """ONE closed-loop multi-file SWE repair cascade (0 LLM calls, 0 string swaps).
 
-        kwargs.setdefault("python_exe", sys.executable)
-        return solve_repository(
-            repo_root=Path(repo_path),
-            test_targets=list(test_targets),
-            **kwargs,
-        )
+        Rung-0 + Futamura CoW (hard stage cap) -> neighbor-sliced Angelic CEGIS ->
+        Metamorphic witness / Type Habitation / Relational Zipper (F1 -> F2..Fk) ->
+        macro-guided whole-body resynthesis -> ddmin + full-suite + touched-line
+        mutant-kill + pristine second-copy re-grade. Never mutates `repo_path`
+        unless `apply_to_disk=True` AND the pristine re-grade passes.
+        """
+        import inspect
+        import tempfile
+
+        from canonical.runtime.causal_angelic_swe_engine_v1 import copy_worktree, solve_repository
+        from canonical.runtime.futamura_leapfrog_kernel_v1 import MultifileFutamuraRepoSolver
+        from canonical.runtime.memory_policy_v1 import can_write_memory, effective_memory_mode
+        from canonical.swe_kernel import metamorphic_habitation_zipper_v1 as mhz
+        from canonical.swe_kernel import stdlib_cow_test_runner_v1 as cow_tr
+
+        t0 = time.monotonic()
+        deadline = t0 + max(2.0, float(timeout_s))
+        src_root = Path(repo_path).resolve()
+        py_exe = python_exe or sys.executable
+        targets = [str(t).strip().replace("\\", "/") for t in test_targets if str(t).strip()]
+        if not targets:
+            targets = sorted(
+                str(p.relative_to(src_root)).replace("\\", "/")
+                for p in src_root.rglob("*.py")
+                if p.name.startswith("test_") or p.name.endswith("_test.py")
+                if not any(seg.startswith(".") for seg in p.relative_to(src_root).parts)
+            )
+        test_hashes_before = _collect_repo_test_hashes(src_root)
+        test_files = {t.split("::", 1)[0] for t in targets}
+        stages: List[Dict[str, Any]] = []
+        edits: Dict[str, str] = {}
+        mechanism = ""
+        witness_code: Optional[str] = None
+        witness_rel: Optional[str] = None
+
+        def _remaining() -> float:
+            return deadline - time.monotonic()
+
+        def _clean_edits(raw: Mapping[str, Any] | None) -> Dict[str, str]:
+            return _normalize_patch_map(src_root, raw or {}, test_files)
+
+        with tempfile.TemporaryDirectory(prefix="uzw_swe_cascade_") as tmp:
+            wt = Path(tmp) / "stage"
+            copy_worktree(src_root, wt)
+
+            # Step 0: Fast real-pytest failure discovery (`-x` stops at first failure on huge suites
+            # instead of paying full-suite + settrace cost before slicing). Neighbor class slicing
+            # keeps sibling methods in-loop; full original `targets` are always enforced at re-grade.
+            n_static_tests = _estimate_test_count(wt, targets)
+            disc_args = (["-x"] if n_static_tests > 160 else []) + list(targets)
+            if mhz._HAS_PYTEST:
+                base = mhz.run_pytest_targets(
+                    wt, disc_args, timeout_s=max(2.0, min(15.0, _remaining() * 0.35)),
+                    tb_style="no", python_exe=py_exe,
+                )
+            else:
+                c_base = cow_tr.run_targets_cow_fork(
+                    wt, disc_args if "-x" not in disc_args else list(targets),
+                    timeout_s=max(2.0, min(12.0, _remaining() * 0.35)), capture_frames=False,
+                )
+                base = {"ok": c_base.get("ok"), "failed_nodeids": c_base.get("failed_nodeids"), "passed": c_base.get("passed")}
+            failing_nids = [str(n) for n in (base.get("failed_nodeids") or [])]
+            baseline_ok = bool(base.get("ok"))
+            cow_base: Dict[str, Any] = dict(base)
+            slice_targets = (
+                _build_neighbor_slice_targets(wt, targets, failing_nids)
+                if (neighbor_slice and failing_nids)
+                else list(targets)
+            )
+            covered_cls = set(slice_targets)
+            extra_nids = [
+                n for n in failing_nids
+                if n.count("::") < 2 or "::".join(n.split("::")[:2]) not in covered_cls
+            ]
+            search_targets = list(dict.fromkeys(slice_targets + extra_nids)) or list(targets)
+            stages.append({
+                "stage": "baseline_localization",
+                "baseline_ok": baseline_ok,
+                "static_test_count": n_static_tests,
+                "failing_count": len(failing_nids),
+                "slice_targets": search_targets,
+                "elapsed_s": round(time.monotonic() - t0, 3),
+            })
+            if baseline_ok and not (issue_text and issue_text.strip()):
+                return {
+                    "schema": "UNIFIED_ZERO_WEIGHT_SWE_CASCADE_V1",
+                    "status": "NO_FAILING_TEST",
+                    "verified": False,
+                    "model_calls": 0,
+                    "stages": stages,
+                    "seconds": round(time.monotonic() - t0, 3),
+                }
+
+            # Stages 1+2: Monotone 2-way portfolio — Rung-0/Futamura CoW (hard wall cap) ∥
+            # neighbor-sliced Angelic CEGIS. Both share ONE slice CoW baseline (coverage + nodeids).
+            if not baseline_ok and _remaining() > 3.0:
+                cow_base = cow_tr.run_targets_cow_fork(
+                    wt, search_targets, timeout_s=max(1.0, min(6.0, _remaining() * 0.2)), capture_frames=True
+                )
+                f_cap = min(float(futamura_budget_s), max(0.2, _remaining() - 1.5))
+                ang_budget = max(2.0, min(_remaining() - 1.0, 40.0))
+
+                sig = inspect.signature(solve_repository)
+                ang_kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
+                ro = list(ang_kwargs.get("readonly_files") or ())
+                for tf in sorted(test_hashes_before):
+                    if tf not in ro:
+                        ro.append(tf)
+                ang_kwargs["readonly_files"] = ro
+                common_spec: Dict[str, Any] = {
+                    "wt": str(wt),
+                    "search_targets": list(search_targets),
+                    "test_files": list(test_files),
+                    "covered_lines": dict(cow_base.get("covered_lines") or {}),
+                    "py_exe": py_exe,
+                    "memory_mode": effective_memory_mode(),
+                }
+                tasks: Dict[str, Dict[str, Any]] = {}
+                if enable_whole_body_resynthesis and _repo_has_extractable_io(wt, search_targets, common_spec["covered_lines"]):
+                    tasks["macro_whole_body_resynthesis"] = {
+                        **common_spec,
+                        "learned_templates": list(self.learned_expression_templates),
+                        "budget_s": max(1.5, min(6.0, ang_budget * 0.4)),
+                        "parent_slack_s": max(0.2, _remaining() - 0.8),
+                    }
+                if futamura_budget_s > 0:
+                    tasks["futamura_cow"] = {
+                        **common_spec,
+                        "goal_text": issue_text or "",
+                        "persist": bool(persist_skills and can_write_memory()),
+                        "f_cap": f_cap,
+                        "cow_base": cow_base,
+                    }
+                tasks["angelic_sliced_cegis"] = {
+                    **common_spec,
+                    "ang_kwargs": ang_kwargs,
+                    "ang_store": skill_store if isinstance(skill_store, dict) else {},
+                    "ang_budget": ang_budget,
+                }
+                can_parallel = (
+                    os.name == "posix"
+                    and skill_store is None
+                    and not persist_skills
+                    and len(tasks) >= 2
+                )
+                if can_parallel:
+                    win_pair, prows = _run_parallel_stages(
+                        tasks, timeout_s=max(1.0, _remaining() - 0.8), python_exe=py_exe
+                    )
+                    for pname in tasks:
+                        stages.append(prows.get(pname) or {"stage": pname})
+                    if win_pair is not None:
+                        _wname, wres = win_pair
+                        edits, mechanism = dict(wres["patched_files"]), str(wres["mechanism"])
+                else:
+                    for pname, pspec in tasks.items():
+                        res_s = _execute_portfolio_arm(pname, pspec, _clean_edits)
+                        stages.append(res_s["row"])
+                        if res_s.get("_hit"):
+                            edits, mechanism = dict(res_s["patched_files"]), str(res_s["mechanism"])
+                            break
+
+            # Stage 3: Metamorphic Witness (issue-only green suites) + Habitation + Relational Zipper.
+            if not edits and _remaining() > 2.5:
+                ts3 = time.monotonic()
+                tried_tfiles: List[str] = []
+                for t in failing_nids + list(targets):
+                    tf = t.split("::", 1)[0]
+                    if tf not in tried_tfiles and (wt / tf).is_file():
+                        tried_tfiles.append(tf)
+                zres: Dict[str, Any] = {}
+                for tf in tried_tfiles[:2]:
+                    rem3 = _remaining() - 1.0
+                    if rem3 < 2.0:
+                        break
+                    zres = mhz.repair_repo_unified_zero_model(
+                        wt,
+                        tf,
+                        issue_text=issue_text,
+                        timeout_s=rem3 if tf == tried_tfiles[min(len(tried_tfiles), 2) - 1] else min(rem3, rem3 * 0.6),
+                        skill_store=None if isinstance(skill_store, dict) else skill_store,
+                        enable_angelic_fallback=bool(baseline_ok),
+                        enable_zipper=True,
+                        keep_patch_applied=True,
+                    )
+                    cand = _clean_edits(zres.get("patched_files"))
+                    if zres.get("repaired") and cand:
+                        edits, mechanism = cand, str(zres.get("mechanism") or "HABITATION_ZIPPER")
+                        witness_code = zres.get("witness_code")
+                        witness_rel = zres.get("witness_file_rel")
+                        break
+                stages.append({
+                    "stage": "metamorphic_habitation_zipper",
+                    "mechanism": zres.get("mechanism"),
+                    "reason": zres.get("reason"),
+                    "metamorphic_witness": zres.get("metamorphic_witness"),
+                    "hit": bool(edits),
+                    "elapsed_s": round(time.monotonic() - ts3, 3),
+                })
+
+            # Stage 4: Macro-guided whole-body resynthesis from observed test I/O (no token swaps).
+            if not edits and not baseline_ok and enable_whole_body_resynthesis and _remaining() > 1.5:
+                ts4 = time.monotonic()
+                cand, synth_fn = _cascade_whole_body_resynthesis(
+                    self,
+                    wt,
+                    search_targets,
+                    cow_base.get("covered_lines") or {},
+                    deadline=deadline - 0.8,
+                )
+                stages.append({
+                    "stage": "macro_whole_body_resynthesis",
+                    "resynthesized_function": synth_fn,
+                    "hit": bool(cand),
+                    "elapsed_s": round(time.monotonic() - ts4, 3),
+                })
+                if cand:
+                    edits, mechanism = cand, "MACRO_WHOLE_BODY_RESYNTHESIS"
+
+            if not edits:
+                return {
+                    "schema": "UNIFIED_ZERO_WEIGHT_SWE_CASCADE_V1",
+                    "status": "UNSOLVED",
+                    "verified": False,
+                    "model_calls": 0,
+                    "stages": stages,
+                    "seconds": round(time.monotonic() - t0, 3),
+                }
+
+            # Anti-overfit MDL challenger: if the winning patch adds input-guarded literal returns
+            # or new branches (e.g. `if x < 0: return 4` memorizing one I/O row), try a strictly
+            # simpler resynthesized body on the edited files. The simpler body must pass the EXACT
+            # SAME full-suite + mutant-kill + pristine re-grade gate; otherwise keep the original.
+            gate_candidates: List[Tuple[Dict[str, str], str]] = [(edits, mechanism)]
+            p_key = _patch_plausibility_key(src_root, edits)
+            if enable_whole_body_resynthesis and not baseline_ok and (p_key[0] > 0 or p_key[1] > 0):
+                tsc = time.monotonic()
+                alt, alt_fn = _cascade_whole_body_resynthesis(
+                    self, wt, search_targets, cow_base.get("covered_lines") or {},
+                    deadline=min(deadline, time.monotonic() + 1.5), restrict_files=sorted(edits),
+                )
+                alt_key = _patch_plausibility_key(src_root, alt) if alt else None
+                challenged = bool(alt and alt != edits and alt_key is not None and alt_key < p_key)
+                stages.append({
+                    "stage": "mdl_resynthesis_challenger",
+                    "original_plausibility": list(p_key),
+                    "challenger_plausibility": list(alt_key) if alt_key is not None else None,
+                    "resynthesized_function": alt_fn,
+                    "preferred": challenged,
+                    "elapsed_s": round(time.monotonic() - tsc, 3),
+                })
+                if challenged:
+                    gate_candidates.insert(0, (alt, "MDL_WHOLE_BODY_RESYNTHESIS"))
+
+            # Stage 5: Ring-0 Final Gate -- ddmin + FULL original targets + touched-line mutant-kill
+            #            + pristine second-copy subprocess re-grade (with abduced witness if any).
+            gate: Dict[str, Any] = {}
+            for cand_edits, cand_mech in gate_candidates:
+                gate = _cascade_final_gate(
+                    src_root=src_root,
+                    stage_wt=wt,
+                    edits=cand_edits,
+                    screen_targets=search_targets,
+                    full_targets=targets,
+                    baseline_ok=baseline_ok,
+                    witness_code=witness_code,
+                    witness_rel=witness_rel,
+                    pristine_regrade=pristine_regrade,
+                    python_exe=py_exe,
+                    deadline=deadline + 8.0,
+                )
+                stages.append(gate["stage_row"])
+                if gate["verified"]:
+                    if apply_to_disk and not _cascade_commit_to_disk(
+                        src_root, gate["patched_files"], targets, py_exe, deadline + 8.0
+                    ):
+                        gate = {"verified": False, "reason": "DISK_COMMIT_REVERIFY_FAILED"}
+                        continue
+                    edits, mechanism = cand_edits, cand_mech
+                    break
+            if not gate.get("verified"):
+                return {
+                    "schema": "UNIFIED_ZERO_WEIGHT_SWE_CASCADE_V1",
+                    "status": "REJECTED_BY_FINAL_GATE",
+                    "verified": False,
+                    "model_calls": 0,
+                    "mechanism": mechanism,
+                    "rejection_reason": gate.get("reason"),
+                    "stages": stages,
+                    "seconds": round(time.monotonic() - t0, 3),
+                }
+            return {
+                "schema": "UNIFIED_ZERO_WEIGHT_SWE_CASCADE_V1",
+                "status": "VERIFIED",
+                "verified": True,
+                "mechanism": mechanism,
+                "modified_files": sorted(gate["patched_files"]),
+                "winner": {
+                    "patched_files": gate["patched_files"],
+                    "mechanism": mechanism,
+                },
+                "patched_files": gate["patched_files"],
+                "unified_diff": gate["unified_diff"],
+                "mutation_audit": gate["mutation_audit"],
+                "pristine_regrade_passed": gate["pristine_regrade_passed"],
+                "metamorphic_witness_verified": bool(witness_code),
+                "test_files_sha256_unchanged": _collect_repo_test_hashes(src_root) == test_hashes_before,
+                "model_calls": 0,
+                "stages": stages,
+                "seconds": round(time.monotonic() - t0, 3),
+                "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 3),
+            }
 
     def synthesize_function(
         self,
@@ -2785,6 +3250,10 @@ class UnifiedZeroWeightCoreV1:
         """
         import json
 
+        from canonical.runtime.memory_policy_v1 import can_write_memory
+
+        if not can_write_memory():
+            return {"persisted": False, "blocked_by_memory_policy": True, "macros": 0, "constants": 0, "bodies": 0}
         p = Path(path) if path is not None else (self.store_path or _COMPOUNDING_BANK_DEFAULT)
         old: Dict[str, Any] = {"macros": [], "constants": [], "bodies": []}
         if p.exists():
@@ -2845,12 +3314,16 @@ class UnifiedZeroWeightCoreV1:
             json.dumps({"macros": macros, "constants": constants, "bodies": bodies}, indent=2),
             encoding="utf-8",
         )
-        return {"path": str(p), "macros": len(macros), "constants": len(constants), "bodies": len(bodies)}
+        return {"persisted": True, "path": str(p), "macros": len(macros), "constants": len(constants), "bodies": len(bodies)}
 
     def load_compounding_bank(self, path: str | Path | None = None) -> Dict[str, Any]:
         """Load the persistent Compounding Bank JSON into memory (dedup, <10ms for realistic banks)."""
         import json
 
+        from canonical.runtime.memory_policy_v1 import can_read_memory
+
+        if not can_read_memory():
+            return {"loaded": False, "blocked_by_memory_policy": True, "macros": 0, "constants": 0, "bodies": 0}
         p = Path(path) if path is not None else (self.store_path or _COMPOUNDING_BANK_DEFAULT)
         if not p.exists():
             return {"loaded": False, "macros": 0, "constants": 0, "bodies": 0}
@@ -3229,6 +3702,918 @@ class FirstOrderAGMMemory:
 # ---------------------------------------------------------------------------
 # Part 7: Static Neighbor-Test Regression Slicer (Large-Repo SWE Scale)
 # ---------------------------------------------------------------------------
+
+
+class _TemplateCarrier:
+    """Minimal serializable stand-in exposing `learned_expression_templates` to resynthesis workers."""
+
+    def __init__(self, templates: Sequence[Any]) -> None:
+        self.learned_expression_templates = list(templates)
+
+
+def _execute_portfolio_arm(
+    name: str,
+    spec: Mapping[str, Any],
+    clean_edits_fn: Callable[[Mapping[str, Any]], Dict[str, str]],
+) -> Dict[str, Any]:
+    """Execute one read-only repair portfolio arm from a plain spec dict (in-process or worker)."""
+    from canonical.runtime.causal_angelic_swe_engine_v1 import solve_repository
+    from canonical.runtime.futamura_leapfrog_kernel_v1 import MultifileFutamuraRepoSolver
+
+    ts = time.monotonic()
+    wt = Path(str(spec["wt"]))
+    search_targets = list(spec["search_targets"])
+    if name == "futamura_cow":
+        f_cap = float(spec["f_cap"])
+        persist = bool(spec.get("persist", False))
+        fres = MultifileFutamuraRepoSolver(persist=persist).solve(
+            wt,
+            search_targets,
+            goal_text=str(spec.get("goal_text") or ""),
+            apply_to_disk=False,
+            auto_compile=persist,
+            timeout_s=max(0.3, min(2.0, f_cap)),
+            max_candidates_per_file=24,
+            max_wall_s=f_cap,
+            baseline_result=spec.get("cow_base"),
+        )
+        cand = clean_edits_fn(fres.get("patched_files") or {})
+        hit = bool(fres.get("pass") and cand)
+        return {
+            "_hit": hit,
+            "patched_files": cand,
+            "mechanism": str(fres.get("rung") or "FUTAMURA_COW"),
+            "row": {
+                "stage": "futamura_cow",
+                "rung": fres.get("rung"),
+                "candidates_evaluated": fres.get("candidates_evaluated"),
+                "stage_deadline_exceeded": fres.get("stage_deadline_exceeded", False),
+                "hit": hit,
+                "elapsed_s": round(time.monotonic() - ts, 3),
+            },
+        }
+    if name == "angelic_sliced_cegis":
+        ares = solve_repository(
+            repo_root=wt,
+            test_targets=search_targets,
+            skill_store=dict(spec.get("ang_store") or {}),
+            learn_into_store=False,
+            refute_failed_skills=False,
+            python_exe=spec.get("py_exe"),
+            timeout_s=float(spec["ang_budget"]),
+            **dict(spec.get("ang_kwargs") or {}),
+        )
+        win = ares.get("winner") or {}
+        raw_p = win.get("patched_files") or (
+            {str(win["file"]): str(win["patched_source"])}
+            if win.get("file") and win.get("patched_source")
+            else {}
+        )
+        cand = clean_edits_fn(raw_p)
+        hit = bool(ares.get("status") == "VERIFIED" and cand)
+        return {
+            "_hit": hit,
+            "patched_files": cand,
+            "mechanism": str(win.get("mechanism") or win.get("method") or "ANGELIC_SLICED_CEGIS"),
+            "row": {
+                "stage": "angelic_sliced_cegis",
+                "status": ares.get("status"),
+                "hit": hit,
+                "elapsed_s": round(time.monotonic() - ts, 3),
+            },
+        }
+    if name == "macro_whole_body_resynthesis":
+        budget = float(spec["budget_s"])
+        slack = float(spec["parent_slack_s"])
+        cand, synth_fn = _cascade_whole_body_resynthesis(
+            _TemplateCarrier(spec.get("learned_templates") or ()),
+            wt,
+            search_targets,
+            spec.get("covered_lines") or {},
+            deadline=time.monotonic() + min(budget, max(0.5, slack)),
+        )
+        pk = _patch_plausibility_key(wt, cand) if cand else (1, 1, 10**9, 10**9)
+        # Only short-circuit portfolio on branch-light / non-memorized resynthesis;
+        # branchy resynthesis still competes via the MDL challenger below.
+        hit = bool(cand) and pk[0] == 0 and pk[1] <= 1
+        return {
+            "_hit": hit,
+            "patched_files": cand if hit else {},
+            "mechanism": "MACRO_WHOLE_BODY_RESYNTHESIS",
+            "row": {
+                "stage": "macro_whole_body_resynthesis",
+                "resynthesized_function": synth_fn,
+                "plausibility": list(pk) if cand else None,
+                "hit": hit,
+                "elapsed_s": round(time.monotonic() - ts, 3),
+            },
+        }
+    raise ValueError(f"UNKNOWN_PORTFOLIO_ARM:{name}")
+
+
+_PORTFOLIO_WORKER_SRC = (
+    "import pickle, sys\n"
+    "try:\n"
+    "    from pathlib import Path\n"
+    "    from canonical.runtime.unified_zero_weight_core_v1 import (\n"
+    "        _execute_portfolio_arm, _normalize_patch_map,\n"
+    "    )\n"
+    "    from canonical.runtime.memory_policy_v1 import memory_policy_scope\n"
+    "    req = pickle.load(sys.stdin.buffer)\n"
+    "    spec = req['spec']\n"
+    "    _wt = Path(spec['wt'])\n"
+    "    _tfiles = list(spec['test_files'])\n"
+    "    def _clean(raw):\n"
+    "        return _normalize_patch_map(_wt, raw or {}, _tfiles)\n"
+    "    with memory_policy_scope(spec.get('memory_mode') or 'OFF'):\n"
+    "        res = _execute_portfolio_arm(req['name'], spec, _clean)\n"
+    "    msg = {'name': req['name'], 'result': res}\n"
+    "except BaseException as exc:\n"
+    "    msg = {'name': req.get('name', '?') if 'req' in locals() else '?',\n"
+    "           'error': f'{type(exc).__name__}: {exc}'}\n"
+    "pickle.dump(msg, sys.stdout.buffer, protocol=4)\n"
+    "sys.stdout.buffer.flush()\n"
+)
+
+
+def _run_parallel_stages(
+    tasks: Dict[str, Dict[str, Any]],
+    timeout_s: float,
+    *,
+    python_exe: str | None = None,
+) -> Tuple[Optional[Tuple[str, Dict[str, Any]]], Dict[str, Dict[str, Any]]]:
+    """Run independent read-only repair stages as Root-3-mediated `subprocess.Popen` workers.
+
+    Monotone portfolio union (plan §7.2.A): each worker runs in its own session/process group
+    on a read-only worktree (never writing back); losers and their pytest grandchildren are
+    killed immediately upon a win or timeout. Uses NO unmediated `os.fork`.
+    """
+    import pickle
+    import select
+    import signal
+    import subprocess
+
+    from canonical.runtime.memory_policy_v1 import effective_memory_mode
+
+    t0 = time.monotonic()
+    deadline = t0 + max(0.2, float(timeout_s))
+    procs: Dict[int, Tuple[str, Any]] = {}  # stdout fd -> (name, Popen)
+    bufs: Dict[int, bytearray] = {}
+    rows: Dict[str, Dict[str, Any]] = {}
+    winner: Optional[Tuple[str, Dict[str, Any]]] = None
+    src_root = str(Path(__file__).resolve().parents[2])
+    wenv = dict(os.environ)
+    wenv["PYTHONPATH"] = os.pathsep.join([src_root, wenv.get("PYTHONPATH", "")]).rstrip(os.pathsep)
+    wenv["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    def _kill_all(except_pid: int | None = None) -> None:
+        for _name, proc in procs.values():
+            if proc.pid == except_pid or proc.poll() is not None:
+                continue
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+
+    try:
+        for name, spec in tasks.items():
+            payload = pickle.dumps({"name": name, "spec": spec}, protocol=4)
+            proc = subprocess.Popen(  # noqa: S603 - Root-3 mediated subprocess chokepoint
+                [python_exe or sys.executable, "-c", _PORTFOLIO_WORKER_SRC],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=wenv,
+                start_new_session=True,
+            )
+            assert proc.stdin is not None and proc.stdout is not None
+            try:
+                proc.stdin.write(payload)
+            except BrokenPipeError:
+                pass
+            finally:
+                proc.stdin.close()
+            fd = proc.stdout.fileno()
+            procs[fd] = (name, proc)
+            bufs[fd] = bytearray()
+
+        open_fds = set(procs.keys())
+        while open_fds and winner is None:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            ready, _, _ = select.select(list(open_fds), [], [], min(0.1, rem))
+            for fd in ready:
+                _nm, proc = procs[fd]
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError:
+                    chunk = b""
+                if chunk:
+                    bufs[fd].extend(chunk)
+                    continue
+                open_fds.discard(fd)
+                name = _nm
+                proc.stdout.close()
+                try:
+                    proc.wait(timeout=0.2)
+                except Exception:
+                    pass
+                try:
+                    msg = (
+                        pickle.loads(bytes(bufs[fd]))
+                        if bufs[fd]
+                        else {"error": f"WORKER_EXITED_NO_PAYLOAD:rc={proc.returncode}"}
+                    )
+                except Exception:
+                    msg = {"error": "INVALID_WORKER_PAYLOAD"}
+                res = msg.get("result") or {}
+                row = dict(res.get("row") or {})
+                if msg.get("error"):
+                    row["error"] = msg["error"]
+                row["elapsed_s"] = round(time.monotonic() - t0, 3)
+                rows[name] = row
+                if res.get("_hit") and winner is None:
+                    winner = (name, res)
+                    _kill_all(except_pid=proc.pid)
+            if winner is not None:
+                break
+        if open_fds:
+            _kill_all()
+        for fd in open_fds:
+            name, proc = procs[fd]
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+            rows.setdefault(name, {
+                "stage": name,
+                "cancelled": winner is not None,
+                "timed_out": winner is None,
+                "elapsed_s": round(time.monotonic() - t0, 3),
+            })
+        if winner is not None:
+            win_name, win_res = winner
+            win_row = dict(rows.get(win_name) or win_res.get("row") or {})
+            win_row["elapsed_s"] = round(time.monotonic() - t0, 3)
+            rows[win_name] = win_row
+        return winner, rows
+    finally:
+        if winner is None:
+            _kill_all()
+        for _name, proc in procs.values():
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+
+
+def _estimate_test_count(root: Path, targets: Sequence[str]) -> int:
+    """Cheap static count of `test_*` defs across target files (<5 ms) to choose `-x` discovery."""
+    files = {t.split("::", 1)[0] for t in targets}
+    total = 0
+    for rel in files:
+        p = root / rel
+        if not p.is_file():
+            continue
+        try:
+            tree = ast.parse(p.read_text(encoding="utf-8"))
+        except Exception:
+            total += 200
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+                total += 1
+    return total
+
+
+def _collect_repo_test_hashes(root: Path) -> Dict[str, str]:
+    """SHA-256 of every test file in `root` so test tampering is structurally impossible to hide."""
+    out: Dict[str, str] = {}
+    for p in sorted(root.rglob("*.py")):
+        rel = p.relative_to(root)
+        if any(seg.startswith(".") or seg in ("__pycache__", "venv", ".venv") for seg in rel.parts):
+            continue
+        if p.name.startswith("test_") or p.name.endswith("_test.py") or "tests" in rel.parts:
+            try:
+                out[rel.as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
+            except OSError:
+                continue
+    return out
+
+
+def _normalize_patch_map(
+    root: Path,
+    raw: Mapping[str, Any],
+    protected_files: Iterable[str] = (),
+) -> Dict[str, str]:
+    """Normalize solver-returned file keys to repo-relative posix paths; reject test/non-source edits."""
+    prot = {str(p).replace("\\", "/") for p in protected_files}
+    out: Dict[str, str] = {}
+    for k, v in raw.items():
+        if v is None:
+            continue
+        kp = Path(str(k))
+        rel: Optional[Path] = None
+        if kp.is_absolute():
+            try:
+                rel = kp.resolve().relative_to(root)
+            except ValueError:
+                # Temp-worktree path from an inner CoW copy: match trailing parts against `root`.
+                parts = kp.parts
+                for i in range(1, len(parts)):
+                    cand = Path(*parts[i:])
+                    if (root / cand).is_file():
+                        rel = cand
+                        break
+        else:
+            s = str(kp).replace("\\", "/")
+            if (root / s).is_file():
+                rel = Path(s)
+            else:
+                parts = kp.parts
+                for i in range(1, len(parts)):
+                    cand = Path(*parts[i:])
+                    if (root / cand).is_file():
+                        rel = cand
+                        break
+        if rel is None:
+            continue
+        rel_s = rel.as_posix()
+        if rel.suffix != ".py" or "__pycache__" in rel.parts:
+            continue
+        if rel_s in prot or rel.name.startswith("test_") or rel.name.endswith("_test.py") or "tests" in rel.parts:
+            continue
+        try:
+            orig = (root / rel).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        new_s = str(v)
+        if new_s != orig:
+            try:
+                ast.parse(new_s)
+            except SyntaxError:
+                continue
+            out[rel_s] = new_s
+    return out
+
+
+def _called_symbol_roots(node: ast.AST) -> set[str]:
+    roots: set[str] = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            fn = sub.func
+            while isinstance(fn, ast.Attribute):
+                fn = fn.value
+            if isinstance(fn, ast.Name):
+                roots.add(fn.id)
+    return roots
+
+
+def _build_neighbor_slice_targets(
+    root: Path,
+    targets: Sequence[str],
+    failing_nodeids: Sequence[str],
+) -> List[str]:
+    """Slice whole-file targets down to the failing `::TestClass` (all neighbor methods) or
+    same-file test functions sharing called symbols with the failing test.
+
+    Final admission ALWAYS re-verifies the full original `targets`, so slicing only
+    accelerates inner search; it can never admit a neighbor regression.
+    """
+    # If the caller already supplied explicit nodeid selectors, respect them.
+    if any("::" in t for t in targets):
+        return [str(t) for t in targets]
+    target_set = {str(t).replace("\\", "/") for t in targets}
+    selected: List[str] = []
+    by_file: Dict[str, List[str]] = {}
+    for nid in failing_nodeids:
+        parts = str(nid).split("::")
+        if len(parts) < 2:
+            continue
+        f_rel = parts[0].replace("\\", "/")
+        if f_rel not in target_set:
+            continue
+        if len(parts) >= 3:
+            # Class-scoped test: run the whole class so neighbor methods are screened in-loop.
+            cls_sel = f"{f_rel}::{parts[1]}"
+            if cls_sel not in selected:
+                selected.append(cls_sel)
+        else:
+            by_file.setdefault(f_rel, []).append(parts[1])
+
+    for f_rel, fnames in by_file.items():
+        try:
+            tree = ast.parse((root / f_rel).read_text(encoding="utf-8"))
+        except Exception:
+            for fn in fnames:
+                sel = f"{f_rel}::{fn}"
+                if sel not in selected:
+                    selected.append(sel)
+            continue
+        fail_syms: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in fnames:
+                fail_syms |= _called_symbol_roots(node)
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name.startswith("test"):
+                if node.name in fnames or (fail_syms and (_called_symbol_roots(node) & fail_syms)):
+                    sel = f"{f_rel}::{node.name}"
+                    if sel not in selected:
+                        selected.append(sel)
+    return selected[:24]
+
+
+def _clear_pycache_for(root: Path, rel: str) -> None:
+    p_mod = root / rel
+    pycache = p_mod.parent / "__pycache__"
+    if pycache.is_dir():
+        for pyc in pycache.glob(f"{p_mod.stem}.*.pyc"):
+            try:
+                pyc.unlink()
+            except OSError:
+                pass
+
+
+def _repo_has_extractable_io(
+    wt: Path,
+    targets: Sequence[str],
+    covered_lines: Mapping[str, Sequence[int]],
+) -> bool:
+    """Cheap pre-screen (<10 ms): does any covered non-test function have >=2 literal/evaluable I/O rows?"""
+    from canonical.runtime.swe_observational_program_synthesizer_v1 import extract_io_examples_from_test_source
+
+    test_srcs: List[str] = []
+    for t in targets:
+        tp = wt / str(t).split("::", 1)[0]
+        if tp.is_file():
+            try:
+                s = tp.read_text(encoding="utf-8")
+                if s not in test_srcs:
+                    test_srcs.append(s)
+            except OSError:
+                pass
+    if not test_srcs:
+        return False
+    combined = "\n\n".join(test_srcs)
+    cov_files = [
+        rel for rel, lines in covered_lines.items()
+        if lines and not Path(rel).name.startswith("test_") and "tests" not in Path(rel).parts and (wt / rel).is_file()
+    ]
+    if not cov_files:
+        all_src = [
+            p for p in sorted(wt.rglob("*.py"))
+            if not p.name.startswith("test_") and "tests" not in p.relative_to(wt).parts
+            and not any(seg.startswith(".") for seg in p.relative_to(wt).parts)
+        ]
+        if len(all_src) > 12:
+            return False
+        cov_files = [p.relative_to(wt).as_posix() for p in all_src]
+    for rel in cov_files[:6]:
+        try:
+            tree = ast.parse((wt / rel).read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.args.args and not node.args.vararg:
+                exs, _ = extract_io_examples_from_test_source(combined, node.name)
+                if len(exs) >= 2:
+                    return True
+    return False
+
+
+def _patch_plausibility_key(src_root: Path, edits: Mapping[str, str]) -> Tuple[int, int, int, int]:
+    """MDL / APR plausibility prior (lower is more plausible):
+      0. input-guarded constant returns (memorized `if <param cmp>: return <literal>` rows)
+      1. net added control-flow branches (`If` / `IfExp`)
+      2. changed line span (SequenceMatcher opcode span)
+      3. total AST node delta magnitude + size
+    """
+    guarded_const_returns = 0
+    added_branches = 0
+    changed_lines = 0
+    ast_size_total = 0
+    import difflib as _df
+
+    for rel, new_src in edits.items():
+        try:
+            old_src = (src_root / rel).read_text(encoding="utf-8")
+            old_tree = ast.parse(old_src)
+            new_tree = ast.parse(new_src)
+        except Exception:
+            continue
+        old_br = sum(isinstance(n, (ast.If, ast.IfExp)) for n in ast.walk(old_tree))
+        new_br = sum(isinstance(n, (ast.If, ast.IfExp)) for n in ast.walk(new_tree))
+        added_branches += max(0, new_br - old_br)
+        old_size = sum(1 for _ in ast.walk(old_tree))
+        new_size = sum(1 for _ in ast.walk(new_tree))
+        ast_size_total += new_size + abs(new_size - old_size)
+        for _tag, i1, i2, j1, j2 in _df.SequenceMatcher(None, old_src.splitlines(), new_src.splitlines(), autojunk=False).get_opcodes():
+            if _tag != "equal":
+                changed_lines += max(i2 - i1, j2 - j1)
+        old_consts = {repr(n.value) for n in ast.walk(old_tree) if isinstance(n, ast.Constant)}
+        param_names = {n.id for n in ast.walk(new_tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        for n in ast.walk(new_tree):
+            if isinstance(n, (ast.If, ast.IfExp)):
+                test_names = {x.id for x in ast.walk(n.test) if isinstance(x, ast.Name)} & param_names
+                if not test_names:
+                    continue
+                branches = (n.body, n.orelse) if isinstance(n, ast.If) else ([n.body], [n.orelse])
+                for blk in branches:
+                    stmts = blk if isinstance(blk, list) else [blk]
+                    for st in stmts:
+                        vals = [st.value] if isinstance(st, ast.Return) and st.value is not None else ([st] if isinstance(st, ast.Constant) else [])
+                        for v in vals:
+                            if (
+                                isinstance(v, ast.Constant)
+                                and not isinstance(v.value, (bool, type(None)))
+                                and v.value not in (0, 1, -1, "")
+                                and repr(v.value) not in old_consts
+                            ):
+                                guarded_const_returns += 1
+    return (guarded_const_returns, added_branches, changed_lines, ast_size_total)
+
+
+def _cascade_commit_to_disk(
+    src_root: Path,
+    patched_files: Mapping[str, str],
+    full_targets: Sequence[str],
+    python_exe: str,
+    deadline: float,
+) -> bool:
+    from canonical.swe_kernel import metamorphic_habitation_zipper_v1 as mhz
+
+    orig_bytes = {rel: (src_root / rel).read_bytes() for rel in patched_files}
+    try:
+        for rel, new_src in patched_files.items():
+            (src_root / rel).write_text(new_src, encoding="utf-8")
+            _clear_pycache_for(src_root, rel)
+        res = mhz.run_pytest_targets(
+            src_root, full_targets, timeout_s=max(3.0, min(20.0, deadline - time.monotonic())), python_exe=python_exe
+        )
+        if res.get("ok"):
+            return True
+    except Exception:
+        pass
+    for rel, ob in orig_bytes.items():
+        (src_root / rel).write_bytes(ob)
+        _clear_pycache_for(src_root, rel)
+    return False
+
+
+def _cascade_whole_body_resynthesis(
+    core: Any,
+    wt: Path,
+    targets: Sequence[str],
+    covered_lines: Mapping[str, Sequence[int]],
+    *,
+    deadline: float,
+    restrict_files: Sequence[str] | None = None,
+) -> Tuple[Dict[str, str], Optional[str]]:
+    """Replace a localized buggy function body via macro-guided ObsEquiv synthesis from test I/O."""
+    from canonical.runtime.swe_observational_program_synthesizer_v1 import (
+        extract_io_examples_from_test_source,
+        synthesize_python_function_body,
+    )
+    from canonical.swe_kernel import stdlib_cow_test_runner_v1 as cow_tr
+
+    test_srcs: List[str] = []
+    for t in targets:
+        tp = wt / t.split("::", 1)[0]
+        if tp.is_file():
+            try:
+                test_srcs.append(tp.read_text(encoding="utf-8"))
+            except OSError:
+                pass
+    if not test_srcs:
+        return {}, None
+    combined_tests = "\n\n".join(test_srcs)
+
+    src_files = [
+        p for p in sorted(wt.rglob("*.py"))
+        if not any(seg.startswith(".") or seg in ("__pycache__", "tests", "venv") for seg in p.relative_to(wt).parts)
+        and not p.name.startswith("test_")
+    ]
+    # Learn pure expression macros from this repo's own functions (in-memory only, bounded size).
+    templates = list(getattr(core, "learned_expression_templates", ()) or ())
+    if not templates and restrict_files is None:
+        small_files = [p for p in src_files if p.stat().st_size <= 40_000][:8]
+        if small_files:
+            try:
+                from canonical.runtime.nary_estitch_v1 import (
+                    compress_python_files as _nary_compress_py,
+                    expression_macro_to_template as _expr_tpl,
+                )
+
+                nrep = _nary_compress_py(small_files, max_macros=16)
+                for m in nrep.macros_learned:
+                    tpl = _expr_tpl(m.pattern)
+                    if tpl is not None:
+                        templates.append(tpl)
+            except Exception:
+                templates = []
+
+    ranked: List[Tuple[int, str]] = []
+    allow = {str(r).replace("\\", "/") for r in restrict_files} if restrict_files is not None else None
+    for p in src_files:
+        rel = p.relative_to(wt).as_posix()
+        if allow is not None and rel not in allow:
+            continue
+        cov = covered_lines.get(rel) or covered_lines.get(str(p)) or ()
+        ranked.append((-len(cov), rel))
+    ranked.sort()
+
+    for _neg_cov, rel in ranked[:3]:
+        if time.monotonic() >= deadline:
+            break
+        fpath = wt / rel
+        try:
+            orig_src = fpath.read_text(encoding="utf-8")
+            tree = ast.parse(orig_src)
+        except Exception:
+            continue
+        lines = orig_src.splitlines(keepends=True)
+        cov_set = set(covered_lines.get(rel) or ())
+        fns = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.args.args and not n.args.vararg and not n.args.kwarg]
+        fns.sort(key=lambda n: (0 if (not cov_set or any(n.lineno <= ln <= (n.end_lineno or n.lineno) for ln in cov_set)) else 1, n.lineno))
+        for node in fns[:4]:
+            if time.monotonic() >= deadline:
+                break
+            params = [a.arg for a in node.args.args]
+            if any(p_name.startswith("_") for p_name in params):
+                continue
+            exs, consts = extract_io_examples_from_test_source(combined_tests, node.name)
+            if len(exs) < 2:
+                continue
+            body = synthesize_python_function_body(
+                params,
+                exs,
+                extra_constants=consts[:32],
+                max_weight=4,
+                learned_templates=templates,
+            )
+            if not body:
+                continue
+            body_lines = [ln for ln in body.splitlines() if ln.strip()]
+            indent = "    "
+            if node.body and hasattr(node.body[0], "col_offset"):
+                indent = " " * max(4, int(node.body[0].col_offset))
+            start_idx = int(node.body[0].lineno) - 1
+            end_idx = int(node.end_lineno or node.lineno)
+            # Preserve leading docstring if present.
+            if (
+                node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+                and len(node.body) > 1
+            ):
+                start_idx = int(node.body[1].lineno) - 1
+            new_lines = lines[:start_idx] + [indent + bl + "\n" for bl in body_lines] + lines[end_idx:]
+            cand_src = "".join(new_lines)
+            if cand_src == orig_src:
+                continue
+            try:
+                ast.parse(cand_src)
+            except SyntaxError:
+                continue
+            rem = max(0.3, deadline - time.monotonic())
+            if cow_tr.run_targets_cow_fork(wt, targets, overlays={rel: cand_src}, timeout_s=min(3.0, rem)).get("ok"):
+                return {rel: cand_src}, f"{rel}:{node.name}"
+    return {}, None
+
+
+def _cascade_final_gate(
+    *,
+    src_root: Path,
+    stage_wt: Path,
+    edits: Mapping[str, str],
+    screen_targets: Sequence[str],
+    full_targets: Sequence[str],
+    baseline_ok: bool,
+    witness_code: Optional[str],
+    witness_rel: Optional[str],
+    pristine_regrade: bool,
+    python_exe: str,
+    deadline: float,
+) -> Dict[str, Any]:
+    """ddmin -> full-suite CoW -> touched-line AST mutant-kill -> pristine second-copy pytest re-grade."""
+    import difflib
+    import tempfile
+
+    from canonical.runtime.byte_effect_oracle_v1 import audit_patch_mutation_kill, ddmin_minimize_hunks
+    from canonical.runtime.causal_angelic_swe_engine_v1 import copy_worktree
+    from canonical.swe_kernel import metamorphic_habitation_zipper_v1 as mhz
+    from canonical.swe_kernel import stdlib_cow_test_runner_v1 as cow_tr
+
+    ts = time.monotonic()
+    minimized: Dict[str, str] = dict(edits)
+    mutation_audit: Dict[str, Any] = {}
+
+    def _cow_ok(ov: Mapping[str, str], with_witness: bool = False) -> bool:
+        rem = deadline - time.monotonic()
+        if rem <= 0.2:
+            return False
+        full_ov = dict(ov)
+        if with_witness and witness_code and witness_rel:
+            full_ov[witness_rel] = witness_code
+        return bool(cow_tr.run_targets_cow_fork(stage_wt, screen_targets, overlays=full_ov, timeout_s=min(8.0, rem)).get("ok"))
+
+    if not _cow_ok(minimized, with_witness=True):
+        return {
+            "verified": False,
+            "reason": "SLICE_OR_WITNESS_REGRESSION",
+            "stage_row": {"stage": "final_gate", "verified": False, "reason": "SLICE_OR_WITNESS_REGRESSION", "elapsed_s": round(time.monotonic() - ts, 3)},
+        }
+
+    # ddmin only pays CoW forks when the diff is NOT already a single minimal AST-splice hunk.
+    ddmin_mode = "single_minimal_ast_hunk"
+    for rel in sorted(minimized):
+        before_src = (src_root / rel).read_text(encoding="utf-8")
+        cur_src = minimized[rel]
+        blocks = [
+            op for op in difflib.SequenceMatcher(None, before_src.splitlines(), cur_src.splitlines(), autojunk=False).get_opcodes()
+            if op[0] != "equal"
+        ]
+        if len(blocks) > 1 or any(max(i2 - i1, j2 - j1) > 8 for _tag, i1, i2, j1, j2 in blocks):
+            ddmin_mode = "ddmin_minimize_hunks"
+            others = {k: v for k, v in minimized.items() if k != rel}
+
+            def _file_oracle(cand_text: str, _others: Mapping[str, str] = others) -> bool:
+                ov = dict(_others)
+                ov[rel] = cand_text
+                return _cow_ok(ov, with_witness=True)
+
+            dd = ddmin_minimize_hunks(before_src, cur_src, _file_oracle)
+            minimized[rel] = str(dd["minimized_source"])
+
+    diffs: List[str] = []
+    for rel in sorted(minimized):
+        old_s = (src_root / rel).read_text(encoding="utf-8")
+        if minimized[rel] == old_s:
+            continue
+        diffs.append("".join(difflib.unified_diff(
+            old_s.splitlines(keepends=True),
+            minimized[rel].splitlines(keepends=True),
+            fromfile=f"a/{rel}",
+            tofile=f"b/{rel}",
+        )))
+    minimized = {k: v for k, v in minimized.items() if v != (src_root / k).read_text(encoding="utf-8")}
+    if not minimized:
+        return {
+            "verified": False,
+            "reason": "EMPTY_PATCH_AFTER_DDMIN",
+            "stage_row": {"stage": "final_gate", "verified": False, "reason": "EMPTY_PATCH_AFTER_DDMIN", "elapsed_s": round(time.monotonic() - ts, 3)},
+        }
+
+    def _run_mutation_audit() -> Optional[str]:
+        """Touched-line mutation adequacy on core 1 while full pristine pytest runs on core 2."""
+        for rel_m in sorted(minimized):
+            others = {k: v for k, v in minimized.items() if k != rel_m}
+            before_src = (src_root / rel_m).read_text(encoding="utf-8")
+
+            def _mut_oracle(cand_text: str, _others: Mapping[str, str] = others) -> bool:
+                ov = dict(_others)
+                ov[rel_m] = cand_text
+                return _cow_ok(ov, with_witness=True)
+
+            mut = audit_patch_mutation_kill(before_src, minimized[rel_m], _mut_oracle, max_mutants=4)
+            kill_ratio = float(mut.get("mutation_kill_ratio", 0.0))
+            n_tested = int(mut.get("mutants_tested", 0))
+            mutation_audit[rel_m] = {
+                "mutants_tested": n_tested,
+                "mutants_killed": int(mut.get("mutants_killed", 0)),
+                "mutation_kill_ratio": kill_ratio,
+            }
+            if not baseline_ok and n_tested > 0 and kill_ratio < 0.5:
+                return f"MUTATION_ADEQUACY_FLOOR_FAILED:{rel_m}:{kill_ratio:.3f}"
+        return None
+
+    pristine_ok = False
+    regrade_reason = "PRISTINE_REGRADE_FAILED"
+    hashes_before = _collect_repo_test_hashes(src_root)
+    with tempfile.TemporaryDirectory(prefix="uzw_pristine_regrade_") as td2:
+        wt2 = Path(td2) / "pristine"
+        copy_worktree(src_root, wt2)
+        for rel, new_src in minimized.items():
+            (wt2 / rel).write_text(new_src, encoding="utf-8")
+            _clear_pycache_for(wt2, rel)
+        regrade_targets = list(full_targets)
+        wpath: Optional[Path] = None
+        if witness_code and witness_rel:
+            wpath = wt2 / witness_rel
+            wpath.parent.mkdir(parents=True, exist_ok=True)
+            wpath.write_text(witness_code, encoding="utf-8")
+            regrade_targets = [witness_rel] + regrade_targets
+
+        proc: Any = None
+        if pristine_regrade and mhz._HAS_PYTEST:
+            import signal as _sig
+            import subprocess as _sp
+
+            cmd = [
+                python_exe, "-m", "pytest", "-q", "--tb=no", "--no-header",
+                "-o", "addopts=", "-o", "filterwarnings=default", *regrade_targets,
+            ]
+            proc = _sp.Popen(
+                cmd, cwd=str(wt2), env=mhz._repo_python_env(wt2),
+                stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True, start_new_session=True,
+            )
+            mut_err = _run_mutation_audit()
+            if mut_err is not None:
+                try:
+                    os.killpg(proc.pid, _sig.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                wpath.unlink(missing_ok=True) if wpath is not None else None
+                return {
+                    "verified": False,
+                    "reason": mut_err,
+                    "stage_row": {
+                        "stage": "final_gate", "verified": False, "reason": "MUTATION_ADEQUACY_FLOOR_FAILED",
+                        "mutation_audit": mutation_audit, "elapsed_s": round(time.monotonic() - ts, 3),
+                    },
+                }
+            try:
+                out_s, _ = proc.communicate(timeout=max(3.0, min(30.0, deadline - time.monotonic())))
+                failed = mhz.parse_pytest_failures(out_s or "")
+                passed_n = mhz._pytest_passed_count(out_s or "")
+                pristine_ok = (proc.returncode == 0) and (passed_n > 0) and (len(failed) == 0)
+                if not pristine_ok:
+                    regrade_reason = f"PRISTINE_REGRADE_FAILED:rc={proc.returncode}:failed={failed[:4]}"
+            except _sp.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, _sig.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+                regrade_reason = "PRISTINE_REGRADE_TIMEOUT"
+            finally:
+                if wpath is not None:
+                    wpath.unlink(missing_ok=True)
+            pristine_ok = pristine_ok and (_collect_repo_test_hashes(wt2) == hashes_before)
+        else:
+            mut_err = _run_mutation_audit()
+            try:
+                if mut_err is None:
+                    if pristine_regrade:
+                        pres = mhz.run_pytest_targets(
+                            wt2, regrade_targets, timeout_s=max(3.0, min(20.0, deadline - time.monotonic())), python_exe=python_exe
+                        )
+                        pristine_ok = bool(pres.get("ok"))
+                    else:
+                        pristine_ok = _cow_ok(minimized, with_witness=True)
+            finally:
+                if wpath is not None:
+                    wpath.unlink(missing_ok=True)
+            if mut_err is not None:
+                return {
+                    "verified": False,
+                    "reason": mut_err,
+                    "stage_row": {
+                        "stage": "final_gate", "verified": False, "reason": "MUTATION_ADEQUACY_FLOOR_FAILED",
+                        "mutation_audit": mutation_audit, "elapsed_s": round(time.monotonic() - ts, 3),
+                    },
+                }
+            pristine_ok = pristine_ok and (_collect_repo_test_hashes(wt2) == hashes_before)
+
+    if not pristine_ok:
+        return {
+            "verified": False,
+            "reason": regrade_reason,
+            "stage_row": {
+                "stage": "final_gate",
+                "verified": False,
+                "reason": regrade_reason,
+                "mutation_audit": mutation_audit,
+                "elapsed_s": round(time.monotonic() - ts, 3),
+            },
+        }
+
+    return {
+        "verified": True,
+        "reason": None,
+        "patched_files": minimized,
+        "unified_diff": "".join(diffs),
+        "mutation_audit": mutation_audit,
+        "pristine_regrade_passed": pristine_ok,
+        "stage_row": {
+            "stage": "final_gate",
+            "verified": True,
+            "ddmin_mode": ddmin_mode,
+            "mutation_audit": mutation_audit,
+            "pristine_regrade_passed": pristine_ok,
+            "elapsed_s": round(time.monotonic() - ts, 3),
+        },
+    }
 
 
 def slice_neighbor_tests(
@@ -3966,235 +5351,6 @@ class UnifiedFutamuraAccelerationBridge:
         return localize_fault_ochiai(source, test_cases)
 
     @staticmethod
-    def closed_loop_swe_repair(source: str, test_cases: Sequence[str], top_k_lines: int = 3) -> Dict[str, Any]:
-        """Closed-loop zero-weight SWE repair: Ochiai localization -> AST mutation at faulty lines -> full test verification."""
-        t0 = time.perf_counter()
-        loc = UnifiedFutamuraAccelerationBridge.localize_fault_ochiai(source, test_cases)
-        if loc.get("total_fail", 0) == 0:
-            return {"status": "already_passing", "patched_source": source, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
-        ranked = [entry["line"] for entry in loc.get("ranked_lines", [])[:top_k_lines]]
-        if not ranked:
-            return {"status": "unlocalized", "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
-
-        lines = source.splitlines(keepends=True)
-        # Universal local token-level AST/operator/boundary rewrites (0 task templates)
-        swap_rules: List[Tuple[str, str]] = [
-            (" + 1", ""),
-            (" - 1", ""),
-            (" <= ", " < "),
-            (" < ", " <= "),
-            (" >= ", " > "),
-            (" > ", " >= "),
-            (" == ", " != "),
-            (" != ", " == "),
-            (" + ", " - "),
-            (" - ", " + "),
-            (" * ", " + "),
-        ]
-        tried = 0
-        for ln in ranked:
-            idx = ln - 1
-            if not (0 <= idx < len(lines)):
-                continue
-            orig_line = lines[idx]
-            for old_tok, new_tok in swap_rules:
-                if old_tok not in orig_line:
-                    continue
-                cand_lines = list(lines)
-                cand_lines[idx] = orig_line.replace(old_tok, new_tok, 1)
-                cand_src = "".join(cand_lines)
-                try:
-                    ast.parse(cand_src)
-                except SyntaxError:
-                    continue
-                tried += 1
-                ns: Dict[str, Any] = {}
-                try:
-                    exec(compile(cand_src, "<cand>", "exec"), ns, ns)
-                    ok = True
-                    for tc in test_cases:
-                        exec(compile(tc, "<test>", "exec"), ns, ns)
-                except Exception:
-                    ok = False
-                if ok:
-                    return {
-                        "status": "repaired",
-                        "fault_line": ln,
-                        "candidates_tried": tried,
-                        "patched_source": cand_src,
-                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
-                    }
-        return {"status": "no_patch_found", "candidates_tried": tried, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
-
-    @staticmethod
-    def closed_loop_multifile_swe_repair(
-        files: Dict[str, str],
-        test_cases: Sequence[str],
-    ) -> Dict[str, Any]:
-        """Phase B: Zero-weight multi-file closed-loop SWE repair across cross-importing Python modules."""
-        import importlib
-        import sys
-        import tempfile
-
-        t0 = time.perf_counter()
-        swap_rules: List[Tuple[str, str]] = [
-            (" + 1", ""),
-            (" - 1", ""),
-            (" <= ", " < "),
-            (" < ", " <= "),
-            (" >= ", " > "),
-            (" > ", " >= "),
-            (" == ", " != "),
-            (" != ", " == "),
-            (" + ", " - "),
-            (" - ", " + "),
-            (" * ", " + "),
-        ]
-
-        def _run_suite(work_dir: Path) -> bool:
-            sys.path.insert(0, str(work_dir))
-            loaded = [Path(fn).stem for fn in files]
-            try:
-                for mod in loaded:
-                    sys.modules.pop(mod, None)
-                importlib.invalidate_caches()
-                ns: Dict[str, Any] = {}
-                for tc in test_cases:
-                    exec(compile(tc, "<multifile_test>", "exec"), ns, ns)
-                return True
-            except Exception:
-                return False
-            finally:
-                if str(work_dir) in sys.path:
-                    sys.path.remove(str(work_dir))
-                for mod in loaded:
-                    sys.modules.pop(mod, None)
-
-        tried = 0
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            for fn, src in files.items():
-                p = root / fn
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(src, encoding="utf-8")
-            if _run_suite(root):
-                return {"status": "already_passing", "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
-            for fn, orig_src in files.items():
-                lines = orig_src.splitlines(keepends=True)
-                for idx, orig_line in enumerate(lines):
-                    for old_tok, new_tok in swap_rules:
-                        if old_tok not in orig_line:
-                            continue
-                        cand_lines = list(lines)
-                        cand_lines[idx] = orig_line.replace(old_tok, new_tok, 1)
-                        cand_src = "".join(cand_lines)
-                        try:
-                            ast.parse(cand_src)
-                        except SyntaxError:
-                            continue
-                        tried += 1
-                        (root / fn).write_text(cand_src, encoding="utf-8")
-                        if _run_suite(root):
-                            return {
-                                "status": "repaired",
-                                "patched_file": fn,
-                                "fault_line": idx + 1,
-                                "candidates_tried": tried,
-                                "patched_source": cand_src,
-                                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
-                            }
-                (root / fn).write_text(orig_src, encoding="utf-8")
-
-            # Upgrade 2: whole-function re-synthesis from observed test I/O (0 weights, 0 task templates).
-            # Expands repair beyond line-local token swaps: replaces an entire buggy function body with a
-            # synthesized one verified by the exact same cross-module test suite in the COW temp dir.
-            try:
-                from canonical.runtime.swe_observational_program_synthesizer_v1 import (
-                    synthesize_python_function_body,
-                )
-            except Exception:
-                synthesize_python_function_body = None
-
-            if synthesize_python_function_body is not None:
-                int_constants = set()
-                for src in list(files.values()) + list(test_cases):
-                    for tok in re.findall(r"\d+", src):
-                        try:
-                            v = int(tok)
-                            if abs(v) < 10**6:
-                                int_constants.add(v)
-                        except ValueError:
-                            pass
-                extra_constants = sorted(int_constants)[:48]
-                for fn in list(files):
-                    orig_src = files[fn]
-                    try:
-                        tree = ast.parse(orig_src)
-                    except SyntaxError:
-                        continue
-                    lines = orig_src.splitlines(keepends=True)
-                    for node in tree.body:
-                        if not isinstance(node, ast.FunctionDef):
-                            continue
-                        param_names = [a.arg for a in node.args.args]
-                        if not param_names:
-                            continue
-                        examples: List[Tuple[Tuple[Any, ...], Any]] = []
-                        seen_ex: set[Any] = set()
-                        pat = re.escape(node.name) + r"\((.*?)\)\s*(?:==|is)\s*([^\n;]+)"
-                        for tc in test_cases:
-                            for m in re.finditer(pat, tc):
-                                args_str = m.group(1).strip()
-                                out_str = m.group(2).strip()
-                                try:
-                                    args = ast.literal_eval(f"({args_str},)") if args_str else ()
-                                    expected = ast.literal_eval(out_str)
-                                except Exception:
-                                    continue
-                                if len(args) != len(param_names):
-                                    continue
-                                key = (repr(args), repr(expected))
-                                if key in seen_ex:
-                                    continue
-                                seen_ex.add(key)
-                                examples.append((tuple(args), expected))
-                        if len(examples) < 2:
-                            continue
-                        tried += 1
-                        body = synthesize_python_function_body(
-                            param_names,
-                            examples,
-                            extra_constants=extra_constants,
-                        )
-                        if not body:
-                            continue
-                        sig_line = lines[node.lineno - 1]
-                        cand_lines = (
-                            lines[:node.lineno - 1]
-                            + [sig_line if sig_line.endswith("\n") else sig_line + "\n"]
-                            + ["    " + bl + "\n" for bl in body.splitlines()]
-                            + lines[node.end_lineno:]
-                        )
-                        cand_src = "".join(cand_lines)
-                        try:
-                            ast.parse(cand_src)
-                        except SyntaxError:
-                            continue
-                        (root / fn).write_text(cand_src, encoding="utf-8")
-                        if _run_suite(root):
-                            return {
-                                "status": "repaired",
-                                "patched_file": fn,
-                                "fault_line": node.lineno,
-                                "repair_mode": "whole_body_resynthesis",
-                                "candidates_tried": tried,
-                                "patched_source": cand_src,
-                                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
-                            }
-                    (root / fn).write_text(orig_src, encoding="utf-8")
-        return {"status": "no_patch_found", "candidates_tried": tried, "elapsed_ms": (time.perf_counter() - t0) * 1000.0}
-
-    @staticmethod
     def create_dbsp_belief_bus() -> Any:
         from canonical.runtime.futamura_leapfrog_kernel_v1 import DBSPBeliefRevisionBus
 
@@ -4326,6 +5482,62 @@ def verify_harness_outcome(
     return False, f"unknown_suite:{suite}"
 
 
+def repair_snippet_via_cascade(
+    core: UnifiedZeroWeightCoreV1,
+    source_or_files: str | Dict[str, str],
+    test_cases: Sequence[str],
+    *,
+    timeout_s: float = 15.0,
+) -> Dict[str, Any]:
+    """Materialize an in-memory snippet / multi-file dict as a real repo and run the ONE cascade.
+
+    Replaces the deleted 11-string `.replace()` swapper: every snippet now goes through
+    Rung-0 -> Futamura CoW -> Angelic CEGIS -> Habitation/Zipper -> macro resynthesis ->
+    mutant-kill + pristine re-grade.
+    """
+    import tempfile
+
+    t0 = time.perf_counter()
+    if isinstance(source_or_files, str):
+        files = {"target_module.py": source_or_files}
+        prelude = (
+            "import target_module as _target_module\n"
+            "globals().update({k: v for k, v in vars(_target_module).items() if not k.startswith('__')})\n"
+        )
+    else:
+        files = dict(source_or_files)
+        prelude = ""
+
+    with tempfile.TemporaryDirectory(prefix="uzw_snippet_") as td:
+        repo = Path(td)
+        (repo / "tests").mkdir(parents=True, exist_ok=True)
+        for fn, src in files.items():
+            fp = repo / fn
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(src, encoding="utf-8")
+        chunks = [prelude]
+        for i, tc in enumerate(test_cases):
+            body = "\n".join("    " + ln if ln.strip() else "" for ln in str(tc).splitlines())
+            chunks.append(f"def test_case_{i}():\n{body or '    pass'}\n")
+        (repo / "tests" / "test_snippet.py").write_text("\n\n".join(chunks), encoding="utf-8")
+        res = core.repair_repository(
+            repo, ["tests/test_snippet.py"], apply_to_disk=True, timeout_s=timeout_s
+        )
+    patched = res.get("patched_files") or {}
+    status = "repaired" if res.get("verified") else ("already_passing" if res.get("status") == "NO_FAILING_TEST" else "no_patch_found")
+    out: Dict[str, Any] = {
+        **res,
+        "status": status,
+        "candidates_tried": sum(int(s.get("candidates_evaluated") or 0) for s in res.get("stages", [])),
+        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+    }
+    if len(patched) == 1:
+        only_rel = next(iter(patched))
+        out["patched_file"] = only_rel
+        out["patched_source"] = patched[only_rel]
+    return out
+
+
 def run_harness_task(
     core: UnifiedZeroWeightCoreV1,
     suite: str,
@@ -4334,12 +5546,16 @@ def run_harness_task(
     """Execute one harness task in clean-room mode and attach an independent verdict."""
     out: Dict[str, Any]
     if suite == "swe":
-        if "source" in task and "test_cases" in task:
-            res = core.futamura.closed_loop_swe_repair(task["source"], task["test_cases"])
+        if ("source" in task or "files" in task) and "test_cases" in task:
+            res = repair_snippet_via_cascade(
+                core,
+                task.get("files", task.get("source")),
+                task["test_cases"],
+            )
             out = {"suite": "swe", **res}
         else:
             res = core.repair_repository(task["repo_path"], task["test_targets"])
-            out = {"suite": "swe", "status": res.get("status")}
+            out = {"suite": "swe", **res}
     elif suite == "tb4":
         if "command" in task:
             loop = RefusalLoop()

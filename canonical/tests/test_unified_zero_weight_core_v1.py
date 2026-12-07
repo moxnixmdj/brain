@@ -738,21 +738,33 @@ def test_ccg_semantic_parser_and_futamura_bridge(tmp_path: Path) -> None:
     d2 = core.futamura.diagnose_cli_error("bash: jq: command not found")
     assert d2 and d2["kind"] == "missing_binary" and "jq" in d2["repair"]
 
-    # 9. Closed-Loop Zero-Weight SWE Repair (Ochiai -> Targeted Mutation -> Full Test Verification)
-    rep1 = core.futamura.closed_loop_swe_repair(
+    # 9. Closed-Loop Zero-Weight SWE Repair via the ONE unified cascade (PR-2: toy string swappers deleted)
+    from canonical.runtime.unified_zero_weight_core_v1 import repair_snippet_via_cascade
+
+    assert not hasattr(core.futamura, "closed_loop_swe_repair")
+    assert not hasattr(core.futamura, "closed_loop_multifile_swe_repair")
+
+    rep1 = repair_snippet_via_cascade(
+        core,
         "def abs_val(x):\n    if x < 0:\n        return -x + 1\n    return x\n",
         ["assert abs_val(3) == 3", "assert abs_val(-2) == 2", "assert abs_val(0) == 0"],
     )
-    assert rep1["status"] == "repaired" and rep1["fault_line"] == 3
-    rep2 = core.futamura.closed_loop_swe_repair(
+    assert rep1["status"] == "repaired" and rep1["verified"] and rep1["pristine_regrade_passed"]
+    ns_abs: dict = {}
+    exec(rep1["patched_source"], ns_abs)
+    assert [ns_abs["abs_val"](v) for v in (-7, -2, 0, 3, 9)] == [7, 2, 0, 3, 9]
+
+    rep2 = repair_snippet_via_cascade(
+        core,
         "def in_range(x, hi):\n    return x < hi\n",
         ["assert in_range(2, 5) is True", "assert in_range(5, 5) is True", "assert in_range(6, 5) is False"],
     )
     assert rep2["status"] == "repaired" and "<=" in rep2["patched_source"]
 
-    # 9b. Phase B: Multi-File Closed-Loop SWE Repair across cross-importing modules
-    mf_rep = core.futamura.closed_loop_multifile_swe_repair(
-        files={
+    # 9b. Multi-File Closed-Loop SWE Repair across cross-importing modules
+    mf_rep = repair_snippet_via_cascade(
+        core,
+        {
             "mf_math_ops.py": "def clamp_hi(x, hi):\n    return x if x < hi else hi - 1\n",
             "mf_pipeline.py": "from mf_math_ops import clamp_hi\ndef run(xs, hi):\n    return [clamp_hi(v, hi) for v in xs]\n",
         },
@@ -762,9 +774,10 @@ def test_ccg_semantic_parser_and_futamura_bridge(tmp_path: Path) -> None:
     )
     assert mf_rep["status"] == "repaired" and mf_rep["patched_file"] == "mf_math_ops.py"
 
-    # 9c. Upgrade 2: Multi-line whole-body re-synthesis (a bug NO single-token swap can fix)
-    mf_rep2 = core.futamura.closed_loop_multifile_swe_repair(
-        files={
+    # 9c. Whole-body resynthesis + anti-overfit held-out check (a bug NO single-token swap can fix)
+    mf_rep2 = repair_snippet_via_cascade(
+        core,
+        {
             "mf2_calc.py": "def quad(x):\n    return x * 2\n",
             "mf2_use.py": "from mf2_calc import quad\ndef go(x):\n    return quad(x)\n",
         },
@@ -773,8 +786,10 @@ def test_ccg_semantic_parser_and_futamura_bridge(tmp_path: Path) -> None:
         ],
     )
     assert mf_rep2["status"] == "repaired" and mf_rep2["patched_file"] == "mf2_calc.py"
-    assert mf_rep2.get("repair_mode") == "whole_body_resynthesis"
-    assert mf_rep2["candidates_tried"] >= 1 and "def quad" in mf_rep2["patched_source"]
+    ns_q: dict = {}
+    exec(mf_rep2["patched_source"], ns_q)
+    # Held-out generalization: rejects Angelic's visible-test overfit `if x < 0: return 4; return x * 3`.
+    assert [ns_q["quad"](v) for v in range(-12, 13)] == [v * v for v in range(-12, 13)]
 
     # 10. Universal Zero-Weight STRIPS Multi-Step Planner (DevOps & OSWorld workflows)
     devops_actions = [

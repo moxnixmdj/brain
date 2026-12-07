@@ -171,6 +171,7 @@ def run_pytest_targets(
     timeout_s: float = 15.0,
     tb_style: str = "short",
     prefer_cow_fork: bool = False,
+    python_exe: str | None = None,
 ) -> dict[str, Any]:
     """Execute Python test targets via `os.fork()` CoW stdlib runner (when `pytest` is absent
     or `prefer_cow_fork=True`) or isolated `pytest` subprocess."""
@@ -194,7 +195,7 @@ def run_pytest_targets(
 
     env = _repo_python_env(repo_root)
     cmd = [
-        sys.executable,
+        python_exe or sys.executable,
         "-m",
         "pytest",
         "-q",
@@ -2201,6 +2202,9 @@ def repair_repo_unified_zero_model(
                 "mechanism": recall["mechanism"],
                 "morphism_id": recall.get("morphism_id"),
                 "modified_files": recall["modified_files"],
+                "patched_files": dict(final_edits),
+                "witness_code": abduced_witness.witness_code if abduced_witness else None,
+                "witness_file_rel": abduced_witness.witness_file_rel if abduced_witness else None,
                 "unified_diff": recall["unified_diff"],
                 "passed": recall["passed"],
                 "candidates_tested": recall["candidates_tested"],
@@ -2252,6 +2256,9 @@ def repair_repo_unified_zero_model(
                         "mechanism": cand_mech,
                         "description": cand_desc,
                         "modified_files": [cand_rel],
+                        "patched_files": dict(final_edits),
+                        "witness_code": abduced_witness.witness_code if abduced_witness else None,
+                        "witness_file_rel": abduced_witness.witness_file_rel if abduced_witness else None,
                         "unified_diff": _unified_diff(cand_rel, orig_s, cand_src),
                         "passed": full_disk["passed"],
                         "candidates_tested": candidates_tested,
@@ -2466,6 +2473,9 @@ def repair_repo_unified_zero_model(
                         "mechanism": "RELATIONAL_ZIPPER_MULTIFILE",
                         "hops": zres["hops"],
                         "modified_files": sorted(final_edits.keys()),
+                        "patched_files": dict(final_edits),
+                        "witness_code": abduced_witness.witness_code if abduced_witness else None,
+                        "witness_file_rel": abduced_witness.witness_file_rel if abduced_witness else None,
                         "unified_diff": "".join(diffs),
                         "passed": zres["passed"],
                         "candidates_tested": candidates_tested,
@@ -2513,6 +2523,9 @@ def repair_repo_unified_zero_model(
                         "mechanism": f"RELATIONAL_ZIPPER__{cand.mechanism}",
                         "hops": zres["hops"],
                         "modified_files": sorted(final_edits.keys()),
+                        "patched_files": dict(final_edits),
+                        "witness_code": abduced_witness.witness_code if abduced_witness else None,
+                        "witness_file_rel": abduced_witness.witness_file_rel if abduced_witness else None,
                         "unified_diff": "".join(diffs),
                         "passed": zres["passed"],
                         "candidates_tested": candidates_tested,
@@ -2567,6 +2580,9 @@ def repair_repo_unified_zero_model(
                     "repaired": True,
                     "mechanism": f"ANGELIC_CEGIS__{ares.get('method') or ares.get('strategy') or 'VERIFIED'}",
                     "modified_files": sorted(final_edits.keys()),
+                    "patched_files": dict(final_edits),
+                    "witness_code": abduced_witness.witness_code if abduced_witness else None,
+                    "witness_file_rel": abduced_witness.witness_file_rel if abduced_witness else None,
                     "unified_diff": "".join(diffs_a) or ares.get("unified_diff") or "",
                     "candidates_tested": candidates_tested + int(ares.get("candidates_tested", 0)),
                     "metamorphic_witness": abduced_witness.relation_kind if abduced_witness else None,

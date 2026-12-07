@@ -20,7 +20,8 @@ import json
 import time
 from pathlib import Path
 
-from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+from canonical.runtime.memory_policy_v1 import memory_policy_scope
+from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1, repair_snippet_via_cascade
 
 FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "historical_repair_projects_v1"
 EVIDENCE = Path(__file__).resolve().parents[1] / "evidence" / "FRESH_LOCAL_REPAIR_MEASUREMENT_20261203_V1.json"
@@ -79,10 +80,11 @@ def main() -> int:
     results = []
     for name, cfg in CASES.items():
         src = (FIXTURES / cfg["file"]).read_text(encoding="utf-8")
-        rep = core.futamura.closed_loop_swe_repair(src, cfg["tests"])
+        with memory_policy_scope("OFF"):
+            rep = repair_snippet_via_cascade(core, src, cfg["tests"], timeout_s=20.0)
         patched = rep.get("patched_source") or src
         audit_passed = False
-        if rep.get("status") in ("repaired", "already_passing"):
+        if rep.get("verified"):
             ns: dict = {}
             try:
                 exec(compile(patched, cfg["file"], "exec"), ns, ns)
@@ -95,11 +97,11 @@ def main() -> int:
             "case": name,
             "bug_class": cfg["bug"],
             "status": rep.get("status"),
-            "fault_line": rep.get("fault_line"),
-            "repair_mode": rep.get("repair_mode"),
+            "verified": bool(rep.get("verified")),
+            "mechanism": rep.get("mechanism"),
             "candidates_tried": rep.get("candidates_tried"),
             "elapsed_ms": rep.get("elapsed_ms"),
-            "hidden_audit_passed": audit_passed if rep.get("status") in ("repaired", "already_passing") else None,
+            "hidden_audit_passed": audit_passed if rep.get("verified") else None,
         })
 
     n = len(results)
@@ -115,8 +117,10 @@ def main() -> int:
         "wall_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         "results": results,
     }
-    EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
-    EVIDENCE.write_text(json.dumps(out, indent=2), encoding="utf-8")
+    import sys
+    dest = Path(sys.argv[1]) if len(sys.argv) > 1 else EVIDENCE
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(out, indent=2), encoding="utf-8")
     print(json.dumps(out, indent=2))
     return 0
 
