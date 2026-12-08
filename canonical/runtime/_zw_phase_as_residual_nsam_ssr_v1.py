@@ -12898,7 +12898,7 @@ class UnifiedCapabilityRouter:
         has_source = bool(task.get("source"))
         has_tests = bool(task.get("test_cases") or callable(task.get("test_fn")) or task.get("pytest_target"))
         has_arc_pairs = bool(task.get("train") and task.get("test"))
-        has_interactive_grid = bool(callable(task.get("reset_fn")) and callable(task.get("step_fn")))
+        has_interactive_grid = bool((callable(task.get("reset_fn")) and callable(task.get("step_fn"))) or (task.get("register_ops") and callable(task.get("execute_trace"))))
         has_ttt_oracle = bool(callable(task.get("oracle_word_out")) and task.get("alphabet"))
         has_world_plan = bool(has_ttt_oracle or (task.get("init_state") is not None and (task.get("goal_state") is not None or callable(task.get("is_goal")))))
         has_mem_chunks = bool(task.get("chunks") is not None)
@@ -12906,7 +12906,7 @@ class UnifiedCapabilityRouter:
         has_math = bool(task.get("math") or task.get("polys") or explicit_dom == "math")
         has_artifact = bool((task.get("artifact_path") or task.get("artifact_bytes") is not None) and task.get("expected_kind"))
         has_cli = bool(task.get("stderr") or task.get("cli_goal") or explicit_dom == "cli")
-        has_ui = bool(task.get("dom") is not None or task.get("aria_yaml") or task.get("osworld_state") is not None or task.get("a11y_tree") is not None or explicit_dom == "ui")
+        has_ui = bool(task.get("dom") is not None or task.get("aria_yaml") or task.get("osworld_state") is not None or task.get("a11y_tree") is not None or task.get("demo_trace") is not None or explicit_dom == "ui")
         has_nl = bool(task.get("context") is not None and task.get("question") and not has_turns)
         has_synth = bool(task.get("failing_envs") is not None or task.get("points") is not None or task.get("positives") is not None)
         has_compress = bool(task.get("files") or task.get("compress_text") or explicit_dom == "compress")
@@ -13086,7 +13086,7 @@ class UnifiedCapabilityRouter:
                 selected.append((8.0, "math.verified_or_abstain", "fail-closed math verifier"))
             elif any(w in low for w in ("solve ", "differentiate ", "integrate ", "factor ", "determinant", "gcd ", "gcd(", "lcm ", "lcm(", "mod ", "x^", "x**")) or (
                 any(ch.isdigit() for ch in low)
-                and any(u in low for u in ("km/h", "mph", "m/s", "average speed", "total distance", "working together", "convert ", "concentration", "mixture"))
+                and any(u in low for u in ("km/h", "mph", "m/s", "average speed", "total distance", "working together", "convert ", "concentration", "mixture", "probability", "sensitivity", "sensitive", "false positive", "specificity", "prevalence", "bayes"))
             ):
                 domain = "math"
                 signals.append("text_classified_math")
@@ -13239,6 +13239,19 @@ class UnifiedCapabilityRouter:
 
         # --- Domain: ARC (offline grid pairs OR interactive raw grid) ---
         if dom == "arc":
+            if task.get("register_ops") and callable(task.get("execute_trace")):
+                engines_tried.append("arc.raw_grid_interactive")
+                from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bf_learn_register_automaton
+
+                ra = bf_learn_register_automaton(
+                    task["register_ops"],
+                    task["execute_trace"],
+                    probe_values=tuple(task.get("probe_values", (10, 20, 5, 30))),
+                )
+                ok_ra = bool(ra.get("learned"))
+                self.record_outcome("arc.raw_grid_interactive", ok_ra)
+                trace.append({"engine": "arc.raw_grid_interactive", "mode": "register_automaton", "learned": ok_ra})
+                return _done("SOLVED" if ok_ra else "ABSTAINED", ok_ra, "arc.raw_grid_interactive" if ok_ra else None, ra)
             if callable(task.get("reset_fn")) and callable(task.get("step_fn")):
                 engines_tried.append("arc.raw_grid_interactive")
                 use_tycho = bool(task.get("use_tycho", True)) and (
@@ -13768,6 +13781,8 @@ class UnifiedCapabilityRouter:
                         self.record_outcome(eid, ok_pg)
                         if ok_pg and pg_hit is not None:
                             return _done("REPAIRED", True, eid, pg_hit)
+                        if str(task.get("language") or "").lower() in ("js", "javascript", "ts", "typescript", "go", "golang", "rs", "rust", "c", "cpp", "c++", "java"):
+                            return _done("ABSTAINED", False, None, {"reason": "POLYGLOT_NO_VERIFIED_PATCH", "language": str(task.get("language"))})
                         continue
                     elif eid == "swe.instant_skill_store":
                         from canonical.runtime import instant_swe_skill_store_v1 as _iss
@@ -13961,6 +13976,46 @@ class UnifiedCapabilityRouter:
                         self.record_outcome(eid, ok_oe)
                         if ok_oe and oe_hit is not None:
                             return _done("REPAIRED", True, eid, {"patched_source": oe_hit["patched_source"], "repair_mode": oe_hit["repair_mode"], "target": oe_hit.get("target"), "candidates_checked": cands_checked})
+                        # Phase BF-2: Unified abductive bridge wiring 4 dormant zero-dep organs
+                        # (`spec_contract_synthesis_v1`, `operand_invention_v1`, `causal_nexus_v1`, `causal_dataflow_graph_v1`)
+                        if time.perf_counter() < stage_deadline:
+                            from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bf_synthesize_abductive_repairs
+
+                            ab_cands = bf_synthesize_abductive_repairs(
+                                src,
+                                test_cases=test_cases,
+                                failure_text=str(task.get("stderr") or task.get("failure_text") or ""),
+                                max_candidates=32,
+                            )
+                            ab_fresh = [c for c in ab_cands if c["patched_source"].strip() not in failed_set]
+                            if ab_fresh and test_fn is None and test_cases:
+                                from canonical.swe_kernel.phase_bd_general_engines_v1 import bd_fork_verify_batch_fast
+
+                                br_ab = bd_fork_verify_batch_fast(
+                                    [c["patched_source"] for c in ab_fresh],
+                                    test_cases,
+                                    base_globals=task.get("base_globals"),
+                                    per_cand_timeout_s=0.18,
+                                    total_budget_s=max(0.2, stage_deadline - time.perf_counter()),
+                                )
+                                cands_checked += int(br_ab.get("candidates_checked", 0))
+                                if br_ab.get("found") and int(br_ab.get("winner_index", -1)) >= 0:
+                                    win_ab = ab_fresh[int(br_ab["winner_index"])]
+                                    if learn_skill_flag:
+                                        self._record_verified_fix_skill(src, win_ab["patched_source"], exception_type=exc_hint_str, provenance={"repo": str(task.get("repo", "")), "task_id": str(task.get("task_id", ""))})
+                                    trace.append({"engine": eid, "solved": True, "mode": win_ab["repair_mode"], "line": win_ab.get("line", 0), "forks": br_ab.get("forks_spawned", 1)})
+                                    self.record_outcome(eid, True)
+                                    return _done("REPAIRED", True, eid, {"patched_source": win_ab["patched_source"], "repair_mode": win_ab["repair_mode"], "candidates_checked": cands_checked})
+                                for c in ab_fresh:
+                                    failed_set.add(c["patched_source"].strip())
+                            elif ab_fresh:
+                                for c in ab_fresh:
+                                    if time.perf_counter() >= stage_deadline:
+                                        break
+                                    if _verify_src(c["patched_source"]):
+                                        trace.append({"engine": eid, "solved": True, "mode": c["repair_mode"], "line": c.get("line", 0)})
+                                        self.record_outcome(eid, True)
+                                        return _done("REPAIRED", True, eid, {"patched_source": c["patched_source"], "repair_mode": c["repair_mode"], "candidates_checked": cands_checked})
                     elif eid == "swe.witness_guard_insert":
                         if not (task.get("function_name") and task.get("failing_arg_samples")):
                             trace.append({"engine": eid, "skipped": "requires_function_and_arg_samples"})
@@ -14570,6 +14625,20 @@ class UnifiedCapabilityRouter:
 
         # --- Domain: UI / Computer Use ---
         if dom == "ui":
+            # Phase BF-4: Work2Skill workflow compilation / goal-variant instantiation
+            # via dormant `causal_trace_to_skill_compiler_v1`
+            if task.get("demo_trace") is not None and (task.get("goal") or task.get("instruction")):
+                engines_tried.append("ui.trace_skill_compiler")
+                from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bf_compile_workflow_skill, bf_instantiate_workflow_skill
+
+                g_txt = str(task.get("goal") or task.get("instruction"))
+                comp = bf_compile_workflow_skill(g_txt, task["demo_trace"], postcondition=task.get("postcondition"))
+                out_wf: Dict[str, Any] = dict(comp)
+                if task.get("target_goal"):
+                    inst = bf_instantiate_workflow_skill(comp, str(task["target_goal"]))
+                    out_wf["instantiated"] = inst
+                trace.append({"engine": "ui.trace_skill_compiler", "compiled": True})
+                return _done("COMPILED", True, "ui.trace_skill_compiler", out_wf)
             if task.get("osworld_state") is not None or task.get("a11y_tree") is not None:
                 engines_tried.append("ui.osworld_zero_model")
                 try:
@@ -14716,6 +14785,7 @@ class UnifiedCapabilityRouter:
             task.get("jit_query")
             or task.get("jit_symbol")
             or task.get("jit_on_abstain")
+            or task.get("knowledge_docs")
             or task.get("engine") == "meta.jit_knowledge"
             or task.get("symbol")
         ):
@@ -14729,6 +14799,7 @@ class UnifiedCapabilityRouter:
                     symbol=str(task.get("jit_symbol") or task.get("symbol") or ""),
                     workspace_dir=str(task["workspace_dir"]) if task.get("workspace_dir") else None,
                     state_path=str(task["jit_state_path"]) if task.get("jit_state_path") else None,
+                    knowledge_docs=task.get("knowledge_docs") or (),
                     allow_network=bool(task.get("allow_network", False)),
                 )
                 ok_jk = bool(jr_k.get("resolved"))

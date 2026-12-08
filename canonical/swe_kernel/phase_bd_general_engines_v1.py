@@ -94,6 +94,8 @@ def _norm_vp(toks: Sequence[str]) -> str:
         return ""
     if ts[0] in ("can", "could", "will", "would", "must", "may", "should") and len(ts) >= 2:
         ts = ts[1:]
+    if len(ts) >= 3 and ts[0] in ("has", "have", "had", "need", "needs", "ought") and ts[1] == "to":
+        ts = ts[2:]
     head = _lemma_verb(ts[0])
     rest = [t for t in ts[1:] if t not in _DET_WORDS]
     if rest and len(rest[-1]) > 3 and rest[-1].endswith("s") and not rest[-1].endswith(("ss", "us", "is")):
@@ -406,13 +408,20 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
                 if sp:
                     _add_rule(sp[0], sp[1], False)
                 continue
+            if rl and rl[0] == "with" and len(rl) >= 3:
+                sp = _split_group_and_vp(neg_quant_rest[1:])
+                if sp:
+                    ant_np = sp[0][4:] if sp[0].startswith("grp:") else sp[0]
+                    _add_rule(f"vp:have {ant_np}", sp[1], False)
+                    _add_rule(sp[0], sp[1], False)
+                continue
             if rl and rl[0] in _PREP_LOC and len(rl) >= 3:
                 sp = _split_group_and_vp(neg_quant_rest[1:])
                 if sp:
                     _add_rule(sp[0], sp[1], False)
                 continue
 
-        # Positive universal quantifiers: Everyone / Everybody / Anyone / Anybody
+        # Positive universal quantifiers: Everyone / Everybody / Anyone / Anybody / Whoever
         if w0 in ("everyone", "everybody", "anyone", "anybody"):
             rest = toks[1:]
             rl = [t.lower() for t in rest]
@@ -421,11 +430,23 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
                 if sp:
                     _add_rule(sp[0], sp[1], True)
                 continue
+            if rl and rl[0] == "with" and len(rl) >= 3:
+                sp = _split_group_and_vp(rest[1:])
+                if sp:
+                    ant_np = sp[0][4:] if sp[0].startswith("grp:") else sp[0]
+                    _add_rule(f"vp:have {ant_np}", sp[1], True)
+                    _add_rule(sp[0], sp[1], True)
+                continue
             if rl and rl[0] in _PREP_LOC and len(rl) >= 3:
                 sp = _split_group_and_vp(rest[1:])
                 if sp:
                     _add_rule(sp[0], sp[1], True)
                 continue
+        if w0 == "whoever" and len(toks) >= 4:
+            sp = _parse_group_after_who(toks[1:])
+            if sp:
+                _add_rule(sp[0], sp[1], True)
+            continue
 
         # `All/Every/Each/No <NP> [in/on/at <G>] <VP>`
         if w0 in ("all", "every", "each", "no") and len(toks) >= 3:
@@ -739,6 +760,13 @@ def _gen_func_catamorphisms(fn: ast.FunctionDef) -> List[Tuple[str, str]]:
             ("cata_invert_dict", header + f"    return {{_v: _k for _k, _v in {p0}.items()}}\n"),
             ("cata_transpose", header + f"    return [list(_r) for _r in zip(*{p0})] if {p0} else []\n"),
             ("cata_prefix_sum", header + f"    _acc = 0\n    _out = []\n    for _x in {p0}:\n        _acc += _x\n        _out.append(_acc)\n    return _out\n"),
+            ("cata_sort_coalesce_le", header + f"    if not {p0}: return []\n    _s = sorted((list(_r) for _r in {p0}), key=lambda _t: (_t[0], _t[1]))\n    _out = [_s[0]]\n    for _a, _b in _s[1:]:\n        if _a <= _out[-1][1]:\n            if _b > _out[-1][1]: _out[-1][1] = _b\n        else:\n            _out.append([_a, _b])\n    return _out\n"),
+            ("cata_sort_coalesce_tuple", header + f"    if not {p0}: return []\n    _s = sorted((tuple(_r) for _r in {p0}), key=lambda _t: (_t[0], _t[1]))\n    _out = [_s[0]]\n    for _a, _b in _s[1:]:\n        if _a <= _out[-1][1]:\n            _out[-1] = (_out[-1][0], max(_out[-1][1], _b))\n        else:\n            _out.append((_a, _b))\n    return _out\n"),
+            ("cata_sort_coalesce_lt", header + f"    if not {p0}: return []\n    _s = sorted((list(_r) for _r in {p0}), key=lambda _t: (_t[0], _t[1]))\n    _out = [_s[0]]\n    for _a, _b in _s[1:]:\n        if _a < _out[-1][1]:\n            if _b > _out[-1][1]: _out[-1][1] = _b\n        else:\n            _out.append([_a, _b])\n    return _out\n"),
+            ("cata_rle_encode", header + f"    if not {p0}: return []\n    _out = []\n    _cur = {p0}[0]; _cnt = 1\n    for _x in {p0}[1:]:\n        if _x == _cur: _cnt += 1\n        else: _out.append((_cur, _cnt)); _cur = _x; _cnt = 1\n    _out.append((_cur, _cnt))\n    return _out\n"),
+            ("cata_dedup_adjacent", header + f"    _out = []\n    for _x in {p0}:\n        if not _out or _out[-1] != _x: _out.append(_x)\n    return _out\n"),
+            ("cata_pair_groupby", header + f"    _out = {{}}\n    for _k, _v in {p0}:\n        _out.setdefault(_k, []).append(_v)\n    return _out\n"),
+            ("cata_pair_sumby", header + f"    _out = {{}}\n    for _k, _v in {p0}:\n        _out[_k] = _out.get(_k, 0) + _v\n    return _out\n"),
         ])
     return out
 
@@ -1452,21 +1480,72 @@ def bd_fork_verify_batch(
 # 5. Abstention-Triggered JIT Knowledge Resolver (Isolated State Path!)
 # ---------------------------------------------------------------------------
 
+def _extract_structured_fact_answer(query: str, docs: Sequence[str]) -> Optional[Tuple[str, str]]:
+    """Zero-regex definitional/equational fact extraction (`X is Y` / `X = Y`) over supplied local docs."""
+    stop = {"what", "is", "the", "of", "a", "an", "in", "for", "to", "does", "equal", "value", "called", "named", "who", "which", "are", "was", "were"}
+    q_clean = "".join(ch if (ch.isalnum() or ch in "^_*/+-()[]") else " " for ch in query.lower())
+    q_toks = [t for t in q_clean.split() if t and t not in stop and len(t) >= 2]
+    if not q_toks:
+        return None
+    best: Optional[Tuple[float, str, str]] = None
+    for doc in docs:
+        for raw_s in _split_sentences_plain(str(doc)):
+            s = raw_s.strip()
+            if len(s) < 5:
+                continue
+            sl = s.lower()
+            for sep in (" is isomorphic to ", " equals ", " is equal to ", " is defined as ", " is ", " = ", ": "):
+                idx = sl.find(sep)
+                if idx <= 0:
+                    continue
+                lhs = s[:idx].strip()
+                rhs = s[idx + len(sep) :].strip().rstrip(".,;:")
+                if not lhs or not rhs or len(rhs) > 120:
+                    continue
+                lhs_c = "".join(ch if (ch.isalnum() or ch in "^_*/+-()[]") else " " for ch in lhs.lower())
+                l_toks = {t for t in lhs_c.split() if t and t not in stop and len(t) >= 2}
+                if not l_toks:
+                    continue
+                ov = sum(1 for t in q_toks if t in l_toks)
+                if ov == 0:
+                    continue
+                sc = ov / max(1, len(q_toks)) + 0.35 * (ov / max(1, len(l_toks)))
+                if ov >= max(1, (len(q_toks) + 1) // 2) and (best is None or sc > best[0]):
+                    best = (sc, rhs, s)
+    if best is not None and best[0] >= 0.70:
+        return (best[1], best[2])
+    return None
+
+
 def bd_jit_resolve_abstained(
     query: str,
     *,
     symbol: str = "",
     workspace_dir: Optional[str] = None,
     state_path: Optional[str] = None,
+    knowledge_docs: Sequence[str] = (),
     allow_network: bool = False,
     min_sources: int = 2,
     min_kinds: int = 2,
 ) -> Dict[str, Any]:
-    """Resolve an `ABSTAINED` knowledge gap via local offline introspection or opt-in JIT web.
+    """Resolve an `ABSTAINED` knowledge gap via local offline structured facts, introspection, or opt-in JIT web.
 
     Never mutates tracked `JIT_KNOWLEDGE_SOURCE_VALUE_V1.json`.
     """
     evidence: List[Dict[str, Any]] = []
+    if knowledge_docs:
+        hit = _extract_structured_fact_answer(query, knowledge_docs)
+        if hit is not None:
+            ans, src_sent = hit
+            return {
+                "resolved": True,
+                "query": query,
+                "answer": ans,
+                "evidence_count": 1,
+                "evidence": [{"kind": "structured_fact", "answer": ans, "sentence": src_sent[:240]}],
+                "sources": ["local_knowledge_docs"],
+                "weights": 0,
+            }
     # 1) Offline Python stdlib/module `inspect.signature` + docstring probe
     cand_syms = [s.strip() for s in ([symbol] if symbol else []) if s.strip()]
     if not cand_syms and query:

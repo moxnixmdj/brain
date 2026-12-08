@@ -2216,8 +2216,9 @@ def propose_from_delta_micro_ops(
     # Phase 1 + Phase 2 `MemRL` scoring of ops
     exc_k = str(exception_type or "").strip()
     scored_ops: list[tuple[float, dict[str, Any]]] = []
+    guard_ops: list[tuple[float, dict[str, Any]]] = []
     for rec in bank.values():
-        if not isinstance(rec, dict) or rec.get("kind") in ("insert_guard_if", "extend_boolop", "add_kwarg_const"):
+        if not isinstance(rec, dict) or rec.get("kind") in ("extend_boolop", "add_kwarg_const"):
             continue
         q_val = float(rec.get("q_value", 0.5))
         cnt = max(1, int(rec.get("count", 1)))
@@ -2228,9 +2229,13 @@ def propose_from_delta_micro_ops(
         freq_bonus = 1.0 + 0.12 * min(cnt, 10) + 0.20 * min(xrepo, 5)
         sim = ctx_hit * exc_hit * freq_bonus
         util = 0.35 + 0.65 * q_val
-        scored_ops.append((sim * util, rec))
+        if rec.get("kind") == "insert_guard_if":
+            guard_ops.append((sim * util, rec))
+        else:
+            scored_ops.append((sim * util, rec))
 
     scored_ops.sort(key=lambda x: (-x[0], str(x[1].get("sig", ""))))
+    guard_ops.sort(key=lambda x: (-x[0], str(x[1].get("sig", ""))))
     top_ops = scored_ops[:max(1, int(top_k_ops))]
 
     # Candidate AST nodes in target lines (deterministic source order)
@@ -2284,6 +2289,97 @@ def propose_from_delta_micro_ops(
                 "q_value": float(op.get("q_value", 0.5)),
                 "score": round(op_score, 4),
             })
+
+    # Phase BF-2: Instantiate cross-repo `insert_guard_if` micro-ops strictly in the TARGET file's own vocabulary!
+    if guard_ops and len(proposals) < max_candidates:
+        file_excs: list[str] = []
+        for nd in ast.walk(tree):
+            if isinstance(nd, ast.Raise) and isinstance(nd.exc, ast.Call) and isinstance(nd.exc.func, ast.Name):
+                if nd.exc.func.id not in file_excs:
+                    file_excs.append(nd.exc.func.id)
+            elif isinstance(nd, ast.Raise) and isinstance(nd.exc, ast.Name):
+                if nd.exc.id not in file_excs:
+                    file_excs.append(nd.exc.id)
+        if not file_excs:
+            file_excs = ["ValueError"]
+        fn_defs = [nd for nd in ast.walk(tree) if isinstance(nd, ast.FunctionDef)]
+        if target_lns:
+            fn_defs.sort(key=lambda f: (0 if any(f.lineno <= fl <= (getattr(f, "end_lineno", f.lineno) or f.lineno) for fl in target_lns) else 1, f.lineno))
+        for g_score, gop in guard_ops[:4]:
+            if len(proposals) >= max_candidates:
+                break
+            gsig = str(gop.get("sig", ""))
+            is_raise = "raise" in gsig.lower() or str(gop.get("body_kind", "")).lower() == "raise"
+            for fn in fn_defs[:6]:
+                if len(proposals) >= max_candidates or not fn.body:
+                    break
+                pnames = [a.arg for a in fn.args.args if a.arg not in ("self", "cls")][:3]
+                if not pnames:
+                    continue
+                bidx = 1 if (len(fn.body) > 1 and isinstance(fn.body[0], ast.Expr) and isinstance(fn.body[0].value, ast.Constant) and isinstance(fn.body[0].value.value, str)) else 0
+                anchors: list[int] = [fn.body[bidx].lineno - 1]
+                # Also anchor at localized fault line inside this function body (statement boundary only)
+                if target_lns:
+                    stmt_starts = {
+                        st.lineno - 1
+                        for st in ast.walk(fn)
+                        if isinstance(st, ast.stmt) and getattr(st, "lineno", 0) > fn.lineno
+                    }
+                    for fl in sorted(target_lns):
+                        if (fl - 1) in stmt_starts and (fl - 1) not in anchors:
+                            anchors.append(fl - 1)
+                            break
+                ret_vals: list[str] = ["None", "False", '""', "[]", "{}"]
+                has_bare_ret = False
+                for rnd in ast.walk(fn):
+                    if isinstance(rnd, ast.Return):
+                        if rnd.value is None:
+                            has_bare_ret = True
+                        elif isinstance(rnd.value, ast.Constant) and rnd.value.value in (None, False, True, "", 0):
+                            rv = repr(rnd.value.value)
+                            if rv in ret_vals:
+                                ret_vals.remove(rv)
+                            ret_vals.insert(0, rv)
+                if is_raise:
+                    bodies = [f"raise {ex}()" for ex in file_excs[:2]]
+                else:
+                    bodies = (["return"] if has_bare_ret else []) + [f"return {rv}" for rv in ret_vals[:3]]
+                # Local variables assigned inside function (for in-body guards)
+                local_vars: list[str] = []
+                for lnd in ast.walk(fn):
+                    if isinstance(lnd, ast.Assign):
+                        for tg in lnd.targets:
+                            if isinstance(tg, ast.Name) and tg.id not in pnames and tg.id not in local_vars and not tg.id.startswith("_"):
+                                local_vars.append(tg.id)
+                for anchor in anchors[:2]:
+                    if len(proposals) >= max_candidates or anchor < 0 or anchor >= len(s_lines):
+                        break
+                    ind = s_lines[anchor][: len(s_lines[anchor]) - len(s_lines[anchor].lstrip(" \t"))]
+                    # Check target var names: prioritize identifier appearing on the anchor line itself
+                    a_txt = s_lines[anchor]
+                    cand_vars = list(pnames[:2])
+                    for lv in local_vars[:4]:
+                        if lv in a_txt and lv not in cand_vars:
+                            cand_vars.insert(0, lv)
+                    for pn in cand_vars[:2]:
+                        for cond in (f"{pn} is None", f"not {pn}"):
+                            for bstmt in bodies[:3]:
+                                if len(proposals) >= max_candidates:
+                                    break
+                                if not (pn.isidentifier()):
+                                    continue
+                                cand = "".join(s_lines[:anchor] + [f"{ind}if {cond}:\n{ind}    {bstmt}\n"] + s_lines[anchor:])
+                                if cand in seen_src:
+                                    continue
+                                seen_src.add(cand)
+                                proposals.append({
+                                    "patched_source": cand,
+                                    "op_sig": gsig,
+                                    "kind": "insert_guard_if",
+                                    "line": anchor + 1,
+                                    "q_value": float(gop.get("q_value", 0.5)),
+                                    "score": round(g_score * (0.95 if anchor != anchors[0] else 0.90), 4),
+                                })
     return proposals
 
 

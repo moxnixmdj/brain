@@ -912,7 +912,7 @@ def splice_ast_byte_span(source: str, node: ast.AST, replacement_code: str) -> s
     return spliced.decode("utf-8")
 
 
-def _exec_test_case(ns: dict[str, Any], test_expr: str) -> None:
+def _exec_test_case(ns: dict[str, Any], test_expr: str, *, timeout_s: float = 0.25) -> None:
     """Run one test case FALSIFIABLY against namespace `ns`; raise on failure.
 
     A bare expression (`f(2) == 5`) compiled with `exec` is *evaluated and then
@@ -922,15 +922,48 @@ def _exec_test_case(ns: dict[str, Any], test_expr: str) -> None:
     `eval` mode and require truthiness when it yields a value. `None` means the
     case is statement-shaped (`check(x)` / `assert ...`) and passes iff it does
     not raise, which is the standard assertion convention.
+    Phase BF-1: Protected by POSIX `ITIMER_REAL` on the main thread so infinite
+    loops in buggy programs (e.g. QuixBugs `bitcount`) raise `TimeoutError` cleanly.
     """
+    import signal as _fsig
+    import threading as _fthr
+
+    use_al = (
+        timeout_s > 0.0
+        and hasattr(_fsig, "setitimer")
+        and hasattr(_fsig, "SIGALRM")
+        and _fthr.current_thread() is _fthr.main_thread()
+    )
+    prev_h = None
+    prev_t = (0.0, 0.0)
+
+    def _on_to(_sn: int, _fr: Any) -> None:
+        raise TimeoutError(f"futamura test timed out after {timeout_s:.2f}s")
+
     try:
-        expr_code = compile(test_expr, "<futamura_test>", "eval")
-    except SyntaxError:
-        exec(compile(test_expr, "<futamura_test>", "exec"), ns, ns)
-        return
-    value = eval(expr_code, ns, ns)
-    if value is not None and not value:
-        raise AssertionError(f"test case returned falsey value {value!r}: {test_expr}")
+        try:
+            expr_code = compile(test_expr, "<futamura_test>", "eval")
+            is_eval = True
+        except SyntaxError:
+            expr_code = compile(test_expr, "<futamura_test>", "exec")
+            is_eval = False
+        if use_al:
+            prev_t = _fsig.getitimer(_fsig.ITIMER_REAL)
+            prev_h = _fsig.signal(_fsig.SIGALRM, _on_to)
+            _fsig.setitimer(_fsig.ITIMER_REAL, min(timeout_s, prev_t[0]) if prev_t[0] > 0.0 else timeout_s)
+        if not is_eval:
+            exec(expr_code, ns, ns)
+            return
+        value = eval(expr_code, ns, ns)
+        if value is not None and not value:
+            raise AssertionError(f"test case returned falsey value {value!r}: {test_expr}")
+    finally:
+        if use_al:
+            _fsig.setitimer(_fsig.ITIMER_REAL, 0.0)
+            if prev_h is not None:
+                _fsig.signal(_fsig.SIGALRM, prev_h)
+            if prev_t[0] > 0.0:
+                _fsig.setitimer(_fsig.ITIMER_REAL, prev_t[0], prev_t[1])
 
 
 def _run_case_with_line_trace(source: str, test_expr: str) -> tuple[bool, set[int], str]:

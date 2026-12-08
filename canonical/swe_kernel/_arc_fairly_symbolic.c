@@ -29,6 +29,7 @@
 #define MAX_PAIRS 12
 #define MAX_TEST 8
 #define MAX_SOLS 2
+#define MAX_POOL 12
 #define MAX_OBJS 128
 #define NAME_STRIDE 128
 
@@ -46,7 +47,15 @@ typedef struct {
     int all_out_same;
     int out_h0, out_w0;
     double deadline_ms;
-    /* Up to 2 distinct solutions sorted by ascending MDL cost */
+    /* Bayesian MDL consensus pool of up to MAX_POOL distinct test predictions */
+    int n_pool;
+    int pool_min_cost[MAX_POOL];
+    int pool_votes[MAX_POOL];
+    double pool_mass[MAX_POOL];
+    uint64_t pool_fam_mask[MAX_POOL];
+    char pool_name[MAX_POOL][NAME_STRIDE];
+    Grid pool_te[MAX_POOL][MAX_TEST];
+    /* Up to 2 distinct solutions exported (top-2 by Bayesian MDL posterior) */
     int n_sols;
     int sol_cost[MAX_SOLS];
     char sol_name[MAX_SOLS][NAME_STRIDE];
@@ -149,51 +158,83 @@ static int task_same_te(const Task *T, const Grid te_a[MAX_TEST], const Grid te_
     return 1;
 }
 
+static uint64_t fam_bit_from_name(const char *name) {
+    /* Hash first family token (up to ':' or '_' or '|') into 64 buckets to avoid intra-family double-counting */
+    uint64_t h = 2166136261u;
+    for (int i = 0; name[i] && i < 16 && name[i] != ':' && name[i] != '|' && name[i] != '='; i++) {
+        h = (h ^ (uint8_t)name[i]) * 16777619u;
+    }
+    return 1ULL << (h & 63u);
+}
+
+static void task_sync_top2(Task *T) {
+    /* Select top-2 distinct predictions from Bayesian MDL consensus pool.
+     * Primary boost: sum of independent family weights `1000 / (cost + 4)^2`
+     * combined with lowest MDL cost so a single ultra-simple exact rule (cost <= 8)
+     * is never drowned out by many high-cost heuristic matches. */
+    int best0 = -1, best1 = -1;
+    double sc0 = -1.0, sc1 = -1.0;
+    for (int p = 0; p < T->n_pool; p++) {
+        double c = (double)(T->pool_min_cost[p] > 1 ? T->pool_min_cost[p] : 1);
+        double prior = 1000.0 / ((c + 3.0) * (c + 3.0));
+        double sc = prior + 0.35 * T->pool_mass[p];
+        if (sc > sc0) {
+            best1 = best0; sc1 = sc0;
+            best0 = p; sc0 = sc;
+        } else if (sc > sc1) {
+            best1 = p; sc1 = sc;
+        }
+    }
+    T->n_sols = 0;
+    int pick[2] = {best0, best1};
+    for (int k = 0; k < 2; k++) {
+        int p = pick[k];
+        if (p < 0) continue;
+        int s = T->n_sols++;
+        T->sol_cost[s] = T->pool_min_cost[p];
+        memcpy(T->sol_name[s], T->pool_name[p], NAME_STRIDE);
+        for (int i = 0; i < T->n_te; i++) T->sol_te[s][i] = T->pool_te[p][i];
+    }
+}
+
 static void task_record(Task *T, const Grid te_pred[MAX_TEST], int cost, const char *name) {
     for (int i = 0; i < T->n_te; i++) if (!g_valid(&te_pred[i])) return;
-    /* If identical prediction exists, keep lower MDL cost */
-    for (int s = 0; s < T->n_sols; s++) {
-        if (task_same_te(T, T->sol_te[s], te_pred)) {
-            if (cost < T->sol_cost[s]) {
-                T->sol_cost[s] = cost;
-                snprintf(T->sol_name[s], NAME_STRIDE, "%s", name);
-                if (s == 1 && T->sol_cost[1] < T->sol_cost[0]) {
-                    int tc = T->sol_cost[0]; T->sol_cost[0] = T->sol_cost[1]; T->sol_cost[1] = tc;
-                    char tn[NAME_STRIDE]; memcpy(tn, T->sol_name[0], NAME_STRIDE);
-                    memcpy(T->sol_name[0], T->sol_name[1], NAME_STRIDE); memcpy(T->sol_name[1], tn, NAME_STRIDE);
-                    for (int i = 0; i < T->n_te; i++) {
-                        Grid tg = T->sol_te[0][i]; T->sol_te[0][i] = T->sol_te[1][i]; T->sol_te[1][i] = tg;
-                    }
-                }
+    if (cost < 1) cost = 1;
+    uint64_t fbit = fam_bit_from_name(name);
+    double w = 1000.0 / ((double)(cost + 4) * (double)(cost + 4));
+    for (int p = 0; p < T->n_pool; p++) {
+        if (task_same_te(T, T->pool_te[p], te_pred)) {
+            if (!(T->pool_fam_mask[p] & fbit)) {
+                T->pool_fam_mask[p] |= fbit;
+                T->pool_votes[p]++;
+                T->pool_mass[p] += w;
             }
+            if (cost < T->pool_min_cost[p]) {
+                T->pool_min_cost[p] = cost;
+                snprintf(T->pool_name[p], NAME_STRIDE, "%s", name);
+            }
+            task_sync_top2(T);
             return;
         }
     }
-    if (T->n_sols < MAX_SOLS) {
-        int s = T->n_sols++;
-        T->sol_cost[s] = cost;
-        snprintf(T->sol_name[s], NAME_STRIDE, "%s", name);
-        for (int i = 0; i < T->n_te; i++) T->sol_te[s][i] = te_pred[i];
-        if (T->n_sols == 2 && T->sol_cost[1] < T->sol_cost[0]) {
-            int tc = T->sol_cost[0]; T->sol_cost[0] = T->sol_cost[1]; T->sol_cost[1] = tc;
-            char tn[NAME_STRIDE]; memcpy(tn, T->sol_name[0], NAME_STRIDE);
-            memcpy(T->sol_name[0], T->sol_name[1], NAME_STRIDE); memcpy(T->sol_name[1], tn, NAME_STRIDE);
-            for (int i = 0; i < T->n_te; i++) {
-                Grid tg = T->sol_te[0][i]; T->sol_te[0][i] = T->sol_te[1][i]; T->sol_te[1][i] = tg;
-            }
+    int slot = -1;
+    if (T->n_pool < MAX_POOL) {
+        slot = T->n_pool++;
+    } else {
+        int worst = 0;
+        for (int p = 1; p < T->n_pool; p++) {
+            if (T->pool_min_cost[p] > T->pool_min_cost[worst]) worst = p;
         }
-    } else if (cost < T->sol_cost[1]) {
-        T->sol_cost[1] = cost;
-        snprintf(T->sol_name[1], NAME_STRIDE, "%s", name);
-        for (int i = 0; i < T->n_te; i++) T->sol_te[1][i] = te_pred[i];
-        if (T->sol_cost[1] < T->sol_cost[0]) {
-            int tc = T->sol_cost[0]; T->sol_cost[0] = T->sol_cost[1]; T->sol_cost[1] = tc;
-            char tn[NAME_STRIDE]; memcpy(tn, T->sol_name[0], NAME_STRIDE);
-            memcpy(T->sol_name[0], T->sol_name[1], NAME_STRIDE); memcpy(T->sol_name[1], tn, NAME_STRIDE);
-            for (int i = 0; i < T->n_te; i++) {
-                Grid tg = T->sol_te[0][i]; T->sol_te[0][i] = T->sol_te[1][i]; T->sol_te[1][i] = tg;
-            }
-        }
+        if (cost < T->pool_min_cost[worst]) slot = worst;
+    }
+    if (slot >= 0) {
+        T->pool_min_cost[slot] = cost;
+        T->pool_votes[slot] = 1;
+        T->pool_mass[slot] = w;
+        T->pool_fam_mask[slot] = fbit;
+        snprintf(T->pool_name[slot], NAME_STRIDE, "%s", name);
+        for (int i = 0; i < T->n_te; i++) T->pool_te[slot][i] = te_pred[i];
+        task_sync_top2(T);
     }
 }
 
@@ -4982,6 +5023,1896 @@ static void try_wave4_rays_and_periodic_extrap(Task *T, const GridSet *base) {
     }
 }
 
+/* ============================================================================
+ * Phase BF Wave 5: Pure-C99 Universal ARC-1 + ARC-2 Object-Graph & Legend Families
+ *   5A. In-context per-example legend / symbol-table binding (same-grid & divider-split)
+ *   5B. Multi-rule conditional `if feat(o) == v then recolor(o, c)` decision tables
+ *       (incl. cavities, touching-neighbor color, nearest-other-object, rank/extrema)
+ *   5C. Object-to-object docking (cavity h_exact/h_d4 fit), anchor pull & mirror line
+ *   5D. Multi-step local CA, diagonal/anti-diagonal bridging, wall-bounce laser rays,
+ *       corner/4/8 halo outlines
+ *   5E. Hollow-frame interior extraction/overlay, minority sub-tile anomaly crop,
+ *       border-strip crop, and sorted color-frequency / bar-histogram summary matrices
+ * ============================================================================ */
+
+static uint64_t w5_obj_key(const Grid *g, const ObjList *ol, int oi, int fmode) {
+    const Obj *o = &ol->o[oi];
+    int h = g->h, w = g->w;
+    switch (fmode) {
+        case 0: return o->h_exact;
+        case 1: return o->h_d4;
+        case 2: return (uint64_t)o->n_holes;
+        case 3: return (uint64_t)o->area;
+        case 4: return (uint64_t)(o->bh * 64 + o->bw);
+        case 5: {
+            int mn = o->bh < o->bw ? o->bh : o->bw;
+            int mx = o->bh > o->bw ? o->bh : o->bw;
+            return (uint64_t)(mn * 64 + mx);
+        }
+        case 6: return (uint64_t)o->perimeter;
+        case 7: return (uint64_t)o->barea;
+        case 8: return (uint64_t)(o->is_rect * 4 + o->is_square * 2 + o->is_hollow_frame);
+        case 9: return (uint64_t)o->touches_border;
+        case 10: return (uint64_t)(o->sym_h * 2 + o->sym_v);
+        case 11: return (uint64_t)o->n_adj4;
+        case 12: return (uint64_t)o->n_adj8;
+        case 13: return (uint64_t)o->n_contains;
+        case 14: return (uint64_t)(o->contained_by >= 0 ? 1 : 0);
+        case 15: return (uint64_t)(o->shape_freq > 1 ? 1 : 0);
+        case 16: return (uint64_t)(o->shape_freq_d4 > 1 ? 1 : 0);
+        case 17: return (uint64_t)(o->shape_freq_d4);
+        case 18: return (uint64_t)(o->color * 16 + (o->n_holes < 15 ? o->n_holes : 15));
+        case 19: return (uint64_t)(o->color * 8 + o->sym_h * 2 + o->sym_v);
+        case 20: return (uint64_t)(o->color * 4 + o->is_rect * 2 + o->touches_border);
+        case 21: return (uint64_t)(o->color * 2 + (o->contained_by >= 0 ? 1 : 0));
+        case 22: return (uint64_t)(o->area == o->barea ? 1 : 0); /* solid rect vs non-rect */
+        case 23: { /* area extrema class: 0=other, 1=min, 2=max, 3=both */
+            int mn = o->area, mx = o->area;
+            for (int j = 0; j < ol->n; j++) {
+                if (ol->o[j].area < mn) mn = ol->o[j].area;
+                if (ol->o[j].area > mx) mx = ol->o[j].area;
+            }
+            return (uint64_t)((o->area == mn ? 1 : 0) + (o->area == mx ? 2 : 0));
+        }
+        case 24: { /* area == mode area across grid objects */
+            int best_cnt = 0, mode_a = o->area;
+            for (int j = 0; j < ol->n; j++) {
+                int c = 0;
+                for (int k = 0; k < ol->n; k++) if (ol->o[k].area == ol->o[j].area) c++;
+                if (c > best_cnt) { best_cnt = c; mode_a = ol->o[j].area; }
+            }
+            return (uint64_t)(o->area == mode_a ? 1 : 0);
+        }
+        case 25: { /* parity / quadrant / compactness bucket: distinct non-bg 4-touching neighbor count */
+            static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+            int cmask = 0;
+            for (int t = 0; t < o->cell_len; t++) {
+                int idx = ol->cells[o->cell_off + t];
+                int r = idx / w, c = idx % w;
+                for (int d = 0; d < 4; d++) {
+                    int nr = r + dr4[d], nc = c + dc4[d];
+                    if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
+                        uint8_t cv = g_at(g, nr, nc);
+                        if (cv != ol->bg && ol->owner[nr * w + nc] != oi) cmask |= (1 << cv);
+                    }
+                }
+            }
+            int pc = 0;
+            for (int b = 0; b < 10; b++) if (cmask & (1 << b)) pc++;
+            return (uint64_t)pc;
+        }
+        case 26: { /* rank of distinct area ascending (0, 1, 2, ...) */
+            int rk = 0;
+            for (int j = 0; j < ol->n; j++) {
+                if (ol->o[j].area < o->area) {
+                    int dup = 0;
+                    for (int k = 0; k < j; k++) if (ol->o[k].area == ol->o[j].area) { dup = 1; break; }
+                    if (!dup) rk++;
+                }
+            }
+            return (uint64_t)rk;
+        }
+        case 27: { /* rank of distinct hole count ascending */
+            int rk = 0;
+            for (int j = 0; j < ol->n; j++) {
+                if (ol->o[j].n_holes < o->n_holes) {
+                    int dup = 0;
+                    for (int k = 0; k < j; k++) if (ol->o[k].n_holes == ol->o[j].n_holes) { dup = 1; break; }
+                    if (!dup) rk++;
+                }
+            }
+            return (uint64_t)rk;
+        }
+        default: return (uint64_t)(o->barea - o->area); /* concavity / empty bbox pixels */
+    }
+}
+
+/* 5A: Per-example in-context legend / symbol-table recoloring (same-grid & divider-split) */
+static int w5_apply_legend_recolor_grid(const Grid *src_leg, const Grid *src_tgt, Grid *out,
+                                        uint8_t bg, int pmode, int fmode, int neutral_col, int keep_legend, int unmap_mode) {
+    ObjList ol_l, ol_t;
+    extract_objects(src_leg, bg, pmode, &ol_l);
+    extract_objects(src_tgt, bg, pmode, &ol_t);
+    if (ol_l.n == 0 || ol_t.n == 0) return 0;
+
+    uint64_t l_keys[MAX_OBJS];
+    uint8_t l_cols[MAX_OBJS];
+    int nl = 0;
+    int same_grid = (src_leg == src_tgt);
+    for (int i = 0; i < ol_l.n; i++) {
+        uint8_t col = ol_l.o[i].color;
+        if (same_grid && (int)col == neutral_col) continue;
+        if (!same_grid && col == bg) continue;
+        uint64_t k = w5_obj_key(src_leg, &ol_l, i, fmode);
+        int clash = 0, dup = 0;
+        for (int j = 0; j < nl; j++) {
+            if (l_keys[j] == k) {
+                if (l_cols[j] != col) { clash = 1; break; }
+                dup = 1; break;
+            }
+        }
+        if (clash) return 0;
+        if (!dup && nl < MAX_OBJS) { l_keys[nl] = k; l_cols[nl] = col; nl++; }
+    }
+    if (nl == 0 || (unmap_mode > 0 && nl < 2)) return 0;
+
+    *out = *src_tgt;
+    int n_recolored = 0;
+    for (int i = 0; i < ol_t.n; i++) {
+        if (same_grid && (int)ol_t.o[i].color != neutral_col) {
+            if (!keep_legend) {
+                for (int t = 0; t < ol_t.o[i].cell_len; t++) out->c[ol_t.cells[ol_t.o[i].cell_off + t]] = bg;
+            }
+            continue;
+        }
+        if (!same_grid && neutral_col >= 0 && (int)ol_t.o[i].color != neutral_col) continue;
+        uint64_t k = w5_obj_key(src_tgt, &ol_t, i, fmode);
+        int found = -1;
+        for (int j = 0; j < nl; j++) if (l_keys[j] == k) { found = l_cols[j]; break; }
+        if (found < 0) {
+            if (unmap_mode == 0) return 0;
+            if (unmap_mode == 2) {
+                for (int t = 0; t < ol_t.o[i].cell_len; t++) out->c[ol_t.cells[ol_t.o[i].cell_off + t]] = bg;
+            }
+            continue;
+        }
+        for (int t = 0; t < ol_t.o[i].cell_len; t++) out->c[ol_t.cells[ol_t.o[i].cell_off + t]] = (uint8_t)found;
+        n_recolored++;
+    }
+    return n_recolored > 0;
+}
+
+static void try_wave5_incontext_legend_binding(Task *T, const GridSet *base) {
+    static const int leg_feats[10] = {0, 1, 2, 3, 4, 5, 6, 7, 11, 26};
+    /* Case 1: Same-dimension grid containing BOTH colored legend objects AND neutral target objects */
+    if (T->all_same_dim) {
+        int chg_mask = 0;
+        for (int i = 0; i < T->n_tr; i++) {
+            int n = base->tr[i].h * base->tr[i].w;
+            for (int k = 0; k < n; k++)
+                if (base->tr[i].c[k] != T->tr_out[i].c[k]) chg_mask |= (1 << base->tr[i].c[k]);
+        }
+        static const int bgms[3] = {0, 2, 3};
+        for (int bi = 0; bi < 3; bi++) {
+            int bgm = bgms[bi];
+            if (bi > 0 && g_bg(&base->tr[0], bgm) == g_bg(&base->tr[0], 0)) continue;
+            for (int pm = 0; pm < 2; pm++) {
+                for (int nc = 0; nc < 10; nc++) {
+                    if (!(chg_mask & (1 << nc))) continue;
+                    for (int fi = 0; fi < 10; fi++) {
+                        if (now_ms() >= T->deadline_ms) return;
+                        int fm = leg_feats[fi];
+                        for (int um = 0; um < 3; um++) {
+                            for (int keep = 1; keep >= 0; keep--) {
+                                GridSet gs; gs.valid = 1;
+                                for (int i = 0; i < T->n_tr; i++) {
+                                    uint8_t bg = g_bg(&base->tr[i], bgm);
+                                    if (nc == bg || !w5_apply_legend_recolor_grid(&base->tr[i], &base->tr[i], &gs.tr[i], bg, pm, fm, nc, keep, um)) {
+                                        gs.valid = 0; break;
+                                    }
+                                    if (!g_eq(&gs.tr[i], &T->tr_out[i])) { gs.valid = 0; break; }
+                                }
+                                if (!gs.valid) continue;
+                                for (int i = 0; i < T->n_te; i++) {
+                                    uint8_t bg = g_bg(&base->te[i], bgm);
+                                    if (!w5_apply_legend_recolor_grid(&base->te[i], &base->te[i], &gs.te[i], bg, pm, fm, nc, keep, um)) {
+                                        gs.valid = 0; break;
+                                    }
+                                }
+                                if (gs.valid) {
+                                    char nm[NAME_STRIDE];
+                                    snprintf(nm, NAME_STRIDE, "w5_leg_same:b%d_p%d_f%d_n%d_k%d_u%d", bgm, pm, fm, nc, keep, um);
+                                    task_record(T, gs.te, 13 + (keep ? 0 : 1) + (um ? 2 : 0), nm);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /* Case 2: Unequal divider splits grid into (legend panel, canvas panel) — outputs recolored canvas OR full grid! */
+    for (int axis = 0; axis < 2; axis++) {
+        Grid p0_tr[MAX_PAIRS], p1_tr[MAX_PAIRS], p0_te[MAX_TEST], p1_te[MAX_TEST];
+        uint8_t dcol_tr[MAX_PAIRS], dcol_te[MAX_TEST];
+        int ok_sp = 1;
+        for (int i = 0; i < T->n_tr; i++)
+            if (!split_unequal_divider(&base->tr[i], &p0_tr[i], &p1_tr[i], &dcol_tr[i], axis)) { ok_sp = 0; break; }
+        for (int i = 0; i < T->n_te && ok_sp; i++)
+            if (!split_unequal_divider(&base->te[i], &p0_te[i], &p1_te[i], &dcol_te[i], axis)) { ok_sp = 0; break; }
+        if (!ok_sp) continue;
+        for (int swap = 0; swap < 2; swap++) {
+            const Grid *leg_tr = swap ? p1_tr : p0_tr;
+            const Grid *tgt_tr = swap ? p0_tr : p1_tr;
+            const Grid *leg_te = swap ? p1_te : p0_te;
+            const Grid *tgt_te = swap ? p0_te : p1_te;
+            int out_is_tgt = 1;
+            for (int i = 0; i < T->n_tr; i++)
+                if (tgt_tr[i].h != T->tr_out[i].h || tgt_tr[i].w != T->tr_out[i].w) { out_is_tgt = 0; break; }
+            if (!out_is_tgt && !T->all_same_dim) continue;
+            for (int pm = 0; pm < 2; pm++) {
+                for (int fi = 0; fi < 10; fi++) {
+                    if (now_ms() >= T->deadline_ms) return;
+                    int fm = leg_feats[fi];
+                    for (int um = 0; um < 3; um++) {
+                        GridSet gs; gs.valid = 1;
+                        for (int i = 0; i < T->n_tr; i++) {
+                            uint8_t bg = g_bg(&tgt_tr[i], 2);
+                            Grid rec;
+                            if (!w5_apply_legend_recolor_grid(&leg_tr[i], &tgt_tr[i], &rec, bg, pm, fm, -1, 1, um)) {
+                                gs.valid = 0; break;
+                            }
+                            if (out_is_tgt) {
+                                gs.tr[i] = rec;
+                            } else {
+                                gs.tr[i] = base->tr[i];
+                                int r0 = (axis == 0 && !swap) ? (p0_tr[i].h + 1) : 0;
+                                int c0 = (axis == 1 && !swap) ? (p0_tr[i].w + 1) : 0;
+                                for (int r = 0; r < rec.h; r++)
+                                    for (int c = 0; c < rec.w; c++) g_set(&gs.tr[i], r0 + r, c0 + c, g_at(&rec, r, c));
+                            }
+                            if (!g_eq(&gs.tr[i], &T->tr_out[i])) { gs.valid = 0; break; }
+                        }
+                        if (!gs.valid) continue;
+                        for (int i = 0; i < T->n_te; i++) {
+                            uint8_t bg = g_bg(&tgt_te[i], 2);
+                            Grid rec;
+                            if (!w5_apply_legend_recolor_grid(&leg_te[i], &tgt_te[i], &rec, bg, pm, fm, -1, 1, um)) {
+                                gs.valid = 0; break;
+                            }
+                            if (out_is_tgt) {
+                                gs.te[i] = rec;
+                            } else {
+                                gs.te[i] = base->te[i];
+                                int r0 = (axis == 0 && !swap) ? (p0_te[i].h + 1) : 0;
+                                int c0 = (axis == 1 && !swap) ? (p0_te[i].w + 1) : 0;
+                                for (int r = 0; r < rec.h; r++)
+                                    for (int c = 0; c < rec.w; c++) g_set(&gs.te[i], r0 + r, c0 + c, g_at(&rec, r, c));
+                            }
+                        }
+                        if (gs.valid) {
+                            char nm[NAME_STRIDE];
+                            snprintf(nm, NAME_STRIDE, "w5_leg_div:a%d_s%d_p%d_f%d_u%d", axis, swap, pm, fm, um);
+                            task_record(T, gs.te, 12 + (um ? 2 : 0), nm);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /* Case 3: In-context 1D palette bar (top/bottom row or left/right col) -> recolor objects by holes/area/rank */
+    if (T->all_same_dim) {
+        for (int side = 0; side < 4; side++) {
+            for (int pm = 0; pm < 2; pm++) {
+                for (int idx_mode = 0; idx_mode < 4; idx_mode++) { /* 0:n_holes, 1:area-1, 2:rank_area, 3:rank_holes */
+                    if (now_ms() >= T->deadline_ms) return;
+                    GridSet gs; gs.valid = 1;
+                    for (int i = 0; i < T->n_tr; i++) {
+                        const Grid *in = &base->tr[i];
+                        uint8_t bg = g_bg(in, 0);
+                        uint8_t pal[32]; int np = 0;
+                        int len = (side < 2) ? in->w : in->h;
+                        for (int k = 0; k < len; k++) {
+                            uint8_t cv = (side == 0) ? g_at(in, 0, k) : (side == 1) ? g_at(in, in->h - 1, k)
+                                       : (side == 2) ? g_at(in, k, 0) : g_at(in, k, in->w - 1);
+                            if (cv != bg) pal[np++] = cv;
+                        }
+                        if (np < 2 || np > 9) { gs.valid = 0; break; }
+                        /* Extract objects from grid excluding palette row/col */
+                        Grid masked = *in;
+                        for (int k = 0; k < len; k++) {
+                            if (side == 0) g_set(&masked, 0, k, bg);
+                            else if (side == 1) g_set(&masked, in->h - 1, k, bg);
+                            else if (side == 2) g_set(&masked, k, 0, bg);
+                            else g_set(&masked, k, in->w - 1, bg);
+                        }
+                        ObjList ol; extract_objects(&masked, bg, pm, &ol);
+                        if (ol.n < 2) { gs.valid = 0; break; }
+                        gs.tr[i] = *in;
+                        for (int oi = 0; oi < ol.n; oi++) {
+                            int fm = (idx_mode == 0) ? 2 : (idx_mode == 1) ? 3 : (idx_mode == 2) ? 26 : 27;
+                            int idx = (int)w5_obj_key(&masked, &ol, oi, fm) - (idx_mode == 1 ? 1 : 0);
+                            if (idx < 0 || idx >= np) { gs.valid = 0; break; }
+                            for (int t = 0; t < ol.o[oi].cell_len; t++)
+                                gs.tr[i].c[ol.cells[ol.o[oi].cell_off + t]] = pal[idx];
+                        }
+                        if (!gs.valid || !g_eq(&gs.tr[i], &T->tr_out[i])) { gs.valid = 0; break; }
+                    }
+                    if (!gs.valid) continue;
+                    for (int i = 0; i < T->n_te; i++) {
+                        const Grid *in = &base->te[i];
+                        uint8_t bg = g_bg(in, 0);
+                        uint8_t pal[32]; int np = 0;
+                        int len = (side < 2) ? in->w : in->h;
+                        for (int k = 0; k < len; k++) {
+                            uint8_t cv = (side == 0) ? g_at(in, 0, k) : (side == 1) ? g_at(in, in->h - 1, k)
+                                       : (side == 2) ? g_at(in, k, 0) : g_at(in, k, in->w - 1);
+                            if (cv != bg) pal[np++] = cv;
+                        }
+                        if (np < 2) { gs.valid = 0; break; }
+                        Grid masked = *in;
+                        for (int k = 0; k < len; k++) {
+                            if (side == 0) g_set(&masked, 0, k, bg);
+                            else if (side == 1) g_set(&masked, in->h - 1, k, bg);
+                            else if (side == 2) g_set(&masked, k, 0, bg);
+                            else g_set(&masked, k, in->w - 1, bg);
+                        }
+                        ObjList ol; extract_objects(&masked, bg, pm, &ol);
+                        gs.te[i] = *in;
+                        for (int oi = 0; oi < ol.n; oi++) {
+                            int fm = (idx_mode == 0) ? 2 : (idx_mode == 1) ? 3 : (idx_mode == 2) ? 26 : 27;
+                            int idx = (int)w5_obj_key(&masked, &ol, oi, fm) - (idx_mode == 1 ? 1 : 0);
+                            if (idx < 0 || idx >= np) { gs.valid = 0; break; }
+                            for (int t = 0; t < ol.o[oi].cell_len; t++)
+                                gs.te[i].c[ol.cells[ol.o[oi].cell_off + t]] = pal[idx];
+                        }
+                    }
+                    if (gs.valid) {
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "w5_palbar:s%d_p%d_m%d", side, pm, idx_mode);
+                        task_record(T, gs.te, 13, nm);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* 5B: Multi-rule conditional `if feat(o) == v then recolor(o, c)` decision tables across ALL train pairs */
+static void try_wave5_global_prop_recolor(Task *T, const GridSet *base) {
+    if (!T->all_same_dim) return;
+    for (int bgm = 0; bgm < 2; bgm++) {
+        for (int pm = 0; pm <= 4; pm++) {
+            if (now_ms() >= T->deadline_ms) return;
+            /* Pre-check: every pixel NOT inside any object must remain unchanged in tr_out,
+               AND every object must have a uniform output color in tr_out! */
+            ObjList ols[MAX_PAIRS];
+            uint8_t tgt_col[MAX_PAIRS][MAX_OBJS];
+            int total_objs = 0, total_changed = 0;
+            int uniform_ok = 1;
+            for (int i = 0; i < T->n_tr; i++) {
+                uint8_t bg = g_bg(&base->tr[i], bgm);
+                extract_objects(&base->tr[i], bg, pm, &ols[i]);
+                int n = base->tr[i].h * base->tr[i].w;
+                for (int k = 0; k < n; k++) {
+                    if (ols[i].owner[k] < 0 && base->tr[i].c[k] != T->tr_out[i].c[k]) {
+                        uniform_ok = 0; break;
+                    }
+                }
+                if (!uniform_ok) break;
+                for (int oi = 0; oi < ols[i].n; oi++) {
+                    const Obj *o = &ols[i].o[oi];
+                    uint8_t c0 = T->tr_out[i].c[ols[i].cells[o->cell_off]];
+                    for (int t = 1; t < o->cell_len; t++) {
+                        if (T->tr_out[i].c[ols[i].cells[o->cell_off + t]] != c0) {
+                            uniform_ok = 0; break;
+                        }
+                    }
+                    if (!uniform_ok) break;
+                    tgt_col[i][oi] = c0;
+                    total_objs++;
+                    if (c0 != o->color) total_changed++;
+                }
+                if (!uniform_ok) break;
+            }
+            if (!uniform_ok || total_changed == 0 || total_objs < 2) continue;
+
+            /* Sub-family 5B-i: Relational color donation (touching border / enclosing / nearest other object) */
+            for (int rmode = 0; rmode < 4; rmode++) {
+                /* 0: 4-adj touching non-bg unique/mode color; 1: 8-adj touching; 2: nearest L1 other-color obj; 3: aligned row/col nearest */
+                int ok_r = 1;
+                for (int i = 0; i < T->n_tr && ok_r; i++) {
+                    const Grid *g = &base->tr[i];
+                    const ObjList *ol = &ols[i];
+                    int h = g->h, w = g->w;
+                    static const int dr8[8] = {-1, 1, 0, 0, -1, -1, 1, 1}, dc8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+                    for (int oi = 0; oi < ol->n; oi++) {
+                        const Obj *o = &ol->o[oi];
+                        int pred = (int)o->color;
+                        if (rmode <= 1) {
+                            int nd = (rmode == 0) ? 4 : 8;
+                            int ccnt[10] = {0};
+                            for (int t = 0; t < o->cell_len; t++) {
+                                int idx = ol->cells[o->cell_off + t];
+                                int r = idx / w, c = idx % w;
+                                for (int d = 0; d < nd; d++) {
+                                    int nr = r + dr8[d], nc = c + dc8[d];
+                                    if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
+                                        if (ol->owner[nr * w + nc] != oi && g_at(g, nr, nc) != ol->bg)
+                                            ccnt[g_at(g, nr, nc)]++;
+                                    }
+                                }
+                            }
+                            int bc = -1, bv = 0;
+                            for (int c = 0; c < 10; c++) if (ccnt[c] > bv) { bv = ccnt[c]; bc = c; }
+                            if (bc >= 0) pred = bc;
+                        } else if (pm < 4) {
+                            int best_d = 999999, bc = -1, tie = 0;
+                            int cr = o->r0 + o->r1, cc = o->c0 + o->c1;
+                            for (int oj = 0; oj < ol->n; oj++) {
+                                if (oj == oi || ol->o[oj].color == o->color) continue;
+                                if (rmode == 3) {
+                                    int r_ov = !(ol->o[oj].r1 < o->r0 || ol->o[oj].r0 > o->r1);
+                                    int c_ov = !(ol->o[oj].c1 < o->c0 || ol->o[oj].c0 > o->c1);
+                                    if (!r_ov && !c_ov) continue;
+                                }
+                                int dr = (ol->o[oj].r0 + ol->o[oj].r1) - cr; if (dr < 0) dr = -dr;
+                                int dc = (ol->o[oj].c0 + ol->o[oj].c1) - cc; if (dc < 0) dc = -dc;
+                                int dist = dr + dc;
+                                if (dist < best_d) { best_d = dist; bc = ol->o[oj].color; tie = 0; }
+                                else if (dist == best_d && ol->o[oj].color != bc) tie = 1;
+                            }
+                            if (bc >= 0 && !tie) pred = bc;
+                        }
+                        if (pred != (int)tgt_col[i][oi]) { ok_r = 0; break; }
+                    }
+                }
+                if (ok_r) {
+                    Grid te_p[MAX_TEST];
+                    static const int dr8[8] = {-1, 1, 0, 0, -1, -1, 1, 1}, dc8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+                    for (int i = 0; i < T->n_te; i++) {
+                        const Grid *g = &base->te[i];
+                        te_p[i] = *g;
+                        ObjList ol; extract_objects(g, g_bg(g, bgm), pm, &ol);
+                        int h = g->h, w = g->w;
+                        for (int oi = 0; oi < ol.n; oi++) {
+                            const Obj *o = &ol.o[oi];
+                            int pred = (int)o->color;
+                            if (rmode <= 1) {
+                                int nd = (rmode == 0) ? 4 : 8;
+                                int ccnt[10] = {0};
+                                for (int t = 0; t < o->cell_len; t++) {
+                                    int idx = ol.cells[o->cell_off + t];
+                                    int r = idx / w, c = idx % w;
+                                    for (int d = 0; d < nd; d++) {
+                                        int nr = r + dr8[d], nc = c + dc8[d];
+                                        if (nr >= 0 && nr < h && nc >= 0 && nc < w && ol.owner[nr * w + nc] != oi && g_at(g, nr, nc) != ol.bg)
+                                            ccnt[g_at(g, nr, nc)]++;
+                                    }
+                                }
+                                int bc = -1, bv = 0;
+                                for (int c = 0; c < 10; c++) if (ccnt[c] > bv) { bv = ccnt[c]; bc = c; }
+                                if (bc >= 0) pred = bc;
+                            } else if (pm < 4) {
+                                int best_d = 999999, bc = -1, tie = 0;
+                                int cr = o->r0 + o->r1, cc = o->c0 + o->c1;
+                                for (int oj = 0; oj < ol.n; oj++) {
+                                    if (oj == oi || ol.o[oj].color == o->color) continue;
+                                    if (rmode == 3) {
+                                        int r_ov = !(ol.o[oj].r1 < o->r0 || ol.o[oj].r0 > o->r1);
+                                        int c_ov = !(ol.o[oj].c1 < o->c0 || ol.o[oj].c0 > o->c1);
+                                        if (!r_ov && !c_ov) continue;
+                                    }
+                                    int dr = (ol.o[oj].r0 + ol.o[oj].r1) - cr; if (dr < 0) dr = -dr;
+                                    int dc = (ol.o[oj].c0 + ol.o[oj].c1) - cc; if (dc < 0) dc = -dc;
+                                    int dist = dr + dc;
+                                    if (dist < best_d) { best_d = dist; bc = ol.o[oj].color; tie = 0; }
+                                    else if (dist == best_d && ol.o[oj].color != bc) tie = 1;
+                                }
+                                if (bc >= 0 && !tie) pred = bc;
+                            }
+                            for (int t = 0; t < o->cell_len; t++) te_p[i].c[ol.cells[o->cell_off + t]] = (uint8_t)pred;
+                        }
+                    }
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w5_reldon:b%d_p%d_r%d", bgm, pm, rmode);
+                    task_record(T, te_p, 11, nm);
+                }
+            }
+
+            /* Sub-family 5B-ii: Exact multi-branch decision table `feat(o) -> out_color` */
+            for (int fm = 0; fm <= 28; fm++) {
+                uint64_t keys[64];
+                uint8_t vals[64];
+                int nk = 0, clash = 0, n_diff_vals = 0;
+                for (int i = 0; i < T->n_tr && !clash; i++) {
+                    for (int oi = 0; oi < ols[i].n; oi++) {
+                        uint64_t k = w5_obj_key(&base->tr[i], &ols[i], oi, fm);
+                        uint8_t v = tgt_col[i][oi];
+                        int found = -1;
+                        for (int j = 0; j < nk; j++) if (keys[j] == k) { found = j; break; }
+                        if (found >= 0) {
+                            if (vals[found] != v) { clash = 1; break; }
+                        } else {
+                            if (nk >= 64) { clash = 1; break; }
+                            keys[nk] = k; vals[nk] = v; nk++;
+                        }
+                    }
+                }
+                if (clash || nk == 0) continue;
+                /* Anti-overfit: avoid mapping 1 unique key per object! */
+                if (nk > 10 || (total_objs >= 4 && nk * 4 > total_objs * 3 && fm <= 7)) continue;
+                int vmask = 0;
+                for (int j = 0; j < nk; j++) if (!(vmask & (1 << vals[j]))) { vmask |= (1 << vals[j]); n_diff_vals++; }
+                if (n_diff_vals > 8) continue;
+
+                Grid te_p[MAX_TEST];
+                int te_ok = 1;
+                for (int i = 0; i < T->n_te && te_ok; i++) {
+                    const Grid *g = &base->te[i];
+                    te_p[i] = *g;
+                    ObjList ol; extract_objects(g, g_bg(g, bgm), pm, &ol);
+                    for (int oi = 0; oi < ol.n; oi++) {
+                        uint64_t k = w5_obj_key(g, &ol, oi, fm);
+                        int found = -1;
+                        for (int j = 0; j < nk; j++) if (keys[j] == k) { found = vals[j]; break; }
+                        if (found < 0) { te_ok = 0; break; }
+                        for (int t = 0; t < ol.o[oi].cell_len; t++) te_p[i].c[ol.cells[ol.o[oi].cell_off + t]] = (uint8_t)found;
+                    }
+                }
+                if (te_ok) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w5_prop_tbl:b%d_p%d_f%d_k%d", bgm, pm, fm, nk);
+                    task_record(T, te_p, 12 + nk * 2, nm);
+                }
+            }
+        }
+    }
+}
+
+/* 5C: Object-to-object reflection across full divider line & exact-fit cavity docking */
+static void try_wave5_object_relational_move(Task *T, const GridSet *base) {
+    if (!T->all_same_dim) return;
+    /* 5C-i: Mirror non-bg pixels across a full uniform horizontal or vertical line of color dcol */
+    for (int axis = 0; axis < 2; axis++) {
+        for (int erase_src = 0; erase_src < 2; erase_src++) {
+            for (int side = 0; side < 3; side++) { /* 0: top/left->bot/right, 1: bot/right->top/left, 2: both */
+                GridSet gs; gs.valid = 1;
+                for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                    int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt; i++) {
+                        const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t bg = g_bg(in, 0);
+                        int h = in->h, w = in->w;
+                        /* Find contiguous uniform full row/col line (width 1 or 2) */
+                        int l0 = -1, l1 = -1; uint8_t lc = 0;
+                        int lim = (axis == 0) ? h : w;
+                        for (int k = 1; k < lim - 1; k++) {
+                            uint8_t c0 = (axis == 0) ? g_at(in, k, 0) : g_at(in, 0, k);
+                            if (c0 == bg) continue;
+                            int full = 1;
+                            int olen = (axis == 0) ? w : h;
+                            for (int j = 1; j < olen; j++) {
+                                uint8_t cj = (axis == 0) ? g_at(in, k, j) : g_at(in, j, k);
+                                if (cj != c0) { full = 0; break; }
+                            }
+                            if (full) {
+                                if (l0 < 0) { l0 = l1 = k; lc = c0; }
+                                else if (k == l1 + 1 && c0 == lc) l1 = k;
+                                else { l0 = -2; break; }
+                            }
+                        }
+                        if (l0 < 0) { gs.valid = 0; break; }
+                        *out = *in;
+                        for (int r = 0; r < h; r++) {
+                            for (int c = 0; c < w; c++) {
+                                uint8_t v = g_at(in, r, c);
+                                if (v == bg) continue;
+                                int pos = (axis == 0) ? r : c;
+                                if (pos >= l0 && pos <= l1) continue;
+                                if (side == 0 && pos > l1) continue;
+                                if (side == 1 && pos < l0) continue;
+                                int mpos = (l0 + l1) - pos;
+                                if (erase_src) g_set(out, r, c, bg);
+                                if (axis == 0) {
+                                    if (mpos >= 0 && mpos < h && g_at(out, mpos, c) == bg) g_set(out, mpos, c, v);
+                                } else {
+                                    if (mpos >= 0 && mpos < w && g_at(out, r, mpos) == bg) g_set(out, r, mpos, v);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (gs.valid) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w5_mirror_div:a%d_e%d_s%d", axis, erase_src, side);
+                    check_and_record(T, &gs, 10, nm, 1, 0);
+                }
+            }
+        }
+    }
+    /* 5C-ii: Exact-fit object-into-enclosed-cavity docking (by exact shape hash h_exact) */
+    for (int erase_src = 0; erase_src < 2; erase_src++) {
+        GridSet gs; gs.valid = 1;
+        for (int pass = 0; pass < 2 && gs.valid; pass++) {
+            int cnt = (pass == 0) ? T->n_tr : T->n_te;
+            for (int i = 0; i < cnt; i++) {
+                const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                uint8_t bg = g_bg(in, 0);
+                ObjList obs, cavs;
+                extract_objects(in, bg, 0, &obs);
+                extract_objects(in, bg, 4, &cavs);
+                if (cavs.n == 0 || obs.n < 2) { gs.valid = 0; break; }
+                *out = *in;
+                int docked = 0;
+                for (int ci = 0; ci < cavs.n; ci++) {
+                    int match = -1;
+                    for (int oi = 0; oi < obs.n; oi++) {
+                        if (obs.o[oi].h_exact == cavs.o[ci].h_exact && obs.o[oi].n_holes == 0) {
+                            if (match < 0) match = oi;
+                            else { match = -2; break; }
+                        }
+                    }
+                    if (match >= 0) {
+                        uint8_t col = obs.o[match].color;
+                        for (int t = 0; t < cavs.o[ci].cell_len; t++) out->c[cavs.cells[cavs.o[ci].cell_off + t]] = col;
+                        if (erase_src) {
+                            for (int t = 0; t < obs.o[match].cell_len; t++) out->c[obs.cells[obs.o[match].cell_off + t]] = bg;
+                        }
+                        docked++;
+                    }
+                }
+                if (docked == 0) { gs.valid = 0; break; }
+            }
+        }
+        if (gs.valid) {
+            char nm[NAME_STRIDE];
+            snprintf(nm, NAME_STRIDE, "w5_dock_cav:e%d", erase_src);
+            check_and_record(T, &gs, 12, nm, 1, 0);
+        }
+    }
+}
+
+/* 5D: Diagonal bridging, 45-deg X-rays / wall-bounce laser, corner/4/8 halo, iterated neighbor-count CA */
+static void try_wave5_multistep_ca_and_rays(Task *T, const GridSet *base) {
+    if (!T->all_same_dim) return;
+    /* 5D-i: Same-color pair bridging along rows, cols, main-diags, anti-diags (dir_mask 1..15) */
+    for (int bgm = 0; bgm < 2; bgm++) {
+        static const int dmasks[5] = {4, 8, 12, 3, 15}; /* diag, antidiag, both diags, hv, all 4 axes */
+        for (int mi = 0; mi < 5; mi++) {
+            int dm = dmasks[mi];
+            for (int fcol = -1; fcol < 10; fcol++) { /* -1 = endpoint color */
+                if (fcol >= 0) {
+                    /* Quick check: does fcol appear as a NEW pixel in tr_out[0]? */
+                    int has_f = 0;
+                    int n0 = base->tr[0].h * base->tr[0].w;
+                    for (int k = 0; k < n0; k++)
+                        if (T->tr_out[0].c[k] == (uint8_t)fcol && base->tr[0].c[k] != (uint8_t)fcol) { has_f = 1; break; }
+                    if (!has_f) continue;
+                }
+                if (now_ms() >= T->deadline_ms) return;
+                GridSet gs; gs.valid = 1;
+                static const int dr4a[4] = {0, 1, 1, 1}, dc4a[4] = {1, 0, 1, -1};
+                for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                    int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt; i++) {
+                        const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t bg = g_bg(in, bgm);
+                        int h = in->h, w = in->w;
+                        *out = *in;
+                        for (int r = 0; r < h; r++) {
+                            for (int c = 0; c < w; c++) {
+                                uint8_t cv = g_at(in, r, c);
+                                if (cv == bg) continue;
+                                for (int ax = 0; ax < 4; ax++) {
+                                    if (!(dm & (1 << ax))) continue;
+                                    int nr = r + dr4a[ax], nc = c + dc4a[ax];
+                                    while (nr >= 0 && nr < h && nc >= 0 && nc < w && g_at(in, nr, nc) == bg) {
+                                        nr += dr4a[ax]; nc += dc4a[ax];
+                                    }
+                                    if (nr >= 0 && nr < h && nc >= 0 && nc < w && g_at(in, nr, nc) == cv) {
+                                        uint8_t pc = (fcol < 0) ? cv : (uint8_t)fcol;
+                                        int pr = r + dr4a[ax], pc_i = c + dc4a[ax];
+                                        while (pr != nr || pc_i != nc) {
+                                            g_set(out, pr, pc_i, pc);
+                                            pr += dr4a[ax]; pc_i += dc4a[ax];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (pass == 0 && !g_eq(out, &T->tr_out[i])) { gs.valid = 0; break; }
+                    }
+                }
+                if (gs.valid) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w5_bridge:b%d_m%d_c%d", bgm, dm, fcol);
+                    task_record(T, gs.te, 11 + (fcol >= 0 ? 1 : 0), nm);
+                }
+            }
+        }
+    }
+
+    /* 5D-ii: 4-adj / 8-adj / corner-only halo outline with functional `src_col -> halo_col` map */
+    for (int hmode = 0; hmode < 3; hmode++) { /* 0: 4-adj, 1: 8-adj, 2: corner-only (8 && !4) */
+        if (now_ms() >= T->deadline_ms) return;
+        int hmap[10];
+        for (int c = 0; c < 10; c++) hmap[c] = -2;
+        int ok = 1, changed = 0;
+        static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+        static const int drd[4] = {-1, -1, 1, 1}, dcd[4] = {-1, 1, -1, 1};
+        for (int i = 0; i < T->n_tr && ok; i++) {
+            const Grid *in = &base->tr[i], *to = &T->tr_out[i];
+            uint8_t bg = g_bg(in, 0);
+            int h = in->h, w = in->w;
+            for (int r = 0; r < h && ok; r++) {
+                for (int c = 0; c < w; c++) {
+                    uint8_t iv = g_at(in, r, c), ov = g_at(to, r, c);
+                    if (iv != bg) { if (ov != iv) { ok = 0; break; } continue; }
+                    int adj4 = -1, adjd = -1, multi = 0;
+                    for (int d = 0; d < 4; d++) {
+                        int nr = r + dr4[d], nc = c + dc4[d];
+                        if (nr >= 0 && nr < h && nc >= 0 && nc < w && g_at(in, nr, nc) != bg) {
+                            int v = g_at(in, nr, nc);
+                            if (adj4 < 0) adj4 = v; else if (adj4 != v) multi = 1;
+                        }
+                        nr = r + drd[d]; nc = c + dcd[d];
+                        if (nr >= 0 && nr < h && nc >= 0 && nc < w && g_at(in, nr, nc) != bg) {
+                            int v = g_at(in, nr, nc);
+                            if (adjd < 0) adjd = v; else if (adjd != v) multi = 1;
+                        }
+                    }
+                    int src = -1;
+                    if (hmode == 0) src = adj4;
+                    else if (hmode == 1) { src = (adj4 >= 0) ? adj4 : adjd; if (adj4 >= 0 && adjd >= 0 && adj4 != adjd) multi = 1; }
+                    else { src = (adj4 < 0) ? adjd : -1; }
+                    if (src < 0) { if (ov != bg) { ok = 0; break; } continue; }
+                    if (multi) { ok = 0; break; }
+                    if (hmap[src] == -2) hmap[src] = (int)ov;
+                    else if (hmap[src] != (int)ov) { ok = 0; break; }
+                    if (ov != bg) changed++;
+                }
+            }
+        }
+        if (ok && changed > 0) {
+            Grid te_p[MAX_TEST];
+            int te_ok = 1;
+            for (int i = 0; i < T->n_te && te_ok; i++) {
+                const Grid *in = &base->te[i];
+                te_p[i] = *in;
+                uint8_t bg = g_bg(in, 0);
+                int h = in->h, w = in->w;
+                for (int r = 0; r < h && te_ok; r++) {
+                    for (int c = 0; c < w; c++) {
+                        if (g_at(in, r, c) != bg) continue;
+                        int adj4 = -1, adjd = -1;
+                        for (int d = 0; d < 4; d++) {
+                            int nr = r + dr4[d], nc = c + dc4[d];
+                            if (nr >= 0 && nr < h && nc >= 0 && nc < w && g_at(in, nr, nc) != bg) adj4 = g_at(in, nr, nc);
+                            nr = r + drd[d]; nc = c + dcd[d];
+                            if (nr >= 0 && nr < h && nc >= 0 && nc < w && g_at(in, nr, nc) != bg) adjd = g_at(in, nr, nc);
+                        }
+                        int src = (hmode == 0) ? adj4 : (hmode == 1) ? (adj4 >= 0 ? adj4 : adjd) : (adj4 < 0 ? adjd : -1);
+                        if (src >= 0 && hmap[src] >= 0) g_set(&te_p[i], r, c, (uint8_t)hmap[src]);
+                    }
+                }
+            }
+            if (te_ok) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "w5_halo:m%d", hmode);
+                task_record(T, te_p, 11, nm);
+            }
+        }
+    }
+
+    /* 5D-iii: Iterated threshold majority CA (`bg` with >= k same-color 4/8 neighbors -> color, t=1,2,3,fix) */
+    for (int conn8 = 0; conn8 < 2; conn8++) {
+        int min_k = conn8 ? 3 : 2, max_k = conn8 ? 6 : 4;
+        static const int steps[4] = {1, 2, 3, 25};
+        for (int kthr = min_k; kthr <= max_k; kthr++) {
+            for (int si = 0; si < 4; si++) {
+                if (now_ms() >= T->deadline_ms) return;
+                int nst = steps[si];
+                GridSet gs; gs.valid = 1;
+                static const int dr8[8] = {-1, 1, 0, 0, -1, -1, 1, 1}, dc8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+                int nd = conn8 ? 8 : 4;
+                for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                    int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt; i++) {
+                        const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                        Grid cur = *in, nxt = *in;
+                        uint8_t bg = g_bg(in, 0);
+                        int h = in->h, w = in->w;
+                        for (int st = 0; st < nst; st++) {
+                            int chg = 0;
+                            for (int r = 0; r < h; r++) {
+                                for (int c = 0; c < w; c++) {
+                                    uint8_t v = g_at(&cur, r, c);
+                                    if (v != bg) { g_set(&nxt, r, c, v); continue; }
+                                    int cc[10] = {0};
+                                    for (int d = 0; d < nd; d++) {
+                                        int nr = r + dr8[d], nc = c + dc8[d];
+                                        if (nr >= 0 && nr < h && nc >= 0 && nc < w && g_at(&cur, nr, nc) != bg)
+                                            cc[g_at(&cur, nr, nc)]++;
+                                    }
+                                    int bc = -1, bv = 0, tie = 0;
+                                    for (int col = 0; col < 10; col++) {
+                                        if (cc[col] > bv) { bv = cc[col]; bc = col; tie = 0; }
+                                        else if (cc[col] == bv && bv > 0) tie = 1;
+                                    }
+                                    if (bc >= 0 && !tie && bv >= kthr) { g_set(&nxt, r, c, (uint8_t)bc); chg = 1; }
+                                    else g_set(&nxt, r, c, bg);
+                                }
+                            }
+                            cur = nxt;
+                            if (!chg) break;
+                        }
+                        if (pass == 0) {
+                            gs.tr[i] = cur;
+                            if (!g_eq(&cur, &T->tr_out[i])) { gs.valid = 0; break; }
+                        } else {
+                            gs.te[i] = cur;
+                        }
+                    }
+                }
+                if (gs.valid) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w5_ca_thr:c%d_k%d_t%d", conn8, kthr, nst);
+                    task_record(T, gs.te, 11, nm);
+                }
+            }
+        }
+    }
+
+    /* 5D-iv: 45-degree diagonal laser ray with wall reflection from isolated single-pixel markers */
+    for (int bounce = 0; bounce < 2; bounce++) {
+        for (int dir_m = 0; dir_m < 4; dir_m++) {
+            static const int drd[4] = {-1, -1, 1, 1}, dcd[4] = {-1, 1, -1, 1};
+            for (int mcol = 1; mcol < 10; mcol++) {
+                int in_has = 0;
+                for (int k = 0; k < base->tr[0].h * base->tr[0].w; k++)
+                    if (base->tr[0].c[k] == (uint8_t)mcol) { in_has = 1; break; }
+                if (!in_has) continue;
+                GridSet gs; gs.valid = 1;
+                for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                    int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt; i++) {
+                        const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t bg = g_bg(in, 0);
+                        int h = in->h, w = in->w;
+                        *out = *in;
+                        int fired = 0;
+                        for (int r = 0; r < h; r++) {
+                            for (int c = 0; c < w; c++) {
+                                if (g_at(in, r, c) != (uint8_t)mcol) continue;
+                                fired = 1;
+                                int cr = r, cc = c, dr = drd[dir_m], dc = dcd[dir_m];
+                                for (int st = 0; st < 120; st++) {
+                                    int nr = cr + dr, nc = cc + dc;
+                                    if (bounce) {
+                                        if (nr < 0 || nr >= h) dr = -dr;
+                                        if (nc < 0 || nc >= w) dc = -dc;
+                                        nr = cr + dr; nc = cc + dc;
+                                        if (nr < 0 || nr >= h || nc < 0 || nc >= w) break;
+                                        if (g_at(in, nr, nc) != bg && g_at(in, nr, nc) != (uint8_t)mcol) {
+                                            int br = (cr + dr >= 0 && cr + dr < h && g_at(in, cr + dr, cc) != bg);
+                                            int bc = (cc + dc >= 0 && cc + dc < w && g_at(in, cr, cc + dc) != bg);
+                                            if (br) dr = -dr;
+                                            if (bc) dc = -dc;
+                                            if (!br && !bc) { dr = -dr; dc = -dc; }
+                                            nr = cr + dr; nc = cc + dc;
+                                            if (nr < 0 || nr >= h || nc < 0 || nc >= w || (g_at(in, nr, nc) != bg && g_at(in, nr, nc) != (uint8_t)mcol)) break;
+                                        }
+                                    } else {
+                                        if (nr < 0 || nr >= h || nc < 0 || nc >= w) break;
+                                        if (g_at(in, nr, nc) != bg) break;
+                                    }
+                                    cr = nr; cc = nc;
+                                    if (g_at(out, cr, cc) == bg) g_set(out, cr, cc, (uint8_t)mcol);
+                                }
+                            }
+                        }
+                        if (!fired || (pass == 0 && !g_eq(out, &T->tr_out[i]))) { gs.valid = 0; break; }
+                    }
+                }
+                if (gs.valid) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w5_diag_ray:b%d_d%d_c%d", bounce, dir_m, mcol);
+                    task_record(T, gs.te, 12, nm);
+                }
+            }
+        }
+    }
+}
+
+/* 5E: Minority/anomaly sub-tile crop, uniform border-strip crop, hollow-frame interior, color-freq summary */
+static void try_wave5_divider_subgrid_and_summary(Task *T, const GridSet *base) {
+    /* 5E-i: Minority / unique anomaly block inside periodic equal-block tiled grid (with or without 1px sep) */
+    for (int sep = 0; sep <= 1; sep++) {
+        int oh = T->tr_out[0].h, ow = T->tr_out[0].w;
+        if (oh < 2 || ow < 2) continue;
+        int ok_dim = 1;
+        for (int i = 0; i < T->n_tr; i++) {
+            int bh = T->tr_out[i].h, bw = T->tr_out[i].w;
+            if ((base->tr[i].h + sep) % (bh + sep) != 0 || (base->tr[i].w + sep) % (bw + sep) != 0) { ok_dim = 0; break; }
+            int nr = (base->tr[i].h + sep) / (bh + sep), nc = (base->tr[i].w + sep) / (bw + sep);
+            if (nr * nc < 3 || nr * nc > 36) { ok_dim = 0; break; }
+        }
+        if (!ok_dim || !T->all_out_same) continue;
+        GridSet gs; gs.valid = 1;
+        for (int pass = 0; pass < 2 && gs.valid; pass++) {
+            int cnt = (pass == 0) ? T->n_tr : T->n_te;
+            for (int i = 0; i < cnt; i++) {
+                const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                if ((in->h + sep) % (oh + sep) != 0 || (in->w + sep) % (ow + sep) != 0) { gs.valid = 0; break; }
+                int nr = (in->h + sep) / (oh + sep), nc = (in->w + sep) / (ow + sep);
+                int nb = nr * nc;
+                if (nb < 3 || nb > 36) { gs.valid = 0; break; }
+                Grid blks[36];
+                int bi = 0;
+                for (int br = 0; br < nr; br++) {
+                    for (int bc = 0; bc < nc; bc++) {
+                        blks[bi].h = oh; blks[bi].w = ow;
+                        for (int r = 0; r < oh; r++)
+                            for (int c = 0; c < ow; c++)
+                                g_set(&blks[bi], r, c, g_at(in, br * (oh + sep) + r, bc * (ow + sep) + c));
+                        bi++;
+                    }
+                }
+                int uniq = -1, n_uniq = 0;
+                for (int a = 0; a < nb; a++) {
+                    int eq = 0;
+                    for (int b = 0; b < nb; b++) if (g_eq(&blks[a], &blks[b])) eq++;
+                    if (eq == 1) { uniq = a; n_uniq++; }
+                }
+                if (n_uniq != 1) { gs.valid = 0; break; }
+                if (pass == 0) gs.tr[i] = blks[uniq];
+                else gs.te[i] = blks[uniq];
+            }
+        }
+        if (gs.valid) {
+            char nm[NAME_STRIDE];
+            snprintf(nm, NAME_STRIDE, "w5_uniq_tile:sep%d", sep);
+            check_and_record(T, &gs, 10, nm, 1, 1);
+        }
+    }
+
+    /* 5E-ii: Sorted color-frequency summary (`1xK` or `Kx1` or bar histogram matrix) */
+    for (int bgm = 0; bgm < 2; bgm++) {
+        for (int desc = 1; desc >= 0; desc--) {
+            for (int horiz = 0; horiz < 2; horiz++) {
+                GridSet gs; gs.valid = 1;
+                for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                    int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt; i++) {
+                        const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t bg = g_bg(in, bgm);
+                        int cc[10] = {0};
+                        for (int k = 0; k < in->h * in->w; k++) cc[in->c[k]]++;
+                        uint8_t cols[10]; int nc = 0;
+                        for (int c = 0; c < 10; c++) if (c != bg && cc[c] > 0) cols[nc++] = (uint8_t)c;
+                        if (nc == 0) { gs.valid = 0; break; }
+                        for (int a = 0; a < nc; a++) {
+                            for (int b = a + 1; b < nc; b++) {
+                                int sw = desc ? (cc[cols[b]] > cc[cols[a]]) : (cc[cols[b]] < cc[cols[a]]);
+                                if (sw) { uint8_t t = cols[a]; cols[a] = cols[b]; cols[b] = t; }
+                            }
+                        }
+                        if (horiz) { out->h = 1; out->w = nc; for (int k = 0; k < nc; k++) out->c[k] = cols[k]; }
+                        else { out->h = nc; out->w = 1; for (int k = 0; k < nc; k++) out->c[k] = cols[k]; }
+                        if (pass == 0 && !g_eq(out, &T->tr_out[i])) { gs.valid = 0; break; }
+                    }
+                }
+                if (gs.valid) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w5_col_rank:b%d_d%d_h%d", bgm, desc, horiz);
+                    task_record(T, gs.te, 9, nm);
+                }
+            }
+        }
+    }
+
+    /* 5E-iii: Uniform outer border strip removal (`k = 1..4`) */
+    for (int pad = 1; pad <= 4; pad++) {
+        GridSet gs; gs.valid = 1;
+        for (int i = 0; i < T->n_tr; i++) {
+            if (base->tr[i].h - 2 * pad != T->tr_out[i].h || base->tr[i].w - 2 * pad != T->tr_out[i].w) { gs.valid = 0; break; }
+            gs.tr[i].h = T->tr_out[i].h; gs.tr[i].w = T->tr_out[i].w;
+            for (int r = 0; r < gs.tr[i].h; r++)
+                for (int c = 0; c < gs.tr[i].w; c++)
+                    g_set(&gs.tr[i], r, c, g_at(&base->tr[i], r + pad, c + pad));
+        }
+        if (!gs.valid) continue;
+        for (int i = 0; i < T->n_te; i++) {
+            int nh = base->te[i].h - 2 * pad, nw = base->te[i].w - 2 * pad;
+            if (nh < 1 || nw < 1) { gs.valid = 0; break; }
+            gs.te[i].h = nh; gs.te[i].w = nw;
+            for (int r = 0; r < nh; r++)
+                for (int c = 0; c < nw; c++)
+                    g_set(&gs.te[i], r, c, g_at(&base->te[i], r + pad, c + pad));
+        }
+        if (gs.valid) {
+            char nm[NAME_STRIDE];
+            snprintf(nm, NAME_STRIDE, "w5_unpad:%d", pad);
+            check_and_record(T, &gs, 7, nm, 1, 1);
+        }
+    }
+
+    /* 5E-iv: Hollow uniform-border rectangle interior extraction (unique / largest / smallest / most-nonbg) */
+    for (int sel = 0; sel < 4; sel++) {
+        if (now_ms() >= T->deadline_ms) return;
+        GridSet gs; gs.valid = 1;
+        for (int pass = 0; pass < 2 && gs.valid; pass++) {
+            int cnt = (pass == 0) ? T->n_tr : T->n_te;
+            for (int i = 0; i < cnt; i++) {
+                const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                uint8_t bg = g_bg(in, 0);
+                ObjList ol; extract_objects(in, bg, 0, &ol);
+                int best = -1, best_sc = (sel == 2) ? 999999 : -1, nf = 0;
+                for (int oi = 0; oi < ol.n; oi++) {
+                    const Obj *o = &ol.o[oi];
+                    if (!o->is_hollow_frame || o->bh < 3 || o->bw < 3) continue;
+                    nf++;
+                    int ih = o->bh - 2, iw = o->bw - 2;
+                    int sc = ih * iw;
+                    if (sel == 3) {
+                        sc = 0;
+                        for (int r = o->r0 + 1; r < o->r1; r++)
+                            for (int c = o->c0 + 1; c < o->c1; c++) if (g_at(in, r, c) != bg) sc++;
+                    }
+                    if (sel == 0) best = oi;
+                    else if (sel == 2) { if (sc < best_sc) { best_sc = sc; best = oi; } }
+                    else { if (sc > best_sc) { best_sc = sc; best = oi; } }
+                }
+                if (best < 0 || (sel == 0 && nf != 1)) { gs.valid = 0; break; }
+                const Obj *o = &ol.o[best];
+                Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                out->h = o->bh - 2; out->w = o->bw - 2;
+                for (int r = 0; r < out->h; r++)
+                    for (int c = 0; c < out->w; c++)
+                        g_set(out, r, c, g_at(in, o->r0 + 1 + r, o->c0 + 1 + c));
+            }
+        }
+        if (gs.valid) {
+            char nm[NAME_STRIDE];
+            snprintf(nm, NAME_STRIDE, "w5_frame_in:s%d", sel);
+            check_and_record(T, &gs, 10, nm, 1, 1);
+        }
+    }
+}
+
+/* 5F: Seed-flood multicolor components, single-target-color object table, & pixel-in-object degree/seam recolor */
+static void try_wave5_fg_recolor_advanced(Task *T, const GridSet *base) {
+    if (!T->all_same_dim) return;
+    /* 5F-i: Multicolor component (4/8-conn) flood to minority/majority/unique-non-neutral seed color */
+    for (int pm = 2; pm <= 3; pm++) {
+        for (int smode = 0; smode < 3; smode++) { /* 0: rarest color in comp, 1: mode color, 2: rarest only when count==1 */
+            if (now_ms() >= T->deadline_ms) return;
+            GridSet gs; gs.valid = 1;
+            for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                for (int i = 0; i < cnt; i++) {
+                    const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                    Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                    uint8_t bg = g_bg(in, 0);
+                    ObjList ol; extract_objects(in, bg, pm, &ol);
+                    *out = *in;
+                    int any_chg = 0;
+                    for (int oi = 0; oi < ol.n; oi++) {
+                        const Obj *o = &ol.o[oi];
+                        if (o->n_colors < 2) continue;
+                        int cc[10] = {0};
+                        for (int t = 0; t < o->cell_len; t++) cc[in->c[ol.cells[o->cell_off + t]]]++;
+                        int pick = -1, best = (smode == 1) ? -1 : 999999, tie = 0;
+                        for (int c = 0; c < 10; c++) {
+                            if (c == bg || cc[c] == 0) continue;
+                            if (smode == 1) {
+                                if (cc[c] > best) { best = cc[c]; pick = c; tie = 0; }
+                                else if (cc[c] == best) tie = 1;
+                            } else {
+                                if (cc[c] < best) { best = cc[c]; pick = c; tie = 0; }
+                                else if (cc[c] == best) tie = 1;
+                            }
+                        }
+                        if (pick >= 0 && !tie && (smode != 2 || best == 1)) {
+                            for (int t = 0; t < o->cell_len; t++) out->c[ol.cells[o->cell_off + t]] = (uint8_t)pick;
+                            any_chg = 1;
+                        }
+                    }
+                    if (!any_chg || (pass == 0 && !g_eq(out, &T->tr_out[i]))) { gs.valid = 0; break; }
+                }
+            }
+            if (gs.valid) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "w5_comp_seed:p%d_m%d", pm, smode);
+                task_record(T, gs.te, 10, nm);
+            }
+        }
+    }
+
+    /* 5F-ii: Single-target-color filtered multi-rule object recolor (leaves all non-target colors untouched!) */
+    int chg_mask = 0;
+    for (int i = 0; i < T->n_tr; i++) {
+        int n = base->tr[i].h * base->tr[i].w;
+        for (int k = 0; k < n; k++)
+            if (base->tr[i].c[k] != T->tr_out[i].c[k]) chg_mask |= (1 << base->tr[i].c[k]);
+    }
+    int n_chg_cols = 0, only_c = -1;
+    for (int c = 0; c < 10; c++) if (chg_mask & (1 << c)) { n_chg_cols++; only_c = c; }
+    if (n_chg_cols == 1 && only_c >= 0) {
+        for (int pm = 0; pm <= 1; pm++) {
+            ObjList ols[MAX_PAIRS];
+            uint8_t tgt_col[MAX_PAIRS][MAX_OBJS];
+            int uok = 1, n_tgt = 0;
+            for (int i = 0; i < T->n_tr && uok; i++) {
+                uint8_t bg = g_bg(&base->tr[i], 0);
+                if (only_c == bg) { uok = 0; break; }
+                extract_objects(&base->tr[i], bg, pm, &ols[i]);
+                for (int oi = 0; oi < ols[i].n; oi++) {
+                    const Obj *o = &ols[i].o[oi];
+                    if ((int)o->color != only_c) continue;
+                    uint8_t c0 = T->tr_out[i].c[ols[i].cells[o->cell_off]];
+                    for (int t = 1; t < o->cell_len; t++)
+                        if (T->tr_out[i].c[ols[i].cells[o->cell_off + t]] != c0) { uok = 0; break; }
+                    if (!uok) break;
+                    tgt_col[i][oi] = c0;
+                    n_tgt++;
+                }
+            }
+            if (!uok || n_tgt < 2) continue;
+            for (int fm = 0; fm <= 28; fm++) {
+                if (now_ms() >= T->deadline_ms) return;
+                uint64_t keys[64]; uint8_t vals[64]; int nk = 0, clash = 0;
+                for (int i = 0; i < T->n_tr && !clash; i++) {
+                    for (int oi = 0; oi < ols[i].n; oi++) {
+                        if ((int)ols[i].o[oi].color != only_c) continue;
+                        uint64_t k = w5_obj_key(&base->tr[i], &ols[i], oi, fm);
+                        uint8_t v = tgt_col[i][oi];
+                        int f = -1;
+                        for (int j = 0; j < nk; j++) if (keys[j] == k) { f = j; break; }
+                        if (f >= 0) { if (vals[f] != v) { clash = 1; break; } }
+                        else if (nk < 64) { keys[nk] = k; vals[nk] = v; nk++; }
+                        else { clash = 1; break; }
+                    }
+                }
+                if (clash || nk < 2 || nk > 8 || (n_tgt >= 4 && nk * 4 > n_tgt * 3 && fm <= 7)) continue;
+                Grid te_p[MAX_TEST]; int te_ok = 1;
+                for (int i = 0; i < T->n_te && te_ok; i++) {
+                    const Grid *g = &base->te[i];
+                    te_p[i] = *g;
+                    ObjList ol; extract_objects(g, g_bg(g, 0), pm, &ol);
+                    for (int oi = 0; oi < ol.n; oi++) {
+                        if ((int)ol.o[oi].color != only_c) continue;
+                        uint64_t k = w5_obj_key(g, &ol, oi, fm);
+                        int f = -1;
+                        for (int j = 0; j < nk; j++) if (keys[j] == k) { f = vals[j]; break; }
+                        if (f < 0) { te_ok = 0; break; }
+                        for (int t = 0; t < ol.o[oi].cell_len; t++) te_p[i].c[ol.cells[ol.o[oi].cell_off + t]] = (uint8_t)f;
+                    }
+                }
+                if (te_ok) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w5_col_tbl:c%d_p%d_f%d_k%d", only_c, pm, fm, nk);
+                    task_record(T, te_p, 12 + nk * 2, nm);
+                }
+            }
+            /* Also try: recolor only `only_c` objects by their touching (4/8-adj) non-bg neighbor color! */
+            for (int rmode = 0; rmode < 2; rmode++) {
+                static const int dr8[8] = {-1, 1, 0, 0, -1, -1, 1, 1}, dc8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+                int nd = rmode == 0 ? 4 : 8;
+                GridSet gs; gs.valid = 1;
+                for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                    int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt; i++) {
+                        const Grid *g = (pass == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                        *out = *g;
+                        uint8_t bg = g_bg(g, 0);
+                        ObjList ol; extract_objects(g, bg, pm, &ol);
+                        int h = g->h, w = g->w;
+                        for (int oi = 0; oi < ol.n; oi++) {
+                            const Obj *o = &ol.o[oi];
+                            if ((int)o->color != only_c) continue;
+                            int cc[10] = {0};
+                            for (int t = 0; t < o->cell_len; t++) {
+                                int idx = ol.cells[o->cell_off + t];
+                                int r = idx / w, c = idx % w;
+                                for (int d = 0; d < nd; d++) {
+                                    int nr = r + dr8[d], nc = c + dc8[d];
+                                    if (nr >= 0 && nr < h && nc >= 0 && nc < w && ol.owner[nr * w + nc] != oi) {
+                                        uint8_t cv = g_at(g, nr, nc);
+                                        if (cv != bg && (int)cv != only_c) cc[cv]++;
+                                    }
+                                }
+                            }
+                            int bc = -1, bv = 0, tie = 0;
+                            for (int c = 0; c < 10; c++) {
+                                if (cc[c] > bv) { bv = cc[c]; bc = c; tie = 0; }
+                                else if (cc[c] == bv && bv > 0) tie = 1;
+                            }
+                            if (bc >= 0 && !tie) {
+                                for (int t = 0; t < o->cell_len; t++) out->c[ol.cells[o->cell_off + t]] = (uint8_t)bc;
+                            }
+                        }
+                        if (pass == 0 && !g_eq(out, &T->tr_out[i])) { gs.valid = 0; break; }
+                    }
+                }
+                if (gs.valid) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w5_tgt_touch:c%d_p%d_r%d", only_c, pm, rmode);
+                    task_record(T, gs.te, 11, nm);
+                }
+            }
+        }
+    }
+
+    /* 5F-iii: Pixel-level local structural recolor (`(in_col, feat) -> out_col`, bg unchanged) */
+    for (int pf = 0; pf < 7; pf++) {
+        /* 0: n4_nonbg, 1: n8_nonbg, 2: n4_same, 3: n8_same, 4: is_interior4, 5: (r+c)%2, 6: touches_diff_nonbg4 */
+        if (now_ms() >= T->deadline_ms) return;
+        int tbl[128]; int tcnt[128];
+        for (int k = 0; k < 128; k++) { tbl[k] = -1; tcnt[k] = 0; }
+        int ok = 1, chg = 0;
+        static const int dr8[8] = {-1, 1, 0, 0, -1, -1, 1, 1}, dc8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+        for (int i = 0; i < T->n_tr && ok; i++) {
+            const Grid *in = &base->tr[i], *to = &T->tr_out[i];
+            uint8_t bg = g_bg(in, 0);
+            int h = in->h, w = in->w;
+            for (int r = 0; r < h && ok; r++) {
+                for (int c = 0; c < w; c++) {
+                    uint8_t iv = g_at(in, r, c), ov = g_at(to, r, c);
+                    if (iv == bg) { if (ov != bg) { ok = 0; break; } continue; }
+                    int fv = 0;
+                    if (pf <= 4 || pf == 6) {
+                        int nd = (pf == 1 || pf == 3) ? 8 : 4;
+                        for (int d = 0; d < nd; d++) {
+                            int nr = r + dr8[d], nc = c + dc8[d];
+                            if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
+                                uint8_t nv = g_at(in, nr, nc);
+                                if ((pf == 0 || pf == 1 || pf == 4) && nv != bg) fv++;
+                                else if ((pf == 2 || pf == 3) && nv == iv) fv++;
+                                else if (pf == 6 && nv != bg && nv != iv) fv = 1;
+                            }
+                        }
+                        if (pf == 4) fv = (fv == 4) ? 1 : 0;
+                    } else {
+                        fv = (r + c) & 1;
+                    }
+                    int key = (int)iv * 10 + fv;
+                    if (key >= 128) { ok = 0; break; }
+                    if (tbl[key] < 0) tbl[key] = (int)ov;
+                    else if (tbl[key] != (int)ov) { ok = 0; break; }
+                    tcnt[key]++;
+                    if (ov != iv) chg++;
+                }
+            }
+        }
+        if (!ok || chg == 0) continue;
+        Grid te_p[MAX_TEST]; int te_ok = 1;
+        for (int i = 0; i < T->n_te && te_ok; i++) {
+            const Grid *in = &base->te[i];
+            te_p[i] = *in;
+            uint8_t bg = g_bg(in, 0);
+            int h = in->h, w = in->w;
+            for (int r = 0; r < h && te_ok; r++) {
+                for (int c = 0; c < w; c++) {
+                    uint8_t iv = g_at(in, r, c);
+                    if (iv == bg) continue;
+                    int fv = 0;
+                    if (pf <= 4 || pf == 6) {
+                        int nd = (pf == 1 || pf == 3) ? 8 : 4;
+                        for (int d = 0; d < nd; d++) {
+                            int nr = r + dr8[d], nc = c + dc8[d];
+                            if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
+                                uint8_t nv = g_at(in, nr, nc);
+                                if ((pf == 0 || pf == 1 || pf == 4) && nv != bg) fv++;
+                                else if ((pf == 2 || pf == 3) && nv == iv) fv++;
+                                else if (pf == 6 && nv != bg && nv != iv) fv = 1;
+                            }
+                        }
+                        if (pf == 4) fv = (fv == 4) ? 1 : 0;
+                    } else {
+                        fv = (r + c) & 1;
+                    }
+                    int key = (int)iv * 10 + fv;
+                    if (tbl[key] < 0) { te_ok = 0; break; }
+                    g_set(&te_p[i], r, c, (uint8_t)tbl[key]);
+                }
+            }
+        }
+        if (te_ok) {
+            char nm[NAME_STRIDE];
+            snprintf(nm, NAME_STRIDE, "w5_px_deg:f%d", pf);
+            task_record(T, te_p, 12, nm);
+        }
+    }
+}
+
+/* 5G: Per-object bbox fill/frame, per-object symmetry completion, row/col intersection crosshair, 3->4 rect corner, cavity seed fill */
+static void try_wave5_draw_on_bg(Task *T, const GridSet *base) {
+    if (!T->all_same_dim) return;
+    /* Quick gate: does output keep all non-bg input pixels intact? (or allow minor override in bbox) */
+    int new_mask = 0;
+    for (int i = 0; i < T->n_tr; i++) {
+        int n = base->tr[i].h * base->tr[i].w;
+        for (int k = 0; k < n; k++)
+            if (base->tr[i].c[k] != T->tr_out[i].c[k]) new_mask |= (1 << T->tr_out[i].c[k]);
+    }
+    if (!new_mask) return;
+
+    /* 5G-i: Per-object bounding-box fill (bmode=0) or hollow bbox frame (bmode=1) or per-object H/V/HV symmetry (bmode=2,3,4) */
+    for (int pm = 0; pm <= 2; pm += 2) {
+        for (int bmode = 0; bmode < 5; bmode++) {
+            for (int fc = -1; fc < 10; fc++) {
+                if (fc >= 0 && !(new_mask & (1 << fc))) continue;
+                if (now_ms() >= T->deadline_ms) return;
+                GridSet gs; gs.valid = 1;
+                for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                    int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt; i++) {
+                        const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t bg = g_bg(in, 0);
+                        ObjList ol; extract_objects(in, bg, pm, &ol);
+                        *out = *in;
+                        for (int oi = 0; oi < ol.n; oi++) {
+                            const Obj *o = &ol.o[oi];
+                            if (o->bh < 2 && o->bw < 2) continue;
+                            uint8_t pc = (fc < 0) ? o->color : (uint8_t)fc;
+                            if (bmode <= 1) {
+                                for (int r = o->r0; r <= o->r1; r++) {
+                                    for (int c = o->c0; c <= o->c1; c++) {
+                                        if (bmode == 1 && r > o->r0 && r < o->r1 && c > o->c0 && c < o->c1) continue;
+                                        if (g_at(out, r, c) == bg) g_set(out, r, c, pc);
+                                    }
+                                }
+                            } else {
+                                for (int t = 0; t < o->cell_len; t++) {
+                                    int idx = ol.cells[o->cell_off + t];
+                                    int r = idx / in->w, c = idx % in->w;
+                                    uint8_t v = (fc < 0) ? g_at(in, r, c) : (uint8_t)fc;
+                                    int mr = o->r0 + o->r1 - r, mc = o->c0 + o->c1 - c;
+                                    if ((bmode == 2 || bmode == 4) && g_at(out, mr, c) == bg) g_set(out, mr, c, v);
+                                    if ((bmode == 3 || bmode == 4) && g_at(out, r, mc) == bg) g_set(out, r, mc, v);
+                                    if (bmode == 4 && g_at(out, mr, mc) == bg) g_set(out, mr, mc, v);
+                                }
+                            }
+                        }
+                        if (pass == 0 && !g_eq(out, &T->tr_out[i])) { gs.valid = 0; break; }
+                    }
+                }
+                if (gs.valid) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w5_obj_draw:p%d_m%d_c%d", pm, bmode, fc);
+                    task_record(T, gs.te, 11 + (fc >= 0 ? 1 : 0), nm);
+                }
+            }
+        }
+    }
+
+    /* 5G-ii: Row-and-Col intersection crosshair (bg cell whose row AND col contain same non-bg color, or any non-bg) */
+    for (int same_c = 0; same_c < 2; same_c++) {
+        for (int fc = -1; fc < 10; fc++) {
+            if (fc == -1 && !same_c) continue;
+            if (fc >= 0 && !(new_mask & (1 << fc))) continue;
+            GridSet gs; gs.valid = 1;
+            for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                for (int i = 0; i < cnt; i++) {
+                    const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                    Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                    uint8_t bg = g_bg(in, 0);
+                    int h = in->h, w = in->w;
+                    int rm[MAX_DIM] = {0}, cm[MAX_DIM] = {0};
+                    for (int r = 0; r < h; r++)
+                        for (int c = 0; c < w; c++)
+                            if (g_at(in, r, c) != bg) { rm[r] |= (1 << g_at(in, r, c)); cm[c] |= (1 << g_at(in, r, c)); }
+                    *out = *in;
+                    for (int r = 0; r < h; r++) {
+                        for (int c = 0; c < w; c++) {
+                            if (g_at(in, r, c) != bg) continue;
+                            if (same_c) {
+                                int both = rm[r] & cm[c];
+                                if (both && (both & (both - 1)) == 0) {
+                                    int col = 0; while (!(both & (1 << col))) col++;
+                                    g_set(out, r, c, (fc < 0) ? (uint8_t)col : (uint8_t)fc);
+                                }
+                            } else if (rm[r] && cm[c]) {
+                                g_set(out, r, c, (uint8_t)fc);
+                            }
+                        }
+                    }
+                    if (pass == 0 && !g_eq(out, &T->tr_out[i])) { gs.valid = 0; break; }
+                }
+            }
+            if (gs.valid) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "w5_rc_cross:s%d_c%d", same_c, fc);
+                task_record(T, gs.te, 10 + (fc >= 0 ? 1 : 0), nm);
+            }
+        }
+    }
+
+    /* 5G-iii: 3-of-4 rectangle corner completion (axis-aligned same-color corners) */
+    for (int fc = -1; fc < 10; fc++) {
+        if (fc >= 0 && !(new_mask & (1 << fc))) continue;
+        GridSet gs; gs.valid = 1;
+        for (int pass = 0; pass < 2 && gs.valid; pass++) {
+            int cnt = (pass == 0) ? T->n_tr : T->n_te;
+            for (int i = 0; i < cnt; i++) {
+                const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                uint8_t bg = g_bg(in, 0);
+                int h = in->h, w = in->w;
+                *out = *in;
+                int added = 0;
+                for (int r1 = 0; r1 < h; r1++) {
+                    for (int c1 = 0; c1 < w; c1++) {
+                        uint8_t v = g_at(in, r1, c1);
+                        if (v == bg) continue;
+                        for (int r2 = r1 + 1; r2 < h; r2++) {
+                            for (int c2 = c1 + 1; c2 < w; c2++) {
+                                int cnt_v = (g_at(in, r1, c1) == v) + (g_at(in, r1, c2) == v) +
+                                            (g_at(in, r2, c1) == v) + (g_at(in, r2, c2) == v);
+                                if (cnt_v != 3) continue;
+                                uint8_t pc = (fc < 0) ? v : (uint8_t)fc;
+                                if (g_at(in, r1, c2) == bg) { g_set(out, r1, c2, pc); added = 1; }
+                                else if (g_at(in, r2, c1) == bg) { g_set(out, r2, c1, pc); added = 1; }
+                                else if (g_at(in, r2, c2) == bg) { g_set(out, r2, c2, pc); added = 1; }
+                            }
+                        }
+                    }
+                }
+                if (!added || (pass == 0 && !g_eq(out, &T->tr_out[i]))) { gs.valid = 0; break; }
+            }
+        }
+        if (gs.valid) {
+            char nm[NAME_STRIDE];
+            snprintf(nm, NAME_STRIDE, "w5_rect3:c%d", fc);
+            task_record(T, gs.te, 11, nm);
+        }
+    }
+
+    /* 5G-iv: Enclosed hollow cavity flood-fill from unique interior seed pixel (or frame color) */
+    for (int fmode = 0; fmode < 2; fmode++) { /* 0: seed pixel inside frame interior; 1: surrounding frame color */
+        GridSet gs; gs.valid = 1;
+        for (int pass = 0; pass < 2 && gs.valid; pass++) {
+            int cnt = (pass == 0) ? T->n_tr : T->n_te;
+            for (int i = 0; i < cnt; i++) {
+                const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                uint8_t bg = g_bg(in, 0);
+                int h = in->h, w = in->w;
+                ObjList ol; extract_objects(in, bg, 0, &ol);
+                *out = *in;
+                int filled = 0;
+                for (int oi = 0; oi < ol.n; oi++) {
+                    const Obj *o = &ol.o[oi];
+                    if (o->n_holes == 0 || o->bh < 3 || o->bw < 3) continue;
+                    /* Flood exterior bg restricted to ignoring interior non-o pixels */
+                    uint8_t vis[MAX_CELLS]; memset(vis, 0, (size_t)(h * w));
+                    int16_t q[MAX_CELLS]; int qh = 0, qt = 0;
+                    for (int r = 0; r < h; r++) {
+                        for (int c = 0; c < w; c++) {
+                            if (r == 0 || r == h - 1 || c == 0 || c == w - 1) {
+                                int idx = r * w + c;
+                                if (ol.owner[idx] != oi && !vis[idx]) { vis[idx] = 1; q[qt++] = (int16_t)idx; }
+                            }
+                        }
+                    }
+                    static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+                    while (qh < qt) {
+                        int idx = q[qh++];
+                        int r = idx / w, c = idx % w;
+                        for (int d = 0; d < 4; d++) {
+                            int nr = r + dr4[d], nc = c + dc4[d];
+                            if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
+                                int ni = nr * w + nc;
+                                if (ol.owner[ni] != oi && !vis[ni]) { vis[ni] = 1; q[qt++] = (int16_t)ni; }
+                            }
+                        }
+                    }
+                    int seed = -1, clash = 0;
+                    for (int idx = 0; idx < h * w; idx++) {
+                        if (!vis[idx] && ol.owner[idx] != oi && in->c[idx] != bg) {
+                            if (seed < 0) seed = in->c[idx];
+                            else if (seed != in->c[idx]) clash = 1;
+                        }
+                    }
+                    uint8_t pc = bg;
+                    if (fmode == 0 && seed >= 0 && !clash) pc = (uint8_t)seed;
+                    else if (fmode == 1) pc = o->color;
+                    else continue;
+                    for (int idx = 0; idx < h * w; idx++) {
+                        if (!vis[idx] && ol.owner[idx] != oi && out->c[idx] == bg) { out->c[idx] = pc; filled = 1; }
+                    }
+                }
+                if (!filled || (pass == 0 && !g_eq(out, &T->tr_out[i]))) { gs.valid = 0; break; }
+            }
+        }
+        if (gs.valid) {
+            char nm[NAME_STRIDE];
+            snprintf(nm, NAME_STRIDE, "w5_cav_seed:m%d", fmode);
+            task_record(T, gs.te, 10, nm);
+        }
+    }
+}
+
+/* 5H: Dynamic single-color crop, 1x1 aggregate color summary, and non-uniform divider lattice reduction */
+static void try_wave5_crop_and_lattice(Task *T, const GridSet *base) {
+    /* 5H-i: Dynamic single-color bbox crop (0: rarest non-bg, 1: mode non-bg, 2: fixed col 1..9) */
+    for (int keep_only = 0; keep_only < 2; keep_only++) {
+        for (int cm = -2; cm < 10; cm++) {
+            if (cm == 0) continue;
+            GridSet gs; gs.valid = 1;
+            for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                for (int i = 0; i < cnt; i++) {
+                    const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                    uint8_t bg = g_bg(in, 0);
+                    int h = in->h, w = in->w;
+                    int tc = cm;
+                    if (cm < 0) {
+                        int cc[10] = {0};
+                        for (int k = 0; k < h * w; k++) cc[in->c[k]]++;
+                        int best = (cm == -1) ? -1 : 999999, pick = -1, tie = 0;
+                        for (int c = 0; c < 10; c++) {
+                            if (c == bg || cc[c] == 0) continue;
+                            if (cm == -1) {
+                                if (cc[c] > best) { best = cc[c]; pick = c; tie = 0; }
+                                else if (cc[c] == best) tie = 1;
+                            } else {
+                                if (cc[c] < best) { best = cc[c]; pick = c; tie = 0; }
+                                else if (cc[c] == best) tie = 1;
+                            }
+                        }
+                        if (pick < 0 || tie) { gs.valid = 0; break; }
+                        tc = pick;
+                    }
+                    int r0 = h, r1 = -1, c0 = w, c1 = -1;
+                    for (int r = 0; r < h; r++)
+                        for (int c = 0; c < w; c++)
+                            if (g_at(in, r, c) == (uint8_t)tc) {
+                                if (r < r0) r0 = r;
+                                if (r > r1) r1 = r;
+                                if (c < c0) c0 = c;
+                                if (c > c1) c1 = c;
+                            }
+                    if (r1 < r0) { gs.valid = 0; break; }
+                    Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                    out->h = r1 - r0 + 1; out->w = c1 - c0 + 1;
+                    if (out->h == h && out->w == w && !keep_only) { gs.valid = 0; break; }
+                    for (int r = 0; r < out->h; r++)
+                        for (int c = 0; c < out->w; c++) {
+                            uint8_t v = g_at(in, r0 + r, c0 + c);
+                            g_set(out, r, c, (keep_only && v != (uint8_t)tc) ? bg : v);
+                        }
+                }
+            }
+            if (gs.valid) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "w5_col_crop:m%d_k%d", cm, keep_only);
+                check_and_record(T, &gs, 10, nm, 1, 1);
+            }
+        }
+    }
+
+    /* 5H-ii: Non-uniform divider lattice reduction (full uniform rows & cols of any divider color -> cell mode/rarest) */
+    for (int cell_m = 0; cell_m < 2; cell_m++) { /* 0: mode non-bg, 1: rarest non-bg */
+        GridSet gs; gs.valid = 1;
+        for (int pass = 0; pass < 2 && gs.valid; pass++) {
+            int cnt = (pass == 0) ? T->n_tr : T->n_te;
+            for (int i = 0; i < cnt; i++) {
+                const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                int h = in->h, w = in->w;
+                uint8_t bg = g_bg(in, 0);
+                int rdiv[MAX_DIM] = {0}, cdiv[MAX_DIM] = {0};
+                int dcol = -1;
+                for (int r = 0; r < h; r++) {
+                    uint8_t c0 = g_at(in, r, 0);
+                    int full = 1;
+                    for (int c = 1; c < w; c++) if (g_at(in, r, c) != c0) { full = 0; break; }
+                    if (full && c0 != bg) { rdiv[r] = 1; if (dcol < 0) dcol = c0; else if (dcol != c0) dcol = -2; }
+                }
+                for (int c = 0; c < w; c++) {
+                    uint8_t c0 = g_at(in, 0, c);
+                    int full = 1;
+                    for (int r = 1; r < h; r++) if (g_at(in, r, c) != c0) { full = 0; break; }
+                    if (full && c0 != bg) { cdiv[c] = 1; if (dcol < 0) dcol = c0; else if (dcol != c0) dcol = -2; }
+                }
+                if (dcol < 0) { gs.valid = 0; break; }
+                int rs0[MAX_DIM], rs1[MAX_DIM], nr = 0;
+                int cs0[MAX_DIM], cs1[MAX_DIM], nc = 0;
+                int r = 0;
+                while (r < h) {
+                    while (r < h && rdiv[r]) r++;
+                    if (r >= h) break;
+                    int s = r; while (r < h && !rdiv[r]) r++;
+                    rs0[nr] = s; rs1[nr] = r - 1; nr++;
+                }
+                int c = 0;
+                while (c < w) {
+                    while (c < w && cdiv[c]) c++;
+                    if (c >= w) break;
+                    int s = c; while (c < w && !cdiv[c]) c++;
+                    cs0[nc] = s; cs1[nc] = c - 1; nc++;
+                }
+                if (nr * nc < 2 || (nr == h && nc == w)) { gs.valid = 0; break; }
+                Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                out->h = nr; out->w = nc;
+                for (int br = 0; br < nr; br++) {
+                    for (int bc = 0; bc < nc; bc++) {
+                        int cc[10] = {0};
+                        for (int rr = rs0[br]; rr <= rs1[br]; rr++)
+                            for (int cc_i = cs0[bc]; cc_i <= cs1[bc]; cc_i++)
+                                cc[g_at(in, rr, cc_i)]++;
+                        int pick = bg, best = (cell_m == 0) ? 0 : 999999;
+                        for (int col = 0; col < 10; col++) {
+                            if (col == bg || cc[col] == 0) continue;
+                            if (cell_m == 0) { if (cc[col] > best) { best = cc[col]; pick = col; } }
+                            else { if (cc[col] < best) { best = cc[col]; pick = col; } }
+                        }
+                        g_set(out, br, bc, (uint8_t)pick);
+                    }
+                }
+            }
+        }
+        if (gs.valid) {
+            char nm[NAME_STRIDE];
+            snprintf(nm, NAME_STRIDE, "w5_lat_red:m%d", cell_m);
+            check_and_record(T, &gs, 10, nm, 1, 1);
+        }
+    }
+
+    /* 5H-iii: 1x1 global aggregate color output (mode, rarest, max-obj-area, max-holes, most-objects) */
+    if (T->all_out_same && T->out_h0 == 1 && T->out_w0 == 1) {
+        for (int am = 0; am < 5; am++) {
+            GridSet gs; gs.valid = 1;
+            for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                for (int i = 0; i < cnt; i++) {
+                    const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                    uint8_t bg = g_bg(in, 0);
+                    int pick = -1;
+                    if (am <= 1) {
+                        int cc[10] = {0};
+                        for (int k = 0; k < in->h * in->w; k++) cc[in->c[k]]++;
+                        int best = (am == 0) ? -1 : 999999;
+                        for (int c = 0; c < 10; c++) {
+                            if (c == bg || cc[c] == 0) continue;
+                            if (am == 0 ? (cc[c] > best) : (cc[c] < best)) { best = cc[c]; pick = c; }
+                        }
+                    } else {
+                        ObjList ol; extract_objects(in, bg, 0, &ol);
+                        if (am == 4) {
+                            int oc[10] = {0};
+                            for (int oi = 0; oi < ol.n; oi++) oc[ol.o[oi].color]++;
+                            int best = -1;
+                            for (int c = 0; c < 10; c++) if (oc[c] > best) { best = oc[c]; pick = c; }
+                        } else {
+                            int best = -1;
+                            for (int oi = 0; oi < ol.n; oi++) {
+                                int sc = (am == 2) ? ol.o[oi].area : ol.o[oi].n_holes;
+                                if (sc > best) { best = sc; pick = ol.o[oi].color; }
+                            }
+                        }
+                    }
+                    if (pick < 0) { gs.valid = 0; break; }
+                    Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                    out->h = 1; out->w = 1; out->c[0] = (uint8_t)pick;
+                    if (pass == 0 && !g_eq(out, &T->tr_out[i])) { gs.valid = 0; break; }
+                }
+            }
+            if (gs.valid) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "w5_agg1x1:m%d", am);
+                task_record(T, gs.te, 9, nm);
+            }
+        }
+    }
+}
+
+/* 5I: Marker-anchored sprite stamping, equal-block panel algebra (OR/AND/XOR/MAJ/UNIQ), & periodic modal panel repair */
+static void try_wave5_stamp_and_multiblock(Task *T, const GridSet *base) {
+    /* 5I-i: Unique multi-pixel sprite stamped at every singleton marker pixel (centered or recolored to marker) */
+    if (T->all_same_dim) {
+        for (int pm = 2; pm <= 3; pm++) {
+            for (int recol = 0; recol < 2; recol++) {
+                for (int erase_src = 0; erase_src < 2; erase_src++) {
+                    if (now_ms() >= T->deadline_ms) return;
+                    GridSet gs; gs.valid = 1;
+                    for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                        int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                        for (int i = 0; i < cnt; i++) {
+                            const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                            Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                            uint8_t bg = g_bg(in, 2);
+                            ObjList ol; extract_objects(in, bg, pm, &ol);
+                            int sp = -1, n_big = 0, n_dot = 0;
+                            for (int oi = 0; oi < ol.n; oi++) {
+                                if (ol.o[oi].area >= 2) { sp = oi; n_big++; }
+                                else n_dot++;
+                            }
+                            if (n_big != 1 || n_dot == 0) { gs.valid = 0; break; }
+                            const Obj *so = &ol.o[sp];
+                            int cr = (so->r0 + so->r1) / 2, cc = (so->c0 + so->c1) / 2;
+                            /* If sprite is odd-sized bbox, use exact center; if multicolor with unique minority dot, check center */
+                            *out = *in;
+                            if (erase_src) {
+                                for (int t = 0; t < so->cell_len; t++) out->c[ol.cells[so->cell_off + t]] = bg;
+                            }
+                            for (int oi = 0; oi < ol.n; oi++) {
+                                if (oi == sp) continue;
+                                int mr = ol.o[oi].r0, mc = ol.o[oi].c0;
+                                uint8_t mcol = ol.o[oi].color;
+                                /* Check if sprite contains a unique pixel of color mcol -> use it as anchor! */
+                                int ar = cr, ac = cc, am = 0;
+                                for (int t = 0; t < so->cell_len; t++) {
+                                    int idx = ol.cells[so->cell_off + t];
+                                    if (in->c[idx] == mcol) { ar = idx / in->w; ac = idx % in->w; am++; }
+                                }
+                                if (am != 1) { ar = cr; ac = cc; }
+                                for (int t = 0; t < so->cell_len; t++) {
+                                    int idx = ol.cells[so->cell_off + t];
+                                    int sr = idx / in->w, sc = idx % in->w;
+                                    int tr = mr + (sr - ar), tc = mc + (sc - ac);
+                                    if (tr >= 0 && tr < in->h && tc >= 0 && tc < in->w) {
+                                        g_set(out, tr, tc, recol ? mcol : in->c[idx]);
+                                    }
+                                }
+                            }
+                            if (pass == 0 && !g_eq(out, &T->tr_out[i])) { gs.valid = 0; break; }
+                        }
+                    }
+                    if (gs.valid) {
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "w5_stamp:p%d_r%d_e%d", pm, recol, erase_src);
+                        task_record(T, gs.te, 11, nm);
+                    }
+                }
+            }
+        }
+        /* 5I-ii: Same-dim equal-block modal panel repair (fixes corrupted/occluded tile in periodic grid) */
+        for (int sep = 0; sep <= 1; sep++) {
+            int h0 = base->tr[0].h, w0 = base->tr[0].w;
+            for (int nr = 1; nr <= 6; nr++) {
+                if ((h0 + sep) % nr != 0) continue;
+                int bh = (h0 + sep) / nr - sep;
+                if (bh < 2) continue;
+                for (int nc = 1; nc <= 6; nc++) {
+                    if (nr * nc < 3 || nr * nc > 36) continue;
+                    if ((w0 + sep) % nc != 0) continue;
+                    int bw = (w0 + sep) / nc - sep;
+                    if (bw < 2) continue;
+                    if (now_ms() >= T->deadline_ms) return;
+                    /* Check uniform sep color if sep==1 */
+                    GridSet gs; gs.valid = 1;
+                    for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                        int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                        for (int i = 0; i < cnt; i++) {
+                            const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                            if ((in->h + sep) % (bh + sep) != 0 || (in->w + sep) % (bw + sep) != 0) { gs.valid = 0; break; }
+                            int r_n = (in->h + sep) / (bh + sep), c_n = (in->w + sep) / (bw + sep);
+                            if (r_n * c_n < 3) { gs.valid = 0; break; }
+                            Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                            *out = *in;
+                            uint8_t bg = g_bg(in, 0);
+                            int chg = 0;
+                            for (int r = 0; r < bh; r++) {
+                                for (int c = 0; c < bw; c++) {
+                                    int cc[10] = {0};
+                                    for (int br = 0; br < r_n; br++)
+                                        for (int bc = 0; bc < c_n; bc++)
+                                            cc[g_at(in, br * (bh + sep) + r, bc * (bw + sep) + c)]++;
+                                    int best = 0, mv = bg;
+                                    for (int col = 0; col < 10; col++) if (cc[col] > best) { best = cc[col]; mv = col; }
+                                    if (best * 2 > r_n * c_n) {
+                                        for (int br = 0; br < r_n; br++) {
+                                            for (int bc = 0; bc < c_n; bc++) {
+                                                int rr = br * (bh + sep) + r, cc_i = bc * (bw + sep) + c;
+                                                if (g_at(out, rr, cc_i) != (uint8_t)mv) { g_set(out, rr, cc_i, (uint8_t)mv); chg = 1; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (!chg || (pass == 0 && !g_eq(out, &T->tr_out[i]))) { gs.valid = 0; break; }
+                        }
+                    }
+                    if (gs.valid) {
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "w5_tile_maj:s%d_%dx%d", sep, bh, bw);
+                        task_record(T, gs.te, 11, nm);
+                    }
+                }
+            }
+        }
+    }
+
+    /* 5I-iii: Multi-block (3..36 panels) reduction to single panel via OR/AND/XOR/MAJ/UNIQ_NONBG/MODE_NONBG */
+    if (T->all_out_same && T->out_h0 >= 2 && T->out_w0 >= 2) {
+        int oh = T->out_h0, ow = T->out_w0;
+        for (int sep = 0; sep <= 1; sep++) {
+            int ok_d = 1;
+            for (int i = 0; i < T->n_tr; i++) {
+                if ((base->tr[i].h + sep) % (oh + sep) != 0 || (base->tr[i].w + sep) % (ow + sep) != 0) { ok_d = 0; break; }
+                int nb = ((base->tr[i].h + sep) / (oh + sep)) * ((base->tr[i].w + sep) / (ow + sep));
+                if (nb < 2 || nb > 36) { ok_d = 0; break; }
+            }
+            if (!ok_d) continue;
+            for (int op = 0; op < 5; op++) { /* 0: OR(last), 1: AND, 2: XOR(odd), 3: MAJ(all), 4: UNIQ(count==1) */
+                GridSet gs; gs.valid = 1;
+                for (int pass = 0; pass < 2 && gs.valid; pass++) {
+                    int cnt = (pass == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt; i++) {
+                        const Grid *in = (pass == 0) ? &base->tr[i] : &base->te[i];
+                        if ((in->h + sep) % (oh + sep) != 0 || (in->w + sep) % (ow + sep) != 0) { gs.valid = 0; break; }
+                        int nr = (in->h + sep) / (oh + sep), nc = (in->w + sep) / (ow + sep);
+                        int nb = nr * nc;
+                        uint8_t bg = g_bg(in, 0);
+                        Grid *out = (pass == 0) ? &gs.tr[i] : &gs.te[i];
+                        out->h = oh; out->w = ow;
+                        for (int r = 0; r < oh; r++) {
+                            for (int c = 0; c < ow; c++) {
+                                int nz = 0, last_c = bg, cc[10] = {0};
+                                for (int br = 0; br < nr; br++) {
+                                    for (int bc = 0; bc < nc; bc++) {
+                                        uint8_t v = g_at(in, br * (oh + sep) + r, bc * (ow + sep) + c);
+                                        cc[v]++;
+                                        if (v != bg) { nz++; last_c = v; }
+                                    }
+                                }
+                                uint8_t res = bg;
+                                if (op == 0) res = (uint8_t)last_c;
+                                else if (op == 1) res = (nz == nb) ? (uint8_t)last_c : bg;
+                                else if (op == 2) res = (nz & 1) ? (uint8_t)last_c : bg;
+                                else if (op == 3) {
+                                    int best = 0;
+                                    for (int col = 0; col < 10; col++) if (cc[col] > best) { best = cc[col]; res = (uint8_t)col; }
+                                } else {
+                                    res = (nz == 1) ? (uint8_t)last_c : bg;
+                                }
+                                g_set(out, r, c, res);
+                            }
+                        }
+                    }
+                }
+                if (gs.valid) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w5_mblk:s%d_o%d", sep, op);
+                    check_and_record(T, &gs, 10, nm, 1, 1);
+                }
+            }
+        }
+    }
+}
+
+static void try_universal_wave5(Task *T, const GridSet *base) {
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave5_incontext_legend_binding(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave5_global_prop_recolor(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave5_fg_recolor_advanced(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave5_draw_on_bg(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave5_stamp_and_multiblock(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave5_object_relational_move(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave5_multistep_ca_and_rays(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave5_divider_subgrid_and_summary(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave5_crop_and_lattice(T, base);
+}
+
 static void try_universal_wave4(Task *T, const GridSet *base) {
     if (now_ms() >= T->deadline_ms) return;
     try_wave4_panel_key_legend(T, base);
@@ -4999,6 +6930,8 @@ static void try_universal_wave4(Task *T, const GridSet *base) {
     try_wave4_rays_and_periodic_extrap(T, base);
     if (now_ms() >= T->deadline_ms) return;
     try_wave4_coevolve_obj_2step(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_universal_wave5(T, base);
 }
 
 /* --------------------- Mirror Line, Shift, Lattice Collapse, Histograms --------------------- */

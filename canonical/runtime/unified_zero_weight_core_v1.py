@@ -10376,18 +10376,43 @@ class UnifiedFutamuraAccelerationBridge:
                     }
 
         # Check fast already-passing + capture first failing exception type for skill induction
+        # Phase BF-1: Protect baseline `<base>` exec with per-test POSIX ITIMER_REAL so infinite
+        # loops in buggy input code (e.g. QuixBugs `bitcount`) never hang the caller process.
         base_pass = 0
         base_exc_type = "AssertionError"
         if base_ns is not None:
+            import signal as _bf_sig
+            import threading as _bf_thr
+            _bf_use_al = (
+                hasattr(_bf_sig, "setitimer")
+                and hasattr(_bf_sig, "SIGALRM")
+                and _bf_thr.current_thread() is _bf_thr.main_thread()
+            )
+            def _bf_al_h(_sn: int, _fr: Any) -> None:
+                raise TimeoutError("baseline test timed out")
+            _bf_t_lim = min(0.25, max(0.04, float(time_budget_s) * 0.25)) if "time_budget_s" in locals() else 0.20
             for _, _c_tc in compiled_tests:
                 if _c_tc is None:
                     continue
+                _bf_prev_h = None
+                _bf_prev_t = (0.0, 0.0)
                 try:
+                    if _bf_use_al:
+                        _bf_prev_t = _bf_sig.getitimer(_bf_sig.ITIMER_REAL)
+                        _bf_prev_h = _bf_sig.signal(_bf_sig.SIGALRM, _bf_al_h)
+                        _bf_sig.setitimer(_bf_sig.ITIMER_REAL, _bf_t_lim)
                     exec(_c_tc, base_ns, base_ns)
                     base_pass += 1
                 except Exception as _te:
                     if base_exc_type == "AssertionError":
                         base_exc_type = type(_te).__name__
+                finally:
+                    if _bf_use_al:
+                        _bf_sig.setitimer(_bf_sig.ITIMER_REAL, 0.0)
+                        if _bf_prev_h is not None:
+                            _bf_sig.signal(_bf_sig.SIGALRM, _bf_prev_h)
+                        if _bf_prev_t[0] > 0.0:
+                            _bf_sig.setitimer(_bf_sig.ITIMER_REAL, _bf_prev_t[0], _bf_prev_t[1])
             if base_pass == len(test_cases) and len(test_cases) > 0:
                 return {
                     "status": "already_passing",
