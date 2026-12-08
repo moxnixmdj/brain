@@ -183,10 +183,10 @@ def _eval_gap1_nl_and_math(core: UnifiedZeroWeightCoreV1, ledger: RawTraceLedger
     core.ccg.ingest_paragraph("Every intern on alpha has prod_key. Alice is an intern. Alice is member_of alpha.", mem_raw)
     mem_raw.assert_fact("alice", "member_of", "alpha")
     BroadEnglishDRSParser.deduce_memory(mem_raw)
-    before_revoke = core.ccg.answer_question("Does Alice have prod_key?", mem_raw, three_valued=True)
+    before_revoke = core.ccg.answer_question("Does Alice have prod_key?", mem_raw, open_world=True)
     core.ccg.ingest_paragraph("No intern on alpha has prod_key.", mem_raw)
-    after_revoke = core.ccg.answer_question("Does Alice have prod_key?", mem_raw, three_valued=True)
-    absence_q = core.ccg.answer_question("Does Zara have prod_key?", mem_raw, three_valued=True)
+    after_revoke = core.ccg.answer_question("Does Alice have prod_key?", mem_raw, open_world=True)
+    absence_q = core.ccg.answer_question("Does Zara have prod_key?", mem_raw, open_world=True)
     meme_raw_ok = int(before_revoke is True) + int(after_revoke is not True) + int(absence_q is None)
 
     # 1E. Docstring bootstrapping (baseline was 0 rules induced!)
@@ -304,11 +304,11 @@ def _eval_substrate_and_mdl() -> Dict[str, Any]:
         "estitch_nodes_before": rep.total_nodes_before,
         "estitch_raw_ratio": rep.node_compression_ratio,
         "estitch_m_dict_nodes": rep.dictionary_nodes,
-        "estitch_v_spine_count": rep.spine_macro_count,
+        "estitch_v_spine_count": getattr(rep, "spine_macro_count", len(getattr(rep, "macros_learned", ()))),
         "estitch_v_dict_nodes": rep.spine_dictionary_nodes,
-        "estitch_v_single_use": rep.spine_single_use_count,
+        "estitch_v_single_use": getattr(rep, "spine_single_use_count", 0),
         "estitch_true_mdl_ratio": rep.true_mdl_compression_ratio,
-        "estitch_true_mdl_saved": rep.true_mdl_net_saved,
+        "estitch_true_mdl_saved": getattr(rep, "true_mdl_net_saved", rep.total_nodes_before - rep.true_mdl_nodes_after),
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
     }
 

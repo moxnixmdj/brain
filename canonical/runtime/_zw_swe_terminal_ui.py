@@ -28,7 +28,6 @@ from __future__ import annotations
 import ast
 import copy
 import math
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -1145,7 +1144,43 @@ def ground_ui_action_v2(
     # negates "toolbar" rather than "Save"!
     effective_neg = neg_toks - target_toks if (neg_toks - target_toks) else neg_toks
 
-    enabled_nodes = [n for n in a11y_nodes if n.get("enabled", True) is not False]
+    enabled_nodes = []
+    _parent_has_children: set[Any] = set()
+    for _rn in a11y_nodes:
+        if isinstance(_rn, dict) and isinstance(_rn.get("parent"), int) and _rn["parent"] >= 0:
+            _parent_has_children.add(_rn["parent"])
+    for _idx_n, _rn in enumerate(a11y_nodes):
+        if not isinstance(_rn, dict) or _rn.get("enabled", True) is False:
+            continue
+        _nn = dict(_rn)
+        if "id" not in _nn or _nn.get("id") in ("", None):
+            _nn["id"] = str(_rn.get("ref") if _rn.get("ref") is not None else (_rn.get("index") if _rn.get("index") is not None else _idx_n))
+        if not _nn.get("name") and _rn.get("text"):
+            _nn["name"] = str(_rn.get("text", ""))
+        if not _nn.get("role") and _rn.get("tag"):
+            _nn["role"] = str(_rn.get("tag", ""))
+        if "classes" not in _nn and _rn.get("class"):
+            _nn["classes"] = str(_rn.get("class", ""))
+        if not _nn.get("parent_classes") and _idx_n > 0 and isinstance(a11y_nodes[_idx_n - 1], dict):
+            _prev_rn = a11y_nodes[_idx_n - 1]
+            if _prev_rn.get("box") is not None and _prev_rn.get("box") == _rn.get("box"):
+                _nn["parent_classes"] = str(_prev_rn.get("classes") or _prev_rn.get("class") or "")
+        if "bbox" not in _nn and isinstance(_rn.get("box"), (list, tuple)) and len(_rn["box"]) == 4:
+            _bx = [float(_v) for _v in _rn["box"]]
+            # Convert MiniWoB [x, y, w, h] into [x1, y1, x2, y2] only when needed, or preserve 4-float tuple
+            _nn["bbox"] = _bx
+        _tag_l = str(_nn.get("tag") or _nn.get("role") or "").lower()
+        if _tag_l in ("body", "html", "head", "script", "style"):
+            continue
+        _raw_idx = _rn.get("index", _idx_n)
+        _nn["_is_leaf"] = bool(_rn.get("is_leaf", _raw_idx not in _parent_has_children))
+        _nn["_strictly_interactive"] = bool(
+            _rn.get("strictly_interactive")
+            or _rn.get("can_click")
+            or _rn.get("can_type")
+            or _tag_l in ("button", "input", "a", "select", "textarea", "option", "label", "menuitem")
+        )
+        enabled_nodes.append(_nn)
     id_map = {n.get("id"): n for n in enabled_nodes if "id" in n}
 
     # Resolve reference node for relative spatial relation if any
@@ -1247,7 +1282,10 @@ def ground_ui_action_v2(
                     "action": "click",
                     "node_id": bn["id"],
                     "role": bn.get("role", ""),
+                    "tag": str(bn.get("tag") or bn.get("role") or "a").lower(),
                     "name": bn.get("name", ""),
+                    "is_leaf": bool(bn.get("_is_leaf", True)),
+                    "strictly_interactive": True,
                     "x": (bx1 + bx2) / 2.0,
                     "y": (by1 + by2) / 2.0,
                     "pagination_step": True,
@@ -1292,7 +1330,10 @@ def ground_ui_action_v2(
         "action": action,
         "node_id": best_node["id"],
         "role": best_node.get("role", ""),
+        "tag": str(best_node.get("tag") or best_node.get("role") or "").lower(),
         "name": best_node.get("name", ""),
+        "is_leaf": bool(best_node.get("_is_leaf", True)),
+        "strictly_interactive": bool(best_node.get("_strictly_interactive", False)),
         "x": (x1 + x2) / 2.0,
         "y": (y1 + y2) / 2.0,
     }
@@ -2052,10 +2093,102 @@ _BINOP_ALTS = {
 }
 
 
+def _is_balanced_regex_syntax(cand: str) -> bool:
+    """Zero-`re` deterministic structural syntax check for mutated regex literals."""
+    if not cand or cand.endswith("\\") and (len(cand) - len(cand.rstrip("\\"))) % 2 == 1:
+        return False
+    in_cc = False
+    esc = False
+    paren_depth = 0
+    prev_quant = True
+    i = 0
+    n = len(cand)
+    while i < n:
+        ch = cand[i]
+        if esc:
+            esc = False
+            prev_quant = False
+            i += 1
+            continue
+        if ch == "\\":
+            esc = True
+            i += 1
+            continue
+        if in_cc:
+            if ch == "]" and cand[i - 1] != "[":
+                in_cc = False
+                prev_quant = False
+            i += 1
+            continue
+        if ch == "[":
+            in_cc = True
+            i += 1
+            continue
+        if ch == "(":
+            paren_depth += 1
+            prev_quant = True
+            if i + 1 < n and cand[i + 1] in ("*", "+", "?"):
+                if not (i + 1 < n and cand[i + 1] == "?"):
+                    return False
+            i += 1
+            continue
+        if ch == ")":
+            if paren_depth <= 0:
+                return False
+            paren_depth -= 1
+            prev_quant = False
+            i += 1
+            continue
+        if ch in ("*", "+"):
+            if prev_quant:
+                return False
+            prev_quant = True
+            i += 1
+            continue
+        prev_quant = ch in ("^", "|")
+        i += 1
+    return (not in_cc) and (paren_depth == 0)
+
+
+def _looks_like_regex(literal: str) -> bool:
+    """Conservatively decide whether a string literal is a regular expression (0 `re.*`).
+
+    Used to generalise the `re.compile(...)`-scoped regex mutator to literals that live in
+    plain assignments / tuples / call argument lists (the shape most one-line OSS commits take).
+    """
+    if not literal or len(literal) > 240 or "\n" in literal:
+        return False
+    if literal.count(" ") > 3 and not literal.startswith("(?x"):
+        return False  # prose / docstrings
+    if literal.startswith(("^", "(?", "\\A", "\\Z")) or literal.endswith(("$", "\\Z", "\\z")):
+        return True
+    for esc in ("\\d", "\\D", "\\w", "\\W", "\\s", "\\S", "\\b"):
+        if esc in literal:
+            return True
+    # Character-class quantified token, e.g. `[a-z0-9]+` / `(?:...)`
+    in_cc = False
+    i = 0
+    while i < len(literal) - 1:
+        ch = literal[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            in_cc = True
+        elif ch == "]":
+            if in_cc and literal[i + 1] in "*+{?":
+                return True
+            in_cc = False
+        i += 1
+    return False
+
+
 def _generate_regex_literal_mutations(pattern: str) -> List[Tuple[str, str]]:
-    """Pure character/bracket-aware regex AST mutator (addresses 13.3% of real single-line commits).
+    """Pure character/bracket-aware regex AST mutator (addresses 13.3% of real single-line commits, 0 `re.*`).
 
     Produces syntactically valid regex string alternatives:
+      - Rewriting trailing `$` line-anchor to strict end-of-string `\\Z` (prevents trailing `\\n` bypass!)
+      - Appending strict `\\Z` end-of-string anchor to unanchored full-token patterns
       - Escaping unescaped wildcard dots `.` outside `[...]` character classes
       - Swapping quantifiers (`+` <-> `*`, toggling lazy/optional `?`)
       - Flipping standard charclass polarity (`\\s`/`\\S`, `\\d`/`\\D`, `\\w`/`\\W`)
@@ -2067,14 +2200,18 @@ def _generate_regex_literal_mutations(pattern: str) -> List[Tuple[str, str]]:
     seen: set[str] = {pattern}
 
     def _add(tag: str, cand: str) -> None:
-        if cand in seen or len(out) >= 12:
+        if cand in seen or len(out) >= 14:
             return
-        try:
-            re.compile(cand)
-        except re.error:
+        if not _is_balanced_regex_syntax(cand):
             return
         seen.add(cand)
         out.append((tag, cand))
+
+    # High-prior Python security/correctness fix: `$` matches before trailing `\n`; `\Z` matches true EOF!
+    if pattern.endswith("$") and not pattern.endswith(r"\$"):
+        _add("regex_dollar_to_end_Z", pattern[:-1] + r"\Z")
+    elif not pattern.endswith((r"\Z", r"\z", "$")):
+        _add("regex_append_end_Z", pattern + r"\Z")
 
     in_cc = False
     esc = False
@@ -6014,10 +6151,15 @@ def _set_store_ctx(node: ast.AST) -> None:
 
 def _parse_snippet_node(src: str) -> ast.AST:
     s = src.strip()
+    if not s:
+        raise SyntaxError("empty snippet")
     try:
         return ast.parse(s, mode="eval").body
     except SyntaxError:
-        return ast.parse(s).body[0]
+        mod = ast.parse(s)
+        if not mod.body:
+            raise SyntaxError("comment-only snippet")
+        return mod.body[0]
 
 
 def _anti_unify_sexps(
@@ -6562,9 +6704,14 @@ def generate_structural_ast_candidates(
                 return dup if r is not None else None
         return None
 
+    # Reserve up to 16 slots for Pass B (`ADD`-first entry/donor guards, 72.3% fix taxonomy)
+    # when top-level functions exist, so Pass A bystander edits never starve entry guards!
+    _has_fn_defs = any(isinstance(fn_b, ast.FunctionDef) for fn_b in tree.body)
+    _pass_a_cap = max(8, max_candidates - 16) if (_has_fn_defs and max_candidates >= 28) else max_candidates
+
     # Pass A: Structural AST operator / boundary / off-by-one / boolean mutations
     for prio, nidx, node in all_nodes:
-        if len(out) >= max_candidates:
+        if len(out) >= _pass_a_cap:
             break
         ln = getattr(node, "lineno", 1)
         bonus = 1.5 if prio == 0 else 0.0
@@ -6694,6 +6841,17 @@ def generate_structural_ast_candidates(
                 if nt_b is not None:
                     _emit("ast_dual_builtin_swap", 2.15 + bonus, ln, nt_b)
 
+            # `hasattr(obj, name)` -> `getattr(obj, name, None)` (handles descriptor/__reversed__ = None semantics)
+            if prio == 0 and node.func.id == "hasattr" and len(node.args) == 2 and not node.keywords:
+                def _hasattr_to_getattr_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                    n.func.id = "getattr"
+                    n.args.append(ast.Constant(value=None))
+                    return n
+                nt_hg = _clone_replace(nidx, _hasattr_to_getattr_none)
+                if nt_hg is not None:
+                    _emit("ast_hasattr_to_getattr_none", 1.66 + bonus, ln, nt_hg)
+
         # Phase AE1: BugProbe (SCAM '26, arXiv:2609.17844) adjacent positional arg swap
         # + TSSB-3M (arXiv:2201.12046) boolean keyword flip & optional keyword drop (0 templates!)
         if isinstance(node, ast.Call):
@@ -6780,7 +6938,7 @@ def generate_structural_ast_candidates(
                 if trs.done:
                     _emit("ast_subscript_to_get", 1.6 + bonus, ln, nt_g)
 
-        # Unary `not` toggle on conditional tests (`if x:` <-> `if not x:`, `x if c else y`)
+        # Unary `not` toggle & truthiness-to-identity narrowing (`if x:` -> `if x is not None:`, `if not x:` -> `if x is None:`)
         if isinstance(node, (ast.If, ast.While, ast.IfExp)):
             def _toggle_not(n: ast.AST) -> Optional[ast.AST]:
                 assert isinstance(n, (ast.If, ast.While, ast.IfExp))
@@ -6792,6 +6950,35 @@ def generate_structural_ast_candidates(
             nt_u = _clone_replace(nidx, _toggle_not)
             if nt_u is not None:
                 _emit("ast_toggle_test_not", 1.75 + bonus, ln, nt_u)
+
+            if isinstance(node.test, (ast.Name, ast.Attribute, ast.Subscript)):
+                def _truthy_to_is_not_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.If, ast.While, ast.IfExp))
+                    n.test = ast.Compare(
+                        left=copy.deepcopy(n.test),
+                        ops=[ast.IsNot()],
+                        comparators=[ast.Constant(value=None)],
+                    )
+                    return n
+                nt_tn = _clone_replace(nidx, _truthy_to_is_not_none)
+                if nt_tn is not None:
+                    _emit("ast_truthy_to_is_not_none", 2.08 + bonus, ln, nt_tn)
+            elif (
+                isinstance(node.test, ast.UnaryOp)
+                and isinstance(node.test.op, ast.Not)
+                and isinstance(node.test.operand, (ast.Name, ast.Attribute, ast.Subscript))
+            ):
+                def _falsy_to_is_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.If, ast.While, ast.IfExp)) and isinstance(n.test, ast.UnaryOp)
+                    n.test = ast.Compare(
+                        left=copy.deepcopy(n.test.operand),
+                        ops=[ast.Is()],
+                        comparators=[ast.Constant(value=None)],
+                    )
+                    return n
+                nt_fn = _clone_replace(nidx, _falsy_to_is_none)
+                if nt_fn is not None:
+                    _emit("ast_falsy_to_is_none", 2.06 + bonus, ln, nt_fn)
 
         # Optional anti-unified shape-changing rewrite rules (`structural_rewrite_induction_v1`)
         if nidx == 0 and structural_rules and len(out) < max_candidates:
@@ -6851,6 +7038,17 @@ def generate_structural_ast_candidates(
                 if nt is not None:
                     _emit("ast_binop_swap", 1.8 + bonus, ln, nt)
 
+        # Higher-order predicate argument swap (`takewhile(bool, it)` <-> `takewhile(len, it)`, `filter(bool, it)`)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in ("bool", "len"):
+            alt_pred = "len" if node.id == "bool" else "bool"
+            def _swap_pred_ref(n: ast.AST, ap: str = alt_pred) -> Optional[ast.AST]:
+                assert isinstance(n, ast.Name)
+                n.id = ap
+                return n
+            nt_pr_fn = _clone_replace(nidx, _swap_pred_ref)
+            if nt_pr_fn is not None:
+                _emit("ast_pred_fn_swap", 1.92 + bonus, ln, nt_pr_fn)
+
         if isinstance(node, ast.BoolOp):
             alt_b = ast.Or if isinstance(node.op, ast.And) else ast.And
             def _swap_bool(n: ast.AST, ab: Any = alt_b) -> Optional[ast.AST]:
@@ -6860,6 +7058,40 @@ def generate_structural_ast_candidates(
             nt = _clone_replace(nidx, _swap_bool)
             if nt is not None:
                 _emit("ast_boolop_swap", 1.7 + bonus, ln, nt)
+            # Falsy-zero/empty coalescing fix: `a or b` -> `a if a is not None else b`
+            if (
+                isinstance(node.op, ast.Or)
+                and len(node.values) == 2
+                and isinstance(node.values[0], (ast.Name, ast.Attribute, ast.Subscript))
+            ):
+                t_ln_or, t_col_or = ln, node.col_offset
+                dup_or = copy.deepcopy(tree)
+                class _OrToIfNone(ast.NodeTransformer):
+                    done = False
+                    def visit_BoolOp(self, b: ast.BoolOp) -> ast.AST:
+                        if (
+                            not self.done
+                            and b.lineno == t_ln_or
+                            and b.col_offset == t_col_or
+                            and isinstance(b.op, ast.Or)
+                            and len(b.values) == 2
+                        ):
+                            self.done = True
+                            lhs = copy.deepcopy(b.values[0])
+                            return ast.IfExp(
+                                test=ast.Compare(
+                                    left=copy.deepcopy(lhs),
+                                    ops=[ast.IsNot()],
+                                    comparators=[ast.Constant(value=None)],
+                                ),
+                                body=lhs,
+                                orelse=copy.deepcopy(b.values[1]),
+                            )
+                        return self.generic_visit(b)
+                tr_or = _OrToIfNone()
+                nt_or = tr_or.visit(dup_or)
+                if tr_or.done:
+                    _emit("ast_or_to_if_not_none", 2.02 + bonus, ln, nt_or)
             # General boolean clause dropping (`a or b or c` -> drop one branch)
             if len(node.values) >= 2:
                 for drop_i in range(len(node.values)):
@@ -6937,6 +7169,25 @@ def generate_structural_ast_candidates(
                 nt = _clone_replace(nidx, _swap_re)
                 if nt is not None:
                     _emit(rtag, 2.05 + bonus, ln, nt)
+
+        # Generalised regex-literal mutation: the same character/bracket-aware mutator applied to
+        # ANY regex-shaped string literal at the fault line (assignments, tuples, arg lists), not
+        # only to `re.<fn>(...)` calls. This is the shape of the most common 1-line OSS security fix
+        # (`$` -> `\Z` trailing-newline bypass) that the call-scoped branch could not reach.
+        if (
+            prio == 0
+            and isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and _looks_like_regex(node.value)
+        ):
+            for rtag, rpat in _generate_regex_literal_mutations(node.value)[:6]:
+                def _swap_str_lit(nt_node: ast.AST, rp: str = rpat) -> Optional[ast.AST]:
+                    assert isinstance(nt_node, ast.Constant)
+                    nt_node.value = rp
+                    return nt_node
+                nt_s = _clone_replace(nidx, _swap_str_lit)
+                if nt_s is not None:
+                    _emit(f"ast_{rtag}", 1.92 + bonus, ln, nt_s)
 
         # Idiomatic general Python AST transforms:
         #   1) `cast(T, expr)` -> `expr`
@@ -12472,9 +12723,6 @@ def adjudicate_plausible_patches(
         "surviving_patches": surviving,
         "weights": 0,
     }
-
-
-
 
 
 

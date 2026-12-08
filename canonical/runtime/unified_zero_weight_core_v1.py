@@ -1675,6 +1675,96 @@ def solve_math_prose(text: str) -> Any:
     return solve_math_prose_v2(text)
 
 
+def _attr_call_names(pat: str) -> List[str]:
+    """Extract attribute/method identifiers referenced after a dot in a pattern string.
+
+    `__BRAIN_HOLE_0__.rstrip` -> `["rstrip"]`. Pure string scan (0 `re.*`).
+    """
+    out: List[str] = []
+    i = 0
+    n = len(pat)
+    while i < n:
+        if pat[i] == ".":
+            j = i + 1
+            while j < n and (pat[j].isalnum() or pat[j] == "_"):
+                j += 1
+            name = pat[i + 1:j]
+            if name and not name.isdigit() and name not in out:
+                out.append(name)
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def dual_method_prefs_from_skill_store(store: Any) -> Dict[str, List[str]]:
+    """Derive `{removed_method: [preferred_added_method, ...]}` from verified skill swaps.
+
+    Reads alpha-canonical AST skills whose `before_pattern`/`after_pattern` differ by
+    exactly one attribute call (e.g. `.rstrip` -> `.lstrip`), so heldout repairs that
+    must pick among `strip`/`lstrip`/`rstrip` duals prefer the method the store proved.
+    """
+    prefs: Dict[str, List[str]] = {}
+    if not isinstance(store, dict):
+        return prefs
+    skills = store.get("skills")
+    if isinstance(skills, dict):
+        items = list(skills.values())
+    elif isinstance(skills, (list, tuple)):
+        items = list(skills)
+    else:
+        items = []
+    for sk in items:
+        if not isinstance(sk, dict):
+            continue
+        if str(sk.get("status", "")).startswith(("REFUTED", "REJECTED")):
+            continue
+        before = str(sk.get("before_pattern") or "")
+        after = str(sk.get("after_pattern") or "")
+        if not before or not after or before == after:
+            continue
+        bnames = _attr_call_names(before)
+        anames = _attr_call_names(after)
+        removed = [m for m in bnames if m not in anames]
+        added = [m for m in anames if m not in bnames]
+        if len(removed) != 1 or len(added) != 1:
+            continue
+        bucket = prefs.setdefault(removed[0], [])
+        if added[0] not in bucket:
+            bucket.append(added[0])
+    return prefs
+
+
+def _preferred_method_hits(cand_src: str, orig_src: str, prefs: Dict[str, List[str]]) -> Tuple[bool, bool]:
+    """Return `(preferred_added, sibling_added)` for a candidate source vs original."""
+    preferred: List[str] = []
+    for tos in prefs.values():
+        for m in tos:
+            if m not in preferred:
+                preferred.append(m)
+    if not preferred:
+        return (False, False)
+    added_here = [
+        m for m in preferred
+        if cand_src.count(f".{m}(") > orig_src.count(f".{m}(")
+    ]
+    if added_here:
+        return (True, False)
+    # Did the candidate add a *sibling* of a preferred method (same rename family)?
+    all_methods: List[str] = []
+    for from_m, tos in prefs.items():
+        for m in [from_m, *tos]:
+            if m not in all_methods:
+                all_methods.append(m)
+    for fam in all_methods:
+        if cand_src.count(f".{fam}(") <= orig_src.count(f".{fam}("):
+            continue
+        for p in preferred:
+            if fam != p and (fam[-3:] == p[-3:] or fam[:3] == p[:3]):
+                return (False, True)
+    return (False, False)
+
+
 class UnifiedZeroWeightCoreV1:
     """Single entry point fusing zero-weight symbolic engines, E-Stitch, JitRL, and CoW verify.
 
@@ -4280,7 +4370,7 @@ class UnifiedZeroWeightCoreV1:
         repo_path: str | Path,
         test_targets: Sequence[str],
         *,
-        engine: str = "legacy",
+        engine: str = "zero_weight",
         apply: bool = False,
         enable_counterfactual_fallback: bool = True,
         **kwargs: Any,
@@ -4384,10 +4474,13 @@ class UnifiedZeroWeightCoreV1:
             except Exception:
                 sem_impact_meta = None
 
+            _dm_prefs = dual_method_prefs_from_skill_store(getattr(self, "swe_skill_store", None))
+
             class _JitRLAdapter:
                 def __init__(self, ranker: Any, ctx: str, hits: List[Dict[str, Any]], ahits: List[Dict[str, Any]]) -> None:
                     self._r = ranker
                     self._ctx = ctx
+                    self.dual_method_prefs = dict(_dm_prefs)
                     self._boost_ops = {
                         h["payload"].get("repair_mode")
                         for h in hits
@@ -4446,6 +4539,69 @@ class UnifiedZeroWeightCoreV1:
                                         "status": "repaired",
                                         "patched_file": rel,
                                         "repair_mode": "structural_rewrite_induction",
+                                        "patched_source": cand_src,
+                                        "candidates_tried": rep_out.get("candidates_tried", 0) + 1,
+                                        "elapsed_ms": rep_out.get("elapsed_ms", 0.0),
+                                    }
+                                    break
+                            if rep_out.get("status") == "repaired":
+                                break
+                    except Exception:
+                        pass
+
+                # 3a0a. Alpha-canonical Refazer/Getafix skill store (`instant_swe_skill_store_v1`, 0 re.)
+                if rep_out.get("status") == "no_patch_found" and getattr(self, "swe_skill_store", None) and self.swe_skill_store.get("skills"):
+                    try:
+                        from canonical.runtime import instant_swe_skill_store_v1 as _iss
+
+                        for rel in ranked_cands[:3]:
+                            rsrc = ordered_files[rel]
+                            try:
+                                rtree = ast.parse(rsrc)
+                            except SyntaxError:
+                                continue
+                            # Block-level skills first (`blk`), then single-node `stmt`/`expr` skills
+                            skill_cands: List[Tuple[str, str]] = []
+                            for bp in _iss.propose_block_skills(self.swe_skill_store, rtree)[:6]:
+                                bcode = bp.get("patched_source") or bp.get("code")
+                                if isinstance(bcode, str) and bcode != rsrc:
+                                    skill_cands.append((str(bp.get("skill_id", "blk")), bcode))
+                            rnodes = list(ast.walk(rtree))
+                            for n_ord, nd in enumerate(rnodes):
+                                if len(skill_cands) >= 12:
+                                    break
+                                pos = "stmt" if isinstance(nd, ast.stmt) else ("expr" if isinstance(nd, ast.expr) else "")
+                                if not pos:
+                                    continue
+                                if getattr(nd, "ctx", None) is not None and not isinstance(nd.ctx, ast.Load):
+                                    continue
+                                for sp in _iss.propose_from_skills(self.swe_skill_store, nd, ast_position=pos)[:2]:
+                                    rep_nd = sp["node"]
+                                    dup_t = copy.deepcopy(rtree)
+                                    tgt_nd = list(ast.walk(dup_t))[n_ord]
+
+                                    class _SkillSub(ast.NodeTransformer):
+                                        def visit(self, cur_n: ast.AST) -> Any:
+                                            if cur_n is tgt_nd:
+                                                return copy.deepcopy(rep_nd)
+                                            return self.generic_visit(cur_n)
+
+                                    patched_t = _SkillSub().visit(dup_t)
+                                    ast.fix_missing_locations(patched_t)
+                                    pcode = ast.unparse(patched_t) + "\n"
+                                    if pcode != rsrc:
+                                        skill_cands.append((str(sp.get("skill_id", "skill")), pcode))
+                            for sid, cand_src in skill_cands[:12]:
+                                check_files = dict(ordered_files)
+                                check_files[rel] = cand_src
+                                chk = self.futamura.closed_loop_multifile_swe_repair(
+                                    check_files, expanded_tests, max_candidates_per_file=1
+                                )
+                                if chk.get("status") == "already_passing":
+                                    rep_out = {
+                                        "status": "repaired",
+                                        "patched_file": rel,
+                                        "repair_mode": f"instant_swe_skill:{sid}",
                                         "patched_source": cand_src,
                                         "candidates_tried": rep_out.get("candidates_tried", 0) + 1,
                                         "elapsed_ms": rep_out.get("elapsed_ms", 0.0),
@@ -7922,6 +8078,8 @@ class UnifiedFutamuraAccelerationBridge:
     _MANPAGE_STOPWORDS = frozenset({
         "a", "an", "the", "to", "and", "or", "of", "on", "for", "it", "its", "in",
         "is", "are", "this", "that", "with", "as", "by", "be", "from", "at", "into",
+        "usage", "option", "options", "target", "targets", "help", "report", "bugs",
+        "directory", "date", "file", "files", "default", "see", "print", "show",
     })
 
     @staticmethod
@@ -7982,8 +8140,11 @@ class UnifiedFutamuraAccelerationBridge:
                 if nxt and nxt[0].isalpha() and nxt not in stop and nxt not in pres:
                     pres.append(nxt)
             if cw in ("to", "will", "can") and i + 1 < nt:
-                nxt = "".join(c for c in low_toks[i + 1] if "a" <= c <= "z")
-                if len(nxt) >= 3 and nxt not in stop and nxt not in adds:
+                raw_nxt = low_toks[i + 1]
+                if any(ch in raw_nxt for ch in ("@", "<", ">", "/", ":")):
+                    continue
+                nxt = "".join(c for c in raw_nxt if "a" <= c <= "z")
+                if 3 <= len(nxt) <= 20 and nxt not in stop and nxt not in adds:
                     adds.append(nxt)
 
         summary = low.strip().splitlines()[0] if low.strip() else ""
@@ -9418,6 +9579,9 @@ class UnifiedFutamuraAccelerationBridge:
             prior = ASTInfiniGramPrior()
             # Index reasonable-size source set fast (also mines donor guards from large files!)
             prior.index_python_sources([src for fn, src in files.items() if fn.endswith(".py")])
+        dual_method_prefs: Dict[str, List[str]] = (
+            dict(getattr(jitrl, "dual_method_prefs", None) or {}) if jitrl is not None else {}
+        )
 
         def _mod_names() -> List[str]:
             names: List[str] = []
@@ -9515,13 +9679,24 @@ class UnifiedFutamuraAccelerationBridge:
 
             # Package-aware Ochiai + traceback localization across ALL .py files!
             py_files = [fn for fn in files if fn.endswith(".py")]
+            py_rank = {fn: idx for idx, fn in enumerate(py_files)}
             loc = localize_package_ochiai(root, py_files, test_cases, top_k=24)
             faults_by_file: Dict[str, List[int]] = {}
+            max_score_by_file: Dict[str, float] = {}
             for site in loc.get("ranked_sites", ()):
-                faults_by_file.setdefault(site["file"], []).append(int(site["line"]))
+                f_nm = site["file"]
+                faults_by_file.setdefault(f_nm, []).append(int(site["line"]))
+                sc_v = float(site.get("score", 0.0) or 0.0)
+                if sc_v > max_score_by_file.get(f_nm, -1.0):
+                    max_score_by_file[f_nm] = sc_v
 
-            # Order files by highest suspiciousness first (un-traced small files afterward)
-            file_order = list(faults_by_file.keys()) + [
+            # Order files by highest Ochiai suspiciousness first, breaking ties by caller-supplied
+            # `files` dict order (e.g. CrossRepoDataFlowGraph deep-callee ranking in `repair_repository`!)
+            traced_files = sorted(
+                faults_by_file.keys(),
+                key=lambda fn: (-round(max_score_by_file.get(fn, 0.0), 6), py_rank.get(fn, 9999)),
+            )
+            file_order = traced_files + [
                 fn for fn in py_files if fn not in faults_by_file
             ]
 
@@ -9562,6 +9737,17 @@ class UnifiedFutamuraAccelerationBridge:
                 cands = generate_structural_ast_candidates(
                     orig_src, flines[:8], donor_prior=prior, max_candidates=max_candidates_per_file, scope_source=orig_src
                 )
+                if dual_method_prefs:
+                    _boosted_dm: List[Tuple[str, float, int, str]] = []
+                    for _op, _lg, _ln, _cs in cands:
+                        if _op == "ast_dual_method_swap":
+                            _pref_hit, _sib_hit = _preferred_method_hits(_cs, orig_src, dual_method_prefs)
+                            if _pref_hit:
+                                _lg += 0.4
+                            elif _sib_hit:
+                                _lg -= 0.2
+                        _boosted_dm.append((_op, _lg, _ln, _cs))
+                    cands = _boosted_dm
                 if jitrl is not None:
                     cands = [
                         (op, logit, ln, src)
@@ -9647,12 +9833,15 @@ class UnifiedFutamuraAccelerationBridge:
                         neighbor_rejected += 1
                     if ok:
                         first_fn = sorted(_pdict.keys())[0]
+                        # Cross-file coordination is the same logical repair as Stage 2 composition:
+                        # report the unified `coordinated_2file:` prefix, keeping the mechanism suffix.
+                        _mode = _slbl if len(_pdict) < 2 or _slbl.startswith("coordinated_2file:") else f"coordinated_2file:{_slbl}"
                         return {
                             "status": "repaired",
                             "patched_file": first_fn,
                             "patched_files": _pdict,
                             "sibling_sites": _shits,
-                            "repair_mode": _slbl,
+                            "repair_mode": _mode,
                             "candidates_tried": tried,
                             "neighbor_rejected": neighbor_rejected,
                             "localized_sites": len(loc.get("ranked_sites", ())),
@@ -10043,3 +10232,4 @@ _attach_p56_disjoint_methods()
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

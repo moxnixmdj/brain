@@ -346,10 +346,23 @@ def _wrap_single_line_for_ast(line: str) -> str:
         return f"def _f():\n    try:\n        pass\n    {s}\n        pass\n"
     if s.startswith("elif "):
         return f"def _f():\n    if True:\n        pass\n    {s}\n        pass\n"
-    if s.endswith(":") and not s.startswith(("def ", "class ")):
-        return f"def _f():\n    {s}\n        pass\n"
-    if s.startswith(("def ", "class ")) and s.endswith(":"):
+    if s.startswith(("or ", "and ")):
+        return f"_cond = True {s}\n"
+    if s.endswith(":") and not s.startswith(("def ", "class ", "async def ")):
+        # Distinguish dict `"KEY": val,` or param `x: T` from suite header (`if ...:`, `for ...:`, `while ...:`)
+        if s.startswith(("if ", "for ", "while ", "with ", "try:", "else:", "finally:", "match ", "case ", "async for ", "async with ")):
+            return f"def _f():\n    {s}\n        pass\n"
+    if s.startswith(("def ", "class ", "async def ")) and s.endswith(":"):
         return f"{s}\n    pass\n"
+    if s.endswith(","):
+        # Try dict entry `"k": v,` vs call/signature argument
+        try:
+            import ast as _ast_chk
+            cand_dict = f"_d = {{{s}}}\n"
+            _ast_chk.parse(cand_dict)
+            return cand_dict
+        except SyntaxError:
+            pass
     return s + "\n"
 
 

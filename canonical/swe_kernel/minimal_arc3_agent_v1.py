@@ -28,33 +28,39 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
-from canonical.swe_kernel.causal_twin_solvers_v1 import (
-    try_articulated_kinematic_arm_twin_solve,
-    try_bounded_fluid_tank_twin_solve,
-    try_buoyant_block_shaft_twin_solve,
-    try_centroid_anchor_twin_solve,
-    try_coupled_sprite_rendezvous_twin_solve,
-    try_fluid_circuit_splitter_twin_solve,
-    try_halfplane_stencil_painting_twin_solve,
-    try_hierarchical_palette_slot_twin_solve,
-    try_key_glyph_lock_maze_twin_solve,
-    try_kinetic_kick_piston_twin_solve,
-    try_magnetic_carry_coop_twin_solve,
-    try_merge_predator_portal_twin_solve,
-    try_mirror_shape_alignment_twin_solve,
-    try_multi_crosshair_setcover_twin_solve,
-    try_panel_bridge_mechanism_twin_solve,
-    try_peg_ferry_solitaire_twin_solve,
-    try_permutation_group_twin_solve,
-    try_polyomino_port_docking_twin_solve,
-    try_prismatic_kinematic_tree_twin_solve,
-    try_programmable_instruction_bar_twin_solve,
-    try_rail_graph_stealth_twin_solve,
-    try_rune_tablet_maze_twin_solve,
-    try_skewer_assembly_twin_solve,
-    try_timeloop_ghost_coop_twin_solve,
-    try_visual_lookup_decoder_twin_solve,
-)
+def _load_causal_twin_solvers() -> dict[str, Callable[..., Any]]:
+    from canonical.swe_kernel import causal_twin_solvers_v1 as _cts
+
+    return {
+        name: getattr(_cts, name)
+        for name in (
+            "try_articulated_kinematic_arm_twin_solve",
+            "try_bounded_fluid_tank_twin_solve",
+            "try_buoyant_block_shaft_twin_solve",
+            "try_centroid_anchor_twin_solve",
+            "try_coupled_sprite_rendezvous_twin_solve",
+            "try_fluid_circuit_splitter_twin_solve",
+            "try_halfplane_stencil_painting_twin_solve",
+            "try_hierarchical_palette_slot_twin_solve",
+            "try_key_glyph_lock_maze_twin_solve",
+            "try_kinetic_kick_piston_twin_solve",
+            "try_magnetic_carry_coop_twin_solve",
+            "try_merge_predator_portal_twin_solve",
+            "try_mirror_shape_alignment_twin_solve",
+            "try_multi_crosshair_setcover_twin_solve",
+            "try_panel_bridge_mechanism_twin_solve",
+            "try_peg_ferry_solitaire_twin_solve",
+            "try_permutation_group_twin_solve",
+            "try_polyomino_port_docking_twin_solve",
+            "try_prismatic_kinematic_tree_twin_solve",
+            "try_programmable_instruction_bar_twin_solve",
+            "try_rail_graph_stealth_twin_solve",
+            "try_rune_tablet_maze_twin_solve",
+            "try_skewer_assembly_twin_solve",
+            "try_timeloop_ghost_coop_twin_solve",
+            "try_visual_lookup_decoder_twin_solve",
+        )
+    }
 
 SCHEMA = "BRAIN_MINIMAL_ARC3_AGENT_V3"
 
@@ -1707,15 +1713,16 @@ class MinimalArc3Agent:
 
             # Public-suite symbolic twins (T1-T8): strictly quarantined behind allow_known_game_twins=True
             if self.allow_known_game_twins:
+                _twins = _load_causal_twin_solvers()
                 for twin_fn in (
-                    try_merge_predator_portal_twin_solve,
-                    try_centroid_anchor_twin_solve,
-                    try_programmable_instruction_bar_twin_solve,
-                    try_hierarchical_palette_slot_twin_solve,
-                    try_prismatic_kinematic_tree_twin_solve,
-                    try_permutation_group_twin_solve,
-                    try_articulated_kinematic_arm_twin_solve,
-                    try_bounded_fluid_tank_twin_solve,
+                    _twins["try_merge_predator_portal_twin_solve"],
+                    _twins["try_centroid_anchor_twin_solve"],
+                    _twins["try_programmable_instruction_bar_twin_solve"],
+                    _twins["try_hierarchical_palette_slot_twin_solve"],
+                    _twins["try_prismatic_kinematic_tree_twin_solve"],
+                    _twins["try_permutation_group_twin_solve"],
+                    _twins["try_articulated_kinematic_arm_twin_solve"],
+                    _twins["try_bounded_fluid_tank_twin_solve"],
                 ):
                     if lvl > start_level or st_name == "WIN" or actions_used >= budget:
                         break
@@ -1775,24 +1782,25 @@ class MinimalArc3Agent:
 
         # Public-suite directional symbolic twins (T9-T24): strictly quarantined behind allow_known_game_twins=True
         if self.allow_known_game_twins and has_move_lvl and st_name != "WIN" and lvl == start_level:
+            _twins_dir = _load_causal_twin_solvers()
             for twin_fn in (
-                try_buoyant_block_shaft_twin_solve,
-                try_rune_tablet_maze_twin_solve,
-                try_panel_bridge_mechanism_twin_solve,
-                try_fluid_circuit_splitter_twin_solve,
-                try_skewer_assembly_twin_solve,
-                try_kinetic_kick_piston_twin_solve,
-                try_magnetic_carry_coop_twin_solve,
-                try_peg_ferry_solitaire_twin_solve,
-                try_rail_graph_stealth_twin_solve,
-                try_key_glyph_lock_maze_twin_solve,
-                try_polyomino_port_docking_twin_solve,
-                try_halfplane_stencil_painting_twin_solve,
-                try_timeloop_ghost_coop_twin_solve,
-                try_visual_lookup_decoder_twin_solve,
-                try_multi_crosshair_setcover_twin_solve,
-                try_coupled_sprite_rendezvous_twin_solve,
-                try_mirror_shape_alignment_twin_solve,
+                _twins_dir["try_buoyant_block_shaft_twin_solve"],
+                _twins_dir["try_rune_tablet_maze_twin_solve"],
+                _twins_dir["try_panel_bridge_mechanism_twin_solve"],
+                _twins_dir["try_fluid_circuit_splitter_twin_solve"],
+                _twins_dir["try_skewer_assembly_twin_solve"],
+                _twins_dir["try_kinetic_kick_piston_twin_solve"],
+                _twins_dir["try_magnetic_carry_coop_twin_solve"],
+                _twins_dir["try_peg_ferry_solitaire_twin_solve"],
+                _twins_dir["try_rail_graph_stealth_twin_solve"],
+                _twins_dir["try_key_glyph_lock_maze_twin_solve"],
+                _twins_dir["try_polyomino_port_docking_twin_solve"],
+                _twins_dir["try_halfplane_stencil_painting_twin_solve"],
+                _twins_dir["try_timeloop_ghost_coop_twin_solve"],
+                _twins_dir["try_visual_lookup_decoder_twin_solve"],
+                _twins_dir["try_multi_crosshair_setcover_twin_solve"],
+                _twins_dir["try_coupled_sprite_rendezvous_twin_solve"],
+                _twins_dir["try_mirror_shape_alignment_twin_solve"],
             ):
                 if lvl > start_level or st_name == "WIN" or actions_used >= budget:
                     break

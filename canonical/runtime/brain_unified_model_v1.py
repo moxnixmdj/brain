@@ -2703,28 +2703,47 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
                 goal,
                 self.unified_inverted_flywheel().solve_universal(goal, inputs=inputs),
             )
+        if requested == "EPISTEMIC" and "harbor_task" in inputs:
+            # The Harbor transport asks for a proposal, not workspace effects.
+            # Never route a malformed cycle to the ordinary workspace solver.
+            from canonical.swe_kernel.harbor_epistemic_controller_v1 import (
+                is_harbor_epistemic_envelope, solve_harbor_cycle,
+            )
+            if is_harbor_epistemic_envelope(inputs):
+                return solve_harbor_cycle(goal, inputs=inputs, model_digest=self.digest)
+            return self._failure(goal, "INVALID_HARBOR_CYCLE_ENVELOPE")
+
         if requested == "EPISTEMIC":
-            # Two kernels answer mode="EPISTEMIC": the Universal Epistemic Kernel this branch
-            # added, and the workspace-COW solver that main added in #7074.  Which one runs is
-            # decided by the call shape, not by a preference -- no shape is claimed by both, so
-            # neither side's contract is quietly overwritten:
-            #   * inputs naming a UEK channel (workspace, web/db/dom/gui/tomography/...) -> UEK,
-            #     even when cwd is also set, because explicit inputs outrank an ambient cwd;
-            #   * a bare cwd, or the COW keys (workspace_dir, repo_dir, store, pytest_targets,
-            #     suspect_files) -> the workspace-COW solver, which is what main's tests pin;
-            #   * neither -> UEK, which fails closed with EPISTEMIC_WORKSPACE_REQUIRED__FAIL_CLOSED.
-            _cow_keys = {"workspace_dir", "repo_dir", "store", "pytest_targets", "suspect_files"}
-            _uek_keys = {
-                "workspace", "memory", "memory_path", "governed_memory", "dom_nodes", "gui_env",
-                "web_url", "source_url", "target_url", "api_url", "graphql_url", "db_path",
-                "tomography_env", "self_play_tasks", "cow_speculative_actions", "cow_executor",
-                "cow_residual", "petri_net_spec", "skill_store", "goal_targets", "postcondition_fn",
-                "verifier", "field_values", "knowledge_source", "python_exe", "allow_web",
+            # Specialized epistemic problem dispatchers (mealy_oracle, version_space_traces, etc.)
+            _portfolio_problem_keys = {
+                "mealy_oracle", "version_space_traces", "interface_action_problem",
+                "unknown_environment_problem", "one_shot_sufficiency_problem",
+                "proved_skill_composition_problem", "meaning_ir_presieve_problem",
+                "uncheatable_audit_problem", "hypothesis_vocabulary_problem",
+                "taught_edit_problem",
             }
-            if not _uek_keys.intersection(inputs or {}):
-                if cwd is not None or _cow_keys.intersection(inputs or {}):
-                    return self._solve_via_epistemic_workspace_cow(goal, inputs=inputs, cwd=cwd)
-            return self._solve_via_universal_epistemic_kernel(goal, inputs=inputs, cwd=cwd)
+            if not _portfolio_problem_keys.intersection(inputs or {}):
+                # Two kernels answer mode="EPISTEMIC": the Universal Epistemic Kernel this branch
+                # added, and the workspace-COW solver that main added in #7074.  Which one runs is
+                # decided by the call shape, not by a preference -- no shape is claimed by both, so
+                # neither side's contract is quietly overwritten:
+                #   * inputs naming a UEK channel (workspace, web/db/dom/gui/tomography/...) -> UEK,
+                #     even when cwd is also set, because explicit inputs outrank an ambient cwd;
+                #   * a bare cwd, or the COW keys (workspace_dir, repo_dir, store, pytest_targets,
+                #     suspect_files) -> the workspace-COW solver, which is what main's tests pin;
+                #   * neither -> UEK, which fails closed with EPISTEMIC_WORKSPACE_REQUIRED__FAIL_CLOSED.
+                _cow_keys = {"workspace_dir", "repo_dir", "store", "pytest_targets", "suspect_files"}
+                _uek_keys = {
+                    "workspace", "memory", "memory_path", "governed_memory", "dom_nodes", "gui_env",
+                    "web_url", "source_url", "target_url", "api_url", "graphql_url", "db_path",
+                    "tomography_env", "self_play_tasks", "cow_speculative_actions", "cow_executor",
+                    "cow_residual", "petri_net_spec", "skill_store", "goal_targets", "postcondition_fn",
+                    "verifier", "field_values", "knowledge_source", "python_exe", "allow_web",
+                }
+                if not _uek_keys.intersection(inputs or {}):
+                    if cwd is not None or _cow_keys.intersection(inputs or {}):
+                        return self._solve_via_epistemic_workspace_cow(goal, inputs=inputs, cwd=cwd)
+                return self._solve_via_universal_epistemic_kernel(goal, inputs=inputs, cwd=cwd)
 
         # Unified Hidden-Arsenal fast rungs (addressable via explicit mode or AUTO structured inputs)
         if requested == "CHECKABILITY" or (requested == "AUTO" and "checkability_workspace" in inputs):

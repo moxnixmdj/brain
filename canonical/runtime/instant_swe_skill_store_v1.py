@@ -845,6 +845,10 @@ def propose_from_skills(
 
     target_mode = "expr" if isinstance(target_node, ast.expr) else "stmt"
     proposals: list[dict[str, Any]] = []
+    # Degenerate whole-expression hole patterns (`__BRAIN_HOLE_0__`) unify with EVERY
+    # expression node, so they are the least specific proposals: kept (they transfer
+    # real `X` -> `X is not None` style rewrites) but demoted behind anchored skills.
+    loose: list[dict[str, Any]] = []
     seen_code: set[str] = set()
 
     ordered_skills = sorted(
@@ -878,6 +882,14 @@ def propose_from_skills(
         except (SyntaxError, SkillStoreError):
             continue
 
+        # Context-anchoring (Getafix/FlexiRepair): a degenerate bare-hole `expr` pattern
+        # matches EVERY expression node in the file unless narrowed by non-empty
+        # `required_hole_traits` on that hole. Unanchored matches are demoted, not dropped.
+        root_hole = _is_hole_name(b_pat) if target_mode == "expr" else None
+        degenerate = bool(root_hole) and not (skill.get("required_hole_traits") or {}).get(root_hole or "", ())
+        if degenerate and len(loose) >= 4:
+            continue
+
         env: dict[str, ast.AST] = {}
         if not _unify_ast(b_pat, target_node, env):
             continue
@@ -905,14 +917,16 @@ def propose_from_skills(
         if inst_code == ast.unparse(target_node) or inst_code in seen_code:
             continue
         seen_code.add(inst_code)
-        proposals.append({
+        record = {
             "skill_id": skill["skill_id"],
             "node": inst,
             "code": inst_code,
             "bound_holes": {k: ast.unparse(v) for k, v in env.items()},
             "bound_traits": bound_traits,
-        })
-    return proposals
+            "specificity": "loose" if degenerate else "anchored",
+        }
+        (loose if degenerate else proposals).append(record)
+    return proposals + loose
 
 
 def refute_skill(
