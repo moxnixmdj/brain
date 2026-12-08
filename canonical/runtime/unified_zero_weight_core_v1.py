@@ -9917,7 +9917,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "corpus_size": rep.corpus_size,
             "node_compression_ratio": rep.node_compression_ratio,
             "depth_collapse_k": rep.depth_collapse_k,
-            "raw_ast_compression_ratio": rep.raw_ast_compression_ratio,
+            "raw_ast_compression_ratio": rep.raw_ast_node_compression_ratio,
             "raw_ast_depth_collapse_k": rep.raw_ast_depth_collapse_k,
             "mdl_compression_ratio": rep.mdl_compression_ratio,
             "macros_learned": len(rep.macros_learned),

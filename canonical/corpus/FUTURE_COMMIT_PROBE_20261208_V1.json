@@ -1,0 +1,105 @@
+{
+  "schema": "FUTURE_COMMIT_PROBE_V1",
+  "measured_at_utc": "2026-12-08T23:42:39Z",
+  "since": "2026-06-01",
+  "max_candidates": 400,
+  "metric": "exact_normalised_ast_candidate_recall (lower bound on repair, NOT a benchmark score)",
+  "external_official": false,
+  "neural_weights": 0,
+  "spend_usd": 0.0,
+  "repos": [
+    {
+      "repo": "mi",
+      "head": "f661ed5adece",
+      "since": "2026-06-01",
+      "commits_scanned": 80,
+      "total": 23,
+      "parseable": 19,
+      "exact_ast_hits": 1,
+      "rate_all": 0.0435,
+      "rate_parseable": 0.0526,
+      "elapsed_ms": 10.0,
+      "matched": [
+        {
+          "sha": "2b8d5cddce4e",
+          "repo": "mi",
+          "op": "ast_subscript_to_get",
+          "old": "if self._cache[value]:",
+          "new": "if self._cache.get(value):"
+        }
+      ]
+    },
+    {
+      "repo": "boltons",
+      "head": "d31d821d56c8",
+      "since": "2026-06-01",
+      "commits_scanned": 93,
+      "total": 73,
+      "parseable": 63,
+      "exact_ast_hits": 2,
+      "rate_all": 0.0274,
+      "rate_parseable": 0.0317,
+      "elapsed_ms": 34.8,
+      "matched": [
+        {
+          "sha": "40fffc5ba0a8",
+          "repo": "boltons",
+          "op": "ast_augassign_grammar_swap",
+          "old": "self._excluded |= inc",
+          "new": "self._excluded ^= inc"
+        },
+        {
+          "sha": "f1034b07ddf7",
+          "repo": "boltons",
+          "op": "ast_binop_swap",
+          "old": "rel_seek = 1.0 - rel_seek",
+          "new": "rel_seek = 1.0 + rel_seek"
+        }
+      ]
+    },
+    {
+      "repo": "toolz",
+      "head": "451af60dec59",
+      "since": "2026-06-01",
+      "commits_scanned": 6,
+      "total": 1,
+      "parseable": 1,
+      "exact_ast_hits": 0,
+      "rate_all": 0.0,
+      "rate_parseable": 0.0,
+      "elapsed_ms": 1.9,
+      "matched": []
+    },
+    {
+      "repo": "pyparsing",
+      "head": "2b41a32f2e9a",
+      "since": "2026-06-01",
+      "commits_scanned": 41,
+      "total": 35,
+      "parseable": 24,
+      "exact_ast_hits": 0,
+      "rate_all": 0.0,
+      "rate_parseable": 0.0,
+      "elapsed_ms": 6.0,
+      "matched": []
+    },
+    {
+      "repo": "humanize",
+      "head": "8faaddc54607",
+      "since": "2026-06-01",
+      "commits_scanned": 35,
+      "total": 14,
+      "parseable": 9,
+      "exact_ast_hits": 0,
+      "rate_all": 0.0,
+      "rate_parseable": 0.0,
+      "elapsed_ms": 5.6,
+      "matched": []
+    }
+  ],
+  "aggregate": {
+    "tasks": 146,
+    "exact_ast_hits": 3,
+    "rate_all": 0.0205
+  }
+}
