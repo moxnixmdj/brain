@@ -33040,9 +33040,9 @@
   "extended_source_index_modules": 711,
   "federated_kernel_engines": 244,
   "harvested_admitted": 0,
-  "harvested_capabilities": 712,
+  "harvested_capabilities": 713,
   "harvested_contract_surfaces": 44,
-  "harvested_program_surfaces": 668,
+  "harvested_program_surfaces": 669,
   "knowledge_documents": 787,
   "promotion_callable": 31,
   "promotion_candidates": 849,
@@ -33050,13 +33050,13 @@
   "research_index_records": 7471,
   "routing_tokens": 4116,
   "skills": 18,
-  "source_index_entry_points": 581,
+  "source_index_entry_points": 582,
   "source_index_modules": 2365
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "4377fd54f49b18cb36060c35501a14cd5d5d1971dbbbc64237423d824668208b"
+  "value": "2b8732b9028ecfb3f07dfa5f88fe1bcaeb820a24a6332897377abfcd0aaa3613"
  },
  "engines": [
   {
@@ -36486,7 +36486,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "run",
     "source_path": "canonical/runtime/futamura_leapfrog_kernel_v1.py",
-    "source_sha256": "d20d8128f5a2635fc8429719bd01773b5223e5ab05219c114cdf12a95e67c953"
+    "source_sha256": "d9fe67734e301491d019fd14f10e55478a55f49f65a0f9d4e4481cbcb630f4a4"
    },
    "summary": "Algebraic DBSP bi-temporal Z-set memory + Kumiho AGM Supersedes/Depends_On transitive AnalyzeImpact + projectmem <10 us PreCommitFailureGate + SCoRE anytime-valid conformal e-value martingale risk controller.",
    "triggers": [
@@ -36522,7 +36522,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "run",
     "source_path": "canonical/runtime/futamura_leapfrog_kernel_v1.py",
-    "source_sha256": "d20d8128f5a2635fc8429719bd01773b5223e5ab05219c114cdf12a95e67c953"
+    "source_sha256": "d9fe67734e301491d019fd14f10e55478a55f49f65a0f9d4e4481cbcb630f4a4"
    },
    "summary": "Sub-ms Error-Aware L# + Lambda*_M symbolic Mealy instant learner with binary-split numeric guards plus 3-channel Hybrid Computer Use (CLI/File > AX/CDP > Visual) with <5 us Petri guard, OSWorld-Human loop-churn breaker, and PASTE speculative macro commit.",
    "triggers": [
@@ -36559,7 +36559,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "run",
     "source_path": "canonical/runtime/futamura_leapfrog_kernel_v1.py",
-    "source_sha256": "d20d8128f5a2635fc8429719bd01773b5223e5ab05219c114cdf12a95e67c953"
+    "source_sha256": "d9fe67734e301491d019fd14f10e55478a55f49f65a0f9d4e4481cbcb630f4a4"
    },
    "summary": "Futamura self-compiling 4-rung cascade (Rung 0 <100 us alpha-normalized AST rules -> Rung 1 byte-effect -> Rung 2 PEP-669/settrace Ochiai + byte-span AST splice + os.fork CoW + ddmin + mutation + SCoRE e-value -> optional Rung 3 proposer) compiling verified wins back to Rung 0 plus GrowLibm sleep compression.",
    "triggers": [
@@ -36596,7 +36596,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "run",
     "source_path": "canonical/runtime/futamura_leapfrog_kernel_v1.py",
-    "source_sha256": "d20d8128f5a2635fc8429719bd01773b5223e5ab05219c114cdf12a95e67c953"
+    "source_sha256": "d9fe67734e301491d019fd14f10e55478a55f49f65a0f9d4e4481cbcb630f4a4"
    },
    "summary": "Real OS kernel-confined 3-channel computer-use executor uniting os_isolation_v1 (CapEff=0) + HybridComputerUsePetriSupervisor + Ring-0 byte_effect_oracle_v1 verification + atomic CoW workspace rollback + PreCommitFailureGate.",
    "triggers": [
@@ -36631,7 +36631,7 @@
     "carrier_sha256": "426d6f925c303696e7bab9cc2f6c876e52f6c6186e8c9e632244a82d6720c220",
     "entrypoint": "run",
     "source_path": "canonical/runtime/futamura_leapfrog_kernel_v1.py",
-    "source_sha256": "d20d8128f5a2635fc8429719bd01773b5223e5ab05219c114cdf12a95e67c953"
+    "source_sha256": "d9fe67734e301491d019fd14f10e55478a55f49f65a0f9d4e4481cbcb630f4a4"
    },
    "summary": "Unified multi-file Python repository Futamura solver uniting Rung-0 compiled skills + stdlib_cow_test_runner_v1 os.fork CoW overlays + multi-file dynamic coverage + extended AST + 13-law residual wall closers + repo component Petri + Ring-0 ddmin/mutation/conformal gate + automatic Rung-0 compile-back.",
    "triggers": [
@@ -62848,7 +62848,7 @@
    "classification": "INTERNAL_HELPER",
    "executable_entry_point": false,
    "id": "ext_source:canonical/capabilities/internalized/causal_falsification/agent_replay_v1/agent_replay/types.py",
-   "imported_by_count": 55,
+   "imported_by_count": 56,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/capabilities/internalized/causal_falsification/agent_replay_v1/agent_replay/types.py",
    "sha256": "99c1af45663cde80493fe13923e04b5d369065c7537e67606634a35c5ee511d6",
@@ -93951,7 +93951,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "673ed8a4fcfb30a78cc993be28021a97d811a19d05ca531a8829c2cbb1a0f4b0",
+   "sha256": "64120f632fe9c3b30771d3556727a5e24432f80b1756b4c1c28d15d935921153",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "triggers": [
     "swe",
@@ -95747,7 +95747,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/futamura_leapfrog_kernel_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "d20d8128f5a2635fc8429719bd01773b5223e5ab05219c114cdf12a95e67c953",
+   "sha256": "d9fe67734e301491d019fd14f10e55478a55f49f65a0f9d4e4481cbcb630f4a4",
    "summary": "Futamura \"Compile Away the Frontier\" Unified Leapfrog Kernel (`K3 = 0`).",
    "triggers": [
     "futamura",
@@ -96540,7 +96540,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "ddeaebb1a45b6f3c56ad9b0990e12ba7afd2bc120f2c5dba838dd3259f9f1ef2",
+   "sha256": "e77bd1822a309c8af3e94ae2afe32d1991f0c984ec457c297a773ce880fbad6a",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -97908,6 +97908,28 @@
     "repairs",
     "version",
     "space"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": true,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
+   "id": "canonical.swe_kernel.phase_bd_general_engines_v1.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "ce1d1018aa24944e07c85e3bb35b676a64577554e728aac94d37f7ba9de8e9df",
+   "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
+   "triggers": [
+    "phase",
+    "general",
+    "engines"
    ]
   },
   {
@@ -171439,10 +171461,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2576,
+  "included_source_count": 2577,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "27cf11556beb6e8768147ea436a60dccd6702c0dc86220b14540218f66d45013"
+  "source_tree_digest": "afc435c5ffd643f71e87e6fc9bfde8a74ab85ab91db40b721b5a31693db0408f"
  },
  "research_index": [
   {
@@ -352929,7 +352951,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "232e7ca2cb2a4a288173e9811253d5c87227f9cf59a1e56afbebdac0e947c461",
+   "sha256": "0e34f7c5a3f686a3ae968235a50ef03db3a1bb3ec76db5fb41007b0d79650565",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 130,
    "symbols": [
@@ -353007,7 +353029,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_swe_terminal_ui.py",
-   "sha256": "673ed8a4fcfb30a78cc993be28021a97d811a19d05ca531a8829c2cbb1a0f4b0",
+   "sha256": "64120f632fe9c3b30771d3556727a5e24432f80b1756b4c1c28d15d935921153",
    "summary": "Zero-weight SWE Repair Organs, Compiler Diagnostics, GEAR Guards, JitRL & Fail-Closed UI Grounder.",
    "symbol_count": 142,
    "symbols": [
@@ -381267,9 +381289,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/futamura_leapfrog_kernel_v1.py",
-   "sha256": "d20d8128f5a2635fc8429719bd01773b5223e5ab05219c114cdf12a95e67c953",
+   "sha256": "d9fe67734e301491d019fd14f10e55478a55f49f65a0f9d4e4481cbcb630f4a4",
    "summary": "Futamura \"Compile Away the Frontier\" Unified Leapfrog Kernel (`K3 = 0`).",
-   "symbol_count": 37,
+   "symbol_count": 38,
    "symbols": [
     "CompiledRung0Rule",
     "CompiledSymbolicMealyMachine",
@@ -381283,6 +381305,7 @@
     "ZeroOverheadCoWZygoteRepairEngine",
     "_AlphaTemplateNormalizer",
     "_ZSetRecord",
+    "_apply_safe_cow_rlimit_as",
     "_compile_refusal_to_repaired_argv",
     "_digest_work_dir",
     "_eval_candidate_in_cow_fork",
@@ -381293,14 +381316,13 @@
     "_line_byte_offsets",
     "_match_template",
     "_preorder_signature",
-    "_restore_work_dir_bytes",
-    "_rule_bucket"
+    "_restore_work_dir_bytes"
    ],
    "terms": {
     "alphatemplatenormalizer": 1,
+    "apply_safe_cow_rlimit_as": 1,
     "away": 1,
     "compile": 1,
-    "compiledrung0rule": 1,
     "compiledsymbolicmealymachine": 1,
     "conformalevaluegate": 1,
     "dbspbeliefrevisionbus": 1,
@@ -429232,7 +429254,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "ddeaebb1a45b6f3c56ad9b0990e12ba7afd2bc120f2c5dba838dd3259f9f1ef2",
+   "sha256": "e77bd1822a309c8af3e94ae2afe32d1991f0c984ec457c297a773ce880fbad6a",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 45,
    "symbols": [
@@ -434833,25 +434855,31 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
-   "sha256": "ad0de7475f22b6b4edf44536544217ae159370e591507b3f6bceba59963dd67b",
+   "sha256": "ad1afa3043c1b5dab8a0671e7869478e8340533a256e859934f8a9451e87e418",
    "summary": "Pure C99 `FairlySymbolic`-style Co-Evolved Multigraph ARC Solver Wrapper (0 weights, 0 `-lm`).",
-   "symbol_count": 3,
+   "symbol_count": 6,
    "symbols": [
+    "_extract_op_sequence",
     "_load_lib",
     "_pack_grids",
+    "fit_arc_bigram_prior_from_programs",
+    "reset_arc_bigram_prior",
     "solve_arc_task_c99"
    ],
    "terms": {
     "arc": 2,
     "c99": 1,
     "co-evolved": 1,
+    "extract_op_sequence": 1,
     "fairly": 1,
     "fairlysymbolic": 1,
+    "fit_arc_bigram_prior_from_programs": 1,
     "lm": 1,
     "load_lib": 1,
     "multigraph": 1,
     "pack_grids": 1,
     "pure": 1,
+    "reset_arc_bigram_prior": 1,
     "solve_arc_task_c99": 1,
     "solver": 1,
     "style": 1,
@@ -441810,17 +441838,20 @@
   },
   {
    "capability": false,
-   "classification": "ORPHAN",
-   "executable_entry_point": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
    "id": "source:canonical/swe_kernel/phase_bd_general_engines_v1.py",
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
-   "sha256": "cd1029c9da95b544db941c1ece26c4cafc6e60c4d901581d4a96fc34e6b5b398",
+   "sha256": "ce1d1018aa24944e07c85e3bb35b676a64577554e728aac94d37f7ba9de8e9df",
    "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
-   "symbol_count": 24,
+   "symbol_count": 27,
    "symbols": [
     "_CandTimeoutErr",
+    "_bd_apply_child_rlimit_as",
+    "_bd_compile_test_cases",
+    "_bd_run_compiled_tests",
     "_canon_prop_clause",
     "_disj_stem",
     "_extract_quoted_token",
@@ -441840,19 +441871,17 @@
     "bd_diagnose_cli_multi",
     "bd_fork_verify_batch",
     "bd_fork_verify_batch_fast",
-    "bd_fork_verify_one",
-    "bd_jit_resolve_abstained",
-    "bd_reason_fol_universal",
-    "bd_synthesize_compositional_oe_adt"
+    "bd_fork_verify_one"
    ],
    "terms": {
     "bd": 2,
+    "bd_apply_child_rlimit_as": 1,
+    "bd_compile_test_cases": 1,
     "bd_diagnose_cli_multi": 1,
-    "bd_fork_verify_batch": 1,
     "bd_fork_verify_batch_fast": 1,
     "bd_fork_verify_one": 1,
-    "bd_jit_resolve_abstained": 1,
     "bd_reason_fol_universal": 1,
+    "bd_run_compiled_tests": 1,
     "bd_synthesize_compositional_oe_adt": 1,
     "candtimeouterr": 1,
     "canon_prop_clause": 1,
@@ -441860,7 +441889,6 @@
     "disj_stem": 1,
     "engines": 2,
     "extract_quoted_token": 1,
-    "extract_structured_fact_answer": 1,
     "gen_func_catamorphisms": 1,
     "general": 1,
     "is_stub_body": 1,
@@ -441892,45 +441920,43 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/phase_be_flywheel_and_world_v1.py",
-   "sha256": "ac945fa1980c2051a659f7d73297a2243f15345180949f9113bd6b4e6b1f54ca",
+   "sha256": "9689ad63e9380a78a6d395bafe17091b5d2fc3af0d18a514e0d473864bfb10ee",
    "summary": "Phase BE General Zero-Weight Flywheel, Dimensional CAS, Polyglot Repair, TTT & Tycho Engines.",
-   "symbol_count": 31,
+   "symbol_count": 56,
    "symbols": [
     "_DTNode",
+    "_SLLambdaNode",
     "_TychoGridWorldModel",
+    "_alpha_rename_expr_names",
+    "_clean_mem_val",
     "_dim_add",
     "_dim_sub",
     "_extract_quantities",
+    "_extract_test_target_names",
     "_find_target_unit",
+    "_fn_body_after_docstring",
+    "_fn_uses_yield",
     "_format_fraction",
     "_gen_js_greenfield_combinators",
     "_gen_polyglot_mutations",
     "_grid_bg",
     "_grid_diff",
+    "_is_entry_guard_if",
     "_lex_clike_tokens",
     "_node_check_syntax",
     "_node_run_batch",
     "_node_run_tests",
-    "_parse_fraction_str",
-    "_parse_js_function_sig",
-    "_parse_unit_tok",
-    "_score_polyglot_prose_mutation",
-    "_solve_bayes_probability_exact",
-    "_to_grid2d",
-    "_tokenize_prose",
-    "be_repair_polyglot_snippet",
-    "be_solve_dimensional_word_problem"
+    "_norm_mem_key",
+    "_parse_fraction_str"
    ],
    "terms": {
     "be_repair_polyglot_snippet": 1,
     "be_solve_dimensional_word_problem": 1,
-    "be_ttt_learn_mealy": 1,
     "cas": 1,
     "detect_polyglot_language": 1,
     "dim_add": 1,
     "dim_sub": 1,
     "dimensional": 1,
-    "dtnode": 1,
     "engines": 1,
     "extract_quantities": 1,
     "find_target_unit": 1,
@@ -441939,12 +441965,12 @@
     "gen_js_greenfield_combinators": 1,
     "gen_polyglot_mutations": 1,
     "general": 1,
-    "grid_bg": 1,
     "lex_clike_tokens": 1,
     "node_check_syntax": 1,
     "node_run_batch": 1,
     "node_run_tests": 1,
     "parse_fraction_str": 1,
+    "parse_int_tok": 1,
     "parse_js_function_sig": 1,
     "parse_unit_tok": 1,
     "phase": 2,
@@ -441952,12 +441978,14 @@
     "repair": 1,
     "score_polyglot_prose_mutation": 1,
     "solve_bayes_probability_exact": 1,
-    "to_grid2d": 1,
+    "solve_crt_word_problem_exact": 1,
+    "solve_growth_and_interest_exact": 1,
     "tokenize_prose": 1,
     "ttt": 1,
     "tycho": 1,
     "v1": 1,
     "world": 1,
+    "xgcd": 1,
     "zero-weight": 1
    }
   },

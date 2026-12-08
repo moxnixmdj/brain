@@ -12672,6 +12672,9 @@ class UnifiedCapabilityRouter:
         self._osworld_policy: Any = None
         self._skill_store: Optional[Dict[str, Any]] = None
         self._delta_op_counts: Dict[str, int] = {}
+        self._estitch_witnesses: List[Any] = []
+        self._verified_fix_pairs: List[Dict[str, str]] = []
+        self._neg_space_store: Any = None
 
     def _get_skill_store(self) -> Dict[str, Any]:
         if self._skill_store is None:
@@ -12729,6 +12732,21 @@ class UnifiedCapabilityRouter:
             )
             if sk is not None or sigs:
                 self._save_skill_store()
+            # Phase BG-2: Harvest E-Stitch semantic edit witnesses & raw diff pairs for continual consolidation
+            try:
+                from canonical.swe_kernel import e_stitch_semantic_generalizer_v1 as _es
+
+                ws = _es.extract_semantic_edit_witnesses(before_src, after_src, source_repo=repo_nm, max_hunks=4)
+                if ws:
+                    self._estitch_witnesses.extend(ws)
+                    if len(self._estitch_witnesses) > 64:
+                        self._estitch_witnesses = self._estitch_witnesses[-64:]
+            except Exception:
+                pass
+            if len(before_src) <= 200_000:
+                self._verified_fix_pairs.append({"before": before_src, "after": after_src, "repo": repo_nm})
+                if len(self._verified_fix_pairs) > 64:
+                    self._verified_fix_pairs = self._verified_fix_pairs[-64:]
             return sk
         except Exception:
             return None
@@ -12753,6 +12771,29 @@ class UnifiedCapabilityRouter:
         st = self._get_skill_store()
         res = _iss.sleep_consolidate_skills(st, prune_quarantined=prune_quarantined)
         res["micro_op_distillation"] = _iss.distill_micro_op_bank(st)
+        # Phase BG-2: Also consolidate in-session diffs via dormant `gradient_free_law_consolidation_v1`
+        if self._verified_fix_pairs:
+            try:
+                from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bg_consolidate_swe_laws
+
+                tasks_for_glc: List[Dict[str, Any]] = []
+                for idx_p, fp in enumerate(self._verified_fix_pairs):
+                    b_lns = fp["before"].splitlines()
+                    a_lns = fp["after"].splitlines()
+                    for li in range(min(len(b_lns), len(a_lns))):
+                        if b_lns[li] != a_lns[li]:
+                            tasks_for_glc.append({
+                                "task_id": f"sess_{idx_p}_{li}",
+                                "repo": fp.get("repo", "session"),
+                                "old_line": b_lns[li].strip(),
+                                "new_line": a_lns[li].strip(),
+                            })
+                            break
+                if tasks_for_glc:
+                    res["gradient_free_laws"] = bg_consolidate_swe_laws(tasks_for_glc)
+            except Exception:
+                pass
+        res["estitch_witness_count"] = len(self._estitch_witnesses)
         self._save_skill_store()
         return res
 
@@ -12905,10 +12946,10 @@ class UnifiedCapabilityRouter:
         has_turns = bool(task.get("turns") is not None)
         has_math = bool(task.get("math") or task.get("polys") or explicit_dom == "math")
         has_artifact = bool((task.get("artifact_path") or task.get("artifact_bytes") is not None) and task.get("expected_kind"))
-        has_cli = bool(task.get("stderr") or task.get("cli_goal") or explicit_dom == "cli")
-        has_ui = bool(task.get("dom") is not None or task.get("aria_yaml") or task.get("osworld_state") is not None or task.get("a11y_tree") is not None or task.get("demo_trace") is not None or explicit_dom == "ui")
+        has_cli = bool(task.get("stderr") or task.get("cli_goal") or task.get("help_text") is not None or task.get("http_doc") is not None or task.get("openapi_doc") is not None or task.get("refusal_output") is not None or explicit_dom == "cli")
+        has_ui = bool(task.get("dom") is not None or task.get("aria_yaml") or task.get("osworld_state") is not None or task.get("a11y_tree") is not None or task.get("a11y_xml") is not None or task.get("html") is not None or task.get("html_source") is not None or task.get("webmcp_tools") is not None or task.get("observed_xhr_calls") is not None or task.get("demo_trace") is not None or explicit_dom == "ui")
         has_nl = bool(task.get("context") is not None and task.get("question") and not has_turns)
-        has_synth = bool(task.get("failing_envs") is not None or task.get("points") is not None or task.get("positives") is not None)
+        has_synth = bool(task.get("failing_envs") is not None or task.get("points") is not None or task.get("positives") is not None or task.get("lens_pairs") is not None or task.get("witness_pairs") is not None)
         has_compress = bool(task.get("files") or task.get("compress_text") or explicit_dom == "compress")
         has_spec = bool(task.get("spec_workspace") or (task.get("greenfield_spec") and task.get("workspace_dir")))
         has_fed = bool(task.get("federated_engine_mode") or task.get("concept_query"))
@@ -13086,7 +13127,13 @@ class UnifiedCapabilityRouter:
                 selected.append((8.0, "math.verified_or_abstain", "fail-closed math verifier"))
             elif any(w in low for w in ("solve ", "differentiate ", "integrate ", "factor ", "determinant", "gcd ", "gcd(", "lcm ", "lcm(", "mod ", "x^", "x**")) or (
                 any(ch.isdigit() for ch in low)
-                and any(u in low for u in ("km/h", "mph", "m/s", "average speed", "total distance", "working together", "convert ", "concentration", "mixture", "probability", "sensitivity", "sensitive", "false positive", "specificity", "prevalence", "bayes"))
+                and any(u in low for u in (
+                    "km/h", "mph", "m/s", "average speed", "total distance", "working together",
+                    "convert ", "concentration", "mixture", "probability", "sensitivity", "sensitive",
+                    "false positive", "specificity", "prevalence", "bayes",
+                    "compound", "compounded", "interest", "depreciat", "half-life", "half life",
+                    "doubles every", "doubling time", "remainder", "divided by", "divisible by", "congruent", "modulo",
+                ))
             ):
                 domain = "math"
                 signals.append("text_classified_math")
@@ -13247,10 +13294,11 @@ class UnifiedCapabilityRouter:
                     task["register_ops"],
                     task["execute_trace"],
                     probe_values=tuple(task.get("probe_values", (10, 20, 5, 30))),
+                    use_sl_lambda=bool(task.get("use_sl_lambda", False)),
                 )
                 ok_ra = bool(ra.get("learned"))
                 self.record_outcome("arc.raw_grid_interactive", ok_ra)
-                trace.append({"engine": "arc.raw_grid_interactive", "mode": "register_automaton", "learned": ok_ra})
+                trace.append({"engine": "arc.raw_grid_interactive", "mode": ra.get("algorithm", "register_automaton"), "learned": ok_ra, "mq_queries": ra.get("mq_queries")})
                 return _done("SOLVED" if ok_ra else "ABSTAINED", ok_ra, "arc.raw_grid_interactive" if ok_ra else None, ra)
             if callable(task.get("reset_fn")) and callable(task.get("step_fn")):
                 engines_tried.append("arc.raw_grid_interactive")
@@ -13740,6 +13788,121 @@ class UnifiedCapabilityRouter:
                 return ok
 
             has_oracle = bool(test_fn is not None or test_cases)
+            # Phase BG-2/3: Fast E-Stitch + sibling-invariant + function-slice AST stage for
+            # large files (>120L), explicit `edit_examples`, or active in-session witnesses.
+            _lang_hint_bg = str(task.get("language") or "").lower()
+            _is_py_bg = _lang_hint_bg in ("", "py", "python", "python3")
+            if (
+                _is_py_bg
+                and has_oracle
+                and time.perf_counter() < deadline
+                and (len(src.splitlines()) > 120 or task.get("edit_examples") or self._estitch_witnesses or task.get("use_estitch_sibling"))
+            ):
+                engines_tried.append("swe.estitch_sibling_slice")
+                try:
+                    from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bg_swe_estitch_and_sibling_repair
+                    from canonical.swe_kernel.phase_bd_general_engines_v1 import bd_fork_verify_batch_fast
+
+                    if self._neg_space_store is None:
+                        try:
+                            import tempfile as _tmp_ns
+                            from pathlib import Path as _Path_ns
+                            from canonical.swe_kernel.cow_lens_fuzz_and_negative_space_v1 import NegativeSpaceInvariantStore
+
+                            _ns_p = _Path_ns(_tmp_ns.gettempdir()) / f"brain_neg_space_{os.getpid()}_{id(self)}.json"
+                            self._neg_space_store = NegativeSpaceInvariantStore(store_path=_ns_p)
+                        except Exception:
+                            self._neg_space_store = False
+                    ns_obj = self._neg_space_store if self._neg_space_store not in (None, False) else None
+                    _ns_ctx = f"BG_SWE:{task.get('repo', '')}:{task.get('task_id', '')}:{hash(src[:200]) & 0xFFFF:x}"
+                    es_res = bg_swe_estitch_and_sibling_repair(
+                        src,
+                        test_cases=test_cases,
+                        session_witnesses=self._estitch_witnesses,
+                        edit_examples=task.get("edit_examples") or (),
+                        negative_store=ns_obj,
+                        target_functions=(str(task["function_name"]),) if task.get("function_name") else (),
+                        context_tag=_ns_ctx,
+                        max_candidates=40,
+                    )
+                    es_cands = [c for c in es_res.get("candidates", ()) if c["patched_source"].strip() not in failed_set]
+                    if es_cands and test_fn is None and test_cases:
+                        br_es = bd_fork_verify_batch_fast(
+                            [c["patched_source"] for c in es_cands],
+                            test_cases,
+                            base_globals=task.get("base_globals"),
+                            per_cand_timeout_s=min(cow_timeout_s, 0.25),
+                            total_budget_s=max(0.25, min(1.5, (deadline - time.perf_counter()) * 0.65)),
+                            batch_size=32,
+                        )
+                        cands_checked += int(br_es.get("candidates_checked", 0))
+                        if br_es.get("found") and int(br_es.get("winner_index", -1)) >= 0:
+                            win_es = es_cands[int(br_es["winner_index"])]
+                            if learn_skill_flag:
+                                self._record_verified_fix_skill(
+                                    src,
+                                    win_es["patched_source"],
+                                    exception_type=exc_hint_str,
+                                    provenance={"repo": str(task.get("repo", "")), "task_id": str(task.get("task_id", ""))},
+                                )
+                            trace.append({
+                                "engine": "swe.estitch_sibling_slice",
+                                "solved": True,
+                                "mode": win_es["repair_mode"],
+                                "line": win_es.get("line", 0),
+                                "estitch_rules": es_res.get("estitch_rules", 0),
+                                "sibling_invariants": es_res.get("sibling_invariants", 0),
+                                "refuted_skipped": es_res.get("refuted_skipped", 0),
+                                "checked": int(br_es.get("candidates_checked", 0)),
+                            })
+                            self.record_outcome("swe.estitch_sibling_slice", True)
+                            return _done("REPAIRED", True, "swe.estitch_sibling_slice", {
+                                "patched_source": win_es["patched_source"],
+                                "repair_mode": win_es["repair_mode"],
+                                "line": win_es.get("line", 0),
+                                "estitch_rules": es_res.get("estitch_rules", 0),
+                                "sibling_invariants": es_res.get("sibling_invariants", 0),
+                                "candidates_checked": cands_checked,
+                            })
+                        for c in es_cands[: int(br_es.get("candidates_checked", 0))]:
+                            failed_set.add(c["patched_source"].strip())
+                            if ns_obj is not None and c.get("diff_snip"):
+                                try:
+                                    ns_obj.record_refutation(
+                                        orig_snippet=str(c.get("meta") or c["repair_mode"]),
+                                        cand_snippet=str(c["diff_snip"])[:240],
+                                        refutation_reason="oracle_failed",
+                                        context_tag=_ns_ctx,
+                                    )
+                                except Exception:
+                                    pass
+                    elif es_cands:
+                        for c in es_cands:
+                            if time.perf_counter() >= deadline:
+                                break
+                            if _verify_src(c["patched_source"]):
+                                trace.append({
+                                    "engine": "swe.estitch_sibling_slice",
+                                    "solved": True,
+                                    "mode": c["repair_mode"],
+                                    "sibling_invariants": es_res.get("sibling_invariants", 0),
+                                })
+                                self.record_outcome("swe.estitch_sibling_slice", True)
+                                return _done("REPAIRED", True, "swe.estitch_sibling_slice", {
+                                    "patched_source": c["patched_source"],
+                                    "repair_mode": c["repair_mode"],
+                                    "candidates_checked": cands_checked,
+                                })
+                    trace.append({
+                        "engine": "swe.estitch_sibling_slice",
+                        "solved": False,
+                        "generated": len(es_cands),
+                        "sibling_invariants": es_res.get("sibling_invariants", 0),
+                        "estitch_rules": es_res.get("estitch_rules", 0),
+                    })
+                except Exception as exc:
+                    trace.append({"engine": "swe.estitch_sibling_slice", "error": type(exc).__name__})
+
             collected_proposals: List[Dict[str, Any]] = []
             selected_steps = list(plan_info["selected"])
             for s_idx, step in enumerate(selected_steps):
@@ -13946,7 +14109,12 @@ class UnifiedCapabilityRouter:
                         if not test_cases:
                             trace.append({"engine": eid, "skipped": "requires_assert_test_cases"})
                             continue
-                        r = core.closed_loop_swe_repair_instant(src, test_cases, base_globals=task.get("base_globals"))
+                        r = core.closed_loop_swe_repair_instant(
+                            src,
+                            test_cases,
+                            base_globals=task.get("base_globals"),
+                            time_budget_s=max(0.25, stage_deadline - time.perf_counter()),
+                        )
                         ps = str(r.get("patched_source", ""))
                         is_schema_resyn = str(r.get("repair_mode", "")) == "whole_body_resynthesis"
                         if is_schema_resyn and not bool(task.get("allow_schema_resynthesis", True)):
@@ -14444,6 +14612,28 @@ class UnifiedCapabilityRouter:
                 turns_seq = task["turns"]
                 q_mem = str(task.get("question", ""))
                 tk_mem = int(task.get("top_k", 10))
+                # Phase BG-2: DBSP belief revision, supersession, retraction & cascade-absence QA
+                # via dormant `MEMEDBSPCascadeAbsenceMemoryEngine` (only triggers when an update,
+                # retraction, or causal dependency actually affects the queried entity!).
+                if q_mem and not task.get("disable_dbsp_belief") and not task.get("fast_bm25_only"):
+                    try:
+                        from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bg_solve_dialogue_belief_memory
+
+                        dbsp_hit = bg_solve_dialogue_belief_memory(turns_seq, q_mem)
+                        if dbsp_hit is not None:
+                            engines_tried.append("mem.meme_dbsp_belief")
+                            self.record_outcome("mem.meme_dbsp_belief", True)
+                            trace.append({
+                                "engine": "mem.meme_dbsp_belief",
+                                "entity": dbsp_hit.get("entity"),
+                                "present": dbsp_hit.get("present"),
+                                "superseded": dbsp_hit.get("superseded", False),
+                                "retracted": dbsp_hit.get("retracted", False),
+                                "derived": dbsp_hit.get("derived", False),
+                            })
+                            return _done("RESOLVED", True, "mem.meme_dbsp_belief", dbsp_hit)
+                    except Exception as exc:
+                        trace.append({"engine": "mem.meme_dbsp_belief", "error": type(exc).__name__})
                 if not task.get("fast_bm25_only"):
                     engines_tried.append("mem.hybrid_hdc_qa")
                     try:
@@ -14530,7 +14720,23 @@ class UnifiedCapabilityRouter:
                 self.record_outcome("math.discrete_algorithms", False)
                 trace.append({"engine": "math.discrete_algorithms", "solved": False})
             engines_tried.append("math.exact_cas")
-            val = core.solve_math(q_str)
+            val: Any = None
+            # Prefer exact rational dimensional/CRT/Bayes/compound-growth solver over naive prose
+            # scrapers in `core.solve_math` when explicit compound/CRT/Bayes/half-life cues appear
+            # (e.g. `core.solve_math` mis-parses `$1,000` at 5% compounded quarterly as `1.1`).
+            if any(k in q_low_m for k in (
+                "compounded", "compound interest", "simple interest", "half-life", "half life",
+                "doubles every", "doubling time", "depreciat", "remainder", "divided by",
+                "divisible by", "sensitivity", "specificity", "false positive", "prevalence", "bayes",
+            )):
+                try:
+                    from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_solve_dimensional_word_problem
+
+                    val = be_solve_dimensional_word_problem(q_str)
+                except Exception:
+                    val = None
+            if val is None:
+                val = core.solve_math(q_str)
             if isinstance(val, Mapping):
                 val = val.get("answer")
             if val is None:
@@ -14609,11 +14815,42 @@ class UnifiedCapabilityRouter:
 
         # --- Domain: CLI / Terminal ---
         if dom == "cli":
+            # Phase BG-2: Epistemic doc / `--help` / HTTP API / refusal-surface compiler
+            if any(task.get(k) is not None for k in ("help_text", "http_doc", "openapi_doc", "refusal_output")):
+                engines_tried.append("cli.epistemic_doc_compiler")
+                try:
+                    from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bg_compile_doc_or_help
+
+                    doc_out = bg_compile_doc_or_help(task)
+                    ok_d = bool(
+                        isinstance(doc_out, Mapping)
+                        and (
+                            doc_out.get("option_count", 0) > 0
+                            or doc_out.get("subcommands")
+                            or doc_out.get("endpoint_count", 0) > 0
+                            or doc_out.get("refusal")
+                        )
+                    )
+                    self.record_outcome("cli.epistemic_doc_compiler", ok_d)
+                    trace.append({"engine": "cli.epistemic_doc_compiler", "kind": doc_out.get("kind") if doc_out else None, "ok": ok_d})
+                    return _done("COMPILED" if ok_d else "ABSTAINED", ok_d, "cli.epistemic_doc_compiler" if ok_d else None, doc_out)
+                except Exception as exc:
+                    trace.append({"engine": "cli.epistemic_doc_compiler", "error": type(exc).__name__})
             engines_tried.append("cli.diagnose_and_plan")
             stderr = str(task.get("stderr") or task.get("instruction") or task.get("query") or "")
             from canonical.swe_kernel.phase_bd_general_engines_v1 import bd_diagnose_cli_multi
 
             diag = bd_diagnose_cli_multi(core, stderr, returncode=task.get("returncode"))
+            # Enrich diagnosis with dormant `epistemic_doc_compiler_agent_v1.parse_refusal_surface` when present
+            if isinstance(diag, dict) and stderr:
+                try:
+                    from canonical.runtime.epistemic_doc_compiler_agent_v1 import parse_refusal_surface as _prs
+
+                    ref_s = _prs(stderr, status_code=int(task["returncode"]) if task.get("returncode") is not None else None)
+                    if ref_s:
+                        diag["refusal_surface"] = dict(ref_s)
+                except Exception:
+                    pass
             ok = bool(diag)
             self.record_outcome("cli.diagnose_and_plan", ok)
             trace.append({
@@ -14639,6 +14876,27 @@ class UnifiedCapabilityRouter:
                     out_wf["instantiated"] = inst
                 trace.append({"engine": "ui.trace_skill_compiler", "compiled": True})
                 return _done("COMPILED", True, "ui.trace_skill_compiler", out_wf)
+            # Phase BG-2: WebMCP `document.modelContext` + `interface_action_grammar_v1` multi-step HTML GUI solver
+            if any(task.get(k) is not None for k in ("html", "html_source", "a11y_xml", "observed_xhr_calls", "webmcp_tools")):
+                engines_tried.append("ui.webmcp_action_grammar")
+                try:
+                    from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bg_webmcp_or_gui_solve
+
+                    wm_out = bg_webmcp_or_gui_solve(task)
+                    ok_w = bool(
+                        isinstance(wm_out, Mapping)
+                        and (
+                            wm_out.get("solved")
+                            or wm_out.get("ok")
+                            or wm_out.get("tool_count", 0) > 0
+                            or (isinstance(wm_out.get("routed"), Mapping) and bool(wm_out["routed"]))
+                        )
+                    )
+                    self.record_outcome("ui.webmcp_action_grammar", ok_w)
+                    trace.append({"engine": "ui.webmcp_action_grammar", "sub_engine": wm_out.get("engine") if wm_out else None, "ok": ok_w})
+                    return _done("SOLVED" if ok_w else "ABSTAINED", ok_w, "ui.webmcp_action_grammar" if ok_w else None, wm_out)
+                except Exception as exc:
+                    trace.append({"engine": "ui.webmcp_action_grammar", "error": type(exc).__name__})
             if task.get("osworld_state") is not None or task.get("a11y_tree") is not None:
                 engines_tried.append("ui.osworld_zero_model")
                 try:
@@ -14696,6 +14954,16 @@ class UnifiedCapabilityRouter:
 
         # --- Domain: SYNTH ---
         if dom == "synth":
+            if task.get("lens_pairs") is not None or task.get("witness_pairs") is not None:
+                engines_tried.append("synth.bidirectional_fst_lens")
+                from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bg_synthesize_bidirectional_lens
+
+                pairs_l = task.get("lens_pairs") if task.get("lens_pairs") is not None else task.get("witness_pairs")
+                lr = bg_synthesize_bidirectional_lens(pairs_l)
+                ok_l = bool(lr and lr.get("synthesized"))
+                self.record_outcome("synth.bidirectional_fst_lens", ok_l)
+                trace.append({"engine": "synth.bidirectional_fst_lens", "ok": ok_l})
+                return _done("SYNTHESIZED" if ok_l else "ABSTAINED", ok_l, "synth.bidirectional_fst_lens" if ok_l else None, lr)
             engines_tried.append("synth.sygus_law_ilp")
             if task.get("failing_envs") is not None:
                 sr = core.synthesize_oe_sygus(task["failing_envs"], task.get("passing_envs", ()), value_examples=task.get("value_examples", ()))

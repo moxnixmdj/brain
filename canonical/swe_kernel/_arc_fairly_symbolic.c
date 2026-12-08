@@ -7283,7 +7283,10 @@ static void try_special_families(Task *T, const GridSet *base) {
     }
 }
 
-/* Apply base op ID `oid` (0..49) to a single Grid */
+/* Apply base op ID `oid` (0..95) to a single Grid */
+#ifdef __GNUC__
+__attribute__((noinline))
+#endif
 static int apply_base_op(const Grid *in, Grid *out, int oid) {
     uint8_t bg = g_bg(in, 0);
     if (oid < 8) { g_d4(in, out, oid); return 1; }
@@ -7346,10 +7349,445 @@ static int apply_base_op(const Grid *in, Grid *out, int oid) {
         case 63: return op_tile_alt(in, out, 2, 1, 2);
         case 64: return op_tile_alt(in, out, 2, 2, 3);
         case 65: return op_tile_alt(in, out, 2, 2, 6);
+        /* Wave 6 general orthogonal grid-algebraic unary primitives (66..95) */
+        case 66: case 67: case 68: case 69: {
+            /* 1-px non-wrapping shift (U, D, L, R) filled with bg */
+            static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+            int d = oid - 66;
+            g_fill(out, in->h, in->w, bg);
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    int nr = r + dr4[d], nc = c + dc4[d];
+                    if (nr >= 0 && nr < in->h && nc >= 0 && nc < in->w)
+                        g_set(out, nr, nc, g_at(in, r, c));
+                }
+            return 1;
+        }
+        case 70: case 71: case 72: case 73: {
+            /* 1-px cyclic torus roll (U, D, L, R) */
+            static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+            int d = oid - 70;
+            out->h = in->h; out->w = in->w;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    int nr = (r + dr4[d] + in->h) % in->h;
+                    int nc = (c + dc4[d] + in->w) % in->w;
+                    g_set(out, nr, nc, g_at(in, r, c));
+                }
+            return 1;
+        }
+        case 74: {
+            /* Binary fg <-> bg complement when exactly 1 non-bg color exists */
+            int fg = -1, n = in->h * in->w;
+            for (int k = 0; k < n; k++) {
+                uint8_t v = in->c[k];
+                if (v != bg) {
+                    if (fg < 0) fg = v;
+                    else if (fg != v) return 0;
+                }
+            }
+            if (fg < 0) return 0;
+            out->h = in->h; out->w = in->w;
+            for (int k = 0; k < n; k++) out->c[k] = (in->c[k] == bg) ? (uint8_t)fg : bg;
+            return 1;
+        }
+        case 75: {
+            /* Denoise 8-isolated single fg pixels */
+            *out = *in;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    uint8_t v = g_at(in, r, c);
+                    if (v == bg) continue;
+                    int nbr = 0;
+                    for (int dr = -1; dr <= 1; dr++)
+                        for (int dc = -1; dc <= 1; dc++) {
+                            if (dr == 0 && dc == 0) continue;
+                            int nr = r + dr, nc = c + dc;
+                            if (nr >= 0 && nr < in->h && nc >= 0 && nc < in->w && g_at(in, nr, nc) != bg) nbr++;
+                        }
+                    if (nbr == 0) g_set(out, r, c, bg);
+                }
+            return 1;
+        }
+        case 76: {
+            /* Hollow 4-interior of fg objects (keep only pixels touching bg or border) */
+            *out = *in;
+            for (int r = 1; r < in->h - 1; r++)
+                for (int c = 1; c < in->w - 1; c++) {
+                    uint8_t v = g_at(in, r, c);
+                    if (v == bg) continue;
+                    if (g_at(in, r - 1, c) != bg && g_at(in, r + 1, c) != bg &&
+                        g_at(in, r, c - 1) != bg && g_at(in, r, c + 1) != bg)
+                        g_set(out, r, c, bg);
+                }
+            return 1;
+        }
+        case 77: {
+            /* 3x3 strict majority filter (>=5 matching neighbors) */
+            *out = *in;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    int cnt[10] = {0}, tot = 0;
+                    for (int dr = -1; dr <= 1; dr++)
+                        for (int dc = -1; dc <= 1; dc++) {
+                            int nr = r + dr, nc = c + dc;
+                            if (nr >= 0 && nr < in->h && nc >= 0 && nc < in->w) { cnt[g_at(in, nr, nc)]++; tot++; }
+                        }
+                    int bc = g_at(in, r, c), bv = cnt[bc];
+                    for (int col = 0; col < 10; col++) if (cnt[col] > bv) { bv = cnt[col]; bc = col; }
+                    if (bv * 2 > tot) g_set(out, r, c, (uint8_t)bc);
+                }
+            return 1;
+        }
+        case 78: case 79: {
+            /* Keep largest (78) or smallest (79) 4-connected fg component */
+            int n = in->h * in->w;
+            uint8_t vis[MAX_CELLS] = {0};
+            int q[MAX_CELLS], best_sz = (oid == 78) ? -1 : 99999;
+            int best_cells[MAX_CELLS], best_cnt = 0;
+            for (int k = 0; k < n; k++) {
+                if (vis[k] || in->c[k] == bg) continue;
+                int qh = 0, qt = 0;
+                q[qt++] = k; vis[k] = 1;
+                while (qh < qt) {
+                    int cur = q[qh++], r = cur / in->w, c = cur % in->w;
+                    static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+                    for (int d = 0; d < 4; d++) {
+                        int nr = r + dr4[d], nc = c + dc4[d];
+                        if (nr >= 0 && nr < in->h && nc >= 0 && nc < in->w) {
+                            int nk = nr * in->w + nc;
+                            if (!vis[nk] && in->c[nk] != bg) { vis[nk] = 1; q[qt++] = nk; }
+                        }
+                    }
+                }
+                if ((oid == 78 && qt > best_sz) || (oid == 79 && qt < best_sz)) {
+                    best_sz = qt; best_cnt = qt;
+                    memcpy(best_cells, q, (size_t)qt * sizeof(int));
+                }
+            }
+            if (best_cnt <= 0) return 0;
+            g_fill(out, in->h, in->w, bg);
+            for (int i = 0; i < best_cnt; i++) out->c[best_cells[i]] = in->c[best_cells[i]];
+            return 1;
+        }
+        case 80: {
+            /* Keep only the rarest non-bg color pixels */
+            int cnt[10] = {0}, n = in->h * in->w;
+            for (int k = 0; k < n; k++) cnt[in->c[k]]++;
+            int rc = -1, rv = 99999;
+            for (int c = 0; c < 10; c++) if (c != bg && cnt[c] > 0 && cnt[c] < rv) { rv = cnt[c]; rc = c; }
+            if (rc < 0) return 0;
+            g_fill(out, in->h, in->w, bg);
+            for (int k = 0; k < n; k++) if (in->c[k] == rc) out->c[k] = (uint8_t)rc;
+            return 1;
+        }
+        case 81: case 82: case 83: case 84: {
+            /* Self-symmetry union on bg cells: flip_h(81), flip_v(82), rot180(83), transpose(84) */
+            static const int d4m[4] = {4, 5, 2, 6};
+            int dop = d4m[oid - 81];
+            if (dop == 6 && in->h != in->w) return 0;
+            Grid tf; g_d4(in, &tf, dop);
+            *out = *in;
+            int n = in->h * in->w;
+            for (int k = 0; k < n; k++) if (out->c[k] == bg && tf.c[k] != bg) out->c[k] = tf.c[k];
+            return 1;
+        }
+        case 85: case 86: {
+            /* Self-symmetry XOR fg mask: flip_h(85), flip_v(86) */
+            Grid tf; g_d4(in, &tf, (oid == 85) ? 4 : 5);
+            g_fill(out, in->h, in->w, bg);
+            int n = in->h * in->w;
+            for (int k = 0; k < n; k++) {
+                int a = (in->c[k] != bg), b = (tf.c[k] != bg);
+                if (a ^ b) out->c[k] = a ? in->c[k] : tf.c[k];
+            }
+            return 1;
+        }
+        case 87: case 88: {
+            /* Per-color bbox fill (87) or hollow 1-px frame (88) on bg cells */
+            int r0[10], c0[10], r1[10], c1[10], seen_c[10] = {0};
+            for (int col = 0; col < 10; col++) { r0[col] = 99; c0[col] = 99; r1[col] = -1; c1[col] = -1; }
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    uint8_t v = g_at(in, r, c);
+                    if (v == bg) continue;
+                    seen_c[v]++;
+                    if (r < r0[v]) r0[v] = r; if (r > r1[v]) r1[v] = r;
+                    if (c < c0[v]) c0[v] = c; if (c > c1[v]) c1[v] = c;
+                }
+            *out = *in;
+            for (int col = 0; col < 10; col++) {
+                if (seen_c[col] < 2) continue;
+                for (int r = r0[col]; r <= r1[col]; r++)
+                    for (int c = c0[col]; c <= c1[col]; c++) {
+                        if (oid == 88 && r > r0[col] && r < r1[col] && c > c0[col] && c < c1[col]) continue;
+                        if (g_at(out, r, c) == bg) g_set(out, r, c, (uint8_t)col);
+                    }
+            }
+            return 1;
+        }
+        case 89: {
+            /* Sort rows ascending by non-bg pixel count */
+            int ord[MAX_DIM], cnt[MAX_DIM];
+            for (int r = 0; r < in->h; r++) {
+                ord[r] = r; cnt[r] = 0;
+                for (int c = 0; c < in->w; c++) if (g_at(in, r, c) != bg) cnt[r]++;
+            }
+            for (int i = 1; i < in->h; i++) {
+                int k = ord[i], j = i - 1;
+                while (j >= 0 && cnt[ord[j]] > cnt[k]) { ord[j + 1] = ord[j]; j--; }
+                ord[j + 1] = k;
+            }
+            out->h = in->h; out->w = in->w;
+            for (int r = 0; r < in->h; r++)
+                memcpy(out->c + r * in->w, in->c + ord[r] * in->w, (size_t)in->w);
+            return 1;
+        }
+        case 90: {
+            /* Sort cols ascending by non-bg pixel count */
+            int ord[MAX_DIM], cnt[MAX_DIM];
+            for (int c = 0; c < in->w; c++) {
+                ord[c] = c; cnt[c] = 0;
+                for (int r = 0; r < in->h; r++) if (g_at(in, r, c) != bg) cnt[c]++;
+            }
+            for (int i = 1; i < in->w; i++) {
+                int k = ord[i], j = i - 1;
+                while (j >= 0 && cnt[ord[j]] > cnt[k]) { ord[j + 1] = ord[j]; j--; }
+                ord[j + 1] = k;
+            }
+            out->h = in->h; out->w = in->w;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) g_set(out, r, c, g_at(in, r, ord[c]));
+            return 1;
+        }
+        case 91: return (in->h >= 2 && (in->h % 2 == 0)) ? op_crop_bbox(in, out, 0, 0, in->h / 2 - 1, in->w - 1) : 0;
+        case 92: return (in->h >= 2 && (in->h % 2 == 0)) ? op_crop_bbox(in, out, in->h / 2, 0, in->h - 1, in->w - 1) : 0;
+        case 93: return (in->w >= 2 && (in->w % 2 == 0)) ? op_crop_bbox(in, out, 0, 0, in->h - 1, in->w / 2 - 1) : 0;
+        case 94: return (in->w >= 2 && (in->w % 2 == 0)) ? op_crop_bbox(in, out, 0, in->w / 2, in->h - 1, in->w - 1) : 0;
+        case 95: {
+            /* Keep only 4-connected fg components touching the outer grid border */
+            int n = in->h * in->w;
+            uint8_t vis[MAX_CELLS] = {0};
+            int q[MAX_CELLS], qh = 0, qt = 0;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    if (r != 0 && r != in->h - 1 && c != 0 && c != in->w - 1) continue;
+                    int k = r * in->w + c;
+                    if (!vis[k] && in->c[k] != bg) { vis[k] = 1; q[qt++] = k; }
+                }
+            while (qh < qt) {
+                int cur = q[qh++], r = cur / in->w, c = cur % in->w;
+                static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+                for (int d = 0; d < 4; d++) {
+                    int nr = r + dr4[d], nc = c + dc4[d];
+                    if (nr >= 0 && nr < in->h && nc >= 0 && nc < in->w) {
+                        int nk = nr * in->w + nc;
+                        if (!vis[nk] && in->c[nk] != bg) { vis[nk] = 1; q[qt++] = nk; }
+                    }
+                }
+            }
+            if (qt == 0) return 0;
+            g_fill(out, in->h, in->w, bg);
+            for (int k = 0; k < n; k++) if (vis[k]) out->c[k] = in->c[k];
+            return 1;
+        }
         default: return 0;
     }
 }
-#define NUM_BASE_OPS 66
+#define NUM_BASE_OPS 96
+
+/* Optional train-only online discrete bigram transition prior (0 neural floats) */
+static uint16_t g_arc_bigram_prior[NUM_BASE_OPS][NUM_BASE_OPS];
+
+void arc_fs_reset_bigram_prior(void) {
+    memset(g_arc_bigram_prior, 0, sizeof(g_arc_bigram_prior));
+}
+
+void arc_fs_set_bigram_prior(int prev_op, int next_op, int weight) {
+    if (prev_op >= 0 && prev_op < NUM_BASE_OPS && next_op >= 0 && next_op < NUM_BASE_OPS && weight >= 0) {
+        g_arc_bigram_prior[prev_op][next_op] = (uint16_t)(weight > 60000 ? 60000 : weight);
+    }
+}
+
+/* O(1) open-addressing 64-bit hash table for exact observational-equivalence dedup */
+#define SEEN_HT_CAP 16384
+#define SEEN_HT_MASK (SEEN_HT_CAP - 1)
+
+static inline int seen_ht_insert(uint64_t *ht, uint64_t h) {
+    if (h == 0) h = 0x9e3779b97f4a7c15ULL;
+    uint32_t slot = (uint32_t)(h ^ (h >> 32)) & SEEN_HT_MASK;
+    for (int probe = 0; probe < 12; probe++) {
+        uint64_t cur = ht[slot];
+        if (cur == h) return 0; /* duplicate */
+        if (cur == 0) { ht[slot] = h; return 1; }
+        slot = (slot + 1u) & SEEN_HT_MASK;
+    }
+    ht[slot] = h;
+    return 1;
+}
+
+/* 6 general binary grid-algebraic combinators (0..5) */
+#define NUM_BIN_OPS 6
+static int apply_bin_grid(const Grid *a, const Grid *b, Grid *out, int bid) {
+    if (a->h != b->h || a->w != b->w) return 0;
+    uint8_t bga = g_bg(a, 0), bgb = g_bg(b, 0);
+    int n = a->h * a->w;
+    out->h = a->h; out->w = a->w;
+    if (bid == 0) { /* b fg over a */
+        for (int k = 0; k < n; k++) out->c[k] = (b->c[k] != bgb) ? b->c[k] : a->c[k];
+    } else if (bid == 1) { /* a fg over b */
+        for (int k = 0; k < n; k++) out->c[k] = (a->c[k] != bga) ? a->c[k] : b->c[k];
+    } else if (bid == 2) { /* a fg minus b fg */
+        for (int k = 0; k < n; k++) out->c[k] = (a->c[k] != bga && b->c[k] == bgb) ? a->c[k] : bga;
+    } else if (bid == 3) { /* b fg minus a fg */
+        for (int k = 0; k < n; k++) out->c[k] = (b->c[k] != bgb && a->c[k] == bga) ? b->c[k] : bgb;
+    } else if (bid == 4) { /* a fg masked by b fg (keep b color) */
+        for (int k = 0; k < n; k++) out->c[k] = (a->c[k] != bga && b->c[k] != bgb) ? b->c[k] : bgb;
+    } else { /* xor fg */
+        for (int k = 0; k < n; k++) {
+            int fa = (a->c[k] != bga), fb = (b->c[k] != bgb);
+            out->c[k] = (fa ^ fb) ? (fa ? a->c[k] : b->c[k]) : bgb;
+        }
+    }
+    return 1;
+}
+
+static int apply_bin_gs(const Task *T, const GridSet *a, const GridSet *b, GridSet *out, int bid) {
+    out->valid = 1;
+    for (int i = 0; i < T->n_tr; i++) if (!apply_bin_grid(&a->tr[i], &b->tr[i], &out->tr[i], bid)) { out->valid = 0; return 0; }
+    for (int i = 0; i < T->n_te; i++) if (!apply_bin_grid(&a->te[i], &b->te[i], &out->te[i], bid)) { out->valid = 0; return 0; }
+    return 1;
+}
+
+static int apply_unary_gs(const Task *T, const GridSet *in, GridSet *out, int oid) {
+    out->valid = 1;
+    for (int i = 0; i < T->n_tr; i++) if (!apply_base_op(&in->tr[i], &out->tr[i], oid)) { out->valid = 0; return 0; }
+    for (int i = 0; i < T->n_te; i++) if (!apply_base_op(&in->te[i], &out->te[i], oid)) { out->valid = 0; return 0; }
+    return 1;
+}
+
+/* Discrete GraphTM-style bit-clause relational task prior (14 boolean features -> integer op votes) */
+static void compute_graphtm_op_order(const Task *T, int prev_op, int out_order[NUM_BASE_OPS]) {
+    int shrink = 1, grow = 1, fg_grew = 1, fg_shrank = 1, half_dim = 1;
+    int sym_h = 1, sym_v = 1, sym_180 = 1, sym_diag = 1, fewer_cols = 0;
+    for (int i = 0; i < T->n_tr; i++) {
+        const Grid *pi = &T->tr_in[i], *po = &T->tr_out[i];
+        if (po->h >= pi->h && po->w >= pi->w) shrink = 0;
+        if (po->h <= pi->h && po->w <= pi->w) grow = 0;
+        if (!((pi->h == po->h * 2 && pi->w == po->w) || (pi->w == po->w * 2 && pi->h == po->h))) half_dim = 0;
+        uint8_t bgi = g_bg(pi, 0), bgo = g_bg(po, 0);
+        int fgi = 0, fgo = 0, ci[10] = {0}, co[10] = {0};
+        for (int k = 0; k < pi->h * pi->w; k++) { if (pi->c[k] != bgi) fgi++; ci[pi->c[k]] = 1; }
+        for (int k = 0; k < po->h * po->w; k++) { if (po->c[k] != bgo) fgo++; co[po->c[k]] = 1; }
+        if (fgo <= fgi) fg_grew = 0;
+        if (fgo >= fgi) fg_shrank = 0;
+        int nci = 0, nco = 0;
+        for (int c = 0; c < 10; c++) { nci += ci[c]; nco += co[c]; }
+        if (nco < nci) fewer_cols = 1;
+        for (int r = 0; r < po->h && (sym_h || sym_v || sym_180); r++)
+            for (int c = 0; c < po->w; c++) {
+                uint8_t v = g_at(po, r, c);
+                if (sym_h && v != g_at(po, r, po->w - 1 - c)) sym_h = 0;
+                if (sym_v && v != g_at(po, po->h - 1 - r, c)) sym_v = 0;
+                if (sym_180 && v != g_at(po, po->h - 1 - r, po->w - 1 - c)) sym_180 = 0;
+            }
+        if (po->h != po->w) sym_diag = 0;
+        else for (int r = 0; r < po->h && sym_diag; r++)
+            for (int c = r + 1; c < po->w; c++)
+                if (g_at(po, r, c) != g_at(po, c, r)) { sym_diag = 0; break; }
+    }
+    int score[NUM_BASE_OPS];
+    for (int op = 0; op < NUM_BASE_OPS; op++) {
+        int s = 10;
+        if (op < 8) s += 4;
+        if (shrink && ((op >= 8 && op <= 16) || (op >= 91 && op <= 94))) s += 40;
+        if (half_dim && (op >= 91 && op <= 94)) s += 55;
+        if (grow && (op >= 62 && op <= 65)) s += 45;
+        if (T->all_same_dim && (op >= 8 && op <= 16)) s -= 6;
+        if (T->all_same_dim && (op >= 62 && op <= 65)) s -= 8;
+        if (fg_grew && ((op >= 33 && op <= 61) || (op >= 81 && op <= 84) || op == 87 || op == 88)) s += 26;
+        if (fg_shrank && (op == 75 || op == 76 || op == 78 || op == 79 || op == 80 || op == 95 || (op >= 41 && op <= 45))) s += 28;
+        if (fewer_cols && (op == 78 || op == 79 || op == 80 || op == 95)) s += 16;
+        if (sym_h && (op == 59 || op == 81 || op == 85 || op == 62)) s += 30;
+        if (sym_v && (op == 60 || op == 82 || op == 86 || op == 63)) s += 30;
+        if (sym_180 && (op == 61 || op == 83)) s += 26;
+        if (sym_diag && op == 84) s += 26;
+        if (T->all_same_dim && !fg_grew && !fg_shrank && ((op >= 17 && op <= 32) || (op >= 66 && op <= 73) || op == 89 || op == 90)) s += 24;
+        if (prev_op >= 0 && prev_op < NUM_BASE_OPS) {
+            int bw = (int)g_arc_bigram_prior[prev_op][op];
+            if (bw > 0) s += (bw > 60 ? 60 : bw);
+        }
+        score[op] = s;
+        out_order[op] = op;
+    }
+    /* Insertion sort descending by discrete clause score (NUM_BASE_OPS == 96, <1 us) */
+    for (int i = 1; i < NUM_BASE_OPS; i++) {
+        int k = out_order[i], j = i - 1;
+        while (j >= 0 && score[out_order[j]] < score[k]) { out_order[j + 1] = out_order[j]; j--; }
+        out_order[j + 1] = k;
+    }
+}
+
+/* Strict anti-overfit 2-grid residual pixel LUT `(cur[k], base[k]) -> out[k]`.
+ * Only fires when T->n_tr >= 2, deterministic on all train pairs, EVERY non-identity
+ * rule is witnessed in >=2 distinct train examples, total non-id rules <= 6, and EVERY
+ * test `(cur, base)` pair was seen during train. Preserves high prec@2! */
+static void try_residual_pair_lut(Task *T, const GridSet *cur, const GridSet *base, int base_cost, const char *pfx) {
+    if (T->n_tr < 2) return;
+    int8_t lut[100];
+    uint16_t ex_mask[100] = {0};
+    memset(lut, -1, sizeof(lut));
+    for (int i = 0; i < T->n_tr; i++) {
+        const Grid *pc = &cur->tr[i], *pb = &base->tr[i], *po = &T->tr_out[i];
+        if (pc->h != po->h || pc->w != po->w || pb->h != po->h || pb->w != po->w) return;
+        int n = po->h * po->w;
+        for (int k = 0; k < n; k++) {
+            int key = (int)pc->c[k] * 10 + (int)pb->c[k];
+            if (key < 0 || key >= 100) return;
+            int8_t want = (int8_t)po->c[k];
+            if (lut[key] == -1) lut[key] = want;
+            else if (lut[key] != want) return;
+            ex_mask[key] |= (uint16_t)(1u << i);
+        }
+    }
+    int non_id_cur = 0, non_id_base = 0;
+    for (int key = 0; key < 100; key++) {
+        if (lut[key] < 0) continue;
+        int cc = key / 10, bc = key % 10;
+        if (lut[key] != cc) {
+            non_id_cur++;
+            /* Require >=2 distinct train examples supporting every non-identity rule */
+            if (__builtin_popcount((unsigned)ex_mask[key]) < 2) return;
+        }
+        if (lut[key] != bc) non_id_base++;
+    }
+    if (non_id_cur == 0 || non_id_cur > 5 || non_id_base == 0) return;
+    GridSet pred; pred.valid = 1;
+    for (int i = 0; i < T->n_tr; i++) pred.tr[i] = T->tr_out[i];
+    for (int i = 0; i < T->n_te; i++) {
+        const Grid *pc = &cur->te[i], *pb = &base->te[i];
+        if (pc->h != pb->h || pc->w != pb->w) return;
+        pred.te[i].h = pc->h; pred.te[i].w = pc->w;
+        int n = pc->h * pc->w;
+        for (int k = 0; k < n; k++) {
+            int key = (int)pc->c[k] * 10 + (int)pb->c[k];
+            if (key < 0 || key >= 100 || lut[key] < 0) return;
+            pred.te[i].c[k] = (uint8_t)lut[key];
+        }
+    }
+    char nm[NAME_STRIDE];
+    snprintf(nm, NAME_STRIDE, "w6lut:%.80s(r%d)", pfx, non_id_cur);
+    task_record(T, pred.te, base_cost + 6 + non_id_cur * 2, nm);
+}
+
+static inline uint64_t xorshift64_step(uint64_t *st) {
+    uint64_t x = *st;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *st = x;
+    return x;
+}
 
 /* FairlySymbolic-style Hamming + fg-IoU + color-hist + dim-ratio fitness (lower is better; 0 = exact!) */
 static int score_gridset(const Task *T, const GridSet *gs) {
@@ -7389,11 +7827,40 @@ typedef struct {
     uint64_t hash;
     int score;
     int cost;
+    uint8_t gene[8];
+    uint8_t glen;
     char name[64];
 } BeamNode;
 
-#define BEAM_CAP 36
-#define SEEN_CAP 4096
+#define BEAM_CAP 40
+
+static void beam_insert_sorted(BeamNode *arr, int *cnt, int cap, const BeamNode *cand) {
+    if (*cnt < cap || cand->score < arr[*cnt - 1].score) {
+        int pos = (*cnt < cap) ? (*cnt)++ : (cap - 1);
+        arr[pos] = *cand;
+        while (pos > 0 && arr[pos].score < arr[pos - 1].score) {
+            BeamNode tmp = arr[pos]; arr[pos] = arr[pos - 1]; arr[pos - 1] = tmp;
+            pos--;
+        }
+    }
+}
+
+static int eval_gene_gs(const Task *T, const GridSet *base, const uint8_t *gene, int glen, GridSet *out) {
+    GridSet cur = *base, nxt;
+    for (int i = 0; i < glen; i++) {
+        uint8_t g = gene[i];
+        if (g < NUM_BASE_OPS) {
+            if (!apply_unary_gs(T, &cur, &nxt, (int)g)) return 0;
+        } else if (g >= 128 && g < 128 + NUM_BIN_OPS) {
+            if (!apply_bin_gs(T, &cur, base, &nxt, (int)(g - 128))) return 0;
+        } else {
+            return 0;
+        }
+        cur = nxt;
+    }
+    *out = cur;
+    return 1;
+}
 
 int arc_fs_solve_task(
     int n_train,
@@ -7478,103 +7945,241 @@ int arc_fs_solve_task(
     }
     try_special_families(T, &base);
 
-    /* Stage 2: Depth-1 base ops + OE deduplicated beam for depth-2 (and depth-3 if unsolved!) */
+    /* Stage 2 (Wave 6): O(1)-OE Depth-1..6 GraphTM-prioritized Beam + Binary Combinators
+     * + Strict Anti-Overfit Residual Finishing + Evolutionary Crossover/Mutation */
     if (now_ms() < T->deadline_ms && (T->n_sols < 2 || T->sol_cost[0] > 10)) {
-        uint64_t *seen = (uint64_t *)calloc(SEEN_CAP, sizeof(uint64_t));
-        BeamNode *beam = (BeamNode *)calloc(BEAM_CAP + 1, sizeof(BeamNode));
-        int n_seen = 0, n_beam = 0;
-        if (seen && beam) {
+        double w6_dl = now_ms() + 180.0;
+        if (w6_dl > T->deadline_ms) w6_dl = T->deadline_ms;
+        uint64_t *seen_ht = (uint64_t *)calloc(SEEN_HT_CAP, sizeof(uint64_t));
+        BeamNode *cur_beam = (BeamNode *)calloc(BEAM_CAP + 1, sizeof(BeamNode));
+        BeamNode *nxt_beam = (BeamNode *)calloc(BEAM_CAP + 1, sizeof(BeamNode));
+        BeamNode *elites = (BeamNode *)calloc(24, sizeof(BeamNode));
+        int n_cur = 0, n_elites = 0;
+        if (seen_ht && cur_beam && nxt_beam && elites) {
             uint64_t h0 = gs_hash_train(&base, T->n_tr);
-            seen[n_seen++] = h0;
-            for (int op = 1; op < NUM_BASE_OPS; op++) {
-                if (now_ms() >= T->deadline_ms) break;
-                GridSet gs; gs.valid = 1;
-                for (int i = 0; i < T->n_tr; i++) if (!apply_base_op(&base.tr[i], &gs.tr[i], op)) { gs.valid = 0; break; }
-                for (int i = 0; i < T->n_te && gs.valid; i++) if (!apply_base_op(&base.te[i], &gs.te[i], op)) { gs.valid = 0; break; }
-                if (!gs.valid) continue;
+            seen_ht_insert(seen_ht, h0);
+            int op_ord[NUM_BASE_OPS];
+            compute_graphtm_op_order(T, -1, op_ord);
+
+            /* Depth 1: evaluate ALL 95 non-id base ops in GraphTM priority order */
+            for (int oi = 0; oi < NUM_BASE_OPS; oi++) {
+                int op = op_ord[oi];
+                if (op == 0) continue;
+                if (now_ms() >= w6_dl) break;
+                GridSet gs;
+                if (!apply_unary_gs(T, &base, &gs, op)) continue;
                 uint64_t hv = gs_hash_train(&gs, T->n_tr);
-                int dup = 0;
-                for (int s = 0; s < n_seen; s++) if (seen[s] == hv) { dup = 1; break; }
-                if (dup) continue;
-                if (n_seen < SEEN_CAP) seen[n_seen++] = hv;
+                if (!seen_ht_insert(seen_ht, hv)) continue;
                 char nm[64]; snprintf(nm, 64, "op%d", op);
                 check_and_record(T, &gs, 6, nm, 1, 1);
-                /* Skip redundant D4-only prefixes inside beam to keep diversity high */
-                if (op < 8) continue;
+                if (T->all_same_dim) {
+                    try_residual_pair_lut(T, &gs, &base, 6, nm);
+                }
                 int sc = score_gridset(T, &gs);
-                if (n_beam < BEAM_CAP || sc < beam[n_beam - 1].score) {
-                    int pos = n_beam < BEAM_CAP ? n_beam++ : BEAM_CAP - 1;
-                    beam[pos].gs = gs; beam[pos].hash = hv; beam[pos].score = sc; beam[pos].cost = 6;
-                    snprintf(beam[pos].name, 64, "op%d", op);
-                    while (pos > 0 && beam[pos].score < beam[pos - 1].score) {
-                        BeamNode tmp = beam[pos]; beam[pos] = beam[pos - 1]; beam[pos - 1] = tmp;
-                        pos--;
-                    }
+                BeamNode bn;
+                bn.gs = gs; bn.hash = hv; bn.score = sc; bn.cost = 6;
+                bn.gene[0] = (uint8_t)op; bn.glen = 1;
+                snprintf(bn.name, 64, "op%d", op);
+                /* Keep up to top-2 D4 ops plus all structural ops for diverse depth-2+ compositions */
+                if (op >= 8 || sc < 420) {
+                    beam_insert_sorted(cur_beam, &n_cur, BEAM_CAP, &bn);
+                    beam_insert_sorted(elites, &n_elites, 20, &bn);
                 }
-            }
-            /* Expand top-24 beam states to depth-2 (base ops + inductive object/CA/panel learners!) */
-            BeamNode *beam2 = (BeamNode *)calloc(10, sizeof(BeamNode));
-            int n_beam2 = 0;
-            int exp_lim = n_beam < 24 ? n_beam : 24;
-            for (int bi = 0; bi < exp_lim; bi++) {
-                if (now_ms() >= T->deadline_ms) break;
-                if (T->n_sols >= 2 && T->sol_cost[0] <= 12) break;
-                const BeamNode *bn = &beam[bi];
-                if (bn->score < 400) {
-                    char pfx[72]; snprintf(pfx, 72, "%s|", bn->name);
-                    try_obj_recolor_and_rel(T, &bn->gs, bn->cost, pfx);
-                    try_compact_ca(T, &bn->gs, bn->cost, pfx);
-                }
-                for (int op2 = 8; op2 < NUM_BASE_OPS; op2++) {
-                    if (now_ms() >= T->deadline_ms) break;
-                    GridSet gs2; gs2.valid = 1;
-                    for (int i = 0; i < T->n_tr; i++) if (!apply_base_op(&bn->gs.tr[i], &gs2.tr[i], op2)) { gs2.valid = 0; break; }
-                    for (int i = 0; i < T->n_te && gs2.valid; i++) if (!apply_base_op(&bn->gs.te[i], &gs2.te[i], op2)) { gs2.valid = 0; break; }
-                    if (!gs2.valid) continue;
-                    uint64_t hv = gs_hash_train(&gs2, T->n_tr);
-                    int dup = 0;
-                    for (int s = 0; s < n_seen; s++) if (seen[s] == hv) { dup = 1; break; }
-                    if (dup) continue;
-                    if (n_seen < SEEN_CAP) seen[n_seen++] = hv;
-                    char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%s|op%d", bn->name, op2);
-                    check_and_record(T, &gs2, bn->cost + 7, nm, 1, 1);
-                    if (beam2 && T->n_sols == 0 && bi < 10) {
-                        int sc2 = score_gridset(T, &gs2);
-                        if (sc2 < bn->score && (n_beam2 < 8 || sc2 < beam2[n_beam2 - 1].score)) {
-                            int pos = n_beam2 < 8 ? n_beam2++ : 7;
-                            beam2[pos].gs = gs2; beam2[pos].hash = hv; beam2[pos].score = sc2; beam2[pos].cost = bn->cost + 7;
-                            snprintf(beam2[pos].name, 64, "%.48s|op%d", bn->name, op2);
-                            while (pos > 0 && beam2[pos].score < beam2[pos - 1].score) {
-                                BeamNode tmp = beam2[pos]; beam2[pos] = beam2[pos - 1]; beam2[pos - 1] = tmp;
-                                pos--;
-                            }
+                /* Also test fast depth-1 binary combine with base (e.g. shift+overlay, dilate-base) */
+                if (op >= 17 && T->all_same_dim && sc < 520) {
+                    for (int bid = 0; bid < NUM_BIN_OPS; bid++) {
+                        GridSet gb;
+                        if (!apply_bin_gs(T, &gs, &base, &gb, bid)) continue;
+                        uint64_t hvb = gs_hash_train(&gb, T->n_tr);
+                        if (!seen_ht_insert(seen_ht, hvb)) continue;
+                        char nmb[64]; snprintf(nmb, 64, "op%d|b%d", op, bid);
+                        check_and_record(T, &gb, 10, nmb, 1, 1);
+                        int scb = score_gridset(T, &gb);
+                        if (scb < sc) {
+                            BeamNode bnb;
+                            bnb.gs = gb; bnb.hash = hvb; bnb.score = scb; bnb.cost = 10;
+                            bnb.gene[0] = (uint8_t)op; bnb.gene[1] = (uint8_t)(128 + bid); bnb.glen = 2;
+                            snprintf(bnb.name, 64, "op%d|b%d", op, bid);
+                            beam_insert_sorted(cur_beam, &n_cur, BEAM_CAP, &bnb);
+                            beam_insert_sorted(elites, &n_elites, 20, &bnb);
                         }
                     }
                 }
             }
-            /* Depth-3 expansion of strictly improving top-6 depth-2 nodes when still unsolved */
-            if (beam2 && T->n_sols == 0 && now_ms() < T->deadline_ms) {
-                int lim3 = n_beam2 < 6 ? n_beam2 : 6;
-                for (int bi = 0; bi < lim3 && T->n_sols == 0; bi++) {
-                    if (now_ms() >= T->deadline_ms) break;
-                    const BeamNode *bn2 = &beam2[bi];
-                    for (int op3 = 8; op3 < NUM_BASE_OPS && T->n_sols == 0; op3++) {
-                        if (now_ms() >= T->deadline_ms) break;
-                        GridSet gs3; gs3.valid = 1;
-                        for (int i = 0; i < T->n_tr; i++) if (!apply_base_op(&bn2->gs.tr[i], &gs3.tr[i], op3)) { gs3.valid = 0; break; }
-                        for (int i = 0; i < T->n_te && gs3.valid; i++) if (!apply_base_op(&bn2->gs.te[i], &gs3.te[i], op3)) { gs3.valid = 0; break; }
-                        if (!gs3.valid) continue;
-                        uint64_t hv = gs_hash_train(&gs3, T->n_tr);
-                        int dup = 0;
-                        for (int s = 0; s < n_seen; s++) if (seen[s] == hv) { dup = 1; break; }
-                        if (dup) continue;
-                        if (n_seen < SEEN_CAP) seen[n_seen++] = hv;
-                        char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%.52s|op%d", bn2->name, op3);
-                        check_and_record(T, &gs3, bn2->cost + 7, nm, 1, 0);
+
+            /* Depths 2..6: GraphTM-guided progressive-narrowing beam with inductive finishers */
+            static const int exp_caps[5] = {24, 14, 10, 8, 6};
+            static const int op_caps[5]  = {72, 44, 30, 24, 20};
+            static const int nxt_caps[5] = {28, 18, 12, 10, 8};
+            for (int depth = 2; depth <= 6; depth++) {
+                if (now_ms() >= w6_dl) break;
+                if (depth == 2 && T->n_sols >= 2 && T->sol_cost[0] <= 12) break;
+                if (depth >= 3 && T->n_sols > 0) break;
+                int d_idx = depth - 2;
+                int n_nxt = 0;
+                int lim_b = n_cur < exp_caps[d_idx] ? n_cur : exp_caps[d_idx];
+                int lim_o = op_caps[d_idx];
+                int cap_n = nxt_caps[d_idx];
+                for (int bi = 0; bi < lim_b; bi++) {
+                    if (now_ms() >= w6_dl) break;
+                    if (depth >= 3 && T->n_sols > 0) break;
+                    const BeamNode *bn = &cur_beam[bi];
+                    if (bn->glen >= 7) continue;
+                    /* Run exact object/CA/pair-LUT inductive finishers on strong near-miss states */
+                    if (depth == 2 && bn->score < 400) {
+                        char pfx[72]; snprintf(pfx, 72, "%s|", bn->name);
+                        try_obj_recolor_and_rel(T, &bn->gs, bn->cost, pfx);
+                        try_compact_ca(T, &bn->gs, bn->cost, pfx);
+                        if (T->all_same_dim && bi < 10 && bn->glen <= 2) {
+                            try_residual_pair_lut(T, &bn->gs, &base, bn->cost, bn->name);
+                        }
+                    } else if (depth >= 3 && bi < 8 && bn->score < 280 && bn->glen <= 3) {
+                        char pfx[72]; snprintf(pfx, 72, "%s|", bn->name);
+                        try_obj_recolor_and_rel(T, &bn->gs, bn->cost, pfx);
+                        if (T->all_same_dim && (T->n_tr >= 3 || bn->glen <= 2)) {
+                            try_residual_pair_lut(T, &bn->gs, &base, bn->cost, bn->name);
+                        }
+                    }
+                    int last_op = (bn->glen > 0 && bn->gene[bn->glen - 1] < NUM_BASE_OPS) ? (int)bn->gene[bn->glen - 1] : -1;
+                    int ord_d[NUM_BASE_OPS];
+                    compute_graphtm_op_order(T, last_op, ord_d);
+                    for (int oi = 0; oi < lim_o; oi++) {
+                        int op2 = ord_d[oi];
+                        if (op2 == 0) continue;
+                        if (op2 == last_op && (op2 < 66 || op2 > 73)) continue; /* skip idempotent repeat except shifts/rolls */
+                        if (now_ms() >= w6_dl) break;
+                        GridSet gs2;
+                        if (!apply_unary_gs(T, &bn->gs, &gs2, op2)) continue;
+                        uint64_t hv = gs_hash_train(&gs2, T->n_tr);
+                        if (!seen_ht_insert(seen_ht, hv)) continue;
+                        char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%.52s|op%d", bn->name, op2);
+                        int ncost = bn->cost + 6;
+                        check_and_record(T, &gs2, ncost, nm, 1, (depth <= 3));
+                        int sc2 = score_gridset(T, &gs2);
+                        if (T->all_same_dim && sc2 <= 240 && depth <= 4) {
+                            try_residual_pair_lut(T, &gs2, &base, ncost, nm);
+                        }
+                        /* Strictly improving or near-plateau (for bridges like rot->op->rot_inv) */
+                        int margin = (depth == 2) ? 120 : ((depth == 3) ? 45 : 15);
+                        if (sc2 < bn->score + margin) {
+                            BeamNode nb;
+                            nb.gs = gs2; nb.hash = hv; nb.score = sc2; nb.cost = ncost;
+                            memcpy(nb.gene, bn->gene, bn->glen);
+                            nb.gene[bn->glen] = (uint8_t)op2;
+                            nb.glen = (uint8_t)(bn->glen + 1);
+                            snprintf(nb.name, 64, "%.52s|op%d", bn->name, op2);
+                            beam_insert_sorted(nxt_beam, &n_nxt, cap_n, &nb);
+                            beam_insert_sorted(elites, &n_elites, 20, &nb);
+                        }
+                    }
+                    /* Binary combine with original base on same-dim states */
+                    if (T->all_same_dim && bi < 8) {
+                        for (int bid = 0; bid < NUM_BIN_OPS; bid++) {
+                            GridSet gb;
+                            if (!apply_bin_gs(T, &bn->gs, &base, &gb, bid)) continue;
+                            uint64_t hvb = gs_hash_train(&gb, T->n_tr);
+                            if (!seen_ht_insert(seen_ht, hvb)) continue;
+                            char nmb[NAME_STRIDE]; snprintf(nmb, NAME_STRIDE, "%.52s|b%d", bn->name, bid);
+                            int ncost = bn->cost + 5;
+                            check_and_record(T, &gb, ncost, nmb, 1, 0);
+                            int scb = score_gridset(T, &gb);
+                            if (scb < bn->score) {
+                                BeamNode nb;
+                                nb.gs = gb; nb.hash = hvb; nb.score = scb; nb.cost = ncost;
+                                memcpy(nb.gene, bn->gene, bn->glen);
+                                nb.gene[bn->glen] = (uint8_t)(128 + bid);
+                                nb.glen = (uint8_t)(bn->glen + 1);
+                                snprintf(nb.name, 64, "%.52s|b%d", bn->name, bid);
+                                beam_insert_sorted(nxt_beam, &n_nxt, cap_n, &nb);
+                                beam_insert_sorted(elites, &n_elites, 20, &nb);
+                            }
+                        }
+                    }
+                }
+                if (n_nxt == 0) break;
+                memcpy(cur_beam, nxt_beam, (size_t)n_nxt * sizeof(BeamNode));
+                n_cur = n_nxt;
+            }
+
+            /* Evolutionary phase (only if still unsolved): binary elite-elite combine + crossover/mutation */
+            if (T->n_sols == 0 && n_elites >= 2 && now_ms() < w6_dl) {
+                /* Direct pairwise binary combine of top-8 elites (AlexNot-style DAG recombination!) */
+                int pe = n_elites < 8 ? n_elites : 8;
+                for (int i = 0; i < pe && T->n_sols == 0; i++) {
+                    for (int j = i + 1; j < pe && T->n_sols == 0; j++) {
+                        if (now_ms() >= w6_dl) break;
+                        /* Strict MDL cap on combined DAG size to prevent small-sample overfit */
+                        int comb_len = (int)elites[i].glen + (int)elites[j].glen;
+                        if (comb_len > 5) continue;
+                        if (T->n_tr < 3 && comb_len > 4) continue;
+                        for (int bid = 0; bid < NUM_BIN_OPS && T->n_sols == 0; bid++) {
+                            GridSet gc;
+                            if (!apply_bin_gs(T, &elites[i].gs, &elites[j].gs, &gc, bid)) continue;
+                            uint64_t hvc = gs_hash_train(&gc, T->n_tr);
+                            if (!seen_ht_insert(seen_ht, hvc)) continue;
+                            char nmc[NAME_STRIDE];
+                            snprintf(nmc, NAME_STRIDE, "ea_bin(%d,%.28s,%.28s)", bid, elites[i].name, elites[j].name);
+                            check_and_record(T, &gc, elites[i].cost + elites[j].cost + 4, nmc, 1, 0);
+                            if (T->all_same_dim && T->n_sols == 0 && comb_len <= 3 && T->n_tr >= 3 && score_gridset(T, &gc) <= 220) {
+                                try_residual_pair_lut(T, &gc, &base, elites[i].cost + elites[j].cost + 6, nmc);
+                            }
+                        }
+                    }
+                }
+                /* Deterministic xorshift64 gene crossover & point mutation (up to 180 trials) */
+                uint64_t rng = h0 ^ 0xd1b54a32d192ed03ULL;
+                if (rng == 0) rng = 1ULL;
+                for (int it = 0; it < 180 && T->n_sols == 0; it++) {
+                    if (now_ms() >= w6_dl) break;
+                    const BeamNode *pa = &elites[xorshift64_step(&rng) % (uint64_t)n_elites];
+                    const BeamNode *pb = &elites[xorshift64_step(&rng) % (uint64_t)n_elites];
+                    uint8_t cg[8];
+                    int cl = 0;
+                    int mode = (int)(xorshift64_step(&rng) % 3u);
+                    if (mode == 0 && pa->glen >= 1 && pb->glen >= 1) {
+                        /* 1-point prefix/suffix crossover */
+                        int cut_a = 1 + (int)(xorshift64_step(&rng) % (uint64_t)pa->glen);
+                        int start_b = (int)(xorshift64_step(&rng) % (uint64_t)pb->glen);
+                        for (int k = 0; k < cut_a && cl < 6; k++) cg[cl++] = pa->gene[k];
+                        for (int k = start_b; k < pb->glen && cl < 6; k++) cg[cl++] = pb->gene[k];
+                    } else if (mode == 1 && pa->glen >= 1) {
+                        /* Point mutation favoring top-36 GraphTM ops */
+                        cl = pa->glen;
+                        memcpy(cg, pa->gene, (size_t)cl);
+                        int mp = (int)(xorshift64_step(&rng) % (uint64_t)cl);
+                        int pick = op_ord[xorshift64_step(&rng) % 40u];
+                        if (pick == 0) pick = 17;
+                        cg[mp] = (uint8_t)pick;
+                    } else if (pa->glen < 6) {
+                        /* Insert top-36 op or base-binary op */
+                        cl = pa->glen;
+                        memcpy(cg, pa->gene, (size_t)cl);
+                        int ins = (int)(xorshift64_step(&rng) % 5u == 0u)
+                            ? (128 + (int)(xorshift64_step(&rng) % NUM_BIN_OPS))
+                            : op_ord[1 + (xorshift64_step(&rng) % 39u)];
+                        cg[cl++] = (uint8_t)ins;
+                    }
+                    if (cl <= 1) continue;
+                    if (T->n_tr < 3 && cl > 4) continue;
+                    GridSet ge;
+                    if (!eval_gene_gs(T, &base, cg, cl, &ge)) continue;
+                    uint64_t hve = gs_hash_train(&ge, T->n_tr);
+                    if (!seen_ht_insert(seen_ht, hve)) continue;
+                    char nme[NAME_STRIDE];
+                    snprintf(nme, NAME_STRIDE, "w6ea(l%d,g%d_%d_%d)", cl, cg[0], cg[1], cl > 2 ? cg[2] : 0);
+                    int ecost = 5 + cl * 5;
+                    check_and_record(T, &ge, ecost, nme, 1, 0);
+                    int sce = score_gridset(T, &ge);
+                    if (sce < elites[n_elites - 1].score) {
+                        BeamNode ne;
+                        ne.gs = ge; ne.hash = hve; ne.score = sce; ne.cost = ecost;
+                        memcpy(ne.gene, cg, (size_t)cl); ne.glen = (uint8_t)cl;
+                        snprintf(ne.name, 64, "ea%d_%d", cg[0], cg[1]);
+                        beam_insert_sorted(elites, &n_elites, 20, &ne);
                     }
                 }
             }
-            free(beam2);
+
             /* Also try crop_nonbg -> special families (upscale, tile, panel, sym, kronecker!) */
             if (T->n_sols == 0 && now_ms() < T->deadline_ms) {
                 GridSet cropped; cropped.valid = 1;
@@ -7592,8 +8197,10 @@ int arc_fs_solve_task(
                 }
             }
         }
-        free(seen);
-        free(beam);
+        free(elites);
+        free(nxt_beam);
+        free(cur_beam);
+        free(seen_ht);
     }
 
     int ns = T->n_sols;

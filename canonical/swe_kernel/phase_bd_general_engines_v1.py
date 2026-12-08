@@ -1217,6 +1217,52 @@ def bd_diagnose_cli_multi(
 # 4. Copy-on-Write `os.fork()` Isolated Batch Candidate Verifier
 # ---------------------------------------------------------------------------
 
+def _bd_apply_child_rlimit_as(headroom_mb: int = 384, cap_mb: int = 960) -> None:
+    """Apply safe `RLIMIT_AS` inside a forked child so runaway allocations raise `MemoryError`."""
+    try:
+        import resource as _bres
+
+        soft, hard = _bres.getrlimit(_bres.RLIMIT_AS)
+        cur_bytes = 0
+        try:
+            with open("/proc/self/statm", "r", encoding="ascii") as _fh:
+                parts = _fh.read().split()
+                if parts:
+                    cur_bytes = int(parts[0]) * os.sysconf("SC_PAGE_SIZE")
+        except Exception:
+            cur_bytes = 256 * 1024 * 1024
+        want = max(cur_bytes + int(headroom_mb) * 1024 * 1024, 512 * 1024 * 1024)
+        want = min(want, max(cur_bytes + 128 * 1024 * 1024, int(cap_mb) * 1024 * 1024))
+        if hard != _bres.RLIM_INFINITY:
+            want = min(want, hard)
+        if soft == _bres.RLIM_INFINITY or want < soft:
+            _bres.setrlimit(_bres.RLIMIT_AS, (want, hard))
+    except Exception:
+        pass
+
+
+def _bd_compile_test_cases(test_cases: Sequence[str]) -> List[Tuple[bool, Any]]:
+    """Compile each test case as `(is_eval, code)` so bare boolean expressions are verified falsifiably."""
+    out: List[Tuple[bool, Any]] = []
+    for tc in test_cases:
+        s = str(tc)
+        try:
+            out.append((True, compile(s, "<test>", "eval")))
+        except SyntaxError:
+            out.append((False, compile(s, "<test>", "exec")))
+    return out
+
+
+def _bd_run_compiled_tests(compiled: Sequence[Tuple[bool, Any]], ns: Dict[str, Any]) -> None:
+    for is_eval, code_obj in compiled:
+        if is_eval:
+            val = eval(code_obj, ns, ns)
+            if val is not None and not val:
+                raise AssertionError("falsey_test_expression")
+        else:
+            exec(code_obj, ns, ns)
+
+
 def bd_fork_verify_one(
     cand_src: str,
     test_cases: Sequence[str],
@@ -1224,24 +1270,29 @@ def bd_fork_verify_one(
     base_globals: Optional[Mapping[str, Any]] = None,
     timeout_s: float = 0.35,
 ) -> bool:
-    """Verify one Python candidate inside a CoW `os.fork()` child with hard timeout."""
+    """Verify one Python candidate inside a CoW `os.fork()` child with hard timeout & `RLIMIT_AS`."""
+    try:
+        compiled = _bd_compile_test_cases(test_cases)
+    except SyntaxError:
+        return False
     if not hasattr(os, "fork"):
         try:
             ns: Dict[str, Any] = dict(base_globals or {})
+            ns.setdefault("__name__", "__main__")
             exec(compile(cand_src, "<cand>", "exec"), ns)
-            for tc in test_cases:
-                exec(compile(str(tc), "<test>", "exec"), ns)
+            _bd_run_compiled_tests(compiled, ns)
             return True
         except BaseException:
             return False
     pid = os.fork()
     if pid == 0:
         try:
+            _bd_apply_child_rlimit_as()
             signal.setitimer(signal.ITIMER_REAL, max(0.02, float(timeout_s)))
             ns = dict(base_globals or {})
+            ns.setdefault("__name__", "__main__")
             exec(compile(cand_src, "<cand>", "exec"), ns)
-            for tc in test_cases:
-                exec(compile(str(tc), "<test>", "exec"), ns)
+            _bd_run_compiled_tests(compiled, ns)
             os._exit(0)
         except BaseException:
             os._exit(1)
@@ -1295,7 +1346,10 @@ def bd_fork_verify_batch_fast(
         }
     if not hasattr(os, "fork"):
         checked = 0
-        compiled_tcs = [compile(str(tc), "<test>", "exec") for tc in test_cases]
+        try:
+            compiled_tcs = _bd_compile_test_cases(test_cases)
+        except SyntaxError:
+            compiled_tcs = []
         for idx, cand in enumerate(candidates):
             if time.perf_counter() >= dl:
                 break
@@ -1303,8 +1357,7 @@ def bd_fork_verify_batch_fast(
             try:
                 ns: Dict[str, Any] = dict(base_globals or {})
                 exec(compile(cand, "<cand>", "exec"), ns)
-                for ctc in compiled_tcs:
-                    exec(ctc, ns)
+                _bd_run_compiled_tests(compiled_tcs, ns)
                 return {
                     "found": True, "winner_index": idx, "patched_source": cand,
                     "candidates_checked": checked, "forks_spawned": 0,
@@ -1322,7 +1375,7 @@ def bd_fork_verify_batch_fast(
 
     # Pre-compile test cases once in parent (shared via CoW across child batches!)
     try:
-        compiled_tcs = [compile(str(tc), "<test>", "exec") for tc in test_cases]
+        compiled_tcs = _bd_compile_test_cases(test_cases)
     except SyntaxError:
         return {
             "found": False, "winner_index": -1, "patched_source": "",
@@ -1345,18 +1398,19 @@ def bd_fork_verify_batch_fast(
         if pid == 0:
             try:
                 os.close(r_fd)
+                _bd_apply_child_rlimit_as()
                 def _on_alarm(_signum: int, _frame: Any) -> None:
                     raise _CandTimeoutErr()
                 signal.signal(signal.SIGALRM, _on_alarm)
                 bg = dict(base_globals or {})
+                bg.setdefault("__name__", "__main__")
                 for idx in range(pos, end):
                     os.write(w_fd, f"S{idx}\n".encode("ascii"))
                     try:
                         signal.setitimer(signal.ITIMER_REAL, per_t)
                         ns = dict(bg)
                         exec(compile(candidates[idx], "<cand>", "exec"), ns)
-                        for ctc in compiled_tcs:
-                            exec(ctc, ns)
+                        _bd_run_compiled_tests(compiled_tcs, ns)
                         signal.setitimer(signal.ITIMER_REAL, 0.0)
                         os.write(w_fd, f"W{idx}\n".encode("ascii"))
                         os.close(w_fd)

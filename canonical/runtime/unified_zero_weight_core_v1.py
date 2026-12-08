@@ -2117,15 +2117,23 @@ def eval_formal_term(term: Term) -> Any:
         return term
     op = term[0]
     if op == "CRT":
-        # Chinese Remainder Theorem over arbitrary number of (rem, mod) pairs
+        # Generalized Chinese Remainder Theorem over arbitrary (possibly non-coprime) (rem, mod) pairs
+        import math as _math
         rem, mod = 0, 1
         for pair in term[1:]:
             r2, m2 = int(pair[0]), int(pair[1])
-            # Solve rem + mod * k == r2 (mod m2)
-            inv = pow(mod, -1, m2)
-            k = ((r2 - rem) * inv) % m2
-            rem = rem + mod * k
-            mod *= m2
+            if m2 <= 0:
+                return None
+            g = _math.gcd(mod, m2)
+            if (r2 - rem) % g != 0:
+                return None
+            lcm = (mod // g) * m2
+            mod_g = mod // g
+            m2_g = m2 // g
+            inv = pow(mod_g, -1, m2_g)
+            k = (((r2 - rem) // g) * inv) % m2_g
+            rem = (rem + mod * k) % lcm
+            mod = lcm
         return rem % mod
     if op == "Add":
         return sum(eval_formal_term(c) for c in term[1:])
@@ -5618,6 +5626,7 @@ class UnifiedZeroWeightCoreV1:
         sibling_sources: Optional[Sequence[str]] = None,
         base_globals: Optional[Mapping[str, Any]] = None,
         proposer: Optional[Callable[..., Any]] = None,
+        time_budget_s: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Phase Q: Bound instant-learning wrapper around `futamura.closed_loop_swe_repair`.
 
@@ -5684,6 +5693,7 @@ class UnifiedZeroWeightCoreV1:
             sibling_sources=sibling_sources,
             base_globals=base_globals,
             proposer=proposer,
+            time_budget_s=time_budget_s,
         )
 
     @staticmethod
@@ -10321,6 +10331,7 @@ class UnifiedFutamuraAccelerationBridge:
         concept_library: Any = None,
         proposer: Optional[Callable[..., Any]] = None,
         max_pairwise: int = 120,
+        time_budget_s: Optional[float] = None,
         _allow_compound: bool = True,
     ) -> Dict[str, Any]:
         """Closed-loop zero-weight SWE repair:
@@ -10390,10 +10401,15 @@ class UnifiedFutamuraAccelerationBridge:
             )
             def _bf_al_h(_sn: int, _fr: Any) -> None:
                 raise TimeoutError("baseline test timed out")
-            _bf_t_lim = min(0.25, max(0.04, float(time_budget_s) * 0.25)) if "time_budget_s" in locals() else 0.20
+            _n_ct = max(1, len(compiled_tests))
+            _bf_budget = float(time_budget_s) if time_budget_s is not None else 0.80
+            _bf_t_lim = min(0.15, max(0.025, _bf_budget * 0.22 / _n_ct))
+            _bf_timeouts = 0
             for _, _c_tc in compiled_tests:
                 if _c_tc is None:
                     continue
+                if _bf_timeouts >= 2:
+                    break
                 _bf_prev_h = None
                 _bf_prev_t = (0.0, 0.0)
                 try:
@@ -10403,6 +10419,10 @@ class UnifiedFutamuraAccelerationBridge:
                         _bf_sig.setitimer(_bf_sig.ITIMER_REAL, _bf_t_lim)
                     exec(_c_tc, base_ns, base_ns)
                     base_pass += 1
+                except TimeoutError:
+                    _bf_timeouts += 1
+                    if base_exc_type == "AssertionError":
+                        base_exc_type = "TimeoutError"
                 except Exception as _te:
                     if base_exc_type == "AssertionError":
                         base_exc_type = type(_te).__name__
@@ -10580,22 +10600,54 @@ class UnifiedFutamuraAccelerationBridge:
                 tce_pruned += 1
                 _last_mask = _prev[1]
                 return False, _prev[0]
-            try:
-                exec(_cc, ns, ns)
-            except Exception:
-                _seen_tce_fail[_tk] = (0, 0)
+            _ef_budget = float(time_budget_s) if time_budget_s is not None else 6.0
+            if (time.perf_counter() - t0) >= _ef_budget:
                 return False, 0
+            import signal as _ef_sig
+            import threading as _ef_thr
+            _ef_al = (
+                hasattr(_ef_sig, "setitimer")
+                and hasattr(_ef_sig, "SIGALRM")
+                and _ef_thr.current_thread() is _ef_thr.main_thread()
+            )
+            def _ef_on_to(_sn: int, _fr: Any) -> None:
+                raise TimeoutError("cand_eval_timeout")
+            _ef_prev_h = None
+            _ef_prev_t = (0.0, 0.0)
+            _ef_rem = max(0.015, _ef_budget - (time.perf_counter() - t0))
+            _ef_lim = min(_ef_rem, 0.12 if len(_orig_lines) > 500 else 0.025)
             passed_n = 0
             pmask = 0
-            for _ti, (_, _c_tc) in enumerate(compiled_tests):
-                if _c_tc is None:
-                    continue
-                try:
-                    exec(_c_tc, ns, ns)
-                    passed_n += 1
-                    pmask |= (1 << _ti)
-                except Exception:
-                    pass
+            try:
+                if _ef_al:
+                    _ef_prev_t = _ef_sig.getitimer(_ef_sig.ITIMER_REAL)
+                    _ef_prev_h = _ef_sig.signal(_ef_sig.SIGALRM, _ef_on_to)
+                    _ef_sig.setitimer(_ef_sig.ITIMER_REAL, _ef_lim)
+                exec(_cc, ns, ns)
+                for _ti, (_, _c_tc) in enumerate(compiled_tests):
+                    if _c_tc is None:
+                        continue
+                    try:
+                        exec(_c_tc, ns, ns)
+                        passed_n += 1
+                        pmask |= (1 << _ti)
+                    except TimeoutError:
+                        break
+                    except Exception:
+                        pass
+            except BaseException:
+                if not isinstance(sys.exc_info()[1], Exception):
+                    raise
+                _seen_tce_fail[_tk] = (passed_n, pmask)
+                _last_mask = pmask
+                return False, passed_n
+            finally:
+                if _ef_al:
+                    _ef_sig.setitimer(_ef_sig.ITIMER_REAL, 0.0)
+                    if _ef_prev_h is not None:
+                        _ef_sig.signal(_ef_sig.SIGALRM, _ef_prev_h)
+                    if _ef_prev_t[0] > 0.0:
+                        _ef_sig.setitimer(_ef_sig.ITIMER_REAL, _ef_prev_t[0], _ef_prev_t[1])
             _last_mask = pmask
             ok_all = passed_n == len(test_cases)
             if not ok_all:
@@ -10629,20 +10681,48 @@ class UnifiedFutamuraAccelerationBridge:
                                 tce_pruned += 1
                                 _last_mask = _fprev[1]
                                 return False, _fprev[0]
+                            _ec_budget = float(time_budget_s) if time_budget_s is not None else 6.0
+                            if (time.perf_counter() - t0) >= _ec_budget:
+                                return False, 0
                             _fns = dict(base_ns)
-                            exec(_fc, _fns, _fns)
-                            incremental_evals += 1
+                            import signal as _ec_sig
+                            import threading as _ec_thr
+                            _ec_al = (
+                                hasattr(_ec_sig, "setitimer")
+                                and hasattr(_ec_sig, "SIGALRM")
+                                and _ec_thr.current_thread() is _ec_thr.main_thread()
+                            )
+                            def _ec_on_to(_sn: int, _fr: Any) -> None:
+                                raise TimeoutError("cand_inc_timeout")
+                            _ec_prev_h = None
+                            _ec_prev_t = (0.0, 0.0)
                             _pn = 0
                             _pm = 0
-                            for _ti, (_, _c_tc) in enumerate(compiled_tests):
-                                if _c_tc is None:
-                                    continue
-                                try:
-                                    exec(_c_tc, _fns, _fns)
-                                    _pn += 1
-                                    _pm |= (1 << _ti)
-                                except Exception:
-                                    pass
+                            try:
+                                if _ec_al:
+                                    _ec_prev_t = _ec_sig.getitimer(_ec_sig.ITIMER_REAL)
+                                    _ec_prev_h = _ec_sig.signal(_ec_sig.SIGALRM, _ec_on_to)
+                                    _ec_sig.setitimer(_ec_sig.ITIMER_REAL, min(0.025, max(0.012, _ec_budget - (time.perf_counter() - t0))))
+                                exec(_fc, _fns, _fns)
+                                incremental_evals += 1
+                                for _ti, (_, _c_tc) in enumerate(compiled_tests):
+                                    if _c_tc is None:
+                                        continue
+                                    try:
+                                        exec(_c_tc, _fns, _fns)
+                                        _pn += 1
+                                        _pm |= (1 << _ti)
+                                    except TimeoutError:
+                                        break
+                                    except Exception:
+                                        pass
+                            finally:
+                                if _ec_al:
+                                    _ec_sig.setitimer(_ec_sig.ITIMER_REAL, 0.0)
+                                    if _ec_prev_h is not None:
+                                        _ec_sig.signal(_ec_sig.SIGALRM, _ec_prev_h)
+                                    if _ec_prev_t[0] > 0.0:
+                                        _ec_sig.setitimer(_ec_sig.ITIMER_REAL, _ec_prev_t[0], _ec_prev_t[1])
                             _last_mask = _pm
                             if _pn == len(test_cases):
                                 # Soundness guarantee: always re-verify full module before accepting
@@ -11655,8 +11735,18 @@ class UnifiedFutamuraAccelerationBridge:
             except Exception:
                 pass
 
+        if time_budget_s is not None and (time.perf_counter() - t0) >= float(time_budget_s):
+            return {
+                "status": "budget_exhausted",
+                "fault_line": fault_line,
+                "repair_mode": "none",
+                "candidates_tried": tried,
+                "nogoods_pruned": nogoods_pruned,
+                "patched_source": source,
+                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+            }
         # Stage 2a3: Excavated `AngelicForestSyGuSRepairEngine` (`unified_unfamiliar_leapfrog_v1`, 4/4 self_check)
-        if tree is not None and len(source) <= 12000:
+        if tree is not None and len(source) <= 12000 and (time_budget_s is None or (time.perf_counter() - t0) < float(time_budget_s) * 0.75):
             try:
                 from canonical.swe_kernel.unified_unfamiliar_leapfrog_v1 import (
                     AngelicForestSyGuSRepairEngine,

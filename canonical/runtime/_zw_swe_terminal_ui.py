@@ -2172,14 +2172,27 @@ def localize_with_symbols_and_assertions(
     import builtins as _bi
     _builtin_noise = frozenset(dir(_bi))
     tb_lines: set[int] = set()
+    _loc_n_tc = max(1, len(test_cases))
+    _loc_per_t = min(0.15, max(0.025, 0.30 / _loc_n_tc)) if _loc_n_tc > 2 else 0.15
+    _loc_timeouts = 0
     for tc in test_cases:
+        if _loc_timeouts >= 2:
+            break
         failed = False
         _prev_h = None
         try:
             if _use_al:
                 _prev_h = _sig.signal(_sig.SIGALRM, _al_loc)
-                _sig.setitimer(_sig.ITIMER_REAL, 0.20)
+                _sig.setitimer(_sig.ITIMER_REAL, _loc_per_t)
             exec(compile(tc, "<loc_tc>", "exec"), dict(ns_check))
+        except TimeoutError as _exc:
+            failed = True
+            _loc_timeouts += 1
+            _tb = _exc.__traceback__
+            while _tb is not None:
+                if _tb.tb_frame.f_code.co_filename == "<loc_src>":
+                    tb_lines.add(int(_tb.tb_lineno))
+                _tb = _tb.tb_next
         except Exception as _exc:
             failed = True
             _tb = _exc.__traceback__

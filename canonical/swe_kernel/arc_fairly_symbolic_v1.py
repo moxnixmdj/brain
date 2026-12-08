@@ -52,7 +52,7 @@ def _load_lib() -> Optional[ctypes.CDLL]:
             tmp_so = Path(tempfile.gettempdir()) / f"brain_arc_fs_{sha}_{os.getpid()}.tmp.so"
             cmd = [cc, "-O3", "-std=c99", "-shared", "-fPIC", str(_C_SRC), "-o", str(tmp_so)]
             try:
-                cp = subprocess.run(cmd, capture_output=True, text=True, timeout=30.0)
+                cp = subprocess.run(cmd, capture_output=True, text=True, timeout=60.0)
                 if cp.returncode != 0:
                     _BUILD_ERR = (cp.stderr or cp.stdout or "compile_failed")[:400]
                     try:
@@ -86,6 +86,12 @@ def _load_lib() -> Optional[ctypes.CDLL]:
                 ctypes.c_int,
             ]
             lib.arc_fs_solve_task.restype = ctypes.c_int
+            if hasattr(lib, "arc_fs_reset_bigram_prior"):
+                lib.arc_fs_reset_bigram_prior.argtypes = []
+                lib.arc_fs_reset_bigram_prior.restype = None
+            if hasattr(lib, "arc_fs_set_bigram_prior"):
+                lib.arc_fs_set_bigram_prior.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
+                lib.arc_fs_set_bigram_prior.restype = None
             _CACHED_LIB = lib
             _CACHED_SHA = sha
             _BUILD_ERR = ""
@@ -211,3 +217,54 @@ def solve_arc_task_c99(
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         "weights": 0,
     }
+
+
+def reset_arc_bigram_prior() -> bool:
+    """Zero out the discrete C99 GraphTM-style op-bigram prior table."""
+    lib = _load_lib()
+    if lib is None or not hasattr(lib, "arc_fs_reset_bigram_prior"):
+        return False
+    lib.arc_fs_reset_bigram_prior()
+    return True
+
+
+def _extract_op_sequence(program_name: str) -> List[int]:
+    """Parse sequential base-op IDs (`op<N>`) from a C99 program string (zero regex)."""
+    text = str(program_name or "")
+    if text.startswith("w6lut:"):
+        text = text[6:]
+    ops: List[int] = []
+    for tok in text.split("|"):
+        t = tok.strip()
+        if t.startswith("op"):
+            digits = []
+            for ch in t[2:]:
+                if "0" <= ch <= "9":
+                    digits.append(ch)
+                else:
+                    break
+            if digits:
+                val = int("".join(digits))
+                if 0 <= val < 96:
+                    ops.append(val)
+    return ops
+
+
+def fit_arc_bigram_prior_from_programs(programs: Sequence[str], *, max_bonus: int = 24) -> int:
+    """Populate the discrete integer op-bigram table from *training-only* solved programs."""
+    lib = _load_lib()
+    if lib is None or not hasattr(lib, "arc_fs_set_bigram_prior"):
+        return 0
+    lib.arc_fs_reset_bigram_prior()
+    counts: Dict[tuple, int] = {}
+    for prog in programs:
+        seq = _extract_op_sequence(prog)
+        for i in range(len(seq) - 1):
+            pair = (seq[i], seq[i + 1])
+            counts[pair] = counts.get(pair, 0) + 1
+    cap = max(1, min(64, int(max_bonus)))
+    for (prev_op, next_op), cnt in counts.items():
+        bonus = min(cap, 4 + cnt * 4)
+        lib.arc_fs_set_bigram_prior(int(prev_op), int(next_op), int(bonus))
+    return len(counts)
+
