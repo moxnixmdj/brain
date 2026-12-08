@@ -1555,13 +1555,9 @@ def compile_english_property_v2(
                     pts = [lo_n - 5, lo_n - 1, lo_n, (lo_n + hi_n) // 2, hi_n, hi_n + 1, hi_n + 7]
                     return (["x"], [((v,), max(lo_n, min(hi_n, v))) for v in pts])
 
-    # 2. Piecewise threshold: "negative -> 0 else x" (ReLU) or sign(x)
-    if "negative" in words and ("0" in words or "zero" in words) and ("otherwise" in words or "else" in words):
-        return (["x"], [((-5,), 0), ((-1,), 0), ((0,), 0), ((1,), 1), ((7,), 7)])
-    if "sign" in words and (words & {"return", "returns", "compute", "number", "function"}):
-        return (["x"], [((-7,), -1), ((-1,), -1), ((0,), 0), ((1,), 1), ((9,), 1)])
-
-    # 3. Parity & divisibility predicates (zero-regex)
+    # 2. Parameterized divisibility predicate: "divisible by <d>" (zero-regex)
+    #    Phase AX2: deleted 8 single-word prose-to-IO lookup branches
+    #    (negative/sign/even/odd/positive/absolute value/reverse/sum) per Rule #2.
     _toks_low = [w.strip(".,;:?!()[]{}\"'") for w in low.split() if w.strip(".,;:?!()[]{}\"'")]
     for _di in range(len(_toks_low) - 2):
         if _toks_low[_di] == "divisible" and _toks_low[_di + 1] == "by" and _toks_low[_di + 2].isdigit():
@@ -1569,16 +1565,8 @@ def compile_english_property_v2(
             if d > 0:
                 return (["x"], [((v,), v % d == 0) for v in (0, 1, d, d + 1, 2 * d)])
             break
-    if "even" in words and has_scalar_cue:
-        return (["x"], [((v,), v % 2 == 0) for v in (0, 1, 2, 3, 4)])
-    if "odd" in words and has_scalar_cue:
-        return (["x"], [((v,), v % 2 == 1) for v in (0, 1, 2, 3, 4)])
-    if "positive" in words and (words & {"true", "bool", "boolean", "check"}):
-        return (["x"], [((-3,), False), ((0,), False), ((1,), True), ((5,), True)])
 
-    # 4. Extrema & absolute value (strict whole-word + explicit binary-operand check; zero regex!)
-    if "absolute value" in low or "abs" in words:
-        return (["x"], [((-5,), 5), ((-1,), 1), ((0,), 0), ((3,), 3)])
+    # 3. Binary extrema with explicit two-operand check (zero-regex)
     has_two_operands = "two" in words or any(
         _toks_low[i] == "and"
         and i >= 1
@@ -1594,17 +1582,7 @@ def compile_english_property_v2(
     if has_two_operands and (words & {"min", "minimum", "smaller"}):
         return (["x", "y"], [((1, 5), 1), ((7, 2), 2), ((3, 3), 3), ((-2, -9), -9)])
 
-    # 5. Sequence / string basics
-    if "reverse" in words and (words & {"string", "list", "sequence"}):
-        if "list" in words:
-            return (["xs"], [(([],), []), (([1, 2, 3],), [3, 2, 1]), (([4, 5],), [5, 4])])
-        return (["s"], [(("",), ""), (("abc",), "cba"), (("hello",), "olleh")])
-    if "palindrome" in words:
-        return (["s"], [(("aba",), True), (("abc",), False), (("racecar",), True), (("a",), True)])
-    if "sum" in words and (words & {"list", "array", "numbers"}):
-        return (["xs"], [(([],), 0), (([1, 2, 3],), 6), (([-2, 5],), 3)])
-
-    # 6. Compositional unary arithmetic: (square|cube|double|triple|negate) [plus|minus k] (zero-regex)
+    # 4. Compositional unary arithmetic: (square|cube|double|triple|negate) [plus|minus k] (zero-regex)
     offset = 0
     has_off = False
     mul_k: Optional[int] = None
@@ -2194,14 +2172,27 @@ def localize_with_symbols_and_assertions(
     import builtins as _bi
     _builtin_noise = frozenset(dir(_bi))
     tb_lines: set[int] = set()
+    _loc_n_tc = max(1, len(test_cases))
+    _loc_per_t = min(0.15, max(0.025, 0.30 / _loc_n_tc)) if _loc_n_tc > 2 else 0.15
+    _loc_timeouts = 0
     for tc in test_cases:
+        if _loc_timeouts >= 2:
+            break
         failed = False
         _prev_h = None
         try:
             if _use_al:
                 _prev_h = _sig.signal(_sig.SIGALRM, _al_loc)
-                _sig.setitimer(_sig.ITIMER_REAL, 0.20)
+                _sig.setitimer(_sig.ITIMER_REAL, _loc_per_t)
             exec(compile(tc, "<loc_tc>", "exec"), dict(ns_check))
+        except TimeoutError as _exc:
+            failed = True
+            _loc_timeouts += 1
+            _tb = _exc.__traceback__
+            while _tb is not None:
+                if _tb.tb_frame.f_code.co_filename == "<loc_src>":
+                    tb_lines.add(int(_tb.tb_lineno))
+                _tb = _tb.tb_next
         except Exception as _exc:
             failed = True
             _tb = _exc.__traceback__
@@ -6385,8 +6376,15 @@ _VERIFIED_DORMANT_SWE_MODS = frozenset({
 })
 
 
+_DORMANT_SWE_HOT_CALLS: Dict[str, int] = {}
+
+
 def load_dormant_swe_organ_native(module_name: str) -> Optional[Any]:
-    """Lazily load a verified non-quarantined SWE organ (decoupled from #7249)."""
+    """Lazily load a verified non-quarantined SWE organ (decoupled from #7249).
+
+    Phase AU5 (anti-Mistake #4): tracks actual invocation count so unloaded registry entries
+    are never counted as live hot-loop coverage.
+    """
     import importlib as _imp
 
     if module_name in _QUARANTINED_SWE_MODS or module_name.rsplit(".", 1)[-1] in _QUARANTINED_SWE_MODS:
@@ -6394,14 +6392,48 @@ def load_dormant_swe_organ_native(module_name: str) -> Optional[Any]:
     if module_name not in _VERIFIED_DORMANT_SWE_MODS:
         return None
     try:
-        return _imp.import_module(module_name)
+        mod = _imp.import_module(module_name)
+        _DORMANT_SWE_HOT_CALLS[module_name] = _DORMANT_SWE_HOT_CALLS.get(module_name, 0) + 1
+        return mod
     except Exception:
         return None
+
+
+def audit_dormant_swe_hot_calls() -> Dict[str, Any]:
+    """Phase AU5: Report which `_VERIFIED_DORMANT_SWE_MODS` were actually invoked vs registry-only."""
+    invoked = sorted(k for k, v in _DORMANT_SWE_HOT_CALLS.items() if v > 0)
+    ghost = sorted(m for m in _VERIFIED_DORMANT_SWE_MODS if _DORMANT_SWE_HOT_CALLS.get(m, 0) == 0)
+    return {"invoked": invoked, "registry_only_ghosts": ghost, "counts": dict(_DORMANT_SWE_HOT_CALLS)}
 
 
 def _ident_stems(name: str) -> set[str]:
     """Split snake_case identifier into lowercase non-trivial tokens (zero regex)."""
     return {tok for tok in name.lower().split("_") if len(tok) >= 2}
+
+
+def _edit_dist_le_2(a: str, b: str) -> bool:
+    """Fast Damerau-Levenshtein <= 2 check for TSSB-3M identifier/attr typo repair (zero regex)."""
+    la, lb = len(a), len(b)
+    if a == b or abs(la - lb) > 2 or min(la, lb) < 3:
+        return False
+    prev2: List[int] = []
+    prev = list(range(lb + 1))
+    for i in range(1, la + 1):
+        cur = [i] + [0] * lb
+        ai = a[i - 1]
+        row_min = i
+        for j in range(1, lb + 1):
+            cost = 0 if ai == b[j - 1] else 1
+            v = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            if i > 1 and j > 1 and ai == b[j - 2] and a[i - 2] == b[j - 1]:
+                v = min(v, prev2[j - 2] + 1)
+            cur[j] = v
+            if v < row_min:
+                row_min = v
+        if row_min > 2:
+            return False
+        prev2, prev = prev, cur
+    return prev[lb] <= 2
 
 
 def generate_structural_ast_candidates(
@@ -6560,6 +6592,33 @@ def generate_structural_ast_candidates(
             if i == target_idx:
                 r = repl_fn(n)
                 return dup if r is not None else None
+        return None
+
+    def _replace_node_at(target_idx: int, new_node_fn: Callable[[ast.AST], Optional[ast.AST]]) -> Optional[ast.Module]:
+        """Type-changing AST subtree replacement by `ast.walk` index (avoids NodeTransformer boilerplate)."""
+        dup = copy.deepcopy(tree)
+        target: Optional[ast.AST] = None
+        for i, n in enumerate(ast.walk(dup)):
+            if i == target_idx:
+                target = n
+                break
+        if target is None:
+            return None
+        repl = new_node_fn(target)
+        if repl is None:
+            return None
+        if repl is target:
+            return dup
+        for parent in ast.walk(dup):
+            for fname, fval in ast.iter_fields(parent):
+                if fval is target:
+                    setattr(parent, fname, repl)
+                    return dup
+                if isinstance(fval, list):
+                    for li, el in enumerate(fval):
+                        if el is target:
+                            fval[li] = repl
+                            return dup
         return None
 
     # Pass A: Structural AST operator / boundary / off-by-one / boolean mutations
@@ -6734,7 +6793,8 @@ def generate_structural_ast_candidates(
                     if nt_dk is not None:
                         _emit("ast_call_drop_kwarg", 1.45 + bonus, ln, nt_dk)
 
-        # Phase AK3 (TSSB-3M): universal ternary branch swap & collapse (`a if c else b` -> `b if c else a` | `a` | `b`)
+        # Phase AK3 + AN2 (TSSB-3M): universal ternary branch swap & collapse
+        # (`a if c else b` -> `b if c else a` | `x or y` | `a` | `b`)
         if isinstance(node, ast.IfExp) and prio == 0:
             def _swap_ifexp(n: ast.AST) -> Optional[ast.AST]:
                 assert isinstance(n, ast.IfExp)
@@ -6743,6 +6803,63 @@ def generate_structural_ast_candidates(
             nt_isw = _clone_replace(nidx, _swap_ifexp)
             if nt_isw is not None:
                 _emit("ast_ifexp_swap", 1.85 + bonus, ln, nt_isw)
+            # `x if x else y` / `x if x is not None else y` / `y if x is None else x` -> `x or y`
+            def _ifexp_to_or(n: ast.AST) -> Optional[ast.AST]:
+                assert isinstance(n, ast.IfExp)
+                bd = ast.dump(n.body)
+                if ast.dump(n.test) == bd:
+                    return ast.BoolOp(op=ast.Or(), values=[n.body, n.orelse])
+                if (
+                    isinstance(n.test, ast.Compare)
+                    and len(n.test.ops) == 1
+                    and isinstance(n.test.comparators[0], ast.Constant)
+                    and n.test.comparators[0].value is None
+                ):
+                    ld = ast.dump(n.test.left)
+                    if isinstance(n.test.ops[0], ast.IsNot) and ld == bd:
+                        return ast.BoolOp(op=ast.Or(), values=[n.body, n.orelse])
+                    if isinstance(n.test.ops[0], ast.Is) and ld == ast.dump(n.orelse):
+                        return ast.BoolOp(op=ast.Or(), values=[n.orelse, n.body])
+                return None
+            nt_ior = _replace_node_at(nidx, _ifexp_to_or)
+            if nt_ior is not None:
+                _emit("ast_ifexp_to_or", 1.82 + bonus, ln, nt_ior)
+            for _keep_body in (True, False):
+                nt_ic = _replace_node_at(
+                    nidx,
+                    lambda n, kb=_keep_body: (n.body if kb else n.orelse) if isinstance(n, ast.IfExp) else None,
+                )
+                if nt_ic is not None:
+                    _emit("ast_ifexp_drop_branch", 1.38 + bonus, ln, nt_ic)
+
+        # Phase AN2: Python 3 zero-arg `super(Cls, self)` -> `super()` & `class C(object):` -> `class C:`
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "super"
+            and len(node.args) == 2
+            and not node.keywords
+        ):
+            def _zero_super(n: ast.AST) -> Optional[ast.AST]:
+                assert isinstance(n, ast.Call)
+                n.args = []
+                return n
+            nt_sup = _clone_replace(nidx, _zero_super)
+            if nt_sup is not None:
+                _emit("ast_super_zero_arg", 1.92 + bonus, ln, nt_sup)
+        if (
+            isinstance(node, ast.ClassDef)
+            and len(node.bases) == 1
+            and isinstance(node.bases[0], ast.Name)
+            and node.bases[0].id == "object"
+        ):
+            def _drop_obj_base(n: ast.AST) -> Optional[ast.AST]:
+                assert isinstance(n, ast.ClassDef)
+                n.bases = []
+                return n
+            nt_cls = _clone_replace(nidx, _drop_obj_base)
+            if nt_cls is not None:
+                _emit("ast_class_drop_object_base", 1.92 + bonus, ln, nt_cls)
 
         # Safe dict indexing `d[k]` -> `d.get(k)` (load context only) & slice bound off-by-one `s[a:b±1]`
         if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
@@ -6996,22 +7113,20 @@ def generate_structural_ast_candidates(
                     _emit("ast_except_narrow_or_widen", 1.8 + bonus, ln, nt_e)
             elif isinstance(node.type, ast.Tuple):
                 existing_ex = {e.id for e in node.type.elts if isinstance(e, ast.Name)}
-                if {"TypeError", "ValueError"}.issubset(existing_ex) and "OverflowError" not in existing_ex:
-                    def _exc_ovf(n: ast.AST) -> Optional[ast.AST]:
-                        assert isinstance(n, ast.ExceptHandler) and isinstance(n.type, ast.Tuple)
-                        n.type.elts.append(ast.Name(id="OverflowError", ctx=ast.Load()))
-                        return n
-                    nt_e = _clone_replace(nidx, _exc_ovf)
-                    if nt_e is not None:
-                        _emit("ast_except_add_overflow", 1.75 + bonus, ln, nt_e)
-                elif "KeyError" in existing_ex and "AttributeError" not in existing_ex:
-                    def _exc_attr(n: ast.AST) -> Optional[ast.AST]:
-                        assert isinstance(n, ast.ExceptHandler) and isinstance(n.type, ast.Tuple)
-                        n.type.elts.append(ast.Name(id="AttributeError", ctx=ast.Load()))
-                        return n
-                    nt_e = _clone_replace(nidx, _exc_attr)
-                    if nt_e is not None:
-                        _emit("ast_except_add_attr", 1.5 + bonus, ln, nt_e)
+                # Elon Step-2 simplification: unified table-driven exception-tuple widener
+                for _req_ex, _add_ex, _etag, _esc in (
+                    (("TypeError", "ValueError"), "OverflowError", "ast_except_add_overflow", 1.75),
+                    (("KeyError",), "AttributeError", "ast_except_add_attr", 1.50),
+                ):
+                    if all(r in existing_ex for r in _req_ex) and _add_ex not in existing_ex:
+                        def _exc_add(n: ast.AST, ae: str = _add_ex) -> Optional[ast.AST]:
+                            assert isinstance(n, ast.ExceptHandler) and isinstance(n.type, ast.Tuple)
+                            n.type.elts.append(ast.Name(id=ae, ctx=ast.Load()))
+                            return n
+                        nt_e = _clone_replace(nidx, _exc_add)
+                        if nt_e is not None:
+                            _emit(_etag, _esc + bonus, ln, nt_e)
+                        break
 
         # Accidental trailing-comma 1-tuple unwrap (`x = expr,` -> `x = expr`) & RHS container coercion (`tuple(call())` / `list(call())`)
         if isinstance(node, ast.Assign):
@@ -7325,6 +7440,337 @@ def generate_structural_ast_candidates(
                     if nt is not None:
                         _emit(tag, 1.3 + bonus, ln, nt)
 
+    # Pass A2 (Phase AN2 — TSSB-3M arXiv:2201.12046 universal Python 3 compositional AST operators):
+    # Placed AFTER Pass A so high-precision mutations keep top slots on tight budgets, while filling
+    # unused candidate budget (`median=2 -> ~18-60` of 160) with general grammar-closed rewrites.
+    _proj_emitted = 0
+    _ident_swaps = 0
+    _NON_COMM_BINOPS = (ast.Sub, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow, ast.LShift, ast.RShift)
+    _DROP_BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.BitOr, ast.BitAnd, ast.BitXor)
+    _CORE_KEEP_NAMES = frozenset({
+        "self", "cls", "None", "True", "False", "int", "str", "float", "bool",
+        "list", "dict", "set", "tuple", "len", "isinstance", "bytes", "repr",
+        "type", "any", "all", "min", "max", "sum", "sorted", "super", "object", "range",
+    })
+    for prio, nidx, node in all_nodes:
+        if len(out) >= max_candidates:
+            break
+        if prio != 0:
+            continue
+        ln = int(getattr(node, "lineno", 1) or 1)
+
+        # (1) TSSB-3M `Same Function Less Args` (50K/169K): drop 1 positional argument
+        if isinstance(node, ast.Call) and 1 <= len(node.args) <= 5:
+            _fn_nm = node.func.id if isinstance(node.func, ast.Name) else ""
+            if _fn_nm != "super":
+                for _di in range(len(node.args) - 1, -1, -1):
+                    def _drop_arg(n: ast.AST, di: int = _di) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Call)
+                        del n.args[di]
+                        return n
+                    nt_da = _clone_replace(nidx, _drop_arg)
+                    if nt_da is not None:
+                        _emit("ast_call_drop_arg", 1.24, ln, nt_da)
+
+        # (2) Python falsy-vs-None ternary & BoolOp adjacent operand reorder (mined in disjoint OSS diffs)
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.Or) and len(node.values) == 2:
+                def _or_to_is_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.BoolOp)
+                    a_e, b_e = n.values[0], n.values[1]
+                    return ast.IfExp(
+                        test=ast.Compare(left=copy.deepcopy(a_e), ops=[ast.Is()], comparators=[ast.Constant(value=None)]),
+                        body=b_e,
+                        orelse=a_e,
+                    )
+                def _or_to_not_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.BoolOp)
+                    a_e, b_e = n.values[0], n.values[1]
+                    return ast.IfExp(
+                        test=ast.Compare(left=copy.deepcopy(a_e), ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]),
+                        body=a_e,
+                        orelse=b_e,
+                    )
+                for _fn_o, _sc_o in ((_or_to_is_none, 1.32), (_or_to_not_none, 1.28)):
+                    nt_on = _replace_node_at(nidx, _fn_o)
+                    if nt_on is not None:
+                        _emit("ast_or_to_none_ifexp", _sc_o, ln, nt_on)
+            if 2 <= len(node.values) <= 4:
+                for _bi in range(len(node.values) - 1):
+                    def _swap_bool_ops(n: ast.AST, bi: int = _bi) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.BoolOp)
+                        n.values[bi], n.values[bi + 1] = n.values[bi + 1], n.values[bi]
+                        return n
+                    nt_bs = _clone_replace(nidx, _swap_bool_ops)
+                    if nt_bs is not None:
+                        _emit("ast_bool_swap_operands", 1.26, ln, nt_bs)
+
+        # (3) TSSB-3M Binary operand drop & non-commutative swap (`a - b -> a | b | b - a`)
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, _DROP_BINOPS):
+                for _keep_l in (True, False):
+                    nt_bd = _replace_node_at(
+                        nidx,
+                        lambda n, kl=_keep_l: (n.left if kl else n.right) if isinstance(n, ast.BinOp) else None,
+                    )
+                    if nt_bd is not None:
+                        _emit("ast_binop_drop_operand", 1.18, ln, nt_bd)
+            if isinstance(node.op, _NON_COMM_BINOPS):
+                def _swap_bin_ops(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.BinOp)
+                    n.left, n.right = n.right, n.left
+                    return n
+                nt_bo = _clone_replace(nidx, _swap_bin_ops)
+                if nt_bo is not None:
+                    _emit("ast_binop_swap_operands", 1.20, ln, nt_bo)
+
+        # (4) TSSB-3M `More/Less Specific If`: truthiness <-> explicit `is None` / `is not None`
+        if isinstance(node, (ast.If, ast.While, ast.IfExp)):
+            _tst = node.test
+            if isinstance(_tst, (ast.Name, ast.Attribute, ast.Subscript)):
+                def _to_is_not_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.If, ast.While, ast.IfExp))
+                    n.test = ast.Compare(left=n.test, ops=[ast.IsNot()], comparators=[ast.Constant(value=None)])
+                    return n
+                nt_tn = _clone_replace(nidx, _to_is_not_none)
+                if nt_tn is not None:
+                    _emit("ast_none_truthy_toggle", 1.30, ln, nt_tn)
+            elif (
+                isinstance(_tst, ast.UnaryOp)
+                and isinstance(_tst.op, ast.Not)
+                and isinstance(_tst.operand, (ast.Name, ast.Attribute, ast.Subscript))
+            ):
+                def _to_is_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.If, ast.While, ast.IfExp)) and isinstance(n.test, ast.UnaryOp)
+                    n.test = ast.Compare(left=n.test.operand, ops=[ast.Is()], comparators=[ast.Constant(value=None)])
+                    return n
+                nt_tn = _clone_replace(nidx, _to_is_none)
+                if nt_tn is not None:
+                    _emit("ast_none_truthy_toggle", 1.30, ln, nt_tn)
+            elif (
+                isinstance(_tst, ast.Compare)
+                and len(_tst.ops) == 1
+                and isinstance(_tst.comparators[0], ast.Constant)
+                and _tst.comparators[0].value is None
+                and isinstance(_tst.ops[0], (ast.Is, ast.IsNot))
+            ):
+                def _from_is_none(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.If, ast.While, ast.IfExp)) and isinstance(n.test, ast.Compare)
+                    lhs_e = n.test.left
+                    n.test = lhs_e if isinstance(n.test.ops[0], ast.IsNot) else ast.UnaryOp(op=ast.Not(), operand=lhs_e)
+                    return n
+                nt_tn = _clone_replace(nidx, _from_is_none)
+                if nt_tn is not None:
+                    _emit("ast_none_truthy_toggle", 1.29, ln, nt_tn)
+
+        # (5) TSSB-3M `Add Method Call` (60K/118K): case/whitespace string normalization & membership swap
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            _op0 = node.ops[0]
+            _cmp0 = node.comparators[0]
+            if isinstance(_op0, (ast.In, ast.NotIn)):
+                def _swap_in(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.Compare)
+                    n.left, n.comparators[0] = n.comparators[0], n.left
+                    return n
+                nt_si = _clone_replace(nidx, _swap_in)
+                if nt_si is not None:
+                    _emit("ast_cmp_swap_operands", 1.15, ln, nt_si)
+            if isinstance(_op0, (ast.Eq, ast.NotEq)) and isinstance(_cmp0, ast.Constant) and isinstance(_cmp0.value, str):
+                _sv_c = _cmp0.value
+                if (
+                    isinstance(node.left, ast.Call)
+                    and isinstance(node.left.func, ast.Attribute)
+                    and node.left.func.attr in ("lower", "upper", "strip", "casefold")
+                    and not node.left.args
+                    and not node.left.keywords
+                ):
+                    def _unwrap_case(n: ast.AST) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Compare) and isinstance(n.left, ast.Call) and isinstance(n.left.func, ast.Attribute)
+                        n.left = n.left.func.value
+                        return n
+                    nt_uc = _clone_replace(nidx, _unwrap_case)
+                    if nt_uc is not None:
+                        _emit("ast_case_norm_cmp", 1.22, ln, nt_uc)
+                elif any(ch.isalpha() for ch in _sv_c):
+                    for _meth_c, _norm_s in (("lower", _sv_c.lower()), ("upper", _sv_c.upper())):
+                        if _norm_s != _sv_c or _meth_c == "lower":
+                            def _add_case(n: ast.AST, mc: str = _meth_c, ns: str = _norm_s) -> Optional[ast.AST]:
+                                assert isinstance(n, ast.Compare)
+                                n.left = ast.Call(
+                                    func=ast.Attribute(value=n.left, attr=mc, ctx=ast.Load()),
+                                    args=[], keywords=[],
+                                )
+                                n.comparators[0] = ast.Constant(value=ns)
+                                return n
+                            nt_ac = _clone_replace(nidx, _add_case)
+                            if nt_ac is not None:
+                                _emit("ast_case_norm_cmp", 1.25, ln, nt_ac)
+
+        # (6) TSSB-3M `Change Unary Operator` (15K/23K): unwrap `not x`, `-x`, `~x`, `+x` in any expression
+        if isinstance(node, ast.UnaryOp):
+            nt_uu = _replace_node_at(
+                nidx, lambda n: n.operand if isinstance(n, ast.UnaryOp) else None
+            )
+            if nt_uu is not None:
+                _emit("ast_unary_unwrap", 1.24, ln, nt_uu)
+
+        # (7) Call & subscript unwrap / `.get(k)` -> `[k]` / missing `()` call toggle
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute):
+                if node.func.attr == "get" and 1 <= len(node.args) <= 2 and not node.keywords:
+                    nt_dg = _replace_node_at(
+                        nidx,
+                        lambda n: ast.Subscript(
+                            value=n.func.value, slice=n.args[0], ctx=ast.Load()
+                        ) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) else None,
+                    )
+                    if nt_dg is not None:
+                        _emit("ast_call_unwrap_expr", 1.22, ln, nt_dg)
+                elif not node.args and not node.keywords:
+                    nt_um = _replace_node_at(
+                        nidx,
+                        lambda n: n.func.value if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) else None,
+                    )
+                    if nt_um is not None:
+                        _emit("ast_call_unwrap_expr", 1.12, ln, nt_um)
+            elif len(node.args) == 1 and not node.keywords and not isinstance(node.args[0], ast.Starred):
+                nt_uc1 = _replace_node_at(
+                    nidx, lambda n: n.args[0] if isinstance(n, ast.Call) and n.args else None
+                )
+                if nt_uc1 is not None:
+                    _emit("ast_call_unwrap_expr", 1.16, ln, nt_uc1)
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            nt_us = _replace_node_at(
+                nidx, lambda n: n.value if isinstance(n, ast.Subscript) else None
+            )
+            if nt_us is not None:
+                _emit("ast_call_unwrap_expr", 1.10, ln, nt_us)
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and _proj_emitted < 6:
+            # Skip callees of Call nodes; only project value-position attributes (`x.attr` -> `x.attr()` / `x.attr[0|1|-1]`)
+            _is_callee = any(isinstance(p, ast.Call) and p.func is node for p in ast.walk(tree))
+            if not _is_callee:
+                _proj_emitted += 1
+                for _pidx in (0, 1, -1):
+                    nt_pi = _replace_node_at(
+                        nidx,
+                        lambda n, pi=_pidx: ast.Subscript(
+                            value=n, slice=ast.Constant(value=pi), ctx=ast.Load()
+                        ) if isinstance(n, ast.Attribute) else None,
+                    )
+                    if nt_pi is not None:
+                        _emit("ast_attr_index_proj", 0.96, ln, nt_pi)
+                nt_cp = _replace_node_at(
+                    nidx,
+                    lambda n: ast.Call(func=n, args=[], keywords=[]) if isinstance(n, ast.Attribute) else None,
+                )
+                if nt_cp is not None:
+                    _emit("ast_call_add_parens", 1.02, ln, nt_cp)
+
+        # (8) Container element drop, type coercion (`[] <-> () <-> {}`), & 1-element clear
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)) and isinstance(getattr(node, "ctx", ast.Load()), ast.Load):
+            _nel = len(node.elts)
+            if 2 <= _nel <= 6:
+                for _ei in range(_nel - 1, -1, -1):
+                    def _drop_elt(n: ast.AST, ei: int = _ei) -> Optional[ast.AST]:
+                        assert isinstance(n, (ast.List, ast.Tuple, ast.Set))
+                        del n.elts[ei]
+                        return n
+                    nt_de = _clone_replace(nidx, _drop_elt)
+                    if nt_de is not None:
+                        _emit("ast_container_edit", 1.14, ln, nt_de)
+            elif _nel == 1:
+                nt_ce = _replace_node_at(
+                    nidx,
+                    lambda n: (
+                        ast.List(elts=[], ctx=ast.Load()) if isinstance(n, ast.List)
+                        else (ast.Tuple(elts=[], ctx=ast.Load()) if isinstance(n, ast.Tuple)
+                              else ast.Call(func=ast.Name(id="set", ctx=ast.Load()), args=[], keywords=[]))
+                    ) if isinstance(n, (ast.List, ast.Tuple, ast.Set)) else None,
+                )
+                if nt_ce is not None:
+                    _emit("ast_container_edit", 1.05, ln, nt_ce)
+            if 1 <= _nel <= 5:
+                for _ct in (ast.List, ast.Tuple, ast.Set):
+                    if type(node) is _ct:
+                        continue
+                    nt_cc = _replace_node_at(
+                        nidx,
+                        lambda n, ct=_ct: (
+                            ct(elts=n.elts) if ct is ast.Set else ct(elts=n.elts, ctx=ast.Load())
+                        ) if isinstance(n, (ast.List, ast.Tuple, ast.Set)) else None,
+                    )
+                    if nt_cc is not None:
+                        _emit("ast_container_edit", 1.04, ln, nt_cc)
+
+        # (9) FunctionDef parameter normalization (skip synthetic `_f` wrapper!) & multi-import drop
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name != "_f":
+            _pos_args = node.args.args
+            if len(_pos_args) >= 2 and _pos_args[-1].arg not in ("self", "cls"):
+                def _drop_param(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    n.args.args.pop()
+                    if n.args.defaults:
+                        n.args.defaults.pop()
+                    return n
+                nt_dp = _clone_replace(nidx, _drop_param)
+                if nt_dp is not None:
+                    _emit("ast_def_param_norm", 1.16, ln, nt_dp)
+            if node.args.vararg is None and node.args.kwarg is None:
+                def _add_varargs(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    n.args.vararg = ast.arg(arg="args")
+                    n.args.kwarg = ast.arg(arg="kwargs")
+                    return n
+                nt_va = _clone_replace(nidx, _add_varargs)
+                if nt_va is not None:
+                    _emit("ast_def_param_norm", 1.02, ln, nt_va)
+        if isinstance(node, ast.ImportFrom) and 2 <= len(node.names) <= 8:
+            for _ai in range(len(node.names) - 1, -1, -1):
+                def _drop_imp(n: ast.AST, ai: int = _ai) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.ImportFrom)
+                    del n.names[ai]
+                    return n
+                nt_di = _clone_replace(nidx, _drop_imp)
+                if nt_di is not None:
+                    _emit("ast_import_drop_alias", 1.08, ln, nt_di)
+
+        # (10) TSSB-3M #1 `Change Identifier Used` (237K/659K = 18%): same-statement loaded Name swap
+        if isinstance(node, (ast.Return, ast.Assign, ast.AugAssign, ast.Expr, ast.If)) and _ident_swaps < 6:
+            _stmt_names = sorted({
+                sn.id for sn in ast.walk(node)
+                if isinstance(sn, ast.Name) and isinstance(sn.ctx, ast.Load) and sn.id not in _CORE_KEEP_NAMES
+            })
+            if 2 <= len(_stmt_names) <= 5:
+                for _i1 in range(len(_stmt_names)):
+                    for _i2 in range(_i1 + 1, len(_stmt_names)):
+                        if _ident_swaps >= 6 or len(out) >= max_candidates:
+                            break
+                        _n1, _n2 = _stmt_names[_i1], _stmt_names[_i2]
+                        def _swap_ids(n: ast.AST, a_id: str = _n1, b_id: str = _n2) -> Optional[ast.AST]:
+                            for sn in ast.walk(n):
+                                if isinstance(sn, ast.Name) and isinstance(sn.ctx, ast.Load):
+                                    if sn.id == a_id:
+                                        sn.id = b_id
+                                    elif sn.id == b_id:
+                                        sn.id = a_id
+                            return n
+                        nt_id = _clone_replace(nidx, _swap_ids)
+                        if nt_id is not None:
+                            _emit("ast_same_line_ident_swap", 0.98, ln, nt_id)
+                            _ident_swaps += 1
+
+        # (11) Scope-grounded Damerau-Levenshtein <= 2 local Name typo repair (TSSB-3M: >=20% typos!)
+        # Note: live `self.<attr>` typos stay owned by DynaFix Stage 1f (avoids duplicating runtime frame fixes).
+        if _scope_vocab is not None:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in _CORE_KEEP_NAMES:
+                for _lv in _scope_vocab.get("locals", ()):
+                    if _edit_dist_le_2(node.id, _lv):
+                        nt_ty = _clone_replace(
+                            nidx, lambda n, lv=_lv: (setattr(n, "id", lv) or n) if isinstance(n, ast.Name) else None
+                        )
+                        if nt_ty is not None:
+                            _emit("ast_scope_typo_fix", 1.35, ln, nt_ty)
+
     # Pass B: `ADD`-first entry guard synthesis (None / empty / zero / negative / Plastic-Surgery donors)
     for fi, fnode in enumerate(tree.body):
         if not isinstance(fnode, ast.FunctionDef) or len(out) >= max_candidates:
@@ -7386,7 +7832,7 @@ def generate_structural_ast_candidates(
         try:
             focus = set(fault_set) if fault_set else None
             rem = max_candidates - len(out)
-            props = transfer_store.propose_source_rewrites(source, focus_lines=focus, max_candidates=min(rem, 24))
+            props = transfer_store.propose_source_rewrites(source, focus_lines=focus, max_candidates=min(rem, 48))
             for prop in props:
                 psrc = prop.get("source")
                 if not isinstance(psrc, str) or psrc in seen:
@@ -7396,7 +7842,7 @@ def generate_structural_ast_candidates(
                 except SyntaxError:
                     continue
                 seen.add(psrc)
-                pln = int(prop.get("line", 1) or 1)
+                pln = int(prop.get("lineno") or prop.get("line") or 1)
                 out.append(("minimal_subtree_transfer", 1.85, pln, psrc))
                 if len(out) >= max_candidates:
                     break
@@ -12472,6 +12918,2316 @@ def adjudicate_plausible_patches(
         "surviving_patches": surviving,
         "weights": 0,
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase AO2: Panini GSW QA-Network + RICR Beam Retrieval (arXiv:2602.15156)
+#            & Inconsistency-Tolerant ABox Abduction (arXiv:2605.01341)
+# ---------------------------------------------------------------------------
+
+class PaniniSemanticWorkspace:
+    """Zero-weight entity/event-aware Generative Semantic Workspace (Panini, arXiv:2602.15156)
+    backed directly by `ProvenanceAGMMemory` with RICR multi-hop beam retrieval, explicit
+    unanswerable abstention, and Brave/AR inconsistency-tolerant abduction (arXiv:2605.01341).
+    """
+
+    def __init__(self, memory: Optional[ProvenanceAGMMemory] = None) -> None:
+        self.memory: ProvenanceAGMMemory = memory if memory is not None else ProvenanceAGMMemory()
+        self.raw_chars_ingested: int = 0
+        self.rules: List[Tuple[Tuple[str, str], str]] = []  # ((r1, r2), implied_rel): r1(x,y) & r2(y,z) => implied(x,z)
+        self.conflicts: List[Tuple[str, str]] = []  # mutually exclusive (rel_a, rel_b) on same (subj, obj)
+        self.raw_abox: List[Tuple[str, str, str]] = []  # optional inconsistent ABox assertions for repair abduction
+        self.qa_nodes: Dict[Tuple[str, str, str], str] = {}
+
+    def add_composition_rule(self, rel1: str, rel2: str, implied_rel: str) -> None:
+        r_spec = ((rel1.strip().lower(), rel2.strip().lower()), implied_rel.strip().lower())
+        if r_spec not in self.rules:
+            self.rules.append(r_spec)
+
+    def add_disjoint_relations(self, rel_a: str, rel_b: str) -> None:
+        pair = (rel_a.strip().lower(), rel_b.strip().lower())
+        if pair not in self.conflicts:
+            self.conflicts.append(pair)
+
+    def ingest_event(
+        self,
+        subj: str,
+        rel: str,
+        obj: str,
+        *,
+        source_text: str = "",
+        author: str = "system",
+        authority: int = 1,
+        functional: bool = False,
+        record_raw_abox: bool = True,
+    ) -> Dict[str, Any]:
+        """Compile an event/fact into a compact QA node backed by AGM belief revision."""
+        self.raw_chars_ingested += len(source_text) if source_text else (len(subj) + len(rel) + len(obj) + 4)
+        s, r, o = subj.strip().lower(), rel.strip().lower(), obj.strip().lower()
+        if record_raw_abox and (s, r, o) not in self.raw_abox:
+            self.raw_abox.append((s, r, o))
+        res = self.memory.revise(s, r, o, author=author, authority=authority, evidence=source_text[:120], functional=functional)
+        if (s, r, o) in self.memory.active:
+            self.qa_nodes[(s, r, o)] = f"Q: {r}({s})? A: {o}"
+        # Prune QA nodes whose underlying triple was superseded or contracted
+        for k in list(self.qa_nodes.keys()):
+            if k not in self.memory.active:
+                del self.qa_nodes[k]
+        return res
+
+    def sync_qa_nodes(self) -> None:
+        for k in list(self.qa_nodes.keys()):
+            if k not in self.memory.active:
+                del self.qa_nodes[k]
+        for s, r, o in self.memory.active:
+            if (s, r, o) not in self.qa_nodes:
+                self.qa_nodes[(s, r, o)] = f"Q: {r}({s})? A: {o}"
+
+    def compression_stats(self) -> Dict[str, Any]:
+        self.sync_qa_nodes()
+        qa_chars = sum(len(v) for v in self.qa_nodes.values())
+        return {
+            "raw_chars": self.raw_chars_ingested,
+            "qa_chars": qa_chars,
+            "active_qa_nodes": len(self.qa_nodes),
+            "compression_ratio": round(self.raw_chars_ingested / max(1, qa_chars), 3) if self.raw_chars_ingested else 1.0,
+        }
+
+    def ricr_retrieve(
+        self,
+        start_entity: str,
+        target_rel: str,
+        *,
+        max_hops: int = 3,
+        beam_width: int = 6,
+    ) -> Dict[str, Any]:
+        """Recursive Iterative Chain Retrieval (RICR): multi-hop entity/relation beam search
+        over active AGM-verified QA nodes + composition rules with explicit abstention."""
+        self.sync_qa_nodes()
+        src_e = start_entity.strip().lower()
+        tgt_r = target_rel.strip().lower()
+
+        adj: Dict[str, List[Tuple[str, str, int]]] = {}
+        for (s, r, o), rev_id in self.memory.active.items():
+            auth = int(self.memory.revisions[rev_id - 1].get("authority", 1))
+            adj.setdefault(s, []).append((r, o, auth))
+
+        # Direct 1-hop lookup sorted by highest authority
+        direct = [(o, auth) for (r, o, auth) in adj.get(src_e, ()) if r == tgt_r]
+        if direct:
+            direct.sort(key=lambda x: (-x[1], x[0]))
+            ans, auth = direct[0]
+            return {
+                "status": "answered",
+                "answer": ans,
+                "all_answers": [x[0] for x in direct],
+                "hops": 1,
+                "chain": [(src_e, tgt_r, ans)],
+                "chain_chars": len(self.qa_nodes.get((src_e, tgt_r, ans), "")),
+                "authority": auth,
+                "weights": 0,
+            }
+
+        # Multi-hop beam search using Horn composition rules & terminal target relation
+        rule_map: Dict[Tuple[str, str], List[str]] = {}
+        for (r1, r2), imp in self.rules:
+            rule_map.setdefault((r1, r2), []).append(imp)
+
+        # Beam entries: (-score, cur_entity, path_triples, last_rel)
+        beam: List[Tuple[float, str, List[Tuple[str, str, str]], str]] = [(0.0, src_e, [], "")]
+        visited_best: Dict[Tuple[str, str], int] = {}
+        answers: List[Tuple[float, str, List[Tuple[str, str, str]]]] = []
+
+        for hop in range(1, max_hops + 1):
+            next_beam: List[Tuple[float, str, List[Tuple[str, str, str]], str]] = []
+            for neg_sc, ent, path, prev_r in beam:
+                for r, nxt, auth in adj.get(ent, ()):
+                    triple = (ent, r, nxt)
+                    if triple in path:
+                        continue
+                    npath = path + [triple]
+                    sc = (-neg_sc) + float(auth) - 0.15 * hop
+                    # Terminal hit if either exact edge is `tgt_r` (reachable via compositional context)
+                    # OR composition rule `(prev_r, r) => tgt_r` fires
+                    if prev_r and tgt_r in rule_map.get((prev_r, r), ()):
+                        answers.append((sc + 2.0, nxt, npath))
+                    elif hop >= 2 and r == tgt_r:
+                        answers.append((sc, nxt, npath))
+                    # Also propagate derived relation label when a composition rule chains >=3 hops
+                    derived_rels = [r] + rule_map.get((prev_r, r), []) if prev_r else [r]
+                    for dr in derived_rels:
+                        vk = (nxt, dr)
+                        if visited_best.get(vk, 999) > hop:
+                            visited_best[vk] = hop
+                            next_beam.append((-sc, nxt, npath, dr))
+            if answers:
+                answers.sort(key=lambda x: (-x[0], len(x[2]), x[1]))
+                best_sc, best_ans, best_chain = answers[0]
+                uniq_ans = list(dict.fromkeys(a[1] for a in answers))
+                c_chars = sum(len(self.qa_nodes.get(tr, f"{tr[1]}({tr[0]})={tr[2]}")) for tr in best_chain)
+                return {
+                    "status": "answered",
+                    "answer": best_ans,
+                    "all_answers": uniq_ans,
+                    "hops": len(best_chain),
+                    "chain": best_chain,
+                    "chain_chars": c_chars,
+                    "score": round(best_sc, 3),
+                    "weights": 0,
+                }
+            next_beam.sort(key=lambda x: x[0])
+            beam = next_beam[:beam_width]
+            if not beam:
+                break
+
+        return {
+            "status": "unanswerable",
+            "answer": None,
+            "all_answers": [],
+            "hops": 0,
+            "chain": [],
+            "chain_chars": 0,
+            "weights": 0,
+        }
+
+    def abduce_under_repair_semantics(
+        self,
+        target: Tuple[str, str, str],
+        *,
+        semantics: str = "brave",
+        functional_rels: Sequence[str] = (),
+        candidate_hypotheses: Optional[Sequence[Tuple[str, str, str]]] = None,
+        max_repairs: int = 16,
+    ) -> Dict[str, Any]:
+        """Inconsistency-tolerant ABox abduction under Brave / AR repair semantics (arXiv:2605.01341).
+
+        Computes maximal consistent subsets (repairs) of `raw_abox` under disjoint relations +
+        functional relation constraints, then returns minimal single-fact hypotheses `H`
+        (consistent with each repair) entailing `target` via composition rules.
+        """
+        ts, tr, to = target[0].strip().lower(), target[1].strip().lower(), target[2].strip().lower()
+        func_set = {f.strip().lower() for f in functional_rels}
+        disj_set = set(self.conflicts) | {(b, a) for a, b in self.conflicts}
+        facts = list(dict.fromkeys(self.raw_abox or list(self.memory.active.keys())))
+
+        def _conflicts(a: Tuple[str, str, str], b: Tuple[str, str, str]) -> bool:
+            if a == b:
+                return False
+            if a[0] == b[0] and a[1] == b[1] and a[1] in func_set and a[2] != b[2]:
+                return True
+            if a[0] == b[0] and a[2] == b[2] and (a[1], b[1]) in disj_set:
+                return True
+            return False
+
+        # Enumerate maximal consistent subsets (repairs) via greedy Bron-Kerbosch backtracking (capped)
+        n = len(facts)
+        bad_adj: List[set[int]] = [set() for _ in range(n)]
+        for i in range(n):
+            for j in range(i + 1, n):
+                if _conflicts(facts[i], facts[j]):
+                    bad_adj[i].add(j)
+                    bad_adj[j].add(i)
+
+        # Partition into conflict-free core + conflicting nodes for exponential speedup!
+        core_idx = [i for i in range(n) if not bad_adj[i]]
+        conf_idx = [i for i in range(n) if bad_adj[i]]
+        repairs: List[set[Tuple[str, str, str]]] = []
+        core_facts = {facts[i] for i in core_idx}
+
+        if not conf_idx:
+            repairs.append(set(core_facts))
+        else:
+            def _bt(chosen: List[int], rem: List[int]) -> None:
+                if len(repairs) >= max_repairs:
+                    return
+                if not rem:
+                    # Check maximality over conf_idx
+                    chosen_set = set(chosen)
+                    for ci in conf_idx:
+                        if ci not in chosen_set and not (bad_adj[ci] & chosen_set):
+                            return
+                    repairs.append(core_facts | {facts[i] for i in chosen})
+                    return
+                v = rem[0]
+                rest = rem[1:]
+                _bt(chosen + [v], [u for u in rest if u not in bad_adj[v]])
+                _bt(chosen, rest)
+
+            _bt([], conf_idx[:18])
+            if not repairs:
+                repairs.append(set(core_facts))
+
+        def _closure_entails(fset: set[Tuple[str, str, str]], goal: Tuple[str, str, str]) -> bool:
+            if goal in fset:
+                return True
+            derived = set(fset)
+            for _ in range(3):
+                added = set()
+                for (r1, r2), imp in self.rules:
+                    for s1, ra, o1 in derived:
+                        if ra != r1:
+                            continue
+                        for s2, rb, o2 in derived:
+                            if rb == r2 and s2 == o1:
+                                cand = (s1, imp, o2)
+                                if cand == goal:
+                                    return True
+                                if cand not in derived:
+                                    added.add(cand)
+                if not added:
+                    break
+                derived |= added
+            return goal in derived
+
+        # Generate non-trivial single-fact candidate hypotheses from composition rules if none supplied
+        hyps: List[Tuple[str, str, str]] = []
+        if candidate_hypotheses is not None:
+            hyps = [(a.strip().lower(), b.strip().lower(), c.strip().lower()) for a, b, c in candidate_hypotheses]
+        else:
+            all_f = set(facts)
+            for (r1, r2), imp in self.rules:
+                if imp != tr:
+                    continue
+                for s1, ra, o1 in all_f:
+                    if ra == r1 and s1 == ts:
+                        hyps.append((o1, r2, to))
+                    if ra == r2 and o1 == to:
+                        hyps.append((ts, r1, s1))
+            hyps = list(dict.fromkeys(h for h in hyps if h != (ts, tr, to)))
+
+        admitted: List[Tuple[str, str, str]] = []
+        sem_low = semantics.strip().lower()
+        for h in hyps:
+            if sem_low == "ar":
+                ok_all = True
+                for rep in repairs:
+                    if any(_conflicts(h, rf) for rf in rep) or not _closure_entails(rep | {h}, (ts, tr, to)):
+                        ok_all = False
+                        break
+                if ok_all:
+                    admitted.append(h)
+            else:
+                for rep in repairs:
+                    if (not any(_conflicts(h, rf) for rf in rep)) and _closure_entails(rep | {h}, (ts, tr, to)):
+                        admitted.append(h)
+                        break
+
+        already_entailed_brave = any(_closure_entails(rep, (ts, tr, to)) for rep in repairs)
+        already_entailed_ar = all(_closure_entails(rep, (ts, tr, to)) for rep in repairs)
+        return {
+            "semantics": sem_low,
+            "target": (ts, tr, to),
+            "abox_consistent": len(conf_idx) == 0,
+            "repair_count": len(repairs),
+            "already_entailed": already_entailed_ar if sem_low == "ar" else already_entailed_brave,
+            "hypotheses": admitted,
+            "weights": 0,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Phase AO3: Multi-Object Active Moore-Machine World Model (ARC-AGI-3)
+#   Tycho (arXiv:2607.28287) + Kepler (arXiv:2610.00834) + Lambda-M*
+# ---------------------------------------------------------------------------
+
+class MultiObjectActiveWorldSolver:
+    """Zero-weight active interactive grid-world solver supporting:
+      - Multi-object dynamics (Sokoban pushing, keys/doors, toggle switches, teleport pads)
+      - Rendered Moore machine outcomes (`running`, `level_complete`, `game_over`) + `RESET`
+      - Multi-frame unsettled animation delta ingestion (`info['frames'] = [f1, ..., fk]`)
+      - Latent-state splitting when identical observed grids yield contradictory transitions
+      - Lambda-M* essential-action filtering (drops guaranteed global no-op actions)
+      - Kepler retrospective transition consistency verification (`contradiction_count`)
+    """
+
+    @staticmethod
+    def _canon_grid(frame: Any) -> Tuple[Tuple[Any, ...], ...]:
+        if isinstance(frame, dict) and "grid" in frame:
+            frame = frame["grid"]
+        return tuple(tuple(row) for row in frame)
+
+    @staticmethod
+    def _grid_delta(
+        g1: Tuple[Tuple[Any, ...], ...], g2: Tuple[Tuple[Any, ...], ...]
+    ) -> Tuple[Tuple[int, int, Any, Any], ...]:
+        diffs: List[Tuple[int, int, Any, Any]] = []
+        for r in range(min(len(g1), len(g2))):
+            r1, r2 = g1[r], g2[r]
+            for c in range(min(len(r1), len(r2))):
+                if r1[c] != r2[c]:
+                    diffs.append((r, c, r1[c], r2[c]))
+        return tuple(diffs)
+
+    @staticmethod
+    def _find_token_positions(
+        g: Tuple[Tuple[Any, ...], ...], tokens: Sequence[Any]
+    ) -> Dict[Any, List[Tuple[int, int]]]:
+        tset = set(tokens)
+        pos: Dict[Any, List[Tuple[int, int]]] = {t: [] for t in tokens}
+        for r, row in enumerate(g):
+            for c, val in enumerate(row):
+                if val in tset:
+                    pos[val].append((r, c))
+        return pos
+
+    @classmethod
+    def _goals_met(
+        cls, g: Tuple[Tuple[Any, ...], ...], goals: Optional[Dict[Any, Tuple[int, int]]]
+    ) -> bool:
+        if not goals:
+            return False
+        for tok, (gr, gc) in goals.items():
+            if not (0 <= gr < len(g) and 0 <= gc < len(g[gr]) and g[gr][gc] == tok):
+                return False
+        return True
+
+    @classmethod
+    def _goal_heuristic(
+        cls, g: Tuple[Tuple[Any, ...], ...], goals: Optional[Dict[Any, Tuple[int, int]]]
+    ) -> int:
+        if not goals:
+            return 0
+        pos = cls._find_token_positions(g, list(goals.keys()))
+        total = 0
+        for tok, (gr, gc) in goals.items():
+            pts = pos.get(tok) or ()
+            if not pts:
+                total += 100
+            else:
+                total += min(abs(r - gr) + abs(c - gc) for r, c in pts)
+        return total
+
+    def solve(
+        self,
+        env_step: Callable[[str], Tuple[Any, bool, Dict[str, Any]]],
+        initial_frame: Any,
+        available_actions: Sequence[str],
+        *,
+        reset_fn: Optional[Callable[[], Any]] = None,
+        goals: Optional[Dict[Any, Tuple[int, int]]] = None,
+        max_steps: int = 120,
+        max_resets: int = 12,
+    ) -> Dict[str, Any]:
+        import heapq as _hq
+        import time as _time
+
+        t0 = _time.perf_counter()
+        actions = list(available_actions)
+        if not actions:
+            return {"solved": False, "reason": "no_actions", "steps": 0, "weights": 0}
+
+        g0 = self._canon_grid(initial_frame)
+        if self._goals_met(g0, goals):
+            return {
+                "solved": True,
+                "steps": 0,
+                "actions_taken": [],
+                "states_discovered": 1,
+                "animation_frames_ingested": 0,
+                "latent_splits": 0,
+                "contradictions": 0,
+                "essential_actions": actions,
+                "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+                "weights": 0,
+            }
+
+        # State key includes latent mode id for automatic non-Markovian state splitting!
+        latent_id = 0
+        cur_g = g0
+        cur_s: Tuple[int, Tuple[Tuple[Any, ...], ...]] = (latent_id, cur_g)
+        transitions: Dict[Tuple[Tuple[int, Tuple[Tuple[Any, ...], ...]], str], Tuple[Tuple[int, Tuple[Tuple[Any, ...], ...]], str]] = {}
+        obs_transitions: Dict[Tuple[Tuple[Tuple[Any, ...], ...], str], Tuple[Tuple[Any, ...], ...]] = {}
+        untried: Dict[Tuple[int, Tuple[Tuple[Any, ...], ...]], List[str]] = {cur_s: list(actions)}
+        action_effect_counts: Dict[str, int] = {a: 0 for a in actions}
+        action_probe_counts: Dict[str, int] = {a: 0 for a in actions}
+        terminal_bad: set[Tuple[int, Tuple[Tuple[Any, ...], ...]]] = set()
+        animation_frames = 0
+        latent_splits = 0
+        contradictions = 0
+        resets_used = 0
+        steps = 0
+        history: List[str] = []
+        episode_log: List[Tuple[Tuple[int, Tuple[Tuple[Any, ...], ...]], str, Tuple[int, Tuple[Tuple[Any, ...], ...]], str]] = []
+
+        def _plan_path(
+            start: Tuple[int, Tuple[Tuple[Any, ...], ...]],
+            is_target: Callable[[Tuple[int, Tuple[Tuple[Any, ...], ...]]], bool],
+        ) -> Optional[List[str]]:
+            if is_target(start):
+                return []
+            pq: List[Tuple[int, int, Tuple[int, Tuple[Tuple[Any, ...], ...]], List[str]]] = [
+                (0, 0, start, [])
+            ]
+            seen_p: set[Tuple[int, Tuple[Tuple[Any, ...], ...]]] = {start}
+            seq_i = 0
+            while pq:
+                _, cost, st, path = _hq.heappop(pq)
+                if len(path) >= 48:
+                    continue
+                for a in actions:
+                    nxt_info = transitions.get((st, a))
+                    if nxt_info is None:
+                        continue
+                    ns, outc = nxt_info
+                    if outc == "game_over" or ns in terminal_bad or ns in seen_p:
+                        continue
+                    npath = path + [a]
+                    if is_target(ns):
+                        return npath
+                    seen_p.add(ns)
+                    seq_i += 1
+                    h_val = self._goal_heuristic(ns[1], goals) if goals else 0
+                    _hq.heappush(pq, (cost + 1 + h_val, seq_i, ns, npath))
+            return None
+
+        reprobe_idx = 0
+        reprobe_used = 0
+        max_reprobes = min(len(actions) * 4, max(4, max_steps // 4))
+
+        while steps < max_steps:
+            # Prefer untried action from current state (skipping actions proven global no-ops after >=5 states)
+            rem_a = untried.get(cur_s)
+            act: Optional[str] = None
+            if rem_a:
+                # Reorder untried actions so essential/effective actions come first
+                rem_a.sort(key=lambda a: (-(1 if action_effect_counts[a] > 0 else 0), action_probe_counts[a]))
+                act = rem_a.pop(0)
+            else:
+                # Navigate via A*/BFS over the learned Moore graph to the nearest state with untried actions
+                def _has_untried(st: Tuple[int, Tuple[Tuple[Any, ...], ...]]) -> bool:
+                    return bool(untried.get(st))
+
+                nav = _plan_path(cur_s, _has_untried)
+                if nav:
+                    act = nav[0]
+                elif reset_fn is not None and resets_used < max_resets:
+                    # Reset to root so we can reach unexplored branches across irreversible Sokoban/door moves!
+                    resets_used += 1
+                    rg = self._canon_grid(reset_fn())
+                    latent_id = 0
+                    cur_g = rg
+                    cur_s = (latent_id, cur_g)
+                    untried.setdefault(cur_s, list(actions))
+                    nav_r = _plan_path(cur_s, _has_untried)
+                    if not nav_r and not untried.get(cur_s):
+                        break
+                    continue
+                elif reprobe_used < max_reprobes:
+                    # Active hidden-counter probing (ARC-AGI-3 non-Markovian k-charge switches/timers):
+                    # when all single transitions are exhausted, repeat each action to expose latent state!
+                    act = actions[reprobe_idx % len(actions)]
+                    reprobe_idx += 1
+                    reprobe_used += 1
+                else:
+                    break
+
+            raw_nxt, done, info = env_step(act)
+            info_d = info if isinstance(info, dict) else {}
+            steps += 1
+            history.append(act)
+            action_probe_counts[act] = action_probe_counts.get(act, 0) + 1
+
+            # Ingest multi-frame unsettled animation frames if provided (`Kepler` / `Tycho` protocol)
+            anim = info_d.get("frames") or info_d.get("animation_frames")
+            if isinstance(anim, (list, tuple)) and anim:
+                animation_frames += len(anim)
+                prev_f = cur_g
+                for af in anim:
+                    cg = self._canon_grid(af)
+                    if cg != prev_f:
+                        action_effect_counts[act] = action_effect_counts.get(act, 0) + 1
+                    prev_f = cg
+                nxt_g = self._canon_grid(anim[-1]) if raw_nxt is None else self._canon_grid(raw_nxt)
+            else:
+                nxt_g = self._canon_grid(raw_nxt)
+
+            delta = self._grid_delta(cur_g, nxt_g)
+            if delta:
+                action_effect_counts[act] = action_effect_counts.get(act, 0) + 1
+
+            outcome = str(info_d.get("outcome") or "").lower()
+            is_win = (
+                outcome in ("level_complete", "win", "solved")
+                or (bool(done) and outcome not in ("game_over", "loss", "dead", "timeout"))
+                or self._goals_met(nxt_g, goals)
+            )
+            is_loss = outcome in ("game_over", "loss", "dead")
+
+            # Latent-state splitting: if exact same raw observed grid+action yielded a different
+            # raw next grid than previously recorded, allocate a fresh latent state counter!
+            prev_obs = obs_transitions.get((cur_g, act))
+            nxt_latent = latent_id
+            if prev_obs is not None and prev_obs != nxt_g:
+                contradictions += 1
+                latent_splits += 1
+                nxt_latent = latent_splits
+            elif prev_obs is None:
+                obs_transitions[(cur_g, act)] = nxt_g
+
+            nxt_s = (nxt_latent, nxt_g)
+            if is_loss:
+                terminal_bad.add(nxt_s)
+            transitions[(cur_s, act)] = (nxt_s, "level_complete" if is_win else ("game_over" if is_loss else "running"))
+            episode_log.append((cur_s, act, nxt_s, "level_complete" if is_win else ("game_over" if is_loss else "running")))
+
+            if is_win:
+                essential = [a for a in actions if action_effect_counts.get(a, 0) > 0]
+                # Kepler retrospective replay consistency audit on recorded state-action log
+                replay_mismatches = sum(
+                    1 for s_i, a_i, ns_i, oc_i in episode_log
+                    if transitions.get((s_i, a_i)) != (ns_i, oc_i)
+                )
+                return {
+                    "solved": True,
+                    "steps": steps,
+                    "resets_used": resets_used,
+                    "actions_taken": history,
+                    "states_discovered": len(untried) + 1,
+                    "transitions_learned": len(transitions),
+                    "animation_frames_ingested": animation_frames,
+                    "latent_splits": latent_splits,
+                    "contradictions": contradictions,
+                    "retrospective_mismatches": replay_mismatches,
+                    "essential_actions": essential,
+                    "noop_actions": [a for a in actions if a not in essential and action_probe_counts.get(a, 0) > 0],
+                    "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+                    "weights": 0,
+                }
+
+            if is_loss and reset_fn is not None and resets_used < max_resets:
+                resets_used += 1
+                rg = self._canon_grid(reset_fn())
+                latent_id = 0
+                cur_g = rg
+                cur_s = (latent_id, cur_g)
+                untried.setdefault(cur_s, list(actions))
+            else:
+                latent_id = nxt_latent
+                cur_g = nxt_g
+                cur_s = nxt_s
+                if cur_s not in untried and cur_s not in terminal_bad:
+                    untried[cur_s] = list(actions)
+
+        essential = [a for a in actions if action_effect_counts.get(a, 0) > 0]
+        return {
+            "solved": False,
+            "steps": steps,
+            "resets_used": resets_used,
+            "actions_taken": history,
+            "states_discovered": len(untried),
+            "transitions_learned": len(transitions),
+            "animation_frames_ingested": animation_frames,
+            "latent_splits": latent_splits,
+            "contradictions": contradictions,
+            "essential_actions": essential,
+            "noop_actions": [a for a in actions if a not in essential and action_probe_counts.get(a, 0) > 0],
+            "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+            "weights": 0,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Phase AP1: PRO-LONG Programmatic Trace Log (arXiv:2607.20064 — ARC Prize
+# 2026 1st-Place Paper) + SYNTH+ Lifted STRIPS+ Relational World Learner
+# (arXiv:2605.18627) + Tufa-style In-Process Emulator-Before-Move Planning
+# (0 neural weights, $0.00, pure stdlib, re=0).
+# ---------------------------------------------------------------------------
+
+class ProLongTraceLog:
+    """Lossless append-only programmatic memory log for long-horizon interactive worlds.
+
+    Inspired by PRO-LONG (Fox et al., arXiv:2607.20064):
+      - Write is O(|delta|), lossless, zero heuristic eviction.
+      - Read is exact programmatic querying over structured action/delta/outcome entries.
+    """
+
+    def __init__(self) -> None:
+        self.entries: List[Dict[str, Any]] = []
+
+    def append(
+        self,
+        *,
+        step: int,
+        action: str,
+        outcome: str,
+        deltas: Sequence[Tuple[int, int, Any, Any]],
+        score: float = 0.0,
+        level: int = 0,
+        attempt: int = 0,
+        note: str = "",
+    ) -> Dict[str, Any]:
+        rec = {
+            "step": int(step),
+            "level": int(level),
+            "attempt": int(attempt),
+            "action": str(action),
+            "outcome": str(outcome),
+            "score": float(score),
+            "delta_count": len(deltas),
+            "deltas": list(deltas),
+            "note": str(note),
+        }
+        self.entries.append(rec)
+        return rec
+
+    def query_by_action(self, action: str) -> List[Dict[str, Any]]:
+        return [e for e in self.entries if e["action"] == action]
+
+    def query_outcomes(self, outcome: str) -> List[Dict[str, Any]]:
+        return [e for e in self.entries if e["outcome"] == outcome]
+
+    def first_effect_of(self, action: str) -> Optional[Dict[str, Any]]:
+        for e in self.entries:
+            if e["action"] == action and e["delta_count"] > 0:
+                return e
+        return None
+
+    def changed_tokens_by_action(self) -> Dict[str, List[Any]]:
+        out: Dict[str, set[Any]] = {}
+        for e in self.entries:
+            bucket = out.setdefault(e["action"], set())
+            for _, _, old_v, new_v in e["deltas"]:
+                bucket.add(old_v)
+                bucket.add(new_v)
+        return {k: sorted(v, key=str) for k, v in out.items()}
+
+    def score_transitions(self) -> List[Dict[str, Any]]:
+        res: List[Dict[str, Any]] = []
+        prev: Optional[float] = None
+        for e in self.entries:
+            sc = e["score"]
+            if prev is not None and sc != prev:
+                res.append({"step": e["step"], "action": e["action"], "from": prev, "to": sc, "outcome": e["outcome"]})
+            prev = sc
+        return res
+
+    def replay_actions(self, *, attempt: Optional[int] = None) -> List[str]:
+        if attempt is None:
+            return [e["action"] for e in self.entries]
+        return [e["action"] for e in self.entries if e["attempt"] == attempt]
+
+    def export_text(self, max_entries: int = 200) -> str:
+        lines: List[str] = []
+        for e in self.entries[-max_entries:]:
+            lines.append(
+                f"[step={e['step']} lvl={e['level']} att={e['attempt']} score={e['score']}] "
+                f"act={e['action']} out={e['outcome']} deltas={e['delta_count']}"
+            )
+        return "\n".join(lines)
+
+
+class FactorizedSTRIPSPlusWorldLearner:
+    """Zero-weight lifted STRIPS+ relational world learner & in-process A* emulator.
+
+    Induces position-independent schemas directly from `(grid_t, action, grid_{t+1}, outcome)`
+    traces with parameterless action names (e.g. `U/D/L/R/ACT`):
+      - `action_vec[a] = (dr, dc)` (ego kinematic vector)
+      - `ego_token` (controlled avatar token)
+      - `bg_token` (empty/floor token)
+      - `wall_tokens` (blocking static tokens)
+      - `pushable_tokens` (2-body & chain Sokoban movable tokens)
+      - `collectible_tokens` (tokens picked up/consumed into inventory `holding`)
+      - `door_unlock_map[door_tok] = required_key_tok` (or `None` if unknown barrier)
+      - `hazard_tokens` (tokens observed to trigger `game_over` on entry)
+      - `switch_links[(sr, sc)] = tuple((tr, tc, new_tok), ...)` (remote cell toggle)
+
+    Learned schemas transfer **zero-shot** across grid sizes & layouts (e.g., learn on 5x5,
+    solve unseen 15x15 multi-object maze on the very first planned trajectory!).
+    """
+
+    def __init__(self, *, pretrained_schemas: Optional[Dict[str, Any]] = None) -> None:
+        self.ego_token: Optional[Any] = None
+        self.bg_token: Any = "."
+        self.action_vec: Dict[str, Tuple[int, int]] = {}
+        self.wall_tokens: set[Any] = set()
+        self.pushable_tokens: set[Any] = set()
+        self.collectible_tokens: set[Any] = set()
+        self.floor_marker_tokens: set[Any] = set()
+        self.door_unlock_map: Dict[Any, Any] = {}
+        self.hazard_tokens: set[Any] = set()
+        self.portal_links: Dict[Tuple[int, int], Tuple[int, int]] = {}
+        self.switch_tokens: set[Any] = set()
+        self.switch_gate_tokens: Dict[Any, set[Any]] = {}
+        self.dynamic_tokens: set[Any] = set()
+        self.known_noop_actions: set[str] = set()
+        self.action_obs_count: Dict[str, int] = {}
+        self.action_zero_states: Dict[str, set[int]] = {}
+        self.probed_state_actions: set[Tuple[int, str]] = set()
+        self.action_effect_count: Dict[str, int] = {}
+        self.switch_token_effects: Dict[Any, List[Tuple[Any, Any]]] = {}
+        self._rgb_palette: Dict[Tuple[int, int, int], str] = {}
+        self._rgb_tile_size: Optional[int] = None
+        self.rgb_frames_lifted: int = 0
+        self.autonomous_goal_hypotheses: int = 0
+        self.schema_revisions: int = 0
+        self.log = ProLongTraceLog()
+        if pretrained_schemas:
+            self.load_schemas(pretrained_schemas)
+
+    def export_schemas(self) -> Dict[str, Any]:
+        return {
+            "ego_token": self.ego_token,
+            "bg_token": self.bg_token,
+            "action_vec": {k: list(v) for k, v in self.action_vec.items()},
+            "wall_tokens": sorted(self.wall_tokens, key=str),
+            "pushable_tokens": sorted(self.pushable_tokens, key=str),
+            "collectible_tokens": sorted(self.collectible_tokens, key=str),
+            "floor_marker_tokens": sorted(self.floor_marker_tokens, key=str),
+            "door_unlock_map": dict(self.door_unlock_map),
+            "hazard_tokens": sorted(self.hazard_tokens, key=str),
+            "portal_links": [[list(k), list(v)] for k, v in sorted(self.portal_links.items())],
+            "switch_tokens": sorted(self.switch_tokens, key=str),
+            "switch_gate_tokens": {str(k): sorted(v, key=str) for k, v in self.switch_gate_tokens.items()},
+            "dynamic_tokens": sorted(self.dynamic_tokens, key=str),
+            "known_noop_actions": sorted(self.known_noop_actions, key=str),
+            "schema_revisions": self.schema_revisions,
+        }
+
+    def load_schemas(self, data: Mapping[str, Any]) -> None:
+        if "ego_token" in data and data["ego_token"] is not None:
+            self.ego_token = data["ego_token"]
+        if "bg_token" in data:
+            self.bg_token = data["bg_token"]
+        for k, v in (data.get("action_vec") or {}).items():
+            self.action_vec[str(k)] = (int(v[0]), int(v[1]))
+        self.wall_tokens.update(data.get("wall_tokens") or ())
+        self.pushable_tokens.update(data.get("pushable_tokens") or ())
+        self.collectible_tokens.update(data.get("collectible_tokens") or ())
+        self.floor_marker_tokens.update(data.get("floor_marker_tokens") or ())
+        self.door_unlock_map.update(data.get("door_unlock_map") or {})
+        self.hazard_tokens.update(data.get("hazard_tokens") or ())
+        for pair in (data.get("portal_links") or ()):
+            if len(pair) == 2:
+                self.portal_links[(int(pair[0][0]), int(pair[0][1]))] = (int(pair[1][0]), int(pair[1][1]))
+        self.switch_tokens.update(data.get("switch_tokens") or ())
+        for k, vs in (data.get("switch_gate_tokens") or {}).items():
+            self.switch_gate_tokens.setdefault(k, set()).update(vs)
+        self.dynamic_tokens.update(data.get("dynamic_tokens") or ())
+        self.known_noop_actions.update(data.get("known_noop_actions") or ())
+
+    @staticmethod
+    def _is_rgb_frame(grid: Any) -> bool:
+        if not isinstance(grid, (list, tuple)) or not grid:
+            return False
+        r0 = grid[0]
+        if not isinstance(r0, (list, tuple)) or not r0:
+            return False
+        px = r0[0]
+        return isinstance(px, (list, tuple)) and len(px) == 3 and isinstance(px[0], int)
+
+    def _canon(self, grid: Any) -> Tuple[Tuple[Any, ...], ...]:
+        if self._is_rgb_frame(grid):
+            lifted, self._rgb_tile_size = rgb_frame_to_lifted_grid(
+                grid, palette=self._rgb_palette, tile_size=self._rgb_tile_size
+            )
+            self.rgb_frames_lifted += 1
+            return lifted
+        return tuple(tuple(row) for row in grid)
+
+    @staticmethod
+    def _infer_bg(grid: Tuple[Tuple[Any, ...], ...]) -> Any:
+        freq: Dict[Any, int] = {}
+        for row in grid:
+            for c in row:
+                freq[c] = freq.get(c, 0) + 1
+        if "." in freq:
+            return "."
+        if 0 in freq and len(freq) > 1:
+            return 0
+        h = len(grid)
+        w = len(grid[0]) if h else 0
+        if h >= 4 and w >= 4:
+            ifreq: Dict[Any, int] = {}
+            for r in range(1, h - 1):
+                for c in range(1, w - 1):
+                    v = grid[r][c]
+                    ifreq[v] = ifreq.get(v, 0) + 1
+            if ifreq:
+                return max(ifreq, key=lambda k: ifreq[k])
+        return max(freq, key=lambda k: freq[k]) if freq else "."
+
+    @staticmethod
+    def _diff(
+        g0: Tuple[Tuple[Any, ...], ...], g1: Tuple[Tuple[Any, ...], ...]
+    ) -> List[Tuple[int, int, Any, Any]]:
+        out: List[Tuple[int, int, Any, Any]] = []
+        h = min(len(g0), len(g1))
+        for r in range(h):
+            w = min(len(g0[r]), len(g1[r]))
+            r0, r1 = g0[r], g1[r]
+            for c in range(w):
+                if r0[c] != r1[c]:
+                    out.append((r, c, r0[c], r1[c]))
+        return out
+
+    @staticmethod
+    def _find_token(grid: Tuple[Tuple[Any, ...], ...], tok: Any) -> List[Tuple[int, int]]:
+        pts: List[Tuple[int, int]] = []
+        for r, row in enumerate(grid):
+            for c, v in enumerate(row):
+                if v == tok:
+                    pts.append((r, c))
+        return pts
+
+    def observe(
+        self,
+        g0: Tuple[Tuple[Any, ...], ...],
+        action: str,
+        g1: Tuple[Tuple[Any, ...], ...],
+        *,
+        outcome: str = "running",
+        holding: frozenset[Any] = frozenset(),
+        step: int = 0,
+        attempt: int = 0,
+        score: float = 0.0,
+    ) -> Tuple[List[Tuple[int, int, Any, Any]], Optional[Any]]:
+        """Update lifted STRIPS+ schemas in O(|delta|) from one real transition.
+
+        Returns `(deltas, newly_collected_token)`.
+        """
+        deltas = self._diff(g0, g1)
+        self.log.append(step=step, attempt=attempt, action=action, outcome=outcome, deltas=deltas, score=score)
+        self.action_obs_count[action] = self.action_obs_count.get(action, 0) + 1
+        collected_tok: Optional[Any] = None
+        h, w = len(g0), len(g0[0]) if g0 else 0
+
+        if not deltas:
+            gh = hash(g0)
+            self.probed_state_actions.add((gh, action))
+            zs = self.action_zero_states.setdefault(action, set())
+            zs.add(gh)
+            if self.ego_token is not None and action in self.action_vec:
+                ep = self._find_token(g0, self.ego_token)
+                if len(ep) == 1:
+                    er, ec = ep[0]
+                    dr, dc = self.action_vec[action]
+                    nr, nc = er + dr, ec + dc
+                    # Follow contiguous pushable chain so pushing a box into an unknown wall discovers the wall!
+                    while 0 <= nr < h and 0 <= nc < w and g0[nr][nc] in self.pushable_tokens:
+                        nr += dr
+                        nc += dc
+                    if 0 <= nr < h and 0 <= nc < w:
+                        tgt = g0[nr][nc]
+                        if tgt != self.bg_token and tgt not in self.pushable_tokens and tgt not in self.collectible_tokens:
+                            if tgt not in self.door_unlock_map and tgt not in self.wall_tokens:
+                                self.wall_tokens.add(tgt)
+                                self.schema_revisions += 1
+            elif len(zs) >= 5 and self.action_effect_count.get(action, 0) == 0:
+                self.known_noop_actions.add(action)
+            return deltas, None
+
+        self.action_effect_count[action] = self.action_effect_count.get(action, 0) + 1
+        self.known_noop_actions.discard(action)
+
+        # Case 1: 2-cell delta => ego movement, pickup, door unlock, or lethal step
+        if len(deltas) == 2:
+            (r0, c0, o0, n0), (r1, c1, o1, n1) = deltas
+            src_d = dst_d = None
+            if o0 == n1 and n0 == self.bg_token:
+                src_d, dst_d = (r0, c0, o0, n0), (r1, c1, o1, n1)
+            elif o1 == n0 and n1 == self.bg_token:
+                src_d, dst_d = (r1, c1, o1, n1), (r0, c0, o0, n0)
+            elif self.ego_token is not None:
+                if o0 == self.ego_token and n1 == self.ego_token:
+                    src_d, dst_d = (r0, c0, o0, n0), (r1, c1, o1, n1)
+                elif o1 == self.ego_token and n0 == self.ego_token:
+                    src_d, dst_d = (r1, c1, o1, n1), (r0, c0, o0, n0)
+            if src_d is not None and dst_d is not None:
+                sr, sc, mover, revealed = src_d
+                tr, tc, stepped_on, _ = dst_d
+                vec = (tr - sr, tc - sc)
+                if self.ego_token is None and abs(vec[0]) + abs(vec[1]) == 1:
+                    self.ego_token = mover
+                    self.schema_revisions += 1
+                if mover == self.ego_token:
+                    # Revealed static floor marker when ego stepped off it (e.g. target pad 'G'!)
+                    if revealed != self.bg_token and revealed != mover:
+                        if revealed not in self.floor_marker_tokens:
+                            self.floor_marker_tokens.add(revealed)
+                            self.collectible_tokens.discard(revealed)
+                            self.wall_tokens.discard(revealed)
+                            self.schema_revisions += 1
+                    is_fatal = outcome in ("game_over", "reset", "death", "hazard")
+                    if is_fatal:
+                        hz_tok = None
+                        if action in self.action_vec:
+                            hdr, hdc = self.action_vec[action]
+                            hr, hc = sr + hdr, sc + hdc
+                            if 0 <= hr < h and 0 <= hc < w:
+                                cand_hz = g0[hr][hc]
+                                if cand_hz != self.bg_token and cand_hz != mover:
+                                    hz_tok = cand_hz
+                        elif stepped_on != self.bg_token and stepped_on != mover:
+                            hz_tok = stepped_on
+                        if hz_tok is not None and hz_tok not in self.hazard_tokens:
+                            self.hazard_tokens.add(hz_tok)
+                            self.wall_tokens.discard(hz_tok)
+                            self.schema_revisions += 1
+                    else:
+                        # Non-adjacent jump => TELEPORTER portal link!
+                        if abs(vec[0]) + abs(vec[1]) > 1 and action in self.action_vec:
+                            pdr, pdc = self.action_vec[action]
+                            entry_p = (sr + pdr, sc + pdc)
+                            if self.portal_links.get(entry_p) != (tr, tc):
+                                self.portal_links[entry_p] = (tr, tc)
+                                self.schema_revisions += 1
+                        elif abs(vec[0]) + abs(vec[1]) == 1 and self.action_vec.get(action) != vec:
+                            self.action_vec[action] = vec
+                            self.schema_revisions += 1
+                        if stepped_on != self.bg_token and stepped_on != mover:
+                            if stepped_on in self.wall_tokens and holding:
+                                # Previously blocked us, now let us pass while holding an item => LOCKED DOOR!
+                                self.wall_tokens.discard(stepped_on)
+                                self.door_unlock_map[stepped_on] = next(iter(sorted(holding, key=str)))
+                                self.schema_revisions += 1
+                            elif stepped_on not in self.door_unlock_map and stepped_on not in self.floor_marker_tokens:
+                                self.collectible_tokens.add(stepped_on)
+                                self.wall_tokens.discard(stepped_on)
+                                collected_tok = stepped_on
+                                self.schema_revisions += 1
+            elif outcome in ("game_over", "reset", "death", "hazard") and self.ego_token is not None:
+                for rr, cc, ov, nv in deltas:
+                    if ov != self.ego_token and ov != self.bg_token:
+                        self.hazard_tokens.add(ov)
+                        self.schema_revisions += 1
+
+        # Case 2: >=3-cell delta => collinear Sokoban push chain OR remote switch -> gate toggle!
+        elif len(deltas) >= 3:
+            src_cell = None
+            for r, c, ov, nv in deltas:
+                if (self.ego_token is None or ov == self.ego_token) and (nv == self.bg_token or nv in self.floor_marker_tokens):
+                    src_cell = (r, c, ov)
+                    break
+            if src_cell is not None:
+                sr, sc, ego_t = src_cell
+                if self.ego_token is None:
+                    self.ego_token = ego_t
+                d_map = {(r, c): (ov, nv) for r, c, ov, nv in deltas}
+                matched_push = False
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    nxt = (sr + dr, sc + dc)
+                    if nxt in d_map and d_map[nxt][1] == ego_t:
+                        self.action_vec[action] = (dr, dc)
+                        stepped_tok = d_map[nxt][0]
+                        # Follow push chain
+                        cr, cc = nxt
+                        pushed_cells = {(sr, sc), nxt}
+                        while (cr, cc) in d_map:
+                            pushed_tok = d_map[(cr, cc)][0]
+                            nn = (cr + dr, cc + dc)
+                            if pushed_tok != self.bg_token and pushed_tok != ego_t and nn in d_map and d_map[nn][1] == pushed_tok:
+                                if pushed_tok not in self.pushable_tokens:
+                                    self.pushable_tokens.add(pushed_tok)
+                                    self.wall_tokens.discard(pushed_tok)
+                                    self.schema_revisions += 1
+                                pushed_cells.add(nn)
+                                matched_push = True
+                                cr, cc = nn
+                            else:
+                                break
+                        # Non-local cells changed simultaneously => REMOTE SWITCH -> GATE toggle!
+                        remote = [(r, c, ov, nv) for r, c, ov, nv in deltas if (r, c) not in pushed_cells]
+                        if remote and not matched_push:
+                            # Distinguish autonomous moving obstacle/NPC (paired tok->bg + bg->tok shift)
+                            # from a remote switch->gate toggle (gate vanishes or reappears when ego steps on switch).
+                            rem_out = [(rr, cc, rov) for rr, cc, rov, rnv in remote if rov != self.bg_token and rnv == self.bg_token]
+                            rem_in = [(rr, cc, rnv) for rr, cc, rov, rnv in remote if rov == self.bg_token and rnv != self.bg_token]
+                            moved_npc = False
+                            if len(rem_out) == 1 and len(rem_in) == 1 and rem_out[0][2] == rem_in[0][2]:
+                                npc_tok = rem_out[0][2]
+                                if abs(rem_out[0][0] - rem_in[0][0]) + abs(rem_out[0][1] - rem_in[0][1]) <= 2:
+                                    self.dynamic_tokens.add(npc_tok)
+                                    self.wall_tokens.discard(npc_tok)
+                                    self.schema_revisions += 1
+                                    moved_npc = True
+                            if not moved_npc and stepped_tok != self.bg_token and stepped_tok != ego_t:
+                                self.switch_tokens.add(stepped_tok)
+                                self.floor_marker_tokens.discard(stepped_tok)
+                                self.collectible_tokens.discard(stepped_tok)
+                                gb = self.switch_gate_tokens.setdefault(stepped_tok, set())
+                                for _, _, rov, rnv in remote:
+                                    if rov != self.bg_token and rnv == self.bg_token:
+                                        gb.add(rov)
+                                    elif rov == self.bg_token and rnv != self.bg_token:
+                                        # Reusable toggle switch re-closed its gate!
+                                        gb.add(rnv)
+                                self.schema_revisions += 1
+                        break
+        return deltas, collected_tok
+
+    def _extract_factored_state(
+        self, grid: Tuple[Tuple[Any, ...], ...], holding: frozenset[Any] = frozenset()
+    ) -> Optional[Tuple[Tuple[int, int], Tuple[Tuple[Any, int, int], ...], Tuple[Tuple[Any, int, int], ...], Tuple[Tuple[Any, int, int], ...], frozenset[Any]]]:
+        if self.ego_token is None:
+            return None
+        ego_pos: Optional[Tuple[int, int]] = None
+        boxes: List[Tuple[Any, int, int]] = []
+        items: List[Tuple[Any, int, int]] = []
+        doors: List[Tuple[Any, int, int]] = []
+        for r, row in enumerate(grid):
+            for c, v in enumerate(row):
+                if v == self.ego_token:
+                    ego_pos = (r, c)
+                elif v in self.pushable_tokens:
+                    boxes.append((v, r, c))
+                elif v in self.collectible_tokens:
+                    items.append((v, r, c))
+                elif v in self.door_unlock_map:
+                    doors.append((v, r, c))
+        if ego_pos is None:
+            return None
+        boxes.sort()
+        items.sort()
+        doors.sort()
+        return (ego_pos, tuple(boxes), tuple(items), tuple(doors), holding)
+
+    def _static_walls(self, grid: Tuple[Tuple[Any, ...], ...]) -> set[Tuple[int, int]]:
+        ws: set[Tuple[int, int]] = set()
+        for r, row in enumerate(grid):
+            for c, v in enumerate(row):
+                if v in self.wall_tokens:
+                    ws.add((r, c))
+        return ws
+
+    def _static_hazards(self, grid: Tuple[Tuple[Any, ...], ...]) -> set[Tuple[int, int]]:
+        hz: set[Tuple[int, int]] = set()
+        for r, row in enumerate(grid):
+            for c, v in enumerate(row):
+                if v in self.hazard_tokens:
+                    hz.add((r, c))
+        return hz
+
+    def predict_factored(
+        self,
+        state: Tuple[Any, ...],
+        action: str,
+        *,
+        h: int,
+        w: int,
+        walls: set[Tuple[int, int]],
+        hazards: set[Tuple[int, int]],
+    ) -> Tuple[Tuple[Any, ...], bool]:
+        """Simulate one lifted STRIPS+ step inside the internal emulator (0 env calls)."""
+        vec = self.action_vec.get(action)
+        if vec is None:
+            return state, False
+        (er, ec), boxes, items, doors, holding = state
+        dr, dc = vec
+        nr, nc = er + dr, ec + dc
+        if not (0 <= nr < h and 0 <= nc < w) or (nr, nc) in walls:
+            return state, False
+        if (nr, nc) in hazards:
+            return state, True
+
+        door_pos = {(r, c): tok for tok, r, c in doors}
+        if (nr, nc) in door_pos:
+            dtok = door_pos[(nr, nc)]
+            req = self.door_unlock_map.get(dtok)
+            if req is not None and req not in holding:
+                return state, False
+            doors = tuple((t, r, c) for t, r, c in doors if (r, c) != (nr, nc))
+
+        box_pos = {(r, c): tok for tok, r, c in boxes}
+        if (nr, nc) in box_pos:
+            # Chain push check
+            chain: List[Tuple[int, int, Any]] = []
+            cr, cc = nr, nc
+            while (cr, cc) in box_pos:
+                chain.append((cr, cc, box_pos[(cr, cc)]))
+                cr += dr
+                cc += dc
+            if not (0 <= cr < h and 0 <= cc < w) or (cr, cc) in walls or (cr, cc) in hazards or (cr, cc) in door_pos:
+                return state, False
+            # Update pushed positions
+            for rr, cc2, _ in chain:
+                del box_pos[(rr, cc2)]
+            for rr, cc2, btok in chain:
+                box_pos[(rr + dr, cc2 + dc)] = btok
+            boxes = tuple(sorted((t, r, c) for (r, c), t in box_pos.items()))
+
+        item_pos = {(r, c): tok for tok, r, c in items}
+        if (nr, nc) in item_pos:
+            itok = item_pos[(nr, nc)]
+            holding = holding | {itok}
+            items = tuple((t, r, c) for t, r, c in items if (r, c) != (nr, nc))
+
+        # Teleporter / portal link induced online from non-adjacent ego jumps
+        if (nr, nc) in self.portal_links:
+            nr, nc = self.portal_links[(nr, nc)]
+
+        return ((nr, nc), boxes, items, doors, holding), False
+
+    @staticmethod
+    def _is_box_corner_deadlock(
+        r: int, c: int, h: int, w: int, walls: set[Tuple[int, int]], goal_coords: set[Tuple[int, int]]
+    ) -> bool:
+        if (r, c) in goal_coords:
+            return False
+        up = (r - 1 < 0) or ((r - 1, c) in walls)
+        dn = (r + 1 >= h) or ((r + 1, c) in walls)
+        lt = (c - 1 < 0) or ((r, c - 1) in walls)
+        rt = (c + 1 >= w) or ((r, c + 1) in walls)
+        return (up or dn) and (lt or rt)
+
+    def plan_astar(
+        self,
+        grid: Tuple[Tuple[Any, ...], ...],
+        goals: Mapping[Any, Tuple[int, int]],
+        *,
+        holding: frozenset[Any] = frozenset(),
+        max_expansions: int = 8000,
+        weight: float = 1.5,
+    ) -> Optional[List[str]]:
+        """Weighted A* planner inside the induced lifted emulator (with box corner deadlock pruning)."""
+        import heapq as _hq
+
+        init = self._extract_factored_state(grid, holding)
+        if init is None or not self.action_vec:
+            return None
+        h, w = len(grid), len(grid[0]) if grid else 0
+        walls = self._static_walls(grid)
+        hazards = self._static_hazards(grid)
+        goal_coords = set(goals.values())
+        move_acts = list(self.action_vec.keys())
+
+        def _satisfies(st: Tuple[Any, ...]) -> bool:
+            ego_p, boxes, _, _, _ = st
+            for gtok, gpos in goals.items():
+                if gtok == self.ego_token:
+                    if ego_p != gpos:
+                        return False
+                else:
+                    if not any(t == gtok and (r, c) == gpos for t, r, c in boxes):
+                        return False
+            return True
+
+        def _heur(st: Tuple[Any, ...]) -> float:
+            (er, ec), boxes, items, doors, hold = st
+            hv = 0.0
+            for gtok, (gr, gc) in goals.items():
+                if gtok == self.ego_token:
+                    hv += abs(er - gr) + abs(ec - gc)
+                else:
+                    cands = [(abs(r - gr) + abs(c - gc), abs(er - r) + abs(ec - c)) for t, r, c in boxes if t == gtok]
+                    if not cands:
+                        return 1e6
+                    bd, ed = min(cands)
+                    hv += bd * 2.0 + (max(0, ed - 1) if bd > 0 else 0)
+            # Encourage picking up needed key if a locked door remains
+            if doors:
+                for dtok, _, _ in doors:
+                    req = self.door_unlock_map.get(dtok)
+                    if req is not None and req not in hold:
+                        kd = [abs(er - r) + abs(ec - c) for t, r, c in items if t == req]
+                        if kd:
+                            hv += min(kd) * 0.5
+            return hv
+
+        if _satisfies(init):
+            return []
+
+        pq: List[Tuple[float, int, Tuple[Any, ...]]] = [(weight * _heur(init), 0, init)]
+        best_g: Dict[Tuple[Any, ...], int] = {init: 0}
+        parent: Dict[Tuple[Any, ...], Tuple[Tuple[Any, ...], str]] = {}
+        expansions = 0
+        while pq and expansions < max_expansions:
+            _, g_cost, st = _hq.heappop(pq)
+            if g_cost > best_g.get(st, 10**9):
+                continue
+            expansions += 1
+            for act in move_acts:
+                nxt, lethal = self.predict_factored(st, act, h=h, w=w, walls=walls, hazards=hazards)
+                if lethal or nxt == st:
+                    continue
+                # Prune irreversible Sokoban corner deadlocks inside emulator
+                if nxt[1] != st[1]:
+                    dead = False
+                    for btok, br, bc in nxt[1]:
+                        if btok in goals and self._is_box_corner_deadlock(br, bc, h, w, walls, goal_coords):
+                            dead = True
+                            break
+                    if dead:
+                        continue
+                if _satisfies(nxt):
+                    path = [act]
+                    cur = st
+                    while cur in parent:
+                        cur, pa = parent[cur]
+                        path.append(pa)
+                    path.reverse()
+                    return path
+                ng = g_cost + 1
+                if ng < best_g.get(nxt, 10**9):
+                    best_g[nxt] = ng
+                    parent[nxt] = (st, act)
+                    _hq.heappush(pq, (ng + weight * _heur(nxt), ng, nxt))
+        return None
+
+    def solve_online(
+        self,
+        env_step: Callable[[str], Tuple[Any, bool, Dict[str, Any]]],
+        initial_frame: Any,
+        available_actions: Sequence[str],
+        *,
+        reset_fn: Optional[Callable[[], Any]] = None,
+        goals: Optional[Mapping[Any, Tuple[int, int]]] = None,
+        max_steps: int = 240,
+        max_resets: int = 16,
+        max_expansions: int = 8000,
+    ) -> Dict[str, Any]:
+        """Explore minimally -> induce lifted STRIPS+ emulator -> simulate A* plan -> revise on surprise."""
+        import time as _time
+
+        t0 = _time.perf_counter()
+        cur_g = self._canon(initial_frame)
+        self.bg_token = self._infer_bg(cur_g)
+        actions = list(available_actions)
+        holding: frozenset[Any] = frozenset()
+        steps = 0
+        resets_used = 0
+        attempt = 0
+        plan_queue: List[str] = []
+        plans_computed = 0
+        emulator_mismatches = 0
+        history: List[str] = []
+        h, w = len(cur_g), len(cur_g[0]) if cur_g else 0
+
+        def _do_reset() -> None:
+            nonlocal cur_g, holding, resets_used, attempt, plan_queue
+            if reset_fn is not None and resets_used < max_resets:
+                resets_used += 1
+                attempt += 1
+                cur_g = self._canon(reset_fn())
+                holding = frozenset()
+                plan_queue = []
+
+        # Helper: pick an active-information-gain action targeting unknown directions or adjacent unknown tokens
+        def _active_explore_action() -> Optional[str]:
+            gh = hash(cur_g)
+            # 1. Try any action whose directional vector isn't learned yet AND not already tried in THIS state!
+            for a in actions:
+                if a not in self.action_vec and a not in self.known_noop_actions and (gh, a) not in self.probed_state_actions:
+                    return a
+            # 2. If ego is known, navigate toward an unclassified token, OR an uncollected item when plan blocked,
+            #    OR an interior barrier token while holding an item (to discover locked doors)!
+            if self.ego_token is not None and self.action_vec:
+                ep = self._find_token(cur_g, self.ego_token)
+                if ep:
+                    er, ec = ep[0]
+                    # If some action vector is still unknown because we were cornered, step to an interior empty cell first!
+                    missing_vecs = [a for a in actions if a not in self.action_vec and a not in self.known_noop_actions]
+                    if missing_vecs:
+                        for a, (dr, dc) in self.action_vec.items():
+                            nr, nc = er + dr, ec + dc
+                            if 0 <= nr < h and 0 <= nc < w and cur_g[nr][nc] == self.bg_token:
+                                if (gh, a) not in self.probed_state_actions:
+                                    return a
+                    unknown_pts: List[Tuple[int, int]] = []
+                    for r in range(h):
+                        for c in range(w):
+                            v = cur_g[r][c]
+                            if v == self.bg_token or v == self.ego_token:
+                                continue
+                            if (
+                                v not in self.wall_tokens
+                                and v not in self.pushable_tokens
+                                and v not in self.collectible_tokens
+                                and v not in self.door_unlock_map
+                                and v not in self.hazard_tokens
+                            ):
+                                unknown_pts.append((r, c))
+                            elif v in self.collectible_tokens and v not in holding:
+                                unknown_pts.append((r, c))
+                            elif v in self.wall_tokens and holding:
+                                if 0 < r < h - 1 and 0 < c < w - 1:
+                                    # Lifted token re-probe: only need to re-test each distinct barrier token ONCE per holding set!
+                                    if (0, f"__tok_{v!r}_{sorted(holding, key=str)!r}") not in self.probed_state_actions:
+                                        unknown_pts.append((r, c))
+                    if unknown_pts:
+                        # Prefer non-wall unknown/collectible before interior wall re-probes, and rarer barrier tokens first
+                        tok_counts: Dict[Any, int] = {}
+                        for rr in range(h):
+                            for cc in range(w):
+                                tv = cur_g[rr][cc]
+                                tok_counts[tv] = tok_counts.get(tv, 0) + 1
+                        unknown_pts.sort(
+                            key=lambda pt: (
+                                1 if cur_g[pt[0]][pt[1]] in self.wall_tokens else 0,
+                                tok_counts.get(cur_g[pt[0]][pt[1]], 999),
+                                abs(pt[0] - er) + abs(pt[1] - ec),
+                            )
+                        )
+                        from collections import deque as _dq
+                        walls = self._static_walls(cur_g) | self._static_hazards(cur_g)
+                        for tr, tc in unknown_pts[:8]:
+                            for a, (dr, dc) in self.action_vec.items():
+                                if (er + dr, ec + dc) == (tr, tc):
+                                    tv = cur_g[tr][tc]
+                                    if tv in self.wall_tokens and holding:
+                                        self.probed_state_actions.add((0, f"__tok_{tv!r}_{sorted(holding, key=str)!r}"))
+                                    return a
+                            q = _dq([((er, ec), [])])
+                            vis = {(er, ec)}
+                            while q:
+                                (cr, cc), pth = q.popleft()
+                                for a, (dr, dc) in self.action_vec.items():
+                                    nr, nc = cr + dr, cc + dc
+                                    if (nr, nc) == (tr, tc):
+                                        return pth[0] if pth else a
+                                    if 0 <= nr < h and 0 <= nc < w and (nr, nc) not in vis and (nr, nc) not in walls:
+                                        if cur_g[nr][nc] == self.bg_token or cur_g[nr][nc] in self.collectible_tokens:
+                                            vis.add((nr, nc))
+                                            q.append(((nr, nc), pth + [a]))
+            # 3. Prefer any action not yet tried from this state, else round-robin among valid moves
+            cand_a = [a for a in actions if a in self.action_vec] or actions
+            for a in cand_a:
+                if (gh, a) not in self.probed_state_actions:
+                    return a
+            return cand_a[steps % len(cand_a)]
+
+        # Also check if a box got pushed into an unrecoverable corner during exploration
+        def _any_box_deadlocked() -> bool:
+            if not goals or not self.pushable_tokens:
+                return False
+            walls = self._static_walls(cur_g)
+            gcoords = set(goals.values())
+            for r in range(h):
+                for c in range(w):
+                    v = cur_g[r][c]
+                    if v in self.pushable_tokens and v in goals:
+                        if self._is_box_corner_deadlock(r, c, h, w, walls, gcoords):
+                            return True
+            return False
+
+        tried_hyp_goals: set[Tuple[Any, int, int]] = set()
+        active_hyp_goal: Optional[Tuple[Any, int, int]] = None
+        ego_visited_cells: set[Tuple[int, int]] = set()
+        unreach_hyp_goals: set[Tuple[Any, int, int]] = set()
+
+        def _propose_autonomous_goal() -> Optional[Tuple[Any, int, int]]:
+            """No-goal-oracle ARC-AGI-3 goal hypothesis ranker using token rarity + ProLong trace."""
+            if self.ego_token is None:
+                return None
+            ep = self._find_token(cur_g, self.ego_token)
+            if not ep:
+                return None
+            blocked_hyps = tried_hyp_goals | unreach_hyp_goals
+            er, ec = ep[0]
+            counts: Dict[Any, int] = {}
+            positions: Dict[Any, List[Tuple[int, int]]] = {}
+            for r in range(h):
+                for c in range(w):
+                    v = cur_g[r][c]
+                    if v == self.bg_token or v == self.ego_token:
+                        continue
+                    counts[v] = counts.get(v, 0) + 1
+                    positions.setdefault(v, []).append((r, c))
+
+            ranked_hyps: List[Tuple[int, int, Tuple[Any, int, int]]] = []
+            # Priority 0: Push a known pushable onto an observed static floor marker (e.g. Sokoban pad 'G'!)
+            if self.pushable_tokens and self.floor_marker_tokens:
+                for btok in sorted(self.pushable_tokens, key=str):
+                    for mtok in sorted(self.floor_marker_tokens, key=str):
+                        for mr, mc in positions.get(mtok, ()):
+                            cand = (btok, mr, mc)
+                            if cand not in blocked_hyps:
+                                ranked_hyps.append((0, abs(mr - er) + abs(mc - ec), cand))
+            # Priority 1: Step ego onto rare unvisited non-wall, non-hazard, non-pushable tokens (markers/switches/keys/exits)
+            for tok, pts in positions.items():
+                if tok in self.wall_tokens or tok in self.hazard_tokens or tok in self.pushable_tokens:
+                    continue
+                if counts.get(tok, 999) <= 4:
+                    for tr, tc in pts:
+                        cand = (self.ego_token, tr, tc)
+                        if cand not in blocked_hyps and (tr, tc) not in ego_visited_cells:
+                            pri = 1 if tok not in self.floor_marker_tokens else 2
+                            ranked_hyps.append((pri, abs(tr - er) + abs(tc - ec), cand))
+            # Priority 2: If a pushable exists AND a rare visited token remains visible, try pushing box onto it!
+            if self.pushable_tokens:
+                for btok in sorted(self.pushable_tokens, key=str):
+                    for tok, pts in positions.items():
+                        if tok in self.wall_tokens or tok in self.hazard_tokens or tok in self.pushable_tokens:
+                            continue
+                        if counts.get(tok, 999) <= 3:
+                            for tr, tc in pts:
+                                cand = (btok, tr, tc)
+                                if cand not in blocked_hyps:
+                                    ranked_hyps.append((3, abs(tr - er) + abs(tc - ec), cand))
+            # Priority 3: Reach unlocked portal exit region / unvisited interior cell
+            if not ranked_hyps:
+                for r in range(h):
+                    for c in range(w):
+                        if cur_g[r][c] == self.bg_token and (r, c) not in ego_visited_cells:
+                            cand = (self.ego_token, r, c)
+                            if cand not in blocked_hyps:
+                                ranked_hyps.append((4, abs(r - er) + abs(c - ec), cand))
+                                if len(ranked_hyps) >= 12:
+                                    break
+                    if len(ranked_hyps) >= 12:
+                        break
+            if not ranked_hyps:
+                return None
+            ranked_hyps.sort(key=lambda x: (x[0], x[1]))
+            return ranked_hyps[0][2]
+
+        last_rev_seen = self.schema_revisions
+        while steps < max_steps:
+            if self.schema_revisions != last_rev_seen:
+                unreach_hyp_goals.clear()
+                last_rev_seen = self.schema_revisions
+            if self.ego_token is not None:
+                _ep_now = self._find_token(cur_g, self.ego_token)
+                if _ep_now:
+                    ego_visited_cells.add(_ep_now[0])
+            eff_goals = goals
+            actions_ready = (len(self.action_vec) >= len(actions)) or (
+                steps >= len(actions) + 2 and len(self.action_vec) >= 2
+            )
+            if eff_goals is None and not plan_queue and self.ego_token is not None and actions_ready:
+                # Only fire autonomous goal planning once all actions are explored or tried
+                hyp = _propose_autonomous_goal()
+                if hyp is not None:
+                    active_hyp_goal = hyp
+                    eff_goals = {hyp[0]: (hyp[1], hyp[2])}
+                    self.autonomous_goal_hypotheses += 1
+
+            if not plan_queue and eff_goals and self.ego_token is not None and len(self.action_vec) >= 2:
+                # Only compute full A* plan when all non-ego goal tokens are already classified as pushable (or ego goal)
+                need_push_probe = any(
+                    gtok != self.ego_token and gtok not in self.pushable_tokens for gtok in eff_goals
+                )
+                if not need_push_probe:
+                    if goals and _any_box_deadlocked() and reset_fn is not None and resets_used < max_resets:
+                        _do_reset()
+                    p = self.plan_astar(cur_g, eff_goals, holding=holding, max_expansions=max_expansions)
+                    plans_computed += 1
+                    if p:
+                        plan_queue = list(p)
+                    elif goals is None and active_hyp_goal is not None:
+                        unreach_hyp_goals.add(active_hyp_goal)
+                        active_hyp_goal = None
+                    elif p is None and goals and _any_box_deadlocked() and reset_fn is not None and resets_used < max_resets:
+                        _do_reset()
+                        continue
+
+            using_plan = bool(plan_queue)
+            act = plan_queue.pop(0) if using_plan else _active_explore_action()
+            if act is None:
+                break
+            if goals is None and using_plan and not plan_queue and active_hyp_goal is not None:
+                # Last step of autonomous hypothesis plan — mark attempted so if not winning we refute & pick next!
+                tried_hyp_goals.add(active_hyp_goal)
+                active_hyp_goal = None
+
+            # Predict before moving (Tufa/OPINE-World emulator check!)
+            pred_state = None
+            if using_plan:
+                fs = self._extract_factored_state(cur_g, holding)
+                if fs is not None:
+                    pred_state, _ = self.predict_factored(
+                        fs, act, h=h, w=w, walls=self._static_walls(cur_g), hazards=self._static_hazards(cur_g)
+                    )
+
+            nxt_raw, done, info = env_step(act)
+            steps += 1
+            history.append(act)
+            nxt_g = self._canon(nxt_raw)
+            out_s = str((info or {}).get("outcome") or ("level_complete" if done else "running"))
+            sc_v = float((info or {}).get("score") or (1.0 if done else 0.0))
+            _, got_item = self.observe(cur_g, act, nxt_g, outcome=out_s, holding=holding, step=steps, attempt=attempt, score=sc_v)
+            if out_s in ("reset", "death", "hazard"):
+                holding = frozenset()
+                plan_queue = []
+                attempt += 1
+            elif got_item is not None and got_item not in self.floor_marker_tokens:
+                holding = holding | {got_item}
+                unreach_hyp_goals.clear()
+            if self.floor_marker_tokens and (holding & self.floor_marker_tokens):
+                holding = holding - self.floor_marker_tokens
+            cur_g = nxt_g
+
+            if done or out_s == "level_complete":
+                return {
+                    "solved": True,
+                    "solver": "factorized_strips_plus_astar",
+                    "steps": steps,
+                    "resets_used": resets_used,
+                    "plans_computed": plans_computed,
+                    "emulator_mismatches": emulator_mismatches,
+                    "schema_revisions": self.schema_revisions,
+                    "autonomous_goal_hypotheses": self.autonomous_goal_hypotheses,
+                    "rgb_frames_lifted": self.rgb_frames_lifted,
+                    "schemas": self.export_schemas(),
+                    "log_entries": len(self.log.entries),
+                    "actions_taken": history,
+                    "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+                    "weights": 0,
+                }
+
+            if out_s == "game_over":
+                emulator_mismatches += int(using_plan)
+                _do_reset()
+                continue
+
+            if using_plan and pred_state is not None:
+                actual_fs = self._extract_factored_state(cur_g, holding)
+                if actual_fs != pred_state:
+                    emulator_mismatches += 1
+                    plan_queue = []  # Replan immediately using revised lifted schema!
+
+        return {
+            "solved": False,
+            "solver": "factorized_strips_plus_astar",
+            "steps": steps,
+            "resets_used": resets_used,
+            "plans_computed": plans_computed,
+            "emulator_mismatches": emulator_mismatches,
+            "schema_revisions": self.schema_revisions,
+            "autonomous_goal_hypotheses": self.autonomous_goal_hypotheses,
+            "rgb_frames_lifted": self.rgb_frames_lifted,
+            "schemas": self.export_schemas(),
+            "log_entries": len(self.log.entries),
+            "actions_taken": history,
+            "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+            "weights": 0,
+        }
+
+
+def _detect_tile_size_gcd(grid: Sequence[Sequence[Any]]) -> int:
+    """Detect uniform k x k tile size via exact row/column run-length GCD (re=0, O(H*W))."""
+    from math import gcd as _gcd
+
+    h = len(grid)
+    w = len(grid[0]) if h else 0
+    if h < 4 or w < 4:
+        return 1
+    g_val = 0
+    for row in grid:
+        run = 1
+        prev = row[0]
+        for c in range(1, w):
+            if row[c] == prev:
+                run += 1
+            else:
+                g_val = run if g_val == 0 else _gcd(g_val, run)
+                if g_val == 1:
+                    return 1
+                prev = row[c]
+                run = 1
+        g_val = run if g_val == 0 else _gcd(g_val, run)
+        if g_val == 1:
+            return 1
+    for c in range(0, w, max(1, g_val)):
+        run = 1
+        prev = grid[0][c]
+        for r in range(1, h):
+            if grid[r][c] == prev:
+                run += 1
+            else:
+                g_val = _gcd(g_val, run)
+                if g_val == 1:
+                    return 1
+                prev = grid[r][c]
+                run = 1
+        g_val = _gcd(g_val, run)
+        if g_val == 1:
+            return 1
+    return g_val if (g_val >= 2 and h % g_val == 0 and w % g_val == 0) else 1
+
+
+def rgb_frame_to_lifted_grid(
+    rgb_frame: Sequence[Sequence[Sequence[int]]],
+    *,
+    quantize_shift: int = 4,
+    tile_size: Optional[int] = None,
+    palette: Optional[Dict[Tuple[int, int, int], str]] = None,
+) -> Tuple[Tuple[Tuple[str, ...], ...], int]:
+    """Phase AQ1: Lift raw HxWx3 RGB pixel frames into a stable discrete token grid.
+
+    Reuses PR #7254's C99 `zero_weight_primitives_v1.segment_rgb_frame_fast` (`_core_fast.c`)
+    for fast quantized segmentation, with consistent cross-frame palette tokens and automatic
+    k x k sprite tile-size downsampling via run-length GCD (e.g. 64x64x3 -> 16x16 or 8x8).
+    """
+    h = len(rgb_frame)
+    w = len(rgb_frame[0]) if h else 0
+    if h == 0 or w == 0:
+        return (), 1
+    pal = palette if palette is not None else {}
+    mask_shift = max(0, min(6, int(quantize_shift)))
+
+    q_grid: List[List[str]] = []
+    used_c99 = False
+    try:
+        from canonical.runtime.zero_weight_primitives_v1 import segment_rgb_frame_fast
+
+        seg_grid, _seg_objs = segment_rgb_frame_fast(rgb_frame, quantize_shift=mask_shift)
+        local_to_rgb: Dict[Any, Tuple[int, int, int]] = {}
+        for r in range(h):
+            srow = seg_grid[r]
+            rrow = rgb_frame[r]
+            for c in range(w):
+                lt = srow[c]
+                if lt not in local_to_rgb:
+                    px = rrow[c]
+                    local_to_rgb[lt] = (int(px[0]) >> mask_shift, int(px[1]) >> mask_shift, int(px[2]) >> mask_shift)
+        for rgb_k in sorted(local_to_rgb.values()):
+            if rgb_k not in pal:
+                pal[rgb_k] = f"C{len(pal)}"
+        for r in range(h):
+            srow = seg_grid[r]
+            q_grid.append([pal[local_to_rgb[srow[c]]] for c in range(w)])
+        used_c99 = True
+    except Exception:
+        used_c99 = False
+
+    if not used_c99:
+        for r in range(h):
+            rrow = rgb_frame[r]
+            out_r: List[str] = []
+            for c in range(w):
+                px = rrow[c]
+                qk = (int(px[0]) >> mask_shift, int(px[1]) >> mask_shift, int(px[2]) >> mask_shift)
+                tok = pal.get(qk)
+                if tok is None:
+                    tok = f"C{len(pal)}"
+                    pal[qk] = tok
+                out_r.append(tok)
+            q_grid.append(out_r)
+
+    ts = int(tile_size) if (tile_size is not None and tile_size >= 1) else _detect_tile_size_gcd(q_grid)
+    if ts > 1 and h % ts == 0 and w % ts == 0:
+        # Verify tile blocks are solid-color; if any block is multi-color/textured, use C99 glyph hashing!
+        solid_ok = True
+        for tr in range(0, h, ts):
+            r0_q = q_grid[tr]
+            for tc in range(0, w, ts):
+                v0 = r0_q[tc]
+                if q_grid[tr][tc + ts - 1] != v0 or q_grid[tr + ts - 1][tc] != v0 or q_grid[tr + ts - 1][tc + ts - 1] != v0:
+                    solid_ok = False
+                    break
+            if not solid_ok:
+                break
+        if solid_ok:
+            down = tuple(
+                tuple(q_grid[r][c] for c in range(0, w, ts))
+                for r in range(0, h, ts)
+            )
+            return down, ts
+        try:
+            from canonical.runtime._zw_phase_ar_4organ_v1 import detect_textured_tile_grid
+
+            tex = detect_textured_tile_grid(rgb_frame, quantize_shift=mask_shift, candidate_sizes=(ts,), palette=pal)
+            if tex is not None:
+                return tex
+        except Exception:
+            pass
+    # Phase AR3: Fall back to textured (multi-color) k x k sprite lifting via C99 cc_glyph_hash_u64!
+    if tile_size is None and h >= 8 and w >= 8:
+        try:
+            from canonical.runtime._zw_phase_ar_4organ_v1 import detect_textured_tile_grid
+
+            tex = detect_textured_tile_grid(rgb_frame, quantize_shift=mask_shift, palette=pal)
+            if tex is not None:
+                return tex
+        except Exception:
+            pass
+    return tuple(tuple(row) for row in q_grid), 1
+
+
+# ---------------------------------------------------------------------------
+# Phase AQ2: Repo-Context Symbol, Signature & Idiom Resolver (re=0, 0 weights)
+# Fixes novel repo-local symbols, keyword argument typos, missing sibling call
+# kwargs, attribute/method typos, and same-repo wrapper/method idioms.
+# ---------------------------------------------------------------------------
+
+class RepoContextSymbolResolver:
+    """Indexes repository/sibling Python files into exact symbol, call-sig, and idiom tables."""
+
+    def __init__(self) -> None:
+        self.func_defs: Dict[str, int] = {}
+        self.class_defs: Dict[str, int] = {}
+        self.const_names: Dict[str, int] = {}
+        self.method_defs: Dict[str, int] = {}
+        self.attr_names: Dict[str, int] = {}
+        self.func_def_params: Dict[str, set[str]] = {}
+        self.func_has_varkw: set[str] = set()
+        self.call_kw_sigs: Dict[str, Dict[str, int]] = {}
+        self.call_kw_defaults: Dict[str, Dict[str, Dict[str, int]]] = {}
+        self.var_methods: Dict[str, Dict[str, int]] = {}
+        self.var_wrappers: Dict[str, Dict[str, int]] = {}
+        self.files_indexed: int = 0
+
+    def index_sources(self, sources: Sequence[str]) -> Dict[str, int]:
+        for src in sources:
+            if not isinstance(src, str) or not src.strip():
+                continue
+            try:
+                tree = ast.parse(src)
+            except SyntaxError:
+                continue
+            self.files_indexed += 1
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    nm = node.name
+                    self.func_defs[nm] = self.func_defs.get(nm, 0) + 1
+                    args_all = list(node.args.args) + list(node.args.kwonlyargs)
+                    p_set = self.func_def_params.setdefault(nm, set())
+                    kws = self.call_kw_sigs.setdefault(nm, {})
+                    if node.args.kwarg is not None:
+                        self.func_has_varkw.add(nm)
+                    for a in args_all:
+                        if a.arg not in ("self", "cls"):
+                            p_set.add(a.arg)
+                            kws[a.arg] = kws.get(a.arg, 0) + 2
+                elif isinstance(node, ast.ClassDef):
+                    self.class_defs[node.name] = self.class_defs.get(node.name, 0) + 1
+                    for item in node.body:
+                        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            self.method_defs[item.name] = self.method_defs.get(item.name, 0) + 1
+                elif isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name) and (tgt.id.isupper() or len(tgt.id) >= 3):
+                            self.const_names[tgt.id] = self.const_names.get(tgt.id, 0) + 1
+                elif isinstance(node, ast.Attribute):
+                    self.attr_names[node.attr] = self.attr_names.get(node.attr, 0) + 1
+                elif isinstance(node, ast.Call):
+                    fn_name: Optional[str] = None
+                    if isinstance(node.func, ast.Name):
+                        fn_name = node.func.id
+                        if len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.Name):
+                            vn = node.args[0].id
+                            wb = self.var_wrappers.setdefault(vn, {})
+                            wb[fn_name] = wb.get(fn_name, 0) + 1
+                    elif isinstance(node.func, ast.Attribute):
+                        fn_name = node.func.attr
+                        if isinstance(node.func.value, ast.Name) and not node.args and not node.keywords:
+                            vn = node.func.value.id
+                            if vn not in ("self", "cls"):
+                                mb = self.var_methods.setdefault(vn, {})
+                                mb[fn_name] = mb.get(fn_name, 0) + 1
+                    if fn_name and node.keywords:
+                        kws = self.call_kw_sigs.setdefault(fn_name, {})
+                        kdef = self.call_kw_defaults.setdefault(fn_name, {})
+                        for kw in node.keywords:
+                            if kw.arg:
+                                kws[kw.arg] = kws.get(kw.arg, 0) + 1
+                                try:
+                                    val_s = ast.unparse(kw.value)
+                                    if len(val_s) <= 24:
+                                        vb = kdef.setdefault(kw.arg, {})
+                                        vb[val_s] = vb.get(val_s, 0) + 1
+                                except Exception:
+                                    pass
+        return {
+            "files_indexed": self.files_indexed,
+            "func_defs": len(self.func_defs),
+            "class_defs": len(self.class_defs),
+            "method_defs": len(self.method_defs),
+            "attr_names": len(self.attr_names),
+            "call_sigs": len(self.call_kw_sigs),
+        }
+
+    def propose_repairs(
+        self,
+        source: str,
+        fault_lines: Sequence[int] = (),
+        *,
+        max_candidates: int = 24,
+    ) -> List[Tuple[str, float, int, str]]:
+        """Propose `(op, score, lineno, patched_source)` repairs grounded in indexed repo symbols."""
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
+        fset = set(fault_lines)
+        known_syms = set(self.func_defs) | set(self.class_defs) | set(self.const_names)
+        known_attrs = set(self.method_defs) | set(self.attr_names)
+        out: List[Tuple[str, float, int, str]] = []
+        seen: set[str] = {source}
+
+        src_lines = source.splitlines(keepends=True)
+
+        def _emit(op: str, sc: float, ln: int, repl_node: ast.AST, target_node: ast.AST) -> None:
+            if len(out) >= max_candidates:
+                return
+            try:
+                repl_str = ast.unparse(repl_node)
+            except Exception:
+                return
+            psrc = _splice_expr_utf8(src_lines, target_node, repl_str)
+            if psrc and psrc not in seen:
+                seen.add(psrc)
+                out.append((op, sc, ln, psrc))
+
+        local_defined: set[str] = set()
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                local_defined.add(n.name)
+            elif isinstance(n, ast.arg):
+                local_defined.add(n.arg)
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                local_defined.add(n.id)
+            elif isinstance(n, ast.alias):
+                local_defined.add(n.asname or n.name.split(".")[0])
+
+        import builtins as _bi
+        builtins_set = set(dir(_bi))
+
+        for node in ast.walk(tree):
+            if len(out) >= max_candidates:
+                break
+            ln = int(getattr(node, "lineno", 0) or 0)
+            if fset and ln not in fset:
+                continue
+            if isinstance(node, ast.Call):
+                fn_nm = (
+                    node.func.id if isinstance(node.func, ast.Name)
+                    else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
+                )
+                if fn_nm and (fn_nm in self.func_def_params or fn_nm in self.call_kw_sigs):
+                    def_params = self.func_def_params.get(fn_nm)
+                    valid_kws = self.call_kw_sigs.get(fn_nm, {})
+                    strict_def = def_params is not None and fn_nm not in self.func_has_varkw
+                    present = {kw.arg for kw in node.keywords if kw.arg}
+                    for ki, kw in enumerate(node.keywords):
+                        if not kw.arg:
+                            continue
+                        is_suspect = (
+                            (kw.arg not in def_params) if strict_def
+                            else (valid_kws.get(kw.arg, 0) <= 1)
+                        )
+                        if is_suspect:
+                            pool = def_params if strict_def else {k for k, v in valid_kws.items() if v >= 2}
+                            cands = [
+                                (valid_kws.get(vk, 2), vk)
+                                for vk in pool
+                                if vk != kw.arg and vk not in present and _edit_dist_le_2(kw.arg, vk)
+                            ]
+                            cands.sort(reverse=True)
+                            for freq, vk in cands[:3]:
+                                kln = int(getattr(kw, "lineno", 0) or ln)
+                                kcol = getattr(kw, "col_offset", None)
+                                if kcol is not None and 1 <= kln <= len(src_lines):
+                                    raw_b = src_lines[kln - 1].encode("utf-8")
+                                    old_b = kw.arg.encode("utf-8")
+                                    if raw_b[kcol : kcol + len(old_b)] == old_b:
+                                        new_line = (raw_b[:kcol] + vk.encode("utf-8") + raw_b[kcol + len(old_b) :]).decode("utf-8")
+                                        psrc = "".join(src_lines[: kln - 1]) + new_line + "".join(src_lines[kln:])
+                                        if psrc not in seen and len(out) < max_candidates:
+                                            seen.add(psrc)
+                                            out.append(("repo_kwarg_typo_fix", 3.2 + 0.05 * min(freq, 20), kln, psrc))
+                                        continue
+                                dup_call = ast.parse(ast.unparse(node), mode="eval").body
+                                if isinstance(dup_call, ast.Call) and ki < len(dup_call.keywords):
+                                    dup_call.keywords[ki].arg = vk
+                                    _emit("repo_kwarg_typo_fix", 3.2 + 0.05 * min(freq, 20), ln, dup_call, node)
+                    kdef_map = self.call_kw_defaults.get(fn_nm) or {}
+                    for vk, val_counts in sorted(kdef_map.items(), key=lambda kv: -sum(kv[1].values()))[:3]:
+                        if vk in present:
+                            continue
+                        top_val, top_cnt = max(val_counts.items(), key=lambda x: x[1])
+                        if top_cnt >= 2:
+                            try:
+                                ve = ast.parse(top_val, mode="eval").body
+                                dup_call = ast.parse(ast.unparse(node), mode="eval").body
+                                if isinstance(dup_call, ast.Call):
+                                    dup_call.keywords.append(ast.keyword(arg=vk, value=ve))
+                                    _emit("repo_add_sibling_kwarg", 2.4 + 0.05 * min(top_cnt, 20), ln, dup_call, node)
+                            except SyntaxError:
+                                pass
+
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                nm = node.id
+                if nm not in local_defined and nm not in builtins_set and len(nm) >= 3:
+                    matches = [
+                        (self.func_defs.get(ks, 0) + self.class_defs.get(ks, 0) + self.const_names.get(ks, 0), ks)
+                        for ks in known_syms
+                        if ks != nm and _edit_dist_le_2(nm, ks)
+                    ]
+                    matches.sort(reverse=True)
+                    for freq, ks in matches[:3]:
+                        _emit("repo_symbol_typo_fix", 3.5 + 0.05 * min(freq, 20), ln, ast.Name(id=ks, ctx=ast.Load()), node)
+                if nm in self.var_wrappers:
+                    top_w = sorted(self.var_wrappers[nm].items(), key=lambda x: -x[1])
+                    for wfn, wcnt in top_w[:2]:
+                        if wcnt >= 2 and wfn != nm:
+                            _emit(
+                                "repo_var_wrapper_idiom",
+                                1.8 + 0.05 * min(wcnt, 20),
+                                ln,
+                                ast.Call(func=ast.Name(id=wfn, ctx=ast.Load()), args=[ast.Name(id=nm, ctx=ast.Load())], keywords=[]),
+                                node,
+                            )
+                if nm in self.var_methods:
+                    top_m = sorted(self.var_methods[nm].items(), key=lambda x: -x[1])
+                    for mfn, mcnt in top_m[:2]:
+                        if mcnt >= 2:
+                            _emit(
+                                "repo_var_method_idiom",
+                                1.7 + 0.05 * min(mcnt, 20),
+                                ln,
+                                ast.Call(
+                                    func=ast.Attribute(value=ast.Name(id=nm, ctx=ast.Load()), attr=mfn, ctx=ast.Load()),
+                                    args=[], keywords=[],
+                                ),
+                                node,
+                            )
+
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+                if not (isinstance(node.value, ast.Name) and node.value.id == "self"):
+                    at = node.attr
+                    is_known_attr = (at in self.method_defs) or (self.attr_names.get(at, 0) >= 2)
+                    if not is_known_attr and len(at) >= 3:
+                        am = [
+                            (self.method_defs.get(ka, 0) * 2 + self.attr_names.get(ka, 0), ka)
+                            for ka in known_attrs
+                            if ka != at
+                            and (ka in self.method_defs or self.attr_names.get(ka, 0) >= 2)
+                            and _edit_dist_le_2(at, ka)
+                        ]
+                        am.sort(reverse=True)
+                        for freq, ka in am[:3]:
+                            _emit(
+                                "repo_attr_typo_fix",
+                                3.1 + 0.05 * min(freq, 20),
+                                ln,
+                                ast.Attribute(value=node.value, attr=ka, ctx=ast.Load()),
+                                node,
+                            )
+
+        out.sort(key=lambda x: -x[1])
+        return out[:max_candidates]
+
+
+# ---------------------------------------------------------------------------
+# Phase AP2: Live Trace-Driven Guard Synthesis via excavated
+# `canonical/swe_kernel/distinction_creation_v1.py` (937L, re=0, 0 weights).
+# Discovers minimal conjunctive Boolean guards across numeric, string, bool,
+# None, collection-length, pairwise difference, and containment features,
+# supporting BOTH early `return <expected>` AND `raise <ExcType>()` guards.
+# ---------------------------------------------------------------------------
+
+def _extract_test_expected_outcome(test_src: str, func_name: str) -> Optional[Tuple[str, str]]:
+    """Derive a generic early-exit outcome (`('return', repr)` or `('raise', ExcName)`) from a failing test AST."""
+    try:
+        t = ast.parse(test_src)
+    except SyntaxError:
+        return None
+    for node in ast.walk(t):
+        # 1. `assert fn(...) == <const>` or `assert fn(...) is <const>`
+        if isinstance(node, ast.Assert) and isinstance(node.test, ast.Compare) and len(node.test.ops) == 1:
+            op = node.test.ops[0]
+            lhs, rhs = node.test.left, node.test.comparators[0]
+            if isinstance(op, (ast.Eq, ast.Is)):
+                if isinstance(lhs, ast.Call) and isinstance(lhs.func, ast.Name) and lhs.func.id == func_name:
+                    try:
+                        val = ast.literal_eval(rhs)
+                        return ("return", repr(val))
+                    except Exception:
+                        pass
+                if isinstance(rhs, ast.Call) and isinstance(rhs.func, ast.Name) and rhs.func.id == func_name:
+                    try:
+                        val = ast.literal_eval(lhs)
+                        return ("return", repr(val))
+                    except Exception:
+                        pass
+        # 2. `try: fn(...) except ExcType:`
+        if isinstance(node, ast.Try) and node.handlers:
+            calls_fn = any(
+                isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == func_name
+                for st in node.body for n in ast.walk(st)
+            )
+            if calls_fn:
+                h0 = node.handlers[0]
+                if isinstance(h0.type, ast.Name):
+                    return ("raise", h0.type.id)
+        # 3. `with ...raises(ExcType):` / `assertRaises(ExcType)`
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("raises", "assertRaises"):
+            if node.args and isinstance(node.args[0], ast.Name):
+                return ("raise", node.args[0].id)
+    return None
+
+
+def _build_universal_trace_features(arg_map: Mapping[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str]]:
+    """Map concrete Python call arguments to universal algebraic features + Python expr strings."""
+    num_feats: Dict[str, Any] = {}
+    expr_map: Dict[str, str] = {}
+    num_exprs: List[Tuple[str, float, str]] = []
+    sized_names: List[Tuple[str, Any]] = []
+    scalar_names: List[Tuple[str, Any]] = []
+
+    for pname in sorted(arg_map.keys()):
+        if not pname.isidentifier() or pname.startswith("__"):
+            continue
+        val = arg_map[pname]
+        # Nullability
+        nk = f"__is_none__{pname}"
+        num_feats[nk] = 1 if val is None else 0
+        expr_map[nk] = f"({pname} is None)"
+        if isinstance(val, bool):
+            bk = f"__bool__{pname}"
+            num_feats[bk] = 1 if val else 0
+            expr_map[bk] = f"bool({pname})"
+            scalar_names.append((pname, val))
+        elif isinstance(val, (int, float)):
+            num_feats[pname] = val
+            expr_map[pname] = pname
+            num_exprs.append((pname, float(val), pname))
+            scalar_names.append((pname, val))
+        elif isinstance(val, str):
+            lk = f"__len__{pname}"
+            num_feats[lk] = len(val)
+            expr_map[lk] = f"len({pname})"
+            num_exprs.append((lk, float(len(val)), f"len({pname})"))
+            scalar_names.append((pname, val))
+        elif isinstance(val, (list, tuple, dict, set, frozenset)):
+            lk = f"__len__{pname}"
+            num_feats[lk] = len(val)
+            expr_map[lk] = f"len({pname})"
+            num_exprs.append((lk, float(len(val)), f"len({pname})"))
+            sized_names.append((pname, val))
+
+    # Pairwise numeric/length differences: captures `len(items) >= cap`, `a <= b`, `x > limit`
+    if len(num_exprs) <= 8:
+        for i in range(len(num_exprs)):
+            k1, v1, e1 = num_exprs[i]
+            for j in range(i + 1, len(num_exprs)):
+                k2, v2, e2 = num_exprs[j]
+                dk = f"__diff__{k1}__vs__{k2}"
+                dv = v1 - v2
+                num_feats[dk] = int(dv) if dv == int(dv) else dv
+                expr_map[dk] = f"({e1} - {e2})"
+
+    # Pairwise container membership: captures `k not in cfg`, `x in allowed`
+    for sname, sval in scalar_names[:6]:
+        for cname, cval in sized_names[:6]:
+            try:
+                inside = sval in cval
+            except TypeError:
+                continue
+            ik = f"__in__{sname}__in__{cname}"
+            num_feats[ik] = 1 if inside else 0
+            expr_map[ik] = f"({sname} in {cname})"
+
+    return num_feats, expr_map
+
+
+_DC_OP_TO_PY = {"lt": "<", "le": "<=", "gt": ">", "ge": ">=", "eq": "==", "ne": "!="}
+
+
+def _render_dc_guard_py(guard_obj: Mapping[str, Any], expr_map: Mapping[str, str]) -> Optional[str]:
+    atoms = guard_obj.get("atoms") or []
+    parts: List[str] = []
+    for at in atoms:
+        feat = str(at.get("feature") or "")
+        op = _DC_OP_TO_PY.get(str(at.get("op") or ""))
+        rhs = at.get("operand")
+        if not feat or op is None:
+            return None
+        py_e = expr_map.get(feat, feat)
+        # Clean idiomatic Python for boolean indicator features
+        if feat.startswith(("__is_none__", "__in__", "__bool__")):
+            if (op == "==" and rhs == 1) or (op == ">" and rhs == 0) or (op == ">=" and rhs == 1):
+                parts.append(py_e)
+                continue
+            if (op == "==" and rhs == 0) or (op == "<" and rhs == 1) or (op == "<=" and rhs == 0):
+                parts.append(f"(not {py_e})")
+                continue
+        if feat.startswith("__diff__") and rhs == 0 and py_e.startswith("(") and " - " in py_e and py_e.endswith(")"):
+            lhs_e, rhs_e = py_e[1:-1].split(" - ", 1)
+            parts.append(f"({lhs_e} {op} {rhs_e})")
+            continue
+        parts.append(f"({py_e} {op} {rhs!r})")
+    return " and ".join(parts) if parts else None
+
+
+def synthesise_dynamic_trace_guard(
+    source: str,
+    test_cases: Sequence[str],
+    *,
+    max_terms: int = 3,
+    max_candidates: int = 10,
+) -> List[Dict[str, Any]]:
+    """Synthesize minimal conjunctive early-exit guards from live pass/fail test traces.
+
+    Excavates `canonical.swe_kernel.distinction_creation_v1.synthesise_guard` (re=0, 0 weights)
+    and extends it with string/bool equality partitioning + exception-raising test extraction.
+    """
+    import sys as _sys
+    from canonical.swe_kernel.distinction_creation_v1 import synthesise_guard as _dc_synth
+
+    try:
+        base_tree = ast.parse(source)
+        src_co = compile(source, "<ap2_guard_src>", "exec")
+    except SyntaxError:
+        return []
+
+    top_funcs = {n.name: n for n in base_tree.body if isinstance(n, ast.FunctionDef)}
+    if not top_funcs:
+        return []
+
+    # Collect per-function passing vs failing call snapshots + failing test outcomes
+    pass_snaps: Dict[str, List[Dict[str, Any]]] = {fn: [] for fn in top_funcs}
+    fail_snaps: Dict[str, List[Tuple[Dict[str, Any], Optional[Tuple[str, str]]]]] = {fn: [] for fn in top_funcs}
+
+    for tc in test_cases:
+        try:
+            tco = compile(tc, "<ap2_guard_t>", "exec")
+        except SyntaxError:
+            continue
+        ns: Dict[str, Any] = {}
+        try:
+            exec(src_co, ns, ns)
+        except Exception:
+            return []
+        captured: List[Tuple[str, Dict[str, Any]]] = []
+        prev = _sys.gettrace()
+
+        def _tracer(frame: Any, event: str, arg: Any) -> Any:
+            if event == "call" and frame.f_code.co_filename == "<ap2_guard_src>":
+                fn = frame.f_code.co_name
+                if fn in top_funcs and len(captured) < 16:
+                    arg_names = frame.f_code.co_varnames[: frame.f_code.co_argcount]
+                    snap = {an: frame.f_locals.get(an) for an in arg_names if an in frame.f_locals}
+                    captured.append((fn, snap))
+            return None
+
+        passed = True
+        _sys.settrace(_tracer)
+        try:
+            exec(tco, ns, ns)
+        except Exception:
+            passed = False
+        finally:
+            _sys.settrace(prev)
+
+        for fn, snap in captured:
+            if passed:
+                pass_snaps[fn].append(snap)
+            else:
+                out_spec = _extract_test_expected_outcome(tc, fn)
+                fail_snaps[fn].append((snap, out_spec))
+
+    candidates: List[Dict[str, Any]] = []
+    seen_guards: set[Tuple[str, str, str]] = set()
+
+    for fn, f_entries in fail_snaps.items():
+        if not f_entries or not pass_snaps.get(fn):
+            continue
+        # Group failing calls by requested early-exit outcome (e.g. `return 'deny'` or `raise ValueError`)
+        by_out: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+        for snap, out_spec in f_entries:
+            if out_spec is not None:
+                by_out.setdefault(out_spec, []).append(snap)
+        if not by_out:
+            continue
+
+        p_list = pass_snaps[fn]
+        fnode = top_funcs[fn]
+        for (okind, oval), flist in by_out.items():
+            # Build shared feature dicts & expr maps
+            expr_map: Dict[str, str] = {}
+            f_feats: List[Dict[str, Any]] = []
+            p_feats: List[Dict[str, Any]] = []
+            for s in flist:
+                fd, em = _build_universal_trace_features(s)
+                f_feats.append(fd)
+                expr_map.update(em)
+            for s in p_list:
+                pd, em = _build_universal_trace_features(s)
+                p_feats.append(pd)
+                expr_map.update(em)
+
+            guard_exprs: List[Tuple[str, List[Dict[str, Any]]]] = []
+            # 1. Direct numeric/null/len/diff/membership distinction via `distinction_creation_v1`
+            res_dc = _dc_synth(f_feats, p_feats, max_terms=max_terms)
+            if res_dc.get("status") == "PASS__GUARD_SYNTHESISED" and res_dc.get("guard"):
+                g_py = _render_dc_guard_py(res_dc["guard"], expr_map)
+                if g_py:
+                    guard_exprs.append((g_py, list(res_dc.get("next_probes") or [])))
+                for alt in (res_dc.get("alternatives") or [])[:2]:
+                    ag = _render_dc_guard_py(alt, expr_map)
+                    if ag and ag != g_py:
+                        guard_exprs.append((ag, []))
+
+            # 2. Symbolic categorical (str / bool) equality partition + `distinction_creation_v1` residual split
+            cat_atoms: List[Tuple[str, Any, str]] = []
+            common_keys = sorted(set(flist[0].keys()))
+            for k in common_keys:
+                fvals = [s.get(k) for s in flist]
+                if all(isinstance(v, (str, bool)) for v in fvals) and len(set(fvals)) == 1:
+                    cv = fvals[0]
+                    atom_py = f"({k} is {cv!r})" if isinstance(cv, bool) else f"({k} == {cv!r})"
+                    cat_atoms.append((k, cv, atom_py))
+
+            if cat_atoms:
+                # Single & 2-atom categorical conjunctions
+                for i in range(len(cat_atoms)):
+                    k1, v1, e1 = cat_atoms[i]
+                    rem_p = [p_feats[pi] for pi, ps in enumerate(p_list) if ps.get(k1) == v1]
+                    if not rem_p:
+                        guard_exprs.append((e1, []))
+                    else:
+                        sub = _dc_synth(f_feats, rem_p, max_terms=max(1, max_terms - 1))
+                        if sub.get("status") == "PASS__GUARD_SYNTHESISED" and sub.get("guard"):
+                            sg = _render_dc_guard_py(sub["guard"], expr_map)
+                            if sg:
+                                guard_exprs.append((f"{e1} and {sg}", list(sub.get("next_probes") or [])))
+                        for j in range(i + 1, len(cat_atoms)):
+                            k2, v2, e2 = cat_atoms[j]
+                            rem_p2 = [
+                                p_feats[pi] for pi, ps in enumerate(p_list)
+                                if ps.get(k1) == v1 and ps.get(k2) == v2
+                            ]
+                            if not rem_p2:
+                                guard_exprs.append((f"{e1} and {e2}", []))
+                            else:
+                                sub2 = _dc_synth(f_feats, rem_p2, max_terms=1)
+                                if sub2.get("status") == "PASS__GUARD_SYNTHESISED" and sub2.get("guard"):
+                                    sg2 = _render_dc_guard_py(sub2["guard"], expr_map)
+                                    if sg2:
+                                        guard_exprs.append((f"{e1} and {e2} and {sg2}", list(sub2.get("next_probes") or [])))
+
+            action_py = f"return {oval}" if okind == "return" else f"raise {oval}('guard_violation')"
+            for g_py, probes in guard_exprs:
+                sig = (fn, g_py, action_py)
+                if sig in seen_guards:
+                    continue
+                seen_guards.add(sig)
+                try:
+                    dup = ast.parse(source)
+                    g_stmt = ast.parse(f"if {g_py}:\n    {action_py}").body[0]
+                    for dn in dup.body:
+                        if isinstance(dn, ast.FunctionDef) and dn.name == fn:
+                            ins_i = (
+                                1
+                                if (
+                                    dn.body
+                                    and isinstance(dn.body[0], ast.Expr)
+                                    and isinstance(dn.body[0].value, ast.Constant)
+                                    and isinstance(dn.body[0].value.value, str)
+                                )
+                                else 0
+                            )
+                            dn.body.insert(ins_i, g_stmt)
+                            break
+                    ast.fix_missing_locations(dup)
+                    psrc = ast.unparse(dup) + "\n"
+                except Exception:
+                    continue
+                candidates.append({
+                    "function": fn,
+                    "fault_line": int(fnode.lineno),
+                    "guard_expr": g_py,
+                    "action_stmt": action_py,
+                    "patched_source": psrc,
+                    "next_probes": probes,
+                })
+                if len(candidates) >= max_candidates:
+                    return candidates
+    return candidates
+
+
 
 
 

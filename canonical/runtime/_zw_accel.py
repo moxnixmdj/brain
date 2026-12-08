@@ -180,6 +180,17 @@ def get_c_accel() -> Optional[ctypes.CDLL]:
                     i32p, f64p,
                 ]
                 lib.ast_shingle_jaccard_topk_u64.restype = ctypes.c_int32
+            if hasattr(lib, "top_dag_count_dups_u64"):
+                u64p = ctypes.POINTER(ctypes.c_uint64)
+                lib.top_dag_count_dups_u64.argtypes = [u64p, ctypes.c_int32, i32p]
+                lib.top_dag_count_dups_u64.restype = ctypes.c_int32
+            if hasattr(lib, "tree_stats_merkle_i32"):
+                u64p = ctypes.POINTER(ctypes.c_uint64)
+                lib.tree_stats_merkle_i32.argtypes = [
+                    u64p, i32p, i32p, ctypes.c_int32,
+                    i32p, i32p, i32p, u64p, i32p,
+                ]
+                lib.tree_stats_merkle_i32.restype = ctypes.c_int32
         _LIB_CACHE = lib
     except Exception:
         _LIB_CACHE = None
@@ -3869,8 +3880,31 @@ class BalancedTopDAG:
 
     @classmethod
     def compress(cls, root: Any) -> Dict[str, Any]:
-        raw_h = cls._tree_height(root)
-        raw_sz = cls._tree_size(root)
+        # Phase AO1: single-pass O(n) bottom-up subtree size & height memo (eliminates O(n^2) walk)
+        sizes: Dict[int, int] = {}
+        heights: Dict[int, int] = {}
+
+        def _measure(n: Any) -> Tuple[int, int]:
+            nid = id(n)
+            prev_s = sizes.get(nid)
+            if prev_s is not None:
+                return prev_s, heights[nid]
+            if not isinstance(n, tuple) or len(n) <= 1:
+                sizes[nid] = 1
+                heights[nid] = 1
+                return 1, 1
+            s = 1
+            mh = 0
+            for c in n[1:]:
+                cs, ch = _measure(c)
+                s += cs
+                if ch > mh:
+                    mh = ch
+            sizes[nid] = s
+            heights[nid] = 1 + mh
+            return s, 1 + mh
+
+        raw_sz, raw_h = _measure(root)
         memo: Dict[Any, int] = {}
         dag_nodes: List[Any] = []
         dag_depth: List[int] = []
@@ -3905,8 +3939,7 @@ class BalancedTopDAG:
             while isinstance(cur, tuple) and len(cur) > 1:
                 lbl = str(cur[0])
                 children = cur[1:]
-                sizes = [cls._tree_size(c) for c in children]
-                heavy_i = max(range(len(children)), key=lambda i: sizes[i])
+                heavy_i = max(range(len(children)), key=lambda i: sizes[id(children[i])])
                 side_ids: List[int] = []
                 for i, c in enumerate(children):
                     if i != heavy_i:
@@ -3927,6 +3960,189 @@ class BalancedTopDAG:
             "node_ratio": round(raw_sz / max(1, len(dag_nodes)), 3),
             "root_id": root_id,
         }
+
+    @staticmethod
+    def ast_to_tuple(node: Any, *, binarize_lists: bool = False) -> Tuple[Any, ...]:
+        """Convert a Python `ast.AST` into a canonical labeled ordered tuple tree.
+
+        When `binarize_lists=True`, encodes statement/argument lists as right-nested `CONS`
+        chains matching Lohrey-Reh-Sieber (arXiv:1712.05822) optimal Top-DAG compression.
+        """
+        import ast as _ast
+
+        if isinstance(node, _ast.AST):
+            ch: List[Any] = []
+            for fn, fv in _ast.iter_fields(node):
+                if isinstance(fv, _ast.AST):
+                    ch.append(BalancedTopDAG.ast_to_tuple(fv, binarize_lists=binarize_lists))
+                elif isinstance(fv, list):
+                    if fv:
+                        items = [BalancedTopDAG.ast_to_tuple(x, binarize_lists=binarize_lists) for x in fv]
+                        if binarize_lists and len(items) > 1:
+                            cur: Tuple[Any, ...] = items[-1]
+                            for it in reversed(items[:-1]):
+                                cur = (f"CONS:{fn}", it, cur)
+                            ch.append(cur)
+                        else:
+                            ch.append((f"LIST:{fn}",) + tuple(items))
+                elif fv is not None:
+                    ch.append((f"VAL:{fn}={type(fv).__name__}:{fv!r}",))
+            return (type(node).__name__,) + tuple(ch)
+        return (f"LIT:{node!r}",)
+
+    @classmethod
+    def compress_lossless(cls, root: Any) -> Dict[str, Any]:
+        """Linear-time O(n) weight-balanced lossless Top-DAG (Bille arXiv:1304.5702, Lohrey arXiv:1712.05822).
+
+        Records each heavy child's slot index `heavy_i` so `decompress(payload) == root` is
+        bit-exact lossless, and splits heavy chains by depth-weight (`1 << min(side_d, 20)`)
+        to minimize DAG height `O(log n)` even on skewed real ASTs.
+        """
+        import sys as _sys
+
+        old_lim = _sys.getrecursionlimit()
+        if old_lim < 12000:
+            _sys.setrecursionlimit(12000)
+        try:
+            sizes: Dict[int, int] = {}
+            heights: Dict[int, int] = {}
+            stack: List[Tuple[Any, bool]] = [(root, False)]
+            while stack:
+                cur, done = stack.pop()
+                cid = id(cur)
+                if cid in sizes:
+                    continue
+                if not isinstance(cur, tuple) or len(cur) <= 1:
+                    sizes[cid] = 1
+                    heights[cid] = 1
+                    continue
+                if not done:
+                    stack.append((cur, True))
+                    for ch_n in cur[1:]:
+                        if id(ch_n) not in sizes:
+                            stack.append((ch_n, False))
+                else:
+                    s = 1
+                    mh = 0
+                    for ch_n in cur[1:]:
+                        c_id = id(ch_n)
+                        s += sizes[c_id]
+                        ch_h = heights[c_id]
+                        if ch_h > mh:
+                            mh = ch_h
+                    sizes[cid] = s
+                    heights[cid] = 1 + mh
+
+            raw_sz = sizes[id(root)]
+            raw_h = heights[id(root)]
+            memo: Dict[Any, int] = {}
+            dag_nodes: List[Any] = []
+            dag_depth: List[int] = []
+
+            def _intern(spec: Any, d: int) -> int:
+                prev = memo.get(spec)
+                if prev is not None:
+                    return prev
+                nid = len(dag_nodes)
+                memo[spec] = nid
+                dag_nodes.append(spec)
+                dag_depth.append(d)
+                return nid
+
+            def _wbal(items: List[Tuple[str, Any, int, Tuple[int, ...]]], weights: List[int], lo: int, hi: int, total_w: int) -> int:
+                if hi - lo == 1:
+                    kind, lbl, hidx, side = items[lo]
+                    sd = max((dag_depth[s] for s in side), default=0)
+                    return _intern((kind, lbl, hidx, side), 1 + sd)
+                half = total_w >> 1
+                acc = 0
+                split = lo + 1
+                for k in range(lo, hi - 1):
+                    acc += weights[k]
+                    split = k + 1
+                    if acc >= half:
+                        break
+                lid = _wbal(items, weights, lo, split, acc)
+                rid = _wbal(items, weights, split, hi, total_w - acc)
+                return _intern(("vmerge", lid, rid), 1 + max(dag_depth[lid], dag_depth[rid]))
+
+            def _dec(node: Any) -> int:
+                if not isinstance(node, tuple) or len(node) <= 1:
+                    return _intern(("atom", node), 1)
+                chain: List[Tuple[str, Any, int, Tuple[int, ...]]] = []
+                wts: List[int] = []
+                tot_w = 0
+                cur: Any = node
+                while isinstance(cur, tuple) and len(cur) > 1:
+                    lbl = cur[0]
+                    children = cur[1:]
+                    heavy_i = max(range(len(children)), key=lambda i: sizes[id(children[i])])
+                    side_ids = tuple(_dec(c) for i, c in enumerate(children) if i != heavy_i)
+                    sd = max((dag_depth[s] for s in side_ids), default=0)
+                    w = 1 << (sd if sd < 20 else 20)
+                    chain.append(("seg", lbl, heavy_i, side_ids))
+                    wts.append(w)
+                    tot_w += w
+                    cur = children[heavy_i]
+                chain.append(("end", cur, 0, ()))
+                wts.append(1)
+                tot_w += 1
+                return _wbal(chain, wts, 0, len(chain), tot_w)
+
+            root_id = _dec(root)
+            comp_h = dag_depth[root_id]
+            return {
+                "raw_height": raw_h,
+                "compressed_height": comp_h,
+                "depth_collapse_k": round(raw_h / max(1, comp_h), 3),
+                "raw_nodes": raw_sz,
+                "dag_nodes": len(dag_nodes),
+                "node_ratio": round(raw_sz / max(1, len(dag_nodes)), 3),
+                "root_id": root_id,
+                "dag": dag_nodes,
+            }
+        finally:
+            if old_lim < 12000:
+                _sys.setrecursionlimit(old_lim)
+
+    @staticmethod
+    def decompress(payload: Mapping[str, Any]) -> Any:
+        """Exact lossless reconstruction from a `compress_lossless` payload."""
+        dag = payload["dag"]
+        root_id = int(payload["root_id"])
+        cache: Dict[int, Any] = {}
+
+        def _flatten(gid: int) -> List[Any]:
+            out: List[Any] = []
+            st = [gid]
+            while st:
+                cur_id = st.pop()
+                sp = dag[cur_id]
+                if sp[0] == "vmerge":
+                    st.append(sp[2])
+                    st.append(sp[1])
+                else:
+                    out.append(sp)
+            return out
+
+        def _un(gid: int) -> Any:
+            hit = cache.get(gid)
+            if hit is not None:
+                return hit
+            sp = dag[gid]
+            if sp[0] == "atom":
+                cache[gid] = sp[1]
+                return sp[1]
+            seq = _flatten(gid)
+            cur = seq[-1][1]
+            for _, lbl, hidx, side in reversed(seq[:-1]):
+                kids = [_un(s) for s in side]
+                kids.insert(hidx, cur)
+                cur = (lbl,) + tuple(kids)
+            cache[gid] = cur
+            return cur
+
+        return _un(root_id)
 
 
 class SYNTRAVersionSpaceSelector:
@@ -4748,3 +4964,1359 @@ def repair_slp_expand(slp: Mapping[str, Any]) -> Any:
     if kind == "str":
         return "".join(out)
     return out
+
+
+def _py_splitmix64(x: int) -> int:
+    x = (x + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    return (x ^ (x >> 31)) & 0xFFFFFFFFFFFFFFFF
+
+
+def fast_tree_stats_merkle(
+    labels_u64: Sequence[int],
+    ch_off: Sequence[int],
+    children: Sequence[int],
+    *,
+    force_python: bool = False,
+) -> Dict[str, Any]:
+    """Phase AP3: Single-pass post-order subtree size, height, heavy-child & Merkle hash-consing.
+
+    Accelerated by C99 `tree_stats_merkle_i32` in `_fast_zw_accel.c` with bit-identical pure-Python fallback.
+    """
+    import time as _time
+
+    t0 = _time.perf_counter()
+    n = len(labels_u64)
+    if n == 0:
+        return {
+            "n_nodes": 0, "unique_nodes": 0, "root_height": 0, "root_size": 0,
+            "node_ratio": 1.0, "backend": "empty", "elapsed_ms": 0.0,
+            "sizes": [], "heights": [], "heavy": [], "hashes": [], "unique_ids": [],
+        }
+
+    lib = None if force_python else get_c_accel()
+    if lib is not None and hasattr(lib, "tree_stats_merkle_i32"):
+        import array as _arr
+
+        lab_a = _arr.array("Q", (int(x) & 0xFFFFFFFFFFFFFFFF for x in labels_u64))
+        off_a = _arr.array("i", ch_off)
+        ch_a = _arr.array("i", children) if children else _arr.array("i", [0])
+        out_sz = _arr.array("i", [0]) * n
+        out_h = _arr.array("i", [0]) * n
+        out_hv = _arr.array("i", [0]) * n
+        out_hs = _arr.array("Q", [0]) * n
+        out_uid = _arr.array("i", [0]) * n
+        t_c = _time.perf_counter()
+        uniq = int(lib.tree_stats_merkle_i32(
+            ctypes.cast(lab_a.buffer_info()[0], ctypes.POINTER(ctypes.c_uint64)),
+            ctypes.cast(off_a.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+            ctypes.cast(ch_a.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+            n,
+            ctypes.cast(out_sz.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+            ctypes.cast(out_h.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+            ctypes.cast(out_hv.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+            ctypes.cast(out_hs.buffer_info()[0], ctypes.POINTER(ctypes.c_uint64)),
+            ctypes.cast(out_uid.buffer_info()[0], ctypes.POINTER(ctypes.c_int32)),
+        ))
+        c_ms = (_time.perf_counter() - t_c) * 1000.0
+        if uniq >= 0:
+            return {
+                "n_nodes": n,
+                "unique_nodes": uniq,
+                "root_height": int(out_h[n - 1]),
+                "root_size": int(out_sz[n - 1]),
+                "node_ratio": round(n / max(1, uniq), 3),
+                "backend": "c99_merkle",
+                "kernel_ms": round(c_ms, 3),
+                "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+                "sizes": out_sz,
+                "heights": out_h,
+                "heavy": out_hv,
+                "hashes": out_hs,
+                "unique_ids": out_uid,
+            }
+
+    sizes = [0] * n
+    heights = [0] * n
+    heavy = [-1] * n
+    hashes = [0] * n
+    t_p = _time.perf_counter()
+    for i in range(n):
+        lo = ch_off[i]
+        hi = ch_off[i + 1]
+        arity = hi - lo
+        sz = 1
+        max_h = 0
+        best_sz = -1
+        best_k = -1
+        h = _py_splitmix64((int(labels_u64[i]) & 0xFFFFFFFFFFFFFFFF) ^ ((arity * 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF))
+        for k in range(arity):
+            cid = children[lo + k]
+            if cid < 0 or cid >= i:
+                continue
+            csz = sizes[cid]
+            ch = heights[cid]
+            sz += csz
+            if ch > max_h:
+                max_h = ch
+            if csz > best_sz:
+                best_sz = csz
+                best_k = k
+            h = _py_splitmix64(h ^ ((hashes[cid] + 0x9E3779B97F4A7C15 + k) & 0xFFFFFFFFFFFFFFFF))
+        sizes[i] = sz
+        heights[i] = max_h + 1
+        heavy[i] = best_k
+        hashes[i] = h
+    seen: Dict[int, int] = {}
+    uids = [0] * n
+    for i, hv in enumerate(hashes):
+        hk = 0x517CC1B727220A95 if hv == 0 else hv
+        uid = seen.get(hk)
+        if uid is None:
+            uid = len(seen)
+            seen[hk] = uid
+        uids[i] = uid
+    p_ms = (_time.perf_counter() - t_p) * 1000.0
+    uniq = len(seen)
+    return {
+        "n_nodes": n,
+        "unique_nodes": uniq,
+        "root_height": heights[n - 1],
+        "root_size": sizes[n - 1],
+        "node_ratio": round(n / max(1, uniq), 3),
+        "backend": "python_merkle",
+        "kernel_ms": round(p_ms, 3),
+        "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 3),
+        "sizes": sizes,
+        "heights": heights,
+        "heavy": heavy,
+        "hashes": hashes,
+        "unique_ids": uids,
+    }
+
+
+def flatten_tuple_tree_postorder(root: Any) -> Tuple[List[int], List[int], List[int]]:
+    """Iteratively flatten a tuple tree `(label, c0, c1, ...)` into post-order flat arrays."""
+    lbl_id: Dict[Any, int] = {}
+    labels: List[int] = []
+    ch_off: List[int] = [0]
+    children: List[int] = []
+    node_idx: Dict[int, int] = {}
+    stack: List[Tuple[Any, bool]] = [(root, False)]
+    while stack:
+        nd, done = stack.pop()
+        if not done:
+            stack.append((nd, True))
+            if isinstance(nd, tuple) and len(nd) > 1:
+                for ch in reversed(nd[1:]):
+                    stack.append((ch, False))
+        else:
+            if isinstance(nd, tuple) and nd:
+                lbl = nd[0]
+                ch_seq = nd[1:]
+            else:
+                lbl = nd
+                ch_seq = ()
+            lid = lbl_id.get(lbl)
+            if lid is None:
+                lid = _fnv1a_64(repr(lbl).encode("utf-8", errors="replace"))
+                lbl_id[lbl] = lid
+            my_id = len(labels)
+            labels.append(lid)
+            for ch in ch_seq:
+                children.append(node_idx[id(ch)])
+            ch_off.append(len(children))
+            node_idx[id(nd)] = my_id
+    return labels, ch_off, children
+
+
+def bart_filter_candidates_fast(
+    flat_cands: Sequence[int],
+    n_cands: int,
+    stride: int,
+    flat_forbids: Sequence[int],
+    n_forbids: int,
+    comm_ops: Sequence[int],
+    req_tok: int = -1,
+) -> Tuple[List[int], bool]:
+    """Phase AR1: Batch BART syntactic constraint pruning via C99 `bart_filter_candidates_i32`."""
+    if n_cands <= 0 or stride <= 0:
+        return [], False
+    lib = get_c_accel()
+    if lib is not None and hasattr(lib, "bart_filter_candidates_i32"):
+        fn = lib.bart_filter_candidates_i32
+        if not getattr(fn, "_ar_sig_set", False):
+            i32p = ctypes.POINTER(ctypes.c_int32)
+            fn.argtypes = [
+                i32p, ctypes.c_int32, ctypes.c_int32,
+                i32p, ctypes.c_int32,
+                i32p, ctypes.c_int32,
+                ctypes.c_int32, i32p,
+            ]
+            fn.restype = ctypes.c_int32
+            fn._ar_sig_set = True
+        c_arr = (ctypes.c_int32 * len(flat_cands))(*flat_cands)
+        f_arr = (ctypes.c_int32 * len(flat_forbids))(*flat_forbids) if flat_forbids else None
+        cm_arr = (ctypes.c_int32 * len(comm_ops))(*comm_ops) if comm_ops else None
+        out_arr = (ctypes.c_int32 * n_cands)()
+        fn(c_arr, n_cands, stride, f_arr, n_forbids, cm_arr, len(comm_ops), req_tok, out_arr)
+        return list(out_arr), True
+    # Pure-Python exact fallback
+    comm_set = set(comm_ops)
+    out: List[int] = []
+    for i in range(n_cands):
+        base = i * stride
+        c = flat_cands[base : base + stride]
+        ok = 1
+        if stride >= 3 and comm_set and c[0] in comm_set and c[1] > c[2]:
+            ok = 0
+        if ok and req_tok >= 0 and req_tok not in c:
+            ok = 0
+        if ok and n_forbids > 0:
+            for r in range(n_forbids):
+                fb = r * stride
+                m = True
+                for j in range(stride):
+                    fv = flat_forbids[fb + j]
+                    if fv >= 0 and c[j] != fv:
+                        m = False
+                        break
+                    if fv == -2 and j >= 2 and c[j] != c[j - 1]:
+                        m = False
+                        break
+                if m:
+                    ok = 0
+                    break
+        out.append(ok)
+    return out, False
+
+
+def gbdt_score_batch_fast(
+    X: Sequence[Sequence[float]],
+    tree_offsets: Sequence[int],
+    feat: Sequence[int],
+    thresh: Sequence[float],
+    left: Sequence[int],
+    right: Sequence[int],
+    leaf: Sequence[float],
+    base_score: float,
+    learning_rate: float,
+) -> Tuple[List[float], bool]:
+    """Phase AS2: C99 batch scorer for shallow boosted decision trees (`gbdt_score_batch_f64`)."""
+    n_rows = len(X)
+    if n_rows == 0:
+        return [], False
+    n_feats = len(X[0])
+    n_trees = len(tree_offsets)
+    if n_feats == 0 or n_trees == 0:
+        return [float(base_score)] * n_rows, False
+    lib = get_c_accel()
+    if lib is not None and hasattr(lib, "gbdt_score_batch_f64"):
+        fn = lib.gbdt_score_batch_f64
+        fn.argtypes = [
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        fn.restype = ctypes.c_int32
+        flat_x: List[float] = []
+        for row in X:
+            flat_x.extend(float(v) for v in row)
+        n_nodes = len(feat)
+        xa = (ctypes.c_double * len(flat_x))(*flat_x)
+        toa = (ctypes.c_int32 * n_trees)(*(int(v) for v in tree_offsets))
+        fa = (ctypes.c_int32 * n_nodes)(*(int(v) for v in feat))
+        tha = (ctypes.c_double * n_nodes)(*(float(v) for v in thresh))
+        la = (ctypes.c_int32 * n_nodes)(*(int(v) for v in left))
+        ra = (ctypes.c_int32 * n_nodes)(*(int(v) for v in right))
+        lfa = (ctypes.c_double * n_nodes)(*(float(v) for v in leaf))
+        out = (ctypes.c_double * n_rows)()
+        fn(xa, n_rows, n_feats, toa, n_trees, fa, tha, la, ra, lfa, float(base_score), float(learning_rate), out)
+        return [float(out[i]) for i in range(n_rows)], True
+    out_py: List[float] = []
+    for row in X:
+        acc = float(base_score)
+        for off in tree_offsets:
+            u = int(off)
+            g = 0
+            while u >= 0 and g < 32:
+                f = feat[u]
+                if f < 0:
+                    acc += learning_rate * leaf[u]
+                    break
+                u = left[u] if row[f] <= thresh[u] else right[u]
+                g += 1
+        out_py.append(acc)
+    return out_py, False
+
+
+def residual_cosine_batch_fast(
+    res_vec: Sequence[float],
+    op_vecs: Sequence[Sequence[float]],
+) -> Tuple[List[float], bool]:
+    """Phase AS2: C99 batch cosine agreement between residual & operator effect vectors."""
+    n_ops = len(op_vecs)
+    dim = len(res_vec)
+    if n_ops == 0 or dim == 0:
+        return [0.0] * n_ops, False
+    lib = get_c_accel()
+    if lib is not None and hasattr(lib, "residual_cosine_batch_f64"):
+        fn = lib.residual_cosine_batch_f64
+        fn.argtypes = [
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        fn.restype = ctypes.c_int32
+        ra = (ctypes.c_double * dim)(*(float(v) for v in res_vec))
+        flat_o: List[float] = []
+        for ov in op_vecs:
+            flat_o.extend(float(v) for v in ov[:dim])
+        oa = (ctypes.c_double * (n_ops * dim))(*flat_o)
+        out = (ctypes.c_double * n_ops)()
+        fn(ra, oa, n_ops, dim, out)
+        return [float(out[i]) for i in range(n_ops)], True
+    import math as _m
+
+    rn = _m.sqrt(sum(float(x) * float(x) for x in res_vec))
+    if rn <= 1e-12:
+        return [0.0] * n_ops, False
+    res_py: List[float] = []
+    for ov in op_vecs:
+        dot = sum(float(res_vec[d]) * float(ov[d]) for d in range(dim))
+        on = _m.sqrt(sum(float(ov[d]) * float(ov[d]) for d in range(dim)))
+        res_py.append(dot / (rn * on) if on > 1e-12 else 0.0)
+    return res_py, False
+
+
+def dwn_lut6_score_batch_fast(
+    x_bits_rows: Sequence[Sequence[int]],
+    n_words: int,
+    lut_bits: Sequence[int],
+    wire_map: Sequence[int],
+    n_classes: int,
+) -> Tuple[List[List[int]], bool]:
+    """Phase AT3a (arXiv:2410.11112): C99 0-FLOP LUT-6 Differentiable Weightless Network scorer."""
+    n_rows = len(x_bits_rows)
+    n_luts = len(lut_bits)
+    if n_rows == 0 or n_words <= 0 or n_luts == 0 or n_classes <= 0 or (n_luts // n_classes) <= 0:
+        return [[0] * max(0, n_classes) for _ in range(n_rows)], False
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "dwn_lut6_score_batch_u64", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                flat_x = [int(w) & 0xFFFFFFFFFFFFFFFF for row in x_bits_rows for w in row]
+                cx = (ctypes.c_uint64 * len(flat_x))(*flat_x)
+                cl = (ctypes.c_uint64 * n_luts)(*(int(v) & 0xFFFFFFFFFFFFFFFF for v in lut_bits))
+                cw = (ctypes.c_int32 * len(wire_map))(*(int(v) for v in wire_map))
+                co = (ctypes.c_int32 * (n_rows * n_classes))()
+                if fn(cx, n_rows, n_words, cl, cw, n_luts, n_classes, co) == n_rows:
+                    out = [list(co[r * n_classes : (r + 1) * n_classes]) for r in range(n_rows)]
+                    return out, True
+        except Exception:
+            pass
+    lpc = n_luts // n_classes
+    max_bit = n_words * 64
+    out_py: List[List[int]] = []
+    for xr in x_bits_rows:
+        sr: List[int] = []
+        for c in range(n_classes):
+            acc = 0
+            base = c * lpc
+            for l in range(lpc):
+                addr = 0
+                wb = (base + l) * 6
+                for k in range(6):
+                    b = int(wire_map[wb + k])
+                    if 0 <= b < max_bit and ((int(xr[b >> 6]) >> (b & 63)) & 1):
+                        addr |= 1 << k
+                acc += (int(lut_bits[base + l]) >> addr) & 1
+            sr.append(acc)
+        out_py.append(sr)
+    return out_py, False
+
+
+def lz78_prefix_score_fast(
+    train_tokens: Sequence[int],
+    query_tokens: Sequence[int],
+    vocab_size: int,
+    gamma: float = 0.5,
+) -> Tuple[float, bool]:
+    """Phase AT3b (arXiv:2410.06589v2): C99 incremental LZ78 universal sequential codelength (bits)."""
+    if not query_tokens:
+        return 0.0, False
+    vs = max(2, int(vocab_size))
+    gm = float(gamma) if gamma > 0.0 else 0.5
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "lz78_prefix_score_u32", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_double:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint32),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint32),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_double,
+                    ]
+                    fn.restype = ctypes.c_double
+                nt = len(train_tokens)
+                nq = len(query_tokens)
+                ct = (ctypes.c_uint32 * max(1, nt))(*(int(x) & 0xFFFFFFFF for x in train_tokens)) if nt else (ctypes.c_uint32 * 1)(0)
+                cq = (ctypes.c_uint32 * nq)(*(int(x) & 0xFFFFFFFF for x in query_tokens))
+                bits = float(fn(ct, nt, cq, nq, vs, gm))
+                return bits, True
+        except Exception:
+            pass
+    import math as _m
+
+    edges: Dict[Tuple[int, int], List[int]] = {}
+    ntot: Dict[int, int] = {}
+    nxt_id = 1
+    cur = 0
+    for s in train_tokens:
+        si = int(s)
+        ntot[cur] = ntot.get(cur, 0) + 1
+        rec = edges.get((cur, si))
+        if rec is None:
+            edges[(cur, si)] = [1, nxt_id]
+            nxt_id += 1
+            cur = 0
+        else:
+            rec[0] += 1
+            cur = rec[1]
+    tot = 0.0
+    gd = gm * vs
+    cur = 0
+    for s in query_tokens:
+        si = int(s)
+        rec = edges.get((cur, si))
+        ec = rec[0] if rec is not None else 0
+        tot -= _m.log2((ec + gm) / (ntot.get(cur, 0) + gd))
+        cur = rec[1] if rec is not None else 0
+    return tot, False
+
+
+def superposition_partition_fast(hashes: Sequence[int]) -> Tuple[List[int], int, bool]:
+    """Phase AT1b (HVM3/HVM4 superposition): Deduplicate shared AST/context hashes in C99."""
+    n = len(hashes)
+    if n == 0:
+        return [], 0, False
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "superposition_partition_u64", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                ch = (ctypes.c_uint64 * n)(*(int(v) & 0xFFFFFFFFFFFFFFFF for v in hashes))
+                co = (ctypes.c_int32 * n)()
+                ng = int(fn(ch, n, co))
+                return list(co), ng, True
+        except Exception:
+            pass
+    seen: Dict[int, int] = {}
+    out: List[int] = []
+    for h in hashes:
+        hi = int(h)
+        g = seen.get(hi)
+        if g is None:
+            g = len(seen)
+            seen[hi] = g
+        out.append(g)
+    return out, len(seen), False
+
+
+def estitch_arena_compress_fast(
+    terms: Sequence[Any],
+    *,
+    max_macros: int = 48,
+    min_pattern_nodes: int = 3,
+    min_occurrences: int = 2,
+    max_spine_rounds: int = 120,
+) -> Optional[Tuple[List[Any], List[Tuple[str, Any, int, int, int]], Dict[str, Any]]]:
+    """Phase AT1a: C99 flat-arena E-Stitch + Vertical-Spine + TreeRePair compressor.
+
+    Returns `(compressed_terms, m_macro_tuples, macro_map)` or `None` to fall back to Python.
+    """
+    if not terms:
+        return None
+    lib = get_c_accel()
+    if lib is None:
+        return None
+    fn = getattr(lib, "estitch_arena_compress_c99", None)
+    if fn is None:
+        return None
+    try:
+        if fn.restype is not ctypes.c_int32:
+            p_i32 = ctypes.POINTER(ctypes.c_int32)
+            fn.argtypes = [
+                p_i32, p_i32, p_i32, p_i32, ctypes.c_int32,
+                p_i32, ctypes.c_int32,
+                p_i32, ctypes.c_int32,
+                ctypes.c_int32, ctypes.c_int32,
+                ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+                p_i32, p_i32, ctypes.c_int32,
+                p_i32, p_i32, p_i32, p_i32, ctypes.c_int32,
+                p_i32, ctypes.c_int32,
+                p_i32,
+            ]
+            fn.restype = ctypes.c_int32
+        _tuple = tuple
+        _type = type
+        sym_map: Dict[Any, int] = {}
+        id_to_sym: List[Any] = []
+        type_map: Dict[type, int] = {}
+        tuple_type_id = -1
+        type_map[tuple] = tuple_type_id
+        next_tid = [-2]
+
+        def _get_sym(val: Any) -> int:
+            key = (val,) if _type(val) is str else (_type(val), val)
+            sid = sym_map.get(key)
+            if sid is None:
+                sid = len(id_to_sym)
+                sym_map[key] = sid
+                id_to_sym.append(val)
+            return sid
+
+        def _get_tid(tp: type) -> int:
+            tid = type_map.get(tp)
+            if tid is None:
+                tid = next_tid[0]
+                next_tid[0] -= 1
+                type_map[tp] = tid
+            return tid
+
+        in_sym: List[int] = []
+        in_arity: List[int] = []
+        in_fc: List[int] = []
+        in_ctag: List[int] = []
+        in_ch: List[int] = []
+        atom_nid: Dict[Any, int] = {}
+
+        def _flat(nd: Any) -> int:
+            tp = _type(nd)
+            if tp is not _tuple:
+                ak = (nd,) if tp is str else (tp, nd)
+                ex = atom_nid.get(ak)
+                if ex is not None:
+                    return ex
+                nid = len(in_sym)
+                in_sym.append(_get_sym(nd))
+                in_arity.append(-1)
+                in_fc.append(0)
+                in_ctag.append(_get_tid(tp))
+                atom_nid[ak] = nid
+                return nid
+            ln = len(nd)
+            if ln == 0:
+                nid = len(in_sym)
+                in_sym.append(-1)
+                in_arity.append(-2)
+                in_fc.append(0)
+                in_ctag.append(tuple_type_id)
+                return nid
+            head = nd[0]
+            if _type(head) is _tuple:
+                raise ValueError("tuple_head")
+            if ln > 1:
+                cids = [_flat(nd[i]) for i in range(1, ln)]
+                fc = len(in_ch)
+                in_ch.extend(cids)
+            else:
+                fc = 0
+            nid = len(in_sym)
+            in_sym.append(_get_sym(head))
+            in_arity.append(ln - 1)
+            in_fc.append(fc)
+            in_ctag.append(0)
+            return nid
+
+        in_roots = [_flat(t) for t in terms]
+        nn = len(in_sym)
+        nc = len(in_ch)
+        nt = len(in_roots)
+        n_init_syms = len(id_to_sym)
+        max_out_m = max(1, max_macros + max_spine_rounds + 68)
+        out_node_cap = max(65536, nn * 6)
+        out_ch_cap = max(131072, nc * 6 + 4096)
+
+        c_in_sym = (ctypes.c_int32 * nn)(*in_sym)
+        c_in_ar = (ctypes.c_int32 * nn)(*in_arity)
+        c_in_fc = (ctypes.c_int32 * nn)(*in_fc)
+        c_in_ct = (ctypes.c_int32 * nn)(*in_ctag)
+        c_in_ch = (ctypes.c_int32 * max(1, nc))(*in_ch) if nc else (ctypes.c_int32 * 1)(0)
+        c_in_rt = (ctypes.c_int32 * nt)(*in_roots)
+
+        c_out_rt = (ctypes.c_int32 * nt)()
+        c_out_mm = (ctypes.c_int32 * (max_out_m * 6))()
+        c_out_sym = (ctypes.c_int32 * out_node_cap)()
+        c_out_ar = (ctypes.c_int32 * out_node_cap)()
+        c_out_fc = (ctypes.c_int32 * out_node_cap)()
+        c_out_ct = (ctypes.c_int32 * out_node_cap)()
+        c_out_ch = (ctypes.c_int32 * out_ch_cap)()
+        c_out_cnt = (ctypes.c_int32 * 3)()
+
+        rc = int(fn(
+            c_in_sym, c_in_ar, c_in_fc, c_in_ct, nn,
+            c_in_ch, nc,
+            c_in_rt, nt,
+            n_init_syms, tuple_type_id,
+            int(max_macros), int(min_pattern_nodes), int(min_occurrences), int(max_spine_rounds),
+            c_out_rt, c_out_mm, max_out_m,
+            c_out_sym, c_out_ar, c_out_fc, c_out_ct, out_node_cap,
+            c_out_ch, out_ch_cap,
+            c_out_cnt,
+        ))
+        if rc < 0:
+            return None
+        # Assign macro names to new symbol IDs
+        m_idx = 0
+        v_idx = 0
+        macro_names_by_sym: Dict[int, str] = {}
+        meta_rows: List[Tuple[int, str, int, int, int, int]] = []
+        for mi in range(rc):
+            base = mi * 6
+            kind = int(c_out_mm[base])
+            msym = int(c_out_mm[base + 1])
+            pnid = int(c_out_mm[base + 2])
+            ar = int(c_out_mm[base + 3])
+            occ = int(c_out_mm[base + 4])
+            saved = int(c_out_mm[base + 5])
+            if kind == 0:
+                mname = f"@M{m_idx}"
+                m_idx += 1
+            else:
+                mname = f"@V{v_idx}"
+                v_idx += 1
+            macro_names_by_sym[msym] = mname
+            meta_rows.append((kind, mname, pnid, ar, occ, saved))
+
+        memo: Dict[int, Any] = {}
+
+        def _unflat(nid: int) -> Any:
+            ex = memo.get(nid)
+            if ex is not None:
+                return ex
+            ar = int(c_out_ar[nid])
+            if ar == -1:
+                v = id_to_sym[int(c_out_sym[nid])]
+            elif ar == -2:
+                v = ()
+            elif ar == -3:
+                v = f"${int(c_out_sym[nid])}"
+            else:
+                sy = int(c_out_sym[nid])
+                hd = id_to_sym[sy] if sy < n_init_syms else macro_names_by_sym[sy]
+                if ar == 0:
+                    v = (hd,)
+                else:
+                    fc = int(c_out_fc[nid])
+                    v = (hd,) + tuple(_unflat(int(c_out_ch[fc + j])) for j in range(ar))
+            memo[nid] = v
+            return v
+
+        comp_terms = [_unflat(int(c_out_rt[ti])) for ti in range(nt)]
+        macro_map: Dict[str, Any] = {}
+        m_tuples: List[Tuple[str, Any, int, int, int]] = []
+        for kind, mname, pnid, ar, occ, saved in meta_rows:
+            pat = _unflat(pnid)
+            macro_map[mname] = pat
+            if kind == 0:
+                m_tuples.append((mname, pat, ar, occ, saved))
+        return comp_terms, m_tuples, macro_map
+    except Exception:
+        return None
+
+
+def hdc_binary_topk_fast(
+    query_words: Sequence[int],
+    db_words_flat: Sequence[int],
+    n_rows: int,
+    n_words: int,
+    *,
+    top_k: int = 5,
+    max_dist: int = -1,
+) -> Tuple[List[Tuple[int, int]], bool]:
+    """Phase AU4: C99 binary HV Hamming top-k scan (`hdc_binary_topk_u64`) w/ Python fallback."""
+    if n_rows <= 0 or n_words <= 0 or top_k <= 0 or len(query_words) < n_words:
+        return [], False
+    k = min(int(top_k), int(n_rows))
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "hdc_binary_topk_u64", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                cq = (ctypes.c_uint64 * n_words)(*(int(w) & 0xFFFFFFFFFFFFFFFF for w in query_words[:n_words]))
+                cdb = (ctypes.c_uint64 * (n_rows * n_words))(
+                    *(int(w) & 0xFFFFFFFFFFFFFFFF for w in db_words_flat[: n_rows * n_words])
+                )
+                oi = (ctypes.c_int32 * k)()
+                od = (ctypes.c_int32 * k)()
+                found = int(fn(cq, cdb, n_rows, n_words, k, int(max_dist), oi, od))
+                return [(int(oi[j]), int(od[j])) for j in range(max(0, found))], True
+        except Exception:
+            pass
+    q = [int(w) & 0xFFFFFFFFFFFFFFFF for w in query_words[:n_words]]
+    hits: List[Tuple[int, int]] = []
+    for r in range(n_rows):
+        base = r * n_words
+        d = 0
+        for w in range(n_words):
+            d += (q[w] ^ (int(db_words_flat[base + w]) & 0xFFFFFFFFFFFFFFFF)).bit_count()
+        if max_dist < 0 or d <= max_dist:
+            hits.append((d, r))
+    hits.sort()
+    return [(r, d) for d, r in hits[:k]], False
+
+
+def tsetlin_wisard_step_fast(
+    rams: bytearray,
+    addr_rows_flat: Sequence[int],
+    n_rows: int,
+    n_classes: int,
+    n_rams: int,
+    ram_size: int,
+    *,
+    n_states: int = 8,
+    labels: Optional[Sequence[int]] = None,
+) -> Tuple[List[List[int]], bool]:
+    """Phase AU4 (DAC 2026 arXiv:2603.24186): C99 online TsetlinWiSARD RAM-LUT step (0 FLOPs)."""
+    if n_rows <= 0 or n_classes <= 0 or n_rams <= 0 or ram_size <= 0:
+        return [], False
+    train_flag = 1 if labels is not None else 0
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "tsetlin_wisard_step_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                cr = (ctypes.c_uint8 * len(rams)).from_buffer(rams)
+                ca = (ctypes.c_int32 * (n_rows * n_rams))(*(int(v) for v in addr_rows_flat[: n_rows * n_rams]))
+                cl = (ctypes.c_int32 * n_rows)(*(int(v) for v in labels[:n_rows])) if labels is not None else None
+                co = (ctypes.c_int32 * (n_rows * n_classes))()
+                rc = int(fn(cr, ca, cl, n_rows, n_classes, n_rams, ram_size, int(n_states), train_flag, co))
+                if rc == n_rows:
+                    return [list(co[r * n_classes : (r + 1) * n_classes]) for r in range(n_rows)], True
+        except Exception:
+            pass
+    max_st = min(255, max(1, n_states * 2 - 1))
+    mid = max(1, n_states)
+    cstride = n_rams * ram_size
+    out: List[List[int]] = []
+    for r in range(n_rows):
+        base = r * n_rams
+        srow: List[int] = []
+        best_c, best_s = 0, -1
+        for c in range(n_classes):
+            cb = c * cstride
+            acc = 0
+            for m in range(n_rams):
+                a = int(addr_rows_flat[base + m])
+                if 0 <= a < ram_size and rams[cb + m * ram_size + a] >= mid:
+                    acc += 1
+            srow.append(acc)
+            if acc > best_s:
+                best_s, best_c = acc, c
+        out.append(srow)
+        if train_flag and labels is not None:
+            y = int(labels[r])
+            if 0 <= y < n_classes:
+                yb = y * cstride
+                for m in range(n_rams):
+                    a = int(addr_rows_flat[base + m])
+                    if 0 <= a < ram_size:
+                        off = yb + m * ram_size + a
+                        if rams[off] < max_st:
+                            rams[off] += 1
+                neg_c = best_c if best_c != y else -1
+                if neg_c < 0 and n_classes > 1:
+                    sec_c, sec_s = -1, -1
+                    for c in range(n_classes):
+                        if c != y and srow[c] > sec_s:
+                            sec_s, sec_c = srow[c], c
+                    if sec_c >= 0 and srow[y] <= sec_s + (n_rams >> 2) + 1:
+                        neg_c = sec_c
+                if neg_c >= 0:
+                    nb = neg_c * cstride
+                    for m in range(n_rams):
+                        a = int(addr_rows_flat[base + m])
+                        if 0 <= a < ram_size:
+                            off = nb + m * ram_size + a
+                            if rams[off] > 0:
+                                rams[off] -= 1
+    return out, False
+
+
+def ecosearch_min_cost_partition_fast(
+    sig_hashes: Sequence[int],
+    costs: Sequence[int],
+) -> Tuple[List[int], bool]:
+    """Phase AU2 (arXiv:2412.17330): C99 O(N) observational-equivalence min-cost dedup."""
+    n = min(len(sig_hashes), len(costs))
+    if n <= 0:
+        return [], False
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "ecosearch_min_cost_partition_u64", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                ch = (ctypes.c_uint64 * n)(*(int(h) & 0xFFFFFFFFFFFFFFFF for h in sig_hashes[:n]))
+                cc = (ctypes.c_int32 * n)(*(int(c) for c in costs[:n]))
+                ok = (ctypes.c_int32 * n)()
+                nu = int(fn(ch, cc, n, ok))
+                if nu >= 0:
+                    return [int(ok[j]) for j in range(nu)], True
+        except Exception:
+            pass
+    best_by_sig: Dict[int, int] = {}
+    order: List[int] = []
+    for i in range(n):
+        h = int(sig_hashes[i]) & 0xFFFFFFFFFFFFFFFF
+        prev = best_by_sig.get(h)
+        if prev is None:
+            best_by_sig[h] = i
+            order.append(h)
+        elif int(costs[i]) < int(costs[prev]):
+            best_by_sig[h] = i
+    return [best_by_sig[h] for h in order], False
+
+
+def fm_build_index_fast(
+    text: bytes,
+    *,
+    stride: int = 64,
+) -> Tuple[bytes, int, List[int], List[int], List[int], bool]:
+    """Phase AV5a: Build raw UTF-8 FM-index `(bwt, primary, c256, occ_flat, sa, used_c99)`."""
+    n = len(text)
+    m = n + 1
+    stride = max(16, int(stride))
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn_sa = getattr(lib, "fm_build_sa_bwt_u8", None)
+            fn_ck = getattr(lib, "fm_build_checkpoints_u8", None)
+            if fn_sa is not None and fn_ck is not None:
+                if fn_sa.restype is not ctypes.c_int32:
+                    fn_sa.argtypes = [
+                        ctypes.c_char_p,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn_sa.restype = ctypes.c_int32
+                if fn_ck.restype is not ctypes.c_int32:
+                    fn_ck.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn_ck.restype = ctypes.c_int32
+                c_sa = (ctypes.c_int32 * m)()
+                c_bwt = (ctypes.c_uint8 * m)()
+                c_prim = ctypes.c_int32(0)
+                rc = int(fn_sa(text, n, c_sa, c_bwt, ctypes.byref(c_prim)))
+                if rc == m:
+                    n_chk = (m // stride) + 1
+                    c_c256 = (ctypes.c_int32 * 256)()
+                    c_occ = (ctypes.c_int32 * (n_chk * 256))()
+                    rc2 = int(fn_ck(c_bwt, m, int(c_prim.value), stride, c_c256, c_occ))
+                    if rc2 > 0:
+                        return (
+                            bytes(c_bwt),
+                            int(c_prim.value),
+                            [int(c_c256[i]) for i in range(256)],
+                            [int(c_occ[i]) for i in range(rc2 * 256)],
+                            [int(c_sa[i]) for i in range(m)],
+                            True,
+                        )
+        except Exception:
+            pass
+    # Pure-Python exact fallback
+    sa = sorted(range(m), key=lambda i: text[i:])
+    bwt_ba = bytearray(m)
+    primary = 0
+    for i, pos in enumerate(sa):
+        if pos == 0:
+            bwt_ba[i] = 0
+            primary = i
+        else:
+            bwt_ba[i] = text[pos - 1]
+    counts = [0] * 256
+    occ: List[int] = []
+    for i in range(m):
+        if i % stride == 0:
+            occ.extend(counts)
+        if i != primary:
+            counts[bwt_ba[i]] += 1
+    if m % stride == 0:
+        occ.extend(counts)
+    c256 = [0] * 256
+    acc = 1
+    for c in range(256):
+        c256[c] = acc
+        acc += counts[c]
+    return bytes(bwt_ba), primary, c256, occ, sa, False
+
+
+def fm_backward_search_fast(
+    bwt: bytes,
+    primary: int,
+    c256_buf: Any,
+    occ_buf: Any,
+    stride: int,
+    pattern: bytes,
+) -> Tuple[int, int, int, bool]:
+    """Phase AV5a: Exact `O(|pattern| * stride)` FM-index backward search `(count, lo, hi, used_c99)`."""
+    m = len(bwt)
+    if m <= 0:
+        return 0, 0, 0, False
+    lib = get_c_accel()
+    if lib is not None and isinstance(c256_buf, ctypes.Array) and isinstance(occ_buf, ctypes.Array):
+        try:
+            fn = getattr(lib, "fm_backward_search_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                cb = (ctypes.c_uint8 * m).from_buffer_copy(bwt) if isinstance(bwt, bytes) else bwt
+                cp = (ctypes.c_uint8 * max(1, len(pattern))).from_buffer_copy(pattern if pattern else b"\x00")
+                lo = ctypes.c_int32(0)
+                hi = ctypes.c_int32(0)
+                cnt = int(fn(cb, m, primary, c256_buf, occ_buf, stride, cp, len(pattern), ctypes.byref(lo), ctypes.byref(hi)))
+                if cnt >= 0:
+                    return cnt, int(lo.value), int(hi.value), True
+        except Exception:
+            pass
+    lo_i, hi_i = 0, m
+    for sym in reversed(pattern):
+        b_lo = lo_i // stride
+        o_lo = occ_buf[b_lo * 256 + sym]
+        for idx in range(b_lo * stride, lo_i):
+            if idx != primary and bwt[idx] == sym:
+                o_lo += 1
+        b_hi = hi_i // stride
+        o_hi = occ_buf[b_hi * 256 + sym]
+        for idx in range(b_hi * stride, hi_i):
+            if idx != primary and bwt[idx] == sym:
+                o_hi += 1
+        lo_i = int(c256_buf[sym]) + int(o_lo)
+        hi_i = int(c256_buf[sym]) + int(o_hi)
+        if lo_i >= hi_i:
+            return 0, lo_i, lo_i, False
+    return hi_i - lo_i, lo_i, hi_i, False
+
+
+def fm_backward_search_cbuf_fast(
+    bwt_cbuf: Any,
+    m: int,
+    primary: int,
+    c256_cbuf: Any,
+    occ_cbuf: Any,
+    stride: int,
+    pattern: bytes,
+    *,
+    want_hist: bool = False,
+) -> Tuple[int, int, int, Optional[List[int]], bool]:
+    """Zero-copy C99 FM-index backward search (+ optional 256-byte histogram in `bwt[lo:hi]`)."""
+    lib = get_c_accel()
+    if lib is not None and bwt_cbuf is not None and c256_cbuf is not None and occ_cbuf is not None:
+        try:
+            fn = getattr(lib, "fm_backward_search_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                    ]
+                    fn.restype = ctypes.c_int32
+                cp = (ctypes.c_uint8 * max(1, len(pattern))).from_buffer_copy(pattern if pattern else b"\x00")
+                lo = ctypes.c_int32(0)
+                hi = ctypes.c_int32(0)
+                cnt = int(fn(bwt_cbuf, m, primary, c256_cbuf, occ_cbuf, stride, cp, len(pattern), ctypes.byref(lo), ctypes.byref(hi)))
+                if cnt >= 0:
+                    hist: Optional[List[int]] = None
+                    if want_hist and cnt > 0:
+                        fnh = getattr(lib, "fm_range_hist_u8", None)
+                        if fnh is not None:
+                            if fnh.restype is not ctypes.c_int32:
+                                fnh.argtypes = [
+                                    ctypes.POINTER(ctypes.c_uint8),
+                                    ctypes.c_int32,
+                                    ctypes.c_int32,
+                                    ctypes.POINTER(ctypes.c_int32),
+                                    ctypes.c_int32,
+                                    ctypes.c_int32,
+                                    ctypes.c_int32,
+                                    ctypes.POINTER(ctypes.c_int32),
+                                ]
+                                fnh.restype = ctypes.c_int32
+                            ch = (ctypes.c_int32 * 256)()
+                            fnh(bwt_cbuf, m, primary, occ_cbuf, stride, int(lo.value), int(hi.value), ch)
+                            hist = [int(ch[c]) for c in range(256)]
+                    return cnt, int(lo.value), int(hi.value), hist, True
+        except Exception:
+            pass
+    return 0, 0, 0, None, False
+
+
+def cmix_adaptive_mix_fast(
+    data: bytes,
+    *,
+    eval_start: int = 0,
+    max_order: int = 6,
+    table_bits: int = 14,
+    want_next_probs: bool = False,
+) -> Dict[str, Any]:
+    """Phase AV5b: Pure 0-weight C99 online adaptive multi-order + match byte mixer."""
+    n = len(data)
+    if n <= 0:
+        return {
+            "total_bits": 0.0,
+            "bpb": 0.0,
+            "eval_bytes": 0,
+            "compression_ratio": 1.0,
+            "order_weights": [],
+            "next_probs": [],
+            "used_c99": False,
+            "weights": 0,
+        }
+    mo = max(1, min(8, int(max_order)))
+    tb = max(10, min(18, int(table_bits)))
+    es = max(0, min(n, int(eval_start)))
+    eval_bytes = max(0, n - es)
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "cmix_adaptive_mix_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_double),
+                        ctypes.POINTER(ctypes.c_double),
+                        ctypes.POINTER(ctypes.c_double),
+                    ]
+                    fn.restype = ctypes.c_int32
+                cd = (ctypes.c_uint8 * n).from_buffer_copy(data)
+                out_b = ctypes.c_double(0.0)
+                nm = mo + 2
+                ow = (ctypes.c_double * nm)()
+                np256 = (ctypes.c_double * 256)() if want_next_probs else None
+                rc = int(fn(cd, n, es, mo, tb, ctypes.byref(out_b), ow, np256 if np256 is not None else ctypes.POINTER(ctypes.c_double)()))
+                if rc == nm:
+                    tbits = float(out_b.value)
+                    bpb = (tbits / eval_bytes) if eval_bytes > 0 else 0.0
+                    crat = (8.0 / bpb) if bpb > 1e-9 else 1.0
+                    return {
+                        "total_bits": round(tbits, 4),
+                        "bpb": round(bpb, 5),
+                        "eval_bytes": eval_bytes,
+                        "compression_ratio": round(crat, 4),
+                        "order_weights": [round(float(ow[i]), 5) for i in range(nm)],
+                        "next_probs": [float(np256[i]) for i in range(256)] if np256 is not None else [],
+                        "used_c99": True,
+                        "weights": 0,
+                    }
+        except Exception:
+            pass
+    # Pure-Python order-0 fallback
+    import math as _m
+
+    cnts = [0] * 256
+    tot = 0
+    tbits = 0.0
+    for i, b in enumerate(data):
+        p = (cnts[b] + 0.5) / (tot + 128.0)
+        if i >= es:
+            tbits += -_m.log2(p)
+        cnts[b] += 1
+        tot += 1
+    bpb = (tbits / eval_bytes) if eval_bytes > 0 else 0.0
+    return {
+        "total_bits": round(tbits, 4),
+        "bpb": round(bpb, 5),
+        "eval_bytes": eval_bytes,
+        "compression_ratio": round((8.0 / bpb) if bpb > 1e-9 else 1.0, 4),
+        "order_weights": [1.0],
+        "next_probs": [(cnts[c] + 0.5) / (tot + 128.0) for c in range(256)] if want_next_probs else [],
+        "used_c99": False,
+        "weights": 0,
+    }
+
+
+def rlbwt_encode_runs_fast(bwt: bytes) -> Tuple[bytes, List[int], bool]:
+    """Phase AW3a: `Move-r` style O(r) run-length BWT encoder `(run_syms, run_lens, used_c99)`."""
+    m = len(bwt)
+    if m == 0:
+        return b"", [], False
+    lib = get_c_accel()
+    if lib is not None:
+        try:
+            fn = getattr(lib, "rlbwt_encode_runs_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                    ]
+                    fn.restype = ctypes.c_int32
+                cb = (ctypes.c_uint8 * m).from_buffer_copy(bwt)
+                osym = (ctypes.c_uint8 * m)()
+                olen = (ctypes.c_int32 * m)()
+                nr = int(fn(cb, m, osym, olen, m))
+                if nr >= 0:
+                    return bytes(osym[:nr]), [int(olen[i]) for i in range(nr)], True
+        except Exception:
+            pass
+    syms = bytearray()
+    lens: List[int] = []
+    i = 0
+    while i < m:
+        s = bwt[i]
+        j = i + 1
+        while j < m and bwt[j] == s:
+            j += 1
+        syms.append(s)
+        lens.append(j - i)
+        i = j
+    return bytes(syms), lens, False
+
+
+def rlbwt_decode_fast(run_syms: bytes, run_lens: Sequence[int]) -> Tuple[bytes, bool]:
+    """Phase AW3a: Exact O(m) decoder for run-length BWT `(bwt, used_c99)`."""
+    nr = min(len(run_syms), len(run_lens))
+    if nr == 0:
+        return b"", False
+    total_m = sum(int(x) for x in run_lens[:nr])
+    lib = get_c_accel()
+    if lib is not None and total_m > 0:
+        try:
+            fn = getattr(lib, "rlbwt_decode_u8", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.POINTER(ctypes.c_uint8),
+                        ctypes.c_int32,
+                    ]
+                    fn.restype = ctypes.c_int32
+                cs = (ctypes.c_uint8 * nr).from_buffer_copy(run_syms[:nr])
+                cl = (ctypes.c_int32 * nr)(*(int(x) for x in run_lens[:nr]))
+                ob = (ctypes.c_uint8 * total_m)()
+                rc = int(fn(cs, cl, nr, ob, total_m))
+                if rc == total_m:
+                    return bytes(ob), True
+        except Exception:
+            pass
+    out = bytearray()
+    for i in range(nr):
+        out.extend(bytes((run_syms[i],)) * int(run_lens[i]))
+    return bytes(out), False
+
+
+def hdc_resonator_factorize_fast(
+    target_words: Sequence[int],
+    codebooks: Sequence[Sequence[Sequence[int]]],
+    *,
+    max_iters: int = 24,
+    n_restarts: int = 16,
+    seed: int = 42,
+) -> Tuple[List[int], float, int, bool]:
+    """Phase AW3b: C99 binary VSA Resonator Network factorizer `(indices, sim, steps, used_c99)`."""
+    nf = len(codebooks)
+    nw = len(target_words)
+    if nf == 0 or nw == 0 or any(len(cb) == 0 for cb in codebooks):
+        return [], 0.0, 0, False
+    offsets: List[int] = []
+    sizes: List[int] = []
+    flat: List[int] = []
+    acc_off = 0
+    for cb in codebooks:
+        offsets.append(acc_off)
+        sizes.append(len(cb))
+        acc_off += len(cb)
+        for vec in cb:
+            for w in range(nw):
+                flat.append(int(vec[w]) & 0xFFFFFFFFFFFFFFFF)
+    lib = get_c_accel()
+    if lib is not None and nf <= 16 and nw <= 128:
+        try:
+            fn = getattr(lib, "hdc_resonator_factorize_u64", None)
+            if fn is not None:
+                if fn.restype is not ctypes.c_int32:
+                    fn.argtypes = [
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.POINTER(ctypes.c_uint64),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_int32,
+                        ctypes.c_uint64,
+                        ctypes.POINTER(ctypes.c_int32),
+                        ctypes.POINTER(ctypes.c_double),
+                    ]
+                    fn.restype = ctypes.c_int32
+                ct = (ctypes.c_uint64 * nw)(*(int(x) & 0xFFFFFFFFFFFFFFFF for x in target_words))
+                cf = (ctypes.c_uint64 * len(flat))(*flat)
+                co = (ctypes.c_int32 * nf)(*offsets)
+                cs = (ctypes.c_int32 * nf)(*sizes)
+                oi = (ctypes.c_int32 * nf)()
+                osim = ctypes.c_double(0.0)
+                steps = int(
+                    fn(
+                        ct, cf, co, cs, nf, nw,
+                        max(1, int(max_iters)), max(1, int(n_restarts)),
+                        int(seed) & 0xFFFFFFFFFFFFFFFF,
+                        oi, ctypes.byref(osim),
+                    )
+                )
+                if steps >= 0:
+                    return [int(oi[k]) for k in range(nf)], float(osim.value), steps, True
+        except Exception:
+            pass
+    # Pure-Python fallback
+    import random as _rnd
+
+    rng = _rnd.Random(seed)
+    total_bits = nw * 64
+    best_ham = total_bits + 1
+    best_idx = [0] * nf
+    steps = 0
+    for rs in range(max(1, int(n_restarts))):
+        cur = [0 if rs == 0 else rng.randrange(len(codebooks[f])) for f in range(nf)]
+        for _ in range(max(1, int(max_iters))):
+            changed = False
+            steps += 1
+            for f in range(nf):
+                q = list(target_words)
+                for j in range(nf):
+                    if j != f:
+                        cv = codebooks[j][cur[j]]
+                        for w in range(nw):
+                            q[w] ^= cv[w]
+                bf, bh = cur[f], total_bits + 1
+                for j, cand in enumerate(codebooks[f]):
+                    hd = sum((q[w] ^ cand[w]).bit_count() for w in range(nw))
+                    if hd < bh:
+                        bh, bf = hd, j
+                        if hd == 0:
+                            break
+                if bf != cur[f]:
+                    cur[f] = bf
+                    changed = True
+                if bh < best_ham:
+                    best_ham = bh
+                    best_idx = list(cur)
+                    if best_ham == 0:
+                        return best_idx, 1.0, steps, False
+            if not changed:
+                break
+    return best_idx, 1.0 - (2.0 * best_ham / total_bits), steps, False
+
+
+
+
+
+

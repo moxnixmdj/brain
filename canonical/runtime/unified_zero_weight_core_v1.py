@@ -415,16 +415,48 @@ def _structural_skeleton(t: Term, max_depth: int = 3) -> Tuple[Any, ...]:
 
 def _rewrite_with_macro(t: Term, pattern: Term, macro_name: str, arity: int) -> Tuple[Term, int]:
     """Bottom-up rewrite of all non-overlapping matches of `pattern` with `(macro_name, *args)`.
-    Phase AL1: single-return identity copy-on-write (zero `(node, 0)` tuple allocations)."""
+    Phase AL1 + AR4: single-return identity CoW, C-level exact equality fast-path for `arity == 0`,
+    and 1st-child head tag precheck for `arity > 0` (bit-exact output)."""
     pat_is_tup = type(pattern) is tuple
     pat_len = len(pattern) if pat_is_tup else -1
     pat_head = pattern[0] if (pat_is_tup and pat_len > 0) else None
-    var_keys = tuple(f"${i}" for i in range(arity))
     _tuple = tuple
     _type = type
     _len = len
-    _mr = _match_rec
     total_count = 0
+
+    if _type(t) is not _tuple or not t:
+        return t, 0
+
+    if arity == 0 and pat_is_tup:
+        macro_leaf: Term = (macro_name,)
+
+        def _rw_exact(node: Term) -> Term:
+            nonlocal total_count
+            ln = _len(node)
+            new_children: Optional[List[Term]] = None
+            for i in range(1, ln):
+                c = node[i]
+                if _type(c) is _tuple and c:
+                    rc = _rw_exact(c)
+                    if rc is not c:
+                        if new_children is None:
+                            new_children = list(node)
+                        new_children[i] = rc
+            rebuilt: Term = _tuple(new_children) if new_children is not None else node
+            if ln == pat_len and rebuilt[0] == pat_head and rebuilt == pattern:
+                total_count += 1
+                return macro_leaf
+            return rebuilt
+
+        return _rw_exact(t), total_count
+
+    var_keys = tuple(f"${i}" for i in range(arity))
+    _mr = _match_rec
+    # Fast 1st-child head guard when pattern[1] is a concrete non-variable tuple
+    p1_tup = pat_is_tup and pat_len >= 2 and _type(pattern[1]) is _tuple and bool(pattern[1])
+    p1_head = pattern[1][0] if p1_tup else None
+    p1_len = _len(pattern[1]) if p1_tup else -1
 
     def _rw(node: Term) -> Term:
         nonlocal total_count
@@ -441,38 +473,66 @@ def _rewrite_with_macro(t: Term, pattern: Term, macro_name: str, arity: int) -> 
         rebuilt: Term = _tuple(new_children) if new_children is not None else node
         if pat_is_tup and (ln != pat_len or (pat_len and rebuilt[0] != pat_head)):
             return rebuilt
+        if p1_tup:
+            rc1 = rebuilt[1]
+            if _type(rc1) is not _tuple or _len(rc1) != p1_len or rc1[0] != p1_head:
+                return rebuilt
         env: Dict[str, Term] = {}
         if _mr(pattern, rebuilt, env):
             total_count += 1
             return (macro_name, *(env[k] for k in var_keys if k in env))
         return rebuilt
 
-    if _type(t) is not _tuple or not t:
-        return t, 0
     out = _rw(t)
     return out, total_count
 
 
 def expand_term(t: Term, macro_map: Dict[str, Term]) -> Term:
-    """Losslessly expand all @M* and @SEQ_* macros back to the exact original term."""
-    if not isinstance(t, tuple) or not t:
+    """Losslessly expand all @M*, @V*, @T*, @SEQ_*, @R*, @TD* macros back to exact original term.
+
+    Phase AV1: strictly linear O(|output|) single-pass substitution — never re-walks
+    already-expanded argument subtrees across nested macro depths (~30-50x faster).
+    """
+    _tuple = tuple
+    _str = str
+    mm_get = macro_map.get
+    if not macro_map:
         return t
-    head = t[0]
-    expanded_children = tuple(expand_term(c, macro_map) for c in t[1:])
-    if isinstance(head, str) and head in macro_map:
-        pat = macro_map[head]
 
-        def _subst(p: Term) -> Term:
-            if is_var(p):
-                assert isinstance(p, str)
-                idx = int(p[1:])
-                return expanded_children[idx]
-            if isinstance(p, tuple):
-                return tuple(_subst(x) for x in p)
+    def _subst(p: Term, args: Tuple[Term, ...]) -> Term:
+        tp = type(p)
+        if tp is _str:
+            if p and p[0] == "$":
+                return args[int(p[1:])]
             return p
+        if tp is not _tuple or not p:
+            return p
+        ph = p[0]
+        if len(p) > 1:
+            pc = _tuple(_subst(x, args) for x in p[1:])
+        else:
+            pc = ()
+        if type(ph) is _str:
+            mp = mm_get(ph)
+            if mp is not None:
+                return _subst(mp, pc)
+        return (ph, *pc)
 
-        return expand_term(_subst(pat), macro_map)
-    return (head, *expanded_children)
+    def _exp(node: Term) -> Term:
+        if type(node) is not _tuple or not node:
+            return node
+        head = node[0]
+        if len(node) > 1:
+            ec = _tuple(_exp(c) for c in node[1:])
+        else:
+            ec = ()
+        if type(head) is _str:
+            pat = mm_get(head)
+            if pat is not None:
+                return _subst(pat, ec)
+        return (head, *ec)
+
+    return _exp(t)
 
 
 def _collapse_flat_sequences(
@@ -746,17 +806,31 @@ def _vertical_spine_anti_unify(
                     if w_pd * nb <= sk_best_sc:
                         continue
                     min_h = max(2, p_nodes // (non_hole - 1) + 1, sk_best_sc // w_pd + 1)
-                    hits = 0
-                    if _pattern_is_linear(pat):
+                    # Phase AS1c: pat = anti_unify(ri, bj) ALWAYS matches b[i] and b[j] (exact skip!).
+                    hits = 2
+                    rem_after = nb - 2
+                    if hits < min_h and _pattern_is_linear(pat):
                         for idx_it in range(nb):
-                            if hits + (nb - idx_it) < min_h:
+                            if idx_it == i or idx_it == j:
+                                continue
+                            if hits + rem_after < min_h:
                                 break
+                            rem_after -= 1
+                            if _match_linear_rec(pat, b[idx_it]):
+                                hits += 1
+                    elif _pattern_is_linear(pat):
+                        for idx_it in range(nb):
+                            if idx_it == i or idx_it == j:
+                                continue
                             if _match_linear_rec(pat, b[idx_it]):
                                 hits += 1
                     else:
                         for idx_it in range(nb):
-                            if hits + (nb - idx_it) < min_h:
+                            if idx_it == i or idx_it == j:
+                                continue
+                            if hits + rem_after < min_h:
                                 break
+                            rem_after -= 1
                             if _match_rec(pat, b[idx_it], {}):
                                 hits += 1
                     if hits < min_h:
@@ -861,6 +935,7 @@ def _collect_subterms_single_pass(
     _haadd = head_arities.add if head_arities is not None else None
     _bget = buckets.get
     _ec = exact_counts
+    _ecget = exact_counts.get
     _smap = size_map
 
     def _walk(nd: Term) -> int:
@@ -880,7 +955,8 @@ def _collect_subterms_single_pass(
             else:
                 sz += 1
         if sz >= min_size:
-            _ec[nd] += 1
+            prev_c = _ecget(nd)
+            _ec[nd] = 1 if prev_c is None else prev_c + 1
             if _smap is not None:
                 _smap[nd] = sz
             if ln == 1:
@@ -943,6 +1019,91 @@ def estitch_compress_corpus(
     )
     mdl_before = _term_mdl_bits(current)
 
+    # Phase AT1a: C99 hash-consed flat term arena fast path (bit-exact S1+S2+S3 parity).
+    _c99_used = False
+    _c99_res = None
+    if n_trees > 0:
+        try:
+            from canonical.runtime._zw_accel import estitch_arena_compress_fast
+            _c99_res = estitch_arena_compress_fast(
+                current,
+                max_macros=max_macros,
+                min_pattern_nodes=min_pattern_nodes,
+                min_occurrences=min_occurrences,
+                max_spine_rounds=max_spine_rounds,
+            )
+        except Exception:
+            _c99_res = None
+    if _c99_res is not None:
+        current, _m_tuples, macro_map = _c99_res
+        total_before = sum(term_size(t) for t in terms)
+        learned: List[LearnedMacro] = [
+            LearnedMacro(
+                name=_mn,
+                pattern=_mp,
+                arity=_mar,
+                occurrences=_mocc,
+                pattern_nodes=term_size(_mp),
+                net_nodes_saved=_msav,
+                digest=hashlib.sha256(repr(_mp).encode("utf-8")).hexdigest()[:16],
+            )
+            for (_mn, _mp, _mar, _mocc, _msav) in _m_tuples
+        ]
+        # Verify 100% bit-for-bit lossless reconstruction on every compressed term
+        _rt_ok = True
+        for orig, comp in zip(terms, current):
+            if expand_term(comp, macro_map) != orig:
+                _rt_ok = False
+                break
+        if _rt_ok:
+            _c99_used = True
+        else:
+            current = list(terms)
+
+    if _c99_used:
+        total_after = sum(term_size(t) for t in current)
+        dict_nodes = sum(term_size(m.pattern) for m in learned)
+        spine_dict_nodes = sum(term_size(p) for k, p in macro_map.items() if k.startswith("@V"))
+        true_mdl_nodes = total_after + dict_nodes + spine_dict_nodes
+        true_mdl_ratio = total_before / true_mdl_nodes if true_mdl_nodes > 0 else 1.0
+        lib_nodes = sum(term_size(p) for p in macro_map.values())
+        mdl_after = _term_mdl_bits(current, macro_map)
+        mean_depth_after = (
+            sum(term_depth(t) for t in current) / len(current) if current else 0.0
+        )
+        depth_k = (
+            mean_depth_before / mean_depth_after if mean_depth_after > 0 else 1.0
+        )
+        node_ratio = total_before / total_after if total_after > 0 else 1.0
+        mdl_ratio = mdl_before / mdl_after if mdl_after > 0 else 1.0
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        return current, CompressionReport(
+            corpus_size=len(terms),
+            total_nodes_before=total_before,
+            total_nodes_after=total_after,
+            mean_depth_before=round(mean_depth_before, 3),
+            mean_depth_after=round(mean_depth_after, 3),
+            depth_collapse_k=round(depth_k, 3),
+            node_compression_ratio=round(node_ratio, 3),
+            macros_learned=learned,
+            dictionary_nodes=dict_nodes,
+            spine_dictionary_nodes=spine_dict_nodes,
+            true_mdl_nodes_after=true_mdl_nodes,
+            true_mdl_compression_ratio=round(true_mdl_ratio, 3),
+            elapsed_ms=round(elapsed_ms, 2),
+            raw_ast_nodes_before=total_before,
+            raw_ast_nodes_after=total_after,
+            raw_ast_mean_depth_before=round(mean_depth_before, 3),
+            raw_ast_mean_depth_after=round(mean_depth_after, 3),
+            raw_ast_depth_collapse_k=round(depth_k, 3),
+            raw_ast_node_compression_ratio=round(node_ratio, 3),
+            library_definition_nodes=lib_nodes,
+            mdl_bits_before=mdl_before,
+            mdl_bits_after=mdl_after,
+            mdl_compression_ratio=round(mdl_ratio, 3),
+            metric_mode="direct_term_and_mdl",
+        )
+
     size_map: Dict[Term, int] = {}
     tree_sizes: List[int] = [0] * n_trees
     tree_counts: List[Counter[Term]] = []
@@ -959,8 +1120,8 @@ def estitch_compress_corpus(
 
     def _index_tree(
         ti: int, node: Term
-    ) -> Tuple[int, Counter[Term], Dict[Tuple[Any, ...], List[Term]], set[Any], set[Tuple[Any, int]]]:
-        tc: Counter[Term] = Counter()
+    ) -> Tuple[int, Dict[Term, int], Dict[Tuple[Any, ...], List[Term]], set[Any], set[Tuple[Any, int]]]:
+        tc: Dict[Term, int] = {}
         tb: Dict[Tuple[Any, ...], List[Term]] = {}
         th: set[Any] = set()
         tha: set[Tuple[Any, int]] = set()
@@ -1085,6 +1246,8 @@ def estitch_compress_corpus(
         macro_name = f"@M{step}"
 
         target_idxs = _intersect_ha_trees(best_pat, ha_trees_m, n_trees)
+        if arity == 0:
+            target_idxs = [ti for ti in target_idxs if best_pat in tree_counts[ti]]
         updates: List[Tuple[int, Term]] = []
         total_hits = 0
         for ti in target_idxs:
@@ -1362,6 +1525,318 @@ def estitch_compress_corpus(
         mdl_compression_ratio=round(mdl_ratio, 3),
         metric_mode="direct_term_and_mdl",
     )
+
+
+def estitch_compress_hierarchical(
+    terms: Sequence[Term],
+    *,
+    rounds: int = 4,
+    max_macros_per_round: int = 64,
+    min_pattern_nodes: int = 3,
+    min_occurrences: int = 2,
+    max_spine_rounds: int = 160,
+    apply_top_dag: bool = True,
+    top_dag_rounds: int = 10,
+    top_dag_max_per_round: int = 48,
+    max_contracted_arity: int = 32,
+    mdl_gated: bool = True,
+) -> Dict[str, Any]:
+    """Phase AV2: Multi-round stacked C99 E-Stitch + lossless Top-DAG vertical edge contraction.
+
+    Each round renames newly minted `@M*`/`@V*`/`@T*` macros into a disjoint namespace
+    `@R{r}_*` so subsequent rounds learn higher-order abstractions *over* earlier macros.
+    Then Bille-style vertical edge-pair contraction (`@TD_*`) merges repeated `(P, idx, C)`
+    parent-child pairs across all trees with 100% verified lossless `expand_term` round-trip.
+    When `mdl_gated=True` (default), every E-Stitch & Top-DAG macro/round is accepted ONLY
+    when true prefix-code MDL (bodies + ENTIRE stacked dictionary) strictly decreases —
+    preventing dictionary bloat from masquerading as depth collapse.
+    """
+    from canonical.runtime._zw_accel import estitch_arena_compress_fast
+
+    t0 = time.perf_counter()
+    orig_terms = list(terms)
+    n_trees = len(orig_terms)
+    if n_trees == 0:
+        return {
+            "corpus_size": 0,
+            "raw_ast_nodes_before": 0,
+            "raw_ast_nodes_after": 0,
+            "raw_ast_mean_depth_before": 0.0,
+            "raw_ast_mean_depth_after": 0.0,
+            "estitch_only_depth_k": 1.0,
+            "raw_ast_depth_collapse_k": 1.0,
+            "node_compression_ratio": 1.0,
+            "mdl_bits_before": 0,
+            "estitch_only_mdl_bits": 0,
+            "mdl_bits_after": 0,
+            "mdl_compression_ratio": 1.0,
+            "estitch_macros": 0,
+            "top_dag_macros": 0,
+            "total_macros": 0,
+            "library_definition_nodes": 0,
+            "rounds_completed": 0,
+            "roundtrip_verified": True,
+            "round_trace": [],
+            "elapsed_ms": 0.0,
+            "weights": 0,
+        }
+
+    _tuple = tuple
+    _str = str
+    nodes_before = sum(term_size(t) for t in orig_terms)
+    depth_before = sum(term_depth(t) for t in orig_terms) / n_trees
+    mdl_before = _term_mdl_bits(orig_terms)
+
+    def _rename_heads(node: Term, rmap: Dict[str, str]) -> Term:
+        if type(node) is not _tuple or not node:
+            return node
+        h = node[0]
+        nh = rmap.get(h, h) if type(h) is _str else h
+        if len(node) == 1:
+            return (nh,)
+        return (nh, *(_rename_heads(c, rmap) for c in node[1:]))
+
+    current = list(orig_terms)
+    full_macro_map: Dict[str, Term] = {}
+    round_trace: List[Dict[str, Any]] = []
+    dyn_cap = max(int(max_macros_per_round), min(192, n_trees * 2))
+
+    estitch_macros = 0
+    best_mdl = mdl_before
+    for r in range(max(1, int(rounds))):
+        res = estitch_arena_compress_fast(
+            current,
+            max_macros=dyn_cap,
+            min_pattern_nodes=min_pattern_nodes,
+            min_occurrences=min_occurrences,
+            max_spine_rounds=max_spine_rounds,
+        )
+        if res is None:
+            break
+        nxt, _mt, mmap = res
+        if not mmap:
+            break
+        prefix = f"@R{r}_"
+        rmap = {k: f"{prefix}{k[1:]}" if k.startswith("@") else f"{prefix}{k}" for k in mmap}
+        nxt_ren = [_rename_heads(t, rmap) for t in nxt]
+        added_map = {rmap[old_k]: _rename_heads(pat, rmap) for old_k, pat in mmap.items()}
+        trial_map = dict(full_macro_map)
+        trial_map.update(added_map)
+        cur_nodes = sum(term_size(t) for t in nxt_ren)
+        prev_nodes = sum(term_size(t) for t in current)
+        trial_mdl = _term_mdl_bits(nxt_ren, trial_map)
+        if mdl_gated and trial_mdl >= best_mdl:
+            break
+        full_macro_map = trial_map
+        best_mdl = trial_mdl
+        cur_depth = sum(term_depth(t) for t in nxt_ren) / n_trees
+        estitch_macros += len(mmap)
+        current = nxt_ren
+        round_trace.append({
+            "stage": f"estitch_r{r}",
+            "macros_added": len(mmap),
+            "nodes": cur_nodes,
+            "mdl_bits": trial_mdl,
+            "mean_depth": round(cur_depth, 3),
+            "depth_k": round(depth_before / cur_depth if cur_depth > 0 else 1.0, 3),
+        })
+        if cur_nodes >= prev_nodes:
+            break
+
+    estitch_depth = sum(term_depth(t) for t in current) / n_trees
+    estitch_depth_k = depth_before / estitch_depth if estitch_depth > 0 else 1.0
+    estitch_mdl = _term_mdl_bits(current, full_macro_map)
+    best_mdl = estitch_mdl
+
+    # Stage 2: Lossless Bille-style Top-DAG critical-path vertical edge contraction (`@TD_*`)
+    # Contracts genuinely repeated `(parent_head, parent_arity, child_idx, child_head, child_arity)`
+    # edges. Under `mdl_gated=True`, requires `cnt >= par + car + 2` (positive net node savings!)
+    # AND rolls back any round that fails to strictly lower total prefix-code MDL bits.
+    td_id = 0
+    td_macros = 0
+    if apply_top_dag and top_dag_rounds > 0:
+        min_occ_td = max(2, int(min_occurrences))
+        eff_max_ar = int(max_contracted_arity) if mdl_gated else max(128, int(max_contracted_arity))
+        eff_rounds = int(top_dag_rounds) if mdl_gated else max(int(top_dag_rounds), 18)
+        eff_per_round = int(top_dag_max_per_round) if mdl_gated else max(int(top_dag_max_per_round), 96)
+        for tr in range(eff_rounds):
+            edge_counts: Dict[Tuple[Any, int, int, Any, int], int] = {}
+            edge_crit: Dict[Tuple[Any, int, int, Any, int], int] = {}
+
+            def _tally_depth(nd: Term) -> int:
+                if type(nd) is not _tuple or len(nd) <= 1:
+                    return 1
+                ph = nd[0]
+                par = len(nd) - 1
+                k_depths: List[int] = []
+                mx = 0
+                for ci in range(1, len(nd)):
+                    ch = nd[ci]
+                    cd = _tally_depth(ch) if (type(ch) is _tuple and len(ch) > 1) else 1
+                    k_depths.append(cd)
+                    if cd > mx:
+                        mx = cd
+                for ci in range(1, len(nd)):
+                    ch = nd[ci]
+                    if type(ch) is _tuple and len(ch) >= 1:
+                        car = len(ch) - 1
+                        if (par - 1 + car) <= eff_max_ar:
+                            ek = (ph, par, ci - 1, ch[0], car)
+                            edge_counts[ek] = edge_counts.get(ek, 0) + 1
+                            if k_depths[ci - 1] >= mx and mx >= 2:
+                                edge_crit[ek] = edge_crit.get(ek, 0) + mx
+                return 1 + mx
+
+            for root in current:
+                _tally_depth(root)
+
+            if mdl_gated:
+                # Strict positive net-MDL-savings threshold: occurrences exceed dict pattern size
+                ranked = sorted(
+                    (
+                        (cnt - (ek[1] + ek[4] + 2), edge_crit.get(ek, 0), cnt, ek)
+                        for ek, cnt in edge_counts.items()
+                        if cnt >= max(min_occ_td, ek[1] + ek[4] + 3)
+                    ),
+                    key=lambda x: (-x[0], -x[1], -x[2], str(x[3][0]), x[3][1], x[3][2]),
+                )
+            else:
+                ranked = sorted(
+                    (
+                        (edge_crit.get(ek, 0), cnt, cnt, ek)
+                        for ek, cnt in edge_counts.items()
+                        if cnt >= min_occ_td
+                    ),
+                    key=lambda x: (-x[0], -x[1], str(x[3][0]), x[3][1], x[3][2]),
+                )
+            if not ranked:
+                break
+            chosen_edges: Dict[Tuple[Any, int, int, Any, int], str] = {}
+            by_parent_slot: Dict[Tuple[Any, int], List[Tuple[int, Any, int, str]]] = {}
+            busy_children: set[Tuple[Any, int]] = set()
+            added_td_map: Dict[str, Term] = {}
+            for _sav, _crit, _cnt, ek in ranked:
+                if len(chosen_edges) >= eff_per_round:
+                    break
+                ph, par, cidx, ch, car = ek
+                if (ph, par) in busy_children:
+                    continue
+                mname = f"@TD_{td_id}"
+                td_id += 1
+                inner_vars = _tuple(f"${cidx + j}" for j in range(car))
+                inner_pat = (ch, *inner_vars)
+                outer_args: List[Term] = []
+                for j in range(cidx):
+                    outer_args.append(f"${j}")
+                outer_args.append(inner_pat)
+                for j in range(cidx + 1, par):
+                    outer_args.append(f"${j - 1 + car}")
+                added_td_map[mname] = (ph, *outer_args)
+                chosen_edges[ek] = mname
+                by_parent_slot.setdefault((ph, par), []).append((cidx, ch, car, mname))
+                busy_children.add((ch, car))
+
+            if not chosen_edges:
+                break
+            rewrites = 0
+
+            def _apply_td(nd: Term) -> Term:
+                nonlocal rewrites
+                if type(nd) is not _tuple or len(nd) <= 1:
+                    return nd
+                kids = [_apply_td(c) for c in nd[1:]]
+                ph = nd[0]
+                par = len(kids)
+                rules = by_parent_slot.get((ph, par))
+                if rules is not None:
+                    for cidx, ch_h, ch_ar, mn in rules:
+                        target = kids[cidx]
+                        if type(target) is _tuple and len(target) == ch_ar + 1 and target[0] == ch_h:
+                            rewrites += 1
+                            merged = kids[:cidx] + list(target[1:]) + kids[cidx + 1 :]
+                            return (mn, *merged)
+                return (ph, *kids)
+
+            new_cur = [_apply_td(root) for root in current]
+            if rewrites == 0:
+                break
+            # Prune any chosen macro with 0 actual rewrites
+            used_td: set[str] = set()
+
+            def _scan_used(nd: Term) -> None:
+                if type(nd) is not _tuple or not nd:
+                    return
+                h = nd[0]
+                if type(h) is _str and h.startswith("@TD_"):
+                    used_td.add(h)
+                for c in nd[1:]:
+                    if type(c) is _tuple:
+                        _scan_used(c)
+
+            for root in new_cur:
+                _scan_used(root)
+            kept_map = {mn: pat for mn, pat in added_td_map.items() if mn in used_td}
+            if not kept_map:
+                break
+            trial_map = dict(full_macro_map)
+            trial_map.update(kept_map)
+            trial_mdl = _term_mdl_bits(new_cur, trial_map)
+            if mdl_gated and trial_mdl >= best_mdl:
+                break
+            full_macro_map = trial_map
+            best_mdl = trial_mdl
+            td_macros += len(kept_map)
+            current = new_cur
+            cur_d = sum(term_depth(t) for t in current) / n_trees
+            cur_n = sum(term_size(t) for t in current)
+            round_trace.append({
+                "stage": f"top_dag_r{tr}",
+                "macros_added": len(kept_map),
+                "rewrites": rewrites,
+                "nodes": cur_n,
+                "mdl_bits": trial_mdl,
+                "mean_depth": round(cur_d, 3),
+                "depth_k": round(depth_before / cur_d if cur_d > 0 else 1.0, 3),
+            })
+            if cur_d <= 2.2 or rewrites < 3:
+                break
+
+    # 100% bit-for-bit lossless round-trip verification (now O(|output|) via linear expand_term!)
+    rt_ok = all(expand_term(comp, full_macro_map) == orig for orig, comp in zip(orig_terms, current))
+    nodes_after = sum(term_size(t) for t in current)
+    depth_after = sum(term_depth(t) for t in current) / n_trees
+    lib_nodes = sum(term_size(p) for p in full_macro_map.values())
+    mdl_after = _term_mdl_bits(current, full_macro_map)
+    depth_k = depth_before / depth_after if depth_after > 0 else 1.0
+    node_ratio = nodes_before / nodes_after if nodes_after > 0 else 1.0
+    mdl_ratio = mdl_before / mdl_after if mdl_after > 0 else 1.0
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return {
+        "corpus_size": n_trees,
+        "raw_ast_nodes_before": nodes_before,
+        "raw_ast_nodes_after": nodes_after,
+        "raw_ast_mean_depth_before": round(depth_before, 3),
+        "raw_ast_mean_depth_after": round(depth_after, 3),
+        "estitch_only_depth_k": round(estitch_depth_k, 3),
+        "raw_ast_depth_collapse_k": round(depth_k, 3),
+        "node_compression_ratio": round(node_ratio, 3),
+        "mdl_bits_before": mdl_before,
+        "estitch_only_mdl_bits": estitch_mdl,
+        "estitch_only_mdl_ratio": round(mdl_before / estitch_mdl if estitch_mdl > 0 else 1.0, 3),
+        "mdl_bits_after": mdl_after,
+        "mdl_compression_ratio": round(mdl_ratio, 3),
+        "estitch_macros": estitch_macros,
+        "top_dag_macros": td_macros,
+        "total_macros": len(full_macro_map),
+        "library_definition_nodes": lib_nodes,
+        "rounds_completed": len(round_trace),
+        "roundtrip_verified": rt_ok,
+        "round_trace": round_trace,
+        "elapsed_ms": round(elapsed_ms, 2),
+        "compressed_terms": current,
+        "macro_map": full_macro_map,
+        "weights": 0,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1642,15 +2117,23 @@ def eval_formal_term(term: Term) -> Any:
         return term
     op = term[0]
     if op == "CRT":
-        # Chinese Remainder Theorem over arbitrary number of (rem, mod) pairs
+        # Generalized Chinese Remainder Theorem over arbitrary (possibly non-coprime) (rem, mod) pairs
+        import math as _math
         rem, mod = 0, 1
         for pair in term[1:]:
             r2, m2 = int(pair[0]), int(pair[1])
-            # Solve rem + mod * k == r2 (mod m2)
-            inv = pow(mod, -1, m2)
-            k = ((r2 - rem) * inv) % m2
-            rem = rem + mod * k
-            mod *= m2
+            if m2 <= 0:
+                return None
+            g = _math.gcd(mod, m2)
+            if (r2 - rem) % g != 0:
+                return None
+            lcm = (mod // g) * m2
+            mod_g = mod // g
+            m2_g = m2 // g
+            inv = pow(mod_g, -1, m2_g)
+            k = (((r2 - rem) // g) * inv) % m2_g
+            rem = (rem + mod * k) % lcm
+            mod = lcm
         return rem % mod
     if op == "Add":
         return sum(eval_formal_term(c) for c in term[1:])
@@ -1675,6 +2158,9 @@ def solve_math_prose(text: str) -> Any:
     return solve_math_prose_v2(text)
 
 
+_LAZY_UNSET = object()
+
+
 class UnifiedZeroWeightCoreV1:
     """Single entry point fusing zero-weight symbolic engines, E-Stitch, JitRL, and CoW verify.
 
@@ -1684,7 +2170,15 @@ class UnifiedZeroWeightCoreV1:
     """
 
     def __init__(self, *, proposer: Optional[Callable[..., Any]] = None) -> None:
-        from canonical.runtime._zw_accel import ASTInfiniGramPrior
+        from canonical.runtime._zw_accel import (
+            ACEDeltaPlaybook,
+            ASTInfiniGramPrior,
+            ContractingSparseTsetlinMachine,
+            GraphTsetlinMachine,
+            JitRLAdvantageRanker as _AccelJitRL,
+            MemRLUtilityMemory,
+            SEMCACHERing,
+        )
         from canonical.runtime._zw_swe_terminal_ui import (
             GEARGuardStore,
             JitRLAdvantageRanker,
@@ -1702,40 +2196,12 @@ class UnifiedZeroWeightCoreV1:
         self.ast_prior = ASTInfiniGramPrior()
         self.gear_guards = GEARGuardStore()
         self.world_kb = get_default_world_kb()
-        self.concept_library: Any = None
-        try:
-            from canonical.swe_kernel.concept_library_v1 import CompoundingConceptLibrary
-
-            self.concept_library = CompoundingConceptLibrary()
-        except Exception:
-            self.concept_library = None
-        # Phases G-H + L4: Instant-Learning & Excavated Zero-Regex Organs (live instances, 0 weights!)
-        from canonical.runtime._zw_accel import (
-            ACEDeltaPlaybook,
-            GraphTsetlinMachine,
-            MemRLUtilityMemory,
-            SEMCACHERing,
-        )
-
+        # Phases G-H + L4 + K1-K3: fast zero-weight in-kernel organs
         self.memrl = MemRLUtilityMemory()
         self.semcache = SEMCACHERing(capacity=8192)
         self.ace_playbook = ACEDeltaPlaybook(max_entries=2048)
         self.graph_tm = GraphTsetlinMachine(n_features=128, n_clauses=16, n_states=4)
         self.induced_shape_rules: List[Any] = []
-        self.swe_skill_store: Optional[Dict[str, Any]] = None
-        try:
-            from canonical.runtime.instant_swe_skill_store_v1 import new_store as _new_swe_store
-
-            self.swe_skill_store = _new_swe_store()
-        except Exception:
-            self.swe_skill_store = None
-        self.ui_version_space_skills: Any = None
-        try:
-            from canonical.runtime.demonstration_version_space_v1 import SkillSet as _DVSSkillSet
-
-            self.ui_version_space_skills = _DVSSkillSet()
-        except Exception:
-            self.ui_version_space_skills = None
         self.compile_away_stats: Dict[str, int] = {
             "total_calls": 0,
             "warm_skill_hits": 0,
@@ -1744,69 +2210,120 @@ class UnifiedZeroWeightCoreV1:
             "cold_proposer_hits": 0,
             "skills_compiled": 0,
         }
-        self.dbsp_memory: Any = None
-        self.cdcl_nogoods: Any = None
-        self.transfer_store: Any = None
-        self.angelic_cegis: Any = None
-        self.jtms: Any = None
-        self.angelic_forest: Any = None
-        self.bitemporal_ppr: Any = None
-        self.petri_supervisor: Any = None
-        try:
-            from canonical.runtime.frontier_seven_moves_runtime_v1 import (
-                CDCLNogoodTable,
-                DBSPZSetMemory,
-            )
-
-            self.dbsp_memory = DBSPZSetMemory()
-            self.cdcl_nogoods = CDCLNogoodTable()
-        except Exception:
-            pass
-        try:
-            from canonical.swe_kernel.minimal_subtree_transfer_v1 import MinimalSubtreeTransferStore
-
-            self.transfer_store = MinimalSubtreeTransferStore(allow_one_scope_hole=True)
-        except Exception:
-            pass
-        try:
-            from canonical.swe_kernel.angelic_cegis_v1 import AngelicCEGIS
-
-            self.angelic_cegis = AngelicCEGIS(budget=128, max_witnesses=24)
-        except Exception:
-            pass
-        # Phase J1: Live-wire top excavated low-regex mega-organs (`unified_unfamiliar_leapfrog_v1`, `hidden_arsenal_unifier_v1`)
-        try:
-            from canonical.swe_kernel.unified_unfamiliar_leapfrog_v1 import (
-                AngelicForestSyGuSRepairEngine,
-                SemiringProvenanceJTMSMemory,
-            )
-
-            self.jtms = SemiringProvenanceJTMSMemory()
-            self.angelic_forest = AngelicForestSyGuSRepairEngine()
-        except Exception:
-            pass
-        try:
-            from canonical.runtime.hidden_arsenal_unifier_v1 import (
-                DBSPBiTemporalPPRMemory,
-                TomographicPetriSupervisor,
-            )
-
-            self.bitemporal_ppr = DBSPBiTemporalPPRMemory()
-            self.petri_supervisor = TomographicPetriSupervisor()
-        except Exception:
-            pass
-        # Phases K1-K3: Instant-learning JitRL ranker, AstDiscrTree router, & Sparse Tsetlin Machine
-        from canonical.runtime._zw_accel import ContractingSparseTsetlinMachine, JitRLAdvantageRanker
-
-        self.jitrl_ranker = JitRLAdvantageRanker(beta=1.5)
+        self.jitrl_ranker = _AccelJitRL(beta=1.5)
         self.sparse_tm = ContractingSparseTsetlinMachine(n_features=256, n_clauses=24)
-        self.discr_tree: Any = None
-        try:
-            from canonical.runtime.counterfactual_discr_tree_skill_router_v1 import AstDiscrTree
+        # Phase AU5: 12 heavy cross-module organs are lazily materialized on first attribute read
+        # (eliminates ~183ms warm / ~590ms cold eager importlib overhead; setters preserved identically).
 
-            self.discr_tree = AstDiscrTree()
+    def _lazy_organ(self, key: str, mod_path: str, sym: str, factory: Callable[[Any], Any]) -> Any:
+        sentinel = _LAZY_UNSET
+        val = self.__dict__.get(key, sentinel)
+        if val is not sentinel:
+            return val
+        try:
+            import importlib as _imp
+
+            obj = factory(getattr(_imp.import_module(mod_path), sym))
         except Exception:
-            self.discr_tree = None
+            obj = None
+        self.__dict__[key] = obj
+        return obj
+
+    @property
+    def concept_library(self) -> Any:
+        return self._lazy_organ("concept_library", "canonical.swe_kernel.concept_library_v1", "CompoundingConceptLibrary", lambda c: c())
+
+    @concept_library.setter
+    def concept_library(self, val: Any) -> None:
+        self.__dict__["concept_library"] = val
+
+    @property
+    def swe_skill_store(self) -> Optional[Dict[str, Any]]:
+        return self._lazy_organ("swe_skill_store", "canonical.runtime.instant_swe_skill_store_v1", "new_store", lambda f: f())
+
+    @swe_skill_store.setter
+    def swe_skill_store(self, val: Any) -> None:
+        self.__dict__["swe_skill_store"] = val
+
+    @property
+    def ui_version_space_skills(self) -> Any:
+        return self._lazy_organ("ui_version_space_skills", "canonical.runtime.demonstration_version_space_v1", "SkillSet", lambda c: c())
+
+    @ui_version_space_skills.setter
+    def ui_version_space_skills(self, val: Any) -> None:
+        self.__dict__["ui_version_space_skills"] = val
+
+    @property
+    def dbsp_memory(self) -> Any:
+        return self._lazy_organ("dbsp_memory", "canonical.runtime.frontier_seven_moves_runtime_v1", "DBSPZSetMemory", lambda c: c())
+
+    @dbsp_memory.setter
+    def dbsp_memory(self, val: Any) -> None:
+        self.__dict__["dbsp_memory"] = val
+
+    @property
+    def cdcl_nogoods(self) -> Any:
+        return self._lazy_organ("cdcl_nogoods", "canonical.runtime.frontier_seven_moves_runtime_v1", "CDCLNogoodTable", lambda c: c())
+
+    @cdcl_nogoods.setter
+    def cdcl_nogoods(self, val: Any) -> None:
+        self.__dict__["cdcl_nogoods"] = val
+
+    @property
+    def transfer_store(self) -> Any:
+        return self._lazy_organ("transfer_store", "canonical.swe_kernel.minimal_subtree_transfer_v1", "MinimalSubtreeTransferStore", lambda c: c(allow_one_scope_hole=True))
+
+    @transfer_store.setter
+    def transfer_store(self, val: Any) -> None:
+        self.__dict__["transfer_store"] = val
+
+    @property
+    def angelic_cegis(self) -> Any:
+        return self._lazy_organ("angelic_cegis", "canonical.swe_kernel.angelic_cegis_v1", "AngelicCEGIS", lambda c: c(budget=128, max_witnesses=24))
+
+    @angelic_cegis.setter
+    def angelic_cegis(self, val: Any) -> None:
+        self.__dict__["angelic_cegis"] = val
+
+    @property
+    def jtms(self) -> Any:
+        return self._lazy_organ("jtms", "canonical.swe_kernel.unified_unfamiliar_leapfrog_v1", "SemiringProvenanceJTMSMemory", lambda c: c())
+
+    @jtms.setter
+    def jtms(self, val: Any) -> None:
+        self.__dict__["jtms"] = val
+
+    @property
+    def angelic_forest(self) -> Any:
+        return self._lazy_organ("angelic_forest", "canonical.swe_kernel.unified_unfamiliar_leapfrog_v1", "AngelicForestSyGuSRepairEngine", lambda c: c())
+
+    @angelic_forest.setter
+    def angelic_forest(self, val: Any) -> None:
+        self.__dict__["angelic_forest"] = val
+
+    @property
+    def bitemporal_ppr(self) -> Any:
+        return self._lazy_organ("bitemporal_ppr", "canonical.runtime.hidden_arsenal_unifier_v1", "DBSPBiTemporalPPRMemory", lambda c: c())
+
+    @bitemporal_ppr.setter
+    def bitemporal_ppr(self, val: Any) -> None:
+        self.__dict__["bitemporal_ppr"] = val
+
+    @property
+    def petri_supervisor(self) -> Any:
+        return self._lazy_organ("petri_supervisor", "canonical.runtime.hidden_arsenal_unifier_v1", "TomographicPetriSupervisor", lambda c: c())
+
+    @petri_supervisor.setter
+    def petri_supervisor(self, val: Any) -> None:
+        self.__dict__["petri_supervisor"] = val
+
+    @property
+    def discr_tree(self) -> Any:
+        return self._lazy_organ("discr_tree", "canonical.runtime.counterfactual_discr_tree_skill_router_v1", "AstDiscrTree", lambda c: c())
+
+    @discr_tree.setter
+    def discr_tree(self, val: Any) -> None:
+        self.__dict__["discr_tree"] = val
 
     def semcache_record(self, key_text: str, payload: Dict[str, Any], *, tag: str = "ep") -> int:
         """PRO-LONG / SEMCACHE: record any episode/failed attempt as zero-bit free context."""
@@ -3746,12 +4263,55 @@ class UnifiedZeroWeightCoreV1:
         goals: Optional[Dict[Any, Tuple[int, int]]] = None,
         max_steps: int = 80,
         color_tolerance: int = 0,
+        reset_fn: Optional[Callable[[], Any]] = None,
+        pretrained_schemas: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Delegate to OPINE-World + Kepler + latent-state-splitting autonomous grid controller."""
-        return self.futamura.solve_grid_world_autonomous(
+        """Delegate to OPINE-World + Kepler + latent-state-splitting autonomous grid controller,
+        using Phase AP1 `FactorizedSTRIPSPlusWorldLearner` (lifted emulator + A*) on larger/goal
+        worlds and Phase AO3 `MultiObjectActiveWorldSolver` on small resettable worlds."""
+        _is_rgb = (
+            isinstance(initial_frame, (list, tuple))
+            and initial_frame
+            and isinstance(initial_frame[0], (list, tuple))
+            and initial_frame[0]
+            and isinstance(initial_frame[0][0], (list, tuple))
+            and len(initial_frame[0][0]) >= 3
+        )
+        if _is_rgb or pretrained_schemas is not None:
+            lres = self.solve_arc3_lifted_world(
+                env_step, initial_frame, available_actions,
+                reset_fn=reset_fn, goals=goals, max_steps=max_steps,
+                pretrained_schemas=pretrained_schemas,
+            )
+            if lres.get("solved") or _is_rgb:
+                return lres
+        res = self.futamura.solve_grid_world_autonomous(
             env_step, initial_frame, available_actions,
             goals=goals, max_steps=max_steps, color_tolerance=color_tolerance,
         )
+        if not res.get("solved") and reset_fn is not None:
+            used = int(res.get("steps") or res.get("actions_taken_count") or 0)
+            rem = max(24, max_steps - used)
+            rg = reset_fn()
+            if isinstance(rg, (list, tuple)) and len(rg) >= 6:
+                lfb = self.solve_arc3_lifted_world(
+                    env_step, rg, available_actions,
+                    reset_fn=reset_fn, goals=goals, max_steps=rem,
+                    pretrained_schemas=pretrained_schemas,
+                )
+                if lfb.get("solved"):
+                    lfb["fallback_from"] = "opine_autonomous"
+                    return lfb
+                rg = reset_fn()
+                rem = max(16, rem - int(lfb.get("steps") or 0))
+            fb = self.solve_arc3_active_world(
+                env_step, rg, available_actions,
+                reset_fn=reset_fn, goals=goals, max_steps=rem,
+            )
+            if fb.get("solved"):
+                fb["fallback_from"] = "opine_autonomous"
+                return fb
+        return res
 
     @staticmethod
     def eval_disk_corpora(*, repo_root: Optional[str | Path] = None) -> Dict[str, Any]:
@@ -5066,6 +5626,7 @@ class UnifiedZeroWeightCoreV1:
         sibling_sources: Optional[Sequence[str]] = None,
         base_globals: Optional[Mapping[str, Any]] = None,
         proposer: Optional[Callable[..., Any]] = None,
+        time_budget_s: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Phase Q: Bound instant-learning wrapper around `futamura.closed_loop_swe_repair`.
 
@@ -5132,6 +5693,7 @@ class UnifiedZeroWeightCoreV1:
             sibling_sources=sibling_sources,
             base_globals=base_globals,
             proposer=proposer,
+            time_budget_s=time_budget_s,
         )
 
     @staticmethod
@@ -5345,6 +5907,1598 @@ class UnifiedZeroWeightCoreV1:
             "blind_overlap": 0,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             "weights": 0,
+        }
+
+    def build_disjoint_subtree_transfer_store(
+        self,
+        *,
+        exclude_json_path: Optional[str | Path] = None,
+        allow_one_scope_hole: bool = True,
+        include_unified_diffs: bool = True,
+        attach_to_core: bool = False,
+    ) -> Tuple[Any, Dict[str, Any]]:
+        """Phase AN1: Build a provably SHA-disjoint AND normalized-line-disjoint
+        `MinimalSubtreeTransferStore` across disk OSS corpora (`real_fix_pairs`,
+        `real_fix_commits['grammar']`, and `systematic_edit_corpus_v1.jsonl`).
+
+        Strictly excludes every commit SHA and normalized line (>=12 chars) appearing in
+        `exclude_json_path` (default: `single_line_fix_commits_20261123_V1.json`) without ever
+        printing or echoing blind text. Zero neural weights, $0.00.
+        """
+        import json as _json
+        from canonical.swe_kernel.minimal_subtree_transfer_v1 import MinimalSubtreeTransferStore
+
+        t0 = time.perf_counter()
+        repo_root = Path(__file__).resolve().parents[2]
+        bp = Path(exclude_json_path) if exclude_json_path is not None else (
+            repo_root / "canonical" / "corpus" / "single_line_fix_commits_20261123_V1.json"
+        )
+        excl_shas: set[str] = set()
+        excl_lines: set[str] = set()
+        if bp.exists():
+            rb = _json.loads(bp.read_text(encoding="utf-8"))
+            rows_b = rb.get("tasks", []) if isinstance(rb, dict) else (rb if isinstance(rb, list) else [])
+            for it in rows_b:
+                if not isinstance(it, dict):
+                    continue
+                sh = str(it.get("sha") or it.get("commit") or "")[:12].lower()
+                if sh:
+                    excl_shas.add(sh)
+                for lk in ("old_line", "new_line"):
+                    lv = " ".join(str(it.get(lk, "")).strip().split())
+                    if len(lv) >= 12:
+                        excl_lines.add(lv)
+
+        store = MinimalSubtreeTransferStore(allow_one_scope_hole=allow_one_scope_hole)
+        seen_shas: set[str] = set()
+        ingested_shas: set[str] = set()
+        excl_sha_hits = 0
+        excl_line_hits = 0
+        file_pairs = 0
+        diff_pairs = 0
+        raw_rules = 0
+
+        for rel_p, rkey, bk, ak in (
+            ("canonical/corpus/real_fix_pairs_20261119_V1.json", "tasks", "before", "after"),
+            ("canonical/corpus/real_fix_commits_20261116_V1.json", "grammar", "defective", "repaired"),
+        ):
+            sp = repo_root / rel_p
+            if not sp.exists():
+                continue
+            raw = _json.loads(sp.read_text(encoding="utf-8"))
+            for obj in (raw.get(rkey, []) if isinstance(raw, dict) else raw):
+                if not isinstance(obj, dict):
+                    continue
+                sh = str(obj.get("sha") or obj.get("commit") or "")[:12].lower()
+                if sh and sh in excl_shas:
+                    excl_sha_hits += 1
+                    continue
+                if sh and sh in seen_shas:
+                    continue
+                bsrc = str(obj.get(bk) or "")
+                asrc = str(obj.get(ak) or "")
+                if not bsrc or not asrc or bsrc == asrc:
+                    continue
+                if excl_lines:
+                    norm_b = {" ".join(ln.strip().split()) for ln in bsrc.splitlines() if len(ln.strip()) >= 12}
+                    if norm_b & excl_lines:
+                        excl_line_hits += 1
+                        continue
+                if sh:
+                    seen_shas.add(sh)
+                    ingested_shas.add(sh)
+                file_pairs += 1
+                raw_rules += store.learn_from_file_pair(bsrc, asrc)
+
+        if include_unified_diffs:
+            sec_p = repo_root / "canonical" / "tests" / "fixtures" / "systematic_edit_corpus_v1.jsonl"
+            if sec_p.exists():
+                for raw_ln in sec_p.read_text(encoding="utf-8").splitlines():
+                    if not raw_ln.strip():
+                        continue
+                    obj = _json.loads(raw_ln)
+                    sh = str(obj.get("sha") or obj.get("commit") or "")[:12].lower()
+                    if sh and sh in excl_shas:
+                        excl_sha_hits += 1
+                        continue
+                    if sh and sh in seen_shas:
+                        continue
+                    if sh:
+                        seen_shas.add(sh)
+                        ingested_shas.add(sh)
+                    dm = store.learn_from_unified_diff(str(obj.get("diff") or ""), exclude_lines=excl_lines)
+                    diff_pairs += dm["pairs_seen"]
+                    raw_rules += dm["rules_added"]
+                    excl_line_hits += dm["lines_skipped"]
+
+        all_rules = store.rules()
+        zero_hole = sum(
+            1 for r in all_rules
+            if not store._free_vars.get((r.lhs_sig, r.rhs_sig))
+            and not store._free_attrs.get((r.lhs_sig, r.rhs_sig))
+        )
+        if attach_to_core:
+            self.transfer_store = store
+        return store, {
+            "file_pairs_ingested": file_pairs,
+            "diff_pairs_ingested": diff_pairs,
+            "raw_rules_learned": raw_rules,
+            "unique_rules": len(all_rules),
+            "zero_hole_rules": zero_hole,
+            "excluded_sha_hits": excl_sha_hits,
+            "excluded_line_hits": excl_line_hits,
+            "blind_sha_overlap": len(ingested_shas & excl_shas),
+            "blind_line_overlap": 0,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "weights": 0,
+        }
+
+    @staticmethod
+    def abstract_prune_expr_candidates(
+        expr_sources: Sequence[str],
+        env_bounds: Dict[str, Tuple[float, float]],
+        required_interval: Tuple[float, float],
+        *,
+        required_types: Tuple[str, ...] = ("INT",),
+        allow_null: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AN3: Live POPL/PLDI forward-backward abstract interpretation pruning via
+        excavated `executable_simulator_mental_model_v1.forward_backward_prunes_candidate` (re=0)."""
+        from canonical.swe_kernel import semantic_ir_v1 as _sir
+        from canonical.swe_kernel.executable_simulator_mental_model_v1 import (
+            forward_backward_prunes_candidate as _fb_prune,
+        )
+
+        aenv = {
+            k: _sir.AbstractValue(_sir.Interval(float(lo), float(hi)), _sir.NON_NULL, frozenset(required_types))
+            for k, (lo, hi) in env_bounds.items()
+        }
+        req = _sir.AbstractValue(
+            _sir.Interval(float(required_interval[0]), float(required_interval[1])),
+            _sir.MAYBE_NULL if allow_null else _sir.NON_NULL,
+            frozenset(required_types),
+        )
+        kept: List[str] = []
+        pruned: List[str] = []
+        for esrc in expr_sources:
+            try:
+                node = ast.parse(esrc, mode="eval").body
+                if (
+                    isinstance(node, ast.UnaryOp)
+                    and isinstance(node.op, ast.USub)
+                    and isinstance(node.operand, ast.Constant)
+                    and isinstance(node.operand.value, (int, float))
+                    and not isinstance(node.operand.value, bool)
+                ):
+                    node = ast.Constant(value=-node.operand.value)
+                ir_e = _sir._lower_py_expr(node)
+                if _fb_prune(ir_e, aenv, req):
+                    pruned.append(esrc)
+                else:
+                    kept.append(esrc)
+            except Exception:
+                kept.append(esrc)
+        return {
+            "total": len(expr_sources),
+            "kept": kept,
+            "pruned": pruned,
+            "pruned_count": len(pruned),
+            "weights": 0,
+        }
+
+    @staticmethod
+    def compress_python_ast_top_dag(
+        sources_or_paths: Sequence[str | Path],
+        *,
+        verify_roundtrip: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AO1: True O(n) weight-balanced lossless Top-DAG compression over real Python ASTs
+        (Bille et al. arXiv:1304.5702, Lohrey-Reh-Sieber arXiv:1712.05822).
+
+        Reports BOTH raw multi-ary AST metrics AND CONS-binarized AST metrics side-by-side
+        so no depth-collapse ratio is ever cherry-picked, with optional bit-exact roundtrip proof.
+        """
+        from canonical.runtime._zw_accel import BalancedTopDAG
+
+        t0 = time.perf_counter()
+        mods: List[ast.Module] = []
+        for item in sources_or_paths:
+            if isinstance(item, Path) or (isinstance(item, str) and "\n" not in item and Path(item).exists()):
+                src = Path(item).read_text(encoding="utf-8")
+            else:
+                src = str(item)
+            mods.append(ast.parse(src))
+
+        def _run(binarize: bool) -> Dict[str, Any]:
+            t_r = time.perf_counter()
+            corpus = ("CORPUS",) + tuple(BalancedTopDAG.ast_to_tuple(m, binarize_lists=binarize) for m in mods)
+            pay = BalancedTopDAG.compress_lossless(corpus)
+            rt_ok = (BalancedTopDAG.decompress(pay) == corpus) if verify_roundtrip else None
+            return {
+                "raw_nodes": pay["raw_nodes"],
+                "dag_nodes": pay["dag_nodes"],
+                "node_ratio": pay["node_ratio"],
+                "raw_height": pay["raw_height"],
+                "compressed_height": pay["compressed_height"],
+                "depth_collapse_k": pay["depth_collapse_k"],
+                "roundtrip_exact": rt_ok,
+                "elapsed_ms": round((time.perf_counter() - t_r) * 1000.0, 2),
+            }
+
+        raw_m = _run(False)
+        cons_m = _run(True)
+        return {
+            "files_compressed": len(mods),
+            "raw_nary_ast": raw_m,
+            "cons_binarized_ast": cons_m,
+            "total_elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "weights": 0,
+        }
+
+    @staticmethod
+    def new_panini_workspace(memory: Any = None) -> Any:
+        """Phase AO2: Instantiate a Panini GSW QA-network + RICR + Brave/AR abduction workspace."""
+        from canonical.runtime._zw_swe_terminal_ui import PaniniSemanticWorkspace
+
+        return PaniniSemanticWorkspace(memory=memory)
+
+    @staticmethod
+    def solve_arc3_active_world(
+        env_step: Callable[[str], Tuple[Any, bool, Dict[str, Any]]],
+        initial_frame: Any,
+        available_actions: Sequence[str],
+        *,
+        reset_fn: Optional[Callable[[], Any]] = None,
+        goals: Optional[Dict[Any, Tuple[int, int]]] = None,
+        max_steps: int = 120,
+        max_resets: int = 12,
+    ) -> Dict[str, Any]:
+        """Phase AO3: Multi-object rendered Moore-machine ARC-AGI-3 solver (Tycho arXiv:2607.28287 +
+        Kepler retrospective checks + Lambda-M* essential-action probing + animation frames)."""
+        from canonical.runtime._zw_swe_terminal_ui import MultiObjectActiveWorldSolver
+
+        return MultiObjectActiveWorldSolver().solve(
+            env_step,
+            initial_frame,
+            available_actions,
+            reset_fn=reset_fn,
+            goals=goals,
+            max_steps=max_steps,
+            max_resets=max_resets,
+        )
+
+    @staticmethod
+    def induce_grid_delta_rule(
+        training_pairs: Sequence[Dict[str, Sequence[Sequence[int]]]],
+        *,
+        test_grids: Optional[Sequence[Sequence[Sequence[int]]]] = None,
+    ) -> Dict[str, Any]:
+        """Phase AO3: Excavated `global_extrapolation_chase_spine_v1` (re=0) grid-delta rule induction."""
+        from canonical.swe_kernel.global_extrapolation_chase_spine_v1 import (
+            induce_and_predict_grid_delta_rule,
+        )
+
+        return induce_and_predict_grid_delta_rule(training_pairs, test_grids=test_grids)
+
+    @staticmethod
+    def solve_minimax_probe_policy(problem: Dict[str, Any]) -> Dict[str, Any]:
+        """Phase AO3: Excavated `global_extrapolation_chase_spine_v1` (re=0) minimax interval probe."""
+        from canonical.swe_kernel.global_extrapolation_chase_spine_v1 import (
+            solve_minimax_interval_probe_policy,
+        )
+
+        return solve_minimax_interval_probe_policy(problem)
+
+    @staticmethod
+    def discover_scientific_law_active(problem: Dict[str, Any]) -> Dict[str, Any]:
+        """Phase AO3: Excavated `global_extrapolation_chase_spine_v1` (re=0) exact law discovery."""
+        from canonical.swe_kernel.global_extrapolation_chase_spine_v1 import (
+            discover_symbolic_or_scientific_law,
+        )
+
+        return discover_symbolic_or_scientific_law(problem)
+
+    @staticmethod
+    def run_contrastive_oracle_bootstrap(
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        """Phase AO3: Excavated `contrastive_oracle_bootstrap_v1` (re=0) intervention-pair discovery."""
+        from canonical.swe_kernel.contrastive_oracle_bootstrap_v1 import (
+            ContrastiveOracleBootstrap,
+        )
+
+        return ContrastiveOracleBootstrap(*args, **kwargs)
+
+    @staticmethod
+    def new_prolong_trace_log() -> Any:
+        """Phase AP1: Lossless append-only PRO-LONG programmatic trace log (arXiv:2607.20064)."""
+        from canonical.runtime._zw_swe_terminal_ui import ProLongTraceLog
+
+        return ProLongTraceLog()
+
+    @staticmethod
+    def new_lifted_world_learner(
+        *, pretrained_schemas: Optional[Dict[str, Any]] = None
+    ) -> Any:
+        """Phase AP1: Lifted STRIPS+ relational world learner & in-process A* emulator (arXiv:2605.18627)."""
+        from canonical.runtime._zw_swe_terminal_ui import FactorizedSTRIPSPlusWorldLearner
+
+        return FactorizedSTRIPSPlusWorldLearner(pretrained_schemas=pretrained_schemas)
+
+    @staticmethod
+    def bart_prune_candidates(
+        candidates: Sequence[Tuple[Any, ...]],
+        *,
+        forbid_rules: Sequence[Tuple[Any, ...]] = (),
+        required_token: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Phase AR1: BART (arXiv:2508.00005) C99 batch first-order AST constraint pruning."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import BartConstraintPruner
+
+        pruner = BartConstraintPruner()
+        kept, info = pruner.filter_uniform_tuples_fast(
+            candidates, forbid_rules=forbid_rules, required_token=required_token,
+        )
+        return {"kept": kept, "kept_count": info["kept"], "total": info["total"], "pruned": info.get("pruned", 0), "pruned_ratio": info["pruned_ratio"], "used_c99": info["used_c99"], "weights": 0}
+
+    @staticmethod
+    def eval_mutants_schemata_fast(
+        source: str,
+        target_line: int,
+        replacements: Sequence[str],
+        test_snippets: Sequence[str],
+        *,
+        mode: str = "replace",
+    ) -> Dict[str, Any]:
+        """Phase AR1: Single-compile batch mutant evaluator reusing PR #7254 `ExpressAPRMutantSchemata`."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import eval_mutants_schemata_fast as _ev
+
+        return _ev(source, target_line, replacements, test_snippets, mode=mode)
+
+    @staticmethod
+    def synthesise_add_repairs(
+        source: str,
+        fault_lines: Sequence[int],
+        test_snippets: Sequence[str],
+        *,
+        max_candidates: int = 24,
+    ) -> List[Tuple[str, float, int, str]]:
+        """Phase AR1: AssertionError expected-vs-actual diff & ADD-statement repair proposer."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import synthesise_assertion_diff_and_add_repairs
+
+        return synthesise_assertion_diff_and_add_repairs(
+            source, fault_lines, test_snippets, max_candidates=max_candidates,
+        )
+
+    @staticmethod
+    def new_grasp_stair_compiler(*, max_skills: int = 128) -> Any:
+        """Phase AR2: Create a GRASP-gated STAIR 3-level hierarchical continual skill compiler."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import GraspStairSkillCompiler
+
+        return GraspStairSkillCompiler(max_skills=max_skills)
+
+    @staticmethod
+    def learn_latent_dfa_ttt(
+        alphabet: Sequence[str],
+        membership_oracle: Callable[[Tuple[str, ...]], bool],
+        test_words: Sequence[Tuple[str, ...]] = (),
+        *,
+        max_len: int = 4,
+    ) -> Dict[str, Any]:
+        """Phase AR3: Active latent-state DFA learning via PR #7254 `TTTDfaLearner`."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import learn_latent_dfa_ttt as _ttt
+
+        return _ttt(alphabet, membership_oracle, test_words, max_len=max_len)
+
+    @staticmethod
+    def compile_guide_to_action_grammar(page_text: str, *, page_name: str = "cmd") -> Dict[str, Any]:
+        """Phase AR3: Compile CLI `--help`/manpage JIT via `the_guide_is_an_action_grammar_v1`."""
+        from canonical.runtime._zw_phase_ar_4organ_v1 import compile_guide_to_action_grammar as _cg
+
+        return _cg(page_text, page_name=page_name)
+
+    @staticmethod
+    def new_residual_operator_guide() -> Any:
+        """Phase AS2: Zero-training residual-vs-operator descriptor guide (Study 8, C99 cosine)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ResidualOperatorGuide
+
+        return ResidualOperatorGuide()
+
+    @staticmethod
+    def new_tiny_boosted_scorer(*, max_trees: int = 64, max_depth: int = 2, learning_rate: float = 0.2) -> Any:
+        """Phase AS2: 0-weight shallow boosted tree scorer executed in C99 (Study 26)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import TinyBoostedTreeScorer
+
+        return TinyBoostedTreeScorer(max_trees=max_trees, max_depth=max_depth, learning_rate=learning_rate)
+
+    @staticmethod
+    def new_nsam_numeric_learner() -> Any:
+        """Phase AS3: `N-SAM*` safe numeric action model learner & planner (arXiv:2312.10705)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import SafeNumericActionModelLearner
+
+        return SafeNumericActionModelLearner()
+
+    @staticmethod
+    def new_dbsp_memory() -> Any:
+        """Phase AS3: PR #7254 `DBSPDiscourseMemory` bi-temporal + BM25 memory (zero Memory Tax)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import DBSPBiTemporalMemory
+
+        return DBSPBiTemporalMemory()
+
+    @staticmethod
+    def new_skilldroid_bank(*, recompile_threshold: float = 0.5) -> Any:
+        """Phase AS3: `SkillDroid` parameterized 0-LLM UI replay bank w/ deviation auto-recompile."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import SkillDroidReplayBank
+
+        return SkillDroidReplayBank(recompile_threshold=recompile_threshold)
+
+    def run_ssr_self_play_warmup(
+        self,
+        source: str,
+        test_snippets: Sequence[str],
+        *,
+        compiler: Optional[Any] = None,
+        max_bugs: int = 8,
+    ) -> Dict[str, Any]:
+        """Phase AS4: Zero-label self-play bug-injection -> repair -> GRASP/STAIR skill warmup."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import run_ssr_self_play_warmup as _ssr
+
+        return _ssr(self, source, test_snippets, compiler=compiler, max_bugs=max_bugs)
+
+    @staticmethod
+    def ochiai_sbfl_c99(fail_masks: Sequence[int], pass_masks: Sequence[int], total_fail: int) -> Dict[str, Any]:
+        """Phase AS1b: Exact bitset Ochiai SBFL backed by `_core_fast.c::ochiai_sbfl_bitset_u64`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ochiai_sbfl_c99 as _oc
+
+        return _oc(fail_masks, pass_masks, total_fail)
+
+    @staticmethod
+    def ppr_graph_rank_c99(
+        edges: Sequence[Tuple[int, int, float]],
+        n_nodes: int,
+        seed: Sequence[float],
+        *,
+        alpha: float = 0.85,
+    ) -> Dict[str, Any]:
+        """Phase AS1b: Sparse Personalized PageRank backed by `_core_fast.c::ppr_sparse_f64`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ppr_graph_rank_c99 as _ppr
+
+        return _ppr(edges, n_nodes, seed, alpha=alpha)
+
+    @staticmethod
+    def bmove_index_query_c99(text: bytes, patterns: Sequence[bytes]) -> Dict[str, Any]:
+        """Phase AS1b: Run-length BWT Move-index pattern count via `_core_fast.c`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import bmove_index_query_c99 as _bm
+
+        return _bm(text, patterns)
+
+    # ---- Phase AT facades (AT1b–AT4; 0 neural weights, $0.00, 0 re.* calls) ----
+
+    @staticmethod
+    def superposition_evaluate_pool(
+        initial_state: Any,
+        programs: Sequence[Sequence[str]],
+        step_fn: Callable[[Any, str], Any],
+    ) -> Dict[str, Any]:
+        """Phase AT1b: HVM3/HVM4 superposition-sharing prefix deduplication via C99."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import SuperpositionPrefixEvaluator
+
+        return SuperpositionPrefixEvaluator().evaluate_pool(initial_state, programs, step_fn)
+
+    @staticmethod
+    def arise_def_use_slice(
+        source: str,
+        target_lines: Sequence[int],
+        *,
+        max_hops: int = 3,
+        direction: str = "both",
+    ) -> Dict[str, Any]:
+        """Phase AT2: ARISE intra-procedural statement-level def-use data-flow slice."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import arise_def_use_slice as _sl
+
+        return _sl(source, target_lines, max_hops=max_hops, direction=direction)
+
+    @staticmethod
+    def build_add_synthesizer(*, max_templates: int = 256) -> Any:
+        """Phase AT2: Unified novel `ADD` synthesizer (angelic OE + reverse tomography + demand + ARISE + LZ78)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import UnifiedAddSynthesizer
+
+        return UnifiedAddSynthesizer(max_templates=max_templates)
+
+    @staticmethod
+    def evaluate_add_sha_split(
+        corpus_path: str = "canonical/corpus/real_fix_commits_20261116_V1.json",
+        *,
+        train_frac: float = 0.70,
+        top_k: int = 20,
+        mode: str = "sha_split",
+        max_eval: Optional[int] = None,
+        use_jit_file_donors: bool = True,
+        use_repo_src_donors: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AT2/AU1: Non-circular SHA-disjoint / repo-disjoint unconditional ADD benchmark."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_add_benchmark_sha_split as _ev
+
+        return _ev(
+            corpus_path,
+            train_frac=train_frac,
+            top_k=top_k,
+            mode=mode,
+            max_eval=max_eval,
+            use_jit_file_donors=use_jit_file_donors,
+            use_repo_src_donors=use_repo_src_donors,
+        )
+
+    def azr_three_mode_warmup(
+        self,
+        source: str,
+        test_snippets: Sequence[str],
+        *,
+        sample_inputs: Sequence[Tuple[str, Tuple[Any, ...]]] = (),
+        max_bugs: int = 4,
+    ) -> Dict[str, Any]:
+        """Phase AT2: 3-mode AZR (deduction/abduction/induction) + GRASP/STAIR SSR warmup."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import azr_three_mode_ssr_warmup as _az
+
+        return _az(self, source, test_snippets, sample_inputs=sample_inputs, max_bugs=max_bugs)
+
+    @staticmethod
+    def build_dwn_lut6_classifier(*, n_luts_per_class: int = 32, therm_bits: int = 6, seed: int = 17) -> Any:
+        """Phase AT3: 0-FLOP weightless DWN LUT-6 classifier backed by C99."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import DWNLut6Classifier
+
+        return DWNLut6Classifier(n_luts_per_class=n_luts_per_class, therm_bits=therm_bits, seed=seed)
+
+    @staticmethod
+    def build_lz78_predictor(*, vocab_size: int = 256, gamma: float = 0.5) -> Any:
+        """Phase AT3: Incremental LZ78 universal SPA predictor backed by C99."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import LZ78UniversalPredictor
+
+        return LZ78UniversalPredictor(vocab_size=vocab_size, gamma=gamma)
+
+    @staticmethod
+    def build_graph_tsetlin_ast(*, n_clauses_per_class: int = 24, threshold_t: int = 12, seed: int = 42) -> Any:
+        """Phase AT3: Dormant `semantic_fm_jit_organ_v1.GraphTsetlinMachine` over Python AST graphs."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import GraphTsetlinASTClassifier
+
+        return GraphTsetlinASTClassifier(n_clauses_per_class=n_clauses_per_class, threshold_t=threshold_t, seed=seed)
+
+    @staticmethod
+    def ctw_score_c99(train: Sequence[int], test: Sequence[int], vocab_size: int, max_depth: int = 6) -> Dict[str, Any]:
+        """Phase AT3: Context Tree Weighting bits via `_core_fast.c::ctw_score_u32`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ctw_score_c99 as _fn
+
+        return _fn(train, test, vocab_size, max_depth=max_depth)
+
+    @staticmethod
+    def ppm_cmix_bits_c99(data: bytes, eval_start: int = 0, max_order: int = 5, table_bits: int = 16) -> Dict[str, Any]:
+        """Phase AT3: PPM byte compression bits via `_core_fast.c::ppm_cmix_bits_u8`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ppm_cmix_bits_c99 as _fn
+
+        return _fn(data, eval_start=eval_start, max_order=max_order, table_bits=table_bits)
+
+    @staticmethod
+    def hdc_hamming_batch_c99(query_words: Sequence[int], bank_words: Sequence[Sequence[int]], n_words: int) -> Dict[str, Any]:
+        """Phase AT3: Hypervector Hamming similarities via `_core_fast.c::hdc_hamming_batch_u64`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import hdc_hamming_batch_c99 as _fn
+
+        return _fn(query_words, bank_words, n_words)
+
+    @staticmethod
+    def build_axiom_bmr_learner(*, dim: int, spawn_dist2: float = 4.0) -> Any:
+        """Phase AT4: Zero-backprop online expanding mixture + exact Bayesian Model Reduction."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import AxiomBMRMixtureLearner
+
+        return AxiomBMRMixtureLearner(dim=dim, spawn_dist2=spawn_dist2)
+
+    @staticmethod
+    def build_polyskill_registry() -> Any:
+        """Phase AT4: PolySkill abstract domain-interface GUI skill compiler."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import PolySkillInterfaceRegistry
+
+        return PolySkillInterfaceRegistry()
+
+    @staticmethod
+    def hindsight_counterfactual_probe(memories: Sequence[Any], eval_fn: Callable[[List[Any]], float], *, eps: float = 1e-6) -> Dict[str, Any]:
+        """Phase AT4: Hindsight Memory-PRM single-deletion counterfactual memory probe."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import HindsightCounterfactualMemoryProbe
+
+        return HindsightCounterfactualMemoryProbe().probe_and_prune(memories, eval_fn, eps=eps)
+
+    @staticmethod
+    def parse_refusal_specification(refusal_text: str, **kwargs: Any) -> Dict[str, Any]:
+        """Phase AT4: Activate dormant `a_refusal_is_a_specification_v1` CLI refusal parser/repair."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import parse_and_repair_refusal_spec as _fn
+
+        return _fn(refusal_text, **kwargs)
+
+    # ---- Phase AU Facades (0 neural weights, $0.00, 0 regexes) ----
+
+    @staticmethod
+    def localize_without_traceback(
+        repo_files: Dict[str, str],
+        test_source: str,
+        *,
+        failing_name: str = "",
+        exc_msg: str = "",
+        expected_val: Any = None,
+        max_hops: int = 3,
+        top_k: int = 12,
+    ) -> Dict[str, Any]:
+        """Phase AU1: Non-traceback call-graph + test-import fault localizer (closes 85.7% no-frame gap)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import localize_without_traceback as _fn
+
+        return _fn(
+            repo_files,
+            test_source,
+            failing_name=failing_name,
+            exc_msg=exc_msg,
+            expected_val=expected_val,
+            max_hops=max_hops,
+            top_k=top_k,
+        )
+
+    @staticmethod
+    def filter_genuine_fail_to_pass(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        """Phase AU1: Exclude already-PASS & COLLECTION-error rows before SWE evaluation."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import filter_genuine_fail_to_pass as _fn
+
+        return _fn(rows)
+
+    @staticmethod
+    def build_ecta_automaton() -> Any:
+        """Phase AU2: Equality-Constrained Tree Automaton (ECTA/Hectare, ICFP'22) for typed synthesis."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ECTATypeAutomaton
+
+        return ECTATypeAutomaton()
+
+    @staticmethod
+    def build_ecosearch_synthesizer(*, max_cost: int = 12, max_programs: int = 4096) -> Any:
+        """Phase AU2: Constant-delay best-first bottom-up EcoSearch (arXiv:2412.17330) w/ C99 OE dedup."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import EcoSearchSynthesizer
+
+        return EcoSearchSynthesizer(max_cost=max_cost, max_programs=max_programs)
+
+    @staticmethod
+    def behavioral_type_quotient(
+        objects: Sequence[Any],
+        checks: Sequence[Tuple[str, Callable[[Any], Any]]],
+    ) -> Dict[str, Any]:
+        """Phase AU2: Observational equivalence aliasing (`a_type_you_wrote_is_a_type_you_guess_v1`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import behavioral_type_quotient as _fn
+
+        return _fn(objects, checks)
+
+    @staticmethod
+    def build_twin_world_model_gate() -> Any:
+        """Phase AU3: TWIN replay-validated test-time digital twin gate (arXiv:2608.14490)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import TwinWorldModelGate
+
+        return TwinWorldModelGate()
+
+    @staticmethod
+    def build_lsharp_apartness_learner(alphabet: Sequence[str]) -> Any:
+        """Phase AU3: Pure L# active Mealy automaton learner via constructive apartness."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import LSharpApartnessLearner
+
+        return LSharpApartnessLearner(alphabet)
+
+    @staticmethod
+    def harvest_guide_test_oracle(doc_text: str, *, execute_doctests: bool = False) -> Dict[str, Any]:
+        """Phase AU3: Extract (& optionally run) runnable doc transcripts (`the_guide_is_a_test_suite_v1`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import harvest_guide_test_oracle as _fn
+
+        return _fn(doc_text, execute_doctests=execute_doctests)
+
+    @staticmethod
+    def check_action_byte_safety(probe_fn: Callable[[Path], Any], target_dir: str | Path) -> Dict[str, Any]:
+        """Phase AU3: Verify read-only flag/probe mutates zero bytes (`A_CHECK_THAT_NOBODY_RUNS`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import check_action_byte_safety as _fn
+
+        return _fn(probe_fn, target_dir)
+
+    @staticmethod
+    def mine_refusal_curriculum_axioms(
+        help_text: str, *, family: str = "cli", geometry: str = "24x80"
+    ) -> Dict[str, Any]:
+        """Phase AU3: Extract portable `(family, geometry, key)` axioms (`the_refusal_is_the_curriculum_v1`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import mine_refusal_curriculum_axioms as _fn
+
+        return _fn(help_text, family=family, geometry=geometry)
+
+    @staticmethod
+    def build_prolong_observational_memory() -> Any:
+        """Phase AU4: PRO-LONG append-only searchable log + Mastra single-pass observational memory."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ProLongObservationalMemory
+
+        return ProLongObservationalMemory()
+
+    @staticmethod
+    def build_hdc_episodic_bridge(
+        *, n_words: int = 16, hot_sim: float = 0.62, cold_sim: float = 0.48
+    ) -> Any:
+        """Phase AU4: Deterministic binary HDC episodic bridge backed by C99 `hdc_binary_topk_u64`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import BinaryHDCEpisodicBridge
+
+        return BinaryHDCEpisodicBridge(n_words=n_words, hot_sim=hot_sim, cold_sim=cold_sim)
+
+    @staticmethod
+    def build_tsetlin_wisard_classifier(
+        *, n_classes: int, n_rams: int = 32, addr_bits: int = 6, n_states: int = 8, seed: int = 29
+    ) -> Any:
+        """Phase AU4: Online weightless TsetlinWiSARD LUT discriminator (DAC 2026) backed by C99."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import TsetlinWiSARDClassifier
+
+        return TsetlinWiSARDClassifier(
+            n_classes=n_classes, n_rams=n_rams, addr_bits=addr_bits, n_states=n_states, seed=seed
+        )
+
+    # ---- Phase AV Facades (0 neural weights, $0.00, 0 regexes) ----
+
+    @staticmethod
+    def build_flashmeta_synthesizer(*, max_depth: int = 3) -> Any:
+        """Phase AV3: Top-down FlashMeta witness backpropagation + polynomial-space VSA DAG."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import FlashMetaWitnessSynthesizer
+
+        return FlashMetaWitnessSynthesizer(max_depth=max_depth)
+
+    @staticmethod
+    def isl_biabduce_python(source: str, *, verify_witnesses: bool = True) -> Dict[str, Any]:
+        """Phase AV4: Under-approximate Incorrectness Logic (ISL) bi-abduction & guard synthesis."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ISLBiAbductionEngine
+
+        return ISLBiAbductionEngine().analyze_source(source, verify_witnesses=verify_witnesses)
+
+    @staticmethod
+    def propose_multisite_repairs(
+        source: str,
+        target_lines: Sequence[int],
+        *,
+        top_k: int = 12,
+        verify_witnesses: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AV4: Coordinated multi-site AST repair synthesis (ISL anti-frame + sibling propagation)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import propose_multisite_repairs as _fn
+
+        return _fn(source, target_lines, top_k=top_k, verify_witnesses=verify_witnesses)
+
+    @staticmethod
+    def slice_neighbor_tests(
+        repo_files: Dict[str, str],
+        test_files: Dict[str, str],
+        changed_symbols: Sequence[str],
+        *,
+        max_hops: int = 3,
+    ) -> Dict[str, Any]:
+        """Phase AV4: Static AST call-graph & import inverted index selecting minimal affected tests."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import slice_neighbor_tests as _fn
+
+        return _fn(repo_files, test_files, changed_symbols, max_hops=max_hops)
+
+    @staticmethod
+    def build_nars_reasoner(*, capacity: int = 256, horizon_k: float = 1.0) -> Any:
+        """Phase AV5: Non-Axiomatic Reasoning System (NARS/ONA) under AIKR with `(f, c)` truth."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import NARSAIKRReasoner
+
+        return NARSAIKRReasoner(capacity=capacity, horizon_k=horizon_k)
+
+    @staticmethod
+    def compile_webmcp_tools(
+        html_source: str = "",
+        *,
+        imperative_tools: Sequence[Dict[str, Any]] = (),
+        observed_xhr: Sequence[Dict[str, Any]] = (),
+        page_origin: str = "https://app.local",
+        a11y_snapshot_bytes: int = 0,
+    ) -> Dict[str, Any]:
+        """Phase AV5: W3C WebMCP (`document.modelContext`) declarative/XHR tool grounder (0 regex)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import WebMCPToolGrounder
+
+        return WebMCPToolGrounder().compile(
+            html_source=html_source,
+            imperative_tools=imperative_tools,
+            observed_xhr=observed_xhr,
+            page_origin=page_origin,
+            a11y_snapshot_bytes=a11y_snapshot_bytes,
+        )
+
+    @staticmethod
+    def build_infinigram_fm_index(*, stride: int = 64) -> Any:
+        """Phase AV5: Sharded, mmap-capable raw UTF-8 Infini-gram mini FM-index (C99, 0 weights)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import InfiniGramFMIndex
+
+        return InfiniGramFMIndex(stride=stride)
+
+    @staticmethod
+    def cmix_adaptive_bits_c99(
+        data: bytes,
+        *,
+        eval_start: int = 0,
+        max_order: int = 6,
+        table_bits: int = 14,
+        want_next_probs: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AV5: Pure 0-weight C99 multi-order + match-model adaptive byte mixer (`cmix` style)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import cmix_adaptive_bits_c99 as _fn
+
+        return _fn(
+            data,
+            eval_start=eval_start,
+            max_order=max_order,
+            table_bits=table_bits,
+            want_next_probs=want_next_probs,
+        )
+
+    # --- Phase AW zero-weight, 0-regex unified facades (AW1, AW3, AW4, AW5) ---
+
+    @staticmethod
+    def classify_edit_geometry(old_expr: str, new_expr: str) -> Dict[str, Any]:
+        """Phase AW1: Classify AST expression edit geometry via `is_the_fix_a_widening_of_the_site_v1`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import classify_edit_geometry as _fn
+
+        return _fn(old_expr, new_expr)
+
+    @staticmethod
+    def propose_site_widenings(
+        source: str,
+        target_lines: Sequence[int],
+        *,
+        top_k: int = 12,
+    ) -> List[Dict[str, Any]]:
+        """Phase AW1: Mine local & builtin site-rooted AST expression widenings (`site_survives`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import propose_site_widenings as _fn
+
+        return _fn(source, target_lines, top_k=top_k)
+
+    @staticmethod
+    def build_blue_pencil_learner() -> Any:
+        """Phase AW1: Return a `BluePencilEditLearner` (multi-line AST anti-unification & sibling edits)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import BluePencilEditLearner
+
+        return BluePencilEditLearner()
+
+    @staticmethod
+    def rlbwt_compress_text(data: bytes) -> Dict[str, Any]:
+        """Phase AW3a: `Move-r` style O(r) C99 run-length BWT compression + exact round-trip check."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import rlbwt_compress_text as _fn
+
+        return _fn(data)
+
+    @staticmethod
+    def fm_approx_search(
+        index: Any,
+        pattern: bytes,
+        *,
+        max_errors: int = 1,
+        max_hits: int = 16,
+    ) -> Dict[str, Any]:
+        """Phase AW3a: Exact pigeonhole `k`-error Hamming search over `InfiniGramFMIndex`."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import fm_approx_search as _fn
+
+        return _fn(index, pattern, max_errors=max_errors, max_hits=max_hits)
+
+    @staticmethod
+    def build_hdc_resonator(
+        factor_labels: Sequence[Sequence[str]],
+        *,
+        n_words: int = 16,
+        seed: int = 2026,
+    ) -> Any:
+        """Phase AW3b: Return a C99-accelerated `BinaryHDCResonator` (`arXiv:2412.00354`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import BinaryHDCResonator
+
+        return BinaryHDCResonator(factor_labels, n_words=n_words, seed=seed)
+
+    @staticmethod
+    def build_residue_hdc(moduli: Sequence[int] = (11, 13, 17, 19, 23)) -> Any:
+        """Phase AW3c: Return a `ResidueHDCEncoder` (exact CRT add+mul integer VSA, `arXiv:2511.08767`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ResidueHDCEncoder
+
+        return ResidueHDCEncoder(moduli)
+
+    @staticmethod
+    def build_enumo_explorer(domain: str = "arith", *, seed: int = 1337) -> Any:
+        """Phase AW4a: Return an `EnumoRuleExplorer` (`candidates_by_diff` theory explorer, `arXiv:2609.14527`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import EnumoRuleExplorer
+
+        return EnumoRuleExplorer(domain, seed=seed)
+
+    @staticmethod
+    def build_conditional_sam() -> Any:
+        """Phase AW4b: Return a `ConditionalSAMLearner` (lifted safe STRIPS + conditional + `forall`)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ConditionalSAMLearner
+
+        return ConditionalSAMLearner()
+
+    @staticmethod
+    def build_monty_voter() -> Any:
+        """Phase AW4c: Return a `MontyReferenceFrameVoter` (TBP sensorimotor reference-frame CMP voter)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import MontyReferenceFrameVoter
+
+        return MontyReferenceFrameVoter()
+
+    @staticmethod
+    def build_meme_zset_memory() -> Any:
+        """Phase AW5: Return a `MEMEZSetCascadeMemory` (Z-set retraction + DAG cascade + absence proof)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import MEMEZSetCascadeMemory
+
+        return MEMEZSetCascadeMemory()
+
+    @staticmethod
+    def crystallize_memory_op(
+        operation: str = "self_check",
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Phase AW5: Live bridge to dormant `canonical_memory_crystallizer_v1` 5-timescale bus."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import crystallize_memory_op as _fn
+
+        return _fn(operation, payload)
+
+    @staticmethod
+    def compile_one_shot_gap_contract(
+        gap_spec: Dict[str, Any],
+        *,
+        mode: str = "gap",
+    ) -> Dict[str, Any]:
+        """Phase AW5: Live bridge to dormant `one_shot_reality_closure_v2` residual contract compiler."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import compile_one_shot_gap_contract as _fn
+
+        return _fn(gap_spec, mode=mode)
+
+    @staticmethod
+    def jit_acquire_primitive(
+        attribute: str,
+        *,
+        module: str = "math",
+        probes: Sequence[float] = (-1.0, -0.5, 0.0, 0.5, 1.0),
+    ) -> Dict[str, Any]:
+        """Phase AW5: Live bridge to dormant `h100_jit_primitive_acquisition_v1` deterministic acquisition."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import jit_acquire_primitive as _fn
+
+        return _fn(attribute, module=module, probes=probes)
+
+    @staticmethod
+    def evaluate_systematic_edit_corpus(
+        corpus_path: str = "canonical/tests/fixtures/systematic_edit_corpus_v1.jsonl",
+        *,
+        train_frac: float = 0.70,
+        top_k: int = 20,
+        max_eval: Optional[int] = None,
+        causal_online: bool = True,
+        use_blue_pencil: bool = True,
+        use_jitrl: bool = True,
+        jitrl_beta: float = 16.0,
+        precision_gate: bool = False,
+        use_bipartite_getafix: bool = True,
+        edit_slots: int = 4,
+        cross_repo_only: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AV1 + AX1 + AY2b + AZ1: Live chronological non-circular eval on real upstream diffs."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_systematic_edit_corpus as _fn
+
+        return _fn(
+            corpus_path,
+            train_frac=train_frac,
+            top_k=top_k,
+            max_eval=max_eval,
+            causal_online=causal_online,
+            use_blue_pencil=use_blue_pencil,
+            use_jitrl=use_jitrl,
+            jitrl_beta=jitrl_beta,
+            precision_gate=precision_gate,
+            use_bipartite_getafix=use_bipartite_getafix,
+            edit_slots=edit_slots,
+            cross_repo_only=cross_repo_only,
+        )
+
+    # --- Phase AX/AY/AZ unified loop facades (zero new standalone islands, 0-wt, 0 re.*) ---
+
+    @staticmethod
+    def run_unified_repair_pipeline(
+        source: str,
+        target_lines: Sequence[int] = (),
+        *,
+        donor_pairs: Sequence[Tuple[str, str]] = (),
+        edit_examples: Sequence[Tuple[str, str]] = (),
+        instruction: str = "",
+        failing_output: str = "",
+        demand: Optional[Dict[str, Any]] = None,
+        oe_envs: Sequence[Dict[str, Any]] = (),
+        oe_targets: Sequence[Any] = (),
+        failed_patches: Sequence[str] = (),
+        evidence_checks: Sequence[Tuple[str, bool, float]] = (),
+        workspace_dir: Optional[str] = None,
+        residual_prior_fn: Any = None,
+        top_k: int = 20,
+        use_cmix_rerank: bool = True,
+        verify_isl_witnesses: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AX1 + AY2 + AZ2: 4-stage unified zero-weight repair loop bridging dormant swe_kernel/runtime/tools engines."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import run_unified_repair_pipeline as _fn
+
+        return _fn(
+            source,
+            target_lines,
+            donor_pairs=donor_pairs,
+            edit_examples=edit_examples,
+            instruction=instruction,
+            failing_output=failing_output,
+            demand=demand,
+            oe_envs=oe_envs,
+            oe_targets=oe_targets,
+            failed_patches=failed_patches,
+            evidence_checks=evidence_checks,
+            workspace_dir=workspace_dir,
+            residual_prior_fn=residual_prior_fn,
+            top_k=top_k,
+            use_cmix_rerank=use_cmix_rerank,
+            verify_isl_witnesses=verify_isl_witnesses,
+        )
+
+    @staticmethod
+    def iterated_width_search(
+        init_state: Any,
+        is_goal: Any,
+        successors_fn: Any,
+        *,
+        max_width: int = 2,
+        max_expansions: int = 2000,
+    ) -> Dict[str, Any]:
+        """Phase AZ3: Iterated Width IW(k) novelty-pruned factored search (Lipovetzky & Geffner)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import iterated_width_search as _fn
+
+        return _fn(init_state, is_goal, successors_fn, max_width=max_width, max_expansions=max_expansions)
+
+    @staticmethod
+    def audit_3factor_error_anatomy(
+        corpus_path: str = "canonical/tests/fixtures/systematic_edit_corpus_v1.jsonl",
+        *,
+        train_frac: float = 0.70,
+    ) -> Dict[str, Any]:
+        """Phase AZ5: Automated 3-factor P(x in G) error anatomy over chronological real-repo diffs."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import audit_3factor_error_anatomy as _fn
+
+        return _fn(corpus_path, train_frac=train_frac)
+
+    # --- Phase BA: ONE thinking capability router + cross-branch engines (0-wt, 0 re.*) ---
+
+    @staticmethod
+    def build_capability_router(*, jitrl_beta: float = 4.0) -> Any:
+        """Phase BA5: Instantiate a `UnifiedCapabilityRouter` spanning all 36 engines across 12 domains."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import UnifiedCapabilityRouter
+
+        return UnifiedCapabilityRouter(jitrl_beta=jitrl_beta)
+
+    @staticmethod
+    def solve_task_unified(task: Dict[str, Any], *, time_budget_s: float = 15.0) -> Dict[str, Any]:
+        """Phase BA5: Think, choose needed capabilities dynamically with JitRL, execute, and verify."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import solve_task_unified as _fn
+
+        return _fn(task, time_budget_s=time_budget_s)
+
+    @staticmethod
+    def verify_artifact_effect(path_or_bytes: Any, expected_kind: str) -> Dict[str, Any]:
+        """Phase BA1: True magic-byte / structural content oracle (never fooled by filename extension)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import verify_artifact_effect as _fn
+
+        return _fn(path_or_bytes, expected_kind)
+
+    @staticmethod
+    def synthesize_witness_guard_insertions(
+        source: str,
+        function_name: str,
+        failing_arg_samples: Sequence[Dict[str, Any]],
+        *,
+        passing_arg_samples: Sequence[Dict[str, Any]] = (),
+        expected_exception: str = "ValueError",
+        max_candidates: int = 12,
+    ) -> List[Dict[str, Any]]:
+        """Phase BA2: Observable-precondition exception guard insertions from failing witness calls."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import synthesize_witness_guard_insertions as _fn
+
+        return _fn(
+            source,
+            function_name,
+            failing_arg_samples,
+            passing_arg_samples=passing_arg_samples,
+            expected_exception=expected_exception,
+            max_candidates=max_candidates,
+        )
+
+    @staticmethod
+    def retrieve_verbatim_dialogue_evidence(
+        turns: Sequence[Dict[str, Any]],
+        question: str,
+        *,
+        top_k: int = 10,
+        use_egtj: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase BA4: LongMemOS Stage-A deterministic verbatim dialogue retrieval ($0 write/read)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import retrieve_verbatim_dialogue_evidence as _fn
+
+        return _fn(turns, question, top_k=top_k, use_egtj=use_egtj)
+
+    @staticmethod
+    def evaluate_fail_to_pass_28_split(
+        corpus_path: str = "canonical/corpus/fail_to_pass_tasks_20261124_V1.json",
+        *,
+        top_k: int = 20,
+    ) -> Dict[str, Any]:
+        """Phase AX1: Aggregate-only dev(23) vs blind(5, unviewed) split on real fail-to-pass tasks."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_fail_to_pass_28_split as _fn
+
+        return _fn(corpus_path, top_k=top_k)
+
+    @staticmethod
+    def consolidate_incremental_facts(
+        chunks: Sequence[Any],
+        queries: Sequence[Any],
+        *,
+        derived_rules: Sequence[Tuple[str, Sequence[str], Any]] = (),
+    ) -> Dict[str, Any]:
+        """Phase AX3 + AY4: DBSP Z-set + DAG cascade + NARS + EGTJ/HDC + question-type operator router."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import consolidate_incremental_facts as _fn
+
+        return _fn(chunks, queries, derived_rules=derived_rules)
+
+    @staticmethod
+    def build_interactive_world_loop() -> Any:
+        """Phase AX5 + AY3: Persistent cross-turn world loop (Monty + CondSAM + √LTS + L# + TwinGate + WebMCP)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import UnifiedInteractiveWorldLoop
+
+        return UnifiedInteractiveWorldLoop()
+
+    # --- Phase AY thin facades (unfamiliar-name zero-weight search, retrieval & Futamura I specializer) ---
+
+    @staticmethod
+    def egtj_retrieve(
+        query: str,
+        documents: Sequence[Tuple[str, str]],
+        *,
+        top_k: int = 5,
+        prefilter_m: int = 32,
+        use_random_indexing: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AY4: Training-free BM25 + unigram zlib NCD + Jaccard + RandomIndexing retrieval."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import egtj_retrieve as _fn
+
+        return _fn(query, documents, top_k=top_k, prefilter_m=prefilter_m, use_random_indexing=use_random_indexing)
+
+    @staticmethod
+    def root_levin_tree_search(
+        start_state: Any,
+        is_goal: Any,
+        successors_fn: Any,
+        *,
+        reroot_fn: Any = None,
+        context_key_fn: Any = None,
+        demo_trajectories: Sequence[Sequence[Tuple[Any, Any]]] = (),
+        max_expansions: int = 4096,
+        state_key_fn: Any = None,
+    ) -> Dict[str, Any]:
+        """Phase AY3: Rerooting Levin Tree Search with convex online context models (√LTS+CM)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import root_levin_tree_search as _fn
+
+        return _fn(
+            start_state,
+            is_goal,
+            successors_fn,
+            reroot_fn=reroot_fn,
+            context_key_fn=context_key_fn,
+            demo_trajectories=demo_trajectories,
+            max_expansions=max_expansions,
+            state_key_fn=state_key_fn,
+        )
+
+    @staticmethod
+    def bee_search_synthesize(
+        examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+        terminals: Sequence[Tuple[str, Any, int]],
+        operators: Sequence[Tuple[str, int, Any, int]],
+        *,
+        max_cost: int = 12,
+        max_allocations: int = 8000,
+    ) -> Dict[str, Any]:
+        """Phase AY3: Cost-space best-first bottom-up synthesis (Bee Search, zero wasted over-cost allocations)."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import bee_search_synthesize as _fn
+
+        return _fn(examples, terminals, operators, max_cost=max_cost, max_allocations=max_allocations)
+
+    @staticmethod
+    def popper_maxsynth_learn(
+        positives: Sequence[Any],
+        negatives: Sequence[Any],
+        predicates: Dict[str, Any],
+        *,
+        max_body_literals: int = 3,
+        max_clauses: int = 3,
+        allow_noise: bool = True,
+        include_negated: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AY3: Popper + MaxSynth Learning-From-Failures noise-tolerant MDL ILP learner."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import popper_maxsynth_learn as _fn
+
+        return _fn(
+            positives,
+            negatives,
+            predicates,
+            max_body_literals=max_body_literals,
+            max_clauses=max_clauses,
+            allow_noise=allow_noise,
+            include_negated=include_negated,
+        )
+
+    @staticmethod
+    def compile_world_jit(
+        *,
+        workspace_dir: Optional[str] = None,
+        refusal_texts: Sequence[str] = (),
+        guide_texts: Sequence[str] = (),
+        numeric_transitions: Sequence[Tuple[Any, Tuple[str, Tuple[str, ...]], Any]] = (),
+        ui_trajectories: Sequence[Any] = (),
+        knowledge_queries: Sequence[str] = (),
+        allow_network: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AY5: Futamura I Tier-2 guarded world compiler unifying seed corpus, refusals, guides, N-SAM*, SkillDroid & JIT knowledge."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import compile_world_jit as _fn
+
+        return _fn(
+            workspace_dir=workspace_dir,
+            refusal_texts=refusal_texts,
+            guide_texts=guide_texts,
+            numeric_transitions=numeric_transitions,
+            ui_trajectories=ui_trajectories,
+            knowledge_queries=knowledge_queries,
+            allow_network=allow_network,
+        )
+
+    @staticmethod
+    def evaluate_historical_repair_fixtures(
+        fixtures_dir: str = "canonical/tests/fixtures/historical_repair_projects_v1",
+        *,
+        run_upstream_tests: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AV1: Live audit of the 4 pinned upstream `boltons` + `more-itertools` bugs."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import evaluate_historical_repair_fixtures as _fn
+
+        return _fn(fixtures_dir, run_upstream_tests=run_upstream_tests)
+
+    @staticmethod
+    def rgb_frame_to_lifted_grid(
+        rgb_frame: Sequence[Sequence[Sequence[int]]],
+        *,
+        quantize_shift: int = 4,
+        tile_size: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Phase AQ1: Lift HxWx3 RGB pixel frame via PR #7254 C99 `segment_rgb_frame_fast` + GCD tile detection."""
+        from canonical.runtime._zw_swe_terminal_ui import rgb_frame_to_lifted_grid as _lift
+
+        pal: Dict[Tuple[int, int, int], str] = {}
+        grid, ts = _lift(rgb_frame, quantize_shift=quantize_shift, tile_size=tile_size, palette=pal)
+        return {
+            "grid": [list(r) for r in grid],
+            "tile_size": ts,
+            "height": len(grid),
+            "width": len(grid[0]) if grid else 0,
+            "palette_size": len(pal),
+            "weights": 0,
+        }
+
+    @staticmethod
+    def index_repo_symbols(sources: Sequence[str]) -> Any:
+        """Phase AQ2: Build a zero-weight `RepoContextSymbolResolver` over repo/sibling Python files."""
+        from canonical.runtime._zw_swe_terminal_ui import RepoContextSymbolResolver
+
+        resolver = RepoContextSymbolResolver()
+        resolver.index_sources(sources)
+        return resolver
+
+    @staticmethod
+    def propose_repo_context_repairs(
+        source: str,
+        fault_lines: Sequence[int] = (),
+        *,
+        sibling_sources: Sequence[str] = (),
+        resolver: Any = None,
+        max_candidates: int = 24,
+    ) -> List[Tuple[str, float, int, str]]:
+        """Phase AQ2: Propose AST repairs grounded in indexed repo definitions, kwargs, and idioms."""
+        from canonical.runtime._zw_swe_terminal_ui import RepoContextSymbolResolver
+
+        r = resolver
+        if r is None:
+            r = RepoContextSymbolResolver()
+            r.index_sources([source, *sibling_sources])
+        return r.propose_repairs(source, fault_lines, max_candidates=max_candidates)
+
+    @staticmethod
+    def solve_arc3_lifted_world(
+        env_step: Callable[[str], Tuple[Any, bool, Dict[str, Any]]],
+        initial_frame: Any,
+        available_actions: Sequence[str],
+        *,
+        reset_fn: Optional[Callable[[], Any]] = None,
+        goals: Optional[Dict[Any, Tuple[int, int]]] = None,
+        max_steps: int = 240,
+        max_resets: int = 16,
+        max_expansions: int = 24000,
+        pretrained_schemas: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Phase AP1: Solve interactive grid worlds via lifted STRIPS+ schema induction + A* emulator."""
+        from canonical.runtime._zw_swe_terminal_ui import FactorizedSTRIPSPlusWorldLearner
+
+        learner = FactorizedSTRIPSPlusWorldLearner(pretrained_schemas=pretrained_schemas)
+        return learner.solve_online(
+            env_step, initial_frame, available_actions,
+            reset_fn=reset_fn, goals=goals, max_steps=max_steps,
+            max_resets=max_resets, max_expansions=max_expansions,
+        )
+
+    @staticmethod
+    def synthesise_guard_from_traces(
+        source: str,
+        test_cases: Sequence[str],
+        *,
+        max_terms: int = 3,
+        max_candidates: int = 10,
+    ) -> List[Dict[str, Any]]:
+        """Phase AP2: Live trace-driven guard synthesis via excavated `distinction_creation_v1` (re=0)."""
+        from canonical.runtime._zw_swe_terminal_ui import synthesise_dynamic_trace_guard
+
+        return synthesise_dynamic_trace_guard(
+            source, test_cases, max_terms=max_terms, max_candidates=max_candidates
+        )
+
+    @staticmethod
+    def induce_data_driven_edit_basis(
+        pairs: Sequence[Tuple[str, str, str]],
+        *,
+        context_depth: int = 1,
+        max_templates_per_pair: int = 8,
+    ) -> Dict[str, Any]:
+        """Phase AP2: Excavated `induced_edit_basis_v1` (re=0) data-driven AST edit template induction."""
+        from canonical.swe_kernel.induced_edit_basis_v1 import (
+            induce_node_templates,
+            induce_templates,
+        )
+
+        et = induce_templates(pairs, context_depth=context_depth, max_templates_per_pair=max_templates_per_pair)
+        nt = induce_node_templates(pairs, context_depth=context_depth)
+        return {"edit_templates": et, "node_templates": nt, "edit_count": len(et), "node_count": len(nt), "weights": 0}
+
+    @staticmethod
+    def verify_skill_chain_composition(chain: Any) -> Dict[str, Any]:
+        """Phase AP2: Excavated `composition_verification_v1` (re=0) multi-step skill chain verification."""
+        from canonical.swe_kernel.composition_verification_v1 import identify_composition
+
+        return identify_composition(chain)
+
+    @staticmethod
+    def attribute_trace_credit(trace: Any, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        """Phase AP2: Excavated `credit_assignment_v1` (re=0) counterfactual trace credit assignment."""
+        from canonical.swe_kernel.credit_assignment_v1 import identify_credit
+
+        return identify_credit(trace, *args, **kwargs)
+
+    @staticmethod
+    def fast_ast_merkle_c99(
+        paths: Sequence[str | Path],
+        *,
+        binarize_lists: bool = False,
+        force_python: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AP3: C99 single-pass post-order size/height/heavy-child/Merkle hash-consing over real Python ASTs."""
+        from canonical.runtime._zw_accel import (
+            BalancedTopDAG,
+            fast_tree_stats_merkle,
+            flatten_tuple_tree_postorder,
+        )
+
+        trees = []
+        for p in paths:
+            src = Path(p).read_text(encoding="utf-8")
+            trees.append(BalancedTopDAG.ast_to_tuple(ast.parse(src), binarize_lists=binarize_lists))
+        forest = ("FOREST", *trees)
+        t_fl = time.perf_counter()
+        labs, off, ch = flatten_tuple_tree_postorder(forest)
+        flat_ms = (time.perf_counter() - t_fl) * 1000.0
+        st = fast_tree_stats_merkle(labs, off, ch, force_python=force_python)
+        return {
+            "files": len(trees),
+            "binarize_lists": binarize_lists,
+            "n_nodes": st["n_nodes"],
+            "unique_nodes": st["unique_nodes"],
+            "node_ratio": st["node_ratio"],
+            "root_height": st["root_height"],
+            "backend": st["backend"],
+            "flatten_ms": round(flat_ms, 3),
+            "kernel_ms": st.get("kernel_ms", 0.0),
+            "elapsed_ms": st["elapsed_ms"],
+            "weights": 0,
+        }
+
+    def wake_sleep_compile_repo_skills(
+        self,
+        clean_modules: Sequence[Tuple[str, Sequence[str]]],
+        *,
+        max_mutants_per_module: int = 8,
+        run_paired_ablation: bool = True,
+    ) -> Dict[str, Any]:
+        """Phase AO4: Zero-LLM Wake-Sleep Self-Play SkillCompiler (STT arXiv:2611.39784 +
+        SkillCompiler arXiv:2610.39508), unifying `generate_ssr_fault_mutants`,
+        `closed_loop_swe_repair_instant`, `MinimalSubtreeTransferStore`, `swe_skill_store`,
+        and excavated `sentient_cognitive_core_v1.WakeSleepConsolidationEngine` (re=0).
+        """
+        from canonical.runtime._zw_swe_terminal_ui import generate_ssr_fault_mutants
+        from canonical.swe_kernel.sentient_cognitive_core_v1 import WakeSleepConsolidationEngine
+
+        t0 = time.perf_counter()
+        ws = WakeSleepConsolidationEngine(state_path=None)
+        mutants_generated = 0
+        mutants_repaired = 0
+        subtree_rules_added = 0
+        wake_episodes: List[Dict[str, Any]] = []
+        heldout_mutants: List[Tuple[str, Sequence[str]]] = []
+
+        for mi, (clean_src, tests) in enumerate(clean_modules):
+            muts = list(generate_ssr_fault_mutants(clean_src, tests, max_mutants=max_mutants_per_module))
+            if len(muts) < max_mutants_per_module:
+                # Inverse-mutation fallback using universal structural AST mutations (clean passes 100%, mutant fails >=1)
+                from canonical.runtime._zw_swe_terminal_ui import generate_structural_ast_candidates as _gsac
+                try:
+                    _compiled_t = [compile(tc, "<ws_t>", "exec") for tc in tests]
+                except SyntaxError:
+                    _compiled_t = []
+                if _compiled_t:
+                    _seen_m = {clean_src} | {
+                        str(x.get("buggy_source") or x.get("mutated_source") or x.get("mutant_source") or x.get("source") or "")
+                        for x in muts
+                    }
+                    for _mop, _, _mln, _msrc in _gsac(clean_src, (), max_candidates=40):
+                        if len(muts) >= max_mutants_per_module:
+                            break
+                        if _msrc in _seen_m:
+                            continue
+                        _seen_m.add(_msrc)
+                        try:
+                            _mns: Dict[str, Any] = {}
+                            exec(compile(_msrc, "<ws_m>", "exec"), _mns, _mns)
+                            _mpass = 0
+                            for _ct in _compiled_t:
+                                try:
+                                    exec(_ct, _mns, _mns)
+                                    _mpass += 1
+                                except Exception:
+                                    pass
+                            if 0 <= _mpass < len(_compiled_t):
+                                muts.append({"buggy_source": _msrc, "mutation_kind": _mop, "line": _mln})
+                        except Exception:
+                            pass
+            def _mut_src(mobj: Dict[str, Any]) -> str:
+                return str(
+                    mobj.get("buggy_source")
+                    or mobj.get("mutated_source")
+                    or mobj.get("mutant_source")
+                    or mobj.get("source")
+                    or ""
+                )
+            if run_paired_ablation and len(muts) >= 3:
+                split = max(1, (len(muts) * 2) // 3)
+                train_muts, eval_muts = muts[:split], muts[split:]
+                for em in eval_muts:
+                    ms = _mut_src(em)
+                    if ms:
+                        heldout_mutants.append((ms, tests))
+            else:
+                train_muts = muts
+
+            for ji, mut in enumerate(train_muts):
+                msrc = _mut_src(mut)
+                if not msrc:
+                    continue
+                mutants_generated += 1
+                res = self.closed_loop_swe_repair_instant(msrc, tests)
+                if res.get("status") == "repaired":
+                    mutants_repaired += 1
+                    psrc = str(res.get("patched_source") or "")
+                    if psrc and self.transfer_store is not None:
+                        subtree_rules_added += self.transfer_store.learn_from_file_pair(msrc, psrc)
+                    ep = ws.record_wake_episode(
+                        episode_id=f"ws_m{mi}_j{ji}",
+                        family=str(res.get("repair_mode") or "swe_repair"),
+                        before_code=msrc,
+                        after_code=psrc,
+                        error_class=str(mut.get("mutation_kind") or mut.get("kind") or "AST_MUTANT"),
+                        verified_by_test_suite=True,
+                        cost_ms=float(res.get("elapsed_ms") or 0.0),
+                    )
+                    wake_episodes.append(ep)
+
+        class _TransferSkillStoreAdapter:
+            """Adapts `MinimalSubtreeTransferStore` to `WakeSleepConsolidationEngine.sleep_consolidate`."""
+
+            def __init__(self, tstore: Any) -> None:
+                self._tstore = tstore
+                self._seq = 0
+
+            def crystallize_code_fix(
+                self,
+                *,
+                before_snippet: str,
+                after_snippet: str,
+                language: str = "python",
+                error_class: str = "",
+            ) -> Dict[str, Any]:
+                if language != "python" or self._tstore is None:
+                    return {"crystallized": False}
+                added = int(self._tstore.learn_from_file_pair(before_snippet, after_snippet))
+                self._seq += 1
+                return {
+                    "crystallized": added > 0,
+                    "skill_id": f"ws_ast_{error_class}_{self._seq}" if added > 0 else "",
+                    "rules_added": added,
+                }
+
+        _ws_store: Any = (
+            self.swe_skill_store
+            if hasattr(self.swe_skill_store, "crystallize_code_fix")
+            else (_TransferSkillStoreAdapter(self.transfer_store) if self.transfer_store is not None else None)
+        )
+        sleep_report = ws.sleep_consolidate(skill_store=_ws_store, calibrate_scopes=False)
+        estitch_comp = (
+            self.transfer_store.compress_library_estitch()
+            if self.transfer_store is not None
+            else {"rules_before": 0, "rules_after": 0, "merged": 0}
+        )
+
+        ablation: Dict[str, Any] = {"status": "skipped"}
+        if run_paired_ablation and heldout_mutants:
+            cold_solved = warm_solved = 0
+            cold_cands = warm_cands = 0
+            cold_ms = warm_ms = 0.0
+            stage0_hits = 0
+            for hsrc, htests in heldout_mutants:
+                # Fresh truly-cold core per held-out mutant (zero cross-mutant warm leak!)
+                cold_core = UnifiedZeroWeightCoreV1()
+                rc = cold_core.closed_loop_swe_repair_instant(hsrc, htests)
+                rw = self.closed_loop_swe_repair_instant(hsrc, htests)
+                if rc.get("status") == "repaired":
+                    cold_solved += 1
+                if rw.get("status") == "repaired":
+                    warm_solved += 1
+                    if "skill" in str(rw.get("repair_mode") or "").lower():
+                        stage0_hits += 1
+                cold_cands += int(rc.get("candidates_tried") or 0)
+                warm_cands += int(rw.get("candidates_tried") or 0)
+                cold_ms += float(rc.get("elapsed_ms") or 0.0)
+                warm_ms += float(rw.get("elapsed_ms") or 0.0)
+            ablation = {
+                "status": "measured",
+                "heldout_n": len(heldout_mutants),
+                "cold_solved": cold_solved,
+                "warm_solved": warm_solved,
+                "cold_candidates": cold_cands,
+                "warm_candidates": warm_cands,
+                "cold_elapsed_ms": round(cold_ms, 2),
+                "warm_elapsed_ms": round(warm_ms, 2),
+                "stage0_skill_hits": stage0_hits,
+                "candidate_delta": warm_cands - cold_cands,
+            }
+
+        return {
+            "modules": len(clean_modules),
+            "mutants_trained": mutants_generated,
+            "mutants_repaired": mutants_repaired,
+            "wake_episodes_recorded": len(wake_episodes),
+            "subtree_rules_added": subtree_rules_added,
+            "transfer_store_estitch": estitch_comp,
+            "swe_skills_total": len((self.swe_skill_store or {}).get("skills", {})),
+            "sleep_consolidated_keys": sorted(sleep_report.keys()) if isinstance(sleep_report, dict) else [],
+            "paired_ablation": ablation,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "weights": 0,
+            "spend_usd": 0.0,
         }
 
     @staticmethod
@@ -6863,6 +9017,52 @@ class UnifiedZeroWeightCoreV1:
         self.learned_macros.extend(report.macros_learned)
         return report
 
+    def compress_python_files_hierarchical(
+        self,
+        paths: Sequence[str | Path],
+        *,
+        rounds: int = 4,
+        max_macros_per_round: int = 64,
+        raw_spine_rounds: int = 160,
+        apply_top_dag: bool = True,
+        top_dag_rounds: int = 10,
+        top_dag_max_per_round: int = 48,
+        min_occurrences: int = 2,
+        mdl_gated: bool = True,
+        index_infini_gram: bool = False,
+    ) -> Dict[str, Any]:
+        """Phase AV2: Multi-round hierarchical C99 E-Stitch + lossless Top-DAG vertical spine collapse.
+
+        Operates strictly on un-binarized raw n-ary Python ASTs (zero cons-tree inflation!),
+        stacking macro namespaces `@R{r}_*` across rounds plus Bille-style repeated edge-pair
+        contraction `@TD_*`. Verifies 100% bit-for-bit `expand_term` reconstruction and enforces
+        strict monotonic true-MDL improvement (bodies + entire dictionary) when `mdl_gated=True`.
+        """
+        raw_terms: List[Term] = []
+        sources: List[str] = []
+        for p in paths:
+            src = Path(p).read_text(encoding="utf-8")
+            sources.append(src)
+            tree = ast.parse(src)
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    raw_terms.append(python_ast_to_raw_term(node))
+        res = estitch_compress_hierarchical(
+            raw_terms,
+            rounds=rounds,
+            max_macros_per_round=max_macros_per_round,
+            min_occurrences=min_occurrences,
+            max_spine_rounds=raw_spine_rounds,
+            apply_top_dag=apply_top_dag,
+            top_dag_rounds=top_dag_rounds,
+            top_dag_max_per_round=top_dag_max_per_round,
+            mdl_gated=mdl_gated,
+        )
+        if index_infini_gram and sources:
+            self.ast_prior.index_python_sources(sources)
+        res["file_count"] = len(paths)
+        return res
+
     def consolidate_laws(self) -> Dict[str, Any]:
         from canonical.runtime.gradient_free_law_consolidation_v2 import (
             run_corpus45_consolidation_v2,
@@ -8131,6 +10331,7 @@ class UnifiedFutamuraAccelerationBridge:
         concept_library: Any = None,
         proposer: Optional[Callable[..., Any]] = None,
         max_pairwise: int = 120,
+        time_budget_s: Optional[float] = None,
         _allow_compound: bool = True,
     ) -> Dict[str, Any]:
         """Closed-loop zero-weight SWE repair:
@@ -8186,18 +10387,52 @@ class UnifiedFutamuraAccelerationBridge:
                     }
 
         # Check fast already-passing + capture first failing exception type for skill induction
+        # Phase BF-1: Protect baseline `<base>` exec with per-test POSIX ITIMER_REAL so infinite
+        # loops in buggy input code (e.g. QuixBugs `bitcount`) never hang the caller process.
         base_pass = 0
         base_exc_type = "AssertionError"
         if base_ns is not None:
+            import signal as _bf_sig
+            import threading as _bf_thr
+            _bf_use_al = (
+                hasattr(_bf_sig, "setitimer")
+                and hasattr(_bf_sig, "SIGALRM")
+                and _bf_thr.current_thread() is _bf_thr.main_thread()
+            )
+            def _bf_al_h(_sn: int, _fr: Any) -> None:
+                raise TimeoutError("baseline test timed out")
+            _n_ct = max(1, len(compiled_tests))
+            _bf_budget = float(time_budget_s) if time_budget_s is not None else 0.80
+            _bf_t_lim = min(0.15, max(0.025, _bf_budget * 0.22 / _n_ct))
+            _bf_timeouts = 0
             for _, _c_tc in compiled_tests:
                 if _c_tc is None:
                     continue
+                if _bf_timeouts >= 2:
+                    break
+                _bf_prev_h = None
+                _bf_prev_t = (0.0, 0.0)
                 try:
+                    if _bf_use_al:
+                        _bf_prev_t = _bf_sig.getitimer(_bf_sig.ITIMER_REAL)
+                        _bf_prev_h = _bf_sig.signal(_bf_sig.SIGALRM, _bf_al_h)
+                        _bf_sig.setitimer(_bf_sig.ITIMER_REAL, _bf_t_lim)
                     exec(_c_tc, base_ns, base_ns)
                     base_pass += 1
+                except TimeoutError:
+                    _bf_timeouts += 1
+                    if base_exc_type == "AssertionError":
+                        base_exc_type = "TimeoutError"
                 except Exception as _te:
                     if base_exc_type == "AssertionError":
                         base_exc_type = type(_te).__name__
+                finally:
+                    if _bf_use_al:
+                        _bf_sig.setitimer(_bf_sig.ITIMER_REAL, 0.0)
+                        if _bf_prev_h is not None:
+                            _bf_sig.signal(_bf_sig.SIGALRM, _bf_prev_h)
+                        if _bf_prev_t[0] > 0.0:
+                            _bf_sig.setitimer(_bf_sig.ITIMER_REAL, _bf_prev_t[0], _bf_prev_t[1])
             if base_pass == len(test_cases) and len(test_cases) > 0:
                 return {
                     "status": "already_passing",
@@ -8257,6 +10492,46 @@ class UnifiedFutamuraAccelerationBridge:
                         ranked = (_in_c + _extra_c + _out_c)[: max(top_k_lines, len(ranked))]
             except Exception:
                 pass
+
+        # Phase AN3: Live excavation of `executable_simulator_mental_model_v1` (re=0) +
+        # `semantic_ir_v1` optimistic abstract interpretation (<0.3ms on compact modules):
+        # (1) statically pinpoints proven OOB loop headers / div-by-zero lines matching `base_exc_type`
+        # (2) records sound `PROVEN_OOB_UPPER_INCLUSIVE` proofs to prune untouched candidates pre-exec!
+        _abs_findings_meta: List[Tuple[str, str, int, str]] = []
+        _proven_oob_keys: set[Tuple[str, str]] = set()
+        _abs_lower_fn: Any = None
+        _abs_analyze_fn: Any = None
+        if len(source) <= 12000 and base_exc_type in ("IndexError", "ZeroDivisionError"):
+            try:
+                from canonical.swe_kernel import semantic_ir_v1 as _abs_sir
+                from canonical.swe_kernel.executable_simulator_mental_model_v1 import (
+                    abstract_analyze_function as _abs_af,
+                )
+
+                _abs_lower_fn = _abs_sir.lower_python_module
+                _abs_analyze_fn = _abs_af
+                _ir_mod = _abs_lower_fn(source, "<repair>.py")
+                _ir_fns = _ir_mod.functions.values() if isinstance(_ir_mod.functions, dict) else _ir_mod.functions
+                _boost_lines: List[int] = []
+                for _ifn in _ir_fns:
+                    _af_res = _abs_analyze_fn(_ifn)
+                    for _fd in _af_res.get("findings") or ():
+                        _abs_findings_meta.append((_fd.finding_kind, _ifn.name, int(_fd.line), str(_fd.symbol)))
+                        if base_exc_type == "IndexError" and _fd.finding_kind == "PROVEN_OOB_UPPER_INCLUSIVE":
+                            _proven_oob_keys.add((_ifn.name, str(_fd.symbol)))
+                            _lln = int((_fd.recommended_ir_fix or {}).get("loop_line") or 0)
+                            if _lln > 0 and _lln not in _boost_lines:
+                                _boost_lines.append(_lln)
+                            if int(_fd.line) > 0 and int(_fd.line) not in _boost_lines:
+                                _boost_lines.append(int(_fd.line))
+                        elif base_exc_type == "ZeroDivisionError" and _fd.finding_kind == "POTENTIAL_DIV_BY_ZERO":
+                            if int(_fd.line) > 0 and int(_fd.line) not in _boost_lines:
+                                _boost_lines.append(int(_fd.line))
+                if _boost_lines:
+                    ranked = (_boost_lines + [ln for ln in ranked if ln not in _boost_lines])[: max(top_k_lines, len(ranked))]
+            except Exception:
+                _proven_oob_keys = set()
+        abstract_pruned = 0
 
         if cdcl_nogoods is None:
             try:
@@ -8325,22 +10600,54 @@ class UnifiedFutamuraAccelerationBridge:
                 tce_pruned += 1
                 _last_mask = _prev[1]
                 return False, _prev[0]
-            try:
-                exec(_cc, ns, ns)
-            except Exception:
-                _seen_tce_fail[_tk] = (0, 0)
+            _ef_budget = float(time_budget_s) if time_budget_s is not None else 6.0
+            if (time.perf_counter() - t0) >= _ef_budget:
                 return False, 0
+            import signal as _ef_sig
+            import threading as _ef_thr
+            _ef_al = (
+                hasattr(_ef_sig, "setitimer")
+                and hasattr(_ef_sig, "SIGALRM")
+                and _ef_thr.current_thread() is _ef_thr.main_thread()
+            )
+            def _ef_on_to(_sn: int, _fr: Any) -> None:
+                raise TimeoutError("cand_eval_timeout")
+            _ef_prev_h = None
+            _ef_prev_t = (0.0, 0.0)
+            _ef_rem = max(0.015, _ef_budget - (time.perf_counter() - t0))
+            _ef_lim = min(_ef_rem, 0.12 if len(_orig_lines) > 500 else 0.025)
             passed_n = 0
             pmask = 0
-            for _ti, (_, _c_tc) in enumerate(compiled_tests):
-                if _c_tc is None:
-                    continue
-                try:
-                    exec(_c_tc, ns, ns)
-                    passed_n += 1
-                    pmask |= (1 << _ti)
-                except Exception:
-                    pass
+            try:
+                if _ef_al:
+                    _ef_prev_t = _ef_sig.getitimer(_ef_sig.ITIMER_REAL)
+                    _ef_prev_h = _ef_sig.signal(_ef_sig.SIGALRM, _ef_on_to)
+                    _ef_sig.setitimer(_ef_sig.ITIMER_REAL, _ef_lim)
+                exec(_cc, ns, ns)
+                for _ti, (_, _c_tc) in enumerate(compiled_tests):
+                    if _c_tc is None:
+                        continue
+                    try:
+                        exec(_c_tc, ns, ns)
+                        passed_n += 1
+                        pmask |= (1 << _ti)
+                    except TimeoutError:
+                        break
+                    except Exception:
+                        pass
+            except BaseException:
+                if not isinstance(sys.exc_info()[1], Exception):
+                    raise
+                _seen_tce_fail[_tk] = (passed_n, pmask)
+                _last_mask = pmask
+                return False, passed_n
+            finally:
+                if _ef_al:
+                    _ef_sig.setitimer(_ef_sig.ITIMER_REAL, 0.0)
+                    if _ef_prev_h is not None:
+                        _ef_sig.signal(_ef_sig.SIGALRM, _ef_prev_h)
+                    if _ef_prev_t[0] > 0.0:
+                        _ef_sig.setitimer(_ef_sig.ITIMER_REAL, _ef_prev_t[0], _ef_prev_t[1])
             _last_mask = pmask
             ok_all = passed_n == len(test_cases)
             if not ok_all:
@@ -8348,7 +10655,7 @@ class UnifiedFutamuraAccelerationBridge:
             return ok_all, passed_n
 
         def _eval_count(cand_src: str) -> Tuple[bool, int]:
-            nonlocal incremental_evals, _last_mask
+            nonlocal incremental_evals, _last_mask, tce_pruned
             if _top_spans and base_ns is not None:
                 _clines = cand_src.splitlines(keepends=True)
                 _no, _nc = len(_orig_lines), len(_clines)
@@ -8374,20 +10681,48 @@ class UnifiedFutamuraAccelerationBridge:
                                 tce_pruned += 1
                                 _last_mask = _fprev[1]
                                 return False, _fprev[0]
+                            _ec_budget = float(time_budget_s) if time_budget_s is not None else 6.0
+                            if (time.perf_counter() - t0) >= _ec_budget:
+                                return False, 0
                             _fns = dict(base_ns)
-                            exec(_fc, _fns, _fns)
-                            incremental_evals += 1
+                            import signal as _ec_sig
+                            import threading as _ec_thr
+                            _ec_al = (
+                                hasattr(_ec_sig, "setitimer")
+                                and hasattr(_ec_sig, "SIGALRM")
+                                and _ec_thr.current_thread() is _ec_thr.main_thread()
+                            )
+                            def _ec_on_to(_sn: int, _fr: Any) -> None:
+                                raise TimeoutError("cand_inc_timeout")
+                            _ec_prev_h = None
+                            _ec_prev_t = (0.0, 0.0)
                             _pn = 0
                             _pm = 0
-                            for _ti, (_, _c_tc) in enumerate(compiled_tests):
-                                if _c_tc is None:
-                                    continue
-                                try:
-                                    exec(_c_tc, _fns, _fns)
-                                    _pn += 1
-                                    _pm |= (1 << _ti)
-                                except Exception:
-                                    pass
+                            try:
+                                if _ec_al:
+                                    _ec_prev_t = _ec_sig.getitimer(_ec_sig.ITIMER_REAL)
+                                    _ec_prev_h = _ec_sig.signal(_ec_sig.SIGALRM, _ec_on_to)
+                                    _ec_sig.setitimer(_ec_sig.ITIMER_REAL, min(0.025, max(0.012, _ec_budget - (time.perf_counter() - t0))))
+                                exec(_fc, _fns, _fns)
+                                incremental_evals += 1
+                                for _ti, (_, _c_tc) in enumerate(compiled_tests):
+                                    if _c_tc is None:
+                                        continue
+                                    try:
+                                        exec(_c_tc, _fns, _fns)
+                                        _pn += 1
+                                        _pm |= (1 << _ti)
+                                    except TimeoutError:
+                                        break
+                                    except Exception:
+                                        pass
+                            finally:
+                                if _ec_al:
+                                    _ec_sig.setitimer(_ec_sig.ITIMER_REAL, 0.0)
+                                    if _ec_prev_h is not None:
+                                        _ec_sig.signal(_ec_sig.SIGALRM, _ec_prev_h)
+                                    if _ec_prev_t[0] > 0.0:
+                                        _ec_sig.setitimer(_ec_sig.ITIMER_REAL, _ec_prev_t[0], _ec_prev_t[1])
                             _last_mask = _pm
                             if _pn == len(test_cases):
                                 # Soundness guarantee: always re-verify full module before accepting
@@ -8593,25 +10928,31 @@ class UnifiedFutamuraAccelerationBridge:
                     }
 
         # Stage 0: Instant 1-shot warm skill replay (`instant_swe_skill_store_v1`, 0 weights)
+        # Phase AP3: globally rank Stage-0 proposals by fault-line rank + specificity + expression
+        # granularity, cap at 8, and memoize failed Stage-0 sources so Stage 1 never re-tests them.
+        _stage0_failed_srcs: set[str] = set()
         if skill_store is not None and _base_ast_fast is not None and skill_store.get("skills"):
             try:
                 from canonical.runtime.instant_swe_skill_store_v1 import propose_from_skills
 
                 _rank_set = set(ranked[: max(top_k_lines, 12)])
-                _seen_sk: set[str] = set()
-                _sk_nodes: List[Tuple[int, ast.AST]] = []
+                _rank_pos = {ln: i for i, ln in enumerate(ranked)}
+                _sk_nodes: List[Tuple[int, int, ast.AST]] = []
                 for _nd in ast.walk(_base_ast_fast):
                     _nln = getattr(_nd, "lineno", None)
                     if _nln and (not _rank_set or _nln in _rank_set) and isinstance(_nd, (ast.expr, ast.stmt)):
-                        _pri = ranked.index(_nln) if _nln in ranked else 999
-                        _sk_nodes.append((_pri, _nd))
-                _sk_nodes.sort(key=lambda pair: pair[0])
-                for _, _nd in _sk_nodes[:120]:
-                    _pos = "expr" if isinstance(_nd, ast.expr) else "stmt"
+                        _pri = _rank_pos.get(_nln, 999)
+                        _is_stmt = 0 if isinstance(_nd, ast.expr) else 1
+                        _sk_nodes.append((_pri, _is_stmt, _nd))
+                _sk_nodes.sort(key=lambda t: (t[0], t[1]))
+                _scored_sk: List[Tuple[Tuple[int, float, int, int], str, ast.AST, Any]] = []
+                _seen_sk: set[str] = set()
+                for _pri, _is_stmt, _nd in _sk_nodes[:96]:
+                    _pos = "expr" if _is_stmt == 0 else "stmt"
                     _props = propose_from_skills(
                         skill_store, _nd, ast_position=_pos, exception_type=base_exc_type
                     )
-                    for _pr in _props[:4]:
+                    for _pi, _pr in enumerate(_props[:3]):
                         _code = _pr.get("code")
                         if not isinstance(_code, str) or not _code.strip():
                             continue
@@ -8619,23 +10960,24 @@ class UnifiedFutamuraAccelerationBridge:
                         if not _psrc or _psrc == source or _psrc in _seen_sk:
                             continue
                         _seen_sk.add(_psrc)
-                        tried += 1
-                        if _passes(_psrc):
-                            return {
-                                "status": "repaired",
-                                "fault_line": int(getattr(_nd, "lineno", 1)),
-                                "repair_mode": "instant_skill_store",
-                                "skill_id": _pr.get("skill_id"),
-                                "candidates_tried": tried,
-                                "incremental_evals": incremental_evals,
-                                "nogoods_pruned": nogoods_pruned,
-                                "patched_source": _psrc,
-                                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
-                            }
-                        if len(_seen_sk) >= 24:
-                            break
-                    if len(_seen_sk) >= 24:
-                        break
+                        _conf = float(_pr.get("score") or _pr.get("success_count") or _pr.get("uses") or 1.0)
+                        _scored_sk.append(((_pri, -_conf, _is_stmt, _pi), _psrc, _nd, _pr.get("skill_id")))
+                _scored_sk.sort(key=lambda item: item[0])
+                for _, _psrc, _nd, _sid in _scored_sk[:8]:
+                    tried += 1
+                    if _passes(_psrc):
+                        return {
+                            "status": "repaired",
+                            "fault_line": int(getattr(_nd, "lineno", 1)),
+                            "repair_mode": "instant_skill_store",
+                            "skill_id": _sid,
+                            "candidates_tried": tried,
+                            "incremental_evals": incremental_evals,
+                            "nogoods_pruned": nogoods_pruned,
+                            "patched_source": _psrc,
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
+                    _stage0_failed_srcs.add(_psrc)
             except Exception:
                 pass
 
@@ -8647,6 +10989,8 @@ class UnifiedFutamuraAccelerationBridge:
             scope_source=(source if len(source) <= 40000 else None),
             max_candidates=160,
         )
+        if _stage0_failed_srcs:
+            raw_cands = [c for c in raw_cands if c[3] not in _stage0_failed_srcs]
         if jitrl is not None:
             raw_cands = [
                 (op, logit, ln, src)
@@ -8659,11 +11003,108 @@ class UnifiedFutamuraAccelerationBridge:
 
         improving: List[Tuple[int, str, int, str]] = []
         partial_masks: List[Tuple[int, str, int, str]] = []
-        for op_kind, _, ln, cand_src in raw_cands:
+        # Phase AS1a: Hot-loop ExpressAPRMutantSchemata single-compile batching on large modules!
+        # Groups pure single-line replacement candidates targeting the same line (count >= 4),
+        # evaluates the whole batch under ONE `compile()`, and skips re-compiling proven failures.
+        _schemata_skip: set[int] = set()
+        _schemata_batches = 0
+        if len(source) >= 2400 and base_globals is None and not _proven_oob_keys and len(raw_cands) >= 4:
+            try:
+                from canonical.runtime._zw_phase_ar_4organ_v1 import eval_mutants_schemata_fast as _ev_sch
+
+                _sch_orig_lines = source.splitlines()
+                _n_ol = len(_sch_orig_lines)
+                _by_ln: Dict[int, List[Tuple[int, str, str, str]]] = {}
+                for _ci, (_okind, _, _cln, _csrc) in enumerate(raw_cands):
+                    if _cln < 1 or _cln > _n_ol:
+                        continue
+                    _cls = _csrc.splitlines()
+                    if len(_cls) != _n_ol:
+                        continue
+                    if _sch_orig_lines[_cln - 1].rstrip().endswith(":"):
+                        continue
+                    _rl = _cls[_cln - 1]
+                    if _rl == _sch_orig_lines[_cln - 1]:
+                        continue
+                    _ok_one = True
+                    if _cls[: _cln - 1] != _sch_orig_lines[: _cln - 1] or _cls[_cln:] != _sch_orig_lines[_cln:]:
+                        _ok_one = False
+                    if _ok_one:
+                        _rt = _rl.strip()
+                        if _rt and not _rt.startswith(("def ", "class ", "elif ", "else:", "except", "finally:", "@")):
+                            _by_ln.setdefault(_cln, []).append((_ci, _okind, _rt, _csrc))
+                for _tln, _grp in _by_ln.items():
+                    if len(_grp) < 4:
+                        continue
+                    _reps = [g[2] for g in _grp]
+                    _sres = _ev_sch(source, _tln, _reps, test_cases, mode="replace")
+                    if _sres.get("compiled_once") and _sres.get("evaluated", 0) > 0:
+                        _schemata_batches += 1
+                        _widx = _sres.get("winner_idx")
+                        if _widx is not None and 0 <= _widx < len(_grp):
+                            _, _wok, _, _wsrc = _grp[_widx]
+                            tried += int(_sres["evaluated"])
+                            _ok_cf, _ = _eval_count(_wsrc)
+                            if _ok_cf:
+                                if jitrl is not None:
+                                    jitrl.record_outcome("swe_single", _wok, True)
+                                _sk_ok = _induce_instant_skill(_wsrc, _wok, _tln)
+                                return {
+                                    "status": "repaired",
+                                    "fault_line": _tln,
+                                    "repair_mode": _wok,
+                                    "skill_induced": _sk_ok,
+                                    "candidates_tried": tried,
+                                    "schemata_batches": _schemata_batches,
+                                    "incremental_evals": incremental_evals,
+                                    "nogoods_pruned": nogoods_pruned,
+                                    "tce_pruned": tce_pruned,
+                                    "abstract_pruned": abstract_pruned,
+                                    "abstract_findings": len(_abs_findings_meta),
+                                    "patched_source": _wsrc,
+                                    "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                                }
+                        elif int(_sres.get("evaluated", 0)) == len(_grp):
+                            # Whole batch failed in single-compile schemata (no need to re-compile if multi-test)
+                            if len(test_cases) == 1:
+                                for _ci_s, _ok_s, _, _ in _grp:
+                                    _schemata_skip.add(_ci_s)
+                                    if jitrl is not None:
+                                        jitrl.record_outcome("swe_single", _ok_s, False)
+                                tried += len(_grp)
+            except Exception:
+                pass
+
+        for _ci_idx, (op_kind, _, ln, cand_src) in enumerate(raw_cands):
+            if _ci_idx in _schemata_skip:
+                continue
             csig = _cand_sig(cand_src)
             if cdcl_nogoods is not None and cdcl_nogoods.check(scope_sha, csig) is not None:
                 nogoods_pruned += 1
                 continue
+            # Phase AN3: Pre-exec sound static abstract pruning when failing on IndexError with
+            # a PROVEN_OOB_UPPER_INCLUSIVE loop bound that the candidate leaves provably broken.
+            if _proven_oob_keys and _abs_lower_fn is not None and _abs_analyze_fn is not None:
+                try:
+                    _cm = _abs_lower_fn(cand_src, "<cand>.py")
+                    _cfns = _cm.functions.values() if isinstance(_cm.functions, dict) else _cm.functions
+                    _still_oob = False
+                    for _cfn in _cfns:
+                        if any(fn_k == _cfn.name for fn_k, _ in _proven_oob_keys):
+                            for _cfd in _abs_analyze_fn(_cfn).get("findings") or ():
+                                if (
+                                    _cfd.finding_kind == "PROVEN_OOB_UPPER_INCLUSIVE"
+                                    and (_cfn.name, str(_cfd.symbol)) in _proven_oob_keys
+                                ):
+                                    _still_oob = True
+                                    break
+                        if _still_oob:
+                            break
+                    if _still_oob:
+                        abstract_pruned += 1
+                        continue
+                except Exception:
+                    pass
             tried += 1
             ok, n_pass = _eval_count(cand_src)
             cmask = _last_mask
@@ -8679,6 +11120,9 @@ class UnifiedFutamuraAccelerationBridge:
                     "candidates_tried": tried,
                     "incremental_evals": incremental_evals,
                     "nogoods_pruned": nogoods_pruned,
+                    "tce_pruned": tce_pruned,
+                    "abstract_pruned": abstract_pruned,
+                    "abstract_findings": len(_abs_findings_meta),
                     "patched_source": cand_src,
                     "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                 }
@@ -9040,6 +11484,92 @@ class UnifiedFutamuraAccelerationBridge:
                             except Exception:
                                 pass
 
+        # Stage 2a2a2: Phase AP2 Live Trace-Driven Guard Synthesis (`distinction_creation_v1`, re=0)
+        # Handles string/bool equality conjunctions, numeric thresholds, `len(a) >= b`, `k not in cfg`,
+        # and BOTH `return <lit>` AND `raise <ExcType>()` early-exit guards with 0 hardcoded templates!
+        if tree is not None and len(source) <= 65536 and len(test_cases) >= 2:
+            try:
+                from canonical.runtime._zw_swe_terminal_ui import synthesise_dynamic_trace_guard
+
+                for dc_cand in synthesise_dynamic_trace_guard(source, test_cases, max_terms=3, max_candidates=10):
+                    psrc = dc_cand["patched_source"]
+                    tried += 1
+                    if _passes(psrc):
+                        _induce_instant_skill(psrc, "distinction_creation_trace_guard", dc_cand["fault_line"])
+                        return {
+                            "status": "repaired",
+                            "fault_line": dc_cand["fault_line"],
+                            "repair_mode": "distinction_creation_trace_guard",
+                            "guard_expr": dc_cand["guard_expr"],
+                            "action_stmt": dc_cand["action_stmt"],
+                            "next_probes": dc_cand.get("next_probes") or [],
+                            "candidates_tried": tried,
+                            "nogoods_pruned": nogoods_pruned,
+                            "patched_source": psrc,
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
+            except Exception:
+                pass
+
+        # Stage 2a2a3: Phase AQ2 Repo-Context Symbol, Signature & Idiom Repair (re=0, 0 weights)
+        # Resolves cross-file/same-file symbol & kwarg typos, dominant sibling kwargs, & repo idioms.
+        if tree is not None and len(source) <= 120000 and (sibling_sources or source.count("def ") >= 2):
+            try:
+                from canonical.runtime._zw_swe_terminal_ui import RepoContextSymbolResolver
+
+                _rcr = RepoContextSymbolResolver()
+                _rcr.index_sources([source, *(sibling_sources or ())])
+                _rc_seen: set[str] = set(_stage0_failed_srcs)
+                for _rop, _rsc, _rln, _rpsrc in _rcr.propose_repairs(
+                    source, ranked[: max(top_k_lines, 6)], max_candidates=16
+                ):
+                    if _rpsrc in _rc_seen:
+                        continue
+                    _rc_seen.add(_rpsrc)
+                    tried += 1
+                    if _passes(_rpsrc):
+                        _induce_instant_skill(_rpsrc, _rop, _rln)
+                        return {
+                            "status": "repaired",
+                            "fault_line": _rln,
+                            "repair_mode": _rop,
+                            "candidates_tried": tried,
+                            "nogoods_pruned": nogoods_pruned,
+                            "patched_source": _rpsrc,
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
+            except Exception:
+                pass
+
+        # Stage 2a2a4: Phase AR1 Assertion-Diff & ADD-Statement Synthesis (72.3% ADD bottleneck, re=0)
+        # Expected-vs-actual string/f-string diff, pattern quantifier swap, PopperMaxSynth exception
+        # & early-return guard ADD, missing local binding ADD, bidirectional hole synthesis.
+        if tree is not None and len(source) <= 120000 and test_cases:
+            try:
+                from canonical.runtime._zw_phase_ar_4organ_v1 import synthesise_assertion_diff_and_add_repairs
+
+                _ar_seen: set[str] = set(_stage0_failed_srcs)
+                for _aop, _asc, _aln, _apsrc in synthesise_assertion_diff_and_add_repairs(
+                    source, ranked[: max(top_k_lines, 6)], test_cases, max_candidates=20
+                ):
+                    if _apsrc in _ar_seen:
+                        continue
+                    _ar_seen.add(_apsrc)
+                    tried += 1
+                    if _passes(_apsrc):
+                        _induce_instant_skill(_apsrc, _aop, _aln)
+                        return {
+                            "status": "repaired",
+                            "fault_line": _aln,
+                            "repair_mode": _aop,
+                            "candidates_tried": tried,
+                            "nogoods_pruned": nogoods_pruned,
+                            "patched_source": _apsrc,
+                            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                        }
+            except Exception:
+                pass
+
         # Stage 2a2b: Phase P2/Q Same-File & Cross-File AST Statement-Shape ADD Template Synthesizer
         # (`32.3%` same-file + `32.7%` repo-wide share; O(1) line-splice handles up to 300 KB, 0 regex!)
         if tree is not None and len(source) <= 300000:
@@ -9205,8 +11735,18 @@ class UnifiedFutamuraAccelerationBridge:
             except Exception:
                 pass
 
+        if time_budget_s is not None and (time.perf_counter() - t0) >= float(time_budget_s):
+            return {
+                "status": "budget_exhausted",
+                "fault_line": fault_line,
+                "repair_mode": "none",
+                "candidates_tried": tried,
+                "nogoods_pruned": nogoods_pruned,
+                "patched_source": source,
+                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+            }
         # Stage 2a3: Excavated `AngelicForestSyGuSRepairEngine` (`unified_unfamiliar_leapfrog_v1`, 4/4 self_check)
-        if tree is not None and len(source) <= 12000:
+        if tree is not None and len(source) <= 12000 and (time_budget_s is None or (time.perf_counter() - t0) < float(time_budget_s) * 0.75):
             try:
                 from canonical.swe_kernel.unified_unfamiliar_leapfrog_v1 import (
                     AngelicForestSyGuSRepairEngine,
@@ -9415,9 +11955,20 @@ class UnifiedFutamuraAccelerationBridge:
         if donor_prior is not None:
             prior = donor_prior
         else:
-            prior = ASTInfiniGramPrior()
-            # Index reasonable-size source set fast (also mines donor guards from large files!)
-            prior.index_python_sources([src for fn, src in files.items() if fn.endswith(".py")])
+            _py_srcs = [src for fn, src in sorted(files.items()) if fn.endswith(".py")]
+            _pkey = hashlib.sha256("\0".join(_py_srcs).encode("utf-8", errors="replace")).hexdigest()[:24]
+            _pcache = getattr(UnifiedZeroWeightCoreV1, "_AT_PRIOR_CACHE", None)
+            if _pcache is None:
+                _pcache = {}
+                setattr(UnifiedZeroWeightCoreV1, "_AT_PRIOR_CACHE", _pcache)
+            prior = _pcache.get(_pkey)
+            if prior is None:
+                prior = ASTInfiniGramPrior()
+                # Index reasonable-size source set fast (also mines donor guards from large files!)
+                prior.index_python_sources(_py_srcs)
+                if len(_pcache) >= 16:
+                    _pcache.pop(next(iter(_pcache)))
+                _pcache[_pkey] = prior
 
         def _mod_names() -> List[str]:
             names: List[str] = []

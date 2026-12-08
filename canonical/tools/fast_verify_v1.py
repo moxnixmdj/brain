@@ -93,23 +93,79 @@ def dirty_syntax_and_quarantine_check() -> tuple[int, list[str], float]:
     return checked, issues, round((time.perf_counter() - t0) * 1e3, 2)
 
 
-def main() -> int:
+def _run_module_in_worker(mod_name: str) -> tuple[str, int, int, float, list[str], bool]:
+    """Phase AU5: Run a unittest or function-based test module inside a forked worker."""
+    t0 = time.perf_counter()
+    try:
+        mod = importlib.import_module(mod_name)
+        suite = unittest.defaultTestLoader.loadTestsFromModule(mod)
+    except Exception as exc:
+        return mod_name, 0, 1, time.perf_counter() - t0, [f"LOAD: {exc}"], False
+    errs: list[str] = []
+    ok = 0
+    if suite.countTestCases() > 0:
+        res = unittest.TestResult()
+        suite.run(res)
+        errs.extend(f"{t}: {tb.splitlines()[-1] if tb else ''}" for t, tb in list(res.failures) + list(res.errors))
+        ok += res.testsRun - len(errs)
+    else:
+        for fn_name, fn in sorted(inspect.getmembers(mod, inspect.isfunction)):
+            if not fn_name.startswith("test_") or fn.__module__ != mod_name:
+                continue
+            try:
+                params = inspect.signature(fn).parameters
+                if "tmp_path" in params:
+                    with tempfile.TemporaryDirectory() as td:
+                        fn(pathlib.Path(td))
+                else:
+                    fn()
+                ok += 1
+            except Exception as exc:
+                errs.append(f"{fn_name}: {type(exc).__name__}: {exc}")
+    qt = "canonical.swe_kernel.causal_twin_solvers_v1" in sys.modules
+    return mod_name, ok, len(errs), time.perf_counter() - t0, errs, qt
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    in_proc = "--in-process" in args
+    all_phase = "--all-phase" in args
     t0 = time.perf_counter()
     chk, issues, d_ms = dirty_syntax_and_quarantine_check()
     print(f"dirty-check: {chk} .py files, {len(issues)} issues ({d_ms}ms)")
     for iss in issues:
         print("  ISSUE:", iss)
     workers = max(2, min(4, os.cpu_count() or 2))
-    mods = [m for m in TOP_MODS + UNIT_MODS if pathlib.Path(*m.split(".")).with_suffix(".py").exists()]
+    if all_phase:
+        tdir = pathlib.Path("canonical/tests")
+        mods = sorted(
+            f"canonical.tests.{p.stem}"
+            for p in list(tdir.glob("test_phase_*.py")) + list(tdir.glob("test_zero_weight_*.py"))
+            if p.is_file()
+        )
+        if "canonical.tests.test_unified_zero_weight_core_v1" not in mods:
+            mods.insert(0, "canonical.tests.test_unified_zero_weight_core_v1")
+    else:
+        mods = [m for m in TOP_MODS + UNIT_MODS if pathlib.Path(*m.split(".")).with_suffix(".py").exists()]
     tot_ok = tot_fail = 0
     qt_any = False
     all_errs: list[str] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-        for nm, ok, fail, dt, errs, qt in ex.map(_run_module_proc, mods):
-            tot_ok += ok; tot_fail += fail; qt_any = qt_any or qt
-            all_errs.extend(f"{nm}.{e}" for e in errs)
-            print(f"  {nm:36s}: {ok:2d}/{ok+fail:2d} ({dt:.2f}s)")
-    print(f"\nPARALLEL-{workers}W TOTAL: {tot_ok}/{tot_ok+tot_fail} PASS, {tot_fail} FAIL ({time.perf_counter()-t0:.2f}s) | QUARANTINE={qt_any}")
+    if in_proc:
+        # Pre-import kernel once before fork so CoW workers share parsed bytecode (<15s for 44 files!)
+        importlib.import_module("canonical.runtime.unified_zero_weight_core_v1")
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as ex:
+            for nm, ok, fail, dt, errs, qt in ex.map(_run_module_in_worker, mods):
+                tot_ok += ok; tot_fail += fail; qt_any = qt_any or qt
+                all_errs.extend(f"{nm}.{e}" for e in errs)
+                print(f"  {nm:56s}: {ok:2d}/{ok+fail:2d} ({dt:.2f}s)")
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            for nm, ok, fail, dt, errs, qt in ex.map(_run_module_proc, mods):
+                tot_ok += ok; tot_fail += fail; qt_any = qt_any or qt
+                all_errs.extend(f"{nm}.{e}" for e in errs)
+                print(f"  {nm:36s}: {ok:2d}/{ok+fail:2d} ({dt:.2f}s)")
+    mode_lbl = f"COW-INPROC-{workers}W" if in_proc else f"PARALLEL-{workers}W"
+    print(f"\n{mode_lbl} TOTAL ({len(mods)} files): {tot_ok}/{tot_ok+tot_fail} PASS, {tot_fail} FAIL ({time.perf_counter()-t0:.2f}s) | QUARANTINE={qt_any}")
     for e in all_errs:
         print("  FAIL:", e[:180])
     return 0 if (tot_fail == 0 and not issues and not qt_any) else 1

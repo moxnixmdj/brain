@@ -596,6 +596,31 @@ def run_engine_on_tree(
                                     f"via {r_zw.get('engine')}"
                                 ),
                             }
+                        else:
+                            # Phase BA5: Final escalation to the unified thinking capability router
+                            # (skip_open_model=True to avoid duplicating Stage 1).
+                            r_ba = _zw_core.solve_task_unified(
+                                {
+                                    "domain": "swe",
+                                    "repo_path": str(tree),
+                                    "instruction": instruction[:40000],
+                                    "apply": False,
+                                    "skip_open_model": True,
+                                },
+                                time_budget_s=min(float(timeout_s), 30.0),
+                            )
+                            _ba_ans = r_ba.get("answer") if isinstance(r_ba.get("answer"), Mapping) else {}
+                            if r_ba.get("solved") and _ba_ans.get("patched_files"):
+                                _pf_ba = dict(_ba_ans.get("patched_files") or {})
+                                result = {
+                                    "status": f"UNIFIED_CAPABILITY_ROUTER__{r_ba.get('winning_engine', 'BA')}",
+                                    "pass": True,
+                                    "patch": _pf_ba,
+                                    "patched_files": _pf_ba,
+                                    "explanation": (
+                                        f"UnifiedCapabilityRouter verified fix via {r_ba.get('winning_engine')}"
+                                    ),
+                                }
                     except Exception:
                         pass
     except NetworkRefusedByHarness as exc:
