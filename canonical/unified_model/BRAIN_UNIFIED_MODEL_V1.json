@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "e2d19e488d5fa58c414a48b7ba8f6779efb7708e8ae819041d9d9f70cb8a4361"
+  "value": "33b6a898da9558ee90c85b71856c9dad6ccbce24c17b1b3435e44bf497d131c8"
  },
  "engines": [
   {
@@ -352929,9 +352929,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "9c794565d004a64288a2d6e75800d67e2d11833779f819841802e21f6eaa529f",
+   "sha256": "decc147ec4aa4e770bdec11ae9ca7d7764b13015ae3fed76c2f85c5e0bffb42c",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
-   "symbol_count": 127,
+   "symbol_count": 130,
    "symbols": [
     "AxiomBMRMixtureLearner",
     "BinaryHDCEpisodicBridge",
