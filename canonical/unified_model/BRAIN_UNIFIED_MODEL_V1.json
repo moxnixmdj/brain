@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "71da29d03a58e39ca240ace64274664df981a21e42ecc7f2d9093258ab8e88f3"
+  "value": "7abf4f0c6e8a03bbd6ce63545b814a5a734ffa6bd4d67c5f4c30a7103b08daa5"
  },
  "engines": [
   {
@@ -352951,7 +352951,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "a77f63e6b48682776fba28d60068b89008667be0ba745aec873debca72c7d8f6",
+   "sha256": "903657aad868df2fb4dff104194ce75a95a7a82f0a23dec0ab332ae478f2b2ff",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 130,
    "symbols": [
@@ -441920,9 +441920,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/phase_be_flywheel_and_world_v1.py",
-   "sha256": "fb786ad82e099480c5a5c222e4a36c6d3fc8d42f6fbc55ff83f42455d32c621a",
+   "sha256": "6cc72d985afd6ae8b0957816540026945dd8ffb330076c060bed02980d0ffa6a",
    "summary": "Phase BE General Zero-Weight Flywheel, Dimensional CAS, Polyglot Repair, TTT & Tycho Engines.",
-   "symbol_count": 80,
+   "symbol_count": 81,
    "symbols": [
     "BHUnifiedInstantFlywheel",
     "BIProLongHistoryLog",
@@ -441945,9 +441945,9 @@
     "_clean_mem_val",
     "_dim_add",
     "_dim_sub",
+    "_extract_fn_body_stmts",
     "_extract_quantities",
-    "_extract_test_target_names",
-    "_find_target_unit"
+    "_extract_test_target_names"
    ],
    "terms": {
     "be_solve_dimensional_word_problem": 1,
@@ -441957,6 +441957,7 @@
     "dim_sub": 1,
     "dimensional": 1,
     "engines": 1,
+    "extract_fn_body_stmts": 1,
     "extract_quantities": 1,
     "find_target_unit": 1,
     "flywheel": 2,
@@ -441966,7 +441967,6 @@
     "general": 1,
     "lex_clike_tokens": 1,
     "node_check_syntax": 1,
-    "node_run_batch": 1,
     "node_run_tests": 1,
     "parse_fraction_str": 1,
     "parse_int_tok": 1,

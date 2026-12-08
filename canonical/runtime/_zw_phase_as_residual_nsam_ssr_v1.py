@@ -13401,6 +13401,105 @@ class UnifiedCapabilityRouter:
                     task.get("equality_constraints") or [],
                     projection=task.get("projection"),
                 )
+            # --- BI-6: dormant-organ wiring (unified loop stages) ---
+            # Reachability: composer_route_v1 goal->plan router (frontier: Agent JIT Compilation)
+            elif fa == "composer_route":
+                from canonical.runtime import composer_route_v1 as _cr
+                ans_fw = _cr.route(
+                    str(task.get("goal") or task.get("instruction") or ""),
+                    seed=task.get("seed") or (),
+                    g=task.get("composer_graph"),
+                    max_candidates=int(task.get("max_candidates", 6)),
+                    cwd=task.get("cwd"),
+                )
+            # Reachability: causal-angelic SWE repair loop (frontier: Socratic-SWE)
+            elif fa == "causal_angelic_solve":
+                from canonical.runtime import causal_angelic_swe_engine_v1 as _cas
+                ans_fw = _cas.solve_repository(
+                    task.get("repo_root") or ".",
+                    task.get("test_targets") or (),
+                    skill_store=task.get("skill_store"),
+                    learn_into_store=bool(task.get("learn_into_store", True)),
+                    refute_failed_skills=bool(task.get("refute_failed_skills", True)),
+                    max_probes=int(task.get("max_probes", 16)),
+                    max_candidates=int(task.get("max_candidates", 60)),
+                    timeout_s=float(task.get("timeout_s", 30.0)),
+                )
+            # Coverage: first-principles CEGIS predicate/expression synthesis (frontier: CEGIS)
+            elif fa == "first_principles_cegis":
+                from canonical.swe_kernel import first_principles_mental_cegis_v1 as _fpc
+                mental = _fpc.ProgramStateMentalModel(
+                    task.get("fail_snaps") or (),
+                    task.get("pass_snaps") or (),
+                    extra_globals=task.get("extra_globals"),
+                )
+                preds = _fpc.synthesize_discriminating_predicates(
+                    mental,
+                    fail_envs=task.get("fail_envs") or (),
+                    pass_envs=task.get("pass_envs") or (),
+                    site_constants=task.get("site_constants") or (),
+                    max_preds=int(task.get("max_preds", 24)),
+                )
+                exprs = _fpc.synthesize_expressions_bottom_up(
+                    mental,
+                    orig_expr=str(task.get("orig_expr") or ""),
+                    fail_envs=task.get("fail_envs") or (),
+                    pass_envs=task.get("pass_envs") or (),
+                    max_terms=int(task.get("max_terms", 36)),
+                )
+                ans_fw = {
+                    "predicates": [p[0] for p in preds[:8]],
+                    "predicate_count": len(preds),
+                    "expressions": [e[0] for e in exprs[:8]],
+                    "expression_count": len(exprs),
+                    "engine": "first_principles_mental_cegis",
+                    "weights": 0,
+                }
+            # Coverage: instant environment adaptation (frontier: instant learning)
+            elif fa == "instant_adapt":
+                from canonical.runtime import zero_weight_synthesis_v3 as _zws
+                ans_fw = _zws.instant_adapt_environment(
+                    str(task.get("env_kind") or "filesystem"),
+                    task.get("root") or ".",
+                    with_demonstration=bool(task.get("with_demonstration", True)),
+                )
+            # Coverage: app-skill discovery & composition (instant learning)
+            elif fa == "compose_app_skills":
+                from canonical.runtime import zero_weight_synthesis_v3 as _zws2
+                ans_fw = _zws2.discover_and_compose_app_skills(
+                    task.get("skill_specs") or (),
+                    start_type=str(task.get("start_type") or ""),
+                    goal_type=str(task.get("goal_type") or ""),
+                )
+            # Instant learning: skill store induction from verified fix (JIT knowledge)
+            elif fa == "skill_store_induce":
+                from canonical.runtime import instant_swe_skill_store_v1 as _iss
+                ans_fw = _iss.induce_skill_from_verified_fix(
+                    task.get("skill_store") or _iss.new_store(),
+                    before_source=str(task.get("before_source") or ""),
+                    after_source=str(task.get("after_source") or ""),
+                    failure_context=task.get("failure_context") or {},
+                )
+            # Instant learning: skill store recall/propose (JIT knowledge)
+            elif fa == "skill_store_propose":
+                from canonical.runtime import instant_swe_skill_store_v1 as _iss2
+                import ast as _ast2
+                _tnode = _ast2.parse(str(task.get("target_source") or ""), mode="exec")
+                ans_fw = {
+                    "proposals": _iss2.propose_from_skills(
+                        task.get("skill_store") or _iss2.new_store(),
+                        _tnode.body[0] if _tnode.body else _tnode,
+                        ast_position=str(task.get("ast_position") or "stmt"),
+                    ),
+                    "engine": "instant_swe_skill_store",
+                    "weights": 0,
+                }
+            # Outer loop: autonomous verified self-improvement (frontier: ELITE, no downstream eval)
+            elif fa == "self_improvement_next":
+                from canonical.runtime import autonomous_verified_self_improvement_v1 as _avsi
+                ans_fw = _avsi.next_improvement_action(
+                    state_path=task.get("state_path") or _avsi.DEFAULT_STATE_PATH,
+                )
             else:
                 ans_fw = fw.status()
             return _done("RESOLVED", True, f"meta.bh_flywheel:{fa}", ans_fw)
