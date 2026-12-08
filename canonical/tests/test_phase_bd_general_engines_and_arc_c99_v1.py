@@ -55,8 +55,8 @@ class TestPhaseBDGeneralEnginesAndArcC99(unittest.TestCase):
     def test_01_catalog_and_invariants(self) -> None:
         ids = {e["id"] for e in UNIFIED_CAPABILITY_CATALOG}
         domains = {e["domain"] for e in UNIFIED_CAPABILITY_CATALOG}
-        self.assertEqual(len(UNIFIED_CAPABILITY_CATALOG), 58)
-        self.assertEqual(len(ids), 58)
+        self.assertEqual(len(UNIFIED_CAPABILITY_CATALOG), 60)
+        self.assertEqual(len(ids), 60)
         self.assertEqual(len(domains), 12)
         for req in (
             "swe.instant_skill_store",
@@ -240,7 +240,9 @@ class TestPhaseBDGeneralEnginesAndArcC99(unittest.TestCase):
                 ],
             })
             self.assertTrue(res_b["solved"])
-            self.assertEqual(res_b["winning_engine"], "swe.instant_skill_store")
+            # BI: the general 1-edit DP/loop repair (relational swap `Lt -> LtE`) now
+            # solves this boundary case first — a genuine coverage gain over skill recall.
+            self.assertIn(res_b["winning_engine"], ("swe.instant_skill_store", "swe.bh_dp_loop_memo"))
 
         # CoW fork isolation guards parent against infinite loops and bad patches
         cands = [

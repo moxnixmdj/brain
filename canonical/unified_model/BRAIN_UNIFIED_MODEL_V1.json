@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "27e5bcd94f2fed563b74353a6b68ee865f56de8dcc23369ff85089a56fef88cc"
+  "value": "71da29d03a58e39ca240ace64274664df981a21e42ecc7f2d9093258ab8e88f3"
  },
  "engines": [
   {
@@ -60281,7 +60281,7 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "ext_source:canonical/tools/the_same_guard_twice_is_the_discriminator_v1.py",
-   "imported_by_count": 2,
+   "imported_by_count": 3,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/the_same_guard_twice_is_the_discriminator_v1.py",
    "sha256": "7c622a33ee6f25d91a3db4780dbb7d777376dc067e8f2a3be3750eb771f5ba32",
@@ -96789,7 +96789,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/zero_weight_engines_v2.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "1bdbcfc482b4895e27ff76fd703df4e4621a9fbd216e857636b15ea3ef9216fa",
+   "sha256": "c2fb6e46cce329c96619b29f1795fbda4647ae680ddbacd0cea2b2552c8ece6c",
    "summary": "Zero-weight unified Phase 6–9 engines for `UnifiedZeroWeightCoreV1`.",
    "triggers": [
     "zero",
@@ -97924,7 +97924,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "ce1d1018aa24944e07c85e3bb35b676a64577554e728aac94d37f7ba9de8e9df",
+   "sha256": "05fb87b1fdf5d484f07881ea3f666ca49a87285a6488b880ae588d5c306d960f",
    "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
    "triggers": [
     "phase",
@@ -171464,7 +171464,7 @@
   "included_source_count": 2577,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "afc435c5ffd643f71e87e6fc9bfde8a74ab85ab91db40b721b5a31693db0408f"
+  "source_tree_digest": "8e616631bc72fad2adce40e2db71e032aac6a014da61d32c88739d1372566f2d"
  },
  "research_index": [
   {
@@ -352951,7 +352951,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "99b36f073f09b4c3cfe0d7eb3e4af2acb64639f1784c3ca8e83a76ace9ae7541",
+   "sha256": "a77f63e6b48682776fba28d60068b89008667be0ba745aec873debca72c7d8f6",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 130,
    "symbols": [
@@ -434011,9 +434011,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_engines_v2.py",
-   "sha256": "1bdbcfc482b4895e27ff76fd703df4e4621a9fbd216e857636b15ea3ef9216fa",
+   "sha256": "c2fb6e46cce329c96619b29f1795fbda4647ae680ddbacd0cea2b2552c8ece6c",
    "summary": "Zero-weight unified Phase 6–9 engines for `UnifiedZeroWeightCoreV1`.",
-   "symbol_count": 104,
+   "symbol_count": 105,
    "symbols": [
     "AGIRStep",
     "AgentDesktopBridge",
@@ -441844,13 +441844,15 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
-   "sha256": "ce1d1018aa24944e07c85e3bb35b676a64577554e728aac94d37f7ba9de8e9df",
+   "sha256": "05fb87b1fdf5d484f07881ea3f666ca49a87285a6488b880ae588d5c306d960f",
    "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
-   "symbol_count": 27,
+   "symbol_count": 29,
    "symbols": [
     "_CandTimeoutErr",
     "_bd_apply_child_rlimit_as",
     "_bd_compile_test_cases",
+    "_bd_ecta_compose",
+    "_bd_mphf_dedup",
     "_bd_run_compiled_tests",
     "_canon_prop_clause",
     "_disj_stem",
@@ -441869,21 +441871,19 @@
     "_synth_stateful_class_adt",
     "_toks_plain",
     "bd_diagnose_cli_multi",
-    "bd_fork_verify_batch",
-    "bd_fork_verify_batch_fast",
-    "bd_fork_verify_one"
+    "bd_fork_verify_batch"
    ],
    "terms": {
     "bd": 2,
     "bd_apply_child_rlimit_as": 1,
     "bd_compile_test_cases": 1,
     "bd_diagnose_cli_multi": 1,
-    "bd_fork_verify_batch_fast": 1,
+    "bd_ecta_compose": 1,
     "bd_fork_verify_one": 1,
+    "bd_mphf_dedup": 1,
     "bd_reason_fol_universal": 1,
     "bd_run_compiled_tests": 1,
     "bd_synthesize_compositional_oe_adt": 1,
-    "candtimeouterr": 1,
     "canon_prop_clause": 1,
     "compositional": 1,
     "disj_stem": 1,
@@ -441920,11 +441920,12 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/phase_be_flywheel_and_world_v1.py",
-   "sha256": "de654db019380ed94197eb9964abb4429d4ee565ab2cabc74964952c15b0ab71",
+   "sha256": "fb786ad82e099480c5a5c222e4a36c6d3fc8d42f6fbc55ff83f42455d32c621a",
    "summary": "Phase BE General Zero-Weight Flywheel, Dimensional CAS, Polyglot Repair, TTT & Tycho Engines.",
-   "symbol_count": 76,
+   "symbol_count": 80,
    "symbols": [
     "BHUnifiedInstantFlywheel",
+    "BIProLongHistoryLog",
     "_DTNode",
     "_SLLambdaNode",
     "_TychoGridWorldModel",
@@ -441938,16 +441939,15 @@
     "_bh_extract_stmt_deltas",
     "_bh_is_pure_branching_recursion",
     "_bh_popcount64",
+    "_bh_resolve_coreference",
+    "_bh_temporal_arithmetic",
     "_bh_tokens",
     "_clean_mem_val",
     "_dim_add",
     "_dim_sub",
     "_extract_quantities",
     "_extract_test_target_names",
-    "_find_target_unit",
-    "_fn_body_after_docstring",
-    "_fn_uses_yield",
-    "_format_fraction"
+    "_find_target_unit"
    ],
    "terms": {
     "be_solve_dimensional_word_problem": 1,

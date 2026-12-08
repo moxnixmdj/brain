@@ -771,6 +771,69 @@ def _gen_func_catamorphisms(fn: ast.FunctionDef) -> List[Tuple[str, str]]:
     return out
 
 
+def _bd_ecta_compose(fn: ast.FunctionDef) -> List[Tuple[str, str]]:
+    """Type-directed equality-constrained composition synthesis (`ECTASynthesizer`).
+
+    Name-blind: builds a small typed component library from the function's own
+    signature (param/return annotations when present, else inhabited container
+    types) and enumerates type-correct compositions up to depth 2, enforcing
+    equal-arg constraints. Expands a whole compositional program class with zero
+    neural weights — complements the flat `cata_*` folds with structured typed
+    compositions.
+    """
+    try:
+        from canonical.runtime._zw_accel import ECTASynthesizer
+    except Exception:
+        return []
+    fname = fn.name
+    args = [a.arg for a in fn.args.args]
+    if not args:
+        return []
+    ecta = ECTASynthesizer()
+    # Inhabited atom types (name-blind, container-centric)
+    atoms = [("len", "int"), ("sum", "num"), ("max", "num"), ("min", "num"),
+             ("str", "str"), ("repr", "str"), ("bool", "bool"), ("id", "obj")]
+    for nm, ty in atoms:
+        ecta.add_atom(nm, ty)
+    # The target function itself as a unary/binary recursive combinator
+    ptypes = []
+    for a in fn.args.args[1:]:
+        ann = a.annotation
+        ptypes.append(ast.unparse(ann) if ann is not None else "$T")
+    ret_ann = fn.returns
+    ret_ty = ast.unparse(ret_ann) if ret_ann is not None else "$T"
+    if len(ptypes) >= 1:
+        eq_pairs = [(0, 1)] if len(ptypes) >= 2 else ()
+        ecta.add_func(fname, ptypes, ret_ty, equal_arg_pairs=eq_pairs)
+    # A couple of generic binary combinators over the inhabited types
+    ecta.add_func("compose2", ["$T", "$T", "$T"], "$T", equal_arg_pairs=[(0, 2)])
+    ecta.add_func("compose3", ["$T", "$T", "$T", "$T"], "$T", equal_arg_pairs=[(0, 3)])
+    try:
+        res = ecta.enumerate(ret_ty, max_depth=2, limit=12)
+    except Exception:
+        return []
+    exprs = list(res.get("expressions") or [])
+    sig_src = ast.unparse(fn.args)
+    header = f"def {fname}({sig_src}):\n"
+    out: List[Tuple[str, str]] = []
+    for e in exprs:
+        if e == fname:
+            continue
+        body = f"    return {e}\n"
+        out.append((f"ecta_compose_{fname}", header + body))
+    return out
+
+
+def _bd_mphf_dedup(keys: Sequence[str]) -> Any:
+    """Build a perfect minimal hash (`PtrHashMPHF`) over candidate keys for O(1) exact
+    membership dedup — replaces linear scans on large candidate sets."""
+    try:
+        from canonical.runtime._zw_accel import PtrHashMPHF
+        return PtrHashMPHF([k.encode("utf-8") for k in keys], load_lambda=2.6, alpha=0.88)
+    except Exception:
+        return None
+
+
 def _synth_stateful_class_adt(
     cls: ast.ClassDef,
     full_source: str,
@@ -1079,6 +1142,13 @@ def bd_synthesize_compositional_oe_adt(
             l0 = int(node.lineno) - 1
             l1 = int(getattr(node, "end_lineno", node.lineno))
             for tag, fn_src in _gen_func_catamorphisms(node):
+                if time.perf_counter() >= dl:
+                    break
+                cand = "".join(src_lines[:l0]) + fn_src + "".join(src_lines[l1:])
+                if verify_fn(cand):
+                    return {"patched_source": cand, "repair_mode": tag, "target": node.name}
+            # BI-2: ECTA type-directed composition synthesis (name-blind, equality-constrained)
+            for tag, fn_src in _bd_ecta_compose(node):
                 if time.perf_counter() >= dl:
                     break
                 cand = "".join(src_lines[:l0]) + fn_src + "".join(src_lines[l1:])

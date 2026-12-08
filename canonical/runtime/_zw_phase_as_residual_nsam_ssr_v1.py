@@ -12615,6 +12615,8 @@ UNIFIED_CAPABILITY_CATALOG: Tuple[Dict[str, str], ...] = (
     {"id": "swe.ast_refactor", "domain": "swe", "tier": "refactor", "role": "bound_capabilities deterministic AST refactorings + git_bisect_regression"},
     {"id": "swe.epistemic_spec_synth", "domain": "swe", "tier": "greenfield", "role": "epistemic_spec_synthesizer_v1 greenfield spec-to-code verifier"},
     {"id": "swe.repair_repo_unified", "domain": "swe", "tier": "repo", "role": "Core.repair_repository_unified multi-file surgical splice"},
+    {"id": "swe.angelic_cegis_repo", "domain": "swe", "tier": "repo", "role": "angelic_cegis_repair_v1 angelic branch spec + CEGIS failure-demand patches"},
+    {"id": "swe.guard_discriminator", "domain": "swe", "tier": "demand", "role": "the_same_guard_twice_is_the_discriminator_v1 guard refinement via execution discriminators"},
     {"id": "swe.fast_spine", "domain": "swe", "tier": "repo", "role": "UnifiedFastSpine.repair_repo_fast + polyglot"},
     {"id": "swe.crossfile_choreograph", "domain": "swe", "tier": "repo", "role": "software_repair_crossfile_choreograph_v1 + canonical_swe_spine_v1"},
     {"id": "swe.go_jsts_prose", "domain": "swe", "tier": "repo", "role": "go_and_jsts_causal_swe_engine_v1 prose reproducer & Go/JS/TS repair"},
@@ -13330,6 +13332,75 @@ class UnifiedCapabilityRouter:
                 }
             elif fa == "dwn_route":
                 ans_fw = fw.route_dwn_lut6(str(task.get("text") or task.get("query") or ""), fit_label=task.get("fit_label"))
+            elif fa == "ecta_synth":
+                ans_fw = fw.ecta_synthesize(
+                    task.get("components") or (),
+                    str(task.get("target_type") or ""),
+                    max_depth=int(task.get("max_depth", 2)),
+                    limit=int(task.get("limit", 16)),
+                )
+            elif fa == "mdl_select":
+                ans_fw = fw.mdl_select_rules(
+                    task.get("candidates") or (),
+                    int(task.get("n_pos", 0)),
+                    int(task.get("n_neg", 0)),
+                    w_fp=float(task.get("w_fp", 1.0)),
+                    w_fn=float(task.get("w_fn", 1.0)),
+                )
+            elif fa == "mphf_build":
+                ans_fw = fw.mphf_build(task.get("keys") or ())
+            elif fa == "mphf_member":
+                ans_fw = fw.mphf_member(task.get("key"))
+            elif fa == "epistemic_record":
+                ans_fw = fw.epistemic_record_law(
+                    error_kind=str(task.get("error_kind") or ""),
+                    context_shape=str(task.get("context_shape") or ""),
+                    repair_op=str(task.get("repair_op") or ""),
+                    repair_params=task.get("repair_params"),
+                )
+            elif fa == "epistemic_recall":
+                ans_fw = fw.epistemic_recall_laws(
+                    error_kind=str(task.get("error_kind") or ""),
+                    context_shape=task.get("context_shape"),
+                )
+            elif fa == "epistemic_anti_unify_apply":
+                ans_fw = fw.epistemic_anti_unify_and_apply(
+                    str(task.get("before_source") or ""),
+                    str(task.get("after_source") or ""),
+                    str(task.get("target_source") or ""),
+                )
+            elif fa == "edit_by_example":
+                ans_fw = fw.edit_by_example_generalize(
+                    str(task.get("before_source") or ""),
+                    str(task.get("after_source") or ""),
+                )
+            elif fa == "predicate_world_project":
+                ans_fw = fw.predicate_world_project(task.get("observation"))
+            elif fa == "predicate_world_decide":
+                ans_fw = fw.predicate_world_decide(
+                    str(task.get("instruction") or ""),
+                    a11y_xml=str(task.get("a11y_xml") or ""),
+                    ocr_items=task.get("ocr_items"),
+                )
+            elif fa == "goal_decompose":
+                ans_fw = fw.goal_decompose(str(task.get("goal") or task.get("instruction") or ""))
+            elif fa == "prolong_append":
+                ans_fw = fw.prolong_append(str(task.get("record") or ""))
+            elif fa == "prolong_search":
+                ans_fw = fw.prolong_search(str(task.get("pattern") or ""), limit=int(task.get("limit", 16)))
+            elif fa == "opine_surprise_loop":
+                ans_fw = fw.opine_surprise_loop(
+                    task.get("observation"),
+                    task.get("prediction"),
+                    tolerance=float(task.get("tolerance", 0.0)),
+                )
+            elif fa == "wcoj_join":
+                from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bi_wcoj_relational_join
+                ans_fw = bi_wcoj_relational_join(
+                    task.get("relations") or {},
+                    task.get("equality_constraints") or [],
+                    projection=task.get("projection"),
+                )
             else:
                 ans_fw = fw.status()
             return _done("RESOLVED", True, f"meta.bh_flywheel:{fa}", ans_fw)
@@ -13748,6 +13819,36 @@ class UnifiedCapabilityRouter:
                             self.record_outcome(eid, ok)
                             if ok:
                                 return _done("REPAIRED", True, eid, r)
+                        elif eid == "swe.angelic_cegis_repo":
+                            from canonical.swe_kernel import angelic_cegis_repair_v1 as _ace
+                            r_ac = _ace.repair_repo_angelic_cegis(
+                                rp,
+                                str(task.get("test_file") or ""),
+                                failing_nodeid=task.get("failing_nodeid"),
+                                max_angelic_branches=int(task.get("max_angelic_branches", 14)),
+                                max_demand_candidates=int(task.get("max_demand_candidates", 48)),
+                                timeout_s=max(2, int(min(140.0, deadline - time.perf_counter()))),
+                                extra_test_files=task.get("extra_test_files"),
+                            )
+                            ok_ac = bool(isinstance(r_ac, Mapping) and (r_ac.get("repaired") or r_ac.get("solved") or r_ac.get("patched_files")))
+                            trace.append({"engine": eid, "repaired": ok_ac})
+                            self.record_outcome(eid, ok_ac)
+                            if ok_ac:
+                                return _done("REPAIRED", True, eid, r_ac)
+                        elif eid == "swe.guard_discriminator":
+                            from canonical.tools.the_same_guard_twice_is_the_discriminator_v1 import (
+                                refine_guard, fit_predicate, predicate_candidates,
+                            )
+                            gd_site = task.get("guard_site") or {}
+                            gd_execs = task.get("guard_executions") or ()
+                            gd_preds = predicate_candidates(gd_site, gd_execs) if gd_site and gd_execs else []
+                            gd_best = fit_predicate(gd_site, gd_execs, gd_preds) if gd_preds else None
+                            gd_refined = refine_guard(gd_site, str(gd_best)) if gd_best else None
+                            ok_gd = bool(gd_refined)
+                            trace.append({"engine": eid, "solved": ok_gd, "predicates": len(gd_preds)})
+                            self.record_outcome(eid, ok_gd)
+                            if ok_gd:
+                                return _done("RESOLVED", True, eid, {"refined_guard": gd_refined, "predicate": gd_best, "n_predicates": len(gd_preds)})
                         elif eid == "swe.fast_spine":
                             from pathlib import Path as _Pfs
 

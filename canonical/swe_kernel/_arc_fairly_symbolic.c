@@ -9346,6 +9346,1912 @@ static void try_wave7_bongard_object_physics(Task *T, const GridSet *base, doubl
     free(best_part);
 }
 
+/* ============================================================================
+ * Phase BI-1 (Wave 8): Pure C99 Object-Multigraph Exact Solvers + 6-Island
+ * Co-Evolutionary Loop (3..8 sequential edits, 2nd-order Markov program prior,
+ * online hindsight trace updates, ring migration, strict MDL lambda >= 1.25).
+ * Zero neural weights, zero -lm, zero eval peeking, std=c99.
+ * ============================================================================ */
+
+#define W8_MARKOV_BUCKETS 1024
+#define W8_MARKOV_MASK    (W8_MARKOV_BUCKETS - 1)
+#define W8_ISLANDS        6
+#define W8_POP            12
+#define W8_MAX_GENE       8
+#define W8_MAX_ATOMS      80
+
+static uint32_t g_w8_markov2[W8_MARKOV_BUCKETS];
+static int g_w8_markov2_init = 0;
+
+static inline uint32_t w8_m2_bucket(int p2, int p1, int cur) {
+    uint32_t h = (uint32_t)(p2 + 3) * 2654435761u;
+    h ^= (uint32_t)(p1 + 7) * 2246822519u;
+    h ^= (uint32_t)(cur + 11) * 3266489917u;
+    return (h ^ (h >> 16)) & W8_MARKOV_MASK;
+}
+
+static void w8_ensure_markov2(void) {
+    if (!g_w8_markov2_init) {
+        for (int i = 0; i < W8_MARKOV_BUCKETS; i++) g_w8_markov2[i] = 4u;
+        g_w8_markov2_init = 1;
+    }
+}
+
+void arc_fs_reset_markov2_prior(void) {
+    for (int i = 0; i < W8_MARKOV_BUCKETS; i++) g_w8_markov2[i] = 4u;
+    g_w8_markov2_init = 1;
+}
+
+static void w8_boost_trace(const uint8_t *gene, int glen, uint32_t delta, uint32_t *local_m2) {
+    for (int i = 0; i < glen; i++) {
+        int p2 = (i >= 2) ? (int)gene[i - 2] : -2;
+        int p1 = (i >= 1) ? (int)gene[i - 1] : -1;
+        uint32_t b = w8_m2_bucket(p2, p1, (int)gene[i]);
+        if (local_m2) {
+            uint32_t nv = local_m2[b] + delta;
+            local_m2[b] = nv > 2048u ? 2048u : nv;
+        } else {
+            uint32_t nv = g_w8_markov2[b] + delta;
+            g_w8_markov2[b] = nv > 2048u ? 2048u : nv;
+        }
+    }
+}
+
+/* W8-A: Contact/proximity color infection (4-adj or 8-adj, optional fixpoint, optional delete src) */
+static int w8_contact_infect_grid(const Grid *in, uint8_t bg, int conn8, int fixpt, int del_dot, uint8_t src_col, Grid *out) {
+    static const int dr8[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
+    static const int dc8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+    int nd = conn8 ? 8 : 4;
+    int h = in->h, w = in->w;
+    *out = *in;
+    ObjList ol;
+    extract_objects(in, bg, conn8 ? 1 : 0, &ol);
+    if (ol.n < 2) return 0;
+    uint8_t ocol[MAX_OBJS];
+    uint8_t is_src[MAX_OBJS];
+    int n_src = 0;
+    for (int i = 0; i < ol.n; i++) {
+        ocol[i] = ol.o[i].color;
+        if (src_col < 10) is_src[i] = (ol.o[i].color == src_col) ? 1 : 0;
+        else is_src[i] = (ol.o[i].area == 1 && ol.o[i].n_adj8 > 0) ? 1 : 0;
+        if (is_src[i]) n_src++;
+    }
+    if (n_src == 0) return 0;
+    int iters = fixpt ? ol.n : 1;
+    int any_chg = 0;
+    for (int it = 0; it < iters; it++) {
+        uint8_t next_c[MAX_OBJS];
+        uint8_t next_s[MAX_OBJS];
+        memcpy(next_c, ocol, (size_t)ol.n);
+        memcpy(next_s, is_src, (size_t)ol.n);
+        int chg = 0;
+        for (int i = 0; i < ol.n; i++) {
+            if (is_src[i]) continue;
+            const Obj *ob = &ol.o[i];
+            int hit_c = -1, conflict = 0;
+            for (int t = 0; t < ob->cell_len && !conflict; t++) {
+                int idx = ol.cells[ob->cell_off + t];
+                int r = idx / w, c = idx % w;
+                for (int d = 0; d < nd; d++) {
+                    int nr = r + dr8[d], nc = c + dc8[d];
+                    if (nr < 0 || nr >= h || nc < 0 || nc >= w) continue;
+                    int ow = ol.owner[nr * w + nc];
+                    if (ow >= 0 && ow != i && is_src[ow]) {
+                        int sc = (int)ocol[ow];
+                        if (hit_c == -1) hit_c = sc;
+                        else if (hit_c != sc) { conflict = 1; break; }
+                    }
+                }
+            }
+            if (hit_c >= 0 && !conflict && (uint8_t)hit_c != ocol[i]) {
+                next_c[i] = (uint8_t)hit_c;
+                if (fixpt) next_s[i] = 1;
+                chg = 1; any_chg = 1;
+            }
+        }
+        memcpy(ocol, next_c, (size_t)ol.n);
+        memcpy(is_src, next_s, (size_t)ol.n);
+        if (!chg) break;
+    }
+    if (!any_chg) return 0;
+    for (int i = 0; i < ol.n; i++) {
+        const Obj *ob = &ol.o[i];
+        int erase = (del_dot && ob->area == 1 && ((src_col < 10 && ob->color == src_col) || (src_col >= 10 && ob->n_adj8 > 0)));
+        uint8_t pc = erase ? bg : ocol[i];
+        for (int t = 0; t < ob->cell_len; t++) out->c[ol.cells[ob->cell_off + t]] = pc;
+    }
+    return 1;
+}
+
+/* W8-B: Congruent-shape (exact or D4) reference-to-target recolor */
+static int w8_shape_ref_recolor_grid(const Grid *in, uint8_t bg, int pmode, int use_d4, uint8_t neut_col, int del_ref, Grid *out) {
+    ObjList ol;
+    extract_objects(in, bg, pmode, &ol);
+    if (ol.n < 2) return 0;
+    *out = *in;
+    int chg = 0;
+    uint8_t used_ref[MAX_OBJS] = {0};
+    for (int i = 0; i < ol.n; i++) {
+        if (ol.o[i].color != neut_col) continue;
+        uint64_t hi = use_d4 ? ol.o[i].h_d4 : ol.o[i].h_exact;
+        int rc = -1, conflict = 0, rid = -1;
+        for (int j = 0; j < ol.n; j++) {
+            if (i == j || ol.o[j].color == neut_col) continue;
+            if (ol.o[j].area != ol.o[i].area) continue;
+            uint64_t hj = use_d4 ? ol.o[j].h_d4 : ol.o[j].h_exact;
+            if (hi == hj) {
+                if (rc == -1) { rc = ol.o[j].color; rid = j; }
+                else if (rc != ol.o[j].color) { conflict = 1; break; }
+            }
+        }
+        if (rc >= 0 && !conflict) {
+            for (int t = 0; t < ol.o[i].cell_len; t++) out->c[ol.cells[ol.o[i].cell_off + t]] = (uint8_t)rc;
+            if (rid >= 0) used_ref[rid] = 1;
+            chg = 1;
+        }
+    }
+    if (chg && del_ref) {
+        for (int j = 0; j < ol.n; j++) {
+            if (!used_ref[j]) continue;
+            for (int t = 0; t < ol.o[j].cell_len; t++) out->c[ol.cells[ol.o[j].cell_off + t]] = bg;
+        }
+    }
+    return chg;
+}
+
+/* W8-C: Container <-> interior color inheritance (mode 0: interior gets frame col, 1: frame gets interior col, 2: fill frame cavity with frame col) */
+static int w8_container_inherit_grid(const Grid *in, uint8_t bg, int mode, Grid *out) {
+    ObjList ol;
+    extract_objects(in, bg, 0, &ol);
+    if (ol.n < 1) return 0;
+    *out = *in;
+    int chg = 0;
+    if (mode == 2) {
+        int w = in->w;
+        for (int i = 0; i < ol.n; i++) {
+            const Obj *ob = &ol.o[i];
+            if (ob->n_holes <= 0) continue;
+            for (int r = ob->r0; r <= ob->r1; r++) {
+                for (int c = ob->c0; c <= ob->c1; c++) {
+                    if (ol.mask_cav[r * w + c] && in->c[r * w + c] == bg) {
+                        out->c[r * w + c] = ob->color;
+                        chg = 1;
+                    }
+                }
+            }
+        }
+        return chg;
+    }
+    for (int i = 0; i < ol.n; i++) {
+        int par = ol.o[i].contained_by;
+        if (par < 0 || par >= ol.n) continue;
+        if (mode == 0 && ol.o[i].color != ol.o[par].color) {
+            for (int t = 0; t < ol.o[i].cell_len; t++) out->c[ol.cells[ol.o[i].cell_off + t]] = ol.o[par].color;
+            chg = 1;
+        } else if (mode == 1 && ol.o[par].color != ol.o[i].color) {
+            /* Only if unique interior color */
+            int ok = 1;
+            for (int j = 0; j < ol.n; j++) {
+                if (ol.o[j].contained_by == par && ol.o[j].color != ol.o[i].color) { ok = 0; break; }
+            }
+            if (ok) {
+                for (int t = 0; t < ol.o[par].cell_len; t++) out->c[ol.cells[ol.o[par].cell_off + t]] = ol.o[i].color;
+                chg = 1;
+            }
+        }
+    }
+    return chg;
+}
+
+/* W8-D: Orthogonal BFS shortest-path connector around obstacles between unique same-color endpoint pairs */
+static int w8_bfs_connect_grid(const Grid *in, uint8_t bg, uint8_t target_col, uint8_t paint_col, Grid *out) {
+    static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+    int h = in->h, w = in->w, n = h * w;
+    *out = *in;
+    int chg = 0;
+    int c_start = (target_col < 10) ? target_col : 0;
+    int c_end = (target_col < 10) ? target_col : 9;
+    int16_t q[MAX_CELLS], par[MAX_CELLS];
+    for (int col = c_start; col <= c_end; col++) {
+        if ((uint8_t)col == bg) continue;
+        int pts[4], np = 0;
+        for (int k = 0; k < n && np < 3; k++) if (in->c[k] == (uint8_t)col) pts[np++] = k;
+        if (np != 2) continue;
+        int s = pts[0], t = pts[1];
+        for (int k = 0; k < n; k++) par[k] = -2;
+        int qh = 0, qt = 0;
+        par[s] = -1; q[qt++] = (int16_t)s;
+        int found = 0;
+        while (qh < qt) {
+            int cur = q[qh++];
+            if (cur == t) { found = 1; break; }
+            int r = cur / w, c = cur % w;
+            for (int d = 0; d < 4; d++) {
+                int nr = r + dr4[d], nc = c + dc4[d];
+                if (nr < 0 || nr >= h || nc < 0 || nc >= w) continue;
+                int ni = nr * w + nc;
+                if (par[ni] != -2) continue;
+                if (ni == t || in->c[ni] == bg) {
+                    par[ni] = (int16_t)cur;
+                    q[qt++] = (int16_t)ni;
+                }
+            }
+        }
+        if (found) {
+            uint8_t pc = (paint_col < 10) ? paint_col : (uint8_t)col;
+            int cur = par[t];
+            while (cur >= 0 && cur != s) {
+                out->c[cur] = pc;
+                chg = 1;
+                cur = par[cur];
+            }
+        }
+    }
+    return chg;
+}
+
+/* W8-E: Reflect foreground across full H or V single-color divider bar (copy or move) */
+static int w8_reflect_bar_grid(const Grid *in, uint8_t bg, int move_only, uint8_t recolor, Grid *out) {
+    int h = in->h, w = in->w;
+    *out = *in;
+    /* Find unique full-row or full-col uniform non-bg bar */
+    int bar_r = -1, n_br = 0, bar_c = -1, n_bc = 0;
+    for (int r = 0; r < h; r++) {
+        uint8_t v = g_at(in, r, 0);
+        if (v == bg) continue;
+        int ok = 1;
+        for (int c = 1; c < w; c++) if (g_at(in, r, c) != v) { ok = 0; break; }
+        if (ok) { bar_r = r; n_br++; }
+    }
+    for (int c = 0; c < w; c++) {
+        uint8_t v = g_at(in, 0, c);
+        if (v == bg) continue;
+        int ok = 1;
+        for (int r = 1; r < h; r++) if (g_at(in, r, c) != v) { ok = 0; break; }
+        if (ok) { bar_c = c; n_bc++; }
+    }
+    int chg = 0;
+    if (n_br == 1 && n_bc == 0) {
+        if (move_only) {
+            for (int r = 0; r < h; r++) if (r != bar_r) for (int c = 0; c < w; c++) g_set(out, r, c, bg);
+        }
+        for (int r = 0; r < h; r++) {
+            if (r == bar_r) continue;
+            int mr = 2 * bar_r - r;
+            if (mr < 0 || mr >= h) continue;
+            for (int c = 0; c < w; c++) {
+                uint8_t v = g_at(in, r, c);
+                if (v != bg && (move_only || g_at(out, mr, c) == bg)) {
+                    g_set(out, mr, c, recolor < 10 ? recolor : v);
+                    chg = 1;
+                }
+            }
+        }
+        return chg;
+    }
+    if (n_bc == 1 && n_br == 0) {
+        if (move_only) {
+            for (int r = 0; r < h; r++) for (int c = 0; c < w; c++) if (c != bar_c) g_set(out, r, c, bg);
+        }
+        for (int c = 0; c < w; c++) {
+            if (c == bar_c) continue;
+            int mc = 2 * bar_c - c;
+            if (mc < 0 || mc >= w) continue;
+            for (int r = 0; r < h; r++) {
+                uint8_t v = g_at(in, r, c);
+                if (v != bg && (move_only || g_at(out, r, mc) == bg)) {
+                    g_set(out, r, mc, recolor < 10 ? recolor : v);
+                    chg = 1;
+                }
+            }
+        }
+        return chg;
+    }
+    return 0;
+}
+
+/* W8-F: Bouncing orthogonal ray from unique isolated 2-cell pointer or single pixel near edge */
+static int w8_framed_interior_crop(const Grid *in, uint8_t bg, int sel_mode, Grid *out) {
+    /* sel_mode: 0=largest hollow frame, 1=smallest hollow frame, 2=unique-color frame, 3=frame with most interior fg */
+    ObjList ol;
+    extract_objects(in, bg, 0, &ol);
+    int best = -1, best_val = (sel_mode == 1) ? 999999 : -1, ties = 0;
+    int cf[10] = {0};
+    for (int i = 0; i < ol.n; i++) if (ol.o[i].is_hollow_frame && ol.o[i].color < 10) cf[ol.o[i].color]++;
+    for (int i = 0; i < ol.n; i++) {
+        const Obj *ob = &ol.o[i];
+        if (!ob->is_hollow_frame || ob->bh < 3 || ob->bw < 3) continue;
+        int val = 0;
+        if (sel_mode == 0 || sel_mode == 1) val = (ob->bh - 2) * (ob->bw - 2);
+        else if (sel_mode == 2) { if (cf[ob->color] != 1) continue; val = 1; }
+        else {
+            for (int r = ob->r0 + 1; r < ob->r1; r++)
+                for (int c = ob->c0 + 1; c < ob->c1; c++)
+                    if (g_at(in, r, c) != bg) val++;
+        }
+        int better = (sel_mode == 1) ? (val < best_val) : (val > best_val);
+        if (best < 0 || better) { best = i; best_val = val; ties = 1; }
+        else if (val == best_val) ties++;
+    }
+    if (best < 0 || ties != 1) return 0;
+    const Obj *ob = &ol.o[best];
+    int oh = ob->bh - 2, ow = ob->bw - 2;
+    if (oh <= 0 || ow <= 0 || oh > MAX_DIM || ow > MAX_DIM) return 0;
+    out->h = oh; out->w = ow;
+    for (int r = 0; r < oh; r++)
+        for (int c = 0; c < ow; c++)
+            g_set(out, r, c, g_at(in, ob->r0 + 1 + r, ob->c0 + 1 + c));
+    return 1;
+}
+
+/* W8-G: Regular grid-divider supergrid summary / cell fill */
+static int w8_div_supergrid(const Grid *in, int mode, Grid *out) {
+    /* mode 0=downscale unique non-bg/non-div color per cell; 1=fill each cell with its unique non-bg color; 2=downscale binary has-fg */
+    int h = in->h, w = in->w;
+    for (int dc = 0; dc < 10; dc++) {
+        int rbars[MAX_DIM], nrb = 0, cbars[MAX_DIM], ncb = 0;
+        for (int r = 0; r < h; r++) {
+            int ok = 1;
+            for (int c = 0; c < w; c++) if (g_at(in, r, c) != (uint8_t)dc) { ok = 0; break; }
+            if (ok) rbars[nrb++] = r;
+        }
+        for (int c = 0; c < w; c++) {
+            int ok = 1;
+            for (int r = 0; r < h; r++) if (g_at(in, r, c) != (uint8_t)dc) { ok = 0; break; }
+            if (ok) cbars[ncb++] = c;
+        }
+        if (nrb == 0 && ncb == 0) continue;
+        int r0s[MAX_DIM], r1s[MAX_DIM], nr = 0;
+        int c0s[MAX_DIM], c1s[MAX_DIM], nc = 0;
+        int cur = 0;
+        for (int i = 0; i < nrb; i++) {
+            if (rbars[i] > cur) { r0s[nr] = cur; r1s[nr] = rbars[i] - 1; nr++; }
+            cur = rbars[i] + 1;
+        }
+        if (cur < h) { r0s[nr] = cur; r1s[nr] = h - 1; nr++; }
+        cur = 0;
+        for (int i = 0; i < ncb; i++) {
+            if (cbars[i] > cur) { c0s[nc] = cur; c1s[nc] = cbars[i] - 1; nc++; }
+            cur = cbars[i] + 1;
+        }
+        if (cur < w) { c0s[nc] = cur; c1s[nc] = w - 1; nc++; }
+        if (nr * nc < 2 || nr > MAX_DIM || nc > MAX_DIM) continue;
+        if (mode == 0 || mode == 2) {
+            if (nr == h && nc == w) continue;
+            uint8_t bg = g_bg(in, 0);
+            if (bg == (uint8_t)dc) bg = 0;
+            out->h = nr; out->w = nc;
+            int valid = 1;
+            for (int ri = 0; ri < nr && valid; ri++) {
+                for (int ci = 0; ci < nc; ci++) {
+                    int cnt[10] = {0}, best = -1, bc = 0, fg_n = 0;
+                    for (int r = r0s[ri]; r <= r1s[ri]; r++) {
+                        for (int c = c0s[ci]; c <= c1s[ci]; c++) {
+                            uint8_t v = g_at(in, r, c);
+                            if (v != bg && v != (uint8_t)dc) { cnt[v]++; fg_n++; }
+                        }
+                    }
+                    if (mode == 2) {
+                        g_set(out, ri, ci, fg_n > 0 ? 1 : 0);
+                    } else {
+                        for (int k = 0; k < 10; k++) if (cnt[k] > bc) { bc = cnt[k]; best = k; }
+                        g_set(out, ri, ci, best >= 0 ? (uint8_t)best : bg);
+                    }
+                }
+            }
+            if (valid) return 1;
+        } else {
+            uint8_t bg = g_bg(in, 0);
+            if (bg == (uint8_t)dc) bg = 0;
+            *out = *in;
+            int chg = 0;
+            for (int ri = 0; ri < nr; ri++) {
+                for (int ci = 0; ci < nc; ci++) {
+                    int seed = -1, multi = 0;
+                    for (int r = r0s[ri]; r <= r1s[ri]; r++) {
+                        for (int c = c0s[ci]; c <= c1s[ci]; c++) {
+                            uint8_t v = g_at(in, r, c);
+                            if (v != bg && v != (uint8_t)dc) {
+                                if (seed == -1) seed = v;
+                                else if (seed != v) multi = 1;
+                            }
+                        }
+                    }
+                    if (seed >= 0 && !multi) {
+                        for (int r = r0s[ri]; r <= r1s[ri]; r++)
+                            for (int c = c0s[ci]; c <= c1s[ci]; c++)
+                                if (g_at(out, r, c) == bg) { g_set(out, r, c, (uint8_t)seed); chg = 1; }
+                    }
+                }
+            }
+            if (chg) return 1;
+        }
+    }
+    return 0;
+}
+
+/* W8-H: Learned local relative stencil rewrite around a trigger color `tc` (strictly consistent
+ * across ALL train pairs, radius <= 3, >= 3 trigger instances across >= 2 pairs, explains 100% of diff!) */
+static void w8_try_trigger_stencil(Task *T, const GridSet *base, int base_cost, const char *pfx) {
+    if (!T->all_same_dim || T->n_tr < 2) return;
+    int R = 3, S = 7; /* 7x7 window centered at (3,3) */
+    for (int tc = 0; tc < 10; tc++) {
+        for (int bg_only = 0; bg_only <= 1; bg_only++) {
+            int8_t st[49];
+            for (int k = 0; k < 49; k++) st[k] = -2; /* -2=unseen, -1=keep unchanged, 0..9=paint */
+            int n_trig = 0, pairs_hit = 0, conflict = 0;
+            for (int pi = 0; pi < T->n_tr && !conflict; pi++) {
+                const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+                int h = gi->h, w = gi->w;
+                uint8_t bg = g_bg(gi, 0);
+                if (tc == (int)bg) { conflict = 1; break; }
+                int p_trig = 0;
+                for (int r = 0; r < h && !conflict; r++) {
+                    for (int c = 0; c < w && !conflict; c++) {
+                        if (g_at(gi, r, c) != (uint8_t)tc) continue;
+                        p_trig++; n_trig++;
+                        for (int dr = -R; dr <= R; dr++) {
+                            int rr = r + dr;
+                            if (rr < 0 || rr >= h) continue;
+                            for (int dc = -R; dc <= R; dc++) {
+                                int cc = c + dc;
+                                if (cc < 0 || cc >= w) continue;
+                                uint8_t iv = g_at(gi, rr, cc), ov = g_at(go, rr, cc);
+                                if (bg_only && iv != bg && !(dr == 0 && dc == 0)) continue;
+                                int8_t want = (ov == iv) ? -1 : (int8_t)ov;
+                                int sk = (dr + R) * S + (dc + R);
+                                if (st[sk] == -2) st[sk] = want;
+                                else if (st[sk] != want) { conflict = 1; break; }
+                            }
+                        }
+                    }
+                }
+                if (p_trig > 0) pairs_hit++;
+            }
+            if (conflict || n_trig < 3 || pairs_hit < 2) continue;
+            int n_paint = 0;
+            for (int k = 0; k < 49; k++) if (st[k] >= 0) n_paint++;
+            if (n_paint == 0 || n_paint > 18) continue;
+            /* Verify exact reconstruction on all train pairs */
+            GridSet gs; gs.valid = 1;
+            int exact = 1;
+            for (int pi = 0; pi < T->n_tr && exact; pi++) {
+                const Grid *gi = &base->tr[pi];
+                Grid *go = &gs.tr[pi];
+                *go = *gi;
+                uint8_t bg = g_bg(gi, 0);
+                for (int r = 0; r < gi->h; r++) {
+                    for (int c = 0; c < gi->w; c++) {
+                        if (g_at(gi, r, c) != (uint8_t)tc) continue;
+                        for (int dr = -R; dr <= R; dr++) {
+                            int rr = r + dr; if (rr < 0 || rr >= gi->h) continue;
+                            for (int dc = -R; dc <= R; dc++) {
+                                int cc = c + dc; if (cc < 0 || cc >= gi->w) continue;
+                                int8_t wv = st[(dr + R) * S + (dc + R)];
+                                if (wv < 0) continue;
+                                if (bg_only && g_at(gi, rr, cc) != bg && !(dr == 0 && dc == 0)) continue;
+                                g_set(go, rr, cc, (uint8_t)wv);
+                            }
+                        }
+                    }
+                }
+                if (!g_eq(go, &T->tr_out[pi])) exact = 0;
+            }
+            if (!exact) continue;
+            for (int pi = 0; pi < T->n_te; pi++) {
+                const Grid *gi = &base->te[pi];
+                Grid *go = &gs.te[pi];
+                *go = *gi;
+                uint8_t bg = g_bg(gi, 0);
+                for (int r = 0; r < gi->h; r++) {
+                    for (int c = 0; c < gi->w; c++) {
+                        if (g_at(gi, r, c) != (uint8_t)tc) continue;
+                        for (int dr = -R; dr <= R; dr++) {
+                            int rr = r + dr; if (rr < 0 || rr >= gi->h) continue;
+                            for (int dc = -R; dc <= R; dc++) {
+                                int cc = c + dc; if (cc < 0 || cc >= gi->w) continue;
+                                int8_t wv = st[(dr + R) * S + (dc + R)];
+                                if (wv < 0) continue;
+                                if (bg_only && g_at(gi, rr, cc) != bg && !(dr == 0 && dc == 0)) continue;
+                                g_set(go, rr, cc, (uint8_t)wv);
+                            }
+                        }
+                    }
+                }
+            }
+            char nm[NAME_STRIDE];
+            snprintf(nm, NAME_STRIDE, "%sw8_stencil(c%d,b%d,p%d)", pfx, tc, bg_only, n_paint);
+            /* Strict lambda >= 1.25 MDL cost */
+            int cost = base_cost + (int)((10 + n_paint) * 1.25);
+            check_and_record(T, &gs, cost, nm, 0, 0);
+        }
+    }
+}
+
+/* W8-J: Exact unique multi-color sprite broadcast to every single-cell marker (centered or anchor-aligned) */
+static int w8_sprite_stamp_grid(const Grid *in, uint8_t bg, int pmode, int align_mode, int del_src, uint8_t mcol, Grid *out) {
+    /* align_mode: 0=center, 1=top-left, 2=anchor-pixel of mcol inside sprite */
+    ObjList ol;
+    extract_objects(in, bg, pmode, &ol);
+    int sp = -1, n_big = 0;
+    for (int i = 0; i < ol.n; i++) {
+        if (ol.o[i].area >= 2 && (ol.o[i].n_colors >= 2 || ol.o[i].area >= 3)) { sp = i; n_big++; }
+    }
+    if (n_big != 1 || sp < 0) return 0;
+    const Obj *sb = &ol.o[sp];
+    int h = in->h, w = in->w;
+    int ar = (sb->r0 + sb->r1) / 2, ac = (sb->c0 + sb->c1) / 2;
+    if (align_mode == 1) { ar = sb->r0; ac = sb->c0; }
+    else if (align_mode == 2) {
+        int found = 0;
+        for (int t = 0; t < sb->cell_len; t++) {
+            int idx = ol.cells[sb->cell_off + t];
+            if (in->c[idx] == mcol) { ar = idx / w; ac = idx % w; found++; }
+        }
+        if (found != 1) return 0;
+    }
+    *out = *in;
+    if (del_src) {
+        for (int t = 0; t < sb->cell_len; t++) out->c[ol.cells[sb->cell_off + t]] = bg;
+    }
+    int stamped = 0;
+    for (int i = 0; i < ol.n; i++) {
+        if (i == sp || ol.o[i].area != 1) continue;
+        if (mcol < 10 && ol.o[i].color != mcol) continue;
+        int mr = ol.o[i].r0, mc = ol.o[i].c0;
+        for (int t = 0; t < sb->cell_len; t++) {
+            int idx = ol.cells[sb->cell_off + t];
+            int nr = mr + (idx / w - ar), nc = mc + (idx % w - ac);
+            if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
+                uint8_t v = in->c[idx];
+                if (mcol >= 10 && sb->n_colors == 1) v = ol.o[i].color;
+                g_set(out, nr, nc, v);
+            }
+        }
+        stamped++;
+    }
+    return stamped > 0;
+}
+
+/* W8-L: Learned exact per-object discrete property -> output color map (area, n_holes, bh, bw,
+ * is_square+sym, shape_hash_d4, perimeter) — ZERO unseen test keys! */
+static void w8_try_obj_prop_colormap(Task *T, const GridSet *base, int base_cost, const char *pfx) {
+    if (!T->all_same_dim || T->n_tr < 2) return;
+    ObjList tr_ol[MAX_PAIRS], te_ol[MAX_TEST];
+    for (int pmode = 0; pmode <= 4; pmode += (pmode == 1 ? 3 : 1)) {
+        /* pmode in {0 (4-mono), 1 (8-mono), 4 (cavities)} */
+        int bg_ok = 1;
+        for (int i = 0; i < T->n_tr; i++) {
+            extract_objects(&base->tr[i], g_bg(&base->tr[i], 0), pmode, &tr_ol[i]);
+            if (tr_ol[i].n == 0) bg_ok = 0;
+        }
+        if (!bg_ok) continue;
+        for (int i = 0; i < T->n_te; i++) {
+            extract_objects(&base->te[i], g_bg(&base->te[i], 0), pmode, &te_ol[i]);
+        }
+        for (int feat = 0; feat < 5; feat++) {
+            /* 0=area, 1=n_holes, 2=max(bh,bw), 3=n_adj4, 4=h_d4 */
+            uint64_t keys[64];
+            uint8_t vals[64];
+            int kcnt[64];
+            int nk = 0, bad = 0, chg_objs = 0;
+            for (int pi = 0; pi < T->n_tr && !bad; pi++) {
+                const ObjList *ol = &tr_ol[pi];
+                const Grid *go = &T->tr_out[pi];
+                const Grid *gi = &base->tr[pi];
+                /* Check no cell outside extracted objects changed */
+                int n = gi->h * gi->w;
+                for (int k = 0; k < n; k++) {
+                    if (ol->owner[k] < 0 && gi->c[k] != go->c[k]) { bad = 1; break; }
+                }
+                if (bad) break;
+                for (int oi = 0; oi < ol->n; oi++) {
+                    const Obj *ob = &ol->o[oi];
+                    uint8_t oc = go->c[ol->cells[ob->cell_off]];
+                    for (int t = 1; t < ob->cell_len; t++) {
+                        if (go->c[ol->cells[ob->cell_off + t]] != oc) { bad = 1; break; }
+                    }
+                    if (bad) break;
+                    if (oc != gi->c[ol->cells[ob->cell_off]]) chg_objs++;
+                    uint64_t fk = 0;
+                    if (feat == 0) fk = (uint64_t)ob->area;
+                    else if (feat == 1) fk = (uint64_t)ob->n_holes;
+                    else if (feat == 2) fk = (uint64_t)(ob->bh > ob->bw ? ob->bh : ob->bw);
+                    else if (feat == 3) fk = (uint64_t)ob->n_adj4;
+                    else fk = ob->h_d4;
+                    int pos = -1;
+                    for (int k = 0; k < nk; k++) if (keys[k] == fk) { pos = k; break; }
+                    if (pos < 0) {
+                        if (nk >= 12) { bad = 1; break; }
+                        keys[nk] = fk; vals[nk] = oc; kcnt[nk] = 1; nk++;
+                    } else {
+                        if (vals[pos] != oc) { bad = 1; break; }
+                        kcnt[pos]++;
+                    }
+                }
+            }
+            if (bad || chg_objs < 2 || nk < 2 || nk > 8) continue;
+            /* Anti-overfit: require average key support >= 1.5 and ZERO unseen test keys */
+            int tot_obs = 0, distinct_v = 0, vmask = 0;
+            for (int k = 0; k < nk; k++) { tot_obs += kcnt[k]; if (!(vmask & (1 << vals[k]))) { vmask |= (1 << vals[k]); distinct_v++; } }
+            if (tot_obs * 2 < nk * 3 || distinct_v < 2) continue;
+            GridSet gs; gs.valid = 1;
+            for (int pi = 0; pi < T->n_tr; pi++) gs.tr[pi] = T->tr_out[pi];
+            int te_ok = 1;
+            for (int pi = 0; pi < T->n_te && te_ok; pi++) {
+                const ObjList *ol = &te_ol[pi];
+                gs.te[pi] = base->te[pi];
+                for (int oi = 0; oi < ol->n; oi++) {
+                    const Obj *ob = &ol->o[oi];
+                    uint64_t fk = 0;
+                    if (feat == 0) fk = (uint64_t)ob->area;
+                    else if (feat == 1) fk = (uint64_t)ob->n_holes;
+                    else if (feat == 2) fk = (uint64_t)(ob->bh > ob->bw ? ob->bh : ob->bw);
+                    else if (feat == 3) fk = (uint64_t)ob->n_adj4;
+                    else fk = ob->h_d4;
+                    int pos = -1;
+                    for (int k = 0; k < nk; k++) if (keys[k] == fk) { pos = k; break; }
+                    if (pos < 0) { te_ok = 0; break; }
+                    for (int t = 0; t < ob->cell_len; t++) gs.te[pi].c[ol->cells[ob->cell_off + t]] = vals[pos];
+                }
+            }
+            if (!te_ok) continue;
+            char nm[NAME_STRIDE];
+            snprintf(nm, NAME_STRIDE, "%sw8_propcm(p%d,f%d,k%d)", pfx, pmode, feat, nk);
+            int cost = base_cost + (int)((8 + nk * 2) * 1.25);
+            check_and_record(T, &gs, cost, nm, 0, 0);
+        }
+    }
+}
+
+/* W8-I: Multi-objective fitness functions for the 6 islands */
+static int w8_island_fitness(const Task *T, const GridSet *gs, int glen, int island) {
+    int ham = score_gridset(T, gs);
+    if (island == 0) return ham;
+    if (island == 4) return ham + (int)(glen * 15); /* strict MDL lambda=1.25 parsimony */
+    int n_tr = T->n_tr > 0 ? T->n_tr : 1;
+    int acc = 0;
+    if (island == 1) {
+        /* Foreground binary mask Hamming (color-blind geometry island!) */
+        for (int i = 0; i < T->n_tr; i++) {
+            const Grid *p = &gs->tr[i], *t = &T->tr_out[i];
+            if (p->h != t->h || p->w != t->w) { acc += 900 + abs(p->h - t->h) * 20 + abs(p->w - t->w) * 20; continue; }
+            uint8_t pbg = g_bg(p, 0), tbg = g_bg(t, 0);
+            int n = p->h * p->w, mis = 0;
+            for (int k = 0; k < n; k++) if ((p->c[k] != pbg) != (t->c[k] != tbg)) mis++;
+            acc += (mis * 1000) / (n > 0 ? n : 1);
+        }
+        return acc / n_tr + glen * 6;
+    }
+    if (island == 2) {
+        /* Color histogram L1 + foreground count + bbox diff (translation-invariant island!) */
+        for (int i = 0; i < T->n_tr; i++) {
+            const Grid *p = &gs->tr[i], *t = &T->tr_out[i];
+            int cp[10] = {0}, ct[10] = {0};
+            int np = p->h * p->w, nt = t->h * t->w;
+            for (int k = 0; k < np; k++) cp[p->c[k]]++;
+            for (int k = 0; k < nt; k++) ct[t->c[k]]++;
+            int l1 = 0;
+            for (int c = 0; c < 10; c++) l1 += abs(cp[c] - ct[c]);
+            int dim_pen = abs(p->h - t->h) * 30 + abs(p->w - t->w) * 30;
+            acc += dim_pen + (l1 * 500) / (nt > 0 ? nt : 1);
+        }
+        return (acc / n_tr) + ham / 4 + glen * 5;
+    }
+    if (island == 3) {
+        /* Row & col non-bg projection L1 (alignment / gravity / reflection island!) */
+        for (int i = 0; i < T->n_tr; i++) {
+            const Grid *p = &gs->tr[i], *t = &T->tr_out[i];
+            if (p->h != t->h || p->w != t->w) { acc += 900 + abs(p->h - t->h) * 25 + abs(p->w - t->w) * 25; continue; }
+            uint8_t pbg = g_bg(p, 0), tbg = g_bg(t, 0);
+            int l1 = 0;
+            for (int r = 0; r < p->h; r++) {
+                int rp = 0, rt = 0;
+                for (int c = 0; c < p->w; c++) { if (g_at(p, r, c) != pbg) rp++; if (g_at(t, r, c) != tbg) rt++; }
+                l1 += abs(rp - rt);
+            }
+            for (int c = 0; c < p->w; c++) {
+                int cp = 0, ct = 0;
+                for (int r = 0; r < p->h; r++) { if (g_at(p, r, c) != pbg) cp++; if (g_at(t, r, c) != tbg) ct++; }
+                l1 += abs(cp - ct);
+            }
+            acc += (l1 * 400) / (p->h * p->w > 0 ? p->h * p->w : 1);
+        }
+        return (acc / n_tr) + ham / 3 + glen * 5;
+    }
+    /* Island 5: Novelty / multi-step explorer (favors 3..6 step chains with strong partial pair progress) */
+    int min_pair = 10000;
+    for (int i = 0; i < T->n_tr; i++) {
+        const Grid *p = &gs->tr[i], *t = &T->tr_out[i];
+        if (p->h != t->h || p->w != t->w) continue;
+        int n = p->h * p->w, mis = 0;
+        for (int k = 0; k < n; k++) if (p->c[k] != t->c[k]) mis++;
+        int sc = (mis * 1000) / (n > 0 ? n : 1);
+        if (sc < min_pair) min_pair = sc;
+    }
+    return (ham * 2 + (min_pair < 10000 ? min_pair : ham)) / 3 - (glen >= 3 && glen <= 6 ? 18 : 0);
+}
+
+typedef struct {
+    uint8_t kind; /* 0=base_unary, 1=bin_with_base, 2=w7_slide, 3=w7_magnet, 4=w7_local, 5=w7_ray,
+                     6=w7_connect, 7=w7_cavity, 8=w7_collinear, 9=w7_jigsaw, 10=w8_infect,
+                     11=w8_shape_ref, 12=w8_container, 13=w8_bfs, 14=w8_reflect_bar, 15=w8_divgrid */
+    int16_t a, b, c;
+} W8Atom;
+
+static int w8_apply_atom(const Task *T, const GridSet *base, const GridSet *in, const W8Atom *at, GridSet *out) {
+    if (at->kind == 0) return apply_unary_gs(T, in, out, at->a);
+    if (at->kind == 1) return T->all_same_dim ? apply_bin_gs(T, in, base, out, at->a) : 0;
+    out->valid = 1;
+    int any_chg = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        int lim = (pass == 0) ? T->n_tr : T->n_te;
+        for (int i = 0; i < lim; i++) {
+            const Grid *gi = (pass == 0) ? &in->tr[i] : &in->te[i];
+            Grid *go = (pass == 0) ? &out->tr[i] : &out->te[i];
+            uint8_t bg = g_bg(gi, 0);
+            int ok = 1;
+            if (at->kind == 2) {
+                ObjList ol; uint32_t m[MAX_OBJS] = {0};
+                extract_objects(gi, bg, 0, &ol);
+                w7_compute_pred_masks(&ol, m);
+                w7_rigid_slide_grid(gi, &ol, m, at->a, -1, at->b, at->c, go);
+            } else if (at->kind == 3) {
+                ObjList ol; uint32_t m[MAX_OBJS] = {0};
+                extract_objects(gi, bg, 0, &ol);
+                w7_compute_pred_masks(&ol, m);
+                w7_magnet_slide_grid(gi, &ol, m, at->a, -1, at->b, at->c, go);
+            } else if (at->kind == 4) {
+                ObjList ol; uint32_t m[MAX_OBJS] = {0};
+                extract_objects(gi, bg, 0, &ol);
+                w7_compute_pred_masks(&ol, m);
+                w7_local_obj_transform_grid(gi, &ol, m, at->a, -1, at->b, (uint8_t)at->c, go);
+            } else if (at->kind == 5) {
+                ObjList ol; extract_objects(gi, bg, 0, &ol);
+                w7_indicator_ray_grid(gi, &ol, at->a, at->b, go);
+            } else if (at->kind == 6) {
+                ObjList ol; extract_objects(gi, bg, 0, &ol);
+                w7_connect_objects_grid(gi, &ol, at->a, at->b, (uint8_t)at->c, go);
+            } else if (at->kind == 7) {
+                w7_seed_cavity_fill_grid(gi, bg, at->a, go);
+            } else if (at->kind == 8) {
+                w7_collinear_span_grid(gi, bg, at->a, at->b, (uint8_t)at->c, go);
+            } else if (at->kind == 9) {
+                w7_jigsaw_cavity_grid(gi, bg, at->a, go);
+            } else if (at->kind == 10) {
+                ok = w8_contact_infect_grid(gi, bg, at->a & 1, (at->a >> 1) & 1, at->b, (uint8_t)at->c, go);
+                if (!ok) { *go = *gi; ok = 1; }
+            } else if (at->kind == 11) {
+                ok = w8_shape_ref_recolor_grid(gi, bg, 0, at->a, (uint8_t)at->b, at->c, go);
+                if (!ok) { *go = *gi; ok = 1; }
+            } else if (at->kind == 12) {
+                ok = w8_container_inherit_grid(gi, bg, at->a, go);
+                if (!ok) { *go = *gi; ok = 1; }
+            } else if (at->kind == 13) {
+                ok = w8_bfs_connect_grid(gi, bg, (uint8_t)at->a, (uint8_t)at->b, go);
+                if (!ok) { *go = *gi; ok = 1; }
+            } else if (at->kind == 14) {
+                ok = w8_reflect_bar_grid(gi, bg, at->a, (uint8_t)at->b, go);
+                if (!ok) { *go = *gi; ok = 1; }
+            } else if (at->kind == 15) {
+                ok = w8_div_supergrid(gi, at->a, go);
+                if (!ok) return 0;
+            } else {
+                return 0;
+            }
+            if (!ok || !g_valid(go)) return 0;
+            if (pass == 0 && !g_eq(gi, go)) any_chg = 1;
+        }
+    }
+    return any_chg;
+}
+
+typedef struct {
+    GridSet gs;
+    uint64_t hash;
+    int fit;
+    int ham;
+    uint8_t gene[W8_MAX_GENE];
+    uint8_t glen;
+} W8Indiv;
+
+static void w8_pop_insert(W8Indiv *pop, int *cnt, int cap, const W8Indiv *cand) {
+    for (int i = 0; i < *cnt; i++) {
+        if (pop[i].hash == cand->hash) {
+            if (cand->glen < pop[i].glen || (cand->glen == pop[i].glen && cand->fit < pop[i].fit)) {
+                pop[i] = *cand;
+                while (i > 0 && pop[i].fit < pop[i - 1].fit) {
+                    W8Indiv tmp = pop[i]; pop[i] = pop[i - 1]; pop[i - 1] = tmp; i--;
+                }
+            }
+            return;
+        }
+    }
+    if (*cnt < cap || cand->fit < pop[*cnt - 1].fit) {
+        int pos = (*cnt < cap) ? (*cnt)++ : (cap - 1);
+        pop[pos] = *cand;
+        while (pos > 0 && pop[pos].fit < pop[pos - 1].fit) {
+            W8Indiv tmp = pop[pos]; pop[pos] = pop[pos - 1]; pop[pos - 1] = tmp; pos--;
+        }
+    }
+}
+
+static int w8_sample_op_markov2(int n_atoms, int p2, int p1, const uint32_t *local_m2, uint64_t *rng) {
+    uint32_t tot = 0;
+    uint32_t wts[W8_MAX_ATOMS];
+    for (int a = 0; a < n_atoms; a++) {
+        uint32_t b = w8_m2_bucket(p2, p1, a);
+        uint32_t w = g_w8_markov2[b] + local_m2[b];
+        if (a == p1) w = (w > 4u) ? (w / 4u) : 1u;
+        wts[a] = w;
+        tot += w;
+    }
+    if (tot == 0) return (int)(xorshift64_step(rng) % (uint64_t)n_atoms);
+    uint32_t pick = (uint32_t)(xorshift64_step(rng) % (uint64_t)tot);
+    uint32_t run = 0;
+    for (int a = 0; a < n_atoms; a++) {
+        run += wts[a];
+        if (pick < run) return a;
+    }
+    return n_atoms - 1;
+}
+
+/* Try fast deterministic multigraph solvers first (low MDL, high precision) */
+static void w8_run_exact_multigraph_solvers(Task *T, const GridSet *base, int base_cost, const char *pfx, double dl) {
+    if (now_ms() >= dl) return;
+    /* Find colors shared across training inputs and outputs */
+    int in_col_cnt[10] = {0}, new_col_cnt[10] = {0};
+    for (int i = 0; i < T->n_tr; i++) {
+        int si[10] = {0}, so[10] = {0};
+        for (int k = 0; k < base->tr[i].h * base->tr[i].w; k++) si[base->tr[i].c[k]] = 1;
+        for (int k = 0; k < T->tr_out[i].h * T->tr_out[i].w; k++) so[T->tr_out[i].c[k]] = 1;
+        for (int c = 0; c < 10; c++) { if (si[c]) in_col_cnt[c]++; if (so[c] && !si[c]) new_col_cnt[c]++; }
+    }
+    uint8_t top_new_col = 255;
+    for (int c = 0; c < 10; c++) if (new_col_cnt[c] == T->n_tr) { top_new_col = (uint8_t)c; break; }
+
+    /* Diff-dim solvers: framed interior crop & divider supergrid downscale */
+    if (!T->all_same_dim) {
+        for (int sm = 0; sm < 4 && T->n_sols == 0; sm++) {
+            GridSet gs; gs.valid = 1;
+            int ok = 1;
+            for (int i = 0; i < T->n_tr && ok; i++)
+                ok = w8_framed_interior_crop(&base->tr[i], g_bg(&base->tr[i], 0), sm, &gs.tr[i]);
+            for (int i = 0; i < T->n_te && ok; i++)
+                ok = w8_framed_interior_crop(&base->te[i], g_bg(&base->te[i], 0), sm, &gs.te[i]);
+            if (ok) {
+                char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%sw8_frame_crop(m%d)", pfx, sm);
+                check_and_record(T, &gs, base_cost + 9, nm, 1, 1);
+            }
+        }
+        for (int dm = 0; dm <= 2 && T->n_sols == 0; dm += 2) {
+            GridSet gs; gs.valid = 1;
+            int ok = 1;
+            for (int i = 0; i < T->n_tr && ok; i++) ok = w8_div_supergrid(&base->tr[i], dm, &gs.tr[i]);
+            for (int i = 0; i < T->n_te && ok; i++) ok = w8_div_supergrid(&base->te[i], dm, &gs.te[i]);
+            if (ok) {
+                char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%sw8_div_down(m%d)", pfx, dm);
+                check_and_record(T, &gs, base_cost + 9, nm, 1, 1);
+            }
+        }
+        return;
+    }
+
+    /* Same-dim exact multigraph solvers */
+    /* W8-A: Contact infection */
+    for (int conn8 = 0; conn8 <= 1 && T->n_sols == 0; conn8++) {
+        for (int fixpt = 0; fixpt <= 1 && T->n_sols == 0; fixpt++) {
+            for (int del_d = 0; del_d <= 1 && T->n_sols == 0; del_d++) {
+                /* Wildcard 1-cell marker OR each shared input color */
+                for (int sc = 10; sc >= 0 && T->n_sols == 0; sc--) {
+                    if (sc < 10 && in_col_cnt[sc] < T->n_tr) continue;
+                    GridSet gs; gs.valid = 1; int chg = 0;
+                    for (int i = 0; i < T->n_tr; i++)
+                        chg |= w8_contact_infect_grid(&base->tr[i], g_bg(&base->tr[i], 0), conn8, fixpt, del_d, (uint8_t)(sc == 10 ? 255 : sc), &gs.tr[i]);
+                    if (!chg) continue;
+                    for (int i = 0; i < T->n_te; i++)
+                        w8_contact_infect_grid(&base->te[i], g_bg(&base->te[i], 0), conn8, fixpt, del_d, (uint8_t)(sc == 10 ? 255 : sc), &gs.te[i]);
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "%sw8_infect(c%d,f%d,d%d,s%d)", pfx, conn8, fixpt, del_d, sc);
+                    check_and_record(T, &gs, base_cost + 10, nm, 0, 0);
+                }
+            }
+        }
+    }
+    if (T->n_sols > 0 || now_ms() >= dl) return;
+
+    /* W8-B: Congruent shape legend recolor */
+    for (int nc = 0; nc < 10 && T->n_sols == 0; nc++) {
+        if (in_col_cnt[nc] < T->n_tr) continue;
+        for (int ud4 = 0; ud4 <= 1 && T->n_sols == 0; ud4++) {
+            for (int dr = 0; dr <= 1 && T->n_sols == 0; dr++) {
+                GridSet gs; gs.valid = 1; int chg = 0;
+                for (int i = 0; i < T->n_tr; i++)
+                    chg |= w8_shape_ref_recolor_grid(&base->tr[i], g_bg(&base->tr[i], 0), 0, ud4, (uint8_t)nc, dr, &gs.tr[i]);
+                if (!chg) continue;
+                for (int i = 0; i < T->n_te; i++)
+                    w8_shape_ref_recolor_grid(&base->te[i], g_bg(&base->te[i], 0), 0, ud4, (uint8_t)nc, dr, &gs.te[i]);
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "%sw8_shaperef(c%d,d4_%d,dr%d)", pfx, nc, ud4, dr);
+                check_and_record(T, &gs, base_cost + 10, nm, 0, 0);
+            }
+        }
+    }
+    if (T->n_sols > 0 || now_ms() >= dl) return;
+
+    /* W8-C: Container <-> interior inheritance */
+    for (int m = 0; m <= 2 && T->n_sols == 0; m++) {
+        GridSet gs; gs.valid = 1; int chg = 0;
+        for (int i = 0; i < T->n_tr; i++) chg |= w8_container_inherit_grid(&base->tr[i], g_bg(&base->tr[i], 0), m, &gs.tr[i]);
+        if (!chg) continue;
+        for (int i = 0; i < T->n_te; i++) w8_container_inherit_grid(&base->te[i], g_bg(&base->te[i], 0), m, &gs.te[i]);
+        char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%sw8_contain(m%d)", pfx, m);
+        check_and_record(T, &gs, base_cost + 9, nm, 0, 0);
+    }
+
+    /* W8-D: Orthogonal BFS shortest-path connector */
+    for (int pi = 0; pi < 2 && T->n_sols == 0; pi++) {
+        uint8_t pc = (pi == 0) ? 255 : top_new_col;
+        if (pi == 1 && pc >= 10) continue;
+        GridSet gs; gs.valid = 1; int chg = 0;
+        for (int i = 0; i < T->n_tr; i++) chg |= w8_bfs_connect_grid(&base->tr[i], g_bg(&base->tr[i], 0), 255, pc, &gs.tr[i]);
+        if (!chg) continue;
+        for (int i = 0; i < T->n_te; i++) w8_bfs_connect_grid(&base->te[i], g_bg(&base->te[i], 0), 255, pc, &gs.te[i]);
+        char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%sw8_bfs(p%d)", pfx, (int)pc);
+        check_and_record(T, &gs, base_cost + 11, nm, 0, 0);
+    }
+
+    /* W8-E: Reflect across full divider bar */
+    for (int mv = 0; mv <= 1 && T->n_sols == 0; mv++) {
+        for (int ri = 0; ri < 2 && T->n_sols == 0; ri++) {
+            uint8_t rc = (ri == 0) ? 255 : top_new_col;
+            if (ri == 1 && rc >= 10) continue;
+            GridSet gs; gs.valid = 1; int chg = 0;
+            for (int i = 0; i < T->n_tr; i++) chg |= w8_reflect_bar_grid(&base->tr[i], g_bg(&base->tr[i], 0), mv, rc, &gs.tr[i]);
+            if (!chg) continue;
+            for (int i = 0; i < T->n_te; i++) w8_reflect_bar_grid(&base->te[i], g_bg(&base->te[i], 0), mv, rc, &gs.te[i]);
+            char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%sw8_refbar(m%d,r%d)", pfx, mv, (int)rc);
+            check_and_record(T, &gs, base_cost + 9, nm, 0, 0);
+        }
+    }
+
+    /* W8-G(mode 1): Fill uniform divider cells with their unique interior seed color */
+    if (T->n_sols == 0) {
+        GridSet gs; gs.valid = 1; int chg = 0;
+        for (int i = 0; i < T->n_tr; i++) chg |= w8_div_supergrid(&base->tr[i], 1, &gs.tr[i]);
+        if (chg) {
+            int ok_te = 1;
+            for (int i = 0; i < T->n_te; i++) if (!w8_div_supergrid(&base->te[i], 1, &gs.te[i])) gs.te[i] = base->te[i];
+            if (ok_te) {
+                char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%sw8_div_fill", pfx);
+                check_and_record(T, &gs, base_cost + 9, nm, 0, 0);
+            }
+        }
+    }
+
+    /* W8-J: Multi-color sprite broadcast to 1-cell markers */
+    for (int pm = 2; pm <= 3 && T->n_sols == 0; pm++) {
+        for (int am = 0; am <= 2 && T->n_sols == 0; am++) {
+            for (int ds = 0; ds <= 1 && T->n_sols == 0; ds++) {
+                int cmax = (am == 2) ? 9 : 10;
+                for (int mc = 10; mc >= 0 && T->n_sols == 0; mc--) {
+                    if (mc > cmax) continue;
+                    if (mc < 10 && in_col_cnt[mc] < T->n_tr) continue;
+                    GridSet gs; gs.valid = 1; int ok = 1;
+                    for (int i = 0; i < T->n_tr && ok; i++)
+                        ok = w8_sprite_stamp_grid(&base->tr[i], g_bg(&base->tr[i], 0), pm, am, ds, (uint8_t)(mc == 10 ? 255 : mc), &gs.tr[i]);
+                    if (!ok) continue;
+                    for (int i = 0; i < T->n_te; i++)
+                        if (!w8_sprite_stamp_grid(&base->te[i], g_bg(&base->te[i], 0), pm, am, ds, (uint8_t)(mc == 10 ? 255 : mc), &gs.te[i])) ok = 0;
+                    if (!ok) continue;
+                    char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%sw8_sprite(p%d,a%d,d%d,m%d)", pfx, pm, am, ds, mc);
+                    check_and_record(T, &gs, base_cost + 11, nm, 0, 0);
+                }
+            }
+        }
+    }
+
+    /* W8-H & W8-L: Learned exact trigger stencil + discrete object property colormap */
+    if (T->n_sols == 0 && now_ms() < dl) w8_try_trigger_stencil(T, base, base_cost, pfx);
+    if (T->n_sols == 0 && now_ms() < dl) w8_try_obj_prop_colormap(T, base, base_cost, pfx);
+}
+
+/* W8-P: Pure C99 Exact Relational Cellular Rule-List (0 weights, translation & scale invariant).
+ * Computes 32 relational + cardinal/diagonal ray + cavity + bbox + symmetry + object binary
+ * predicates per cell and 12 dynamic relational output colors (nearest/between/mode/mirror/const).
+ * Fits 1-rule or 2-rule (max 2- or 3-literal conjunction) exact pixel explainers across ALL train
+ * pairs (both 1-pass and fixpoint-iterated). Ultra-high precision because 2-3 bits explain hundreds
+ * of pixels simultaneously! */
+#define W8P_NFEAT 32
+#define W8P_NDYN  10 /* 0..9 const; 10=mode4, 11=mode8, 12=between_h, 13=between_v, 14=between_hv, 15=between_diag, 16=ray_maj, 17=mir_h, 18=mir_v, 19=rot180 */
+
+typedef struct {
+    uint32_t mask[MAX_CELLS];
+    uint8_t dyn[MAX_CELLS][W8P_NDYN];
+} W8PCellFeats;
+
+static void w8p_extract_cell_feats(const Grid *g, uint8_t bg, W8PCellFeats *cf) {
+    static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+    static const int drd[4] = {-1, -1, 1, 1}, dcd[4] = {-1, 1, -1, 1};
+    int h = g->h, w = g->w, n = h * w;
+    ObjList ol;
+    extract_objects(g, bg, 0, &ol);
+    uint32_t omask[MAX_OBJS] = {0};
+    w7_compute_pred_masks(&ol, omask);
+
+    uint8_t in_bbox[MAX_CELLS];
+    memset(in_bbox, 0, (size_t)n);
+    for (int i = 0; i < ol.n; i++) {
+        const Obj *ob = &ol.o[i];
+        if (ob->area <= 1) continue;
+        for (int r = ob->r0; r <= ob->r1; r++)
+            for (int c = ob->c0; c <= ob->c1; c++)
+                in_bbox[r * w + c] = 1;
+    }
+
+    int row_fg[MAX_DIM] = {0}, col_fg[MAX_DIM] = {0};
+    for (int r = 0; r < h; r++)
+        for (int c = 0; c < w; c++)
+            if (g->c[r * w + c] != bg) { row_fg[r]++; col_fg[c]++; }
+
+    for (int r = 0; r < h; r++) {
+        for (int c = 0; c < w; c++) {
+            int idx = r * w + c;
+            uint8_t cur = g->c[idx];
+            int c4 = 0, cd = 0, cs4 = 0;
+            int cnt4[10] = {0}, cnt8[10] = {0};
+            int n4b[4] = {0}, ndb[4] = {0};
+            for (int d = 0; d < 4; d++) {
+                int nr = r + dr4[d], nc = c + dc4[d];
+                if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
+                    uint8_t v = g->c[nr * w + nc];
+                    if (v != bg) { c4++; n4b[d] = 1; cnt4[v]++; cnt8[v]++; if (v == cur) cs4++; }
+                }
+                int xr = r + drd[d], xc = c + dcd[d];
+                if (xr >= 0 && xr < h && xc >= 0 && xc < w) {
+                    uint8_t v = g->c[xr * w + xc];
+                    if (v != bg) { cd++; ndb[d] = 1; cnt8[v]++; }
+                }
+            }
+            int c8 = c4 + cd;
+            int dcol4 = 0, dcol8 = 0, m4 = bg, b4 = 0, t4 = 0, m8 = bg, b8 = 0, t8 = 0;
+            for (int k = 0; k < 10; k++) {
+                if (cnt4[k] > 0) { dcol4++; if (cnt4[k] > b4) { b4 = cnt4[k]; m4 = k; t4 = 1; } else if (cnt4[k] == b4) t4++; }
+                if (cnt8[k] > 0) { dcol8++; if (cnt8[k] > b8) { b8 = cnt8[k]; m8 = k; t8 = 1; } else if (cnt8[k] == b8) t8++; }
+            }
+            if (t4 > 1) m4 = 255;
+            if (t8 > 1) m8 = 255;
+
+            /* Nearest visible fg color along 4 cardinal + 4 diagonal rays */
+            int rcol[4] = {-1, -1, -1, -1};
+            for (int d = 0; d < 4; d++) {
+                int rr = r + dr4[d], cc = c + dc4[d];
+                while (rr >= 0 && rr < h && cc >= 0 && cc < w) {
+                    uint8_t v = g->c[rr * w + cc];
+                    if (v != bg) { rcol[d] = v; break; }
+                    rr += dr4[d]; cc += dc4[d];
+                }
+            }
+            int dcol_r[4] = {-1, -1, -1, -1};
+            for (int d = 0; d < 4; d++) {
+                int rr = r + drd[d], cc = c + dcd[d];
+                while (rr >= 0 && rr < h && cc >= 0 && cc < w) {
+                    uint8_t v = g->c[rr * w + cc];
+                    if (v != bg) { dcol_r[d] = v; break; }
+                    rr += drd[d]; cc += dcd[d];
+                }
+            }
+            int bet_v_any = (rcol[0] >= 0 && rcol[1] >= 0);
+            int bet_h_any = (rcol[2] >= 0 && rcol[3] >= 0);
+            int bet_v_same = (bet_v_any && rcol[0] == rcol[1]);
+            int bet_h_same = (bet_h_any && rcol[2] == rcol[3]);
+            int bet_d1_same = (dcol_r[0] >= 0 && dcol_r[0] == dcol_r[3]);
+            int bet_d2_same = (dcol_r[1] >= 0 && dcol_r[1] == dcol_r[2]);
+            int bet_d_any = ((dcol_r[0] >= 0 && dcol_r[3] >= 0) || (dcol_r[1] >= 0 && dcol_r[2] >= 0));
+            int n_rays4 = (rcol[0] >= 0) + (rcol[1] >= 0) + (rcol[2] >= 0) + (rcol[3] >= 0);
+            int rcnt[10] = {0}, rmaj = 255, rb = 0, rt = 0;
+            for (int d = 0; d < 4; d++) if (rcol[d] >= 0) rcnt[rcol[d]]++;
+            for (int k = 0; k < 10; k++) {
+                if (rcnt[k] > rb) { rb = rcnt[k]; rmaj = k; rt = 1; }
+                else if (rcnt[k] == rb && rb > 0) rt++;
+            }
+            if (rt > 1 || rb == 0) rmaj = 255;
+
+            uint8_t mh = g->c[r * w + (w - 1 - c)];
+            uint8_t mv = g->c[(h - 1 - r) * w + c];
+            uint8_t mr = g->c[(h - 1 - r) * w + (w - 1 - c)];
+
+            int ow = ol.owner[idx];
+            uint32_t om = (ow >= 0) ? omask[ow] : 0u;
+
+            uint32_t fm = 0u;
+            if (c4 >= 1) fm |= (1u << 0);
+            if (c4 >= 2) fm |= (1u << 1);
+            if (c4 >= 3) fm |= (1u << 2);
+            if (c4 == 4) fm |= (1u << 3);
+            if (cd >= 1) fm |= (1u << 4);
+            if (cd >= 2) fm |= (1u << 5);
+            if (c8 >= 1) fm |= (1u << 6);
+            if (c8 >= 3) fm |= (1u << 7);
+            if (c8 >= 5) fm |= (1u << 8);
+            if (n4b[0] && n4b[1]) fm |= (1u << 9);   /* vertical pinch4 */
+            if (n4b[2] && n4b[3]) fm |= (1u << 10);  /* horizontal pinch4 */
+            if (ndb[0] && ndb[3]) fm |= (1u << 11);  /* diag1 pinch */
+            if (ndb[1] && ndb[2]) fm |= (1u << 12);  /* diag2 pinch */
+            if (bet_h_any) fm |= (1u << 13);
+            if (bet_v_any) fm |= (1u << 14);
+            if (bet_h_same) fm |= (1u << 15);
+            if (bet_v_same) fm |= (1u << 16);
+            if (bet_d1_same || bet_d2_same) fm |= (1u << 17);
+            if (bet_d_any) fm |= (1u << 18);
+            if (n_rays4 >= 3) fm |= (1u << 19);
+            if (rb >= 2 && rt == 1) fm |= (1u << 20);
+            if (ol.mask_cav[idx]) fm |= (1u << 21);
+            if (in_bbox[idx]) fm |= (1u << 22);
+            if (row_fg[r] > 0 && col_fg[c] > 0) fm |= (1u << 23);
+            if (dcol4 >= 2) fm |= (1u << 24);
+            if (dcol8 >= 2) fm |= (1u << 25);
+            if (r == 0 || r == h - 1 || c == 0 || c == w - 1) fm |= (1u << 26);
+            if (mh != bg) fm |= (1u << 27);
+            if (mv != bg) fm |= (1u << 28);
+            if (mr != bg) fm |= (1u << 29);
+            if (ow >= 0 && (om & (1u << 0))) fm |= (1u << 30); /* isolated 1-cell obj */
+            if (ow >= 0 && (om & (1u << 13))) fm |= (1u << 31); /* obj touches another obj */
+
+            cf->mask[idx] = fm;
+            cf->dyn[idx][0] = (uint8_t)(m4 < 10 ? m4 : 255);
+            cf->dyn[idx][1] = (uint8_t)(m8 < 10 ? m8 : 255);
+            cf->dyn[idx][2] = (uint8_t)(bet_h_same ? rcol[2] : 255);
+            cf->dyn[idx][3] = (uint8_t)(bet_v_same ? rcol[0] : 255);
+            cf->dyn[idx][4] = (uint8_t)(bet_h_same ? rcol[2] : (bet_v_same ? rcol[0] : 255));
+            cf->dyn[idx][5] = (uint8_t)(bet_d1_same ? dcol_r[0] : (bet_d2_same ? dcol_r[1] : 255));
+            cf->dyn[idx][6] = (uint8_t)(rmaj < 10 ? rmaj : 255);
+            cf->dyn[idx][7] = (uint8_t)(mh != bg ? mh : 255);
+            cf->dyn[idx][8] = (uint8_t)(mv != bg ? mv : 255);
+            cf->dyn[idx][9] = (uint8_t)(mr != bg ? mr : 255);
+        }
+    }
+}
+
+static inline uint8_t w8p_eval_color(const W8PCellFeats *cf, int idx, int cmode) {
+    if (cmode < 10) return (uint8_t)cmode;
+    return cf->dyn[idx][cmode - 10];
+}
+
+static inline int w8p_eval_lit(uint32_t m, int lit) {
+    if (lit < 0) return 1;
+    if (lit < 32) return (int)((m >> lit) & 1u);
+    return (int)(((m >> (lit - 32)) & 1u) == 0u);
+}
+
+static void w8_try_relational_cellular_rules(Task *T, const GridSet *base, double dl) {
+    if (!T->all_same_dim || T->n_tr < 2 || now_ms() >= dl) return;
+    /* Determine scope: only_bg_change (scope=0) or only_fg_change (scope=1) */
+    int chg_bg = 0, chg_fg = 0, tot_chg = 0;
+    for (int pi = 0; pi < T->n_tr; pi++) {
+        const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+        uint8_t bg = g_bg(gi, 0);
+        int n = gi->h * gi->w;
+        for (int k = 0; k < n; k++) {
+            if (gi->c[k] != go->c[k]) {
+                tot_chg++;
+                if (gi->c[k] == bg) chg_bg++;
+                else chg_fg++;
+            }
+        }
+    }
+    if (tot_chg == 0 || (chg_bg > 0 && chg_fg > 0)) return;
+    int scope_fg = (chg_fg > 0) ? 1 : 0;
+
+    W8PCellFeats *tr_cf = (W8PCellFeats *)calloc((size_t)T->n_tr, sizeof(W8PCellFeats));
+    if (!tr_cf) return;
+    for (int pi = 0; pi < T->n_tr; pi++)
+        w8p_extract_cell_feats(&base->tr[pi], g_bg(&base->tr[pi], 0), &tr_cf[pi]);
+
+    /* Collect positive (changed) & negative (unchanged in scope) masks */
+    int n_pos = 0, n_neg = 0;
+    uint32_t all_one = 0xFFFFFFFFu, all_zero = 0xFFFFFFFFu;
+    int col_ok[10 + W8P_NDYN];
+    for (int cm = 0; cm < 10 + W8P_NDYN; cm++) col_ok[cm] = 1;
+    for (int pi = 0; pi < T->n_tr; pi++) {
+        const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+        uint8_t bg = g_bg(gi, 0);
+        int n = gi->h * gi->w;
+        for (int k = 0; k < n; k++) {
+            int in_sc = scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg);
+            if (!in_sc) continue;
+            if (gi->c[k] != go->c[k]) {
+                n_pos++;
+                uint32_t m = tr_cf[pi].mask[k];
+                all_one &= m;
+                all_zero &= ~m;
+                for (int cm = 0; cm < 10 + W8P_NDYN; cm++) {
+                    if (col_ok[cm] && w8p_eval_color(&tr_cf[pi], k, cm) != go->c[k]) col_ok[cm] = 0;
+                }
+            } else {
+                n_neg++;
+            }
+        }
+    }
+    /* Find valid output color mode (prefer dynamic relational >= 10 over constant if tied) */
+    int valid_cm = -1;
+    for (int cm = 10; cm < 10 + W8P_NDYN; cm++) if (col_ok[cm]) { valid_cm = cm; break; }
+    if (valid_cm < 0) for (int cm = 0; cm < 10; cm++) if (col_ok[cm]) { valid_cm = cm; break; }
+
+    /* Try exact 1-literal, 2-literal, or 3-literal conjunction separating ALL pos from ALL neg! */
+    if (valid_cm >= 0 && n_pos >= 2 && n_neg >= 2) {
+        int cand_lits[64], nl = 0;
+        for (int b = 0; b < 32; b++) {
+            if ((all_one >> b) & 1u) cand_lits[nl++] = b;
+            if ((all_zero >> b) & 1u) cand_lits[nl++] = 32 + b;
+        }
+        int best_l1 = -1, best_l2 = -1, best_l3 = -1, found_k = 0;
+        /* Check 1-lit */
+        for (int i = 0; i < nl && !found_k; i++) {
+            int l1 = cand_lits[i], fp = 0;
+            for (int pi = 0; pi < T->n_tr && !fp; pi++) {
+                const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+                uint8_t bg = g_bg(gi, 0);
+                for (int k = 0; k < gi->h * gi->w; k++) {
+                    if ((scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg)) && gi->c[k] == go->c[k]) {
+                        if (w8p_eval_lit(tr_cf[pi].mask[k], l1)) { fp = 1; break; }
+                    }
+                }
+            }
+            if (!fp) { best_l1 = l1; found_k = 1; }
+        }
+        /* Check 2-lit (require n_pos >= 3 to prevent 2-pixel chance coincidence) */
+        for (int i = 0; i < nl && !found_k && n_pos >= 3 && now_ms() < dl; i++) {
+            for (int j = i + 1; j < nl && !found_k; j++) {
+                int l1 = cand_lits[i], l2 = cand_lits[j], fp = 0;
+                for (int pi = 0; pi < T->n_tr && !fp; pi++) {
+                    const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+                    uint8_t bg = g_bg(gi, 0);
+                    for (int k = 0; k < gi->h * gi->w; k++) {
+                        if ((scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg)) && gi->c[k] == go->c[k]) {
+                            uint32_t mm = tr_cf[pi].mask[k];
+                            if (w8p_eval_lit(mm, l1) && w8p_eval_lit(mm, l2)) { fp = 1; break; }
+                        }
+                    }
+                }
+                if (!fp) { best_l1 = l1; best_l2 = l2; found_k = 2; }
+            }
+        }
+        /* Check 3-lit (only when n_pos >= 4 and n_tr >= 3 to guarantee zero overfit!) */
+        if (!found_k && n_pos >= 4 && T->n_tr >= 3 && nl <= 24) {
+            for (int i = 0; i < nl && !found_k && now_ms() < dl; i++) {
+                for (int j = i + 1; j < nl && !found_k; j++) {
+                    for (int u = j + 1; u < nl && !found_k; u++) {
+                        int l1 = cand_lits[i], l2 = cand_lits[j], l3 = cand_lits[u], fp = 0;
+                        for (int pi = 0; pi < T->n_tr && !fp; pi++) {
+                            const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+                            uint8_t bg = g_bg(gi, 0);
+                            for (int k = 0; k < gi->h * gi->w; k++) {
+                                if ((scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg)) && gi->c[k] == go->c[k]) {
+                                    uint32_t mm = tr_cf[pi].mask[k];
+                                    if (w8p_eval_lit(mm, l1) && w8p_eval_lit(mm, l2) && w8p_eval_lit(mm, l3)) { fp = 1; break; }
+                                }
+                            }
+                        }
+                        if (!fp) { best_l1 = l1; best_l2 = l2; best_l3 = l3; found_k = 3; }
+                    }
+                }
+            }
+        }
+        if (found_k > 0) {
+            GridSet gs; gs.valid = 1;
+            int te_ok = 1;
+            for (int pi = 0; pi < T->n_tr; pi++) gs.tr[pi] = T->tr_out[pi];
+            W8PCellFeats *tcf = (W8PCellFeats *)calloc(1, sizeof(W8PCellFeats));
+            if (tcf) {
+                for (int pi = 0; pi < T->n_te && te_ok; pi++) {
+                    const Grid *gi = &base->te[pi];
+                    uint8_t bg = g_bg(gi, 0);
+                    w8p_extract_cell_feats(gi, bg, tcf);
+                    gs.te[pi] = *gi;
+                    for (int k = 0; k < gi->h * gi->w; k++) {
+                        if (!(scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg))) continue;
+                        uint32_t mm = tcf->mask[k];
+                        if (w8p_eval_lit(mm, best_l1) && w8p_eval_lit(mm, best_l2) && w8p_eval_lit(mm, best_l3)) {
+                            uint8_t pc = w8p_eval_color(tcf, k, valid_cm);
+                            if (pc >= 10) { te_ok = 0; break; }
+                            gs.te[pi].c[k] = pc;
+                        }
+                    }
+                }
+                free(tcf);
+            } else te_ok = 0;
+            if (te_ok) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "w8p_cell(s%d,c%d,k%d,%d_%d)", scope_fg, valid_cm, found_k, best_l1, best_l2);
+                int cost = (int)((8 + found_k * 3) * 1.25);
+                check_and_record(T, &gs, cost, nm, 0, 0);
+            }
+        }
+    }
+
+    /* Also try 1-literal & 2-literal DISJUNCTION (l1 || l2) with single color (e.g. between_h_same || between_v_same) */
+    if (T->n_sols == 0 && valid_cm >= 0 && n_pos >= 3 && n_neg >= 2 && now_ms() < dl) {
+        /* A literal `l` can be part of a sound disjunction iff it has ZERO false positives on ALL neg cells! */
+        int pure_lits[64], np = 0;
+        for (int l = 0; l < 64; l++) {
+            int fp = 0, tp = 0;
+            for (int pi = 0; pi < T->n_tr && !fp; pi++) {
+                const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+                uint8_t bg = g_bg(gi, 0);
+                for (int k = 0; k < gi->h * gi->w; k++) {
+                    if (!(scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg))) continue;
+                    if (w8p_eval_lit(tr_cf[pi].mask[k], l)) {
+                        if (gi->c[k] == go->c[k]) { fp = 1; break; }
+                        tp++;
+                    }
+                }
+            }
+            if (!fp && tp > 0) pure_lits[np++] = l;
+        }
+        int dl1 = -1, dl2 = -1;
+        for (int i = 0; i < np && dl1 < 0; i++) {
+            for (int j = i + 1; j < np && dl1 < 0; j++) {
+                int miss = 0;
+                for (int pi = 0; pi < T->n_tr && !miss; pi++) {
+                    const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+                    uint8_t bg = g_bg(gi, 0);
+                    for (int k = 0; k < gi->h * gi->w; k++) {
+                        if ((scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg)) && gi->c[k] != go->c[k]) {
+                            uint32_t mm = tr_cf[pi].mask[k];
+                            if (!w8p_eval_lit(mm, pure_lits[i]) && !w8p_eval_lit(mm, pure_lits[j])) { miss = 1; break; }
+                        }
+                    }
+                }
+                if (!miss) { dl1 = pure_lits[i]; dl2 = pure_lits[j]; }
+            }
+        }
+        if (dl1 >= 0) {
+            GridSet gs; gs.valid = 1; int te_ok = 1;
+            for (int pi = 0; pi < T->n_tr; pi++) gs.tr[pi] = T->tr_out[pi];
+            W8PCellFeats *tcf = (W8PCellFeats *)calloc(1, sizeof(W8PCellFeats));
+            if (tcf) {
+                for (int pi = 0; pi < T->n_te && te_ok; pi++) {
+                    const Grid *gi = &base->te[pi];
+                    uint8_t bg = g_bg(gi, 0);
+                    w8p_extract_cell_feats(gi, bg, tcf);
+                    gs.te[pi] = *gi;
+                    for (int k = 0; k < gi->h * gi->w; k++) {
+                        if (!(scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg))) continue;
+                        uint32_t mm = tcf->mask[k];
+                        if (w8p_eval_lit(mm, dl1) || w8p_eval_lit(mm, dl2)) {
+                            uint8_t pc = w8p_eval_color(tcf, k, valid_cm);
+                            if (pc >= 10) { te_ok = 0; break; }
+                            gs.te[pi].c[k] = pc;
+                        }
+                    }
+                }
+                free(tcf);
+            } else te_ok = 0;
+            if (te_ok) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "w8p_disj(s%d,c%d,%d|%d)", scope_fg, valid_cm, dl1, dl2);
+                check_and_record(T, &gs, (int)(14 * 1.25), nm, 0, 0);
+            }
+        }
+    }
+
+    /* Fixpoint-iterated pure cellular growth/shrink (1-lit rules with 0 FP on output, max 10 rounds!) */
+    if (T->n_sols == 0 && valid_cm >= 0 && n_pos >= 4 && T->n_tr >= 2 && now_ms() < dl) {
+        static const int growth_lits[12] = {0, 1, 2, 4, 5, 7, 9, 10, 15, 16, 17, 21};
+        W8PCellFeats *tmp_cf = (W8PCellFeats *)calloc(1, sizeof(W8PCellFeats));
+        if (tmp_cf) {
+            for (int li = 0; li < 12 && T->n_sols == 0 && now_ms() < dl; li++) {
+                int lit = growth_lits[li];
+                /* Check 0 FP on initial step */
+                int bad0 = 0, any0 = 0;
+                for (int pi = 0; pi < T->n_tr && !bad0; pi++) {
+                    const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+                    uint8_t bg = g_bg(gi, 0);
+                    for (int k = 0; k < gi->h * gi->w; k++) {
+                        if (!(scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg))) continue;
+                        if (w8p_eval_lit(tr_cf[pi].mask[k], lit)) {
+                            any0 = 1;
+                            if (go->c[k] == gi->c[k]) { bad0 = 1; break; }
+                        }
+                    }
+                }
+                if (bad0 || !any0) continue;
+                GridSet cur = *base;
+                int ok_all = 1;
+                for (int pi = 0; pi < T->n_tr && ok_all; pi++) {
+                    uint8_t bg = g_bg(&base->tr[pi], 0);
+                    for (int rd = 0; rd < 10; rd++) {
+                        w8p_extract_cell_feats(&cur.tr[pi], bg, tmp_cf);
+                        Grid nxt = cur.tr[pi];
+                        int chg = 0;
+                        for (int k = 0; k < nxt.h * nxt.w; k++) {
+                            if (!(scope_fg ? (cur.tr[pi].c[k] != bg) : (cur.tr[pi].c[k] == bg))) continue;
+                            if (w8p_eval_lit(tmp_cf->mask[k], lit)) {
+                                uint8_t pc = w8p_eval_color(tmp_cf, k, valid_cm);
+                                if (pc < 10 && pc != cur.tr[pi].c[k]) { nxt.c[k] = pc; chg = 1; }
+                            }
+                        }
+                        cur.tr[pi] = nxt;
+                        if (!chg) break;
+                    }
+                    if (!g_eq(&cur.tr[pi], &T->tr_out[pi])) ok_all = 0;
+                }
+                if (!ok_all) continue;
+                for (int pi = 0; pi < T->n_te; pi++) {
+                    uint8_t bg = g_bg(&base->te[pi], 0);
+                    for (int rd = 0; rd < 10; rd++) {
+                        w8p_extract_cell_feats(&cur.te[pi], bg, tmp_cf);
+                        Grid nxt = cur.te[pi];
+                        int chg = 0;
+                        for (int k = 0; k < nxt.h * nxt.w; k++) {
+                            if (!(scope_fg ? (cur.te[pi].c[k] != bg) : (cur.te[pi].c[k] == bg))) continue;
+                            if (w8p_eval_lit(tmp_cf->mask[k], lit)) {
+                                uint8_t pc = w8p_eval_color(tmp_cf, k, valid_cm);
+                                if (pc < 10 && pc != cur.te[pi].c[k]) { nxt.c[k] = pc; chg = 1; }
+                            }
+                        }
+                        cur.te[pi] = nxt;
+                        if (!chg) break;
+                    }
+                }
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "w8p_fix(s%d,c%d,l%d)", scope_fg, valid_cm, lit);
+                check_and_record(T, &cur, (int)(12 * 1.25), nm, 0, 0);
+            }
+            free(tmp_cf);
+        }
+    }
+
+    /* Multi-color independent 1-or-2-literal relational cell rules (2..3 added colors, zero overlap!) */
+    if (T->n_sols == 0 && valid_cm < 0 && T->n_tr >= 2 && now_ms() < dl) {
+        int oc_cnt[10] = {0}, ocs[10], n_oc = 0;
+        for (int pi = 0; pi < T->n_tr; pi++) {
+            const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+            uint8_t bg = g_bg(gi, 0);
+            for (int k = 0; k < gi->h * gi->w; k++) {
+                if ((scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg)) && gi->c[k] != go->c[k]) {
+                    uint8_t c = go->c[k];
+                    if (c < 10) { if (oc_cnt[c] == 0) ocs[n_oc++] = c; oc_cnt[c]++; }
+                }
+            }
+        }
+        if (n_oc >= 2 && n_oc <= 3) {
+            int rl1[3] = {-1, -1, -1}, rl2[3] = {-1, -1, -1}, all_ok = 1;
+            for (int oi = 0; oi < n_oc && all_ok && now_ms() < dl; oi++) {
+                int tc = ocs[oi];
+                if (oc_cnt[tc] < 3) { all_ok = 0; break; }
+                uint32_t ao = 0xFFFFFFFFu, az = 0xFFFFFFFFu;
+                for (int pi = 0; pi < T->n_tr; pi++) {
+                    const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+                    uint8_t bg = g_bg(gi, 0);
+                    for (int k = 0; k < gi->h * gi->w; k++) {
+                        if ((scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg)) && gi->c[k] != go->c[k] && go->c[k] == (uint8_t)tc) {
+                            ao &= tr_cf[pi].mask[k];
+                            az &= ~tr_cf[pi].mask[k];
+                        }
+                    }
+                }
+                int clits[64], ncl = 0;
+                for (int b = 0; b < 32; b++) {
+                    if ((ao >> b) & 1u) clits[ncl++] = b;
+                    if ((az >> b) & 1u) clits[ncl++] = 32 + b;
+                }
+                int got = 0;
+                for (int i = 0; i < ncl && !got; i++) {
+                    int l1 = clits[i], fp = 0;
+                    for (int pi = 0; pi < T->n_tr && !fp; pi++) {
+                        const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+                        uint8_t bg = g_bg(gi, 0);
+                        for (int k = 0; k < gi->h * gi->w; k++) {
+                            if (!(scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg))) continue;
+                            int is_pos = (gi->c[k] != go->c[k] && go->c[k] == (uint8_t)tc);
+                            if (!is_pos && w8p_eval_lit(tr_cf[pi].mask[k], l1)) { fp = 1; break; }
+                        }
+                    }
+                    if (!fp) { rl1[oi] = l1; rl2[oi] = -1; got = 1; }
+                }
+                for (int i = 0; i < ncl && !got && oc_cnt[tc] >= 4 && T->n_tr >= 3; i++) {
+                    for (int j = i + 1; j < ncl && !got; j++) {
+                        int l1 = clits[i], l2 = clits[j], fp = 0;
+                        for (int pi = 0; pi < T->n_tr && !fp; pi++) {
+                            const Grid *gi = &base->tr[pi], *go = &T->tr_out[pi];
+                            uint8_t bg = g_bg(gi, 0);
+                            for (int k = 0; k < gi->h * gi->w; k++) {
+                                if (!(scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg))) continue;
+                                int is_pos = (gi->c[k] != go->c[k] && go->c[k] == (uint8_t)tc);
+                                uint32_t mm = tr_cf[pi].mask[k];
+                                if (!is_pos && w8p_eval_lit(mm, l1) && w8p_eval_lit(mm, l2)) { fp = 1; break; }
+                            }
+                        }
+                        if (!fp) { rl1[oi] = l1; rl2[oi] = l2; got = 1; }
+                    }
+                }
+                if (!got) all_ok = 0;
+            }
+            if (all_ok) {
+                GridSet gs; gs.valid = 1; int te_ok = 1;
+                for (int pi = 0; pi < T->n_tr; pi++) gs.tr[pi] = T->tr_out[pi];
+                W8PCellFeats *tcf = (W8PCellFeats *)calloc(1, sizeof(W8PCellFeats));
+                if (tcf) {
+                    for (int pi = 0; pi < T->n_te && te_ok; pi++) {
+                        const Grid *gi = &base->te[pi];
+                        uint8_t bg = g_bg(gi, 0);
+                        w8p_extract_cell_feats(gi, bg, tcf);
+                        gs.te[pi] = *gi;
+                        for (int k = 0; k < gi->h * gi->w; k++) {
+                            if (!(scope_fg ? (gi->c[k] != bg) : (gi->c[k] == bg))) continue;
+                            uint32_t mm = tcf->mask[k];
+                            int hits = 0, hcol = -1;
+                            for (int oi = 0; oi < n_oc; oi++) {
+                                if (w8p_eval_lit(mm, rl1[oi]) && w8p_eval_lit(mm, rl2[oi])) { hits++; hcol = ocs[oi]; }
+                            }
+                            if (hits > 1) { te_ok = 0; break; }
+                            if (hits == 1) gs.te[pi].c[k] = (uint8_t)hcol;
+                        }
+                    }
+                    free(tcf);
+                } else te_ok = 0;
+                if (te_ok) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w8p_mc(s%d,n%d)", scope_fg, n_oc);
+                    check_and_record(T, &gs, (int)((10 + n_oc * 4) * 1.25), nm, 0, 0);
+                }
+            }
+        }
+    }
+    free(tr_cf);
+}
+
+/* W8-N: Floating-box multi-sprite panel algebra for const-output-size diff-dim tasks
+ * (extracts all isolated objects whose bbox == (oh, ow) even without full divider bars!) */
+static void w8_try_floating_panel_algebra(Task *T, const GridSet *base, double dl) {
+    if (T->all_same_dim || !T->all_out_same || T->n_tr < 2 || now_ms() >= dl) return;
+    int oh = T->out_h0, ow = T->out_w0;
+    if (oh < 2 || ow < 2 || oh > 15 || ow > 15) return;
+    for (int pm = 2; pm <= 3 && T->n_sols == 0; pm++) {
+        for (int rmode = 0; rmode < 5 && T->n_sols == 0; rmode++) {
+            /* 0=OR/overlay, 1=AND, 2=XOR, 3=majority, 4=unique odd-one-out */
+            GridSet gs; gs.valid = 1;
+            int ok_all = 1;
+            for (int pass = 0; pass < 2 && ok_all; pass++) {
+                int lim = (pass == 0) ? T->n_tr : T->n_te;
+                for (int pi = 0; pi < lim && ok_all; pi++) {
+                    const Grid *gi = (pass == 0) ? &base->tr[pi] : &base->te[pi];
+                    Grid *go = (pass == 0) ? &gs.tr[pi] : &gs.te[pi];
+                    uint8_t bg = g_bg(gi, 0);
+                    ObjList ol;
+                    extract_objects(gi, bg, pm, &ol);
+                    Grid boxes[16];
+                    int nb = 0;
+                    for (int oi = 0; oi < ol.n && nb < 16; oi++) {
+                        if (ol.o[oi].bh == oh && ol.o[oi].bw == ow) {
+                            boxes[nb].h = oh; boxes[nb].w = ow;
+                            for (int r = 0; r < oh; r++)
+                                for (int c = 0; c < ow; c++)
+                                    g_set(&boxes[nb], r, c, g_at(gi, ol.o[oi].r0 + r, ol.o[oi].c0 + c));
+                            nb++;
+                        }
+                    }
+                    if (nb < 2 || (rmode >= 3 && nb < 3)) { ok_all = 0; break; }
+                    g_fill(go, oh, ow, bg);
+                    if (rmode == 4) {
+                        int odd = -1, n_odd = 0;
+                        for (int a = 0; a < nb; a++) {
+                            int eq = 0;
+                            for (int b = 0; b < nb; b++) if (a != b && g_eq(&boxes[a], &boxes[b])) eq++;
+                            if (eq == 0) { odd = a; n_odd++; }
+                        }
+                        if (n_odd != 1) { ok_all = 0; break; }
+                        *go = boxes[odd];
+                    } else {
+                        for (int k = 0; k < oh * ow; k++) {
+                            int fg = 0, last_c = bg, cnt[10] = {0};
+                            for (int a = 0; a < nb; a++) {
+                                uint8_t v = boxes[a].c[k];
+                                cnt[v]++;
+                                if (v != bg) { fg++; last_c = v; }
+                            }
+                            if (rmode == 0) go->c[k] = (fg > 0) ? (uint8_t)last_c : bg;
+                            else if (rmode == 1) go->c[k] = (fg == nb) ? (uint8_t)last_c : bg;
+                            else if (rmode == 2) go->c[k] = ((fg & 1) == 1) ? (uint8_t)last_c : bg;
+                            else {
+                                int bc = 0, bv = bg;
+                                for (int c = 0; c < 10; c++) if (cnt[c] > bc) { bc = cnt[c]; bv = c; }
+                                go->c[k] = (uint8_t)bv;
+                            }
+                        }
+                    }
+                }
+            }
+            if (ok_all) {
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "w8n_fltpan(p%d,m%d)", pm, rmode);
+                check_and_record(T, &gs, 11, nm, 1, 0);
+            }
+        }
+    }
+}
+
+#ifdef __GNUC__
+__attribute__((noinline))
+#endif
+static void try_wave8_island_multigraph_ea(Task *T, const GridSet *base, double dl) {
+    if (now_ms() >= dl) return;
+    w8_ensure_markov2();
+
+    /* Phase 1: Exact deterministic object-multigraph + relational cellular + floating-panel solvers */
+    w8_run_exact_multigraph_solvers(T, base, 0, "", dl);
+    if (T->n_sols == 0 && now_ms() < dl) w8_try_relational_cellular_rules(T, base, dl);
+    if (T->n_sols == 0 && now_ms() < dl) w8_try_floating_panel_algebra(T, base, dl);
+    if (T->n_sols > 0 || now_ms() >= dl) return;
+
+    /* Build task-grounded W8Atom catalog combining object-multigraph ops + top GraphTM unary/binary ops */
+    W8Atom atoms[W8_MAX_ATOMS];
+    int na = 0;
+    int in_col_cnt[10] = {0}, new_col_cnt[10] = {0};
+    for (int i = 0; i < T->n_tr; i++) {
+        int si[10] = {0}, so[10] = {0};
+        for (int k = 0; k < base->tr[i].h * base->tr[i].w; k++) si[base->tr[i].c[k]] = 1;
+        for (int k = 0; k < T->tr_out[i].h * T->tr_out[i].w; k++) so[T->tr_out[i].c[k]] = 1;
+        for (int c = 0; c < 10; c++) { if (si[c]) in_col_cnt[c]++; if (so[c] && !si[c]) new_col_cnt[c]++; }
+    }
+    uint8_t paint_c = 255;
+    for (int c = 1; c < 10; c++) if (new_col_cnt[c] > 0) { paint_c = (uint8_t)c; break; }
+    if (paint_c >= 10) for (int c = 1; c < 10; c++) if (in_col_cnt[c] == T->n_tr) { paint_c = (uint8_t)c; break; }
+    if (paint_c >= 10) paint_c = 1;
+
+    /* 1. Physics & multigraph object atoms */
+    for (int d = 0; d < 4 && na < W8_MAX_ATOMS; d++) atoms[na++] = (W8Atom){2, -1, (int16_t)d, 0}; /* rigid slide all */
+    for (int d = 0; d < 4 && na < W8_MAX_ATOMS; d++) atoms[na++] = (W8Atom){2, 0, (int16_t)d, 1};  /* slide dots w/ trail */
+    for (int sc = 0; sc <= 1 && na < W8_MAX_ATOMS; sc++) atoms[na++] = (W8Atom){3, -1, (int16_t)sc, 0}; /* magnet */
+    for (int sc = 0; sc <= 1 && na < W8_MAX_ATOMS; sc++) atoms[na++] = (W8Atom){3, 0, (int16_t)sc, 1};  /* magnet dots trail */
+    atoms[na++] = (W8Atom){4, -1, 5, 0};              /* fill_bbox */
+    atoms[na++] = (W8Atom){4, -1, 6, 0};              /* hollow4 */
+    atoms[na++] = (W8Atom){4, -1, 7, (int16_t)paint_c}; /* outline4 */
+    atoms[na++] = (W8Atom){4, -1, 8, (int16_t)paint_c}; /* outline8 */
+    atoms[na++] = (W8Atom){4, -1, 9, (int16_t)paint_c}; /* fill_holes */
+    atoms[na++] = (W8Atom){4, -1, 3, 0};              /* local flip_h */
+    atoms[na++] = (W8Atom){4, -1, 4, 0};              /* local flip_v */
+    atoms[na++] = (W8Atom){4, -1, 1, 0};              /* local rot180 */
+    atoms[na++] = (W8Atom){5, 0, 0, 0};               /* indicator ray */
+    atoms[na++] = (W8Atom){5, 1, 0, 0};               /* rev indicator ray */
+    atoms[na++] = (W8Atom){6, 0, 0, 255};             /* connect objects H/V */
+    atoms[na++] = (W8Atom){6, 1, 1, 255};             /* connect same-col */
+    atoms[na++] = (W8Atom){7, 0, 0, 0};               /* seed cavity fill */
+    atoms[na++] = (W8Atom){8, 3, 1, 255};             /* collinear H+V stop_obs */
+    atoms[na++] = (W8Atom){8, 3, 0, 255};             /* collinear H+V no-stop */
+    atoms[na++] = (W8Atom){8, 12, 1, 255};            /* collinear diag stop_obs */
+    atoms[na++] = (W8Atom){8, 15, 1, 255};            /* collinear 8-dir stop_obs */
+    atoms[na++] = (W8Atom){9, 0, 0, 0};               /* jigsaw exact */
+    atoms[na++] = (W8Atom){9, 1, 0, 0};               /* jigsaw d4 */
+    atoms[na++] = (W8Atom){10, 0, 0, 255};            /* contact infect 4-adj */
+    atoms[na++] = (W8Atom){10, 2, 0, 255};            /* contact infect 4-adj fixpt */
+    atoms[na++] = (W8Atom){10, 1, 1, 255};            /* contact infect 8-adj del dot */
+    atoms[na++] = (W8Atom){12, 0, 0, 0};              /* interior gets frame color */
+    atoms[na++] = (W8Atom){12, 1, 0, 0};              /* frame gets interior color */
+    atoms[na++] = (W8Atom){12, 2, 0, 0};              /* cavity gets frame color */
+    atoms[na++] = (W8Atom){13, 255, 255, 0};          /* BFS shortest path */
+    atoms[na++] = (W8Atom){14, 0, 255, 0};            /* reflect bar copy */
+    atoms[na++] = (W8Atom){14, 1, 255, 0};            /* reflect bar move */
+    if (T->all_same_dim) {
+        atoms[na++] = (W8Atom){15, 1, 0, 0};          /* divider cell fill */
+        for (int bid = 0; bid < NUM_BIN_OPS && na < W8_MAX_ATOMS; bid++)
+            atoms[na++] = (W8Atom){1, (int16_t)bid, 0, 0};
+    }
+    /* Per-shared-color rigid slide + shape ref recolor (up to 2 shared fg colors) */
+    int added_sc = 0;
+    uint8_t bg0 = g_bg(&base->tr[0], 0);
+    for (int c = 0; c < 10 && added_sc < 2 && na + 6 < W8_MAX_ATOMS; c++) {
+        if ((uint8_t)c == bg0 || in_col_cnt[c] < T->n_tr) continue;
+        atoms[na++] = (W8Atom){11, 0, (int16_t)c, 0};
+        atoms[na++] = (W8Atom){11, 1, (int16_t)c, 0};
+        atoms[na++] = (W8Atom){2, (int16_t)(64 + c), 1, 0}; /* color c slide down */
+        atoms[na++] = (W8Atom){2, (int16_t)(64 + c), 3, 0}; /* color c slide right */
+        atoms[na++] = (W8Atom){10, 2, 0, (int16_t)c};       /* infect from color c */
+        added_sc++;
+    }
+    /* Fill remaining slots with top GraphTM base unary ops */
+    int ord_u[NUM_BASE_OPS];
+    compute_graphtm_op_order(T, -1, ord_u);
+    for (int oi = 0; oi < NUM_BASE_OPS && na < W8_MAX_ATOMS; oi++) {
+        int op = ord_u[oi];
+        if (op == 0) continue;
+        atoms[na++] = (W8Atom){0, (int16_t)op, 0, 0};
+    }
+
+    /* Heap-allocate 6 islands + local hindsight Markov table + dedup table */
+    W8Indiv *isl = (W8Indiv *)calloc((size_t)(W8_ISLANDS * W8_POP), sizeof(W8Indiv));
+    uint32_t *local_m2 = (uint32_t *)calloc(W8_MARKOV_BUCKETS, sizeof(uint32_t));
+    uint64_t *seen = (uint64_t *)calloc(SEEN_HT_CAP, sizeof(uint64_t));
+    if (!isl || !local_m2 || !seen) { free(isl); free(local_m2); free(seen); return; }
+
+    int icnt[W8_ISLANDS] = {0};
+    uint64_t h0 = gs_hash_train(base, T->n_tr);
+    seen_ht_insert(seen, h0);
+    int base_ham = score_gridset(T, base);
+    uint64_t rng = h0 ^ 0x94d049bb133111ebULL;
+    if (rng == 0) rng = 0x123456789abcdefULL;
+
+    /* Seed all 6 islands with depth-1 atom applications that genuinely mutate the grid */
+    for (int ai = 0; ai < na && T->n_sols == 0 && now_ms() < dl; ai++) {
+        GridSet gs;
+        if (!w8_apply_atom(T, base, base, &atoms[ai], &gs)) continue;
+        uint64_t hv = gs_hash_train(&gs, T->n_tr);
+        if (!seen_ht_insert(seen, hv)) continue;
+        char nm[NAME_STRIDE];
+        snprintf(nm, NAME_STRIDE, "w8a%d(k%d,%d)", ai, atoms[ai].kind, atoms[ai].a);
+        int cost = (int)(12 * 1.25);
+        if (check_and_record(T, &gs, cost, nm, 1, 0)) {
+            uint8_t g1[1] = {(uint8_t)ai};
+            w8_boost_trace(g1, 1, 12u, NULL);
+            break;
+        }
+        int ham = score_gridset(T, &gs);
+        if (ham < base_ham) {
+            uint8_t g1[1] = {(uint8_t)ai};
+            w8_boost_trace(g1, 1, 6u, local_m2);
+        }
+        for (int k = 0; k < W8_ISLANDS; k++) {
+            W8Indiv ind;
+            ind.gs = gs; ind.hash = hv; ind.ham = ham;
+            ind.gene[0] = (uint8_t)ai; ind.glen = 1;
+            ind.fit = w8_island_fitness(T, &gs, 1, k);
+            w8_pop_insert(&isl[k * W8_POP], &icnt[k], W8_POP, &ind);
+        }
+    }
+
+    /* Co-evolutionary generations: extend/mutate/crossover/shrink chains up to len 8! */
+    int max_len_allowed = (T->n_tr >= 3) ? W8_MAX_GENE : 5;
+    double ea_dl = now_ms() + 170.0;
+    if (ea_dl > dl) ea_dl = dl;
+    for (int gen = 0; gen < 60 && T->n_sols == 0 && now_ms() < ea_dl; gen++) {
+        for (int k = 0; k < W8_ISLANDS && T->n_sols == 0 && now_ms() < ea_dl; k++) {
+            W8Indiv *pop = &isl[k * W8_POP];
+            int n_p = icnt[k];
+            if (n_p == 0) continue;
+            int trials = (k == 5) ? 14 : 11;
+            for (int tr = 0; tr < trials && T->n_sols == 0 && now_ms() < ea_dl; tr++) {
+                /* Tournament parent selection (bias toward top elites) */
+                int pa_i = (int)(xorshift64_step(&rng) % (uint64_t)n_p);
+                int pa_j = (int)(xorshift64_step(&rng) % (uint64_t)n_p);
+                if (pa_j < pa_i) pa_i = pa_j;
+                const W8Indiv *pa = &pop[pa_i];
+
+                uint8_t cg[W8_MAX_GENE];
+                int cl = 0;
+                GridSet cur_gs;
+                int fast_append = 0;
+                uint64_t rmode = xorshift64_step(&rng) % 10u;
+
+                if (rmode < 5u && pa->glen < max_len_allowed) {
+                    /* 2nd-order Markov-guided sequential append (1 or 2 steps, avoids re-running prefix!) */
+                    cl = pa->glen;
+                    memcpy(cg, pa->gene, (size_t)cl);
+                    int p2 = (cl >= 2) ? (int)cg[cl - 2] : -2;
+                    int p1 = (cl >= 1) ? (int)cg[cl - 1] : -1;
+                    int nxt_a = w8_sample_op_markov2(na, p2, p1, local_m2, &rng);
+                    if (p1 >= 0 && nxt_a == p1 && atoms[nxt_a].kind == 1) continue;
+                    if (!w8_apply_atom(T, base, &pa->gs, &atoms[nxt_a], &cur_gs)) continue;
+                    cg[cl++] = (uint8_t)nxt_a;
+                    if (rmode == 0u && cl < max_len_allowed) {
+                        int nxt_b = w8_sample_op_markov2(na, p1, nxt_a, local_m2, &rng);
+                        GridSet g2;
+                        if (!(nxt_b == nxt_a && atoms[nxt_b].kind == 1) && w8_apply_atom(T, base, &cur_gs, &atoms[nxt_b], &g2)) {
+                            cur_gs = g2;
+                            cg[cl++] = (uint8_t)nxt_b;
+                        }
+                    }
+                    fast_append = 1;
+                } else if (rmode < 8u && n_p >= 2) {
+                    /* 1-point gene crossover (intra- or cross-island) */
+                    int src_k = (rmode == 7u) ? ((k + 1 + (int)(xorshift64_step(&rng) % (W8_ISLANDS - 1))) % W8_ISLANDS) : k;
+                    if (icnt[src_k] == 0) src_k = k;
+                    const W8Indiv *pb = &isl[src_k * W8_POP + (int)(xorshift64_step(&rng) % (uint64_t)icnt[src_k])];
+                    int cut_a = 1 + (int)(xorshift64_step(&rng) % (uint64_t)pa->glen);
+                    int st_b = (int)(xorshift64_step(&rng) % (uint64_t)pb->glen);
+                    for (int u = 0; u < cut_a && cl < max_len_allowed; u++) cg[cl++] = pa->gene[u];
+                    for (int u = st_b; u < pb->glen && cl < max_len_allowed; u++) cg[cl++] = pb->gene[u];
+                } else if (rmode == 8u && pa->glen >= 1) {
+                    /* Markov-guided point mutation */
+                    cl = pa->glen;
+                    memcpy(cg, pa->gene, (size_t)cl);
+                    int mp = (int)(xorshift64_step(&rng) % (uint64_t)cl);
+                    int p2 = (mp >= 2) ? (int)cg[mp - 2] : -2;
+                    int p1 = (mp >= 1) ? (int)cg[mp - 1] : -1;
+                    cg[mp] = (uint8_t)w8_sample_op_markov2(na, p2, p1, local_m2, &rng);
+                } else if (pa->glen >= 3) {
+                    /* MDL deletion / shrink operator (Elon's law inside EA!) */
+                    int drop = (int)(xorshift64_step(&rng) % (uint64_t)pa->glen);
+                    for (int u = 0; u < pa->glen; u++) if (u != drop) cg[cl++] = pa->gene[u];
+                } else {
+                    continue;
+                }
+                if (cl <= 1) continue;
+                /* Reject degenerate duplicate binary-with-base combine inside short chains */
+                int deg = 0, n_bin_base = 0;
+                for (int u = 0; u < cl; u++) {
+                    if (atoms[cg[u]].kind == 1) {
+                        n_bin_base++;
+                        if (u > 0 && cg[u] == cg[u - 1]) { deg = 1; break; }
+                    }
+                }
+                if (deg || (cl <= 3 && n_bin_base >= 2)) continue;
+                if (!fast_append) {
+                    GridSet tmp = *base, nxt;
+                    int ok = 1;
+                    for (int u = 0; u < cl; u++) {
+                        if (!w8_apply_atom(T, base, &tmp, &atoms[cg[u]], &nxt)) { ok = 0; break; }
+                        tmp = nxt;
+                    }
+                    if (!ok) continue;
+                    cur_gs = tmp;
+                }
+                uint64_t hv = gs_hash_train(&cur_gs, T->n_tr);
+                if (!seen_ht_insert(seen, hv)) continue;
+
+                char nm[NAME_STRIDE];
+                snprintf(nm, NAME_STRIDE, "w8ea_i%d_l%d(%d_%d_%d)", k, cl, cg[0], cg[1], cl > 2 ? cg[2] : 0);
+                /* Strict MDL lambda >= 1.25 cost + conservative anti-overfit gate */
+                int mdl_cost = (int)((8 + cl * 6) * 1.25);
+                int allow_cm = (cl <= 3) ? 1 : 0;
+                if (check_and_record(T, &cur_gs, mdl_cost, nm, allow_cm, 0)) {
+                    w8_boost_trace(cg, cl, 16u, NULL);
+                    break;
+                }
+                int ham = score_gridset(T, &cur_gs);
+                int fit = w8_island_fitness(T, &cur_gs, cl, k);
+
+                /* Hindsight trace boost on strict improvement! */
+                if (fit < pa->fit || ham < pa->ham) {
+                    w8_boost_trace(cg, cl, (ham < pa->ham ? 8u : 4u), local_m2);
+                }
+
+                /* High-value mask-exact or near-miss finisher (strictly gated: zero unseen keys!) */
+                if (T->all_same_dim && cl <= 3 && ham <= 180) {
+                    char pfx[64];
+                    snprintf(pfx, 64, "w8i%dl%d|", k, cl);
+                    w8_try_obj_prop_colormap(T, &cur_gs, mdl_cost, pfx);
+                    if (T->n_sols > 0) { w8_boost_trace(cg, cl, 16u, NULL); break; }
+                }
+                if (fit < pop[n_p - 1].fit || n_p < W8_POP) {
+                    W8Indiv ni;
+                    ni.gs = cur_gs; ni.hash = hv; ni.fit = fit; ni.ham = ham;
+                    memcpy(ni.gene, cg, (size_t)cl); ni.glen = (uint8_t)cl;
+                    w8_pop_insert(pop, &icnt[k], W8_POP, &ni);
+                    n_p = icnt[k];
+                }
+            }
+        }
+        /* Ring migration every 2 generations: top-2 elites migrate i -> (i+1)%6 */
+        if ((gen & 1) == 1 && T->n_sols == 0) {
+            for (int k = 0; k < W8_ISLANDS; k++) {
+                int dst = (k + 1) % W8_ISLANDS;
+                int nmig = icnt[k] < 2 ? icnt[k] : 2;
+                for (int m = 0; m < nmig; m++) {
+                    W8Indiv mig = isl[k * W8_POP + m];
+                    mig.fit = w8_island_fitness(T, &mig.gs, mig.glen, dst);
+                    w8_pop_insert(&isl[dst * W8_POP], &icnt[dst], W8_POP, &mig);
+                }
+            }
+        }
+    }
+
+    /* Post-EA 2-stage composition on best Island-0 elite if still unsolved */
+    if (T->n_sols == 0 && icnt[0] > 0 && isl[0].ham < base_ham && isl[0].glen <= 4 && now_ms() < dl) {
+        char pfx[48];
+        snprintf(pfx, 48, "w8e0_l%d|", isl[0].glen);
+        w8_run_exact_multigraph_solvers(T, &isl[0].gs, (int)((8 + isl[0].glen * 6) * 1.25), pfx, dl);
+        if (T->n_sols == 0 && T->n_tr >= 3 && now_ms() < dl) {
+            w8_try_relational_cellular_rules(T, &isl[0].gs, dl);
+        }
+    }
+
+    free(seen);
+    free(local_m2);
+    free(isl);
+}
+
 int arc_fs_solve_task(
     int n_train,
     const int *tr_in_h, const int *tr_in_w, const uint8_t *tr_in_data,
@@ -9692,6 +11598,12 @@ int arc_fs_solve_task(
         double w7_dl = now_ms() + 140.0;
         if (w7_dl > T->deadline_ms) w7_dl = T->deadline_ms;
         try_wave7_bongard_object_physics(T, &base, w7_dl);
+    }
+
+    /* Stage 4 (Phase BI-1 / Wave 8): Exact Object-Multigraph + 6-Island Co-Evolution (3..8 edits,
+     * 2nd-order Markov prior, online hindsight traces, strict MDL lambda >= 1.25). */
+    if ((T->n_sols == 0 || (T->n_sols < 2 && T->sol_cost[0] > 18)) && now_ms() < T->deadline_ms) {
+        try_wave8_island_multigraph_ea(T, &base, T->deadline_ms);
     }
 
     int ns = T->n_sols;
