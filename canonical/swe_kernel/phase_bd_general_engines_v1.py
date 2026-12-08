@@ -1,0 +1,1162 @@
+"""Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).
+
+Houses 5 general, domain-spanning mechanisms wired into `UnifiedCapabilityRouter`:
+  1. `bd_reason_fol_universal`: Sound 3-valued 1st-order universal quantifier +
+     contrapositive + multi-hop Horn closure (strict `None` on unproved/contradictory).
+  2. `bd_synthesize_compositional_oe_adt`: Signature-only (name-blind!) recursive container
+     catamorphism OE + stateful class ADT method OE with factorized oracle search.
+  3. `bd_diagnose_cli_multi`: Multi-fault ordered CLI stderr diagnostic & repair planner.
+  4. `bd_fork_verify_batch`: `os.fork()` Copy-on-Write isolated candidate verifier with
+     strict per-candidate timeout and infinite-loop / `SystemExit` containment.
+  5. `bd_jit_resolve_abstained`: Abstention-triggered `JIT` knowledge resolver (offline
+     `inspect`/docstring/safe `--help`/`git log` sibling-fix mining; isolated-state
+     `jit_knowledge_v1` online when `allow_network=True`).
+"""
+from __future__ import annotations
+
+import ast
+import importlib
+import inspect
+import itertools
+import os
+import signal
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+
+# ---------------------------------------------------------------------------
+# 1. Sound 3-Valued 1st-Order Universal Quantifier & Contrapositive Reasoner
+# ---------------------------------------------------------------------------
+
+_DET_WORDS: Set[str] = {"a", "an", "the"}
+_PREP_LOC: Set[str] = {"in", "on", "at", "from", "for", "of", "to", "with", "within"}
+_MEM_VERBS: Set[str] = {
+    "work", "live", "belong", "sit", "serve", "study", "teach", "play",
+    "stay", "reside", "join", "operate", "train", "volunteer", "participate",
+}
+_GENERIC_GROUP_NOUNS: Set[str] = {
+    "person", "people", "member", "members", "employee", "employees", "worker",
+    "workers", "student", "students", "user", "users", "engineer", "engineers",
+    "staff", "resident", "residents", "citizen", "citizens", "player", "players",
+    "one", "individual", "individuals", "human", "humans",
+}
+_IRREG_VERB_LEMMA: Dict[str, str] = {
+    "has": "have", "does": "do", "goes": "go", "is": "be", "are": "be", "am": "be",
+    "flies": "fly", "tries": "try", "carries": "carry", "studies": "study",
+    "applies": "apply", "copies": "copy", "denies": "deny", "cries": "cry",
+    "watches": "watch", "teaches": "teach", "reaches": "reach", "catches": "catch",
+    "matches": "match", "fixes": "fix", "mixes": "mix", "boxes": "box",
+    "passes": "pass", "misses": "miss", "crosses": "cross", "pushes": "push",
+    "washes": "wash", "finishes": "finish", "uses": "use", "owns": "own",
+    "speaks": "speak", "knows": "know", "writes": "write", "reads": "read",
+    "likes": "like", "loves": "love", "hates": "hate", "eats": "eat",
+    "drinks": "drink", "drives": "drive", "holds": "hold", "wears": "wear",
+    "plays": "play", "works": "work", "lives": "live", "belongs": "belong",
+    "can": "can", "may": "may", "must": "must", "will": "will",
+}
+
+
+def _strip_punct(tok: str) -> str:
+    return tok.strip(".,;:!?\"'()[]{}")
+
+
+def _lemma_verb(w: str) -> str:
+    wl = w.lower()
+    if wl in _IRREG_VERB_LEMMA:
+        return _IRREG_VERB_LEMMA[wl]
+    if len(wl) > 4 and wl.endswith("ies"):
+        return wl[:-3] + "y"
+    if len(wl) > 4 and wl.endswith(("ches", "shes", "sses", "xes", "zes")):
+        return wl[:-2]
+    if len(wl) > 3 and wl.endswith("s") and not wl.endswith(("ss", "us", "is")):
+        return wl[:-1]
+    return wl
+
+
+def _lemma_noun_phrase(toks: Sequence[str]) -> str:
+    cleaned = [t.lower() for t in toks if t and t.lower() not in _DET_WORDS]
+    if not cleaned:
+        return ""
+    last = cleaned[-1]
+    if len(last) > 4 and last.endswith("ies"):
+        cleaned[-1] = last[:-3] + "y"
+    elif len(last) > 3 and last.endswith("s") and not last.endswith(("ss", "us", "is", "team", "class")):
+        cleaned[-1] = last[:-1]
+    return " ".join(cleaned)
+
+
+def _norm_vp(toks: Sequence[str]) -> str:
+    ts = [t.lower() for t in toks if t]
+    if not ts:
+        return ""
+    if ts[0] in ("can", "could", "will", "would", "must", "may", "should") and len(ts) >= 2:
+        ts = ts[1:]
+    head = _lemma_verb(ts[0])
+    rest = [t for t in ts[1:] if t not in _DET_WORDS]
+    if rest and len(rest[-1]) > 3 and rest[-1].endswith("s") and not rest[-1].endswith(("ss", "us", "is")):
+        rest[-1] = rest[-1][:-1]
+    return " ".join([head] + rest) if head else ""
+
+
+def _split_sentences_plain(text: str) -> List[str]:
+    out: List[str] = []
+    cur: List[str] = []
+    for ch in text:
+        if ch in ".!?\n;":
+            s = "".join(cur).strip()
+            if s:
+                out.append(s)
+            cur = []
+        else:
+            cur.append(ch)
+    s = "".join(cur).strip()
+    if s:
+        out.append(s)
+    return out
+
+
+def _toks_plain(sent: str) -> List[str]:
+    raw = sent.replace("'", " ' ").replace("\u2019", " ' ").split()
+    out: List[str] = []
+    i = 0
+    while i < len(raw):
+        w = _strip_punct(raw[i])
+        if not w:
+            i += 1
+            continue
+        if i + 2 < len(raw) and raw[i + 1] == "'" and _strip_punct(raw[i + 2]).lower() == "t":
+            wl = w.lower()
+            if wl == "doesn":
+                out.extend(["does", "not"])
+            elif wl == "don":
+                out.extend(["do", "not"])
+            elif wl == "isn":
+                out.extend(["is", "not"])
+            elif wl == "aren":
+                out.extend(["are", "not"])
+            elif wl == "can":
+                out.extend(["can", "not"])
+            elif wl == "won":
+                out.extend(["will", "not"])
+            elif wl == "hasn":
+                out.extend(["has", "not"])
+            else:
+                out.extend([w, "not"])
+            i += 3
+            continue
+        if w != "'":
+            out.append(w)
+        i += 1
+    return out
+
+
+def _split_group_and_vp(rest: Sequence[str]) -> Optional[Tuple[str, str]]:
+    """Split `<group-np> <verb-phrase>` after `in/on/at/from/of` inside a quantifier sentence.
+
+    Supports both:
+      - `the Berlin team speaks Japanese` -> (`grp:berlin team`, `vp:speak japanese`)
+      - `Zurich owns a bicycle` -> (`grp:zurich`, `vp:own bicycle`)
+      - `engineering is certified` -> (`grp:engineering`, `is:certified`)
+    """
+    n = len(rest)
+    if n < 2:
+        return None
+    # Strip optional leading articles for search, find first finite predicate pivot
+    lows = [t.lower() for t in rest]
+    for k in range(1, n):
+        wk = lows[k]
+        if wk in ("is", "are", "was", "were") and k + 1 < n:
+            grp = _lemma_noun_phrase(rest[:k])
+            if not grp:
+                continue
+            if lows[k + 1] == "not" and k + 2 < n:
+                return (f"grp:{grp}", f"NOT:is:{_lemma_noun_phrase(rest[k + 2:])}")
+            return (f"grp:{grp}", f"is:{_lemma_noun_phrase(rest[k + 1:])}")
+        if wk in ("does", "do", "can", "will", "must", "may") and k + 1 < n:
+            grp = _lemma_noun_phrase(rest[:k])
+            if not grp:
+                continue
+            if lows[k + 1] == "not" and k + 2 < n:
+                return (f"grp:{grp}", f"NOT:vp:{_norm_vp(rest[k + 2:])}")
+            if wk in ("can", "will", "must", "may"):
+                return (f"grp:{grp}", f"vp:{_norm_vp(rest[k + 1:])}")
+        if wk == "never" and k + 1 < n:
+            grp = _lemma_noun_phrase(rest[:k])
+            if grp:
+                return (f"grp:{grp}", f"NOT:vp:{_norm_vp(rest[k + 1:])}")
+        # Heuristic-free finite 3sg / known verb / lemma check (avoiding articles/preps/group nouns)
+        if wk in _IRREG_VERB_LEMMA and wk not in _DET_WORDS:
+            grp = _lemma_noun_phrase(rest[:k])
+            if grp:
+                return (f"grp:{grp}", f"vp:{_norm_vp(rest[k:])}")
+        if (
+            len(wk) >= 4
+            and wk.endswith("s")
+            and not wk.endswith(("ss", "us", "is"))
+            and wk not in _GENERIC_GROUP_NOUNS
+            and rest[k][0].islower()
+        ):
+            grp = _lemma_noun_phrase(rest[:k])
+            if grp:
+                return (f"grp:{grp}", f"vp:{_norm_vp(rest[k:])}")
+    # Fallback for plural bare verbs (`All engineers in Zurich own a bicycle`): split at first lowercase word after capitalized / noun
+    for k in range(1, n):
+        if lows[k] not in _DET_WORDS and lows[k] not in _PREP_LOC and lows[k] not in _GENERIC_GROUP_NOUNS:
+            if k == n - 1 or lows[k + 1] in _DET_WORDS or (k + 1 < n and lows[k] in _IRREG_VERB_LEMMA.values()):
+                grp = _lemma_noun_phrase(rest[:k])
+                if grp:
+                    return (f"grp:{grp}", f"vp:{_norm_vp(rest[k:])}")
+    return None
+
+
+def _parse_group_after_who(rest: Sequence[str]) -> Optional[Tuple[str, str]]:
+    """Handle `Everyone who works on the Berlin team speaks Japanese`."""
+    lows = [t.lower() for t in rest]
+    if len(lows) >= 4 and _lemma_verb(lows[0]) in _MEM_VERBS and lows[1] in _PREP_LOC:
+        return _split_group_and_vp(rest[2:])
+    if len(lows) >= 4 and lows[0] in ("is", "are") and lows[1] in _PREP_LOC:
+        return _split_group_and_vp(rest[2:])
+    if len(lows) >= 3:
+        # `Everyone who speaks French lives in Paris`
+        for k in range(2, len(lows)):
+            if lows[k] in ("is", "are", "does", "do", "can", "never") or (
+                lows[k] in _IRREG_VERB_LEMMA or (len(lows[k]) >= 4 and lows[k].endswith("s") and rest[k][0].islower())
+            ):
+                ant_vp = _norm_vp(rest[:k])
+                if lows[k] in ("is", "are") and k + 1 < len(lows):
+                    cons = f"is:{_lemma_noun_phrase(rest[k + 1:])}"
+                elif lows[k] in ("does", "do") and k + 2 < len(lows) and lows[k + 1] == "not":
+                    cons = f"NOT:vp:{_norm_vp(rest[k + 2:])}"
+                else:
+                    cons = f"vp:{_norm_vp(rest[k:])}"
+                if ant_vp and cons:
+                    return (f"vp:{ant_vp}", cons)
+    return None
+
+
+def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
+    """Sound 3-valued 1st-order reasoner for universal quantifiers & contrapositives.
+
+    Derives ground facts `pos[e]` and `neg[e]` by forward fixed-point closure over:
+      - `∀x (A(x) -> B(x))`  and its contrapositive `¬B(x) -> ¬A(x)`
+      - `∀x (A(x) -> ¬B(x))` and its symmetric form `B(x) -> ¬A(x)`
+    Never applies closed-world negation; returns `None` if unproved or contradictory.
+    """
+    if not context or not question:
+        return None
+    pos_facts: Dict[str, Set[str]] = {}
+    neg_facts: Dict[str, Set[str]] = {}
+    # Rules: (ant_pred, cons_pred, cons_sign: bool)  meaning ant -> cons (True) or ant -> !cons (False)
+    rules: List[Tuple[str, str, bool]] = []
+    # Conjunctive rules: (a1, a2, cons, sign) meaning (a1 ∧ a2) -> cons / !cons (+ sound contrapositives)
+    conj_rules: List[Tuple[str, str, str, bool]] = []
+
+    def _add_fact(ent: str, pred: str, sign: bool) -> None:
+        el = ent.lower().strip()
+        if not el or not pred:
+            return
+        if sign:
+            neg_facts.setdefault(el, set()).discard(pred)
+            pos_facts.setdefault(el, set()).add(pred)
+        else:
+            pos_facts.setdefault(el, set()).discard(pred)
+            neg_facts.setdefault(el, set()).add(pred)
+
+    def _add_rule(ant: str, cons_raw: str, outer_sign: bool) -> None:
+        if not ant or not cons_raw:
+            return
+        sign = outer_sign
+        cons = cons_raw
+        if cons.startswith("NOT:"):
+            cons = cons[4:]
+            sign = not sign
+        if ant and cons:
+            rules.append((ant, cons, sign))
+
+    for sent in _split_sentences_plain(context):
+        toks = _toks_plain(sent)
+        if len(toks) < 3:
+            continue
+        lows = [t.lower() for t in toks]
+        w0 = lows[0]
+
+        # Negative universal quantifiers: Nobody / No one / None / No <NP>
+        neg_quant_rest: Optional[Sequence[str]] = None
+        if w0 in ("nobody", "no-one", "none"):
+            neg_quant_rest = toks[1:]
+        elif w0 == "no" and len(toks) >= 4 and lows[1] == "one":
+            neg_quant_rest = toks[2:]
+        elif w0 == "not" and len(toks) >= 4 and lows[1] in ("everyone", "everybody"):
+            continue  # Existential negation `∃x ¬P(x)` does NOT license universal `∀x ¬P(x)`!
+        if neg_quant_rest is not None:
+            rl = [t.lower() for t in neg_quant_rest]
+            if rl and rl[0] == "who":
+                sp = _parse_group_after_who(neg_quant_rest[1:])
+                if sp:
+                    _add_rule(sp[0], sp[1], False)
+                continue
+            if rl and rl[0] in _PREP_LOC and len(rl) >= 3:
+                sp = _split_group_and_vp(neg_quant_rest[1:])
+                if sp:
+                    _add_rule(sp[0], sp[1], False)
+                continue
+
+        # Positive universal quantifiers: Everyone / Everybody / Anyone / Anybody
+        if w0 in ("everyone", "everybody", "anyone", "anybody"):
+            rest = toks[1:]
+            rl = [t.lower() for t in rest]
+            if rl and rl[0] == "who":
+                sp = _parse_group_after_who(rest[1:])
+                if sp:
+                    _add_rule(sp[0], sp[1], True)
+                continue
+            if rl and rl[0] in _PREP_LOC and len(rl) >= 3:
+                sp = _split_group_and_vp(rest[1:])
+                if sp:
+                    _add_rule(sp[0], sp[1], True)
+                continue
+
+        # `All/Every/Each/No <NP> [in/on/at <G>] <VP>`
+        if w0 in ("all", "every", "each", "no") and len(toks) >= 3:
+            sign_q = w0 != "no"
+            rest = toks[1:]
+            rl = [t.lower() for t in rest]
+            if rl[0] in _GENERIC_GROUP_NOUNS and len(rl) >= 4 and rl[1] in _PREP_LOC:
+                sp = _split_group_and_vp(rest[2:])
+                if sp:
+                    _add_rule(sp[0], sp[1], sign_q)
+                continue
+            if rl[0] in _GENERIC_GROUP_NOUNS and len(rl) >= 4 and rl[1] in ("who", "that", "which"):
+                sp = _parse_group_after_who(rest[2:])
+                if sp:
+                    _add_rule(sp[0], sp[1], sign_q)
+                continue
+            for rel_i in range(1, min(len(rl) - 2, 4)):
+                if rl[rel_i] in ("who", "that", "which"):
+                    sp = _parse_group_after_who(rest[rel_i + 1:])
+                    if sp:
+                        np_head = _lemma_noun_phrase(rest[:rel_i])
+                        c_raw = sp[1]
+                        c_sign = sign_q
+                        if c_raw.startswith("NOT:"):
+                            c_raw = c_raw[4:]
+                            c_sign = not c_sign
+                        if np_head and c_raw:
+                            conj_rules.append((f"is:{np_head}", sp[0], c_raw, c_sign))
+                    break
+            else:
+                sp = _split_group_and_vp(rest)
+                if sp:
+                    ant = sp[0]
+                    if ant.startswith("grp:"):
+                        _add_rule(f"is:{ant[4:]}", sp[1], sign_q)
+                        _add_rule(ant, sp[1], sign_q)
+            continue
+
+        # `Only <group> <VP>` => `∀x (VP(x) -> grp(x))` (strict direction!)
+        if w0 == "only" and len(toks) >= 4:
+            rest = toks[1:]
+            rl = [t.lower() for t in rest]
+            if rl[0] in _GENERIC_GROUP_NOUNS and len(rl) >= 4 and rl[1] in _PREP_LOC:
+                sp = _split_group_and_vp(rest[2:])
+                if sp:
+                    _add_rule(sp[1], sp[0], True)
+                continue
+            sp = _split_group_and_vp(rest)
+            if sp:
+                _add_rule(sp[1], sp[0], True)
+                if sp[0].startswith("grp:"):
+                    _add_rule(sp[1], f"is:{sp[0][4:]}", True)
+                continue
+
+        # Ground individual facts: `<Entity> <verb/copula> ...`
+        ent = toks[0]
+        if lows[0] in _DET_WORDS:
+            continue
+        if len(toks) >= 4 and lows[1] in ("is", "are", "was", "were"):
+            if lows[2] == "not":
+                if lows[3] in _PREP_LOC and len(toks) >= 5:
+                    _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[4:])}", False)
+                else:
+                    _add_fact(ent, f"is:{_lemma_noun_phrase(toks[3:])}", False)
+            elif lows[2] in _PREP_LOC:
+                _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[3:])}", True)
+            else:
+                # `Alice is a member of the Berlin team`
+                if len(toks) >= 6 and lows[2] in _DET_WORDS and lows[3] in _GENERIC_GROUP_NOUNS and lows[4] in _PREP_LOC:
+                    _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[5:])}", True)
+                else:
+                    np_s = _lemma_noun_phrase(toks[2:])
+                    _add_fact(ent, f"is:{np_s}", True)
+                    _add_fact(ent, f"grp:{np_s}", True)
+            continue
+        if len(toks) == 3 and lows[1] in ("is", "was"):
+            np_s = _lemma_noun_phrase(toks[2:])
+            _add_fact(ent, f"is:{np_s}", True)
+            _add_fact(ent, f"grp:{np_s}", True)
+            continue
+        if len(toks) >= 4 and lows[1] in ("does", "do", "can", "did") and lows[2] == "not":
+            if _lemma_verb(lows[3]) in _MEM_VERBS and len(toks) >= 6 and lows[4] in _PREP_LOC:
+                _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[5:])}", False)
+            else:
+                _add_fact(ent, f"vp:{_norm_vp(toks[3:])}", False)
+            continue
+        if len(toks) >= 3 and lows[1] == "never":
+            _add_fact(ent, f"vp:{_norm_vp(toks[2:])}", False)
+            continue
+        if len(toks) >= 4 and _lemma_verb(lows[1]) in _MEM_VERBS and lows[2] in _PREP_LOC:
+            _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[3:])}", True)
+            _add_fact(ent, f"vp:{_norm_vp(toks[1:])}", True)
+            continue
+        if len(toks) >= 3 and _lemma_verb(lows[1]) == "join":
+            _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[2:])}", True)
+            continue
+        if len(toks) >= 3:
+            _add_fact(ent, f"vp:{_norm_vp(toks[1:])}", True)
+
+    if not rules and not conj_rules:
+        return None
+
+    # Forward fixed-point closure (modus ponens + contrapositive + symmetric disjointness + conjunctive Horn)
+    all_ents = set(pos_facts.keys()) | set(neg_facts.keys())
+    derived_pos: Dict[str, Set[str]] = {e: set(pos_facts.get(e, ())) for e in all_ents}
+    derived_neg: Dict[str, Set[str]] = {e: set(neg_facts.get(e, ())) for e in all_ents}
+    changed = True
+    iters = 0
+    while changed and iters < 32:
+        changed = False
+        iters += 1
+        for e in all_ents:
+            ep = derived_pos[e]
+            en = derived_neg[e]
+            for ant, cons, sign in rules:
+                if sign:
+                    # A -> B  and  ¬B -> ¬A
+                    if ant in ep and cons not in ep:
+                        ep.add(cons)
+                        changed = True
+                    if cons in en and ant not in en:
+                        en.add(ant)
+                        changed = True
+                else:
+                    # A -> ¬B  and  B -> ¬A
+                    if ant in ep and cons not in en:
+                        en.add(cons)
+                        changed = True
+                    if cons in ep and ant not in en:
+                        en.add(ant)
+                        changed = True
+            for a1, a2, cons, sign in conj_rules:
+                if sign:
+                    if a1 in ep and a2 in ep and cons not in ep:
+                        ep.add(cons)
+                        changed = True
+                    if a1 in ep and cons in en and a2 not in en:
+                        en.add(a2)
+                        changed = True
+                    if a2 in ep and cons in en and a1 not in en:
+                        en.add(a1)
+                        changed = True
+                else:
+                    if a1 in ep and a2 in ep and cons not in en:
+                        en.add(cons)
+                        changed = True
+                    if a1 in ep and cons in ep and a2 not in en:
+                        en.add(a2)
+                        changed = True
+                    if a2 in ep and cons in ep and a1 not in en:
+                        en.add(a1)
+                        changed = True
+
+    # Parse yes/no question
+    qt = _toks_plain(question)
+    if len(qt) < 3:
+        return None
+    ql = [t.lower() for t in qt]
+    target_ent = ""
+    target_preds: List[str] = []
+    if ql[0] in ("does", "do", "can", "did") and len(qt) >= 3:
+        target_ent = ql[1]
+        if len(qt) >= 5 and _lemma_verb(ql[2]) in _MEM_VERBS and ql[3] in _PREP_LOC:
+            target_preds.append(f"grp:{_lemma_noun_phrase(qt[4:])}")
+        target_preds.append(f"vp:{_norm_vp(qt[2:])}")
+    elif ql[0] in ("is", "are", "was") and len(qt) >= 3:
+        target_ent = ql[1]
+        if ql[2] in _PREP_LOC and len(qt) >= 4:
+            target_preds.append(f"grp:{_lemma_noun_phrase(qt[3:])}")
+        elif len(qt) >= 6 and ql[2] in _DET_WORDS and ql[3] in _GENERIC_GROUP_NOUNS and ql[4] in _PREP_LOC:
+            target_preds.append(f"grp:{_lemma_noun_phrase(qt[5:])}")
+        else:
+            np_q = _lemma_noun_phrase(qt[2:])
+            target_preds.extend([f"is:{np_q}", f"grp:{np_q}"])
+    elif ql[0] == "has" and len(qt) >= 3:
+        target_ent = ql[1]
+        target_preds.append(f"vp:{_norm_vp(['have'] + qt[2:])}")
+    else:
+        return None
+
+    ep = derived_pos.get(target_ent, set())
+    en = derived_neg.get(target_ent, set())
+    is_t = any(p in ep for p in target_preds)
+    is_f = any(p in en for p in target_preds)
+    if is_t and is_f:
+        return None  # Contradiction -> fail closed!
+    if is_t:
+        return True
+    if is_f:
+        return False
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 2. Name-Blind Recursive Container Catamorphism & Stateful Class ADT OE
+# ---------------------------------------------------------------------------
+
+def _is_stub_body(stmts: Sequence[ast.stmt]) -> bool:
+    eff = list(stmts)
+    if eff and isinstance(eff[0], ast.Expr) and isinstance(eff[0].value, ast.Constant) and isinstance(eff[0].value.value, str):
+        eff = eff[1:]
+    if not eff:
+        return True
+    if len(eff) == 1:
+        s = eff[0]
+        if isinstance(s, ast.Pass):
+            return True
+        if isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and s.value.value is Ellipsis:
+            return True
+        if isinstance(s, ast.Raise):
+            return True
+        if isinstance(s, ast.Return) and (
+            s.value is None
+            or (isinstance(s.value, ast.Constant) and s.value.value in (None, 0, "", False))
+            or (isinstance(s.value, (ast.Dict, ast.List, ast.Tuple, ast.Set)) and not getattr(s.value, "elts", None) and not getattr(s.value, "keys", None))
+        ):
+            return True
+    return False
+
+
+def _gen_func_catamorphisms(fn: ast.FunctionDef) -> List[Tuple[str, str]]:
+    """Generate universal recursive/algebraic fold candidates strictly from signature (name-blind!)."""
+    fname = fn.name
+    args = [a.arg for a in fn.args.args]
+    if not args:
+        return []
+    sig_src = ast.unparse(fn.args)
+    header = f"def {fname}({sig_src}):\n"
+    p0 = args[0]
+    out: List[Tuple[str, str]] = []
+
+    if len(args) >= 3:
+        p1, p2 = args[1], args[2]
+        # General recursive mapping-to-flat-mapping catamorphism (with prefix + separator args)
+        out.append((
+            "cata_dict_flat_kv",
+            header
+            + f"    _out = {{}}\n"
+            + f"    for _k, _v in {p0}.items():\n"
+            + f"        _nk = f'{{{p1}}}{{{p2}}}{{_k}}' if {p1} else str(_k)\n"
+            + f"        if isinstance(_v, dict) and _v:\n"
+            + f"            _out.update({fname}(_v, _nk, {p2}))\n"
+            + f"        else:\n"
+            + f"            _out[_nk] = _v\n"
+            + f"    return _out\n",
+        ))
+        out.append((
+            "cata_dict_flat_kv_empty",
+            header
+            + f"    _out = {{}}\n"
+            + f"    for _k, _v in {p0}.items():\n"
+            + f"        _nk = f'{{{p1}}}{{{p2}}}{{_k}}' if {p1} else str(_k)\n"
+            + f"        if isinstance(_v, dict):\n"
+            + f"            _out.update({fname}(_v, _nk, {p2}))\n"
+            + f"        else:\n"
+            + f"            _out[_nk] = _v\n"
+            + f"    return _out\n",
+        ))
+        out.append((
+            "cata_dict_list_flat",
+            header
+            + f"    _out = {{}}\n"
+            + f"    if isinstance({p0}, dict):\n"
+            + f"        for _k, _v in {p0}.items():\n"
+            + f"            _nk = f'{{{p1}}}{{{p2}}}{{_k}}' if {p1} else str(_k)\n"
+            + f"            if isinstance(_v, (dict, list)) and _v:\n"
+            + f"                _out.update({fname}(_v, _nk, {p2}))\n"
+            + f"            else:\n"
+            + f"                _out[_nk] = _v\n"
+            + f"    elif isinstance({p0}, list):\n"
+            + f"        for _i, _v in enumerate({p0}):\n"
+            + f"            _nk = f'{{{p1}}}{{{p2}}}{{_i}}' if {p1} else str(_i)\n"
+            + f"            if isinstance(_v, (dict, list)) and _v:\n"
+            + f"                _out.update({fname}(_v, _nk, {p2}))\n"
+            + f"            else:\n"
+            + f"                _out[_nk] = _v\n"
+            + f"    return _out\n",
+        ))
+        # Also swapped (sep, prefix) argument order
+        out.append((
+            "cata_dict_flat_swapped",
+            header
+            + f"    _out = {{}}\n"
+            + f"    for _k, _v in {p0}.items():\n"
+            + f"        _nk = f'{{{p2}}}{{{p1}}}{{_k}}' if {p2} else str(_k)\n"
+            + f"        if isinstance(_v, dict) and _v:\n"
+            + f"            _out.update({fname}(_v, {p1}, _nk))\n"
+            + f"        else:\n"
+            + f"            _out[_nk] = _v\n"
+            + f"    return _out\n",
+        ))
+    if len(args) == 2:
+        p1 = args[1]
+        out.extend([
+            ("cata_dict_flat_2arg", header + f"    _out = {{}}\n    for _k, _v in {p0}.items():\n        if isinstance(_v, dict) and _v:\n            for _sk, _sv in {fname}(_v, {p1}).items():\n                _out[f'{{_k}}{{{p1}}}{{_sk}}'] = _sv\n        else:\n            _out[str(_k)] = _v\n    return _out\n"),
+            ("cata_dict_deep_merge", header + f"    _out = dict({p0})\n    for _k, _v in {p1}.items():\n        if _k in _out and isinstance(_out[_k], dict) and isinstance(_v, dict):\n            _out[_k] = {fname}(_out[_k], _v)\n        else:\n            _out[_k] = _v\n    return _out\n"),
+            ("cata_groupby_fn", header + f"    _out = {{}}\n    for _x in {p0}:\n        _k = {p1}(_x) if callable({p1}) else _x[{p1}]\n        _out.setdefault(_k, []).append(_x)\n    return _out\n"),
+            ("cata_chunk_seq", header + f"    if {p1} <= 0: raise ValueError('chunk size must be positive')\n    return [{p0}[_i:_i+{p1}] for _i in range(0, len({p0}), {p1})]\n"),
+            ("cata_dict_unflat", header + f"    _out = {{}}\n    for _k, _v in {p0}.items():\n        _cur = _out\n        _parts = str(_k).split({p1})\n        for _p in _parts[:-1]:\n            _cur = _cur.setdefault(_p, {{}})\n        _cur[_parts[-1]] = _v\n    return _out\n"),
+            ("cata_deep_get", header + f"    _cur = {p0}\n    for _p in ({p1}.split('.') if isinstance({p1}, str) else {p1}):\n        if isinstance(_cur, dict) and _p in _cur:\n            _cur = _cur[_p]\n        else:\n            return None\n    return _cur\n"),
+        ])
+    if len(args) == 1:
+        out.extend([
+            ("cata_dict_flat_1arg", header + f"    _out = {{}}\n    for _k, _v in {p0}.items():\n        if isinstance(_v, dict) and _v:\n            for _sk, _sv in {fname}(_v).items():\n                _out[f'{{_k}}.{{_sk}}'] = _sv\n        else:\n            _out[str(_k)] = _v\n    return _out\n"),
+            ("cata_seq_flatten", header + f"    _out = []\n    for _x in {p0}:\n        if isinstance(_x, (list, tuple)):\n            _out.extend({fname}(_x))\n        else:\n            _out.append(_x)\n    return _out\n"),
+            ("cata_tree_sum", header + f"    if isinstance({p0}, dict):\n        return sum({fname}(_v) for _v in {p0}.values())\n    if isinstance({p0}, (list, tuple, set)):\n        return sum({fname}(_v) for _v in {p0})\n    return {p0} if isinstance({p0}, (int, float)) and not isinstance({p0}, bool) else 0\n"),
+            ("cata_tree_depth", header + f"    if isinstance({p0}, dict):\n        return 1 + max(({fname}(_v) for _v in {p0}.values()), default=0)\n    if isinstance({p0}, (list, tuple)):\n        return 1 + max(({fname}(_v) for _v in {p0}), default=0)\n    return 0\n"),
+            ("cata_tree_leaves", header + f"    if isinstance({p0}, dict):\n        _out = []\n        for _v in {p0}.values(): _out.extend({fname}(_v))\n        return _out\n    if isinstance({p0}, (list, tuple)):\n        _out = []\n        for _v in {p0}: _out.extend({fname}(_v))\n        return _out\n    return [{p0}]\n"),
+            ("cata_dedup_order", header + f"    _seen = set()\n    _out = []\n    for _x in {p0}:\n        if _x not in _seen:\n            _seen.add(_x)\n            _out.append(_x)\n    return _out\n"),
+            ("cata_freq_map", header + f"    _out = {{}}\n    for _x in {p0}:\n        _out[_x] = _out.get(_x, 0) + 1\n    return _out\n"),
+            ("cata_invert_dict", header + f"    return {{_v: _k for _k, _v in {p0}.items()}}\n"),
+            ("cata_transpose", header + f"    return [list(_r) for _r in zip(*{p0})] if {p0} else []\n"),
+            ("cata_prefix_sum", header + f"    _acc = 0\n    _out = []\n    for _x in {p0}:\n        _acc += _x\n        _out.append(_acc)\n    return _out\n"),
+        ])
+    return out
+
+
+def _synth_stateful_class_adt(
+    cls: ast.ClassDef,
+    full_source: str,
+    verify_fn: Callable[[str], bool],
+    test_cases: Sequence[str],
+    deadline: float,
+) -> Optional[Tuple[str, str]]:
+    """Name-blind stateful ADT synthesizer over universal backing containers (`list`/`dict`/`int`/`set`).
+
+    Explores method body assignments purely by method arity `(0, 1, 2)` and observes
+    which assertions pass inside `test_cases` to score partial assignments fast.
+    """
+    methods = [n for n in cls.body if isinstance(n, ast.FunctionDef)]
+    if not methods or len(methods) > 8:
+        return None
+    if not any(_is_stub_body(m.body) for m in methods):
+        return None
+    cname = cls.name
+
+    # Collect per-method arity (excluding `self`)
+    init_m = next((m for m in methods if m.name == "__init__"), None)
+    other_ms = [m for m in methods if m.name != "__init__"]
+    if not other_ms:
+        return None
+
+    # Identify void vs return-used methods from test_cases AST (pure syntactic call-context, name-blind!)
+    used_as_value: Set[str] = set()
+    used_as_stmt: Set[str] = set()
+    for tc in test_cases:
+        try:
+            t_ast = ast.parse(str(tc))
+        except SyntaxError:
+            continue
+        for nd in ast.walk(t_ast):
+            if isinstance(nd, ast.Expr) and isinstance(nd.value, ast.Call) and isinstance(nd.value.func, ast.Attribute):
+                used_as_stmt.add(nd.value.func.attr)
+        # Any Call whose parent is NOT ast.Expr is value-consuming
+        stmt_calls = {
+            id(nd.value)
+            for nd in ast.walk(t_ast)
+            if isinstance(nd, ast.Expr) and isinstance(nd.value, ast.Call)
+        }
+        for nd in ast.walk(t_ast):
+            if isinstance(nd, ast.Call) and isinstance(nd.func, ast.Attribute) and id(nd) not in stmt_calls:
+                used_as_value.add(nd.func.attr)
+
+    init_args = [a.arg for a in init_m.args.args[1:]] if init_m else []
+
+    def _render_class(init_body: str, bodies: Dict[str, str]) -> str:
+        lines = [f"class {cname}:"]
+        isig = ast.unparse(init_m.args) if init_m else "self"
+        lines.append(f"    def __init__({isig}):")
+        for bl in init_body.splitlines():
+            lines.append("        " + bl)
+        for m in other_ms:
+            msig = ast.unparse(m.args)
+            lines.append(f"    def {m.name}({msig}):")
+            for bl in bodies[m.name].splitlines():
+                lines.append("        " + bl)
+        return "\n".join(lines) + "\n"
+
+    # Algebra 1: Ordered sequence `self._s = []` (stacks, queues, min/max/sum/len/peek)
+    list_cands: Dict[str, List[str]] = {}
+    for m in other_ms:
+        p = [a.arg for a in m.args.args[1:]]
+        if len(p) == 1:
+            x = p[0]
+            if m.name in used_as_value and m.name not in used_as_stmt:
+                list_cands[m.name] = [f"return {x} in self._s", f"return self._s.count({x})", f"return self._s[{x}]"]
+            else:
+                list_cands[m.name] = [f"self._s.append({x})", f"self._s.insert(0, {x})", f"if {x} in self._s: self._s.remove({x})"]
+        elif len(p) == 0:
+            if m.name in used_as_stmt and m.name not in used_as_value:
+                list_cands[m.name] = ["return self._s.pop() if self._s else None", "return self._s.pop(0) if self._s else None", "self._s.clear()"]
+            else:
+                list_cands[m.name] = [
+                    "return self._s[-1]",
+                    "return min(self._s)",
+                    "return max(self._s)",
+                    "return self._s[0]",
+                    "return len(self._s)",
+                    "return self._s.pop()",
+                    "return self._s.pop(0)",
+                    "return sum(self._s)",
+                    "return not self._s",
+                ]
+        else:
+            list_cands = {}
+            break
+
+    # Algebra 2: Scalar accumulator `self._s = 0`
+    int_cands: Dict[str, List[str]] = {}
+    init_int = f"self._s = {init_args[0]}" if len(init_args) == 1 else "self._s = 0"
+    for m in other_ms:
+        p = [a.arg for a in m.args.args[1:]]
+        if len(p) == 0:
+            if m.name in used_as_stmt and m.name not in used_as_value:
+                int_cands[m.name] = ["self._s += 1", "self._s -= 1", "self._s = 0"]
+            else:
+                int_cands[m.name] = ["return self._s", "self._s += 1\nreturn self._s", "self._s -= 1\nreturn self._s"]
+        elif len(p) == 1:
+            x = p[0]
+            int_cands[m.name] = [f"self._s += {x}", f"self._s -= {x}", f"self._s = {x}"]
+        else:
+            int_cands = {}
+            break
+
+    # Algebra 3: Ordered map / bounded cache `self._s = {}`
+    dict_cands: Dict[str, List[str]] = {}
+    cap_expr = init_args[0] if len(init_args) == 1 else "None"
+    init_dict = f"self._s = {{}}\nself._cap = {cap_expr}"
+    for m in other_ms:
+        p = [a.arg for a in m.args.args[1:]]
+        if len(p) == 2:
+            k, v = p[0], p[1]
+            dict_cands[m.name] = [
+                f"if {k} in self._s: del self._s[{k}]\nself._s[{k}] = {v}\nif self._cap is not None and len(self._s) > self._cap:\n    del self._s[next(iter(self._s))]",
+                f"self._s[{k}] = {v}",
+            ]
+        elif len(p) == 1:
+            k = p[0]
+            if m.name in used_as_value:
+                dict_cands[m.name] = [
+                    f"if {k} not in self._s: return -1\n_v = self._s.pop({k})\nself._s[{k}] = _v\nreturn _v",
+                    f"return self._s.get({k})",
+                    f"return self._s.get({k}, -1)",
+                    f"return {k} in self._s",
+                    f"return self._s.pop({k}, None)",
+                ]
+            else:
+                dict_cands[m.name] = [f"self._s.pop({k}, None)", f"self._s[{k}] = self._s.get({k}, 0) + 1"]
+        elif len(p) == 0:
+            dict_cands[m.name] = ["return len(self._s)", "self._s.clear()", "return list(self._s.keys())"]
+        else:
+            dict_cands = {}
+            break
+
+    # Algebra 4: Unique set `self._s = set()`
+    set_cands: Dict[str, List[str]] = {}
+    for m in other_ms:
+        p = [a.arg for a in m.args.args[1:]]
+        if len(p) == 1:
+            x = p[0]
+            if m.name in used_as_value:
+                set_cands[m.name] = [f"return {x} in self._s"]
+            else:
+                set_cands[m.name] = [f"self._s.add({x})", f"self._s.discard({x})"]
+        elif len(p) == 0:
+            set_cands[m.name] = ["return len(self._s)", "return not self._s", "self._s.clear()"]
+        else:
+            set_cands = {}
+            break
+
+    algebras = [
+        ("adt_list_oe", "self._s = []", list_cands),
+        ("adt_dict_oe", init_dict, dict_cands),
+        ("adt_int_oe", init_int, int_cands),
+        ("adt_set_oe", "self._s = set()", set_cands),
+    ]
+    m_names = [m.name for m in other_ms]
+    # Note: splice class inside full_source in case helper defs surround it
+    src_lines = full_source.splitlines(keepends=True)
+    cl0 = int(cls.lineno) - 1
+    cl1 = int(getattr(cls, "end_lineno", cls.lineno))
+
+    def _splice(cls_src: str) -> str:
+        return "".join(src_lines[:cl0]) + cls_src + "".join(src_lines[cl1:])
+
+    for tag, ibody, cmap in algebras:
+        if not cmap:
+            continue
+        lists = [cmap[nm] for nm in m_names]
+        # Prefer distinct bodies across same-arity query methods to prune useless duplicates
+        tried = 0
+        for combo in itertools.product(*lists):
+            if time.perf_counter() >= deadline or tried >= 450:
+                break
+            if len(combo) >= 3 and len(set(combo)) < min(len(combo), 2):
+                continue
+            tried += 1
+            cand_cls = _render_class(ibody, dict(zip(m_names, combo)))
+            cand_full = _splice(cand_cls)
+            if verify_fn(cand_full):
+                return (cand_full, tag)
+    return None
+
+
+def bd_synthesize_compositional_oe_adt(
+    source: str,
+    verify_fn: Callable[[str], bool],
+    *,
+    test_cases: Sequence[str] = (),
+    deadline: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    """Name-blind recursive container catamorphism & stateful class ADT OE synthesizer."""
+    dl = deadline if deadline is not None else (time.perf_counter() + 1.5)
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    src_lines = source.splitlines(keepends=True)
+    for node in tree.body:
+        if time.perf_counter() >= dl:
+            break
+        if isinstance(node, ast.FunctionDef) and _is_stub_body(node.body):
+            l0 = int(node.lineno) - 1
+            l1 = int(getattr(node, "end_lineno", node.lineno))
+            for tag, fn_src in _gen_func_catamorphisms(node):
+                if time.perf_counter() >= dl:
+                    break
+                cand = "".join(src_lines[:l0]) + fn_src + "".join(src_lines[l1:])
+                if verify_fn(cand):
+                    return {"patched_source": cand, "repair_mode": tag, "target": node.name}
+        elif isinstance(node, ast.ClassDef):
+            hit = _synth_stateful_class_adt(node, source, verify_fn, test_cases, dl)
+            if hit is not None:
+                return {"patched_source": hit[0], "repair_mode": hit[1], "target": node.name}
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 3. Multi-Error CLI Stderr Diagnostic & Ordered Repair Planner (no `re`)
+# ---------------------------------------------------------------------------
+
+def _extract_quoted_token(line: str, after: str) -> str:
+    idx = line.find(after)
+    if idx < 0:
+        return ""
+    rest = line[idx + len(after):].strip()
+    if rest and rest[0] in ("'", '"'):
+        q = rest[0]
+        end = rest.find(q, 1)
+        if end > 1:
+            return rest[1:end]
+    return rest.split()[0].strip(":,;") if rest else ""
+
+
+def bd_diagnose_cli_multi(
+    core: Any,
+    stderr: str,
+    *,
+    returncode: Any = None,
+) -> Dict[str, Any]:
+    """Diagnose ALL distinct actionable errors in a compound CLI stderr output."""
+    primary = core.diagnose_cli_error_v2(stderr, returncode=returncode, detailed=True)
+    out: Dict[str, Any] = dict(primary) if isinstance(primary, Mapping) else {}
+    diags: List[Dict[str, Any]] = []
+    seen: Set[Tuple[str, str]] = set()
+
+    def _add_diag(d: Mapping[str, Any]) -> None:
+        kind = str(d.get("kind") or "")
+        sym = str(d.get("symbol") or "")
+        if not kind:
+            return
+        key = (kind, sym)
+        if key in seen:
+            return
+        seen.add(key)
+        diags.append(dict(d))
+
+    if out.get("kind"):
+        _add_diag(out)
+
+    for raw_ln in stderr.splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        low = ln.lower()
+        sub = core.diagnose_cli_error_v2(ln, returncode=returncode, detailed=True)
+        if isinstance(sub, Mapping) and sub.get("kind") and sub.get("kind") != "unknown":
+            _add_diag(sub)
+        if "permission denied" in low:
+            # e.g. `bash: ./deploy.sh: Permission denied`
+            parts = [p.strip() for p in ln.split(":")]
+            sym = parts[-2] if len(parts) >= 2 else ""
+            _add_diag({
+                "tool": "posix",
+                "kind": "permission_denied",
+                "severity": "error",
+                "symbol": sym,
+                "suggested_command": f"chmod +x {sym}" if sym else "chmod +x <script>",
+            })
+        elif "keyerror:" in low:
+            key_nm = _extract_quoted_token(ln, "KeyError:")
+            is_env = bool(key_nm and key_nm.isupper() and all(c.isalnum() or c == "_" for c in key_nm))
+            _add_diag({
+                "tool": "python",
+                "kind": "missing_env_var" if is_env else "key_error",
+                "severity": "error",
+                "symbol": key_nm,
+                "suggested_command": f"export {key_nm}=<value>" if is_env else f"check dict key {key_nm!r}",
+            })
+        elif "modulenotfounderror:" in low or "no module named" in low:
+            mod = _extract_quoted_token(ln, "No module named")
+            _add_diag({
+                "tool": "python",
+                "kind": "missing_module",
+                "severity": "error",
+                "symbol": mod,
+                "suggested_command": f"pip install {mod}" if mod else "install missing package",
+            })
+        elif "command not found" in low:
+            parts = [p.strip() for p in ln.split(":")]
+            cmd = parts[-2] if len(parts) >= 2 else parts[0]
+            _add_diag({
+                "tool": "posix",
+                "kind": "command_not_found",
+                "severity": "error",
+                "symbol": cmd,
+                "suggested_command": f"install or add {cmd} to PATH",
+            })
+        elif "no such file or directory" in low:
+            parts = [p.strip() for p in ln.split(":")]
+            fp = parts[-2] if len(parts) >= 2 else ""
+            _add_diag({
+                "tool": "posix",
+                "kind": "file_not_found",
+                "severity": "error",
+                "symbol": fp,
+                "suggested_command": f"create or verify path {fp}",
+            })
+
+    # Attach suggested command to primary permission_denied if missing
+    plan_steps: List[str] = []
+    for d in diags:
+        sc = str(d.get("suggested_command") or d.get("fix") or d.get("remediation") or "").strip()
+        if not sc and d.get("kind") == "permission_denied" and d.get("symbol"):
+            sc = f"chmod +x {d['symbol']}"
+            d["suggested_command"] = sc
+        if sc and sc not in plan_steps:
+            plan_steps.append(sc)
+
+    if not out and diags:
+        out = dict(diags[0])
+    if diags:
+        out["diagnostics"] = diags
+        out["error_count"] = len(diags)
+        out["repair_plan"] = plan_steps
+        out["weights"] = 0
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 4. Copy-on-Write `os.fork()` Isolated Batch Candidate Verifier
+# ---------------------------------------------------------------------------
+
+def bd_fork_verify_one(
+    cand_src: str,
+    test_cases: Sequence[str],
+    *,
+    base_globals: Optional[Mapping[str, Any]] = None,
+    timeout_s: float = 0.35,
+) -> bool:
+    """Verify one Python candidate inside a CoW `os.fork()` child with hard timeout."""
+    if not hasattr(os, "fork"):
+        try:
+            ns: Dict[str, Any] = dict(base_globals or {})
+            exec(compile(cand_src, "<cand>", "exec"), ns)
+            for tc in test_cases:
+                exec(compile(str(tc), "<test>", "exec"), ns)
+            return True
+        except BaseException:
+            return False
+    pid = os.fork()
+    if pid == 0:
+        try:
+            signal.setitimer(signal.ITIMER_REAL, max(0.02, float(timeout_s)))
+            ns = dict(base_globals or {})
+            exec(compile(cand_src, "<cand>", "exec"), ns)
+            for tc in test_cases:
+                exec(compile(str(tc), "<test>", "exec"), ns)
+            os._exit(0)
+        except BaseException:
+            os._exit(1)
+    deadline = time.perf_counter() + max(0.05, float(timeout_s) + 0.08)
+    while True:
+        wpid, status = os.waitpid(pid, os.WNOHANG)
+        if wpid == pid:
+            return os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+        if time.perf_counter() >= deadline:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                os.waitpid(pid, 0)
+            except OSError:
+                pass
+            return False
+        time.sleep(0.001)
+
+
+def bd_fork_verify_batch(
+    candidates: Sequence[str],
+    test_cases: Sequence[str],
+    *,
+    base_globals: Optional[Mapping[str, Any]] = None,
+    per_cand_timeout_s: float = 0.35,
+    total_budget_s: float = 4.0,
+) -> Dict[str, Any]:
+    """Verify a batch of candidates using CoW `os.fork()` isolation (returns first winner)."""
+    t0 = time.perf_counter()
+    dl = t0 + max(0.05, float(total_budget_s))
+    checked = 0
+    for idx, cand in enumerate(candidates):
+        if time.perf_counter() >= dl:
+            break
+        checked += 1
+        rem = max(0.03, min(float(per_cand_timeout_s), dl - time.perf_counter()))
+        if bd_fork_verify_one(cand, test_cases, base_globals=base_globals, timeout_s=rem):
+            return {
+                "found": True,
+                "winner_index": idx,
+                "patched_source": cand,
+                "candidates_checked": checked,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "isolated_fork": hasattr(os, "fork"),
+                "weights": 0,
+            }
+    return {
+        "found": False,
+        "winner_index": -1,
+        "patched_source": "",
+        "candidates_checked": checked,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "isolated_fork": hasattr(os, "fork"),
+        "weights": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. Abstention-Triggered JIT Knowledge Resolver (Isolated State Path!)
+# ---------------------------------------------------------------------------
+
+def bd_jit_resolve_abstained(
+    query: str,
+    *,
+    symbol: str = "",
+    workspace_dir: Optional[str] = None,
+    state_path: Optional[str] = None,
+    allow_network: bool = False,
+    min_sources: int = 2,
+    min_kinds: int = 2,
+) -> Dict[str, Any]:
+    """Resolve an `ABSTAINED` knowledge gap via local offline introspection or opt-in JIT web.
+
+    Never mutates tracked `JIT_KNOWLEDGE_SOURCE_VALUE_V1.json`.
+    """
+    evidence: List[Dict[str, Any]] = []
+    # 1) Offline Python stdlib/module `inspect.signature` + docstring probe
+    cand_syms = [s.strip() for s in ([symbol] if symbol else []) if s.strip()]
+    if not cand_syms and query:
+        for tok in query.replace("(", " ").replace(")", " ").replace("?", " ").split():
+            tk = tok.strip(".,;:\"'`")
+            if "." in tk and all(p.isidentifier() for p in tk.split(".")):
+                cand_syms.append(tk)
+    for fq in cand_syms[:4]:
+        parts = fq.split(".")
+        try:
+            mod = importlib.import_module(".".join(parts[:-1]))
+            obj = getattr(mod, parts[-1], None)
+            if obj is not None:
+                sig_s = ""
+                try:
+                    sig_s = str(inspect.signature(obj))
+                except (TypeError, ValueError):
+                    pass
+                doc = (inspect.getdoc(obj) or "").splitlines()[:4]
+                evidence.append({
+                    "kind": "python_inspect",
+                    "symbol": fq,
+                    "signature": f"{parts[-1]}{sig_s}",
+                    "doc": "\n".join(doc)[:400],
+                })
+        except Exception:
+            pass
+
+    # 2) Offline safe `git log` sibling-fix scan inside provided workspace_dir
+    if workspace_dir and Path(workspace_dir).is_dir():
+        try:
+            cp = subprocess.run(
+                ["git", "log", "-n", "6", "--oneline", "--no-color"],
+                cwd=str(workspace_dir),
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+            if cp.returncode == 0 and cp.stdout.strip():
+                evidence.append({
+                    "kind": "local_git_log",
+                    "commits": cp.stdout.strip().splitlines()[:6],
+                })
+        except Exception:
+            pass
+
+    # 3) Opt-in live web via `jit_knowledge_v1` using strictly isolated state_path
+    web_res: Optional[Dict[str, Any]] = None
+    if allow_network and query:
+        try:
+            from canonical.runtime import jit_knowledge_v1 as _jk
+
+            sp = Path(state_path) if state_path else (Path(tempfile.gettempdir()) / "brain_jit_isolated_state_v1.json")
+            orig_p = getattr(_jk, "SOURCE_VALUE_PATH", None)
+            try:
+                if orig_p is not None:
+                    _jk.SOURCE_VALUE_PATH = sp
+                wr = _jk.resolve(query, min_sources=max(2, int(min_sources)), min_kinds=max(2, int(min_kinds)))
+                web_res = dict(wr) if isinstance(wr, Mapping) else {"result": wr}
+            finally:
+                if orig_p is not None:
+                    _jk.SOURCE_VALUE_PATH = orig_p
+            if web_res:
+                evidence.append({"kind": "jit_web", "data": web_res})
+        except Exception as exc:
+            evidence.append({"kind": "jit_web_error", "error": type(exc).__name__})
+
+    resolved = any(e["kind"] in ("python_inspect", "local_git_log", "jit_web") for e in evidence)
+    return {
+        "resolved": resolved,
+        "query": query,
+        "allow_network": bool(allow_network),
+        "evidence_count": len(evidence),
+        "evidence": evidence,
+        "weights": 0,
+    }

@@ -104,7 +104,9 @@ class TestPhaseBAUnifiedCapabilityRouter(unittest.TestCase):
             "test": [{"input": [[1, 0]]}],
         })
         self.assertEqual(plan_arc["domain"], "arc")
-        self.assertEqual(plan_arc["selected"][0]["engine"], "arc.gestalt_estitch")
+        sel_ids = [s["engine"] for s in plan_arc["selected"]]
+        self.assertEqual(sel_ids[0], "arc.fairly_symbolic_c99")
+        self.assertIn("arc.gestalt_estitch", sel_ids)
 
     def test_06_router_solves_swe_with_escalation_and_jitrl_update(self) -> None:
         router = Core.build_capability_router()

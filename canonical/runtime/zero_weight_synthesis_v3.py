@@ -3687,11 +3687,43 @@ def ground_playwright_aria_yaml(
     """Zero-regex Playwright ARIA YAML snapshot parser + deterministic grounding + state-diff verifier."""
     nodes: List[Dict[str, Any]] = []
     stack: List[Tuple[int, str]] = []
+    def _strip_quotes(val: str) -> str:
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            return val[1:-1]
+        return val
+
+    cur_map_indent: int = -1
     for raw_ln in aria_yaml.splitlines():
         st = raw_ln.lstrip(" ")
-        if not st.startswith("- "):
+        if not st or st.startswith("#"):
             continue
         indent = len(raw_ln) - len(st)
+        if not st.startswith("- "):
+            # Support multi-line YAML mapping ARIA nodes:
+            # - role: button
+            #   name: Delete item delta
+            #   id: b2
+            if nodes and cur_map_indent >= 0 and indent > cur_map_indent and ":" in st:
+                mk, mv = st.split(":", 1)
+                mk_l = mk.strip().lower()
+                mv_s = _strip_quotes(mv)
+                nd_cur = nodes[-1]
+                if mk_l == "role" and mv_s:
+                    nd_cur["role"] = mv_s.lower()
+                elif mk_l in ("name", "label", "text", "title", "accessible_name") and mv_s:
+                    nd_cur["name"] = mv_s
+                elif mk_l in ("id", "ref", "node_id") and mv_s:
+                    nd_cur["id"] = mv_s
+                elif mk_l == "disabled":
+                    is_dis = mv_s.lower() in ("true", "1", "yes")
+                    nd_cur["disabled"] = is_dis
+                    if is_dis and "disabled" not in nd_cur["flags"]:
+                        nd_cur["flags"] = sorted(set(nd_cur["flags"]) | {"disabled"})
+                if stack and stack[-1][0] == cur_map_indent:
+                    stack[-1] = (cur_map_indent, f"{nd_cur['role']} {nd_cur['name']}".strip())
+            continue
+        cur_map_indent = -1
         body = st[2:].strip()
         if body.endswith(":"):
             body = body[:-1].strip()
@@ -3699,7 +3731,17 @@ def ground_playwright_aria_yaml(
             stack.pop()
         role = body.split(None, 1)[0].rstrip(":") if body else ""
         name = ""
-        if '"' in body:
+        node_id = f"aria_{len(nodes)}"
+        if role.lower() in ("role", "name", "label", "id", "ref") and ":" in body:
+            cur_map_indent = indent
+            mk, mv = body.split(":", 1)
+            mk_l = mk.strip().lower()
+            mv_s = _strip_quotes(mv)
+            role = mv_s.lower() if mk_l == "role" else ""
+            name = mv_s if mk_l in ("name", "label") else ""
+            if mk_l in ("id", "ref") and mv_s:
+                node_id = mv_s
+        elif '"' in body:
             q0 = body.find('"'); q1 = body.find('"', q0 + 1)
             if q1 > q0: name = body[q0 + 1 : q1]
         elif ":" in body:
@@ -3711,7 +3753,7 @@ def ground_playwright_aria_yaml(
             if b0 < 0 or b1 < 0: break
             flags.add(body[b0 + 1 : b1].strip().lower()); pos = b1 + 1
         anc = [a for _, a in stack]
-        nodes.append({"id": f"aria_{len(nodes)}", "role": role.lower(), "name": name, "flags": sorted(flags), "ancestors": anc, "disabled": "disabled" in flags})
+        nodes.append({"id": node_id, "role": role.lower(), "name": name, "flags": sorted(flags), "ancestors": anc, "disabled": "disabled" in flags})
         stack.append((indent, f"{role.lower()} {name}".strip()))
     q_toks = set(_zw_toks(instruction.lower(), 2))
     best_sc, best_nd, best_dis_sc = -1.0, None, -1.0

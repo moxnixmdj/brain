@@ -583,6 +583,118 @@ def _as_module(stmts: list[ast.stmt]) -> ast.Module:
     return mod
 
 
+def _is_docstring_stmt(stmt: ast.AST) -> bool:
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    )
+
+
+def _ignore_docstring_only_diff(b_node: ast.AST, a_node: ast.AST) -> bool:
+    """True when both nodes are leading string-literal docstrings."""
+    return _is_docstring_stmt(b_node) and _is_docstring_stmt(a_node)
+
+
+def _extract_param_names(fn: ast.AST) -> list[str]:
+    if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    args = fn.args
+    names = [a.arg for a in getattr(args, "posonlyargs", ())]
+    names.extend(a.arg for a in args.args)
+    names.extend(a.arg for a in args.kwonlyargs)
+    if args.vararg is not None:
+        names.append(args.vararg.arg)
+    if args.kwarg is not None:
+        names.append(args.kwarg.arg)
+    return names
+
+
+def _extract_guard_insertion(
+    before_source: str,
+    after_source: str,
+) -> dict[str, Any] | None:
+    """Detect a pure parameter-bound guard insertion (1..4 `if` stmts) inside ONE function.
+
+    Refuses any insertion referencing non-builtin identifiers absent from the enclosing
+    function's parameter list (zero foreign-identifier grafting).
+    """
+    try:
+        b_tree = ast.parse(before_source)
+        a_tree = ast.parse(after_source)
+    except SyntaxError:
+        return None
+    hits = _find_stmt_list_length_mismatch(b_tree, a_tree)
+    if len(hits) != 1:
+        return None
+    field_name, b_parent, a_parent, b_list, a_list = hits[0]
+    if field_name != "body" or not isinstance(b_parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    if not isinstance(a_parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    # Align ignoring leading docstring-only text edits
+    b_start = 1 if (b_list and _is_docstring_stmt(b_list[0])) else 0
+    a_start = 1 if (a_list and _is_docstring_stmt(a_list[0])) else 0
+    b_slice, a_slice = _trim_changed_slice(b_list[b_start:], a_list[a_start:])
+    if b_slice or not (1 <= len(a_slice) <= 4):
+        return None
+    if not all(isinstance(s, ast.If) for s in a_slice):
+        return None
+    params = _extract_param_names(b_parent)
+    param_set = set(params)
+    if not param_set:
+        return None
+    # Collect free names in a_slice; every non-builtin Load name must be a parameter (or locally bound)
+    stored: set[str] = set()
+    used_params: list[str] = []
+    for st in a_slice:
+        for nd in ast.walk(st):
+            if isinstance(nd, ast.Name):
+                if isinstance(nd.ctx, (ast.Store, ast.Del)):
+                    stored.add(nd.id)
+                elif isinstance(nd.ctx, ast.Load):
+                    if nd.id in _BUILTIN_NAMES or nd.id in stored:
+                        continue
+                    if nd.id not in param_set:
+                        return None
+                    if nd.id not in used_params:
+                        used_params.append(nd.id)
+    if not used_params:
+        return None
+    # Check whether insertion sits right at function entry (after optional docstring)
+    ins_offset = 0
+    b_body = b_list[b_start:]
+    a_body = a_list[a_start:]
+    while ins_offset < len(b_body) and _ast_dump_structural(b_body[ins_offset]) == _ast_dump_structural(a_body[ins_offset]):
+        ins_offset += 1
+    at_entry = ins_offset == 0
+    # Alpha-canonicalize used parameters to __BRAIN_HOLE_i__
+    p_to_hole = {p: f"{_HOLE_PREFIX}{i}__" for i, p in enumerate(used_params)}
+    hole_to_orig = {h: p for p, h in p_to_hole.items()}
+    hole_kinds = {h: "param" for h in hole_to_orig}
+    ins_mod = _as_module(a_slice)
+    pat_mod = _alpha_rename(ins_mod, p_to_hole)
+    # Round-trip verify exact reconstruction
+    inv_map = {h: p for p, h in p_to_hole.items()}
+    rebuilt = _alpha_rename(pat_mod, inv_map)
+    if _ast_dump_structural(rebuilt) != _ast_dump_structural(ins_mod):
+        return None
+    # Record parameter index hints & anchor stmt head if present
+    param_indices = [params.index(p) for p in used_params]
+    anchor_head = type(b_body[ins_offset]).__name__ if ins_offset < len(b_body) else ""
+    return {
+        "after_pattern": ast.unparse(pat_mod),
+        "before_pattern": "# <entry_guard_slot>" if at_entry else f"# <before:{anchor_head}>",
+        "hole_to_orig": hole_to_orig,
+        "hole_kinds": hole_kinds,
+        "param_indices": param_indices,
+        "param_names": used_params,
+        "at_entry": at_entry,
+        "anchor_head": anchor_head,
+        "guard_count": len(a_slice),
+    }
+
+
 def _changed_region(
     before_source: str,
     after_source: str,
@@ -609,11 +721,19 @@ def _changed_region(
     if len(block_hits) == 1:
         _, _b_parent, _a_parent, b_list, a_list = block_hits[0]
         b_slice, a_slice = _trim_changed_slice(b_list, a_list)
+        # Strip leading/trailing pure-docstring edits so real block fixes don't wrap docstrings
+        while b_slice and a_slice and _ignore_docstring_only_diff(b_slice[0], a_slice[0]):
+            b_slice, a_slice = b_slice[1:], a_slice[1:]
+        while b_slice and a_slice and _ignore_docstring_only_diff(b_slice[-1], a_slice[-1]):
+            b_slice, a_slice = b_slice[:-1], a_slice[:-1]
         if not b_slice or not a_slice:
             # Pure deletion/insertion blocks carry no cross-side dataflow holes;
             # they fail the >=1 hole admission gate anyway, so refuse early.
             return None
         if len(b_slice) > 6 or len(a_slice) > 6:
+            return None
+        # Never admit whole class/function definition rewrites as portable block skills
+        if any(isinstance(s, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) for s in b_slice + a_slice):
             return None
         return _as_module(b_slice), _as_module(a_slice), "blk"
 
@@ -664,7 +784,13 @@ def _changed_region(
                 if len(b_val) != len(a_val):
                     scalar_diff = True
                 else:
-                    for bi, ai in zip(b_val, a_val):
+                    is_body_list = (
+                        field_name == "body"
+                        and isinstance(b_node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                    )
+                    for idx_c, (bi, ai) in enumerate(zip(b_val, a_val)):
+                        if is_body_list and idx_c == 0 and _ignore_docstring_only_diff(bi, ai):
+                            continue
                         if isinstance(bi, ast.AST) and isinstance(ai, ast.AST):
                             if not _same_node(bi, ai):
                                 diff_children.append((bi, ai))
@@ -714,7 +840,55 @@ def induce_skill_from_verified_fix(
     """
     found = _changed_region(before_source, after_source)
     if found is None:
-        return None
+        gins = _extract_guard_insertion(before_source, after_source)
+        if gins is None:
+            return None
+        ast_position = str(failure_context.get("ast_position") or "guard_ins")
+        exception_type = str(failure_context.get("exception_type") or "")
+        sig_payload = json.dumps(
+            {
+                "mode": "guard_ins",
+                "before": gins["before_pattern"],
+                "after": gins["after_pattern"],
+                "pos": ast_position,
+            },
+            sort_keys=True,
+        )
+        skill_id = "skill_" + hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:12]
+        existing = store["skills"].get(skill_id)
+        if existing is not None:
+            existing["support_count"] = int(existing.get("support_count", 1)) + 1
+            if provenance:
+                provs = list(existing.get("provenance_examples") or [])
+                provs.append(dict(provenance))
+                existing["provenance_examples"] = provs[-10:]
+            return existing
+        record_g: dict[str, Any] = {
+            "skill_id": skill_id,
+            "status": STATUS_PROVISIONAL,
+            "mode": "guard_ins",
+            "ast_position": ast_position,
+            "before_pattern": gins["before_pattern"],
+            "after_pattern": gins["after_pattern"],
+            "hole_kinds": dict(gins["hole_kinds"]),
+            "hole_to_orig": dict(gins["hole_to_orig"]),
+            "param_indices": list(gins["param_indices"]),
+            "at_entry": bool(gins["at_entry"]),
+            "anchor_head": str(gins["anchor_head"]),
+            "alpha_locals": [],
+            "hole_dataflow": {h: ["param_guard"] for h in gins["hole_kinds"]},
+            "required_hole_traits": {},
+            "support_hole_traits": {},
+            "exception_type_hint": exception_type,
+            "angelic_kind_hint": str(failure_context.get("angelic_kind") or ""),
+            "support_count": 1,
+            "refutations": [],
+            "provenance_examples": [dict(provenance)] if provenance else [],
+            "external_model_dependency": False,
+            "parameters_stored": 0,
+        }
+        store["skills"][skill_id] = record_g
+        return record_g
     b_node, a_node, mode = found
     if mode == "blk":
         # Refuse rewrites that delete nothing/keep nothing
@@ -1144,3 +1318,556 @@ def propose_block_skills(
                     "bound_traits": bound_traits,
                 })
     return proposals
+
+
+def propose_guard_insertion_skills(
+    store: Mapping[str, Any],
+    target_source: str,
+    *,
+    func_name: str | None = None,
+    exception_type: str = "",
+    max_proposals: int = 24,
+) -> list[dict[str, Any]]:
+    """Propose parameter-bound entry-guard insertions learned via `mode='guard_ins'`.
+
+    Binds alpha-canonical parameter holes `__BRAIN_HOLE_i__` to parameters of target
+    functions (skipping `self`/`cls` unless matched explicitly), preserving zero
+    foreign-identifier grafting and exact syntactic validity via `ast.unparse`.
+    """
+    skills = [
+        s
+        for s in (store.get("skills") or {}).values()
+        if s.get("mode") == "guard_ins" and s.get("status") != STATUS_QUARANTINED
+    ]
+    if not skills:
+        return []
+    try:
+        base_tree = ast.parse(target_source)
+    except SyntaxError:
+        return []
+    ordered_skills = sorted(
+        skills,
+        key=lambda s: (
+            s.get("status") == STATUS_NARROWED,
+            int(s.get("support_count", 0)),
+        ),
+        reverse=True,
+    )
+    proposals: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for skill in ordered_skills:
+        if len(proposals) >= max_proposals:
+            break
+        exc_hint = str(skill.get("exception_type_hint") or "")
+        if exc_hint and exception_type and exc_hint != exception_type:
+            if exc_hint != "AssertionError":
+                continue
+        try:
+            a_pat = ast.parse(str(skill["after_pattern"]))
+        except SyntaxError:
+            continue
+        hole_to_orig = dict(skill.get("hole_to_orig") or {})
+        holes = sorted(hole_to_orig.keys())
+        if not holes or len(holes) > 2:
+            continue
+        p_indices = list(skill.get("param_indices") or ())
+        for fn_idx, fn_nd in enumerate(ast.walk(base_tree)):
+            if not isinstance(fn_nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if func_name and fn_nd.name != func_name:
+                continue
+            raw_params = _extract_param_names(fn_nd)
+            cand_params = [p for p in raw_params if p not in ("self", "cls")]
+            if len(cand_params) < len(holes):
+                continue
+            bindings: list[dict[str, str]] = []
+            # Priority 1: matching parameter names
+            orig_names = [hole_to_orig[h] for h in holes]
+            if all(on in raw_params for on in orig_names):
+                bindings.append(dict(zip(holes, orig_names)))
+            # Priority 2: matching parameter position
+            if len(p_indices) == len(holes) and all(0 <= pi < len(raw_params) for pi in p_indices):
+                pos_names = [raw_params[pi] for pi in p_indices]
+                if len(set(pos_names)) == len(holes) and pos_names[0] not in ("self", "cls"):
+                    bm = dict(zip(holes, pos_names))
+                    if bm not in bindings:
+                        bindings.append(bm)
+            # Priority 3: remaining alpha-renamed parameters (bounded for arity 1..2)
+            if len(holes) == 1:
+                for p in cand_params[:4]:
+                    bm = {holes[0]: p}
+                    if bm not in bindings:
+                        bindings.append(bm)
+            for bm in bindings:
+                if len(proposals) >= max_proposals:
+                    break
+                inst_mod = _alpha_rename(copy.deepcopy(a_pat), bm)
+                # Skip if exact guard already exists at top of function
+                ins_at = 1 if (fn_nd.body and _is_docstring_stmt(fn_nd.body[0])) else 0
+                if len(fn_nd.body) >= ins_at + len(inst_mod.body):
+                    head_dump = [_ast_dump_structural(s) for s in fn_nd.body[ins_at : ins_at + len(inst_mod.body)]]
+                    pat_dump = [_ast_dump_structural(s) for s in inst_mod.body]
+                    if head_dump == pat_dump:
+                        continue
+                # Splice cleanly into source lines preserving original formatting around function
+                src_lines = target_source.splitlines(keepends=True)
+                anchor_stmt = fn_nd.body[ins_at] if ins_at < len(fn_nd.body) else fn_nd.body[-1]
+                alno = int(getattr(anchor_stmt, "lineno", fn_nd.lineno + 1))
+                acol = int(getattr(anchor_stmt, "col_offset", fn_nd.col_offset + 4))
+                indent_str = " " * acol
+                guard_code = ast.unparse(inst_mod)
+                guard_lines = [
+                    (indent_str + gl + "\n") if gl.strip() else "\n"
+                    for gl in guard_code.splitlines()
+                ]
+                patched_lines = src_lines[: alno - 1] + guard_lines + src_lines[alno - 1 :]
+                patched_src = "".join(patched_lines)
+                try:
+                    ast.parse(patched_src)
+                except SyntaxError:
+                    continue
+                key = f"{skill['skill_id']}:{fn_nd.name}:{hashlib.sha256(patched_src.encode('utf-8')).hexdigest()[:12]}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                proposals.append({
+                    "skill_id": skill["skill_id"],
+                    "function": fn_nd.name,
+                    "lineno": alno,
+                    "code": guard_code,
+                    "patched_source": patched_src,
+                    "bound_holes": dict(bm),
+                    "bound_traits": {h: ["param_guard"] for h in holes},
+                })
+    return proposals
+
+
+def _plotkin_lgg_ast(
+    n1: ast.AST,
+    n2: ast.AST,
+    pair_to_hole: dict[tuple[str, str], str],
+    hole_to_kind: dict[str, str],
+) -> ast.AST | None:
+    """Simultaneous Plotkin anti-unification (least general generalization) of two ASTs.
+
+    Never collapses operator constructors (Add/Sub, Lt/Gt, And/Or) or statements into bare
+    wildcards; only abstracts mismatched `ast.expr` subtrees into shared canonical holes
+    `__BRAIN_HOLE_k__` so repeated pairs `(x, y)` across before/after stay linked.
+    """
+    if type(n1) is not type(n2):
+        if isinstance(n1, ast.expr) and isinstance(n2, ast.expr):
+            key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+            hid = pair_to_hole.get(key)
+            if hid is None:
+                hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                pair_to_hole[key] = hid
+                hole_to_kind[hid] = "expr"
+            return ast.Name(id=hid, ctx=ast.Load())
+        return None
+
+    # Exact structural equality (unless already a hole placeholder whose numbering differs)
+    if isinstance(n1, ast.Name) and isinstance(n2, ast.Name):
+        if n1.id == n2.id and not n1.id.startswith(_HOLE_PREFIX):
+            return ast.Name(id=n1.id, ctx=copy.deepcopy(n1.ctx))
+        if isinstance(n1.ctx, ast.Load) and isinstance(n2.ctx, ast.Load):
+            key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+            hid = pair_to_hole.get(key)
+            if hid is None:
+                hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                pair_to_hole[key] = hid
+                hole_to_kind[hid] = "name"
+            return ast.Name(id=hid, ctx=ast.Load())
+        return None
+
+    if isinstance(n1, ast.Constant) and isinstance(n2, ast.Constant):
+        if type(n1.value) is type(n2.value) and n1.value == n2.value:
+            return ast.Constant(value=n1.value)
+        key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+        hid = pair_to_hole.get(key)
+        if hid is None:
+            hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+            pair_to_hole[key] = hid
+            hole_to_kind[hid] = "const"
+        return ast.Name(id=hid, ctx=ast.Load())
+
+    # Preserve exact operator / cmpop / boolop / unaryop constructors
+    if isinstance(n1, (ast.operator, ast.cmpop, ast.boolop, ast.unaryop, ast.expr_context)):
+        return copy.deepcopy(n1)
+
+    kwargs: dict[str, Any] = {}
+    for fname, v1 in ast.iter_fields(n1):
+        v2 = getattr(n2, fname)
+        if fname == "ctx":
+            kwargs[fname] = copy.deepcopy(v1)
+        elif isinstance(v1, ast.AST) and isinstance(v2, ast.AST):
+            sub = _plotkin_lgg_ast(v1, v2, pair_to_hole, hole_to_kind)
+            if sub is None:
+                if isinstance(n1, ast.expr):
+                    key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+                    hid = pair_to_hole.get(key)
+                    if hid is None:
+                        hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                        pair_to_hole[key] = hid
+                        hole_to_kind[hid] = "expr"
+                    return ast.Name(id=hid, ctx=ast.Load())
+                return None
+            kwargs[fname] = sub
+        elif isinstance(v1, list) and isinstance(v2, list):
+            if len(v1) != len(v2):
+                if isinstance(n1, ast.expr):
+                    key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+                    hid = pair_to_hole.get(key)
+                    if hid is None:
+                        hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                        pair_to_hole[key] = hid
+                        hole_to_kind[hid] = "expr"
+                    return ast.Name(id=hid, ctx=ast.Load())
+                return None
+            out_lst = []
+            for i1, i2 in zip(v1, v2):
+                if isinstance(i1, ast.AST) and isinstance(i2, ast.AST):
+                    sub = _plotkin_lgg_ast(i1, i2, pair_to_hole, hole_to_kind)
+                    if sub is None:
+                        if isinstance(n1, ast.expr):
+                            key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+                            hid = pair_to_hole.get(key)
+                            if hid is None:
+                                hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                                pair_to_hole[key] = hid
+                                hole_to_kind[hid] = "expr"
+                            return ast.Name(id=hid, ctx=ast.Load())
+                        return None
+                    out_lst.append(sub)
+                elif i1 == i2:
+                    out_lst.append(copy.deepcopy(i1))
+                else:
+                    return None
+            kwargs[fname] = out_lst
+        elif v1 == v2:
+            kwargs[fname] = copy.deepcopy(v1)
+        else:
+            if isinstance(n1, ast.expr):
+                key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+                hid = pair_to_hole.get(key)
+                if hid is None:
+                    hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                    pair_to_hole[key] = hid
+                    hole_to_kind[hid] = "expr"
+                return ast.Name(id=hid, ctx=ast.Load())
+            return None
+    node = type(n1)(**kwargs)
+    ast.fix_missing_locations(node)
+    return node
+
+
+def _is_bare_hole(node: ast.AST) -> bool:
+    return isinstance(node, ast.Name) and node.id.startswith(_HOLE_PREFIX)
+
+
+def _non_hole_ast_nodes(node: ast.AST) -> int:
+    cnt = 0
+    for nd in ast.walk(node):
+        if isinstance(nd, ast.expr_context):
+            continue
+        if isinstance(nd, ast.Name) and nd.id.startswith(_HOLE_PREFIX):
+            continue
+        cnt += 1
+    return cnt
+
+
+def sleep_consolidate_skills(
+    store: dict[str, Any],
+    *,
+    prune_quarantined: bool = False,
+    max_pairs: int = 2000,
+) -> dict[str, Any]:
+    """2nd-order Wake-Sleep Plotkin anti-unification + drift-aware consolidation.
+
+    Pairs admitted `expr`/`stmt`/`blk` skills, synthesizes their least general
+    generalization (LGG) when non-trivial (`>=1` shared structural constructor,
+    `0` unbound after-holes, exact bidirectional round-trip verification against
+    both parent skills, strict description-length reduction), and optionally prunes
+    quarantined skills (`SKILL-KD`-style drift control).
+    """
+    skills_dict = store.setdefault("skills", {})
+    quarantined_pruned = 0
+    if prune_quarantined:
+        qids = [sid for sid, s in list(skills_dict.items()) if s.get("status") == STATUS_QUARANTINED]
+        for qid in qids:
+            del skills_dict[qid]
+            quarantined_pruned += 1
+
+    active = [
+        s for s in skills_dict.values()
+        if s.get("status") != STATUS_QUARANTINED
+        and s.get("mode") in ("expr", "stmt", "blk")
+    ]
+    parsed: list[tuple[dict[str, Any], ast.AST, ast.AST]] = []
+    for s in active:
+        mode = str(s.get("mode"))
+        try:
+            bp = _parse_fragment(str(s["before_pattern"]), mode)
+            ap = _parse_fragment(str(s["after_pattern"]), mode)
+            parsed.append((s, bp, ap))
+        except Exception:
+            continue
+
+    induced_ids: list[str] = []
+    merged_pairs = 0
+    mdl_chars_saved = 0
+    cross_repo_lgg = 0
+    checked = 0
+
+    for i in range(len(parsed)):
+        s1, b1, a1 = parsed[i]
+        m1 = str(s1["mode"])
+        for j in range(i + 1, len(parsed)):
+            if checked >= max_pairs:
+                break
+            s2, b2, a2 = parsed[j]
+            if str(s2["mode"]) != m1:
+                continue
+            if type(b1) is not type(b2) or type(a1) is not type(a2):
+                continue
+            checked += 1
+            pair_to_hole: dict[tuple[str, str], str] = {}
+            hole_to_kind: dict[str, str] = {}
+            b_lgg = _plotkin_lgg_ast(b1, b2, pair_to_hole, hole_to_kind)
+            if b_lgg is None or _is_bare_hole(b_lgg):
+                continue
+            a_lgg = _plotkin_lgg_ast(a1, a2, pair_to_hole, hole_to_kind)
+            if a_lgg is None or _is_bare_hole(a_lgg):
+                continue
+            # Anti-overfit guards: require shared operator/structure & zero unbound after-holes
+            if _non_hole_ast_nodes(b_lgg) < 2 or _non_hole_ast_nodes(a_lgg) < 1:
+                continue
+            b_holes = _holes_of(b_lgg)
+            a_holes = _holes_of(a_lgg)
+            if not b_holes or (a_holes - b_holes):
+                continue
+            if _ast_dump_structural(b_lgg) == _ast_dump_structural(a_lgg):
+                continue
+            # Must generalize cleanly back to BOTH parents!
+            e1: dict[str, ast.AST] = {}
+            e2: dict[str, ast.AST] = {}
+            if not (_unify_ast(b_lgg, b1, e1) and _unify_ast(b_lgg, b2, e2)):
+                continue
+            if _ast_dump_structural(_instantiate_ast(a_lgg, e1)) != _ast_dump_structural(a1):
+                continue
+            if _ast_dump_structural(_instantiate_ast(a_lgg, e2)) != _ast_dump_structural(a2):
+                continue
+            b_code = ast.unparse(b_lgg)
+            a_code = ast.unparse(a_lgg)
+            if b_code == a_code:
+                continue
+            if b_code == s1["before_pattern"] and a_code == s1["after_pattern"]:
+                sub_seen = set(s1.get("subsumed_skills") or ())
+                if s2["skill_id"] not in sub_seen:
+                    s1["subsumed_skills"] = sorted(sub_seen | {s2["skill_id"]})
+                    s1["support_count"] = max(
+                        int(s1.get("support_count", 1)) + 1,
+                        1 + len(s1["subsumed_skills"]),
+                    )
+                    merged_pairs += 1
+                continue
+            if b_code == s2["before_pattern"] and a_code == s2["after_pattern"]:
+                sub_seen = set(s2.get("subsumed_skills") or ())
+                if s1["skill_id"] not in sub_seen:
+                    s2["subsumed_skills"] = sorted(sub_seen | {s1["skill_id"]})
+                    s2["support_count"] = max(
+                        int(s2.get("support_count", 1)) + 1,
+                        1 + len(s2["subsumed_skills"]),
+                    )
+                    merged_pairs += 1
+                continue
+            # Strict MDL char check
+            parent_len = (
+                len(str(s1["before_pattern"])) + len(str(s1["after_pattern"]))
+                + len(str(s2["before_pattern"])) + len(str(s2["after_pattern"]))
+            )
+            lgg_len = len(b_code) + len(a_code)
+            if lgg_len >= parent_len:
+                continue
+            sig_payload = json.dumps(
+                {"mode": m1, "before": b_code, "after": a_code, "pos": m1},
+                sort_keys=True,
+            )
+            sid = "skill_" + hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:12]
+            repos: set[str] = set()
+            for ps in (s1, s2):
+                for pv in (ps.get("provenance_examples") or ()):
+                    if isinstance(pv, Mapping) and pv.get("repo"):
+                        repos.add(str(pv["repo"]))
+            existing = skills_dict.get(sid)
+            if existing is not None:
+                parents_seen = set(existing.get("lgg_parents") or ())
+                new_p = {s1["skill_id"], s2["skill_id"]} - parents_seen
+                if new_p:
+                    existing["lgg_parents"] = sorted(parents_seen | new_p)
+                    existing["support_count"] = max(
+                        int(existing.get("support_count", 1)),
+                        len(existing["lgg_parents"]),
+                    )
+                    merged_pairs += 1
+                continue
+            rec: dict[str, Any] = {
+                "skill_id": sid,
+                "status": STATUS_PROVISIONAL,
+                "mode": m1,
+                "ast_position": m1,
+                "before_pattern": b_code,
+                "after_pattern": a_code,
+                "hole_kinds": dict(hole_to_kind),
+                "hole_to_orig": {h: h for h in hole_to_kind},
+                "alpha_locals": [],
+                "hole_dataflow": _hole_dataflow_tags(b_lgg, a_lgg),
+                "required_hole_traits": {},
+                "support_hole_traits": {},
+                "exception_type_hint": (
+                    s1.get("exception_type_hint", "")
+                    if s1.get("exception_type_hint") == s2.get("exception_type_hint")
+                    else ""
+                ),
+                "angelic_kind_hint": "",
+                "support_count": int(s1.get("support_count", 1)) + int(s2.get("support_count", 1)),
+                "lgg_parents": sorted([s1["skill_id"], s2["skill_id"]]),
+                "refutations": [],
+                "provenance_examples": (
+                    list(s1.get("provenance_examples") or ())[:3]
+                    + list(s2.get("provenance_examples") or ())[:3]
+                ),
+                "external_model_dependency": False,
+                "parameters_stored": 0,
+            }
+            skills_dict[sid] = rec
+            induced_ids.append(sid)
+            merged_pairs += 1
+            mdl_chars_saved += parent_len - lgg_len
+            if len(repos) >= 2:
+                cross_repo_lgg += 1
+
+    return {
+        "pairs_checked": checked,
+        "merged_pairs": merged_pairs,
+        "induced_lgg_skills": len(induced_ids),
+        "induced_skill_ids": induced_ids,
+        "cross_repo_lgg": cross_repo_lgg,
+        "mdl_chars_saved": mdl_chars_saved,
+        "quarantined_pruned": quarantined_pruned,
+        "total_skills": len(skills_dict),
+        "weights": 0,
+    }
+
+
+def extract_delta_micro_ops(
+    before_source: str,
+    after_source: str,
+    *,
+    max_ops: int = 12,
+) -> list[dict[str, str]]:
+    """Extract portable sub-expression ΔAST micro-operators from ANY verified diff.
+
+    Unlike whole-statement hashing (which scored 0/57 cross-commit collisions on
+    `real_fix_pairs`), minimal algebraic delta operators (`swap_cmp`, `swap_binop`,
+    `swap_boolop`, `wrap_none_check`, `wrap_method`, `wrap_call`, `ifexp_none_default`,
+    `negate_test`, `add_entry_guard`) capture the exact local semantic edit inside
+    arbitrary outer contexts and collide across unrelated repositories.
+    """
+    try:
+        bt = ast.parse(before_source)
+        at = ast.parse(after_source)
+    except SyntaxError:
+        return []
+    ops: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _emit(kind: str, before_pat: str, after_pat: str) -> None:
+        if len(ops) >= max_ops or before_pat == after_pat:
+            return
+        k = (kind, f"{before_pat}=>{after_pat}")
+        if k in seen:
+            return
+        seen.add(k)
+        ops.append({"kind": kind, "before": before_pat, "after": after_pat, "sig": f"{kind}:{before_pat}=>{after_pat}"})
+
+    def _walk_pair(bn: ast.AST, an: ast.AST) -> None:
+        if len(ops) >= max_ops:
+            return
+        bd, ad = _ast_dump_structural(bn), _ast_dump_structural(an)
+        if bd == ad:
+            return
+        if isinstance(bn, ast.Compare) and isinstance(an, ast.Compare):
+            if len(bn.ops) == 1 and len(an.ops) == 1 and type(bn.ops[0]) is not type(an.ops[0]):
+                if _ast_dump_structural(bn.left) == _ast_dump_structural(an.left) and _ast_dump_structural(bn.comparators[0]) == _ast_dump_structural(an.comparators[0]):
+                    _emit("swap_cmp", type(bn.ops[0]).__name__, type(an.ops[0]).__name__)
+                    return
+        if isinstance(bn, ast.BinOp) and isinstance(an, ast.BinOp) and type(bn.op) is not type(an.op):
+            if _ast_dump_structural(bn.left) == _ast_dump_structural(an.left) and _ast_dump_structural(bn.right) == _ast_dump_structural(an.right):
+                _emit("swap_binop", type(bn.op).__name__, type(an.op).__name__)
+                return
+        if isinstance(bn, ast.BoolOp) and isinstance(an, ast.BoolOp) and type(bn.op) is not type(an.op):
+            _emit("swap_boolop", type(bn.op).__name__, type(an.op).__name__)
+        if isinstance(bn, ast.BoolOp) and isinstance(bn.op, ast.Or) and len(bn.values) == 2 and isinstance(an, ast.IfExp):
+            if isinstance(an.test, ast.Compare) and len(an.test.ops) == 1 and isinstance(an.test.ops[0], (ast.IsNot, ast.Is)):
+                if isinstance(an.test.comparators[0], ast.Constant) and an.test.comparators[0].value is None:
+                    _emit("ifexp_none_default", "$0 or $1", "$0 if $0 is not None else $1")
+                    return
+        if isinstance(bn, ast.expr) and isinstance(an, ast.Compare) and len(an.ops) == 1:
+            if isinstance(an.ops[0], (ast.IsNot, ast.Is)) and isinstance(an.comparators[0], ast.Constant) and an.comparators[0].value is None:
+                if _ast_dump_structural(an.left) == bd:
+                    op_s = "is not None" if isinstance(an.ops[0], ast.IsNot) else "is None"
+                    _emit("wrap_none_check", "$0", f"$0 {op_s}")
+                    return
+        if isinstance(bn, ast.expr) and isinstance(an, ast.UnaryOp) and isinstance(an.op, ast.Not):
+            if _ast_dump_structural(an.operand) == bd:
+                _emit("negate_expr", "$0", "not $0")
+                return
+        if isinstance(an, ast.expr) and isinstance(bn, ast.UnaryOp) and isinstance(bn.op, ast.Not):
+            if _ast_dump_structural(bn.operand) == ad:
+                _emit("unnegate_expr", "not $0", "$0")
+                return
+        if isinstance(bn, ast.expr) and isinstance(an, ast.Call):
+            if isinstance(an.func, ast.Attribute) and _ast_dump_structural(an.func.value) == bd and not an.args and not an.keywords:
+                _emit("wrap_method", "$0", f"$0.{an.func.attr}()")
+                return
+            if isinstance(an.func, ast.Name) and len(an.args) == 1 and not an.keywords and _ast_dump_structural(an.args[0]) == bd:
+                _emit("wrap_call", "$0", f"{an.func.id}($0)")
+                return
+        if isinstance(bn, ast.BoolOp) and isinstance(an, ast.BoolOp) and type(bn.op) is type(an.op) and len(an.values) == len(bn.values) + 1:
+            _emit("extend_boolop", type(bn.op).__name__, f"{type(an.op).__name__}+1")
+        if type(bn) is type(an):
+            for fname, bv in ast.iter_fields(bn):
+                if fname == "ctx":
+                    continue
+                av = getattr(an, fname)
+                if isinstance(bv, ast.AST) and isinstance(av, ast.AST):
+                    _walk_pair(bv, av)
+                elif isinstance(bv, list) and isinstance(av, list):
+                    if len(bv) == len(av):
+                        for bi, ai in zip(bv, av):
+                            if isinstance(bi, ast.AST) and isinstance(ai, ast.AST):
+                                _walk_pair(bi, ai)
+                    elif fname == "body" and all(isinstance(x, ast.stmt) for x in bv + av):
+                        bs, as_ = _trim_changed_slice(bv, av)
+                        if not bs and 1 <= len(as_) <= 4 and all(isinstance(s, ast.If) for s in as_):
+                            first_if = as_[0]
+                            has_raise = any(isinstance(x, ast.Raise) for x in ast.walk(first_if))
+                            has_ret = any(isinstance(x, ast.Return) for x in ast.walk(first_if))
+                            eff = "raise" if has_raise else ("return" if has_ret else "body")
+                            _emit("insert_guard_if", "<slot>", f"if <cond>: {eff}")
+                        elif len(bs) == len(as_):
+                            for bi, ai in zip(bs, as_):
+                                _walk_pair(bi, ai)
+                        else:
+                            # Align functions/classes by name so multi-hunk files still yield exact ΔAST ops
+                            b_map = {n.name: n for n in bs if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+                            for an_i in as_:
+                                nm = getattr(an_i, "name", None)
+                                if nm and nm in b_map:
+                                    _walk_pair(b_map[nm], an_i)
+
+    _walk_pair(bt, at)
+    return ops
+
+
+
