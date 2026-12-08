@@ -237,6 +237,114 @@ def _parse_group_after_who(rest: Sequence[str]) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _disj_stem(w: str) -> str:
+    w = w.lower().strip(".,;:?!'\"")
+    irreg = {
+        "rang": "ring", "rung": "ring", "ran": "run", "went": "go", "came": "come",
+        "broke": "break", "broken": "break", "blew": "blow", "blown": "blow",
+        "fell": "fall", "fallen": "fall", "tripped": "trip", "stopped": "stop",
+        "dropped": "drop", "crashed": "crash", "sent": "send", "lost": "lose",
+        "won": "win", "left": "leave", "met": "meet", "kept": "keep", "built": "build",
+        "wrote": "write", "written": "write", "took": "take", "taken": "take",
+        "gave": "give", "given": "give", "saw": "see", "seen": "see",
+        "was": "is", "were": "is", "are": "is", "am": "is", "been": "is",
+        "had": "have", "has": "have",
+    }
+    if w in irreg:
+        return irreg[w]
+    if len(w) > 4 and w.endswith("ied"):
+        return w[:-3] + "y"
+    if len(w) > 4 and w.endswith("ed"):
+        base = w[:-2]
+        if len(base) >= 3 and base[-1] == base[-2]:
+            return base[:-1]
+        return base
+    if len(w) > 4 and w.endswith("ing"):
+        return w[:-3]
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+def _canon_prop_clause(toks: Sequence[str]) -> Tuple[Tuple[str, ...], bool]:
+    """Normalize a simple English clause into `(stemmed_content_tokens, is_negated)`."""
+    neg = False
+    drop = {"the", "a", "an", "that", "either", "both", "do", "does", "did", "is", "are", "was", "were", "will", "would", "has", "have", "had"}
+    out: List[str] = []
+    for raw in toks:
+        tl = raw.lower().strip(".,;:?!'\"")
+        if not tl:
+            continue
+        if tl in ("not", "never", "no") or tl.endswith("n't"):
+            neg = not neg
+            continue
+        if tl in drop:
+            continue
+        st = _disj_stem(tl)
+        if st:
+            out.append(st)
+    return (tuple(out), neg)
+
+
+def _reason_disjunctive_syllogism(context: str, question: str) -> Optional[bool]:
+    """Sound propositional disjunctive syllogism closure (`P v Q, ~P |- Q`; `P v Q, ~Q |- P`)."""
+    disjs: List[Tuple[Tuple[str, ...], bool, Tuple[str, ...], bool]] = []
+    pos_c: Set[Tuple[str, ...]] = set()
+    neg_c: Set[Tuple[str, ...]] = set()
+    for sent in _split_sentences_plain(context):
+        toks = [t for t in _toks_plain(sent) if t]
+        low = [t.lower() for t in toks]
+        if len(low) < 2:
+            continue
+        if "or" in low:
+            oi = low.index("or")
+            lhs = toks[1:oi] if low[0] == "either" else toks[:oi]
+            rhs = toks[oi + 1 :]
+            if lhs and rhs:
+                pl, nl = _canon_prop_clause(lhs)
+                pr, nr = _canon_prop_clause(rhs)
+                if pl and pr and pl != pr:
+                    disjs.append((pl, nl, pr, nr))
+            continue
+        p, is_neg = _canon_prop_clause(toks)
+        if p:
+            (neg_c if is_neg else pos_c).add(p)
+    if not disjs:
+        return None
+    changed = True
+    while changed:
+        changed = False
+        for pl, nl, pr, nr in disjs:
+            # Disjunct L is falsified if (~nl and pl in neg_c) or (nl and pl in pos_c)
+            l_false = (pl in pos_c) if nl else (pl in neg_c)
+            r_false = (pr in pos_c) if nr else (pr in neg_c)
+            if l_false:
+                tgt = neg_c if nr else pos_c
+                if pr not in tgt:
+                    tgt.add(pr)
+                    changed = True
+            if r_false:
+                tgt = neg_c if nl else pos_c
+                if pl not in tgt:
+                    tgt.add(pl)
+                    changed = True
+    qt = _toks_plain(question)
+    if len(qt) < 2 or qt[0].lower() not in ("is", "are", "was", "were", "did", "do", "does", "has", "have", "will", "can"):
+        return None
+    qp, qneg = _canon_prop_clause(qt[1:])
+    if not qp:
+        return None
+    in_pos = qp in pos_c
+    in_neg = qp in neg_c
+    if in_pos and in_neg:
+        return None  # Contradiction -> abstain soundly!
+    if in_pos:
+        return not qneg
+    if in_neg:
+        return qneg
+    return None
+
+
 def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
     """Sound 3-valued 1st-order reasoner for universal quantifiers & contrapositives.
 
@@ -418,7 +526,7 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
             _add_fact(ent, f"vp:{_norm_vp(toks[1:])}", True)
 
     if not rules and not conj_rules:
-        return None
+        return _reason_disjunctive_syllogism(context, question)
 
     # Forward fixed-point closure (modus ponens + contrapositive + symmetric disjointness + conjunctive Horn)
     all_ents = set(pos_facts.keys()) | set(neg_facts.keys())
@@ -508,7 +616,7 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
         return True
     if is_f:
         return False
-    return None
+    return _reason_disjunctive_syllogism(context, question)
 
 
 # ---------------------------------------------------------------------------
@@ -742,35 +850,125 @@ def _synth_stateful_class_adt(
             int_cands = {}
             break
 
-    # Algebra 3: Ordered map / bounded cache `self._s = {}`
+    # Discover candidate miss/default sentinels directly from test assertion AST constants
+    miss_sentinels: List[str] = ["None", "-1", "0", "False"]
+    for _tc in test_cases:
+        try:
+            _tt = ast.parse(str(_tc))
+        except SyntaxError:
+            continue
+        for _cn in ast.walk(_tt):
+            if isinstance(_cn, ast.Constant) and _cn.value in (None, -1, 0, False, ""):
+                _rs = repr(_cn.value)
+                if _rs in miss_sentinels:
+                    miss_sentinels.remove(_rs)
+                miss_sentinels.insert(0, _rs)
+            elif isinstance(_cn, ast.UnaryOp) and isinstance(_cn.op, ast.USub) and isinstance(_cn.operand, ast.Constant) and _cn.operand.value == 1:
+                if "-1" in miss_sentinels:
+                    miss_sentinels.remove("-1")
+                miss_sentinels.insert(0, "-1")
+    miss_sentinels = miss_sentinels[:4]
+
+    # Algebra 3: Ordered map / bounded cache `self._s = {}` (LRU, FIFO, LFU, plain dict)
     dict_cands: Dict[str, List[str]] = {}
     cap_expr = init_args[0] if len(init_args) == 1 else "None"
     init_dict = f"self._s = {{}}\nself._cap = {cap_expr}"
+    has_two_arg_method = any(len(m.args.args[1:]) == 2 for m in other_ms)
     for m in other_ms:
         p = [a.arg for a in m.args.args[1:]]
         if len(p) == 2:
             k, v = p[0], p[1]
-            dict_cands[m.name] = [
-                f"if {k} in self._s: del self._s[{k}]\nself._s[{k}] = {v}\nif self._cap is not None and len(self._s) > self._cap:\n    del self._s[next(iter(self._s))]",
-                f"self._s[{k}] = {v}",
-            ]
+            if m.name in used_as_value and m.name not in used_as_stmt:
+                dict_cands[m.name] = [
+                    f"if {k} not in self._s: return {v}\n_v = self._s.pop({k})\nself._s[{k}] = _v\nreturn _v",
+                    f"return self._s.get({k}, {v})",
+                ]
+            else:
+                dict_cands[m.name] = [
+                    # LRU put (refresh on update, evict oldest)
+                    f"if {k} in self._s: del self._s[{k}]\nself._s[{k}] = {v}\nif self._cap is not None and len(self._s) > self._cap:\n    del self._s[next(iter(self._s))]",
+                    # FIFO put (keep insertion order on update, evict oldest)
+                    f"if {k} not in self._s and self._cap is not None and len(self._s) >= self._cap and self._cap > 0:\n    del self._s[next(iter(self._s))]\nif self._cap is None or self._cap > 0:\n    self._s[{k}] = {v}",
+                    # Unbounded dict put
+                    f"self._s[{k}] = {v}",
+                ]
         elif len(p) == 1:
             k = p[0]
             if m.name in used_as_value:
-                dict_cands[m.name] = [
-                    f"if {k} not in self._s: return -1\n_v = self._s.pop({k})\nself._s[{k}] = _v\nreturn _v",
-                    f"return self._s.get({k})",
-                    f"return self._s.get({k}, -1)",
+                g_opts: List[str] = []
+                for sent in miss_sentinels:
+                    g_opts.append(
+                        f"if {k} not in self._s: return {sent}\n_v = self._s.pop({k})\nself._s[{k}] = _v\nreturn _v"
+                    )
+                for sent in miss_sentinels:
+                    g_opts.append(f"return self._s.get({k}, {sent})")
+                g_opts.extend([
                     f"return {k} in self._s",
-                    f"return self._s.pop({k}, None)",
-                ]
+                    f"return self._s.pop({k}, {miss_sentinels[0]})",
+                ])
+                dict_cands[m.name] = g_opts
             else:
-                dict_cands[m.name] = [f"self._s.pop({k}, None)", f"self._s[{k}] = self._s.get({k}, 0) + 1"]
+                dict_cands[m.name] = [
+                    f"self._s.pop({k}, None)",
+                    f"self._s[{k}] = self._s.get({k}, 0) + 1",
+                ]
         elif len(p) == 0:
             dict_cands[m.name] = ["return len(self._s)", "self._s.clear()", "return list(self._s.keys())"]
         else:
             dict_cands = {}
             break
+
+    # Algebra 3b: Bounded LFU cache `self._s = {}; self._f = {}`
+    lfu_cands: Dict[str, List[str]] = {}
+    init_lfu = f"self._s = {{}}\nself._f = {{}}\nself._cap = {cap_expr}"
+    if len(init_args) == 1 and has_two_arg_method:
+        for m in other_ms:
+            p = [a.arg for a in m.args.args[1:]]
+            if len(p) == 2:
+                k, v = p[0], p[1]
+                lfu_cands[m.name] = [
+                    f"if self._cap <= 0: return\n"
+                    f"if {k} in self._s:\n"
+                    f"    self._s[{k}] = {v}\n"
+                    f"    self._f[{k}] = self._f.pop({k}) + 1\n"
+                    f"else:\n"
+                    f"    if len(self._s) >= self._cap:\n"
+                    f"        _ev = min(self._f, key=lambda _x: self._f[_x])\n"
+                    f"        del self._s[_ev]\n"
+                    f"        del self._f[_ev]\n"
+                    f"    self._s[{k}] = {v}\n"
+                    f"    self._f[{k}] = 1",
+                ]
+            elif len(p) == 1 and m.name in used_as_value:
+                k = p[0]
+                lfu_cands[m.name] = [
+                    f"if {k} not in self._s: return {sent}\n"
+                    f"self._f[{k}] = self._f.pop({k}) + 1\n"
+                    f"return self._s[{k}]"
+                    for sent in miss_sentinels[:2]
+                ]
+            elif len(p) == 1:
+                k = p[0]
+                lfu_cands[m.name] = [f"self._s.pop({k}, None)\nself._f.pop({k}, None)"]
+            elif len(p) == 0:
+                lfu_cands[m.name] = ["return len(self._s)"]
+            else:
+                lfu_cands = {}
+                break
+
+    # Algebra 1b: Bounded ring-buffer list when 1-arg `__init__(cap)` given
+    if len(init_args) == 1 and list_cands:
+        init_list = f"self._s = []\nself._cap = {cap_expr}"
+        for m in other_ms:
+            p = [a.arg for a in m.args.args[1:]]
+            if len(p) == 1 and not (m.name in used_as_value and m.name not in used_as_stmt):
+                x = p[0]
+                list_cands[m.name] = [
+                    f"self._s.append({x})\nif len(self._s) > self._cap: self._s.pop(0)",
+                    f"if len(self._s) < self._cap: self._s.append({x})",
+                ] + list_cands[m.name]
+    else:
+        init_list = "self._s = []"
 
     # Algebra 4: Unique set `self._s = set()`
     set_cands: Dict[str, List[str]] = {}
@@ -788,12 +986,22 @@ def _synth_stateful_class_adt(
             set_cands = {}
             break
 
-    algebras = [
-        ("adt_list_oe", "self._s = []", list_cands),
-        ("adt_dict_oe", init_dict, dict_cands),
-        ("adt_int_oe", init_int, int_cands),
-        ("adt_set_oe", "self._s = set()", set_cands),
-    ]
+    algebras = (
+        [
+            ("adt_dict_oe", init_dict, dict_cands),
+            ("adt_lfu_oe", init_lfu, lfu_cands),
+            ("adt_list_oe", init_list, list_cands),
+            ("adt_int_oe", init_int, int_cands),
+            ("adt_set_oe", "self._s = set()", set_cands),
+        ]
+        if has_two_arg_method
+        else [
+            ("adt_list_oe", init_list, list_cands),
+            ("adt_dict_oe", init_dict, dict_cands),
+            ("adt_int_oe", init_int, int_cands),
+            ("adt_set_oe", "self._s = set()", set_cands),
+        ]
+    )
     m_names = [m.name for m in other_ms]
     # Note: splice class inside full_source in case helper defs surround it
     src_lines = full_source.splitlines(keepends=True)
@@ -1027,6 +1235,199 @@ def bd_fork_verify_one(
         time.sleep(0.001)
 
 
+class _CandTimeoutErr(BaseException):
+    """Raised by per-candidate `SIGALRM` inside a batched CoW fork worker."""
+
+
+def bd_fork_verify_batch_fast(
+    candidates: Sequence[str],
+    test_cases: Sequence[str],
+    *,
+    base_globals: Optional[Mapping[str, Any]] = None,
+    per_cand_timeout_s: float = 0.35,
+    total_budget_s: float = 4.0,
+    batch_size: int = 64,
+) -> Dict[str, Any]:
+    """Batched CoW `os.fork()` verifier amortizing fork cost across up to `batch_size` candidates.
+
+    Pre-compiles `test_cases` once inside the child, isolates every candidate with fresh shallow
+    globals and a per-candidate `ITIMER_REAL` watchdog, reports progress via pipe so a hard crash
+    or uncatchable C-loop killed by `SIGKILL` cleanly resumes at `last_started + 1`.
+    Cuts verification overhead from ~1.28 ms/cand (1 fork/cand) down to ~15-30 us/cand.
+    """
+    t0 = time.perf_counter()
+    n = len(candidates)
+    dl = t0 + max(0.05, float(total_budget_s))
+    if n == 0:
+        return {
+            "found": False, "winner_index": -1, "patched_source": "",
+            "candidates_checked": 0, "forks_spawned": 0,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "isolated_fork": hasattr(os, "fork"), "weights": 0,
+        }
+    if not hasattr(os, "fork"):
+        checked = 0
+        compiled_tcs = [compile(str(tc), "<test>", "exec") for tc in test_cases]
+        for idx, cand in enumerate(candidates):
+            if time.perf_counter() >= dl:
+                break
+            checked += 1
+            try:
+                ns: Dict[str, Any] = dict(base_globals or {})
+                exec(compile(cand, "<cand>", "exec"), ns)
+                for ctc in compiled_tcs:
+                    exec(ctc, ns)
+                return {
+                    "found": True, "winner_index": idx, "patched_source": cand,
+                    "candidates_checked": checked, "forks_spawned": 0,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    "isolated_fork": False, "weights": 0,
+                }
+            except BaseException:
+                continue
+        return {
+            "found": False, "winner_index": -1, "patched_source": "",
+            "candidates_checked": checked, "forks_spawned": 0,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "isolated_fork": False, "weights": 0,
+        }
+
+    # Pre-compile test cases once in parent (shared via CoW across child batches!)
+    try:
+        compiled_tcs = [compile(str(tc), "<test>", "exec") for tc in test_cases]
+    except SyntaxError:
+        return {
+            "found": False, "winner_index": -1, "patched_source": "",
+            "candidates_checked": 0, "forks_spawned": 0,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "isolated_fork": True, "weights": 0,
+        }
+
+    bs = max(1, int(batch_size))
+    pos = 0
+    checked_total = 0
+    forks_spawned = 0
+    per_t = max(0.02, float(per_cand_timeout_s))
+
+    while pos < n and time.perf_counter() < dl:
+        end = min(n, pos + bs)
+        r_fd, w_fd = os.pipe()
+        forks_spawned += 1
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.close(r_fd)
+                def _on_alarm(_signum: int, _frame: Any) -> None:
+                    raise _CandTimeoutErr()
+                signal.signal(signal.SIGALRM, _on_alarm)
+                bg = dict(base_globals or {})
+                for idx in range(pos, end):
+                    os.write(w_fd, f"S{idx}\n".encode("ascii"))
+                    try:
+                        signal.setitimer(signal.ITIMER_REAL, per_t)
+                        ns = dict(bg)
+                        exec(compile(candidates[idx], "<cand>", "exec"), ns)
+                        for ctc in compiled_tcs:
+                            exec(ctc, ns)
+                        signal.setitimer(signal.ITIMER_REAL, 0.0)
+                        os.write(w_fd, f"W{idx}\n".encode("ascii"))
+                        os.close(w_fd)
+                        os._exit(0)
+                    except BaseException:
+                        signal.setitimer(signal.ITIMER_REAL, 0.0)
+                os.write(w_fd, f"D{end - 1}\n".encode("ascii"))
+                os.close(w_fd)
+                os._exit(1)
+            except BaseException:
+                os._exit(2)
+
+        os.close(w_fd)
+        os.set_blocking(r_fd, False)
+        buf = bytearray()
+        batch_wall = min(dl, time.perf_counter() + max(0.15, (end - pos) * per_t + 0.15))
+        winner = -1
+        last_started = pos
+        finished_chunk = False
+        while True:
+            try:
+                chunk = os.read(r_fd, 4096)
+                if chunk:
+                    buf.extend(chunk)
+            except BlockingIOError:
+                pass
+            except OSError:
+                break
+            wpid, _status = os.waitpid(pid, os.WNOHANG)
+            if wpid == pid:
+                while True:
+                    try:
+                        chunk = os.read(r_fd, 4096)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                    except (BlockingIOError, OSError):
+                        break
+                break
+            if time.perf_counter() >= batch_wall:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    os.waitpid(pid, 0)
+                except OSError:
+                    pass
+                break
+            time.sleep(0.0005)
+        try:
+            os.close(r_fd)
+        except OSError:
+            pass
+
+        for ln in buf.decode("ascii", errors="ignore").splitlines():
+            if len(ln) < 2 or not ln[1:].isdigit():
+                continue
+            tag_c, num = ln[0], int(ln[1:])
+            if tag_c == "S" and num >= last_started:
+                last_started = num
+            elif tag_c == "W":
+                winner = num
+            elif tag_c == "D":
+                finished_chunk = True
+                last_started = max(last_started, num)
+
+        if winner >= 0:
+            checked_total += (winner - pos) + 1
+            return {
+                "found": True,
+                "winner_index": winner,
+                "patched_source": candidates[winner],
+                "candidates_checked": checked_total,
+                "forks_spawned": forks_spawned,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "isolated_fork": True,
+                "weights": 0,
+            }
+        if finished_chunk:
+            checked_total += end - pos
+            pos = end
+        else:
+            step_done = max(1, (last_started - pos) + 1)
+            checked_total += step_done
+            pos += step_done
+
+    return {
+        "found": False,
+        "winner_index": -1,
+        "patched_source": "",
+        "candidates_checked": checked_total,
+        "forks_spawned": forks_spawned,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "isolated_fork": True,
+        "weights": 0,
+    }
+
+
 def bd_fork_verify_batch(
     candidates: Sequence[str],
     test_cases: Sequence[str],
@@ -1034,35 +1435,17 @@ def bd_fork_verify_batch(
     base_globals: Optional[Mapping[str, Any]] = None,
     per_cand_timeout_s: float = 0.35,
     total_budget_s: float = 4.0,
+    batch_size: int = 64,
 ) -> Dict[str, Any]:
-    """Verify a batch of candidates using CoW `os.fork()` isolation (returns first winner)."""
-    t0 = time.perf_counter()
-    dl = t0 + max(0.05, float(total_budget_s))
-    checked = 0
-    for idx, cand in enumerate(candidates):
-        if time.perf_counter() >= dl:
-            break
-        checked += 1
-        rem = max(0.03, min(float(per_cand_timeout_s), dl - time.perf_counter()))
-        if bd_fork_verify_one(cand, test_cases, base_globals=base_globals, timeout_s=rem):
-            return {
-                "found": True,
-                "winner_index": idx,
-                "patched_source": cand,
-                "candidates_checked": checked,
-                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                "isolated_fork": hasattr(os, "fork"),
-                "weights": 0,
-            }
-    return {
-        "found": False,
-        "winner_index": -1,
-        "patched_source": "",
-        "candidates_checked": checked,
-        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-        "isolated_fork": hasattr(os, "fork"),
-        "weights": 0,
-    }
+    """Verify a batch of candidates using batched CoW `os.fork()` isolation (returns first winner)."""
+    return bd_fork_verify_batch_fast(
+        candidates,
+        test_cases,
+        base_globals=base_globals,
+        per_cand_timeout_s=per_cand_timeout_s,
+        total_budget_s=total_budget_s,
+        batch_size=batch_size,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1150,8 +1533,17 @@ def bd_jit_resolve_abstained(
                 evidence.append({"kind": "jit_web", "data": web_res})
         except Exception as exc:
             evidence.append({"kind": "jit_web_error", "error": type(exc).__name__})
+        if not web_res:
+            try:
+                from canonical.runtime import hle_native_open_domain_research_v5 as _hle_od
 
-    resolved = any(e["kind"] in ("python_inspect", "local_git_log", "jit_web") for e in evidence)
+                wp_hits = _hle_od.wikipedia_search(query, limit=3)
+                if wp_hits:
+                    evidence.append({"kind": "jit_wikipedia", "hits": list(wp_hits)[:3]})
+            except Exception:
+                pass
+
+    resolved = any(e["kind"] in ("python_inspect", "local_git_log", "jit_web", "jit_wikipedia") for e in evidence)
     return {
         "resolved": resolved,
         "query": query,

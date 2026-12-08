@@ -12709,8 +12709,16 @@ class UnifiedCapabilityRouter:
             from canonical.runtime import instant_swe_skill_store_v1 as _iss
 
             st = self._get_skill_store()
-            for dop in _iss.extract_delta_micro_ops(before_src, after_src):
-                sig = dop["sig"]
+            repo_nm = str((provenance or {}).get("repo", "") or "")
+            sigs = _iss.record_delta_micro_ops(
+                st,
+                before_src,
+                after_src,
+                exception_type=exception_type,
+                repo=repo_nm,
+                reward=1.0,
+            )
+            for sig in sigs:
                 self._delta_op_counts[sig] = self._delta_op_counts.get(sig, 0) + 1
             sk = _iss.induce_skill_from_verified_fix(
                 st,
@@ -12719,24 +12727,39 @@ class UnifiedCapabilityRouter:
                 failure_context={"exception_type": exception_type},
                 provenance=provenance,
             )
-            if sk is not None:
+            if sk is not None or sigs:
                 self._save_skill_store()
             return sk
         except Exception:
             return None
 
+    def mine_repo_micro_ops(self, repo_dir: str, *, max_commits: int = 60, timeout_s: float = 3.0) -> Dict[str, Any]:
+        """JIT mine portable ΔAST micro-operators from a local git repository's commit history."""
+        from canonical.runtime import instant_swe_skill_store_v1 as _iss
+
+        st = self._get_skill_store()
+        res = _iss.mine_git_log_delta_micro_ops(st, repo_dir, max_commits=max_commits, timeout_s=timeout_s)
+        for sig, rec in (st.get("micro_ops") or {}).items():
+            if isinstance(rec, Mapping):
+                self._delta_op_counts[sig] = int(rec.get("count", 1))
+        if res.get("ops_recorded"):
+            self._save_skill_store()
+        return res
+
     def sleep_consolidate(self, *, prune_quarantined: bool = False) -> Dict[str, Any]:
-        """Run 2nd-order Plotkin anti-unification + drift-aware consolidation over stored skills."""
+        """Run 2nd-order Plotkin anti-unification + `EngramBench` micro-op distillation."""
         from canonical.runtime import instant_swe_skill_store_v1 as _iss
 
         st = self._get_skill_store()
         res = _iss.sleep_consolidate_skills(st, prune_quarantined=prune_quarantined)
+        res["micro_op_distillation"] = _iss.distill_micro_op_bank(st)
         self._save_skill_store()
         return res
 
     def skill_store_stats(self) -> Dict[str, Any]:
         st = self._get_skill_store()
         skills = list((st.get("skills") or {}).values())
+        micro_ops = st.get("micro_ops") or {}
         by_mode: Dict[str, int] = {}
         quarantined = 0
         for s in skills:
@@ -12749,6 +12772,8 @@ class UnifiedCapabilityRouter:
             "active_skills": len(skills) - quarantined,
             "quarantined_skills": quarantined,
             "by_mode": by_mode,
+            "micro_ops_total": len(micro_ops),
+            "micro_ops_cross_repo": sum(1 for r in micro_ops.values() if isinstance(r, Mapping) and len(r.get("repos") or ()) >= 2),
             "delta_micro_ops": dict(self._delta_op_counts),
             "skill_store_path": self.skill_store_path,
             "weights": 0,
@@ -12874,7 +12899,8 @@ class UnifiedCapabilityRouter:
         has_tests = bool(task.get("test_cases") or callable(task.get("test_fn")) or task.get("pytest_target"))
         has_arc_pairs = bool(task.get("train") and task.get("test"))
         has_interactive_grid = bool(callable(task.get("reset_fn")) and callable(task.get("step_fn")))
-        has_world_plan = bool(task.get("init_state") is not None and (task.get("goal_state") is not None or callable(task.get("is_goal"))))
+        has_ttt_oracle = bool(callable(task.get("oracle_word_out")) and task.get("alphabet"))
+        has_world_plan = bool(has_ttt_oracle or (task.get("init_state") is not None and (task.get("goal_state") is not None or callable(task.get("is_goal")))))
         has_mem_chunks = bool(task.get("chunks") is not None)
         has_turns = bool(task.get("turns") is not None)
         has_math = bool(task.get("math") or task.get("polys") or explicit_dom == "math")
@@ -12946,17 +12972,21 @@ class UnifiedCapabilityRouter:
             selected.append((7.3, "swe.go_jsts_prose", "go_and_jsts_causal_swe_engine prose reproducer & Go/JS/TS"))
             selected.append((7.0, "swe.causal_angelic_repo", "causal_angelic_swe_engine_v1 + multilang JS/C"))
             selected.append((5.0, "meta.jit_and_open_model", "open_model EPISTEMIC fallback (462 caps / 270 eng)"))
-        elif has_source and (has_tests or task.get("verify_isl") or task.get("edit_examples") or task.get("donor_pairs") or task.get("oe_envs") or task.get("failing_arg_samples") or explicit_dom in ("swe", "verify")):
+        elif has_source and (has_tests or task.get("verify_isl") or task.get("edit_examples") or task.get("donor_pairs") or task.get("oe_envs") or task.get("failing_arg_samples") or task.get("language") or task.get("test_code") or (task.get("instruction") and any(k in str(task.get("source", "")) for k in ("function ", "const ", "let ", "=>", "func ", "fn ", "#include"))) or explicit_dom in ("swe", "verify")):
             if task.get("verify_isl") and not has_tests:
                 domain = "verify"
                 signals.append("isl_bug_proving")
                 selected.append((10.0, "verify.isl_biabduce", "zero-FP ISL bi-abduction bug proof"))
             else:
                 domain = "swe"
+                _lang_hint = str(task.get("language") or "").strip().lower()
+                if _lang_hint in ("js", "javascript", "ts", "typescript", "go", "golang", "rs", "rust", "c", "cpp") or task.get("test_code") or any(k in str(task.get("source", "")) for k in ("function ", "module.exports", "export function", "=>", "=== ", "!== ", "package ", "#include")):
+                    signals.append("polyglot_single_file")
+                    selected.append((10.6, "swe.polyglot_cegis_ci", "single-file JS/TS/Go/Rust/C lexer + node/prose repair"))
                 if has_tests:
                     signals.append("executable_test_oracle")
-                    if self._skill_store and (self._skill_store.get("skills") or {}) or self.skill_store_path or task.get("use_skill_store"):
-                        selected.append((10.5, "swe.instant_skill_store", "O(1) wake recall from persistent verified skill store"))
+                    if (self._skill_store and ((self._skill_store.get("skills") or {}) or (self._skill_store.get("micro_ops") or {}))) or self.skill_store_path or task.get("use_skill_store") or task.get("mine_git_repo"):
+                        selected.append((10.5, "swe.instant_skill_store", "O(1) wake recall + MemRL Q-ranked ΔAST micro-ops"))
                     selected.append((10.0, "swe.closed_loop_instant", "fastest O(1) AST boundary/op instant repair"))
                     selected.append((9.4, "swe.compositional_oe_adt", "name-blind recursive container catamorphism & stateful class ADT OE"))
                     selected.append((9.2, "swe.angelic_interior", "angelic interior witness repair"))
@@ -13054,7 +13084,10 @@ class UnifiedCapabilityRouter:
                 selected.append((10.0, "math.exact_cas", "symbolic math fallback"))
                 selected.append((8.8, "math.hle_exact_cas", "hle_exact_cas_solver_v1 exact symbolic fallback"))
                 selected.append((8.0, "math.verified_or_abstain", "fail-closed math verifier"))
-            elif any(w in low for w in ("solve ", "differentiate ", "integrate ", "factor ", "determinant", "gcd ", "gcd(", "lcm ", "lcm(", "mod ", "x^", "x**")):
+            elif any(w in low for w in ("solve ", "differentiate ", "integrate ", "factor ", "determinant", "gcd ", "gcd(", "lcm ", "lcm(", "mod ", "x^", "x**")) or (
+                any(ch.isdigit() for ch in low)
+                and any(u in low for u in ("km/h", "mph", "m/s", "average speed", "total distance", "working together", "convert ", "concentration", "mixture"))
+            ):
                 domain = "math"
                 signals.append("text_classified_math")
                 selected.append((10.0, "math.exact_cas", "symbolic math signature in free text"))
@@ -13208,6 +13241,25 @@ class UnifiedCapabilityRouter:
         if dom == "arc":
             if callable(task.get("reset_fn")) and callable(task.get("step_fn")):
                 engines_tried.append("arc.raw_grid_interactive")
+                use_tycho = bool(task.get("use_tycho", True)) and (
+                    task.get("goal_fn") is not None or task.get("goal_color") is not None or task.get("tycho_only")
+                )
+                if use_tycho:
+                    from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_tycho_world_model_agent
+
+                    tr_ty = be_tycho_world_model_agent(
+                        task["reset_fn"],
+                        task["step_fn"],
+                        list(task.get("actions", ("U", "D", "L", "R"))),
+                        goal_fn=task.get("goal_fn"),
+                        goal_color=task.get("goal_color"),
+                        max_steps=int(task.get("max_steps", 160)),
+                    )
+                    ok_ty = bool(tr_ty.get("solved"))
+                    self.record_outcome("arc.raw_grid_interactive", ok_ty)
+                    trace.append({"engine": "arc.raw_grid_interactive", "mode": "tycho_moore", "solved": ok_ty, "steps": tr_ty.get("steps"), "plan_steps": tr_ty.get("plan_steps")})
+                    if ok_ty or task.get("tycho_only"):
+                        return _done("SOLVED" if ok_ty else "ABSTAINED", ok_ty, "arc.raw_grid_interactive" if ok_ty else None, tr_ty)
                 ar = core.solve_arc3_raw_grid_interactive(
                     task["reset_fn"],
                     task["step_fn"],
@@ -13322,8 +13374,24 @@ class UnifiedCapabilityRouter:
                 return _done("PREDICTED_PARTIAL", False, engines_tried[0] if engines_tried else None, {"predictions": [p[0] if p else None for p in predictions_pass2], "pass2_candidates": predictions_pass2})
             return _done("ABSTAINED", False, None, {"predictions": [None] * len(test_p), "pass2_candidates": predictions_pass2})
 
-        # --- Domain: WORLD (IW(k) -> √LTS -> OPINE-World) ---
+        # --- Domain: WORLD (TTT Mealy / IW(k) -> √LTS -> OPINE-World) ---
         if dom == "world":
+            if callable(task.get("oracle_word_out")) and task.get("alphabet"):
+                from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_ttt_learn_mealy
+
+                engines_tried.append("world.condsam_lsharp")
+                ttt_r = be_ttt_learn_mealy(
+                    task["oracle_word_out"],
+                    list(task["alphabet"]),
+                    max_states=int(task.get("max_states", 24)),
+                    max_queries=int(task.get("max_queries", 4000)),
+                    extra_probe_words=tuple(task.get("extra_probe_words", ())),
+                    eq_depth=int(task.get("eq_depth", 2)),
+                )
+                ok_ttt = bool(ttt_r.get("learned"))
+                self.record_outcome("world.condsam_lsharp", ok_ttt)
+                trace.append({"engine": "world.condsam_lsharp", "mode": "ttt_mealy", "learned": ok_ttt, "states": ttt_r.get("n_states"), "queries": ttt_r.get("membership_queries")})
+                return _done("SOLVED" if ok_ttt else "ABSTAINED", ok_ttt, "world.condsam_lsharp" if ok_ttt else None, ttt_r)
             init_s = task["init_state"]
             if callable(task.get("is_goal")) and callable(task.get("successors_fn")):
                 engines_tried.append("world.iw_search")
@@ -13432,8 +13500,17 @@ class UnifiedCapabilityRouter:
                                     rp, fo, test_file=task.get("test_file")
                                 )
                                 trace.append({"engine": eid, "localized_files": len(loc_info.get("candidates", loc_info.get("files", ()))) if isinstance(loc_info, Mapping) else 0})
+                            elif instr:
+                                # Wire `epistemic_issue_reproducer_v1` to turn prose issues into candidate repro specs
+                                from pathlib import Path as _Peir
+                                from canonical.runtime import epistemic_issue_reproducer_v1 as _eir
+
+                                sym_idx = _eir.scan_repo_symbols(_Peir(rp))
+                                repro_specs = _eir.compile_issue_specs(instr, sym_idx)
+                                loc_info = {"issue_specs_count": len(repro_specs), "symbols_indexed": len(getattr(sym_idx, "entries", ()) or ())}
+                                trace.append({"engine": eid, "mode": "epistemic_issue_reproducer", "issue_specs": len(repro_specs)})
                             else:
-                                trace.append({"engine": eid, "skipped": "no_failing_output"})
+                                trace.append({"engine": eid, "skipped": "no_failing_output_or_instruction"})
                         elif eid == "swe.repair_repo_unified":
                             r = core.repair_repository_unified(rp, instr, apply_patch=apply_flag, use_neighbor_gate=True)
                             ok = bool(r.get("repaired") and r.get("patched_files"))
@@ -13675,11 +13752,36 @@ class UnifiedCapabilityRouter:
                 eid = step["engine"]
                 engines_tried.append(eid)
                 try:
-                    if eid == "swe.instant_skill_store":
+                    if eid == "swe.polyglot_cegis_ci":
+                        from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_repair_polyglot_snippet
+
+                        pg_hit = be_repair_polyglot_snippet(
+                            src,
+                            language=str(task.get("language") or ""),
+                            instruction=str(task.get("instruction") or ""),
+                            test_code=str(task.get("test_code") or ""),
+                            test_cases=test_cases if str(task.get("language") or "").lower() in ("js", "javascript", "ts", "typescript") else (),
+                            timeout_s=max(0.4, min(3.0, stage_deadline - time.perf_counter())),
+                        )
+                        ok_pg = bool(pg_hit and pg_hit.get("patched_source"))
+                        trace.append({"engine": eid, "solved": ok_pg, "mode": pg_hit.get("repair_mode") if pg_hit else None})
+                        self.record_outcome(eid, ok_pg)
+                        if ok_pg and pg_hit is not None:
+                            return _done("REPAIRED", True, eid, pg_hit)
+                        continue
+                    elif eid == "swe.instant_skill_store":
                         from canonical.runtime import instant_swe_skill_store_v1 as _iss
 
                         st_sk = self._get_skill_store()
-                        if not (st_sk.get("skills") or {}):
+                        if task.get("mine_git_repo"):
+                            _iss.mine_git_log_delta_micro_ops(
+                                st_sk,
+                                str(task["mine_git_repo"]),
+                                max_commits=int(task.get("mine_git_commits", 50)),
+                                timeout_s=min(2.0, max(0.3, (stage_deadline - time.perf_counter()) * 0.35)),
+                            )
+                        has_sk_any = bool((st_sk.get("skills") or {}) or (st_sk.get("micro_ops") or {}))
+                        if not has_sk_any:
                             trace.append({"engine": eid, "skipped": "empty_store"})
                             continue
                         recalled = 0
@@ -13769,9 +13871,61 @@ class UnifiedCapabilityRouter:
                                     elif has_oracle and task.get("refute_on_fail", False):
                                         _iss.refute_skill(st_sk, pr["skill_id"], counterexample_traits=pr.get("bound_traits") or {})
                                         refuted += 1
+                        # 3) Phase BE: Executable `MemRL` Q-ranked portable ΔAST micro-operators!
+                        mop_checked = 0
+                        if has_oracle and (st_sk.get("micro_ops") or {}) and time.perf_counter() < stage_deadline:
+                            m_props = _iss.propose_from_delta_micro_ops(
+                                st_sk,
+                                src,
+                                fault_lines=fault_lines,
+                                exception_type=exc_hint_str,
+                                top_k_ops=int(task.get("micro_op_top_k", 14)),
+                                max_candidates=int(task.get("micro_op_max_cands", 32)),
+                            )
+                            m_fresh = [mp for mp in m_props if mp["patched_source"].strip() not in failed_set]
+                            if m_fresh and use_cow_fork and test_fn is None and test_cases and len(m_fresh) >= 2:
+                                from canonical.swe_kernel.phase_bd_general_engines_v1 import bd_fork_verify_batch_fast
+
+                                br_m = bd_fork_verify_batch_fast(
+                                    [mp["patched_source"] for mp in m_fresh],
+                                    test_cases,
+                                    base_globals=task.get("base_globals"),
+                                    per_cand_timeout_s=min(cow_timeout_s, 0.35),
+                                    total_budget_s=max(0.15, stage_deadline - time.perf_counter()),
+                                    batch_size=64,
+                                )
+                                mop_checked = int(br_m.get("candidates_checked", 0))
+                                cands_checked += mop_checked
+                                if br_m.get("found"):
+                                    wi = int(br_m["winner_index"])
+                                    win_mp = m_fresh[wi]
+                                    if learn_skill_flag:
+                                        _iss.update_delta_micro_op_q(st_sk, win_mp["op_sig"], 1.0, exception_type=exc_hint_str)
+                                        self._record_verified_fix_skill(src, win_mp["patched_source"], exception_type=exc_hint_str, provenance={"repo": str(task.get("repo", "")), "task_id": str(task.get("task_id", ""))})
+                                    trace.append({"engine": eid, "mode": "delta_micro_op_batch", "op_sig": win_mp["op_sig"], "q_value": win_mp["q_value"], "checked": mop_checked, "forks": br_m.get("forks_spawned", 1)})
+                                    self.record_outcome(eid, True)
+                                    return _done("REPAIRED", True, eid, {"patched_source": win_mp["patched_source"], "repair_mode": "instant_delta_micro_op", "op_sig": win_mp["op_sig"], "q_value": win_mp["q_value"], "candidates_checked": cands_checked, "forks_spawned": br_m.get("forks_spawned", 1)})
+                                for mp in m_fresh[:mop_checked]:
+                                    failed_set.add(mp["patched_source"].strip())
+                                    if task.get("update_q_on_fail", False):
+                                        _iss.update_delta_micro_op_q(st_sk, mp["op_sig"], 0.1, exception_type=exc_hint_str, alpha=0.08)
+                            else:
+                                for mp in m_fresh:
+                                    if time.perf_counter() >= stage_deadline:
+                                        break
+                                    mop_checked += 1
+                                    if _verify_src(mp["patched_source"]):
+                                        if learn_skill_flag:
+                                            _iss.update_delta_micro_op_q(st_sk, mp["op_sig"], 1.0, exception_type=exc_hint_str)
+                                            self._save_skill_store()
+                                        trace.append({"engine": eid, "mode": "delta_micro_op", "op_sig": mp["op_sig"], "q_value": mp["q_value"], "checked": mop_checked})
+                                        self.record_outcome(eid, True)
+                                        return _done("REPAIRED", True, eid, {"patched_source": mp["patched_source"], "repair_mode": "instant_delta_micro_op", "op_sig": mp["op_sig"], "q_value": mp["q_value"], "candidates_checked": cands_checked})
+                                    elif task.get("update_q_on_fail", False):
+                                        _iss.update_delta_micro_op_q(st_sk, mp["op_sig"], 0.1, exception_type=exc_hint_str, alpha=0.08)
                         if refuted:
                             self._save_skill_store()
-                        trace.append({"engine": eid, "recalled": recalled, "refuted": refuted, "solved": False})
+                        trace.append({"engine": eid, "recalled": recalled, "micro_ops_checked": mop_checked, "refuted": refuted, "solved": False})
                         self.record_outcome(eid, False)
                     elif eid == "swe.closed_loop_instant":
                         if not test_cases:
@@ -13779,13 +13933,17 @@ class UnifiedCapabilityRouter:
                             continue
                         r = core.closed_loop_swe_repair_instant(src, test_cases, base_globals=task.get("base_globals"))
                         ps = str(r.get("patched_source", ""))
+                        is_schema_resyn = str(r.get("repair_mode", "")) == "whole_body_resynthesis"
+                        if is_schema_resyn and not bool(task.get("allow_schema_resynthesis", True)):
+                            trace.append({"engine": eid, "status": "filtered_schema_resynthesis", "mode": r.get("repair_mode")})
+                            continue
                         ok = bool(r.get("status") == "repaired" and ps and (test_fn is None or _verify_src(ps)))
                         if ok and test_fn is None and learn_skill_flag:
                             self._record_verified_fix_skill(src, ps, exception_type=exc_hint_str, provenance={"repo": str(task.get("repo", "")), "task_id": str(task.get("task_id", ""))})
-                        trace.append({"engine": eid, "status": r.get("status"), "mode": r.get("repair_mode")})
+                        trace.append({"engine": eid, "status": r.get("status"), "mode": r.get("repair_mode"), "schema_backed": is_schema_resyn})
                         self.record_outcome(eid, ok)
                         if ok:
-                            return _done("REPAIRED", True, eid, {"patched_source": ps, "repair_mode": r.get("repair_mode"), "candidates_checked": cands_checked + int(r.get("candidates_tried", 0))})
+                            return _done("REPAIRED", True, eid, {"patched_source": ps, "repair_mode": r.get("repair_mode"), "schema_backed": is_schema_resyn, "candidates_checked": cands_checked + int(r.get("candidates_tried", 0))})
                     elif eid == "swe.compositional_oe_adt":
                         if not has_oracle:
                             trace.append({"engine": eid, "skipped": "requires_oracle"})
@@ -13990,6 +14148,40 @@ class UnifiedCapabilityRouter:
                                 self.record_outcome(eid, True)
                                 return _done("REPAIRED", True, eid, {"patched_source": ps_m, "repair_mode": f"subtree_ast_transfer:{mc.get('op_kind', 'rule')}", "line": mc.get("lineno", 0), "candidates_checked": cands_checked})
                             collected_proposals.append({"origin": "subtree_ast_transfer", "line": mc.get("lineno", 0), "patched_source": ps_m})
+                        # Also extract & execute portable ΔAST micro-ops + `concept_library_v1` morphisms from donor_pairs
+                        if pairs_st and time.perf_counter() < deadline:
+                            from canonical.runtime import instant_swe_skill_store_v1 as _iss_d
+
+                            ephem_bank: Dict[str, Any] = {}
+                            for b_txt, a_txt in pairs_st:
+                                _iss_d.record_delta_micro_ops(ephem_bank, str(b_txt), str(a_txt), reward=1.0)
+                            for dmp in _iss_d.propose_from_delta_micro_ops(ephem_bank, src, fault_lines=fault_lines, max_candidates=24):
+                                if time.perf_counter() >= deadline:
+                                    break
+                                ps_d = dmp["patched_source"]
+                                if has_oracle and _verify_src(ps_d):
+                                    trace.append({"engine": eid, "mode": "donor_delta_micro_op", "op_sig": dmp["op_sig"]})
+                                    self.record_outcome(eid, True)
+                                    return _done("REPAIRED", True, eid, {"patched_source": ps_d, "repair_mode": f"donor_delta_micro_op:{dmp['op_sig']}", "line": dmp["line"], "candidates_checked": cands_checked})
+                                collected_proposals.append({"origin": f"donor_delta_micro_op:{dmp['op_sig']}", "line": dmp["line"], "patched_source": ps_d})
+                            try:
+                                from canonical.swe_kernel import concept_library_v1 as _cl_v1
+
+                                cl_lib = _cl_v1.CompoundingConceptLibrary()
+                                donor_afters = [
+                                    str(dn.get("after", ""))
+                                    for dn in donor_pairs
+                                    if isinstance(dn, Mapping) and dn.get("after")
+                                ]
+                                if donor_afters:
+                                    cl_lib.sleep_abstract(donor_afters, min_nodes=5, max_new_concepts=6)
+                                cl_hits = _cl_v1.rewrite_source_with_concepts(src, cl_lib)
+                                if isinstance(cl_hits, str) and cl_hits != src and has_oracle and _verify_src(cl_hits):
+                                    trace.append({"engine": eid, "mode": "concept_library_rewrite"})
+                                    self.record_outcome(eid, True)
+                                    return _done("REPAIRED", True, eid, {"patched_source": cl_hits, "repair_mode": "concept_library_rewrite", "candidates_checked": cands_checked})
+                            except Exception:
+                                pass
                         trace.append({"engine": eid, "rules_learned": rules_n, "proposed": len(mst_cands)})
                         self.record_outcome(eid, False)
                     elif eid == "swe.zero_line_arise_localize":
@@ -14293,6 +14485,13 @@ class UnifiedCapabilityRouter:
                     from canonical.runtime import zero_weight_nl_cas_v1 as _nlcas
 
                     val = _nlcas.solve_natural_math_compositional(q_str)
+                except Exception:
+                    pass
+            if val is None:
+                try:
+                    from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_solve_dimensional_word_problem
+
+                    val = be_solve_dimensional_word_problem(q_str)
                 except Exception:
                     pass
             if val is not None:

@@ -3587,6 +3587,1420 @@ static void try_universal_wave3(Task *T, const GridSet *base) {
     }
 }
 
+/* --------------------- Wave 4: Universal Cross-Panel Key/Legend, BFS/Path,
+ *                       D4 Sub-Patch P->Q, Frame-Interior, Ray-Bounce &
+ *                       Co-Evolved 2-Step Object Programs (FairlySymbolic v2) --------------------- */
+
+static int split_unequal_divider(const Grid *g, Grid *p0, Grid *p1, uint8_t *div_col_out, int axis) {
+    /* axis 0: full uniform horizontal row divider; axis 1: full uniform vertical col divider */
+    uint8_t bg = g_bg(g, 0);
+    if (axis == 0) {
+        int div_r = -1; uint8_t dc = 0; int cnt = 0;
+        for (int r = 1; r < g->h - 1; r++) {
+            uint8_t v = g_at(g, r, 0);
+            if (v == bg) continue;
+            int same = 1;
+            for (int c = 1; c < g->w; c++) if (g_at(g, r, c) != v) { same = 0; break; }
+            if (same) { div_r = r; dc = v; cnt++; }
+        }
+        if (cnt != 1) return 0;
+        if (!op_crop_bbox(g, p0, 0, 0, div_r - 1, g->w - 1)) return 0;
+        if (!op_crop_bbox(g, p1, div_r + 1, 0, g->h - 1, g->w - 1)) return 0;
+        *div_col_out = dc;
+        return 1;
+    } else {
+        int div_c = -1; uint8_t dc = 0; int cnt = 0;
+        for (int c = 1; c < g->w - 1; c++) {
+            uint8_t v = g_at(g, 0, c);
+            if (v == bg) continue;
+            int same = 1;
+            for (int r = 1; r < g->h; r++) if (g_at(g, r, c) != v) { same = 0; break; }
+            if (same) { div_c = c; dc = v; cnt++; }
+        }
+        if (cnt != 1) return 0;
+        if (!op_crop_bbox(g, p0, 0, 0, g->h - 1, div_c - 1)) return 0;
+        if (!op_crop_bbox(g, p1, 0, div_c + 1, g->h - 1, g->w - 1)) return 0;
+        *div_col_out = dc;
+        return 1;
+    }
+}
+
+static int extract_panel_key_color(const Grid *p, uint8_t bg, int kmode) {
+    /* kmode 0: dominant non-bg; 1: rarest non-bg; 2: unique single non-bg; 3: center cell */
+    if (kmode == 3) return (int)g_at(p, p->h / 2, p->w / 2);
+    int cnt[10] = {0}, n = p->h * p->w, distinct = 0, only = -1;
+    for (int i = 0; i < n; i++) {
+        uint8_t v = p->c[i];
+        if (v != bg) {
+            if (cnt[v] == 0) { distinct++; only = v; }
+            cnt[v]++;
+        }
+    }
+    if (distinct == 0) return -1;
+    if (kmode == 2) return distinct == 1 ? only : -1;
+    if (kmode == 0) {
+        int best = -1, bc = -1, tie = 0;
+        for (int c = 0; c < 10; c++) {
+            if (cnt[c] > bc) { bc = cnt[c]; best = c; tie = 0; }
+            else if (cnt[c] == bc && bc > 0) tie = 1;
+        }
+        return tie ? -1 : best;
+    }
+    int best = -1, bc = 1000000, tie = 0;
+    for (int c = 0; c < 10; c++) {
+        if (cnt[c] > 0 && cnt[c] < bc) { bc = cnt[c]; best = c; tie = 0; }
+        else if (cnt[c] == bc && bc < 1000000) tie = 1;
+    }
+    return tie ? -1 : best;
+}
+
+static void try_wave4_panel_key_legend(Task *T, const GridSet *base) {
+    /* 4A.1: Scalar key-color panel x binary/fg mask panel (equal OR unequal divider splits!) */
+    for (int mode = 0; mode < 19; mode++) {
+        if (now_ms() >= T->deadline_ms) return;
+        for (int swap_lr = 0; swap_lr < 2; swap_lr++) {
+            /* Verify split yields >= 2 panels on all train & test and canvas matches output dim (or d4) */
+            Grid keys_tr[MAX_PAIRS], masks_tr[MAX_PAIRS];
+            Grid keys_te[MAX_TEST], masks_te[MAX_TEST];
+            int ok_sp = 1, dim_ok = 1;
+            for (int ph = 0; ph < 2 && ok_sp; ph++) {
+                int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                for (int i = 0; i < cnt && ok_sp; i++) {
+                    const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                    Grid a, b;
+                    if (mode < 2) {
+                        uint8_t dc = 0;
+                        if (!split_unequal_divider(in, &a, &b, &dc, mode)) { ok_sp = 0; break; }
+                    } else {
+                        Grid ps[16]; int np = 0;
+                        if (!split_panels(in, ps, &np, mode - 2) || np != 2) { ok_sp = 0; break; }
+                        a = ps[0]; b = ps[1];
+                    }
+                    Grid *kp = (ph == 0) ? &keys_tr[i] : &keys_te[i];
+                    Grid *mp = (ph == 0) ? &masks_tr[i] : &masks_te[i];
+                    if (swap_lr) { *kp = b; *mp = a; } else { *kp = a; *mp = b; }
+                    if (ph == 0) {
+                        const Grid *q = &T->tr_out[i];
+                        if (!((mp->h == q->h && mp->w == q->w) || (mp->h == q->w && mp->w == q->h))) dim_ok = 0;
+                    }
+                }
+            }
+            if (!ok_sp || !dim_ok) continue;
+
+            /* Scalar key color recoloring mask panel (fg, bg, or specific color) */
+            for (int kmode = 0; kmode < 4; kmode++) {
+                for (int amode = 0; amode < 3; amode++) {
+                    GridSet gs; gs.valid = 1;
+                    for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                        int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                        for (int i = 0; i < cnt; i++) {
+                            const Grid *kp = (ph == 0) ? &keys_tr[i] : &keys_te[i];
+                            const Grid *mp = (ph == 0) ? &masks_tr[i] : &masks_te[i];
+                            const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                            Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                            uint8_t bg = g_bg(in, 0);
+                            int kc = extract_panel_key_color(kp, bg, kmode);
+                            if (kc < 0) kc = extract_panel_key_color(kp, 0, kmode);
+                            if (kc < 0) { gs.valid = 0; break; }
+                            *out = *mp;
+                            int n = mp->h * mp->w;
+                            for (int p = 0; p < n; p++) {
+                                if (amode == 0) out->c[p] = (mp->c[p] != bg) ? (uint8_t)kc : bg;
+                                else if (amode == 1) out->c[p] = (mp->c[p] == bg) ? (uint8_t)kc : bg;
+                                else out->c[p] = (mp->c[p] == bg) ? (uint8_t)kc : mp->c[p];
+                            }
+                        }
+                    }
+                    if (gs.valid) {
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "key_mask(m%d,s%d,k%d,a%d)", mode, swap_lr, kmode, amode);
+                        check_and_record(T, &gs, 9, nm, 1, 0);
+                    }
+                }
+            }
+
+            /* 4A.2: Pair-legend LUT inside key panel (2xK rows or Kx2 cols -> map a->b on canvas!) */
+            for (int orient = 0; orient < 4; orient++) {
+                GridSet gs; gs.valid = 1;
+                int applied_any = 0;
+                for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                    int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt && gs.valid; i++) {
+                        const Grid *kp = (ph == 0) ? &keys_tr[i] : &keys_te[i];
+                        const Grid *mp = (ph == 0) ? &masks_tr[i] : &masks_te[i];
+                        Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t bg = g_bg(mp, 0);
+                        int lut[10]; for (int c = 0; c < 10; c++) lut[c] = c;
+                        int pairs = 0;
+                        int rev = orient & 1;
+                        if (orient < 2 && kp->h == 2 && kp->w >= 2) {
+                            for (int c = 0; c < kp->w; c++) {
+                                uint8_t a = g_at(kp, rev ? 1 : 0, c);
+                                uint8_t b = g_at(kp, rev ? 0 : 1, c);
+                                if (a != bg || b != bg) { lut[a] = b; pairs++; }
+                            }
+                        } else if (orient >= 2 && kp->w == 2 && kp->h >= 2) {
+                            for (int r = 0; r < kp->h; r++) {
+                                uint8_t a = g_at(kp, r, rev ? 1 : 0);
+                                uint8_t b = g_at(kp, r, rev ? 0 : 1);
+                                if (a != bg || b != bg) { lut[a] = b; pairs++; }
+                            }
+                        } else { gs.valid = 0; break; }
+                        if (pairs < 2) { gs.valid = 0; break; }
+                        *out = *mp;
+                        for (int p = 0; p < mp->h * mp->w; p++) {
+                            uint8_t nv = (uint8_t)lut[mp->c[p]];
+                            if (nv != mp->c[p] && ph == 0) applied_any++;
+                            out->c[p] = nv;
+                        }
+                    }
+                }
+                if (gs.valid && applied_any >= 2) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "key_lut(m%d,s%d,o%d)", mode, swap_lr, orient);
+                    check_and_record(T, &gs, 10, nm, 0, 0);
+                }
+            }
+
+            /* 4A.3: Ordered 1xK / Kx1 palette strip recoloring sorted canvas objects */
+            for (int sort_k = 0; sort_k < 4; sort_k++) {
+                GridSet gs; gs.valid = 1;
+                for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                    int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt && gs.valid; i++) {
+                        const Grid *kp = (ph == 0) ? &keys_tr[i] : &keys_te[i];
+                        const Grid *mp = (ph == 0) ? &masks_tr[i] : &masks_te[i];
+                        Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t pal[MAX_DIM]; int np = 0;
+                        uint8_t bg = g_bg(mp, 0);
+                        if (kp->h == 1 && kp->w >= 2) {
+                            for (int c = 0; c < kp->w; c++) if (g_at(kp, 0, c) != bg) pal[np++] = g_at(kp, 0, c);
+                        } else if (kp->w == 1 && kp->h >= 2) {
+                            for (int r = 0; r < kp->h; r++) if (g_at(kp, r, 0) != bg) pal[np++] = g_at(kp, r, 0);
+                        } else { gs.valid = 0; break; }
+                        if (np < 2) { gs.valid = 0; break; }
+                        ObjList ol; extract_objects(mp, bg, 0, &ol);
+                        if (ol.n < 2 || ol.n > np) { gs.valid = 0; break; }
+                        int ord[MAX_OBJS];
+                        for (int j = 0; j < ol.n; j++) ord[j] = j;
+                        for (int a = 0; a < ol.n; a++)
+                            for (int b = a + 1; b < ol.n; b++) {
+                                const Obj *oa = &ol.o[ord[a]], *ob = &ol.o[ord[b]];
+                                int ka = (sort_k == 0) ? oa->area : (sort_k == 1) ? -oa->area : (sort_k == 2) ? oa->r0 * 64 + oa->c0 : oa->c0 * 64 + oa->r0;
+                                int kb = (sort_k == 0) ? ob->area : (sort_k == 1) ? -ob->area : (sort_k == 2) ? ob->r0 * 64 + ob->c0 : ob->c0 * 64 + ob->r0;
+                                if (kb < ka) { int tmp = ord[a]; ord[a] = ord[b]; ord[b] = tmp; }
+                            }
+                        *out = *mp;
+                        for (int j = 0; j < ol.n; j++) {
+                            const Obj *oj = &ol.o[ord[j]];
+                            for (int q = 0; q < oj->cell_len; q++) out->c[ol.cells[oj->cell_off + q]] = pal[j];
+                        }
+                    }
+                }
+                if (gs.valid) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "key_pal_obj(m%d,s%d,sk%d)", mode, swap_lr, sort_k);
+                    check_and_record(T, &gs, 11, nm, 0, 0);
+                }
+            }
+
+            /* 4A.4: Key-shape selection/deletion/recolor inside canvas (matches D4 shape in key panel) */
+            for (int kact = 0; kact < 3; kact++) {
+                GridSet gs; gs.valid = 1;
+                for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                    int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt && gs.valid; i++) {
+                        const Grid *kp = (ph == 0) ? &keys_tr[i] : &keys_te[i];
+                        const Grid *mp = (ph == 0) ? &masks_tr[i] : &masks_te[i];
+                        Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t bg = g_bg(mp, 0);
+                        ObjList kol, mol;
+                        extract_objects(kp, bg, 2, &kol);
+                        extract_objects(mp, bg, 2, &mol);
+                        if (kol.n < 1 || kol.n > 6 || mol.n < 2) { gs.valid = 0; break; }
+                        g_fill(out, mp->h, mp->w, bg);
+                        for (int j = 0; j < mol.n; j++) {
+                            const Obj *mo = &mol.o[j];
+                            int hit_k = -1;
+                            for (int u = 0; u < kol.n; u++) {
+                                if (mo->h_d4 == kol.o[u].h_d4) { hit_k = u; break; }
+                            }
+                            if (kact == 0 && hit_k >= 0) {
+                                for (int q = 0; q < mo->cell_len; q++) out->c[mol.cells[mo->cell_off + q]] = mp->c[mol.cells[mo->cell_off + q]];
+                            } else if (kact == 1 && hit_k < 0) {
+                                for (int q = 0; q < mo->cell_len; q++) out->c[mol.cells[mo->cell_off + q]] = mp->c[mol.cells[mo->cell_off + q]];
+                            } else if (kact == 2) {
+                                for (int q = 0; q < mo->cell_len; q++) {
+                                    int idx = mol.cells[mo->cell_off + q];
+                                    out->c[idx] = (hit_k >= 0) ? kol.o[hit_k].color : mp->c[idx];
+                                }
+                            }
+                        }
+                    }
+                }
+                if (gs.valid) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "key_shape(m%d,s%d,a%d)", mode, swap_lr, kact);
+                    check_and_record(T, &gs, 11, nm, 0, 0);
+                }
+            }
+
+            /* 4A.5: Small hxw stencil key -> hxw equal block lattice inside canvas */
+            for (int sep = 0; sep < 2; sep++) {
+                for (int recolor = 0; recolor < 2; recolor++) {
+                    GridSet gs; gs.valid = 1;
+                    for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                        int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                        for (int i = 0; i < cnt && gs.valid; i++) {
+                            const Grid *kp = (ph == 0) ? &keys_tr[i] : &keys_te[i];
+                            const Grid *mp = (ph == 0) ? &masks_tr[i] : &masks_te[i];
+                            Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                            int nr = kp->h, nc = kp->w;
+                            if (nr * nc < 2 || nr > 6 || nc > 6) { gs.valid = 0; break; }
+                            int rh = mp->h - sep * (nr - 1), rw = mp->w - sep * (nc - 1);
+                            if (rh <= 0 || rw <= 0 || (rh % nr) != 0 || (rw % nc) != 0) { gs.valid = 0; break; }
+                            int bh = rh / nr, bw = rw / nc;
+                            if (bh == 1 && bw == 1) { gs.valid = 0; break; }
+                            uint8_t bg = g_bg(mp, 0);
+                            *out = *mp;
+                            for (int br = 0; br < nr; br++)
+                                for (int bc = 0; bc < nc; bc++) {
+                                    uint8_t kv = g_at(kp, br, bc);
+                                    for (int r = 0; r < bh; r++)
+                                        for (int c = 0; c < bw; c++) {
+                                            int gr = br * (bh + sep) + r, gc = bc * (bw + sep) + c;
+                                            if (kv == bg) g_set(out, gr, gc, bg);
+                                            else if (recolor && g_at(mp, gr, gc) != bg) g_set(out, gr, gc, kv);
+                                        }
+                                }
+                        }
+                    }
+                    if (gs.valid) {
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "key_stencil(m%d,s%d,p%d,r%d)", mode, swap_lr, sep, recolor);
+                        check_and_record(T, &gs, 11, nm, 0, 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void try_wave4_bfs_and_cavities(Task *T, const GridSet *base) {
+    if (!T->all_same_dim) return;
+    static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+    static const int dr8[8] = {-1, 1, 0, 0, -1, -1, 1, 1}, dc8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+
+    /* 4B.1: Flood-fill bg regions reachable from singleton/minority seed color (seeded cavity/region fill!) */
+    for (int conn8 = 0; conn8 < 2; conn8++) {
+        for (int cav_only = 0; cav_only < 2; cav_only++) {
+            for (int fmode = 0; fmode < 2; fmode++) {
+                /* fmode 0: fill with adjacent enclosed non-frame dot color (multi-color!); 1: fill bg touched by each fixed seed col */
+                if (fmode == 0) {
+                    GridSet gs; gs.valid = 1;
+                    int changed = 0;
+                    for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                        int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                        for (int i = 0; i < cnt; i++) {
+                            const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                            Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                            uint8_t bg = g_bg(in, 0);
+                            *out = *in;
+                            uint8_t cav[MAX_CELLS];
+                            if (cav_only) compute_cavity_mask(in, bg, cav);
+                            else for (int k = 0; k < in->h * in->w; k++) cav[k] = (in->c[k] == bg) ? 1 : 0;
+                            /* Find 1-px isolated non-bg dots strictly inside cavities or adjacent only to bg */
+                            uint8_t is_dot[MAX_CELLS]; memset(is_dot, 0, (size_t)(in->h * in->w));
+                            for (int r = 1; r < in->h - 1; r++)
+                                for (int c = 1; c < in->w - 1; c++) {
+                                    uint8_t v = g_at(in, r, c);
+                                    if (v == bg) continue;
+                                    int same_adj = 0, wall_adj = 0;
+                                    for (int d = 0; d < 4; d++) {
+                                        uint8_t nv = g_at(in, r + dr4[d], c + dc4[d]);
+                                        if (nv == v) same_adj++;
+                                        else if (nv != bg) wall_adj++;
+                                    }
+                                    if (same_adj == 0 && wall_adj == 0) is_dot[r * in->w + c] = 1;
+                                }
+                            int16_t q[MAX_CELLS];
+                            uint8_t vis[MAX_CELLS]; memset(vis, 0, (size_t)(in->h * in->w));
+                            int nd = conn8 ? 8 : 4;
+                            const int *dr = conn8 ? dr8 : dr4, *dc = conn8 ? dc8 : dc4;
+                            for (int k = 0; k < in->h * in->w; k++) {
+                                if (!is_dot[k]) continue;
+                                uint8_t col = in->c[k];
+                                int qh = 0, qt = 0; q[qt++] = (int16_t)k; vis[k] = 1;
+                                while (qh < qt) {
+                                    int u = q[qh++], r = u / in->w, c = u % in->w;
+                                    for (int d = 0; d < nd; d++) {
+                                        int nr = r + dr[d], nc = c + dc[d];
+                                        if (nr < 0 || nr >= in->h || nc < 0 || nc >= in->w) continue;
+                                        int ni = nr * in->w + nc;
+                                        if (!vis[ni] && cav[ni]) {
+                                            vis[ni] = 1; out->c[ni] = col; q[qt++] = (int16_t)ni;
+                                            if (ph == 0) changed++;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (gs.valid && changed > 0) {
+                        char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "seed_dot_flood(c%d,v%d)", conn8, cav_only);
+                        check_and_record(T, &gs, 10, nm, 0, 0);
+                    }
+                } else {
+                    for (int sc = 1; sc < 10; sc++) {
+                        GridSet gs; gs.valid = 1; int changed = 0;
+                        for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                            int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                            for (int i = 0; i < cnt; i++) {
+                                const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                                Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                                uint8_t bg = g_bg(in, 0);
+                                if (sc == bg) { gs.valid = 0; break; }
+                                *out = *in;
+                                uint8_t cav[MAX_CELLS];
+                                if (cav_only) compute_cavity_mask(in, bg, cav);
+                                else for (int k = 0; k < in->h * in->w; k++) cav[k] = (in->c[k] == bg) ? 1 : 0;
+                                int16_t q[MAX_CELLS]; int qh = 0, qt = 0;
+                                uint8_t vis[MAX_CELLS]; memset(vis, 0, sizeof(vis));
+                                for (int k = 0; k < in->h * in->w; k++)
+                                    if (in->c[k] == (uint8_t)sc) { q[qt++] = (int16_t)k; vis[k] = 1; }
+                                int nd = conn8 ? 8 : 4;
+                                const int *dr = conn8 ? dr8 : dr4, *dc = conn8 ? dc8 : dc4;
+                                while (qh < qt) {
+                                    int u = q[qh++], r = u / in->w, c = u % in->w;
+                                    for (int d = 0; d < nd; d++) {
+                                        int nr = r + dr[d], nc = c + dc[d];
+                                        if (nr < 0 || nr >= in->h || nc < 0 || nc >= in->w) continue;
+                                        int ni = nr * in->w + nc;
+                                        if (!vis[ni] && cav[ni]) {
+                                            vis[ni] = 1; out->c[ni] = (uint8_t)sc; q[qt++] = (int16_t)ni;
+                                            if (ph == 0) changed++;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (gs.valid && changed > 0) {
+                            char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "seed_col_flood(c%d,v%d,s%d)", conn8, cav_only, sc);
+                            check_and_record(T, &gs, 10, nm, 0, 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* 4B.2: Exact 4-conn / 8-conn BFS shortest path between unique endpoint pair */
+    int out_cols[10] = {0};
+    for (int i = 0; i < T->n_tr; i++)
+        for (int k = 0; k < T->tr_out[i].h * T->tr_out[i].w; k++) out_cols[T->tr_out[i].c[k]] = 1;
+    for (int conn8 = 0; conn8 < 2; conn8++) {
+        for (int c1 = 1; c1 < 10; c1++) {
+            for (int c2 = c1; c2 < 10; c2++) {
+                /* Verify unique pair (s, t) across all train & test */
+                int s_tr[MAX_PAIRS], t_tr[MAX_PAIRS], s_te[MAX_TEST], t_te[MAX_TEST];
+                int ok_ep = 1;
+                for (int ph = 0; ph < 2 && ok_ep; ph++) {
+                    int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt && ok_ep; i++) {
+                        const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                        int n = in->h * in->w, p1 = -1, p2 = -1, k1 = 0, k2 = 0;
+                        for (int k = 0; k < n; k++) {
+                            if (c1 == c2) {
+                                if (in->c[k] == (uint8_t)c1) { if (k1 == 0) p1 = k; else p2 = k; k1++; }
+                            } else {
+                                if (in->c[k] == (uint8_t)c1) { p1 = k; k1++; }
+                                if (in->c[k] == (uint8_t)c2) { p2 = k; k2++; }
+                            }
+                        }
+                        if (c1 == c2 ? (k1 != 2) : (k1 != 1 || k2 != 1)) { ok_ep = 0; break; }
+                        if (ph == 0) { s_tr[i] = p1; t_tr[i] = p2; } else { s_te[i] = p1; t_te[i] = p2; }
+                    }
+                }
+                if (!ok_ep) continue;
+                int nd = conn8 ? 8 : 4;
+                const int *dr = conn8 ? dr8 : dr4, *dc = conn8 ? dc8 : dc4;
+                for (int draw = 0; draw < 10; draw++) {
+                    if (!out_cols[draw]) continue;
+                    GridSet gs; gs.valid = 1;
+                    for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                        int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                        for (int i = 0; i < cnt && gs.valid; i++) {
+                            const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                            Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                            uint8_t bg = g_bg(in, 0);
+                            int st = (ph == 0) ? s_tr[i] : s_te[i];
+                            int en = (ph == 0) ? t_tr[i] : t_te[i];
+                            int16_t prev[MAX_CELLS], q[MAX_CELLS];
+                            int n = in->h * in->w;
+                            for (int k = 0; k < n; k++) prev[k] = -2;
+                            prev[st] = -1;
+                            int qh = 0, qt = 0; q[qt++] = (int16_t)st;
+                            int reached = 0;
+                            while (qh < qt) {
+                                int u = q[qh++];
+                                if (u == en) { reached = 1; break; }
+                                int r = u / in->w, c = u % in->w;
+                                for (int d = 0; d < nd; d++) {
+                                    int nr = r + dr[d], nc = c + dc[d];
+                                    if (nr < 0 || nr >= in->h || nc < 0 || nc >= in->w) continue;
+                                    int ni = nr * in->w + nc;
+                                    if (prev[ni] == -2 && (in->c[ni] == bg || ni == en)) {
+                                        prev[ni] = (int16_t)u; q[qt++] = (int16_t)ni;
+                                    }
+                                }
+                            }
+                            if (!reached) { gs.valid = 0; break; }
+                            *out = *in;
+                            int cur = prev[en];
+                            while (cur >= 0 && cur != st) { out->c[cur] = (uint8_t)draw; cur = prev[cur]; }
+                        }
+                    }
+                    if (gs.valid) {
+                        char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "bfs_path(c%d,%d-%d,d%d)", conn8, c1, c2, draw);
+                        check_and_record(T, &gs, 11, nm, 0, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    /* 4B.3: Diagonal billiard ray bounce from unique 1-px marker against non-bg walls & borders */
+    static const int ddr[4] = {-1, -1, 1, 1}, ddc[4] = {-1, 1, -1, 1};
+    for (int sc = 1; sc < 10; sc++) {
+        int pos_tr[MAX_PAIRS], pos_te[MAX_TEST], ok_s = 1;
+        for (int ph = 0; ph < 2 && ok_s; ph++) {
+            int cnt = (ph == 0) ? T->n_tr : T->n_te;
+            for (int i = 0; i < cnt && ok_s; i++) {
+                const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                int p = -1, k = 0;
+                for (int u = 0; u < in->h * in->w; u++) if (in->c[u] == (uint8_t)sc) { p = u; k++; }
+                if (k != 1) { ok_s = 0; break; }
+                if (ph == 0) pos_tr[i] = p; else pos_te[i] = p;
+            }
+        }
+        if (!ok_s) continue;
+        for (int di = 0; di < 4; di++) {
+            GridSet gs; gs.valid = 1;
+            for (int ph = 0; ph < 2; ph++) {
+                int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                for (int i = 0; i < cnt; i++) {
+                    const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                    Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                    uint8_t bg = g_bg(in, 0);
+                    *out = *in;
+                    int p0 = (ph == 0) ? pos_tr[i] : pos_te[i];
+                    int r = p0 / in->w, c = p0 % in->w;
+                    int vr = ddr[di], vc = ddc[di];
+                    for (int step = 0; step < in->h * in->w * 2; step++) {
+                        int nr = r + vr, nc = c + vc;
+                        if (nr < 0 || nr >= in->h) { vr = -vr; nr = r + vr; }
+                        if (nc < 0 || nc >= in->w) { vc = -vc; nc = c + vc; }
+                        if (nr < 0 || nr >= in->h || nc < 0 || nc >= in->w) break;
+                        if (g_at(in, nr, nc) != bg && g_at(in, nr, nc) != (uint8_t)sc) {
+                            int br = (r + vr >= 0 && r + vr < in->h && g_at(in, r + vr, c) != bg);
+                            int bc = (c + vc >= 0 && c + vc < in->w && g_at(in, r, c + vc) != bg);
+                            if (br) vr = -vr;
+                            if (bc) vc = -vc;
+                            if (!br && !bc) { vr = -vr; vc = -vc; }
+                            nr = r + vr; nc = c + vc;
+                            if (nr < 0 || nr >= in->h || nc < 0 || nc >= in->w) break;
+                            if (g_at(in, nr, nc) != bg) break;
+                        }
+                        r = nr; c = nc;
+                        g_set(out, r, c, (uint8_t)sc);
+                    }
+                }
+            }
+            char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "diag_bounce(s%d,d%d)", sc, di);
+            check_and_record(T, &gs, 11, nm, 0, 0);
+        }
+    }
+}
+
+/* 4C: Exact D4-closed single 3x3 or 2x2 sub-patch rewrite rule (P -> Q) induction */
+static void try_wave4_subpatch_rewrite(Task *T, const GridSet *base) {
+    if (!T->all_same_dim || T->n_tr < 2) return;
+    for (int sz = 2; sz <= 3; sz++) {
+        if (now_ms() >= T->deadline_ms) return;
+        const Grid *in0 = &base->tr[0], *out0 = &T->tr_out[0];
+        if (in0->h < sz || in0->w < sz) continue;
+        /* Collect up to 6 distinct changed sz x sz windows from train[0] as candidate rules P->Q */
+        Grid P_c[6], Q_c[6]; int n_cand = 0;
+        for (int r = 0; r <= in0->h - sz && n_cand < 6; r++) {
+            for (int c = 0; c <= in0->w - sz && n_cand < 6; c++) {
+                int diff = 0;
+                for (int dr = 0; dr < sz; dr++)
+                    for (int dc = 0; dc < sz; dc++)
+                        if (g_at(in0, r + dr, c + dc) != g_at(out0, r + dr, c + dc)) diff++;
+                if (diff == 0) continue;
+                Grid P, Q; P.h = P.w = Q.h = Q.w = sz;
+                for (int dr = 0; dr < sz; dr++)
+                    for (int dc = 0; dc < sz; dc++) {
+                        g_set(&P, dr, dc, g_at(in0, r + dr, c + dc));
+                        g_set(&Q, dr, dc, g_at(out0, r + dr, c + dc));
+                    }
+                int dup = 0;
+                for (int u = 0; u < n_cand; u++) if (g_eq(&P_c[u], &P) && g_eq(&Q_c[u], &Q)) { dup = 1; break; }
+                if (!dup) { P_c[n_cand] = P; Q_c[n_cand] = Q; n_cand++; }
+            }
+        }
+        for (int ci = 0; ci < n_cand; ci++) {
+            for (int use_d4 = 0; use_d4 < 2; use_d4++) {
+                int n_or = use_d4 ? 8 : 1;
+                Grid Po[8], Qo[8];
+                for (int d = 0; d < n_or; d++) { g_d4(&P_c[ci], &Po[d], d); g_d4(&Q_c[ci], &Qo[d], d); }
+                GridSet gs; gs.valid = 1;
+                int fires_tr = 0;
+                for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                    int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt; i++) {
+                        const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                        *out = *in;
+                        for (int r = 0; r <= in->h - sz; r++) {
+                            for (int c = 0; c <= in->w - sz; c++) {
+                                for (int d = 0; d < n_or; d++) {
+                                    int m = 1;
+                                    for (int dr = 0; dr < sz && m; dr++)
+                                        for (int dc = 0; dc < sz && m; dc++)
+                                            if (g_at(in, r + dr, c + dc) != g_at(&Po[d], dr, dc)) m = 0;
+                                    if (m) {
+                                        for (int dr = 0; dr < sz; dr++)
+                                            for (int dc = 0; dc < sz; dc++)
+                                                if (g_at(&Po[d], dr, dc) != g_at(&Qo[d], dr, dc))
+                                                    g_set(out, r + dr, c + dc, g_at(&Qo[d], dr, dc));
+                                        if (ph == 0) fires_tr++;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (gs.valid && fires_tr >= 2) {
+                    char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "patch_rw(%dx%d,d4=%d)", sz, sz, use_d4);
+                    check_and_record(T, &gs, 11 + use_d4, nm, 0, 0);
+                }
+            }
+        }
+    }
+}
+
+/* 4D: Hollow rectangular frame interior transforms & border pad/strip */
+static void try_wave4_frames_and_borders(Task *T, const GridSet *base) {
+    /* Strip k=1..2 uniform border ring */
+    for (int k = 1; k <= 2; k++) {
+        GridSet gs; gs.valid = 1;
+        for (int ph = 0; ph < 2 && gs.valid; ph++) {
+            int cnt = (ph == 0) ? T->n_tr : T->n_te;
+            for (int i = 0; i < cnt; i++) {
+                const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                if (in->h <= 2 * k || in->w <= 2 * k) { gs.valid = 0; break; }
+                op_crop_bbox(in, out, k, k, in->h - 1 - k, in->w - 1 - k);
+            }
+        }
+        if (gs.valid) {
+            char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "strip_border(%d)", k);
+            check_and_record(T, &gs, 7, nm, 1, 1);
+        }
+    }
+    /* Pad by k=1..2 uniform color ring */
+    for (int k = 1; k <= 2; k++) {
+        int dim_ok = 1;
+        for (int i = 0; i < T->n_tr; i++)
+            if (base->tr[i].h + 2 * k != T->tr_out[i].h || base->tr[i].w + 2 * k != T->tr_out[i].w) dim_ok = 0;
+        if (!dim_ok) continue;
+        for (int col = 0; col < 10; col++) {
+            GridSet gs; gs.valid = 1;
+            for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                for (int i = 0; i < cnt; i++) {
+                    const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                    Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                    if (in->h + 2 * k > MAX_DIM || in->w + 2 * k > MAX_DIM) { gs.valid = 0; break; }
+                    g_fill(out, in->h + 2 * k, in->w + 2 * k, (uint8_t)col);
+                    for (int r = 0; r < in->h; r++)
+                        for (int c = 0; c < in->w; c++)
+                            g_set(out, r + k, c + k, g_at(in, r, c));
+                }
+            }
+            if (gs.valid) {
+                char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "pad_border(%d,%d)", k, col);
+                check_and_record(T, &gs, 8, nm, 0, 0);
+            }
+        }
+    }
+    /* Crop interior of largest hollow rectangular frame */
+    for (int pmode = 0; pmode <= 2; pmode += 2) {
+        GridSet gs; gs.valid = 1;
+        for (int ph = 0; ph < 2 && gs.valid; ph++) {
+            int cnt = (ph == 0) ? T->n_tr : T->n_te;
+            for (int i = 0; i < cnt; i++) {
+                const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                uint8_t bg = g_bg(in, 0);
+                ObjList ol; extract_objects(in, bg, pmode, &ol);
+                int best = -1, ba = -1;
+                for (int j = 0; j < ol.n; j++) {
+                    const Obj *o = &ol.o[j];
+                    if (o->is_hollow_frame && o->bh >= 3 && o->bw >= 3 && o->barea > ba) { ba = o->barea; best = j; }
+                }
+                if (best < 0) { gs.valid = 0; break; }
+                const Obj *o = &ol.o[best];
+                op_crop_bbox(in, out, o->r0 + 1, o->c0 + 1, o->r1 - 1, o->c1 - 1);
+            }
+        }
+        if (gs.valid) {
+            char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "crop_frame_inner(%d)", pmode);
+            check_and_record(T, &gs, 9, nm, 1, 1);
+        }
+    }
+}
+
+/* 4E: Co-evolving (parser, 2-step sequential object action) FairlySymbolic-style beam */
+static int apply_obj_step(const Grid *in, Grid *out, int bg_mode, int pmode, int sel, int act, uint8_t act_col) {
+    uint8_t bg = g_bg(in, bg_mode);
+    ObjList ol; extract_objects(in, bg, pmode, &ol);
+    if (ol.n == 0) return 0;
+    int max_a = -1, min_a = 1000000;
+    for (int j = 0; j < ol.n; j++) {
+        if (ol.o[j].area > max_a) max_a = ol.o[j].area;
+        if (ol.o[j].area < min_a) min_a = ol.o[j].area;
+    }
+    *out = *in;
+    int touched = 0;
+    for (int j = 0; j < ol.n; j++) {
+        const Obj *o = &ol.o[j];
+        int match = 0;
+        if (sel == 0) match = 1;
+        else if (sel == 1) match = (o->area == max_a);
+        else if (sel == 2) match = (o->area == min_a);
+        else if (sel == 3) match = (o->area == 1);
+        else if (sel == 4) match = (o->area > 1);
+        else if (sel == 5) match = o->touches_border;
+        else if (sel == 6) match = !o->touches_border;
+        else if (sel == 7) match = o->is_rect;
+        else if (sel == 8) match = !o->is_rect;
+        else if (sel == 9) match = (o->n_holes > 0);
+        else if (sel == 10) match = (o->shape_freq_d4 == 1);
+        else if (sel == 11) match = (o->shape_freq_d4 > 1);
+        else if (sel == 12) match = o->is_square;
+        else if (sel == 13) match = o->is_hollow_frame;
+        if (!match) continue;
+        touched = 1;
+        if (act == 0) { /* delete */
+            for (int q = 0; q < o->cell_len; q++) out->c[ol.cells[o->cell_off + q]] = bg;
+        } else if (act == 1) { /* recolor */
+            for (int q = 0; q < o->cell_len; q++) out->c[ol.cells[o->cell_off + q]] = act_col;
+        } else if (act == 2) { /* fill bbox */
+            for (int r = o->r0; r <= o->r1; r++)
+                for (int c = o->c0; c <= o->c1; c++) g_set(out, r, c, act_col);
+        } else if (act == 3) { /* fill bbox bg cells only */
+            for (int r = o->r0; r <= o->r1; r++)
+                for (int c = o->c0; c <= o->c1; c++) if (g_at(in, r, c) == bg) g_set(out, r, c, act_col);
+        } else if (act == 4) { /* hollow interior */
+            for (int r = o->r0 + 1; r < o->r1; r++)
+                for (int c = o->c0 + 1; c < o->c1; c++)
+                    if (ol.owner[r * in->w + c] == j) g_set(out, r, c, bg);
+        } else if (act == 5) { /* 4-conn outline around obj */
+            static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+            for (int q = 0; q < o->cell_len; q++) {
+                int idx = ol.cells[o->cell_off + q], r = idx / in->w, c = idx % in->w;
+                for (int d = 0; d < 4; d++) {
+                    int nr = r + dr4[d], nc = c + dc4[d];
+                    if (nr >= 0 && nr < in->h && nc >= 0 && nc < in->w && g_at(in, nr, nc) == bg)
+                        g_set(out, nr, nc, act_col);
+                }
+            }
+        } else if (act == 6 || act == 7) { /* in-place bbox flip h / v */
+            for (int r = o->r0; r <= o->r1; r++)
+                for (int c = o->c0; c <= o->c1; c++) {
+                    int sr = (act == 6) ? r : (o->r0 + o->r1 - r);
+                    int sc = (act == 6) ? (o->c0 + o->c1 - c) : c;
+                    g_set(out, r, c, g_at(in, sr, sc));
+                }
+        }
+    }
+    return touched;
+}
+
+static int score_obj_iou_fast(const Task *T, const GridSet *gs) {
+    /* FairlySymbolic-inspired composite fitness: pixel Hamming + fg-IoU + color-hist L1 (lower=better) */
+    int tot = 0;
+    for (int i = 0; i < T->n_tr; i++) {
+        const Grid *p = &gs->tr[i], *q = &T->tr_out[i];
+        if (p->h != q->h || p->w != q->w) return 10000;
+        int n = p->h * p->w, diff = 0, inter = 0, uni = 0;
+        int hp[10] = {0}, hq[10] = {0};
+        uint8_t bg = g_bg(q, 0);
+        for (int k = 0; k < n; k++) {
+            uint8_t vp = p->c[k], vq = q->c[k];
+            hp[vp]++; hq[vq]++;
+            if (vp != vq) diff++;
+            int fp = (vp != bg), fq = (vq != bg);
+            if (fp && fq) inter++;
+            if (fp || fq) uni++;
+        }
+        int hl1 = 0;
+        for (int c = 0; c < 10; c++) hl1 += abs(hp[c] - hq[c]);
+        int px_term = (diff * 600) / (n > 0 ? n : 1);
+        int iou_term = (uni > 0) ? (((uni - inter) * 250) / uni) : 0;
+        int hist_term = (hl1 * 150) / (2 * (n > 0 ? n : 1));
+        tot += px_term + iou_term + hist_term;
+    }
+    return tot / (T->n_tr > 0 ? T->n_tr : 1);
+}
+
+static void try_wave4_coevolve_obj_2step(Task *T, const GridSet *base) {
+    if (!T->all_same_dim || T->n_sols > 0 || now_ms() >= T->deadline_ms) return;
+    /* Collect top output colors occurring across train outputs (at most 4 to stay fast) */
+    int cfreq[10] = {0};
+    for (int i = 0; i < T->n_tr; i++) {
+        uint8_t bg = g_bg(&T->tr_out[i], 0);
+        for (int k = 0; k < T->tr_out[i].h * T->tr_out[i].w; k++)
+            if (T->tr_out[i].c[k] != bg) cfreq[T->tr_out[i].c[k]]++;
+    }
+    uint8_t top_c[5]; int nc = 0;
+    for (int t = 0; t < 4; t++) {
+        int b = -1, bf = 0;
+        for (int c = 0; c < 10; c++) if (cfreq[c] > bf) { bf = cfreq[c]; b = c; }
+        if (b < 0) break;
+        top_c[nc++] = (uint8_t)b;
+        cfreq[b] = 0;
+    }
+    if (nc == 0) top_c[nc++] = 1;
+
+    typedef struct { GridSet gs; uint64_t h; int sc; int bgm; int pm; int sel; int act; uint8_t col; } ObjNode;
+    #define OBJ_BEAM 10
+    ObjNode *top = (ObjNode *)calloc(OBJ_BEAM + 1, sizeof(ObjNode));
+    if (!top) return;
+    int nt = 0;
+    int base_sc = score_obj_iou_fast(T, base);
+    uint64_t h0 = gs_hash_train(base, T->n_tr);
+
+    static const int bgms[2] = {0, 3};
+    static const int pms[3] = {0, 1, 2};
+    for (int bi = 0; bi < 2 && T->n_sols == 0; bi++) {
+        for (int pi = 0; pi < 3 && T->n_sols == 0; pi++) {
+            if (now_ms() >= T->deadline_ms) break;
+            for (int sel = 0; sel < 14 && T->n_sols == 0; sel++) {
+                for (int act = 0; act < 8; act++) {
+                    int n_col = (act == 1 || act == 2 || act == 3 || act == 5) ? nc : 1;
+                    for (int ci = 0; ci < n_col; ci++) {
+                        uint8_t col = top_c[ci];
+                        GridSet gs; gs.valid = 1;
+                        int ok = 1;
+                        for (int i = 0; i < T->n_tr && ok; i++)
+                            ok = apply_obj_step(&base->tr[i], &gs.tr[i], bgms[bi], pms[pi], sel, act, col);
+                        for (int i = 0; i < T->n_te && ok; i++)
+                            apply_obj_step(&base->te[i], &gs.te[i], bgms[bi], pms[pi], sel, act, col);
+                        if (!ok) continue;
+                        uint64_t hv = gs_hash_train(&gs, T->n_tr);
+                        if (hv == h0) continue;
+                        int sc = score_obj_iou_fast(T, &gs);
+                        if (sc == 0) {
+                            char nm[NAME_STRIDE];
+                            snprintf(nm, NAME_STRIDE, "coevo1(b%d,p%d,s%d,a%d,c%d)", bgms[bi], pms[pi], sel, act, col);
+                            check_and_record(T, &gs, 10, nm, 0, 0);
+                            continue;
+                        }
+                        /* Keep strictly improving diverse intermediate states for step-2 co-evolution */
+                        if (sc >= base_sc) continue;
+                        int dup = 0;
+                        for (int u = 0; u < nt; u++) if (top[u].h == hv) { dup = 1; break; }
+                        if (dup) continue;
+                        if (nt < OBJ_BEAM || sc < top[nt - 1].sc) {
+                            int pos = (nt < OBJ_BEAM) ? nt++ : (OBJ_BEAM - 1);
+                            top[pos].gs = gs; top[pos].h = hv; top[pos].sc = sc;
+                            top[pos].bgm = bgms[bi]; top[pos].pm = pms[pi];
+                            top[pos].sel = sel; top[pos].act = act; top[pos].col = col;
+                            while (pos > 0 && top[pos].sc < top[pos - 1].sc) {
+                                ObjNode tmp = top[pos]; top[pos] = top[pos - 1]; top[pos - 1] = tmp;
+                                pos--;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* Step-2 sequential object refinement + inductive object/CA completion */
+    for (int ti = 0; ti < nt && T->n_sols == 0; ti++) {
+        if (now_ms() >= T->deadline_ms) break;
+        const ObjNode *on = &top[ti];
+        char pfx[64];
+        snprintf(pfx, 64, "co1(s%d,a%d)|", on->sel, on->act);
+        try_obj_recolor_and_rel(T, &on->gs, 10, pfx);
+        if (T->n_sols > 0) break;
+        for (int sel2 = 0; sel2 < 14 && T->n_sols == 0; sel2++) {
+            for (int act2 = 0; act2 < 8 && T->n_sols == 0; act2++) {
+                int n_col = (act2 == 1 || act2 == 2 || act2 == 3 || act2 == 5) ? nc : 1;
+                for (int ci = 0; ci < n_col; ci++) {
+                    uint8_t col2 = top_c[ci];
+                    GridSet gs2; gs2.valid = 1;
+                    int ok = 1;
+                    for (int i = 0; i < T->n_tr && ok; i++)
+                        ok = apply_obj_step(&on->gs.tr[i], &gs2.tr[i], on->bgm, on->pm, sel2, act2, col2);
+                    if (!ok) continue;
+                    int eq = 1;
+                    for (int i = 0; i < T->n_tr && eq; i++) if (!g_eq(&gs2.tr[i], &T->tr_out[i])) eq = 0;
+                    if (eq) {
+                        for (int i = 0; i < T->n_te; i++)
+                            apply_obj_step(&on->gs.te[i], &gs2.te[i], on->bgm, on->pm, sel2, act2, col2);
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "coevo2(s%d,a%d,c%d|s%d,a%d,c%d)", on->sel, on->act, on->col, sel2, act2, col2);
+                        task_record(T, gs2.te, 13, nm);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    free(top);
+    #undef OBJ_BEAM
+}
+
+/* 4F: Color-polymorphic & full-window D4 sub-patch / object-bbox rewrite induction */
+static void try_wave4_poly_patch_and_obj_rewrite(Task *T, const GridSet *base) {
+    if (!T->all_same_dim || T->n_tr < 2 || now_ms() >= T->deadline_ms) return;
+    /* (a) Color-polymorphic 2x2 and 3x3 binary-mask rewrite (any single fg col c -> c or fixed out_col) */
+    for (int sz = 2; sz <= 3; sz++) {
+        const Grid *in0 = &base->tr[0], *out0 = &T->tr_out[0];
+        if (in0->h < sz || in0->w < sz) continue;
+        uint8_t bg0 = g_bg(in0, 0);
+        uint8_t pmask_list[12][9], qmask_list[12][9];
+        int n_cand = 0;
+        for (int r = 0; r <= in0->h - sz && n_cand < 12; r++) {
+            for (int c = 0; c <= in0->w - sz && n_cand < 12; c++) {
+                int diff = 0, fg = -1, ok_mono = 1, new_c = -1;
+                for (int dr = 0; dr < sz && ok_mono; dr++)
+                    for (int dc = 0; dc < sz && ok_mono; dc++) {
+                        uint8_t vi = g_at(in0, r + dr, c + dc), vo = g_at(out0, r + dr, c + dc);
+                        if (vi != bg0) { if (fg < 0) fg = vi; else if (fg != vi) ok_mono = 0; }
+                        if (vi != vo) { diff++; if (vo != bg0 && vo != fg) { if (new_c < 0) new_c = vo; else if (new_c != vo) ok_mono = 0; } }
+                    }
+                if (!ok_mono || diff == 0 || fg < 0) continue;
+                uint8_t pm[9] = {0}, qm[9] = {0};
+                for (int dr = 0; dr < sz; dr++)
+                    for (int dc = 0; dc < sz; dc++) {
+                        uint8_t vi = g_at(in0, r + dr, c + dc), vo = g_at(out0, r + dr, c + dc);
+                        pm[dr * sz + dc] = (vi == bg0) ? 0 : 1;
+                        qm[dr * sz + dc] = (vo == bg0) ? 0 : (vo == fg ? 1 : (uint8_t)(10 + vo));
+                    }
+                int dup = 0;
+                for (int u = 0; u < n_cand; u++)
+                    if (memcmp(pmask_list[u], pm, (size_t)(sz * sz)) == 0 && memcmp(qmask_list[u], qm, (size_t)(sz * sz)) == 0) { dup = 1; break; }
+                if (!dup) { memcpy(pmask_list[n_cand], pm, 9); memcpy(qmask_list[n_cand], qm, 9); n_cand++; }
+            }
+        }
+        for (int ci = 0; ci < n_cand; ci++) {
+            GridSet gs; gs.valid = 1; int fires_tr = 0;
+            Grid P0, Q0, Po[8], Qo[8]; P0.h = P0.w = Q0.h = Q0.w = sz;
+            for (int k = 0; k < sz * sz; k++) { P0.c[k] = pmask_list[ci][k]; Q0.c[k] = qmask_list[ci][k]; }
+            for (int d = 0; d < 8; d++) { g_d4(&P0, &Po[d], d); g_d4(&Q0, &Qo[d], d); }
+            for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                for (int i = 0; i < cnt; i++) {
+                    const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                    Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                    uint8_t bg = g_bg(in, 0);
+                    *out = *in;
+                    for (int r = 0; r <= in->h - sz; r++)
+                        for (int c = 0; c <= in->w - sz; c++) {
+                            int fg = -1, mono = 1;
+                            for (int dr = 0; dr < sz && mono; dr++)
+                                for (int dc = 0; dc < sz && mono; dc++) {
+                                    uint8_t v = g_at(in, r + dr, c + dc);
+                                    if (v != bg) { if (fg < 0) fg = v; else if (fg != v) mono = 0; }
+                                }
+                            if (!mono || fg < 0) continue;
+                            for (int d = 0; d < 8; d++) {
+                                int m = 1;
+                                for (int dr = 0; dr < sz && m; dr++)
+                                    for (int dc = 0; dc < sz && m; dc++)
+                                        if (((g_at(in, r + dr, c + dc) != bg) ? 1 : 0) != g_at(&Po[d], dr, dc)) m = 0;
+                                if (m) {
+                                    for (int dr = 0; dr < sz; dr++)
+                                        for (int dc = 0; dc < sz; dc++) {
+                                            uint8_t qv = g_at(&Qo[d], dr, dc), pv = g_at(&Po[d], dr, dc);
+                                            if (qv == pv) continue;
+                                            uint8_t nv = (qv == 0) ? bg : (qv == 1 ? (uint8_t)fg : (uint8_t)(qv - 10));
+                                            g_set(out, r + dr, c + dc, nv);
+                                        }
+                                    if (ph == 0) fires_tr++;
+                                    break;
+                                }
+                            }
+                        }
+                }
+            }
+            if (gs.valid && fires_tr >= 2) {
+                char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "poly_patch(%dx%d,d4)", sz, sz);
+                check_and_record(T, &gs, 12, nm, 0, 0);
+            }
+        }
+    }
+
+    /* (b) Single-object centered P->Q replacement (pad 0 or 1, up to 5x5) e.g. dot->cross, box->plus */
+    for (int pad = 0; pad <= 1; pad++) {
+        for (int pmode = 0; pmode <= 2; pmode += 2) {
+            const Grid *in0 = &base->tr[0], *out0 = &T->tr_out[0];
+            uint8_t bg0 = g_bg(in0, 0);
+            ObjList ol0; extract_objects(in0, bg0, pmode, &ol0);
+            if (ol0.n < 2 || ol0.n > 40) continue;
+            for (int j = 0; j < ol0.n && j < 8; j++) {
+                const Obj *o = &ol0.o[j];
+                int r0 = o->r0 - pad, c0 = o->c0 - pad, r1 = o->r1 + pad, c1 = o->c1 + pad;
+                int bh = r1 - r0 + 1, bw = c1 - c0 + 1;
+                if (bh < 2 || bw < 2 || bh > 5 || bw > 5) continue;
+                if (r0 < 0 || c0 < 0 || r1 >= in0->h || c1 >= in0->w) continue;
+                int diff = 0;
+                for (int r = r0; r <= r1; r++)
+                    for (int c = c0; c <= c1; c++)
+                        if (g_at(in0, r, c) != g_at(out0, r, c)) diff++;
+                if (diff == 0) continue;
+                Grid stamp; stamp.h = bh; stamp.w = bw;
+                for (int r = 0; r < bh; r++)
+                    for (int c = 0; c < bw; c++)
+                        g_set(&stamp, r, c, g_at(out0, r0 + r, c0 + c));
+                uint64_t target_h = o->h_exact;
+                uint8_t target_col = o->color;
+                for (int any_col = 0; any_col < 2; any_col++) {
+                    GridSet gs; gs.valid = 1; int fires = 0;
+                    for (int ph = 0; ph < 2; ph++) {
+                        int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                        for (int i = 0; i < cnt; i++) {
+                            const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                            Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                            uint8_t bg = g_bg(in, 0);
+                            *out = *in;
+                            ObjList ol; extract_objects(in, bg, pmode, &ol);
+                            for (int u = 0; u < ol.n; u++) {
+                                const Obj *ou = &ol.o[u];
+                                if (ou->h_exact != target_h) continue;
+                                if (!any_col && ou->color != target_col) continue;
+                                if (ph == 0) fires++;
+                                for (int r = 0; r < bh; r++)
+                                    for (int c = 0; c < bw; c++) {
+                                        int gr = ou->r0 - pad + r, gc = ou->c0 - pad + c;
+                                        if (gr < 0 || gr >= in->h || gc < 0 || gc >= in->w) continue;
+                                        uint8_t sv = g_at(&stamp, r, c);
+                                        if (any_col && sv == target_col) sv = ou->color;
+                                        if (sv != bg || (r >= pad && r < bh - pad && c >= pad && c < bw - pad))
+                                            g_set(out, gr, gc, sv);
+                                    }
+                            }
+                        }
+                    }
+                    if (fires >= 2) {
+                        char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "obj_stamp_rw(p%d,m%d,ac%d)", pad, pmode, any_col);
+                        check_and_record(T, &gs, 11 + any_col, nm, 0, 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* 4G: 45-deg diagonal connect, row/col convex hull fill, and 2-px segment extension */
+static void try_wave4_lines_hull_and_sym(Task *T, const GridSet *base) {
+    if (now_ms() >= T->deadline_ms) return;
+    if (T->all_same_dim) {
+        /* 4G.1: Per-color horizontal / vertical / both convex hull span fill */
+        int out_cols[10] = {0};
+        for (int i = 0; i < T->n_tr; i++)
+            for (int k = 0; k < T->tr_out[i].h * T->tr_out[i].w; k++) out_cols[T->tr_out[i].c[k]] = 1;
+        for (int axis = 0; axis < 3; axis++) { /* 0=row, 1=col, 2=both */
+            for (int fcol = -1; fcol < 10; fcol++) { /* -1 = own endpoint color */
+                if (fcol >= 0 && !out_cols[fcol]) continue;
+                GridSet gs; gs.valid = 1; int chg = 0;
+                for (int ph = 0; ph < 2; ph++) {
+                    int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt; i++) {
+                        const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t bg = g_bg(in, 0);
+                        *out = *in;
+                        for (int col = 0; col < 10; col++) {
+                            if (col == bg) continue;
+                            uint8_t paint = (fcol < 0) ? (uint8_t)col : (uint8_t)fcol;
+                            if (axis == 0 || axis == 2) {
+                                for (int r = 0; r < in->h; r++) {
+                                    int c0 = -1, c1 = -1;
+                                    for (int c = 0; c < in->w; c++)
+                                        if (g_at(in, r, c) == col) { if (c0 < 0) c0 = c; c1 = c; }
+                                    if (c0 >= 0 && c1 > c0 + 1)
+                                        for (int c = c0 + 1; c < c1; c++)
+                                            if (g_at(in, r, c) == bg) { g_set(out, r, c, paint); if (ph == 0) chg++; }
+                                }
+                            }
+                            if (axis == 1 || axis == 2) {
+                                for (int c = 0; c < in->w; c++) {
+                                    int r0 = -1, r1 = -1;
+                                    for (int r = 0; r < in->h; r++)
+                                        if (g_at(in, r, c) == col) { if (r0 < 0) r0 = r; r1 = r; }
+                                    if (r0 >= 0 && r1 > r0 + 1)
+                                        for (int r = r0 + 1; r < r1; r++)
+                                            if (g_at(in, r, c) == bg) { g_set(out, r, c, paint); if (ph == 0) chg++; }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (chg > 0) {
+                    char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "rc_hull(a%d,c%d)", axis, fcol);
+                    check_and_record(T, &gs, 8, nm, 0, 0);
+                }
+            }
+        }
+
+        /* 4G.2: Connect same-color pairs aligned on 45-degree diagonals (plus optional H/V) */
+        for (int incl_hv = 0; incl_hv < 2; incl_hv++) {
+            for (int fcol = -1; fcol < 10; fcol++) {
+                if (fcol >= 0 && !out_cols[fcol]) continue;
+                GridSet gs; gs.valid = 1; int chg = 0;
+                for (int ph = 0; ph < 2; ph++) {
+                    int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt; i++) {
+                        const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t bg = g_bg(in, 0);
+                        *out = *in;
+                        for (int r = 0; r < in->h; r++)
+                            for (int c = 0; c < in->w; c++) {
+                                uint8_t v = g_at(in, r, c);
+                                if (v == bg) continue;
+                                uint8_t paint = (fcol < 0) ? v : (uint8_t)fcol;
+                                static const int dr[4] = {1, 1, 0, 1}, dc[4] = {1, -1, 1, 0};
+                                int nd = incl_hv ? 4 : 2;
+                                for (int d = 0; d < nd; d++) {
+                                    int nr = r + dr[d], nc = c + dc[d], steps = 0;
+                                    while (nr >= 0 && nr < in->h && nc >= 0 && nc < in->w && g_at(in, nr, nc) == bg) {
+                                        nr += dr[d]; nc += dc[d]; steps++;
+                                    }
+                                    if (steps > 0 && nr >= 0 && nr < in->h && nc >= 0 && nc < in->w && g_at(in, nr, nc) == v) {
+                                        int pr = r + dr[d], pc = c + dc[d];
+                                        for (int s = 0; s < steps; s++, pr += dr[d], pc += dc[d]) {
+                                            g_set(out, pr, pc, paint);
+                                            if (ph == 0) chg++;
+                                        }
+                                    }
+                                }
+                            }
+                    }
+                }
+                if (chg > 0) {
+                    char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "diag_conn(hv%d,c%d)", incl_hv, fcol);
+                    check_and_record(T, &gs, 9, nm, 0, 0);
+                }
+            }
+        }
+
+        /* 4G.3: D4 orbit background symmetry completion (fill bg from unique non-bg in orbit!) */
+        for (int sm = 0; sm < 6; sm++) { /* 0:H, 1:V, 2:HV, 3:D1, 4:D2, 5:R4 */
+            GridSet gs; gs.valid = 1; int chg = 0;
+            for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                for (int i = 0; i < cnt; i++) {
+                    const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                    Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                    if (sm >= 3 && in->h != in->w) { gs.valid = 0; break; }
+                    uint8_t bg = g_bg(in, 0);
+                    *out = *in;
+                    int h = in->h, w = in->w;
+                    for (int r = 0; r < h; r++)
+                        for (int c = 0; c < w; c++) {
+                            if (g_at(in, r, c) != bg) continue;
+                            uint8_t found = bg; int conflict = 0;
+                            int pts_r[4], pts_c[4], np = 0;
+                            if (sm == 0) { pts_r[np] = r; pts_c[np++] = w - 1 - c; }
+                            else if (sm == 1) { pts_r[np] = h - 1 - r; pts_c[np++] = c; }
+                            else if (sm == 2) {
+                                pts_r[np] = r; pts_c[np++] = w - 1 - c;
+                                pts_r[np] = h - 1 - r; pts_c[np++] = c;
+                                pts_r[np] = h - 1 - r; pts_c[np++] = w - 1 - c;
+                            } else if (sm == 3) { pts_r[np] = c; pts_c[np++] = r; }
+                            else if (sm == 4) { pts_r[np] = w - 1 - c; pts_c[np++] = h - 1 - r; }
+                            else {
+                                pts_r[np] = c; pts_c[np++] = h - 1 - r;
+                                pts_r[np] = h - 1 - r; pts_c[np++] = w - 1 - c;
+                                pts_r[np] = w - 1 - c; pts_c[np++] = r;
+                            }
+                            for (int u = 0; u < np; u++) {
+                                uint8_t v = g_at(in, pts_r[u], pts_c[u]);
+                                if (v != bg) {
+                                    if (found == bg) found = v;
+                                    else if (found != v) conflict = 1;
+                                }
+                            }
+                            if (!conflict && found != bg) { g_set(out, r, c, found); if (ph == 0) chg++; }
+                        }
+                }
+            }
+            if (gs.valid && chg > 0) {
+                char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "sym_orbit_fill(%d)", sm);
+                check_and_record(T, &gs, 7, nm, 0, 0);
+            }
+        }
+
+        /* 4G.4: Stamp unique multi-cell sprite onto every 1-px isolated marker (same anchor color or center!) */
+        for (int pmode = 2; pmode <= 3; pmode++) {
+            for (int del_sprite = 0; del_sprite < 2; del_sprite++) {
+                GridSet gs; gs.valid = 1; int stamped = 0;
+                for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                    int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt && gs.valid; i++) {
+                        const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t bg = g_bg(in, 0);
+                        ObjList ol; extract_objects(in, bg, pmode, &ol);
+                        int sp = -1, n_big = 0, n_dot = 0;
+                        for (int j = 0; j < ol.n; j++) {
+                            if (ol.o[j].area >= 2) { sp = j; n_big++; }
+                            else n_dot++;
+                        }
+                        if (n_big != 1 || n_dot < 1) { gs.valid = 0; break; }
+                        const Obj *so = &ol.o[sp];
+                        if (so->bh > 7 || so->bw > 7) { gs.valid = 0; break; }
+                        *out = *in;
+                        if (del_sprite) {
+                            for (int q = 0; q < so->cell_len; q++) out->c[ol.cells[so->cell_off + q]] = bg;
+                        }
+                        int cr = (so->r0 + so->r1) / 2, cc = (so->c0 + so->c1) / 2;
+                        for (int j = 0; j < ol.n; j++) {
+                            if (j == sp) continue;
+                            const Obj *dot = &ol.o[j];
+                            int ar = cr, ac = cc, anc_cnt = 0;
+                            for (int q = 0; q < so->cell_len; q++) {
+                                int idx = ol.cells[so->cell_off + q];
+                                if (in->c[idx] == dot->color) { ar = idx / in->w; ac = idx % in->w; anc_cnt++; }
+                            }
+                            if (anc_cnt != 1) { ar = cr; ac = cc; }
+                            for (int q = 0; q < so->cell_len; q++) {
+                                int idx = ol.cells[so->cell_off + q];
+                                int sr = idx / in->w, sc = idx % in->w;
+                                int gr = dot->r0 + (sr - ar), gc = dot->c0 + (sc - ac);
+                                if (gr >= 0 && gr < in->h && gc >= 0 && gc < in->w) {
+                                    g_set(out, gr, gc, in->c[idx]);
+                                    if (ph == 0) stamped++;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (gs.valid && stamped > 0) {
+                    char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "sprite_on_dots(p%d,d%d)", pmode, del_sprite);
+                    check_and_record(T, &gs, 10, nm, 0, 0);
+                }
+            }
+        }
+    }
+
+    /* 4H: Majority-voted clean repeating tile extraction when output is strictly smaller */
+    if (!T->all_same_dim && T->all_out_same && T->out_h0 >= 2 && T->out_w0 >= 2 && T->out_h0 <= 12 && T->out_w0 <= 12) {
+        int ph_t = T->out_h0, pw_t = T->out_w0;
+        int ok_sz = 1;
+        for (int i = 0; i < T->n_tr; i++)
+            if (base->tr[i].h < ph_t * 2 && base->tr[i].w < pw_t * 2) ok_sz = 0;
+        if (ok_sz) {
+            GridSet gs; gs.valid = 1;
+            for (int ph = 0; ph < 2; ph++) {
+                int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                for (int i = 0; i < cnt; i++) {
+                    const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                    Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                    out->h = ph_t; out->w = pw_t;
+                    for (int r = 0; r < ph_t; r++)
+                        for (int c = 0; c < pw_t; c++) {
+                            int vcnt[10] = {0};
+                            for (int rr = r; rr < in->h; rr += ph_t)
+                                for (int cc = c; cc < in->w; cc += pw_t)
+                                    vcnt[g_at(in, rr, cc)]++;
+                            int bc = 0;
+                            for (int col = 1; col < 10; col++) if (vcnt[col] > vcnt[bc]) bc = col;
+                            g_set(out, r, c, (uint8_t)bc);
+                        }
+                }
+            }
+            check_and_record(T, &gs, 10, "period_maj_tile", 0, 0);
+        }
+    }
+}
+
+/* 4I: Stop-at-wall orthogonal/diagonal rays, sparse 2D modulo-tile & diagonal stripe completion,
+ *     and D4-aligned 2-panel overlay/AND/OR/XOR */
+static void try_wave4_rays_and_periodic_extrap(Task *T, const GridSet *base) {
+    if (now_ms() >= T->deadline_ms) return;
+    if (T->all_same_dim) {
+        static const int masks[6] = {0x01, 0x02, 0x04, 0x08, 0x0F, 0xF0};
+        int out_cols[10] = {0};
+        for (int i = 0; i < T->n_tr; i++)
+            for (int k = 0; k < T->tr_out[i].h * T->tr_out[i].w; k++) out_cols[T->tr_out[i].c[k]] = 1;
+        /* Stop-at-wall rays (for src_col painting src_col or draw_col) */
+        for (int sc = 1; sc < 10; sc++) {
+            int present = 1;
+            for (int i = 0; i < T->n_tr; i++) {
+                int f = 0;
+                for (int k = 0; k < base->tr[i].h * base->tr[i].w; k++) if (base->tr[i].c[k] == sc) { f = 1; break; }
+                if (!f) { present = 0; break; }
+            }
+            if (!present) continue;
+            for (int mi = 0; mi < 6; mi++) {
+                for (int dc = 0; dc < 10; dc++) {
+                    if (!out_cols[dc]) continue;
+                    GridSet gs; gs.valid = 1;
+                    for (int i = 0; i < T->n_tr; i++) op_shoot_rays(&base->tr[i], &gs.tr[i], g_bg(&base->tr[i], 0), masks[mi], sc, dc, 1);
+                    for (int i = 0; i < T->n_te; i++) op_shoot_rays(&base->te[i], &gs.te[i], g_bg(&base->te[i], 0), masks[mi], sc, dc, 1);
+                    char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "ray_stop(m%d,s%d,d%d)", mi, sc, dc);
+                    check_and_record(T, &gs, 9 + (dc != sc), nm, 0, 0);
+                }
+            }
+        }
+
+        /* Diagonal stripe extrapolation (r + c) % p or (r - c) % p from non-bg clues */
+        for (int sgn = 0; sgn < 2; sgn++) {
+            for (int per = 2; per <= 5; per++) {
+                GridSet gs; gs.valid = 1;
+                for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                    int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt && gs.valid; i++) {
+                        const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                        uint8_t bg = g_bg(in, 0);
+                        int lut[5] = {-1, -1, -1, -1, -1};
+                        int ok = 1, filled = 0;
+                        for (int r = 0; r < in->h && ok; r++)
+                            for (int c = 0; c < in->w && ok; c++) {
+                                uint8_t v = g_at(in, r, c);
+                                if (v == bg) continue;
+                                int idx = sgn == 0 ? ((r + c) % per) : (((r - c) % per + per) % per);
+                                if (lut[idx] < 0) { lut[idx] = v; filled++; }
+                                else if (lut[idx] != v) ok = 0;
+                            }
+                        if (!ok || filled < 2) { gs.valid = 0; break; }
+                        out->h = in->h; out->w = in->w;
+                        for (int r = 0; r < in->h; r++)
+                            for (int c = 0; c < in->w; c++) {
+                                int idx = sgn == 0 ? ((r + c) % per) : (((r - c) % per + per) % per);
+                                g_set(out, r, c, lut[idx] >= 0 ? (uint8_t)lut[idx] : bg);
+                            }
+                    }
+                }
+                if (gs.valid) {
+                    char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "diag_stripe(s%d,p%d)", sgn, per);
+                    check_and_record(T, &gs, 8 + per, nm, 0, 0);
+                }
+            }
+        }
+
+        /* Sparse 2D modulo-lattice fill (r % pr, c % pc) learned from non-bg pixels */
+        for (int pr = 2; pr <= 4; pr++) {
+            for (int pc = 2; pc <= 4; pc++) {
+                GridSet gs; gs.valid = 1; int chg = 0;
+                for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                    int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                    for (int i = 0; i < cnt && gs.valid; i++) {
+                        const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                        Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                        if (in->h < pr * 2 || in->w < pc * 2) { gs.valid = 0; break; }
+                        uint8_t bg = g_bg(in, 0);
+                        int lut[16]; for (int k = 0; k < 16; k++) lut[k] = -1;
+                        int ok = 1, n_clues = 0;
+                        for (int r = 0; r < in->h && ok; r++)
+                            for (int c = 0; c < in->w && ok; c++) {
+                                uint8_t v = g_at(in, r, c);
+                                if (v == bg) continue;
+                                int idx = (r % pr) * pc + (c % pc);
+                                if (lut[idx] < 0) { lut[idx] = v; n_clues++; }
+                                else if (lut[idx] != v) ok = 0;
+                            }
+                        if (!ok || n_clues < 1 || n_clues > pr * pc) { gs.valid = 0; break; }
+                        out->h = in->h; out->w = in->w;
+                        for (int r = 0; r < in->h; r++)
+                            for (int c = 0; c < in->w; c++) {
+                                int idx = (r % pr) * pc + (c % pc);
+                                uint8_t nv = lut[idx] >= 0 ? (uint8_t)lut[idx] : bg;
+                                if (ph == 0 && nv != g_at(in, r, c)) chg++;
+                                g_set(out, r, c, nv);
+                            }
+                    }
+                }
+                if (gs.valid && chg > 0) {
+                    char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "sparse_mod(%dx%d)", pr, pc);
+                    check_and_record(T, &gs, 10, nm, 0, 0);
+                }
+            }
+        }
+
+        /* Slide every isolated object toward edge with trail across parser modes */
+        for (int pmode = 0; pmode <= 2; pmode += 2) {
+            for (int dir = 0; dir < 4; dir++) {
+                GridSet gs; gs.valid = 1;
+                for (int i = 0; i < T->n_tr; i++) op_rigid_gravity(&base->tr[i], &gs.tr[i], g_bg(&base->tr[i], 0), pmode, dir, 1);
+                for (int i = 0; i < T->n_te; i++) op_rigid_gravity(&base->te[i], &gs.te[i], g_bg(&base->te[i], 0), pmode, dir, 1);
+                char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "rgrav_trail(p%d,d%d)", pmode, dir);
+                check_and_record(T, &gs, 9, nm, 0, 0);
+            }
+        }
+    }
+
+    /* 2-panel D4-aligned combine (p0 transformed by d4 combined with p1 via AND/OR/XOR/OVERLAY) */
+    if (!T->all_same_dim) {
+        static const int smodes[4] = {0, 1, 2, 9};
+        for (int si = 0; si < 4; si++) {
+            for (int d = 1; d < 8; d++) {
+                for (int pop = 0; pop <= 5; pop++) {
+                    GridSet gs; gs.valid = 1;
+                    for (int ph = 0; ph < 2 && gs.valid; ph++) {
+                        int cnt = (ph == 0) ? T->n_tr : T->n_te;
+                        for (int i = 0; i < cnt && gs.valid; i++) {
+                            const Grid *in = (ph == 0) ? &base->tr[i] : &base->te[i];
+                            Grid ps[16]; int np = 0;
+                            if (!split_panels(in, ps, &np, smodes[si]) || np != 2) { gs.valid = 0; break; }
+                            Grid p0d; g_d4(&ps[0], &p0d, d);
+                            if (p0d.h != ps[1].h || p0d.w != ps[1].w) { gs.valid = 0; break; }
+                            ps[0] = p0d;
+                            if (ph == 0 && (ps[0].h != T->tr_out[i].h || ps[0].w != T->tr_out[i].w)) { gs.valid = 0; break; }
+                            Grid *out = (ph == 0) ? &gs.tr[i] : &gs.te[i];
+                            if (!combine_panels(ps, 2, g_bg(in, 0), pop, out)) { gs.valid = 0; break; }
+                        }
+                    }
+                    if (gs.valid) {
+                        char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "panel_d4(s%d,d%d,op%d)", smodes[si], d, pop);
+                        check_and_record(T, &gs, 11, nm, 0, 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void try_universal_wave4(Task *T, const GridSet *base) {
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave4_panel_key_legend(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave4_frames_and_borders(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave4_bfs_and_cavities(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave4_subpatch_rewrite(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave4_poly_patch_and_obj_rewrite(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave4_lines_hull_and_sym(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave4_rays_and_periodic_extrap(T, base);
+    if (now_ms() >= T->deadline_ms) return;
+    try_wave4_coevolve_obj_2step(T, base);
+}
+
 /* --------------------- Mirror Line, Shift, Lattice Collapse, Histograms --------------------- */
 static void try_special_families(Task *T, const GridSet *base) {
     try_object_filter_and_inplace(T, base);
@@ -3597,6 +5011,7 @@ static void try_special_families(Task *T, const GridSet *base) {
     try_sparse_d4_stencil_ca(T, base);
     try_universal_wave2(T, base);
     try_universal_wave3(T, base);
+    try_universal_wave4(T, base);
     /* 1. Constant non-bg translation (dr, dc) induced from train[0] */
     if (T->all_same_dim) {
         for (int keep = 0; keep < 2; keep++) {
@@ -4003,15 +5418,29 @@ static int apply_base_op(const Grid *in, Grid *out, int oid) {
 }
 #define NUM_BASE_OPS 66
 
-/* Hamming + dim-ratio + bbox-IoU fitness (lower is better; 0 = exact match!) */
+/* FairlySymbolic-style Hamming + fg-IoU + color-hist + dim-ratio fitness (lower is better; 0 = exact!) */
 static int score_gridset(const Task *T, const GridSet *gs) {
     int tot = 0;
     for (int i = 0; i < T->n_tr; i++) {
         const Grid *p = &gs->tr[i], *q = &T->tr_out[i];
         if (p->h == q->h && p->w == q->w) {
-            int n = p->h * p->w, diff = 0;
-            for (int k = 0; k < n; k++) if (p->c[k] != q->c[k]) diff++;
-            tot += (diff * 1000) / (n > 0 ? n : 1);
+            int n = p->h * p->w, diff = 0, inter = 0, uni = 0;
+            int hp[10] = {0}, hq[10] = {0};
+            uint8_t bg = g_bg(q, 0);
+            for (int k = 0; k < n; k++) {
+                uint8_t vp = p->c[k], vq = q->c[k];
+                hp[vp]++; hq[vq]++;
+                if (vp != vq) diff++;
+                int fp = (vp != bg), fq = (vq != bg);
+                if (fp && fq) inter++;
+                if (fp || fq) uni++;
+            }
+            int hl1 = 0;
+            for (int c = 0; c < 10; c++) hl1 += abs(hp[c] - hq[c]);
+            int px_term = (diff * 650) / (n > 0 ? n : 1);
+            int iou_term = (uni > 0) ? (((uni - inter) * 200) / uni) : 0;
+            int hist_term = (hl1 * 150) / (2 * (n > 0 ? n : 1));
+            tot += px_term + iou_term + hist_term;
         } else if (p->h == q->w && p->w == q->h) {
             tot += 450;
         } else {
@@ -4151,6 +5580,8 @@ int arc_fs_solve_task(
                 }
             }
             /* Expand top-24 beam states to depth-2 (base ops + inductive object/CA/panel learners!) */
+            BeamNode *beam2 = (BeamNode *)calloc(10, sizeof(BeamNode));
+            int n_beam2 = 0;
             int exp_lim = n_beam < 24 ? n_beam : 24;
             for (int bi = 0; bi < exp_lim; bi++) {
                 if (now_ms() >= T->deadline_ms) break;
@@ -4174,8 +5605,43 @@ int arc_fs_solve_task(
                     if (n_seen < SEEN_CAP) seen[n_seen++] = hv;
                     char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%s|op%d", bn->name, op2);
                     check_and_record(T, &gs2, bn->cost + 7, nm, 1, 1);
+                    if (beam2 && T->n_sols == 0 && bi < 10) {
+                        int sc2 = score_gridset(T, &gs2);
+                        if (sc2 < bn->score && (n_beam2 < 8 || sc2 < beam2[n_beam2 - 1].score)) {
+                            int pos = n_beam2 < 8 ? n_beam2++ : 7;
+                            beam2[pos].gs = gs2; beam2[pos].hash = hv; beam2[pos].score = sc2; beam2[pos].cost = bn->cost + 7;
+                            snprintf(beam2[pos].name, 64, "%.48s|op%d", bn->name, op2);
+                            while (pos > 0 && beam2[pos].score < beam2[pos - 1].score) {
+                                BeamNode tmp = beam2[pos]; beam2[pos] = beam2[pos - 1]; beam2[pos - 1] = tmp;
+                                pos--;
+                            }
+                        }
+                    }
                 }
             }
+            /* Depth-3 expansion of strictly improving top-6 depth-2 nodes when still unsolved */
+            if (beam2 && T->n_sols == 0 && now_ms() < T->deadline_ms) {
+                int lim3 = n_beam2 < 6 ? n_beam2 : 6;
+                for (int bi = 0; bi < lim3 && T->n_sols == 0; bi++) {
+                    if (now_ms() >= T->deadline_ms) break;
+                    const BeamNode *bn2 = &beam2[bi];
+                    for (int op3 = 8; op3 < NUM_BASE_OPS && T->n_sols == 0; op3++) {
+                        if (now_ms() >= T->deadline_ms) break;
+                        GridSet gs3; gs3.valid = 1;
+                        for (int i = 0; i < T->n_tr; i++) if (!apply_base_op(&bn2->gs.tr[i], &gs3.tr[i], op3)) { gs3.valid = 0; break; }
+                        for (int i = 0; i < T->n_te && gs3.valid; i++) if (!apply_base_op(&bn2->gs.te[i], &gs3.te[i], op3)) { gs3.valid = 0; break; }
+                        if (!gs3.valid) continue;
+                        uint64_t hv = gs_hash_train(&gs3, T->n_tr);
+                        int dup = 0;
+                        for (int s = 0; s < n_seen; s++) if (seen[s] == hv) { dup = 1; break; }
+                        if (dup) continue;
+                        if (n_seen < SEEN_CAP) seen[n_seen++] = hv;
+                        char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%.52s|op%d", bn2->name, op3);
+                        check_and_record(T, &gs3, bn2->cost + 7, nm, 1, 0);
+                    }
+                }
+            }
+            free(beam2);
             /* Also try crop_nonbg -> special families (upscale, tile, panel, sym, kronecker!) */
             if (T->n_sols == 0 && now_ms() < T->deadline_ms) {
                 GridSet cropped; cropped.valid = 1;

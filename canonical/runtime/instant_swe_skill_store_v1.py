@@ -1763,15 +1763,16 @@ def extract_delta_micro_ops(
     before_source: str,
     after_source: str,
     *,
-    max_ops: int = 12,
+    max_ops: int = 16,
 ) -> list[dict[str, str]]:
     """Extract portable sub-expression ΔAST micro-operators from ANY verified diff.
 
-    Unlike whole-statement hashing (which scored 0/57 cross-commit collisions on
-    `real_fix_pairs`), minimal algebraic delta operators (`swap_cmp`, `swap_binop`,
-    `swap_boolop`, `wrap_none_check`, `wrap_method`, `wrap_call`, `ifexp_none_default`,
-    `negate_test`, `add_entry_guard`) capture the exact local semantic edit inside
-    arbitrary outer contexts and collide across unrelated repositories.
+    Captures exact algebraic local edits inside arbitrary outer contexts (`swap_cmp`,
+    `swap_binop`, `swap_boolop`, `swap_augassign`, `swap_unaryop`, `swap_bool_const`,
+    `shift_int_const`, `ifexp_none_default`, `wrap_none_check`, `negate_expr`,
+    `unnegate_expr`, `wrap_method`, `swap_method`, `wrap_call`, `swap_call_name`,
+    `dict_sub_to_get`, `extend_boolop`, `insert_guard_if`, `slice_bound_shift`,
+    `add_kwarg_const`) together with parent statement context for `MemRL` retrieval.
     """
     try:
         bt = ast.parse(before_source)
@@ -1781,72 +1782,154 @@ def extract_delta_micro_ops(
     ops: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
 
-    def _emit(kind: str, before_pat: str, after_pat: str) -> None:
+    def _emit(kind: str, before_pat: str, after_pat: str, ctx: str = "Any") -> None:
         if len(ops) >= max_ops or before_pat == after_pat:
             return
         k = (kind, f"{before_pat}=>{after_pat}")
         if k in seen:
             return
         seen.add(k)
-        ops.append({"kind": kind, "before": before_pat, "after": after_pat, "sig": f"{kind}:{before_pat}=>{after_pat}"})
+        ops.append({
+            "kind": kind,
+            "before": before_pat,
+            "after": after_pat,
+            "ctx": ctx,
+            "sig": f"{kind}:{before_pat}=>{after_pat}",
+        })
 
-    def _walk_pair(bn: ast.AST, an: ast.AST) -> None:
+    def _walk_pair(bn: ast.AST, an: ast.AST, ctx: str = "Module") -> None:
         if len(ops) >= max_ops:
             return
+        cur_ctx = type(bn).__name__ if isinstance(bn, ast.stmt) else ctx
         bd, ad = _ast_dump_structural(bn), _ast_dump_structural(an)
         if bd == ad:
             return
         if isinstance(bn, ast.Compare) and isinstance(an, ast.Compare):
             if len(bn.ops) == 1 and len(an.ops) == 1 and type(bn.ops[0]) is not type(an.ops[0]):
                 if _ast_dump_structural(bn.left) == _ast_dump_structural(an.left) and _ast_dump_structural(bn.comparators[0]) == _ast_dump_structural(an.comparators[0]):
-                    _emit("swap_cmp", type(bn.ops[0]).__name__, type(an.ops[0]).__name__)
+                    _emit("swap_cmp", type(bn.ops[0]).__name__, type(an.ops[0]).__name__, cur_ctx)
                     return
         if isinstance(bn, ast.BinOp) and isinstance(an, ast.BinOp) and type(bn.op) is not type(an.op):
             if _ast_dump_structural(bn.left) == _ast_dump_structural(an.left) and _ast_dump_structural(bn.right) == _ast_dump_structural(an.right):
-                _emit("swap_binop", type(bn.op).__name__, type(an.op).__name__)
+                _emit("swap_binop", type(bn.op).__name__, type(an.op).__name__, cur_ctx)
                 return
+        if isinstance(bn, ast.AugAssign) and isinstance(an, ast.AugAssign) and type(bn.op) is not type(an.op):
+            if _ast_dump_structural(bn.target) == _ast_dump_structural(an.target) and _ast_dump_structural(bn.value) == _ast_dump_structural(an.value):
+                _emit("swap_augassign", type(bn.op).__name__, type(an.op).__name__, cur_ctx)
+                return
+        if isinstance(bn, ast.UnaryOp) and isinstance(an, ast.UnaryOp) and type(bn.op) is not type(an.op):
+            if _ast_dump_structural(bn.operand) == _ast_dump_structural(an.operand):
+                _emit("swap_unaryop", type(bn.op).__name__, type(an.op).__name__, cur_ctx)
+                return
+        if isinstance(bn, ast.Constant) and isinstance(an, ast.Constant):
+            if isinstance(bn.value, bool) and isinstance(an.value, bool) and bn.value != an.value:
+                _emit("swap_bool_const", str(bn.value), str(an.value), cur_ctx)
+                return
+            if (
+                isinstance(bn.value, int) and not isinstance(bn.value, bool)
+                and isinstance(an.value, int) and not isinstance(an.value, bool)
+                and abs(an.value - bn.value) == 1 and abs(bn.value) <= 16
+            ):
+                delta = "+1" if an.value > bn.value else "-1"
+                _emit("shift_int_const", str(bn.value), f"{bn.value}{delta}", cur_ctx)
+                return
+        # `x` -> `x + 1` or `x - 1` (e.g. `range(n)` -> `range(n + 1)`)
+        if isinstance(bn, ast.expr) and isinstance(an, ast.BinOp) and isinstance(an.op, (ast.Add, ast.Sub)):
+            if isinstance(an.right, ast.Constant) and an.right.value == 1 and not isinstance(an.right.value, bool):
+                if _ast_dump_structural(an.left) == bd:
+                    sym = "+" if isinstance(an.op, ast.Add) else "-"
+                    _emit("shift_expr_one", "$0", f"$0 {sym} 1", cur_ctx)
+                    return
+        if isinstance(bn, ast.BinOp) and isinstance(bn.op, (ast.Add, ast.Sub)) and isinstance(an, ast.expr):
+            if isinstance(bn.right, ast.Constant) and bn.right.value == 1 and not isinstance(bn.right.value, bool):
+                if _ast_dump_structural(bn.left) == ad:
+                    sym = "+" if isinstance(bn.op, ast.Add) else "-"
+                    _emit("unshift_expr_one", f"$0 {sym} 1", "$0", cur_ctx)
+                    return
         if isinstance(bn, ast.BoolOp) and isinstance(an, ast.BoolOp) and type(bn.op) is not type(an.op):
-            _emit("swap_boolop", type(bn.op).__name__, type(an.op).__name__)
+            _emit("swap_boolop", type(bn.op).__name__, type(an.op).__name__, cur_ctx)
         if isinstance(bn, ast.BoolOp) and isinstance(bn.op, ast.Or) and len(bn.values) == 2 and isinstance(an, ast.IfExp):
             if isinstance(an.test, ast.Compare) and len(an.test.ops) == 1 and isinstance(an.test.ops[0], (ast.IsNot, ast.Is)):
                 if isinstance(an.test.comparators[0], ast.Constant) and an.test.comparators[0].value is None:
-                    _emit("ifexp_none_default", "$0 or $1", "$0 if $0 is not None else $1")
+                    _emit("ifexp_none_default", "$0 or $1", "$0 if $0 is not None else $1", cur_ctx)
                     return
         if isinstance(bn, ast.expr) and isinstance(an, ast.Compare) and len(an.ops) == 1:
             if isinstance(an.ops[0], (ast.IsNot, ast.Is)) and isinstance(an.comparators[0], ast.Constant) and an.comparators[0].value is None:
                 if _ast_dump_structural(an.left) == bd:
                     op_s = "is not None" if isinstance(an.ops[0], ast.IsNot) else "is None"
-                    _emit("wrap_none_check", "$0", f"$0 {op_s}")
+                    _emit("wrap_none_check", "$0", f"$0 {op_s}", cur_ctx)
                     return
         if isinstance(bn, ast.expr) and isinstance(an, ast.UnaryOp) and isinstance(an.op, ast.Not):
             if _ast_dump_structural(an.operand) == bd:
-                _emit("negate_expr", "$0", "not $0")
+                _emit("negate_expr", "$0", "not $0", cur_ctx)
                 return
         if isinstance(an, ast.expr) and isinstance(bn, ast.UnaryOp) and isinstance(bn.op, ast.Not):
             if _ast_dump_structural(bn.operand) == ad:
-                _emit("unnegate_expr", "not $0", "$0")
+                _emit("unnegate_expr", "not $0", "$0", cur_ctx)
                 return
+        # `d[k]` -> `d.get(k)` or `d.get(k, const)`
+        if isinstance(bn, ast.Subscript) and isinstance(an, ast.Call):
+            if isinstance(an.func, ast.Attribute) and an.func.attr == "get" and 1 <= len(an.args) <= 2 and not an.keywords:
+                if _ast_dump_structural(bn.value) == _ast_dump_structural(an.func.value) and _ast_dump_structural(bn.slice) == _ast_dump_structural(an.args[0]):
+                    if len(an.args) == 1:
+                        _emit("dict_sub_to_get", "$0[$1]", "$0.get($1)", cur_ctx)
+                        return
+                    if isinstance(an.args[1], ast.Constant) and an.args[1].value in (None, 0, False, ""):
+                        _emit("dict_sub_to_get", "$0[$1]", f"$0.get($1, {an.args[1].value!r})", cur_ctx)
+                        return
+        # `x.m1(a)` -> `x.m2(a)` or `f(a)` -> `g(a)` or adding 1 constant kwarg
+        if isinstance(bn, ast.Call) and isinstance(an, ast.Call):
+            if (
+                isinstance(bn.func, ast.Attribute) and isinstance(an.func, ast.Attribute)
+                and bn.func.attr != an.func.attr
+                and _ast_dump_structural(bn.func.value) == _ast_dump_structural(an.func.value)
+                and len(bn.args) == len(an.args)
+                and all(_ast_dump_structural(x) == _ast_dump_structural(y) for x, y in zip(bn.args, an.args))
+            ):
+                _emit("swap_method", f".{bn.func.attr}", f".{an.func.attr}", cur_ctx)
+                return
+            if (
+                isinstance(bn.func, ast.Name) and isinstance(an.func, ast.Name)
+                and bn.func.id != an.func.id
+                and len(bn.args) == len(an.args)
+                and all(_ast_dump_structural(x) == _ast_dump_structural(y) for x, y in zip(bn.args, an.args))
+            ):
+                _emit("swap_call_name", bn.func.id, an.func.id, cur_ctx)
+                return
+            if (
+                _ast_dump_structural(bn.func) == _ast_dump_structural(an.func)
+                and len(bn.args) == len(an.args)
+                and len(an.keywords) == len(bn.keywords) + 1
+                and all(_ast_dump_structural(x) == _ast_dump_structural(y) for x, y in zip(bn.args, an.args))
+            ):
+                b_kws = {kw.arg for kw in bn.keywords}
+                added = [kw for kw in an.keywords if kw.arg and kw.arg not in b_kws]
+                if len(added) == 1 and isinstance(added[0].value, ast.Constant) and added[0].value.value in (True, False, None, 0, 1, ""):
+                    fn_lbl = bn.func.attr if isinstance(bn.func, ast.Attribute) else (bn.func.id if isinstance(bn.func, ast.Name) else "")
+                    if fn_lbl:
+                        _emit("add_kwarg_const", fn_lbl, f"{fn_lbl}(..., {added[0].arg}={added[0].value.value!r})", cur_ctx)
+                        return
         if isinstance(bn, ast.expr) and isinstance(an, ast.Call):
             if isinstance(an.func, ast.Attribute) and _ast_dump_structural(an.func.value) == bd and not an.args and not an.keywords:
-                _emit("wrap_method", "$0", f"$0.{an.func.attr}()")
+                _emit("wrap_method", "$0", f"$0.{an.func.attr}()", cur_ctx)
                 return
             if isinstance(an.func, ast.Name) and len(an.args) == 1 and not an.keywords and _ast_dump_structural(an.args[0]) == bd:
-                _emit("wrap_call", "$0", f"{an.func.id}($0)")
+                _emit("wrap_call", "$0", f"{an.func.id}($0)", cur_ctx)
                 return
         if isinstance(bn, ast.BoolOp) and isinstance(an, ast.BoolOp) and type(bn.op) is type(an.op) and len(an.values) == len(bn.values) + 1:
-            _emit("extend_boolop", type(bn.op).__name__, f"{type(an.op).__name__}+1")
+            _emit("extend_boolop", type(bn.op).__name__, f"{type(an.op).__name__}+1", cur_ctx)
         if type(bn) is type(an):
             for fname, bv in ast.iter_fields(bn):
                 if fname == "ctx":
                     continue
                 av = getattr(an, fname)
                 if isinstance(bv, ast.AST) and isinstance(av, ast.AST):
-                    _walk_pair(bv, av)
+                    _walk_pair(bv, av, cur_ctx)
                 elif isinstance(bv, list) and isinstance(av, list):
                     if len(bv) == len(av):
                         for bi, ai in zip(bv, av):
                             if isinstance(bi, ast.AST) and isinstance(ai, ast.AST):
-                                _walk_pair(bi, ai)
+                                _walk_pair(bi, ai, cur_ctx)
                     elif fname == "body" and all(isinstance(x, ast.stmt) for x in bv + av):
                         bs, as_ = _trim_changed_slice(bv, av)
                         if not bs and 1 <= len(as_) <= 4 and all(isinstance(s, ast.If) for s in as_):
@@ -1854,20 +1937,505 @@ def extract_delta_micro_ops(
                             has_raise = any(isinstance(x, ast.Raise) for x in ast.walk(first_if))
                             has_ret = any(isinstance(x, ast.Return) for x in ast.walk(first_if))
                             eff = "raise" if has_raise else ("return" if has_ret else "body")
-                            _emit("insert_guard_if", "<slot>", f"if <cond>: {eff}")
+                            _emit("insert_guard_if", "<slot>", f"if <cond>: {eff}", cur_ctx)
                         elif len(bs) == len(as_):
                             for bi, ai in zip(bs, as_):
-                                _walk_pair(bi, ai)
+                                _walk_pair(bi, ai, cur_ctx)
                         else:
                             # Align functions/classes by name so multi-hunk files still yield exact ΔAST ops
                             b_map = {n.name: n for n in bs if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
                             for an_i in as_:
                                 nm = getattr(an_i, "name", None)
                                 if nm and nm in b_map:
-                                    _walk_pair(b_map[nm], an_i)
+                                    _walk_pair(b_map[nm], an_i, cur_ctx)
 
     _walk_pair(bt, at)
     return ops
+
+
+# ---------------------------------------------------------------------------
+# Phase BE: Executable `MemRL` Q-Value ΔAST Micro-Op Bank + JIT `git log` Miner
+# ---------------------------------------------------------------------------
+
+_CMP_CLS_MAP: dict[str, type[ast.cmpop]] = {
+    "Lt": ast.Lt, "LtE": ast.LtE, "Gt": ast.Gt, "GtE": ast.GtE,
+    "Eq": ast.Eq, "NotEq": ast.NotEq, "Is": ast.Is, "IsNot": ast.IsNot,
+    "In": ast.In, "NotIn": ast.NotIn,
+}
+_BIN_CLS_MAP: dict[str, type[ast.operator]] = {
+    "Add": ast.Add, "Sub": ast.Sub, "Mult": ast.Mult, "Div": ast.Div,
+    "FloorDiv": ast.FloorDiv, "Mod": ast.Mod, "Pow": ast.Pow,
+    "BitAnd": ast.BitAnd, "BitOr": ast.BitOr, "BitXor": ast.BitXor,
+    "LShift": ast.LShift, "RShift": ast.RShift,
+}
+_BOOL_CLS_MAP: dict[str, type[ast.boolop]] = {"And": ast.And, "Or": ast.Or}
+_UNARY_CLS_MAP: dict[str, type[ast.unaryop]] = {
+    "UAdd": ast.UAdd, "USub": ast.USub, "Invert": ast.Invert, "Not": ast.Not,
+}
+
+
+def record_delta_micro_ops(
+    store: dict[str, Any],
+    before_source: str,
+    after_source: str,
+    *,
+    exception_type: str = "",
+    repo: str = "",
+    reward: float = 1.0,
+    alpha: float = 0.35,
+) -> list[str]:
+    """Record portable ΔAST micro-ops from a verified diff with `MemRL` Q-values."""
+    ops = extract_delta_micro_ops(before_source, after_source)
+    if not ops:
+        return []
+    bank = store.setdefault("micro_ops", {})
+    sigs: list[str] = []
+    exc_k = str(exception_type or "").strip()
+    repo_k = str(repo or "").strip()
+    for op in ops:
+        sig = op["sig"]
+        sigs.append(sig)
+        rec = bank.get(sig)
+        if rec is None:
+            rec = {
+                "kind": op["kind"],
+                "before": op["before"],
+                "after": op["after"],
+                "sig": sig,
+                "count": 0,
+                "q_value": max(0.1, min(1.0, 0.55 + 0.25 * float(reward))),
+                "wins": 0,
+                "tries": 0,
+                "repos": [],
+                "ctxs": {},
+                "exc_counts": {},
+            }
+            bank[sig] = rec
+        else:
+            q_old = float(rec.get("q_value", 0.5))
+            rec["q_value"] = round(max(0.01, min(1.0, q_old + float(alpha) * (float(reward) - q_old))), 4)
+        rec["count"] = int(rec.get("count", 0)) + 1
+        if repo_k and repo_k not in rec["repos"] and len(rec["repos"]) < 64:
+            rec["repos"].append(repo_k)
+        ctx_k = str(op.get("ctx") or "Any")
+        ctxs = rec.setdefault("ctxs", {})
+        ctxs[ctx_k] = int(ctxs.get(ctx_k, 0)) + 1
+        if exc_k:
+            ec = rec.setdefault("exc_counts", {})
+            ec[exc_k] = int(ec.get(exc_k, 0)) + 1
+    return sigs
+
+
+def update_delta_micro_op_q(
+    store: dict[str, Any],
+    sig: str,
+    reward: float,
+    *,
+    exception_type: str = "",
+    alpha: float = 0.30,
+) -> float:
+    """Online Monte-Carlo `MemRL` Q-value update `Q <- Q + alpha * (r - Q)`."""
+    bank = store.get("micro_ops")
+    if not isinstance(bank, dict) or sig not in bank:
+        return 0.0
+    rec = bank[sig]
+    q_old = float(rec.get("q_value", 0.5))
+    q_new = round(max(0.01, min(1.0, q_old + float(alpha) * (float(reward) - q_old))), 4)
+    rec["q_value"] = q_new
+    rec["tries"] = int(rec.get("tries", 0)) + 1
+    if reward > 0.5:
+        rec["wins"] = int(rec.get("wins", 0)) + 1
+        exc_k = str(exception_type or "").strip()
+        if exc_k:
+            ec = rec.setdefault("exc_counts", {})
+            ec[exc_k] = int(ec.get(exc_k, 0)) + 1
+    return q_new
+
+
+def _splice_ast_node(src: str, s_lines: list[str], nd: ast.AST, new_code: str) -> str:
+    lno = int(getattr(nd, "lineno", 0) or 0)
+    elno = int(getattr(nd, "end_lineno", lno) or lno)
+    c0 = int(getattr(nd, "col_offset", 0) or 0)
+    ec0 = int(getattr(nd, "end_col_offset", 0) or 0)
+    if 1 <= lno <= len(s_lines) and lno == elno and 0 <= c0 <= ec0 <= len(s_lines[lno - 1]):
+        orig_ln = s_lines[lno - 1]
+        return "".join(s_lines[: lno - 1]) + orig_ln[:c0] + new_code + orig_ln[ec0:] + "".join(s_lines[lno:])
+    if 1 <= lno <= elno <= len(s_lines):
+        head = s_lines[lno - 1][:c0]
+        tail = s_lines[elno - 1][ec0:]
+        return "".join(s_lines[: lno - 1]) + head + new_code + tail + "".join(s_lines[elno:])
+    seg = ast.get_source_segment(src, nd)
+    return src.replace(seg, new_code, 1) if seg else ""
+
+
+def _apply_one_micro_op_to_node(op: dict[str, Any], nd: ast.AST) -> Optional[str]:
+    """Execute one portable ΔAST micro-op on an AST node; returns new Python expr/stmt string."""
+    kind = str(op.get("kind") or "")
+    bp = str(op.get("before") or "")
+    ap = str(op.get("after") or "")
+    if kind == "swap_cmp" and isinstance(nd, ast.Compare) and len(nd.ops) == 1:
+        if type(nd.ops[0]).__name__ == bp and ap in _CMP_CLS_MAP:
+            nn = copy.deepcopy(nd)
+            nn.ops = [_CMP_CLS_MAP[ap]()]
+            return ast.unparse(nn)
+    elif kind == "swap_binop" and isinstance(nd, ast.BinOp):
+        if type(nd.op).__name__ == bp and ap in _BIN_CLS_MAP:
+            nn = copy.deepcopy(nd)
+            nn.op = _BIN_CLS_MAP[ap]()
+            return ast.unparse(nn)
+    elif kind == "swap_augassign" and isinstance(nd, ast.AugAssign):
+        if type(nd.op).__name__ == bp and ap in _BIN_CLS_MAP:
+            nn = copy.deepcopy(nd)
+            nn.op = _BIN_CLS_MAP[ap]()
+            return ast.unparse(nn)
+    elif kind == "swap_boolop" and isinstance(nd, ast.BoolOp):
+        if type(nd.op).__name__ == bp and ap in _BOOL_CLS_MAP:
+            nn = copy.deepcopy(nd)
+            nn.op = _BOOL_CLS_MAP[ap]()
+            return ast.unparse(nn)
+    elif kind == "swap_unaryop" and isinstance(nd, ast.UnaryOp):
+        if type(nd.op).__name__ == bp and ap in _UNARY_CLS_MAP:
+            nn = copy.deepcopy(nd)
+            nn.op = _UNARY_CLS_MAP[ap]()
+            return ast.unparse(nn)
+    elif kind == "swap_bool_const" and isinstance(nd, ast.Constant) and isinstance(nd.value, bool):
+        if str(nd.value) == bp and ap in ("True", "False"):
+            return ap
+    elif kind == "shift_int_const" and isinstance(nd, ast.Constant) and isinstance(nd.value, int) and not isinstance(nd.value, bool):
+        if str(nd.value) == bp:
+            if ap.endswith("+1"):
+                return str(nd.value + 1)
+            if ap.endswith("-1"):
+                return str(nd.value - 1)
+    elif kind == "shift_expr_one" and isinstance(nd, (ast.Name, ast.Attribute, ast.Call)):
+        base_s = ast.unparse(nd)
+        if ap == "$0 + 1":
+            return f"({base_s} + 1)"
+        if ap == "$0 - 1":
+            return f"({base_s} - 1)"
+    elif kind == "unshift_expr_one" and isinstance(nd, ast.BinOp) and isinstance(nd.right, ast.Constant) and nd.right.value == 1:
+        if (bp == "$0 + 1" and isinstance(nd.op, ast.Add)) or (bp == "$0 - 1" and isinstance(nd.op, ast.Sub)):
+            return ast.unparse(nd.left)
+    elif kind == "ifexp_none_default" and isinstance(nd, ast.BoolOp) and isinstance(nd.op, ast.Or) and len(nd.values) == 2:
+        a_s = ast.unparse(nd.values[0])
+        b_s = ast.unparse(nd.values[1])
+        return f"({a_s} if {a_s} is not None else {b_s})"
+    elif kind == "wrap_none_check" and isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)):
+        a_s = ast.unparse(nd)
+        if ap == "$0 is not None":
+            return f"({a_s} is not None)"
+        if ap == "$0 is None":
+            return f"({a_s} is None)"
+    elif kind == "negate_expr" and isinstance(nd, (ast.Compare, ast.Name, ast.Call, ast.Attribute)):
+        return f"(not ({ast.unparse(nd)}))"
+    elif kind == "unnegate_expr" and isinstance(nd, ast.UnaryOp) and isinstance(nd.op, ast.Not):
+        return ast.unparse(nd.operand)
+    elif kind == "dict_sub_to_get" and isinstance(nd, ast.Subscript) and isinstance(nd.ctx, ast.Load):
+        dv = ast.unparse(nd.value)
+        ds = ast.unparse(nd.slice)
+        if ap == "$0.get($1)":
+            return f"{dv}.get({ds})"
+        if ap.startswith("$0.get($1, ") and ap.endswith(")"):
+            dflt = ap[len("$0.get($1, "):-1]
+            return f"{dv}.get({ds}, {dflt})"
+    elif kind == "swap_method" and isinstance(nd, ast.Call) and isinstance(nd.func, ast.Attribute):
+        old_m = bp.lstrip(".")
+        new_m = ap.lstrip(".")
+        if nd.func.attr == old_m and new_m.isidentifier():
+            nn = copy.deepcopy(nd)
+            nn.func.attr = new_m
+            return ast.unparse(nn)
+    elif kind == "swap_call_name" and isinstance(nd, ast.Call) and isinstance(nd.func, ast.Name):
+        if nd.func.id == bp and ap.isidentifier():
+            nn = copy.deepcopy(nd)
+            nn.func.id = ap
+            return ast.unparse(nn)
+    elif kind == "wrap_method" and isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)) and isinstance(nd.ctx, ast.Load):
+        if ap.startswith("$0.") and ap.endswith("()"):
+            meth = ap[3:-2]
+            if meth.isidentifier():
+                return f"{ast.unparse(nd)}.{meth}()"
+    elif kind == "wrap_call" and isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)) and isinstance(nd.ctx, ast.Load):
+        if ap.endswith("($0)"):
+            fn = ap[:-4]
+            if fn.isidentifier() and fn in ("int", "float", "str", "bool", "list", "tuple", "set", "len", "abs", "sorted", "reversed", "repr"):
+                return f"{fn}({ast.unparse(nd)})"
+    return None
+
+
+def propose_from_delta_micro_ops(
+    store: dict[str, Any],
+    source: str,
+    *,
+    fault_lines: Sequence[int] = (),
+    exception_type: str = "",
+    top_k_ops: int = 16,
+    max_candidates: int = 40,
+) -> list[dict[str, Any]]:
+    """Two-phase `MemRL` retrieval (structural similarity × Q-value) -> executable AST patches."""
+    bank = store.get("micro_ops")
+    if not isinstance(bank, dict) or not bank:
+        return []
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+
+    target_lns = {int(x) for x in fault_lines if int(x) > 0}
+    s_lines = source.splitlines(keepends=True)
+
+    # Collect parent-statement context & skip bare callee/lhs-store positions
+    node_ctx: dict[int, str] = {}
+    skip_ids: set[int] = set()
+    test_ids: set[int] = set()
+    range_arg_ids: set[int] = set()
+    stmt_ctxs_present: set[str] = set()
+
+    def _tag_walk(nd: ast.AST, cur_stmt: str) -> None:
+        nxt_stmt = type(nd).__name__ if isinstance(nd, ast.stmt) else cur_stmt
+        node_ctx[id(nd)] = nxt_stmt
+        lno = int(getattr(nd, "lineno", 0) or 0)
+        elno = int(getattr(nd, "end_lineno", lno) or lno)
+        if not target_lns or any(lno <= fl <= elno for fl in target_lns):
+            if isinstance(nd, ast.stmt):
+                stmt_ctxs_present.add(type(nd).__name__)
+        if isinstance(nd, ast.Call):
+            skip_ids.add(id(nd.func))
+            if isinstance(nd.func, ast.Name) and nd.func.id == "range":
+                for ag in nd.args:
+                    range_arg_ids.add(id(ag))
+        elif isinstance(nd, ast.Subscript):
+            skip_ids.add(id(nd.value))
+        elif isinstance(nd, (ast.If, ast.While, ast.IfExp)):
+            test_ids.add(id(nd.test))
+        for ch in ast.iter_child_nodes(nd):
+            _tag_walk(ch, nxt_stmt)
+
+    _tag_walk(tree, "Module")
+
+    # Phase 1 + Phase 2 `MemRL` scoring of ops
+    exc_k = str(exception_type or "").strip()
+    scored_ops: list[tuple[float, dict[str, Any]]] = []
+    for rec in bank.values():
+        if not isinstance(rec, dict) or rec.get("kind") in ("insert_guard_if", "extend_boolop", "add_kwarg_const"):
+            continue
+        q_val = float(rec.get("q_value", 0.5))
+        cnt = max(1, int(rec.get("count", 1)))
+        xrepo = len(rec.get("repos") or ())
+        ctxs = rec.get("ctxs") or {}
+        ctx_hit = 1.35 if (stmt_ctxs_present and any(c in stmt_ctxs_present for c in ctxs)) else 1.0
+        exc_hit = 1.45 if (exc_k and int((rec.get("exc_counts") or {}).get(exc_k, 0)) > 0) else 1.0
+        freq_bonus = 1.0 + 0.12 * min(cnt, 10) + 0.20 * min(xrepo, 5)
+        sim = ctx_hit * exc_hit * freq_bonus
+        util = 0.35 + 0.65 * q_val
+        scored_ops.append((sim * util, rec))
+
+    scored_ops.sort(key=lambda x: (-x[0], str(x[1].get("sig", ""))))
+    top_ops = scored_ops[:max(1, int(top_k_ops))]
+
+    # Candidate AST nodes in target lines (deterministic source order)
+    nodes: list[ast.AST] = []
+    for nd in ast.walk(tree):
+        if not isinstance(nd, (ast.expr, ast.AugAssign)):
+            continue
+        if id(nd) in skip_ids:
+            continue
+        if isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)) and not isinstance(getattr(nd, "ctx", None), ast.Load):
+            continue
+        lno = int(getattr(nd, "lineno", 0) or 0)
+        elno = int(getattr(nd, "end_lineno", lno) or lno)
+        if target_lns and not any(lno <= fl <= elno for fl in target_lns):
+            continue
+        nodes.append(nd)
+    nodes.sort(key=lambda n: (int(getattr(n, "lineno", 0) or 0), int(getattr(n, "col_offset", 0) or 0)))
+
+    proposals: list[dict[str, Any]] = []
+    seen_src: set[str] = {source}
+    for op_score, op in top_ops:
+        if len(proposals) >= max_candidates:
+            break
+        kind = str(op.get("kind") or "")
+        for nd in nodes:
+            if len(proposals) >= max_candidates:
+                break
+            # Tight guard against noisy wrapper spam on non-test / non-range bare expressions
+            if kind in ("negate_expr", "wrap_none_check") and id(nd) not in test_ids:
+                continue
+            if kind == "shift_expr_one" and id(nd) not in range_arg_ids and node_ctx.get(id(nd)) not in ("For", "Return", "Assign", "Subscript"):
+                continue
+            if kind in ("wrap_method", "wrap_call") and len(proposals) >= max_candidates // 2 and not target_lns:
+                continue
+            new_code = _apply_one_micro_op_to_node(op, nd)
+            if not new_code:
+                continue
+            cand = _splice_ast_node(source, s_lines, nd, new_code)
+            if not cand or cand in seen_src:
+                continue
+            try:
+                ast.parse(cand)
+            except SyntaxError:
+                continue
+            seen_src.add(cand)
+            proposals.append({
+                "patched_source": cand,
+                "op_sig": op["sig"],
+                "kind": kind,
+                "line": int(getattr(nd, "lineno", 0) or 0),
+                "q_value": float(op.get("q_value", 0.5)),
+                "score": round(op_score, 4),
+            })
+    return proposals
+
+
+def _wrap_stmt_for_ast(code_lines: list[str]) -> str:
+    """Wrap dedented 1-3 line Python diff snippet in a dummy function so `ast.parse` succeeds."""
+    stripped = [ln.strip() for ln in code_lines if ln.strip() and not ln.strip().startswith("#")]
+    if not stripped:
+        return ""
+    first = stripped[0]
+    if first.startswith("elif ") and first.endswith(":"):
+        stripped[0] = "if " + first[5:]
+    if stripped[-1].endswith(":"):
+        stripped.append("    pass")
+    indented = "\n".join("    " + ln for ln in stripped)
+    return "def _m():\n" + indented + "\n"
+
+
+def mine_git_log_delta_micro_ops(
+    store: dict[str, Any],
+    repo_dir: str,
+    *,
+    max_commits: int = 120,
+    timeout_s: float = 2.5,
+) -> dict[str, Any]:
+    """Fast single-subprocess JIT miner extracting ΔAST micro-ops from local git history.
+
+    Sets `GIT_NO_LAZY_FETCH=1` so partial/blobless clones never hang on network fetches.
+    """
+    import os as _os
+    import subprocess
+    import time as _time
+
+    t0 = _time.perf_counter()
+    rp = Path(repo_dir)
+    if not rp.is_dir():
+        return {"mined": False, "commits_scanned": 0, "ops_recorded": 0, "weights": 0}
+    repo_label = rp.name
+    env = dict(_os.environ)
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        cp = subprocess.run(
+            [
+                "git", "log", f"-n{int(max(1, max_commits))}",
+                "--no-merges", "-p", "-U0", "--no-color",
+                "--format=COMMIT:%H", "--", "*.py",
+            ],
+            cwd=str(rp),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=max(0.2, float(timeout_s)),
+        )
+        raw_out = cp.stdout or ""
+    except subprocess.TimeoutExpired as te:
+        raw_out = (te.stdout.decode("utf-8", errors="ignore") if isinstance(te.stdout, bytes) else (te.stdout or ""))
+    except Exception:
+        return {"mined": False, "commits_scanned": 0, "ops_recorded": 0, "weights": 0}
+
+    commits_seen: set[str] = set()
+    hunks_parsed = 0
+    ops_recorded = 0
+    unique_sigs: set[str] = set()
+    skip_file = False
+    minus_buf: list[str] = []
+    plus_buf: list[str] = []
+
+    def _flush_hunk() -> None:
+        nonlocal hunks_parsed, ops_recorded
+        if not minus_buf and not plus_buf:
+            return
+        if not skip_file and 1 <= len(minus_buf) <= 3 and 1 <= len(plus_buf) <= 3:
+            b_src = _wrap_stmt_for_ast(minus_buf)
+            a_src = _wrap_stmt_for_ast(plus_buf)
+            if b_src and a_src and b_src != a_src:
+                hunks_parsed += 1
+                sigs = record_delta_micro_ops(
+                    store, b_src, a_src, repo=repo_label, reward=0.65, alpha=0.25,
+                )
+                ops_recorded += len(sigs)
+                unique_sigs.update(sigs)
+        minus_buf.clear()
+        plus_buf.clear()
+
+    for ln in raw_out.splitlines():
+        if ln.startswith("COMMIT:"):
+            _flush_hunk()
+            commits_seen.add(ln[7:].strip())
+            skip_file = False
+        elif ln.startswith("+++ b/"):
+            _flush_hunk()
+            rel = ln[6:].strip()
+            skip_file = rel.startswith("tests/") or "/tests/" in rel or rel.endswith("_test.py")
+        elif ln.startswith("@@ "):
+            _flush_hunk()
+        elif ln.startswith("-") and not ln.startswith("---"):
+            if len(minus_buf) <= 4:
+                minus_buf.append(ln[1:])
+        elif ln.startswith("+") and not ln.startswith("+++"):
+            if len(plus_buf) <= 4:
+                plus_buf.append(ln[1:])
+        else:
+            _flush_hunk()
+    _flush_hunk()
+
+    return {
+        "mined": bool(commits_seen or ops_recorded),
+        "repo": repo_label,
+        "commits_scanned": len(commits_seen),
+        "hunks_parsed": hunks_parsed,
+        "ops_recorded": ops_recorded,
+        "unique_ops": len(unique_sigs),
+        "bank_size": len(store.get("micro_ops") or {}),
+        "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 2),
+        "weights": 0,
+    }
+
+
+def distill_micro_op_bank(
+    store: dict[str, Any],
+    *,
+    max_ops: int = 64,
+    min_q: float = 0.15,
+) -> dict[str, Any]:
+    """`EngramBench`-style consolidation: prune low-Q noisy ops and freeze SHA-256 digest."""
+    bank = store.get("micro_ops")
+    if not isinstance(bank, dict):
+        return {"kept": 0, "pruned": 0, "digest": hashlib.sha256(b"{}").hexdigest()[:16], "weights": 0}
+    before_n = len(bank)
+    ranked = sorted(
+        (
+            (sig, rec)
+            for sig, rec in bank.items()
+            if isinstance(rec, dict) and float(rec.get("q_value", 0.0)) >= float(min_q)
+        ),
+        key=lambda it: (
+            -(float(it[1].get("q_value", 0.0)) * (1.0 + 0.25 * len(it[1].get("repos") or ()) + 0.1 * min(int(it[1].get("count", 1)), 10))),
+            it[0],
+        ),
+    )
+    kept_dict = dict(ranked[:max(1, int(max_ops))])
+    store["micro_ops"] = kept_dict
+    canon = json.dumps(sorted(kept_dict.keys())).encode("utf-8")
+    digest = hashlib.sha256(canon).hexdigest()[:16]
+    return {
+        "kept": len(kept_dict),
+        "pruned": before_n - len(kept_dict),
+        "cross_repo_ops": sum(1 for r in kept_dict.values() if len(r.get("repos") or ()) >= 2),
+        "digest": digest,
+        "weights": 0,
+    }
+
 
 
 
