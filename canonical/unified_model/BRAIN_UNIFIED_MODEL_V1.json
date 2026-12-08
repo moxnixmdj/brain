@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "2b8732b9028ecfb3f07dfa5f88fe1bcaeb820a24a6332897377abfcd0aaa3613"
+  "value": "27e5bcd94f2fed563b74353a6b68ee865f56de8dcc23369ff85089a56fef88cc"
  },
  "engines": [
   {
@@ -352951,7 +352951,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "0e34f7c5a3f686a3ae968235a50ef03db3a1bb3ec76db5fb41007b0d79650565",
+   "sha256": "99b36f073f09b4c3cfe0d7eb3e4af2acb64639f1784c3ca8e83a76ace9ae7541",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 130,
    "symbols": [
@@ -441920,14 +441920,25 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/phase_be_flywheel_and_world_v1.py",
-   "sha256": "9689ad63e9380a78a6d395bafe17091b5d2fc3af0d18a514e0d473864bfb10ee",
+   "sha256": "de654db019380ed94197eb9964abb4429d4ee565ab2cabc74964952c15b0ab71",
    "summary": "Phase BE General Zero-Weight Flywheel, Dimensional CAS, Polyglot Repair, TTT & Tycho Engines.",
-   "symbol_count": 56,
+   "symbol_count": 76,
    "symbols": [
+    "BHUnifiedInstantFlywheel",
     "_DTNode",
     "_SLLambdaNode",
     "_TychoGridWorldModel",
     "_alpha_rename_expr_names",
+    "_bh_abstract_interval",
+    "_bh_anti_unify_sexpr",
+    "_bh_ast_size",
+    "_bh_canon_ast",
+    "_bh_count_pattern_slots",
+    "_bh_extract_hole_arg_cost",
+    "_bh_extract_stmt_deltas",
+    "_bh_is_pure_branching_recursion",
+    "_bh_popcount64",
+    "_bh_tokens",
     "_clean_mem_val",
     "_dim_add",
     "_dim_sub",
@@ -441936,21 +441947,9 @@
     "_find_target_unit",
     "_fn_body_after_docstring",
     "_fn_uses_yield",
-    "_format_fraction",
-    "_gen_js_greenfield_combinators",
-    "_gen_polyglot_mutations",
-    "_grid_bg",
-    "_grid_diff",
-    "_is_entry_guard_if",
-    "_lex_clike_tokens",
-    "_node_check_syntax",
-    "_node_run_batch",
-    "_node_run_tests",
-    "_norm_mem_key",
-    "_parse_fraction_str"
+    "_format_fraction"
    ],
    "terms": {
-    "be_repair_polyglot_snippet": 1,
     "be_solve_dimensional_word_problem": 1,
     "cas": 1,
     "detect_polyglot_language": 1,
@@ -441980,6 +441979,7 @@
     "solve_bayes_probability_exact": 1,
     "solve_crt_word_problem_exact": 1,
     "solve_growth_and_interest_exact": 1,
+    "strip_ts_for_node": 1,
     "tokenize_prose": 1,
     "ttt": 1,
     "tycho": 1,

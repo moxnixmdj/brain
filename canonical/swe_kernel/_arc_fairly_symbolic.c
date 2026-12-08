@@ -7862,6 +7862,1490 @@ static int eval_gene_gs(const Task *T, const GridSet *base, const uint8_t *gene,
     return 1;
 }
 
+/* ============================================================================
+ * Phase BH-1 (Wave 7): Multi-Parser Object-Multigraph + Exact Bongard/Causality
+ * Property Separator + Rigid Object Physics + Indicator Rays + Template Stamp
+ * + Diff-Dim Bongard Crop/Sort + 2-Stage Sequential Composition (lambda >= 1.2)
+ * Zero neural weights, zero eval tuning, pure C99 (reuses `extract_objects`).
+ * ============================================================================ */
+
+#define W7_NPREDS 32
+#define W7_NLITS  64 /* 0..31 = pred p true; 32..63 = pred (p-32) false */
+
+static void w7_compute_pred_masks(const ObjList *ol, uint32_t *masks) {
+    int n = ol->n;
+    if (n <= 0) return;
+    int max_area = -1, min_area = 99999, max_holes = 0;
+    int min_r0 = 999, max_r1 = -1, min_c0 = 999, max_c1 = -1;
+    int col_freq[10] = {0};
+    int key_col_dot = -1, key_col_big = -1;
+    for (int i = 0; i < n; i++) {
+        const Obj *ob = &ol->o[i];
+        if (ob->area > max_area) { max_area = ob->area; key_col_big = ob->color; }
+        if (ob->area < min_area) min_area = ob->area;
+        if (ob->n_holes > max_holes) max_holes = ob->n_holes;
+        if (ob->r0 < min_r0) min_r0 = ob->r0;
+        if (ob->r1 > max_r1) max_r1 = ob->r1;
+        if (ob->c0 < min_c0) min_c0 = ob->c0;
+        if (ob->c1 > max_c1) max_c1 = ob->c1;
+        if (ob->color < 10) col_freq[ob->color]++;
+        if (ob->area == 1 && ob->n_adj8 == 0 && key_col_dot < 0) key_col_dot = ob->color;
+    }
+    int max_cf = 0, min_cf = 99999;
+    for (int c = 0; c < 10; c++) {
+        if (col_freq[c] > 0) {
+            if (col_freq[c] > max_cf) max_cf = col_freq[c];
+            if (col_freq[c] < min_cf) min_cf = col_freq[c];
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        const Obj *ob = &ol->o[i];
+        int afreq = 0;
+        for (int j = 0; j < n; j++) if (ol->o[j].area == ob->area) afreq++;
+        int cf = (ob->color < 10) ? col_freq[ob->color] : 0;
+        uint32_t m = 0u;
+        if (ob->area == 1) m |= (1u << 0);
+        if (ob->area == max_area) m |= (1u << 1);
+        if (ob->area == min_area) m |= (1u << 2);
+        if (ob->is_rect) m |= (1u << 3);
+        if (ob->is_square) m |= (1u << 4);
+        if (ob->is_hollow_frame) m |= (1u << 5);
+        if (ob->n_holes > 0) m |= (1u << 6);
+        if (max_holes > 0 && ob->n_holes == max_holes) m |= (1u << 7);
+        if (ob->touches_border) m |= (1u << 8);
+        if (ob->sym_h) m |= (1u << 9);
+        if (ob->sym_v) m |= (1u << 10);
+        if (ob->shape_freq == 1) m |= (1u << 11);
+        if (ob->shape_freq_d4 == 1) m |= (1u << 12);
+        if (ob->n_adj4 > 0) m |= (1u << 13);
+        if (ob->n_adj8 > 0) m |= (1u << 14);
+        if (ob->contained_by >= 0) m |= (1u << 15);
+        if (ob->n_contains > 0) m |= (1u << 16);
+        if (ob->n_colors > 1) m |= (1u << 17);
+        if (ob->bh == 1 && ob->bw > 1) m |= (1u << 18);
+        if (ob->bw == 1 && ob->bh > 1) m |= (1u << 19);
+        if (ob->bh > ob->bw) m |= (1u << 20);
+        if (ob->bw > ob->bh) m |= (1u << 21);
+        if (cf == 1) m |= (1u << 22);
+        if (cf == max_cf && max_cf > min_cf) m |= (1u << 23);
+        if (cf == min_cf && max_cf > min_cf) m |= (1u << 24);
+        if (afreq == 1) m |= (1u << 25);
+        if (ob->r0 == min_r0) m |= (1u << 26);
+        if (ob->r1 == max_r1) m |= (1u << 27);
+        if (ob->c0 == min_c0) m |= (1u << 28);
+        if (ob->c1 == max_c1) m |= (1u << 29);
+        if (max_area > min_area && 2 * ob->area > max_area + min_area) m |= (1u << 30);
+        if ((key_col_dot >= 0 && ob->color == key_col_dot) || (key_col_dot < 0 && key_col_big >= 0 && ob->color == key_col_big)) m |= (1u << 31);
+        masks[i] = m;
+    }
+}
+
+static inline int w7_eval_lit(uint32_t mask, int lit) {
+    if (lit < 0) return 1; /* wildcard true */
+    if (lit < 32) return (int)((mask >> lit) & 1u);
+    return (int)(((mask >> (lit - 32)) & 1u) == 0u);
+}
+
+/* Extended selector supporting color==c (lit 64..73) and color!=c (lit 74..83) */
+static inline int w7_eval_sel(uint32_t mask, uint8_t obj_col, int lit) {
+    if (lit < 64) return w7_eval_lit(mask, lit);
+    if (lit < 74) return (int)(obj_col == (uint8_t)(lit - 64));
+    return (int)(obj_col != (uint8_t)(lit - 74));
+}
+
+/* Exact Bongard separator: find 1 literal (l2=-1) or 2-literal conjunction (l1 & l2)
+ * matching all `pos` masks and rejecting all `neg` masks. Returns 1 (1-lit), 2 (2-lit), or 0. */
+static int w7_find_bongard_sep(
+    const uint32_t *pos, int n_pos,
+    const uint32_t *neg, int n_neg,
+    int allow_pair,
+    int *out_l1, int *out_l2
+) {
+    if (n_pos == 0) return 0;
+    if (n_neg == 0) { *out_l1 = -1; *out_l2 = -1; return 1; }
+    uint32_t all_one = 0xFFFFFFFFu, all_zero = 0xFFFFFFFFu;
+    for (int i = 0; i < n_pos; i++) {
+        all_one &= pos[i];
+        all_zero &= ~pos[i];
+    }
+    int cand_lits[W7_NLITS], nc = 0;
+    for (int p = 0; p < W7_NPREDS; p++) {
+        if ((all_one >> p) & 1u) cand_lits[nc++] = p;
+        if ((all_zero >> p) & 1u) cand_lits[nc++] = p + 32;
+    }
+    /* Prefer exact single literal (minimum MDL) */
+    for (int ci = 0; ci < nc; ci++) {
+        int l1 = cand_lits[ci], ok = 1;
+        for (int j = 0; j < n_neg; j++) {
+            if (w7_eval_lit(neg[j], l1)) { ok = 0; break; }
+        }
+        if (ok) { *out_l1 = l1; *out_l2 = -1; return 1; }
+    }
+    /* Strict anti-overfit gate for 2-literal conjunction */
+    if (!allow_pair || nc < 2 || (n_pos + n_neg) < 4) return 0;
+    for (int ci = 0; ci < nc; ci++) {
+        int l1 = cand_lits[ci];
+        for (int cj = ci + 1; cj < nc; cj++) {
+            int l2 = cand_lits[cj], ok = 1;
+            if ((l1 % 32) == (l2 % 32)) continue;
+            for (int j = 0; j < n_neg; j++) {
+                if (w7_eval_lit(neg[j], l1) && w7_eval_lit(neg[j], l2)) { ok = 0; break; }
+            }
+            if (ok) { *out_l1 = l1; *out_l2 = l2; return 2; }
+        }
+    }
+    return 0;
+}
+
+/* Rigid-body object slide in direction dir (0=U,1=D,2=L,3=R) until border or static obstacle.
+ * trail_mode: 0=clear vacated cells, 1=paint object's dominant color along swept path. */
+static void w7_rigid_slide_grid(
+    const Grid *in, const ObjList *ol, const uint32_t *masks,
+    int l1, int l2, int dir, int trail_mode, Grid *out
+) {
+    static const int dr[4] = {-1, 1, 0, 0}, dc[4] = {0, 0, -1, 1};
+    int h = in->h, w = in->w, n = ol->n;
+    uint8_t bg = ol->bg;
+    int is_mob[MAX_OBJS];
+    int ord[MAX_OBJS];
+    int off_r[MAX_OBJS] = {0}, off_c[MAX_OBJS] = {0};
+    for (int i = 0; i < n; i++) {
+        is_mob[i] = (w7_eval_sel(masks[i], ol->o[i].color, l1) && w7_eval_sel(masks[i], ol->o[i].color, l2));
+        ord[i] = i;
+    }
+    /* Sort objects front-to-back along movement direction so stacking behaves physically */
+    for (int i = 1; i < n; i++) {
+        int ki = ord[i], j = i - 1;
+        while (j >= 0) {
+            int kj = ord[j], swap = 0;
+            if (dir == 0 && ol->o[kj].r0 > ol->o[ki].r0) swap = 1;
+            else if (dir == 1 && ol->o[kj].r1 < ol->o[ki].r1) swap = 1;
+            else if (dir == 2 && ol->o[kj].c0 > ol->o[ki].c0) swap = 1;
+            else if (dir == 3 && ol->o[kj].c1 < ol->o[ki].c1) swap = 1;
+            if (!swap) break;
+            ord[j + 1] = kj; j--;
+        }
+        ord[j + 1] = ki;
+    }
+    int16_t occ[MAX_CELLS];
+    for (int k = 0; k < h * w; k++) occ[k] = -1;
+    g_fill(out, h, w, bg);
+    /* Place static objects first */
+    for (int i = 0; i < n; i++) {
+        if (is_mob[i]) continue;
+        const Obj *ob = &ol->o[i];
+        for (int t = 0; t < ob->cell_len; t++) {
+            int idx = ol->cells[ob->cell_off + t];
+            occ[idx] = (int16_t)i;
+            out->c[idx] = in->c[idx];
+        }
+    }
+    /* Slide each mobile rigid object until hitting border or occupied cell */
+    for (int oi = 0; oi < n; oi++) {
+        int i = ord[oi];
+        if (!is_mob[i]) continue;
+        const Obj *ob = &ol->o[i];
+        int sr = 0, sc = 0;
+        for (int step = 1; step < MAX_DIM; step++) {
+            int nr_off = sr + dr[dir], nc_off = sc + dc[dir], can = 1;
+            for (int t = 0; t < ob->cell_len; t++) {
+                int idx = ol->cells[ob->cell_off + t];
+                int nr = idx / w + nr_off, nc = idx % w + nc_off;
+                if (nr < 0 || nr >= h || nc < 0 || nc >= w || occ[nr * w + nc] != -1) { can = 0; break; }
+            }
+            if (!can) break;
+            sr = nr_off; sc = nc_off;
+        }
+        off_r[i] = sr; off_c[i] = sc;
+        if (trail_mode == 1) {
+            int steps = abs(sr) + abs(sc);
+            for (int s = 0; s < steps; s++) {
+                int tr = dr[dir] * s, tc = dc[dir] * s;
+                for (int t = 0; t < ob->cell_len; t++) {
+                    int idx = ol->cells[ob->cell_off + t];
+                    int rr = idx / w + tr, cc = idx % w + tc;
+                    if (out->c[rr * w + cc] == bg) out->c[rr * w + cc] = in->c[idx];
+                }
+            }
+        }
+        for (int t = 0; t < ob->cell_len; t++) {
+            int idx = ol->cells[ob->cell_off + t];
+            int rr = idx / w + off_r[i], cc = idx % w + off_c[i];
+            occ[rr * w + cc] = (int16_t)i;
+            out->c[rr * w + cc] = in->c[idx];
+        }
+    }
+}
+
+/* Magnet slide: each mobile object moves along the cardinal axis toward the nearest
+ * row- or col-overlapping static anchor (same_col_only=1 requires matching color). */
+static void w7_magnet_slide_grid(
+    const Grid *in, const ObjList *ol, const uint32_t *masks,
+    int l1, int l2, int same_col_only, int trail_mode, Grid *out
+) {
+    int h = in->h, w = in->w, n = ol->n;
+    uint8_t bg = ol->bg;
+    int is_mob[MAX_OBJS];
+    int16_t occ[MAX_CELLS];
+    for (int k = 0; k < h * w; k++) occ[k] = -1;
+    g_fill(out, h, w, bg);
+    for (int i = 0; i < n; i++) {
+        is_mob[i] = (w7_eval_sel(masks[i], ol->o[i].color, l1) && w7_eval_sel(masks[i], ol->o[i].color, l2));
+        if (!is_mob[i]) {
+            const Obj *ob = &ol->o[i];
+            for (int t = 0; t < ob->cell_len; t++) {
+                int idx = ol->cells[ob->cell_off + t];
+                occ[idx] = (int16_t)i;
+                out->c[idx] = in->c[idx];
+            }
+        }
+    }
+    static const int dr[4] = {-1, 1, 0, 0}, dc[4] = {0, 0, -1, 1};
+    for (int i = 0; i < n; i++) {
+        if (!is_mob[i]) continue;
+        const Obj *ob = &ol->o[i];
+        int best_dir = -1, best_dist = 9999;
+        uint8_t anchor_col = ob->color;
+        for (int j = 0; j < n; j++) {
+            if (is_mob[j]) continue;
+            const Obj *an = &ol->o[j];
+            if (same_col_only && an->color != ob->color) continue;
+            int col_ov = !(ob->c1 < an->c0 || an->c1 < ob->c0);
+            int row_ov = !(ob->r1 < an->r0 || an->r1 < ob->r0);
+            if (col_ov && an->r1 < ob->r0 && (ob->r0 - an->r1) < best_dist) { best_dist = ob->r0 - an->r1; best_dir = 0; anchor_col = an->color; }
+            if (col_ov && an->r0 > ob->r1 && (an->r0 - ob->r1) < best_dist) { best_dist = an->r0 - ob->r1; best_dir = 1; anchor_col = an->color; }
+            if (row_ov && an->c1 < ob->c0 && (ob->c0 - an->c1) < best_dist) { best_dist = ob->c0 - an->c1; best_dir = 2; anchor_col = an->color; }
+            if (row_ov && an->c0 > ob->c1 && (an->c0 - ob->c1) < best_dist) { best_dist = an->c0 - ob->c1; best_dir = 3; anchor_col = an->color; }
+        }
+        int sr = 0, sc = 0;
+        if (best_dir >= 0) {
+            for (int step = 1; step < MAX_DIM; step++) {
+                int nr_off = sr + dr[best_dir], nc_off = sc + dc[best_dir], can = 1;
+                for (int t = 0; t < ob->cell_len; t++) {
+                    int idx = ol->cells[ob->cell_off + t];
+                    int nr = idx / w + nr_off, nc = idx % w + nc_off;
+                    if (nr < 0 || nr >= h || nc < 0 || nc >= w || occ[nr * w + nc] != -1) { can = 0; break; }
+                }
+                if (!can) break;
+                sr = nr_off; sc = nc_off;
+            }
+            if (trail_mode > 0) {
+                int steps = abs(sr) + abs(sc);
+                for (int s = 0; s < steps; s++) {
+                    int tr = dr[best_dir] * s, tc = dc[best_dir] * s;
+                    for (int t = 0; t < ob->cell_len; t++) {
+                        int idx = ol->cells[ob->cell_off + t];
+                        int rr = idx / w + tr, cc = idx % w + tc;
+                        if (out->c[rr * w + cc] == bg)
+                            out->c[rr * w + cc] = (trail_mode == 2) ? anchor_col : in->c[idx];
+                    }
+                }
+            }
+        }
+        for (int t = 0; t < ob->cell_len; t++) {
+            int idx = ol->cells[ob->cell_off + t];
+            int rr = idx / w + sr, cc = idx % w + sc;
+            occ[rr * w + cc] = (int16_t)i;
+            out->c[rr * w + cc] = in->c[idx];
+        }
+    }
+}
+
+/* Per-object reference-frame local transform (Monty-style).
+ * act: 0=rot90, 1=rot180, 2=rot270, 3=flip_h, 4=flip_v, 5=fill_bbox, 6=hollow4,
+ *      7=outline4(col), 8=outline8(col), 9=fill_holes(col), 10..13=mirror_adj(U,D,L,R) */
+static void w7_local_obj_transform_grid(
+    const Grid *in, const ObjList *ol, const uint32_t *masks,
+    int l1, int l2, int act, uint8_t col, Grid *out
+) {
+    int h = in->h, w = in->w;
+    uint8_t bg = ol->bg;
+    *out = *in;
+    for (int i = 0; i < ol->n; i++) {
+        if (!(w7_eval_sel(masks[i], ol->o[i].color, l1) && w7_eval_sel(masks[i], ol->o[i].color, l2))) continue;
+        const Obj *ob = &ol->o[i];
+        if (act <= 4) {
+            /* Clear original cells, apply D4 inside bbox if square (or flip/180 for any rect) */
+            if ((act == 0 || act == 2) && ob->bh != ob->bw) continue;
+            Grid sub, tf;
+            g_fill(&sub, ob->bh, ob->bw, bg);
+            for (int t = 0; t < ob->cell_len; t++) {
+                int idx = ol->cells[ob->cell_off + t];
+                sub.c[(idx / w - ob->r0) * ob->bw + (idx % w - ob->c0)] = in->c[idx];
+                out->c[idx] = bg;
+            }
+            static const int d4_map[5] = {1, 2, 3, 4, 5};
+            g_d4(&sub, &tf, d4_map[act]);
+            for (int r = 0; r < tf.h; r++)
+                for (int c = 0; c < tf.w; c++) {
+                    uint8_t v = tf.c[r * tf.w + c];
+                    if (v != bg) g_set(out, ob->r0 + r, ob->c0 + c, v);
+                }
+        } else if (act == 5) {
+            for (int r = ob->r0; r <= ob->r1; r++)
+                for (int c = ob->c0; c <= ob->c1; c++)
+                    if (g_at(out, r, c) == bg) g_set(out, r, c, ob->color);
+        } else if (act == 6) {
+            for (int t = 0; t < ob->cell_len; t++) {
+                int idx = ol->cells[ob->cell_off + t];
+                int r = idx / w, c = idx % w;
+                if (r > 0 && r < h - 1 && c > 0 && c < w - 1 &&
+                    ol->owner[(r - 1) * w + c] == i && ol->owner[(r + 1) * w + c] == i &&
+                    ol->owner[r * w + (c - 1)] == i && ol->owner[r * w + (c + 1)] == i)
+                    out->c[idx] = bg;
+            }
+        } else if (act == 7 || act == 8) {
+            static const int dr8[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
+            static const int dc8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+            int nd = (act == 7) ? 4 : 8;
+            for (int t = 0; t < ob->cell_len; t++) {
+                int idx = ol->cells[ob->cell_off + t];
+                int r = idx / w, c = idx % w;
+                for (int d = 0; d < nd; d++) {
+                    int nr = r + dr8[d], nc = c + dc8[d];
+                    if (nr >= 0 && nr < h && nc >= 0 && nc < w && in->c[nr * w + nc] == bg)
+                        out->c[nr * w + nc] = col;
+                }
+            }
+        } else if (act == 9) {
+            for (int r = ob->r0; r <= ob->r1; r++)
+                for (int c = ob->c0; c <= ob->c1; c++)
+                    if (ol->mask_cav[r * w + c]) g_set(out, r, c, col);
+        } else if (act >= 10 && act <= 13) {
+            int d = act - 10;
+            for (int t = 0; t < ob->cell_len; t++) {
+                int idx = ol->cells[ob->cell_off + t];
+                int r = idx / w, c = idx % w, nr = r, nc = c;
+                if (d == 0) nr = ob->r0 - 1 - (r - ob->r0);
+                else if (d == 1) nr = ob->r1 + 1 + (ob->r1 - r);
+                else if (d == 2) nc = ob->c0 - 1 - (c - ob->c0);
+                else nc = ob->c1 + 1 + (ob->c1 - c);
+                if (nr >= 0 && nr < h && nc >= 0 && nc < w && out->c[nr * w + nc] == bg)
+                    out->c[nr * w + nc] = in->c[idx];
+            }
+        }
+    }
+}
+
+/* Attached 1-px indicator dot ray emitter: if a 1-px object sits adjacent to a multi-px object,
+ * emit a ray pointing away from (rev=0) or through (rev=1) the host object. */
+static void w7_indicator_ray_grid(const Grid *in, const ObjList *ol, int rev, int col_mode, Grid *out) {
+    static const int dr8[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
+    static const int dc8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+    int h = in->h, w = in->w;
+    uint8_t bg = ol->bg;
+    *out = *in;
+    for (int i = 0; i < ol->n; i++) {
+        const Obj *dot = &ol->o[i];
+        if (dot->area != 1) continue;
+        int r = dot->r0, c = dot->c0;
+        for (int d = 0; d < 8; d++) {
+            int hr = r - dr8[d], hc = c - dc8[d];
+            if (hr < 0 || hr >= h || hc < 0 || hc >= w) continue;
+            int ho = ol->owner[hr * w + hc];
+            if (ho < 0 || ho == i || ol->o[ho].area < 2) continue;
+            int step_r = rev ? -dr8[d] : dr8[d];
+            int step_c = rev ? -dc8[d] : dc8[d];
+            uint8_t paint = (col_mode == 1) ? ol->o[ho].color : dot->color;
+            int rr = r + step_r, cc = c + step_c;
+            while (rr >= 0 && rr < h && cc >= 0 && cc < w) {
+                uint8_t cur = in->c[rr * w + cc];
+                if (cur != bg) {
+                    if (rev && ol->owner[rr * w + cc] == ho) { rr += step_r; cc += step_c; continue; }
+                    break;
+                }
+                out->c[rr * w + cc] = paint;
+                rr += step_r; cc += step_c;
+            }
+        }
+    }
+}
+
+/* Pairwise axis-aligned object connector (mode: 0=same_color, 1=same_shape_d4, 2=same_area, 3=any) */
+static void w7_connect_objects_grid(const Grid *in, const ObjList *ol, int mode, int full_span, uint8_t fix_col, Grid *out) {
+    int h = in->h, w = in->w, n = ol->n;
+    uint8_t bg = ol->bg;
+    *out = *in;
+    for (int i = 0; i < n; i++) {
+        const Obj *a = &ol->o[i];
+        for (int j = i + 1; j < n; j++) {
+            const Obj *b = &ol->o[j];
+            if (mode == 0 && a->color != b->color) continue;
+            if (mode == 1 && a->h_d4 != b->h_d4) continue;
+            if (mode == 2 && a->area != b->area) continue;
+            uint8_t pc = (fix_col < 10) ? fix_col : a->color;
+            int r_lo = a->r0 > b->r0 ? a->r0 : b->r0;
+            int r_hi = a->r1 < b->r1 ? a->r1 : b->r1;
+            if (r_lo <= r_hi && (a->c1 + 1 < b->c0 || b->c1 + 1 < a->c0)) {
+                int c_start = (a->c1 < b->c0) ? (a->c1 + 1) : (b->c1 + 1);
+                int c_end   = (a->c1 < b->c0) ? (b->c0 - 1) : (a->c0 - 1);
+                int rm0 = full_span ? r_lo : (r_lo + r_hi) / 2;
+                int rm1 = full_span ? r_hi : rm0;
+                int blocked = 0;
+                for (int r = rm0; r <= rm1 && !blocked; r++)
+                    for (int c = c_start; c <= c_end; c++)
+                        if (in->c[r * w + c] != bg) { blocked = 1; break; }
+                if (!blocked)
+                    for (int r = rm0; r <= rm1; r++)
+                        for (int c = c_start; c <= c_end; c++) out->c[r * w + c] = pc;
+            }
+            int c_lo = a->c0 > b->c0 ? a->c0 : b->c0;
+            int c_hi = a->c1 < b->c1 ? a->c1 : b->c1;
+            if (c_lo <= c_hi && (a->r1 + 1 < b->r0 || b->r1 + 1 < a->r0)) {
+                int r_start = (a->r1 < b->r0) ? (a->r1 + 1) : (b->r1 + 1);
+                int r_end   = (a->r1 < b->r0) ? (b->r0 - 1) : (a->r0 - 1);
+                int cm0 = full_span ? c_lo : (c_lo + c_hi) / 2;
+                int cm1 = full_span ? c_hi : cm0;
+                int blocked = 0;
+                for (int r = r_start; r <= r_end && !blocked; r++)
+                    for (int c = cm0; c <= cm1; c++)
+                        if (in->c[r * w + c] != bg) { blocked = 1; break; }
+                if (!blocked)
+                    for (int r = r_start; r <= r_end; r++)
+                        for (int c = cm0; c <= cm1; c++) out->c[r * w + c] = pc;
+            }
+        }
+    }
+}
+
+/* W7-I: Enclosed-region paint-bucket seed fill (if an enclosed bg pocket contains
+ * a single-color isolated marker object, flood the pocket with that marker's color!) */
+static void w7_seed_cavity_fill_grid(const Grid *in, uint8_t bg, int mode, Grid *out) {
+    /* mode 0: wall = dominant non-bg color; flood bg cavities containing a unique non-wall seed color.
+     * mode 1: for each hollow rect/frame object (4-conn mono), if interior contains a unique other fg color, fill interior bg with it. */
+    int h = in->h, w = in->w, n = h * w;
+    *out = *in;
+    int cnt[10] = {0};
+    for (int k = 0; k < n; k++) if (in->c[k] != bg && in->c[k] < 10) cnt[in->c[k]]++;
+    uint8_t wall = 255; int best = 0;
+    for (int c = 0; c < 10; c++) if (cnt[c] > best) { best = cnt[c]; wall = (uint8_t)c; }
+    if (wall >= 10) return;
+    /* Find connected components of non-wall cells; any component not touching border gets filled by its unique non-bg seed */
+    uint8_t vis[MAX_CELLS] = {0};
+    int16_t q[MAX_CELLS];
+    static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+    for (int s = 0; s < n; s++) {
+        if (vis[s] || in->c[s] == wall) continue;
+        int qh = 0, qt = 0, touches = 0, seed = -1, multi_seed = 0, has_bg = 0;
+        vis[s] = 1; q[qt++] = (int16_t)s;
+        while (qh < qt) {
+            int cur = q[qh++], r = cur / w, c = cur % w;
+            if (r == 0 || r == h - 1 || c == 0 || c == w - 1) touches = 1;
+            uint8_t v = in->c[cur];
+            if (v == bg) has_bg = 1;
+            else {
+                if (seed == -1) seed = v;
+                else if (seed != v) multi_seed = 1;
+            }
+            for (int d = 0; d < 4; d++) {
+                int nr = r + dr4[d], nc = c + dc4[d];
+                if (nr >= 0 && nr < h && nc >= 0 && nc < w) {
+                    int ni = nr * w + nc;
+                    if (!vis[ni] && in->c[ni] != wall) { vis[ni] = 1; q[qt++] = (int16_t)ni; }
+                }
+            }
+        }
+        if (!touches && has_bg && seed >= 0 && !multi_seed) {
+            for (int t = 0; t < qt; t++) {
+                int idx = q[t];
+                if (mode == 0 || in->c[idx] == bg) out->c[idx] = (uint8_t)seed;
+            }
+        }
+    }
+}
+
+/* W7-J: Pixel-level collinear span connector along H/V/D1/D2 (dir_mask bits 0..3)
+ * with optional obstacle stopping (stop_obs) and fixed or source color. */
+static void w7_collinear_span_grid(const Grid *in, uint8_t bg, int dir_mask, int stop_obs, uint8_t fix_col, Grid *out) {
+    static const int dr[4] = {0, 1, 1, 1}, dc[4] = {1, 0, 1, -1};
+    int h = in->h, w = in->w;
+    *out = *in;
+    for (int d = 0; d < 4; d++) {
+        if (!((dir_mask >> d) & 1)) continue;
+        for (int r = 0; r < h; r++) {
+            for (int c = 0; c < w; c++) {
+                uint8_t v = in->c[r * w + c];
+                if (v == bg) continue;
+                /* Scan forward to find matching pixel of color v */
+                int rr = r + dr[d], cc = c + dc[d], steps = 0;
+                while (rr >= 0 && rr < h && cc >= 0 && cc < w) {
+                    uint8_t u = in->c[rr * w + cc];
+                    if (u == v) {
+                        if (steps > 0) {
+                            uint8_t pc = (fix_col < 10) ? fix_col : v;
+                            int pr = r + dr[d], pc_c = c + dc[d];
+                            while (pr != rr || pc_c != cc) {
+                                if (in->c[pr * w + pc_c] == bg) out->c[pr * w + pc_c] = pc;
+                                pr += dr[d]; pc_c += dc[d];
+                            }
+                        }
+                        break;
+                    }
+                    if (stop_obs && u != bg) break;
+                    rr += dr[d]; cc += dc[d]; steps++;
+                }
+            }
+        }
+    }
+}
+
+/* W7-K: Masked single-color hole repair by global reflection/rot180 or exact 2D periodicity.
+ * Finds a single color `mc` forming a contiguous solid rectangle (or mask) and repairs cells
+ * of `mc` using symmetry/period verified on ALL non-mc cells of the grid! */
+static int w7_repair_mask_grid(const Grid *in, uint8_t mc, int mode, Grid *out) {
+    /* mode 0=flip_h, 1=flip_v, 2=rot180, 3=transpose(sq), 4=anti-transpose(sq), 5=period2d */
+    int h = in->h, w = in->w, n = h * w, n_mc = 0;
+    for (int k = 0; k < n; k++) if (in->c[k] == mc) n_mc++;
+    if (n_mc == 0 || n_mc >= n / 2) return 0;
+    *out = *in;
+    if (mode <= 4) {
+        if ((mode == 3 || mode == 4) && h != w) return 0;
+        int checked = 0;
+        for (int r = 0; r < h; r++) {
+            for (int c = 0; c < w; c++) {
+                int mr = r, mcol = c;
+                if (mode == 0) mcol = w - 1 - c;
+                else if (mode == 1) mr = h - 1 - r;
+                else if (mode == 2) { mr = h - 1 - r; mcol = w - 1 - c; }
+                else if (mode == 3) { mr = c; mcol = r; }
+                else { mr = w - 1 - c; mcol = h - 1 - r; }
+                uint8_t a = in->c[r * w + c], b = in->c[mr * w + mcol];
+                if (a != mc && b != mc) {
+                    if (a != b) return 0;
+                    checked++;
+                } else if (a == mc && b != mc) {
+                    out->c[r * w + c] = b;
+                } else if (a == mc && b == mc) {
+                    return 0;
+                }
+            }
+        }
+        return checked >= 4;
+    }
+    /* mode 5: smallest exact 2D tile period (pr, pc) consistent with all non-mc cells */
+    for (int pr = 1; pr <= (h > 12 ? 12 : h); pr++) {
+        for (int pc = 1; pc <= (w > 12 ? 12 : w); pc++) {
+            if (pr == h && pc == w) continue;
+            if (pr * pc > 64) continue;
+            int8_t tile[64];
+            for (int t = 0; t < pr * pc; t++) tile[t] = -1;
+            int ok = 1, sup = 0;
+            for (int r = 0; r < h && ok; r++) {
+                for (int c = 0; c < w; c++) {
+                    uint8_t v = in->c[r * w + c];
+                    if (v == mc) continue;
+                    int ti = (r % pr) * pc + (c % pc);
+                    if (tile[ti] == -1) tile[ti] = (int8_t)v;
+                    else if (tile[ti] != (int8_t)v) { ok = 0; break; }
+                    else sup++;
+                }
+            }
+            if (!ok || sup < pr * pc) continue;
+            for (int r = 0; r < h && ok; r++) {
+                for (int c = 0; c < w; c++) {
+                    if (in->c[r * w + c] != mc) continue;
+                    int ti = (r % pr) * pc + (c % pc);
+                    if (tile[ti] < 0) { ok = 0; break; }
+                    out->c[r * w + c] = (uint8_t)tile[ti];
+                }
+            }
+            if (ok) return 1;
+        }
+    }
+    return 0;
+}
+
+/* W7-L: Rigid Jigsaw — drop isolated objects into exact D4-congruent (or exact) enclosed cavities */
+static void w7_jigsaw_cavity_grid(const Grid *in, uint8_t bg, int allow_d4, Grid *out) {
+    ObjList ol_obj, ol_cav;
+    extract_objects(in, bg, 0, &ol_obj);
+    extract_objects(in, bg, 4, &ol_cav);
+    *out = *in;
+    int used[MAX_OBJS] = {0};
+    for (int ci = 0; ci < ol_cav.n; ci++) {
+        const Obj *cv = &ol_cav.o[ci];
+        for (int oi = 0; oi < ol_obj.n; oi++) {
+            if (used[oi]) continue;
+            const Obj *ob = &ol_obj.o[oi];
+            if (ob->area != cv->area) continue;
+            if (!allow_d4 && (ob->h_exact != cv->h_exact || ob->bh != cv->bh || ob->bw != cv->bw)) continue;
+            if (allow_d4 && ob->h_d4 != cv->h_d4) continue;
+            used[oi] = 1;
+            for (int t = 0; t < ob->cell_len; t++) out->c[ol_obj.cells[ob->cell_off + t]] = bg;
+            for (int t = 0; t < cv->cell_len; t++) out->c[ol_cav.cells[cv->cell_off + t]] = ob->color;
+            break;
+        }
+    }
+}
+
+/* Single pass of Wave-7 Bongard object physics; optionally returns best strictly-improving
+ * intermediate GridSet for 2-stage composition (`best_part`). */
+static void w7_run_pass(
+    Task *T, const GridSet *src, int base_cost, const char *pfx,
+    double dl, GridSet *best_part, int *best_part_sc, char *best_part_nm
+) {
+    int stop_n = (T->n_sols < stop_n) ? 1 : 2;
+    ObjList *tr_ol = (ObjList *)calloc((size_t)T->n_tr, sizeof(ObjList));
+    ObjList *te_ol = (ObjList *)calloc((size_t)(T->n_te > 0 ? T->n_te : 1), sizeof(ObjList));
+    uint32_t (*tr_m)[MAX_OBJS] = (uint32_t (*)[MAX_OBJS])calloc((size_t)T->n_tr, sizeof(*tr_m));
+    uint32_t (*te_m)[MAX_OBJS] = (uint32_t (*)[MAX_OBJS])calloc((size_t)(T->n_te > 0 ? T->n_te : 1), sizeof(*te_m));
+    if (!tr_ol || !te_ol || !tr_m || !te_m) {
+        free(tr_ol); free(te_ol); free(tr_m); free(te_m); return;
+    }
+
+    int base_diff[MAX_PAIRS] = {0};
+    int out_cols[10] = {0};
+    if (T->all_same_dim) {
+        for (int i = 0; i < T->n_tr; i++) {
+            int n = src->tr[i].h * src->tr[i].w;
+            for (int k = 0; k < n; k++) {
+                if (src->tr[i].c[k] != T->tr_out[i].c[k]) {
+                    base_diff[i]++;
+                    out_cols[T->tr_out[i].c[k]] = 1;
+                }
+            }
+        }
+    }
+
+    /* W7-I / J / K / L: Global Core-Knowledge field primitives (seed bucket, collinear span, mask repair, jigsaw) */
+    if (T->all_same_dim && T->n_sols < stop_n && now_ms() < dl) {
+        /* W7-I: Seeded cavity flood fill */
+        for (int sm = 0; sm <= 1 && T->n_sols < stop_n; sm++) {
+            GridSet gs; gs.valid = 1; int ch = 0;
+            for (int i = 0; i < T->n_tr; i++) {
+                w7_seed_cavity_fill_grid(&src->tr[i], g_bg(&src->tr[i], 0), sm, &gs.tr[i]);
+                if (!g_eq(&gs.tr[i], &src->tr[i])) ch = 1;
+            }
+            if (!ch) continue;
+            for (int i = 0; i < T->n_te; i++)
+                w7_seed_cavity_fill_grid(&src->te[i], g_bg(&src->te[i], 0), sm, &gs.te[i]);
+            char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%sw7_bucket(m%d)", pfx, sm);
+            check_and_record(T, &gs, base_cost + 8, nm, 0, 0);
+        }
+        /* W7-J: Pixel-level collinear span (H/V/D1/D2, incl. diagonal spans!) */
+        static const int dmasks[6] = {0x1, 0x2, 0x3, 0x4, 0xC, 0xF};
+        for (int di = 0; di < 6 && T->n_sols < stop_n; di++) {
+            for (int so = 0; so <= 1 && T->n_sols < stop_n; so++) {
+                for (int fc = 10; fc >= 0 && T->n_sols < stop_n; fc--) {
+                    if (fc < 10 && !out_cols[fc]) continue;
+                    GridSet gs; gs.valid = 1; int ch = 0;
+                    for (int i = 0; i < T->n_tr; i++) {
+                        w7_collinear_span_grid(&src->tr[i], g_bg(&src->tr[i], 0), dmasks[di], so, (uint8_t)fc, &gs.tr[i]);
+                        if (!g_eq(&gs.tr[i], &src->tr[i])) ch = 1;
+                    }
+                    if (!ch) continue;
+                    for (int i = 0; i < T->n_te; i++)
+                        w7_collinear_span_grid(&src->te[i], g_bg(&src->te[i], 0), dmasks[di], so, (uint8_t)fc, &gs.te[i]);
+                    char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%sw7_span(m%d,s%d,c%d)", pfx, dmasks[di], so, fc);
+                    check_and_record(T, &gs, base_cost + 8, nm, 0, 0);
+                }
+            }
+        }
+        /* W7-K: Masked hole repair via global symmetry or exact 2D tiling period */
+        for (uint8_t mc = 0; mc < 10 && T->n_sols < stop_n; mc++) {
+            for (int rm = 0; rm < 6 && T->n_sols < stop_n; rm++) {
+                GridSet gs; gs.valid = 1; int ok = 1;
+                for (int i = 0; i < T->n_tr && ok; i++)
+                    if (!w7_repair_mask_grid(&src->tr[i], mc, rm, &gs.tr[i])) ok = 0;
+                if (!ok) continue;
+                for (int i = 0; i < T->n_te && ok; i++)
+                    if (!w7_repair_mask_grid(&src->te[i], mc, rm, &gs.te[i])) ok = 0;
+                if (!ok) continue;
+                char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%sw7_repair(mc%d,m%d)", pfx, mc, rm);
+                check_and_record(T, &gs, base_cost + 7, nm, 0, 0);
+            }
+        }
+        /* W7-L: Rigid jigsaw fit of free objects into exact/D4-matching enclosed cavities */
+        for (int ad = 0; ad <= 1 && T->n_sols < stop_n; ad++) {
+            GridSet gs; gs.valid = 1; int ch = 0;
+            for (int i = 0; i < T->n_tr; i++) {
+                w7_jigsaw_cavity_grid(&src->tr[i], g_bg(&src->tr[i], 0), ad, &gs.tr[i]);
+                if (!g_eq(&gs.tr[i], &src->tr[i])) ch = 1;
+            }
+            if (!ch) continue;
+            for (int i = 0; i < T->n_te; i++)
+                w7_jigsaw_cavity_grid(&src->te[i], g_bg(&src->te[i], 0), ad, &gs.te[i]);
+            char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "%sw7_jigsaw(d%d)", pfx, ad);
+            check_and_record(T, &gs, base_cost + 8, nm, 0, 0);
+        }
+    }
+
+    int allow_pair = (T->n_tr >= 2);
+    for (int pm = 0; pm < 5 && T->n_sols < stop_n; pm++) {
+        if (now_ms() >= dl) break;
+        if (pm == 4 && !T->all_same_dim) continue;
+        int tot_objs = 0, any_empty = 0;
+        for (int i = 0; i < T->n_tr; i++) {
+            extract_objects(&src->tr[i], g_bg(&src->tr[i], 0), pm, &tr_ol[i]);
+            w7_compute_pred_masks(&tr_ol[i], tr_m[i]);
+            tot_objs += tr_ol[i].n;
+            if (tr_ol[i].n == 0) any_empty = 1;
+        }
+        if (tot_objs < 2 || (any_empty && pm < 4)) continue;
+        for (int i = 0; i < T->n_te; i++) {
+            extract_objects(&src->te[i], g_bg(&src->te[i], 0), pm, &te_ol[i]);
+            w7_compute_pred_masks(&te_ol[i], te_m[i]);
+        }
+
+        if (T->all_same_dim) {
+            /* W7-A: Exact Bongard Conditional Keep / Delete */
+            if (pm < 4 && T->n_tr >= 2) {
+                uint32_t pos[MAX_PAIRS * MAX_OBJS], neg[MAX_PAIRS * MAX_OBJS];
+                int np = 0, nn = 0, clean = 1;
+                for (int i = 0; i < T->n_tr && clean; i++) {
+                    const ObjList *ol = &tr_ol[i];
+                    const Grid *gi = &src->tr[i], *go = &T->tr_out[i];
+                    for (int oi = 0; oi < ol->n; oi++) {
+                        const Obj *ob = &ol->o[oi];
+                        int same = 1, all_bg = 1;
+                        for (int t = 0; t < ob->cell_len; t++) {
+                            int idx = ol->cells[ob->cell_off + t];
+                            if (go->c[idx] != gi->c[idx]) same = 0;
+                            if (go->c[idx] != ol->bg) all_bg = 0;
+                        }
+                        if (same) { if (np < MAX_PAIRS * MAX_OBJS) pos[np++] = tr_m[i][oi]; }
+                        else if (all_bg) { if (nn < MAX_PAIRS * MAX_OBJS) neg[nn++] = tr_m[i][oi]; }
+                        else { clean = 0; break; }
+                    }
+                }
+                int l1 = -1, l2 = -1;
+                if (clean && np >= 1 && nn >= 1) {
+                    int ar = w7_find_bongard_sep(pos, np, neg, nn, allow_pair, &l1, &l2);
+                    if (ar > 0 && (ar == 1 || (T->n_tr >= 3 || np + nn >= 5))) {
+                        GridSet gs; gs.valid = 1;
+                        for (int i = 0; i < T->n_tr; i++) {
+                            g_fill(&gs.tr[i], src->tr[i].h, src->tr[i].w, tr_ol[i].bg);
+                            for (int oi = 0; oi < tr_ol[i].n; oi++) {
+                                if (!w7_eval_lit(tr_m[i][oi], l1) || !w7_eval_lit(tr_m[i][oi], l2)) continue;
+                                const Obj *ob = &tr_ol[i].o[oi];
+                                for (int t = 0; t < ob->cell_len; t++) {
+                                    int idx = tr_ol[i].cells[ob->cell_off + t];
+                                    gs.tr[i].c[idx] = src->tr[i].c[idx];
+                                }
+                            }
+                        }
+                        for (int i = 0; i < T->n_te; i++) {
+                            g_fill(&gs.te[i], src->te[i].h, src->te[i].w, te_ol[i].bg);
+                            for (int oi = 0; oi < te_ol[i].n; oi++) {
+                                if (!w7_eval_lit(te_m[i][oi], l1) || !w7_eval_lit(te_m[i][oi], l2)) continue;
+                                const Obj *ob = &te_ol[i].o[oi];
+                                for (int t = 0; t < ob->cell_len; t++) {
+                                    int idx = te_ol[i].cells[ob->cell_off + t];
+                                    gs.te[i].c[idx] = src->te[i].c[idx];
+                                }
+                            }
+                        }
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "%sw7_keep(p%d,l%d,%d)", pfx, pm, l1, l2);
+                        check_and_record(T, &gs, base_cost + 6 + ar * 6, nm, 0, 0);
+                    }
+                }
+            }
+
+            /* W7-B: Exact Bongard Conditional Recolor (single + multi-color sequential!) */
+            if (T->n_tr >= 2 && T->n_sols < stop_n) {
+                int r_l1[10], r_l2[10], r_ar[10] = {0};
+                int n_rules = 0;
+                for (int cd = 0; cd < 10; cd++) {
+                    if (!out_cols[cd]) continue;
+                    uint32_t pos[MAX_PAIRS * MAX_OBJS], neg[MAX_PAIRS * MAX_OBJS];
+                    int np = 0, nn = 0, pos_tr = 0;
+                    for (int i = 0; i < T->n_tr; i++) {
+                        const ObjList *ol = &tr_ol[i];
+                        const Grid *gi = &src->tr[i], *go = &T->tr_out[i];
+                        int saw_p = 0;
+                        for (int oi = 0; oi < ol->n; oi++) {
+                            const Obj *ob = &ol->o[oi];
+                            int all_cd = 1, changed = 0, unchanged = 1;
+                            for (int t = 0; t < ob->cell_len; t++) {
+                                int idx = ol->cells[ob->cell_off + t];
+                                if (go->c[idx] != cd) all_cd = 0;
+                                if (go->c[idx] != gi->c[idx]) { changed = 1; unchanged = 0; }
+                            }
+                            if (all_cd && changed) {
+                                if (np < MAX_PAIRS * MAX_OBJS) pos[np++] = tr_m[i][oi];
+                                saw_p = 1;
+                            } else if (unchanged || !all_cd) {
+                                if (nn < MAX_PAIRS * MAX_OBJS) neg[nn++] = tr_m[i][oi];
+                            }
+                        }
+                        pos_tr += saw_p;
+                    }
+                    if (np >= 2 && pos_tr >= 2 && nn >= 1) {
+                        int l1 = -1, l2 = -1;
+                        int ar = w7_find_bongard_sep(pos, np, neg, nn, (T->n_tr >= 3), &l1, &l2);
+                        if (ar > 0) { r_l1[cd] = l1; r_l2[cd] = l2; r_ar[cd] = ar; n_rules++; }
+                    }
+                }
+                if (n_rules >= 1 && n_rules <= 3) {
+                    GridSet gs = *src;
+                    int tot_ar = 0;
+                    for (int cd = 0; cd < 10; cd++) {
+                        if (!r_ar[cd]) continue;
+                        tot_ar += r_ar[cd];
+                        for (int i = 0; i < T->n_tr; i++)
+                            for (int oi = 0; oi < tr_ol[i].n; oi++)
+                                if (w7_eval_lit(tr_m[i][oi], r_l1[cd]) && w7_eval_lit(tr_m[i][oi], r_l2[cd])) {
+                                    const Obj *ob = &tr_ol[i].o[oi];
+                                    for (int t = 0; t < ob->cell_len; t++)
+                                        gs.tr[i].c[tr_ol[i].cells[ob->cell_off + t]] = (uint8_t)cd;
+                                }
+                        for (int i = 0; i < T->n_te; i++)
+                            for (int oi = 0; oi < te_ol[i].n; oi++)
+                                if (w7_eval_lit(te_m[i][oi], r_l1[cd]) && w7_eval_lit(te_m[i][oi], r_l2[cd])) {
+                                    const Obj *ob = &te_ol[i].o[oi];
+                                    for (int t = 0; t < ob->cell_len; t++)
+                                        gs.te[i].c[te_ol[i].cells[ob->cell_off + t]] = (uint8_t)cd;
+                                }
+                    }
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "%sw7_brec(p%d,nr%d,ar%d)", pfx, pm, n_rules, tot_ar);
+                    check_and_record(T, &gs, base_cost + 6 + tot_ar * 6, nm, 0, 0);
+                    if (best_part && T->n_sols < stop_n) {
+                        int sc = score_gridset(T, &gs), strict_ok = 1;
+                        for (int i = 0; i < T->n_tr; i++) {
+                            int df = 0, nn2 = gs.tr[i].h * gs.tr[i].w;
+                            for (int k = 0; k < nn2; k++) if (gs.tr[i].c[k] != T->tr_out[i].c[k]) df++;
+                            if (df * 10 > base_diff[i] * 7) { strict_ok = 0; break; }
+                        }
+                        if (strict_ok && sc < *best_part_sc) {
+                            *best_part = gs; *best_part_sc = sc;
+                            snprintf(best_part_nm, 48, "w7_brec(p%d)|", pm);
+                        }
+                    }
+                }
+            }
+
+            /* W7-B2: Dynamic Object-Property -> Color Map (strict support >= 2 per test key!) */
+            if (T->n_tr >= 2 && T->n_sols < stop_n && now_ms() < dl) {
+                for (int pk = 0; pk < 10 && T->n_sols < stop_n; pk++) {
+                    int map_col[1024], map_cnt[1024];
+                    for (int m = 0; m < 1024; m++) { map_col[m] = -1; map_cnt[m] = 0; }
+                    int ok = 1, n_chg = 0, n_keys = 0;
+                    for (int i = 0; i < T->n_tr && ok; i++) {
+                        const ObjList *ol = &tr_ol[i];
+                        const Grid *gi = &src->tr[i], *go = &T->tr_out[i];
+                        for (int oi = 0; oi < ol->n; oi++) {
+                            const Obj *ob = &ol->o[oi];
+                            uint8_t c0 = go->c[ol->cells[ob->cell_off]];
+                            for (int t = 1; t < ob->cell_len; t++)
+                                if (go->c[ol->cells[ob->cell_off + t]] != c0) { ok = 0; break; }
+                            if (!ok) break;
+                            int key = -1;
+                            if (pk == 0) key = ob->area;
+                            else if (pk == 1) key = ob->n_holes;
+                            else if (pk == 2) key = ob->bh * 32 + ob->bw;
+                            else if (pk == 3) key = ob->perimeter;
+                            else if (pk == 4) key = ob->n_adj4;
+                            else if (pk == 5) key = ob->n_adj8;
+                            else if (pk == 6) key = ob->shape_freq;
+                            else if (pk == 7) key = ob->shape_freq_d4;
+                            else if (pk == 8) key = (ob->sym_h ? 1 : 0) | (ob->sym_v ? 2 : 0) | (ob->is_rect ? 4 : 0) | (ob->is_square ? 8 : 0);
+                            else key = ob->n_contains * 16 + (ob->contained_by >= 0 ? 1 : 0);
+                            if (key < 0 || key >= 1024) { ok = 0; break; }
+                            if (map_col[key] == -1) { map_col[key] = c0; map_cnt[key] = 1; n_keys++; }
+                            else if (map_col[key] != c0) { ok = 0; break; }
+                            else map_cnt[key]++;
+                            if (c0 != gi->c[ol->cells[ob->cell_off]]) n_chg++;
+                        }
+                    }
+                    if (!ok || n_chg < 2 || n_keys < 2) continue;
+                    GridSet gs = *src;
+                    for (int i = 0; i < T->n_tr; i++) gs.tr[i] = T->tr_out[i];
+                    /* Verify no non-object background pixel changed on train! */
+                    for (int i = 0; i < T->n_tr && ok; i++) {
+                        int n = src->tr[i].h * src->tr[i].w;
+                        for (int k = 0; k < n; k++)
+                            if (tr_ol[i].owner[k] < 0 && src->tr[i].c[k] != T->tr_out[i].c[k]) { ok = 0; break; }
+                    }
+                    if (!ok) continue;
+                    for (int i = 0; i < T->n_te && ok; i++) {
+                        const ObjList *ol = &te_ol[i];
+                        for (int oi = 0; oi < ol->n; oi++) {
+                            const Obj *ob = &ol->o[oi];
+                            int key = -1;
+                            if (pk == 0) key = ob->area;
+                            else if (pk == 1) key = ob->n_holes;
+                            else if (pk == 2) key = ob->bh * 32 + ob->bw;
+                            else if (pk == 3) key = ob->perimeter;
+                            else if (pk == 4) key = ob->n_adj4;
+                            else if (pk == 5) key = ob->n_adj8;
+                            else if (pk == 6) key = ob->shape_freq;
+                            else if (pk == 7) key = ob->shape_freq_d4;
+                            else if (pk == 8) key = (ob->sym_h ? 1 : 0) | (ob->sym_v ? 2 : 0) | (ob->is_rect ? 4 : 0) | (ob->is_square ? 8 : 0);
+                            else key = ob->n_contains * 16 + (ob->contained_by >= 0 ? 1 : 0);
+                            if (key < 0 || key >= 1024 || map_col[key] < 0 || map_cnt[key] < 2) { ok = 0; break; }
+                            for (int t = 0; t < ob->cell_len; t++)
+                                gs.te[i].c[ol->cells[ob->cell_off + t]] = (uint8_t)map_col[key];
+                        }
+                    }
+                    if (ok) {
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "%sw7_pmap(p%d,k%d,nk%d)", pfx, pm, pk, n_keys);
+                        check_and_record(T, &gs, base_cost + 8 + n_keys * 2, nm, 0, 0);
+                    }
+                }
+            }
+
+            /* W7-B3: Relational Recolor by Unique Adjacent / Contained / Container / D4-Ref Color */
+            if (pm < 2 && T->n_sols < stop_n && now_ms() < dl) {
+                /* rm: 0=adj4 unique neighbor col, 1=adj8 unique neighbor col, 2=erase 1px cue after adj4,
+                 *     3=erase 1px cue after adj8, 4=match D4-congruent unique-col/largest ref obj,
+                 *     5=match parent container col, 6=match contained child col */
+                for (int rm = 0; rm < 7 && T->n_sols < stop_n; rm++) {
+                    GridSet gs = *src;
+                    int changed = 0;
+                    for (int pass = 0; pass < 2; pass++) {
+                        int ngrids = pass ? T->n_te : T->n_tr;
+                        for (int i = 0; i < ngrids; i++) {
+                            const Grid *gi = pass ? &src->te[i] : &src->tr[i];
+                            Grid *go = pass ? &gs.te[i] : &gs.tr[i];
+                            const ObjList *ol = pass ? &te_ol[i] : &tr_ol[i];
+                            int h = gi->h, w = gi->w;
+                            static const int dr8[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
+                            static const int dc8[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+                            for (int oi = 0; oi < ol->n; oi++) {
+                                const Obj *ob = &ol->o[oi];
+                                int nc_col = -1;
+                                if (rm <= 3) {
+                                    if (ob->area == 1) continue;
+                                    int nd = (rm == 0 || rm == 2) ? 4 : 8;
+                                    int cue_oid = -1, multi = 0;
+                                    for (int t = 0; t < ob->cell_len && !multi; t++) {
+                                        int idx = ol->cells[ob->cell_off + t];
+                                        int r = idx / w, c = idx % w;
+                                        for (int d = 0; d < nd; d++) {
+                                            int nr = r + dr8[d], nc = c + dc8[d];
+                                            if (nr < 0 || nr >= h || nc < 0 || nc >= w) continue;
+                                            int nb = ol->owner[nr * w + nc];
+                                            if (nb >= 0 && nb != oi && ol->o[nb].color != ob->color) {
+                                                if (nc_col == -1) { nc_col = ol->o[nb].color; cue_oid = nb; }
+                                                else if (nc_col != ol->o[nb].color) { multi = 1; break; }
+                                            }
+                                        }
+                                    }
+                                    if (multi) nc_col = -1;
+                                    if (nc_col >= 0 && (rm == 2 || rm == 3) && cue_oid >= 0 && ol->o[cue_oid].area == 1) {
+                                        const Obj *cb = &ol->o[cue_oid];
+                                        for (int t = 0; t < cb->cell_len; t++)
+                                            go->c[ol->cells[cb->cell_off + t]] = ol->bg;
+                                    }
+                                } else if (rm == 4) {
+                                    /* Propagate unique non-majority color among D4-congruent peers */
+                                    for (int oj = 0; oj < ol->n; oj++) {
+                                        if (oj == oi || ol->o[oj].h_d4 != ob->h_d4) continue;
+                                        if (ol->o[oj].color != ob->color && (ol->o[oj].touches_border || ol->o[oj].r0 < ob->r0)) {
+                                            nc_col = ol->o[oj].color; break;
+                                        }
+                                    }
+                                } else if (rm == 5 && ob->contained_by >= 0) {
+                                    nc_col = ol->o[ob->contained_by].color;
+                                } else if (rm == 6 && ob->n_contains == 1) {
+                                    for (int oj = 0; oj < ol->n; oj++)
+                                        if (ol->o[oj].contained_by == oi) { nc_col = ol->o[oj].color; break; }
+                                }
+                                if (nc_col >= 0 && nc_col != ob->color) {
+                                    for (int t = 0; t < ob->cell_len; t++)
+                                        go->c[ol->cells[ob->cell_off + t]] = (uint8_t)nc_col;
+                                    if (!pass) changed = 1;
+                                }
+                            }
+                        }
+                    }
+                    if (!changed) continue;
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "%sw7_relrec(p%d,r%d)", pfx, pm, rm);
+                    check_and_record(T, &gs, base_cost + 9, nm, 0, 0);
+                }
+            }
+
+            /* W7-C: Rigid Object Physics (Slide-Until-Hit & Magnet-Toward-Anchor) incl. color selectors */
+            if (pm < 4 && T->n_sols < stop_n && now_ms() < dl) {
+                int in_cols[10] = {0};
+                for (int i = 0; i < T->n_tr; i++)
+                    for (int oi = 0; oi < tr_ol[i].n; oi++)
+                        if (tr_ol[i].o[oi].color < 10) in_cols[tr_ol[i].o[oi].color] = 1;
+                int sels[32], nsels = 0;
+                static const int key_lits[11] = {-1, 0, 32, 33, 2, 22, 35, 3, 40, 17, 46};
+                for (int k = 0; k < 11; k++) sels[nsels++] = key_lits[k];
+                for (int c = 0; c < 10; c++) if (in_cols[c]) { sels[nsels++] = 64 + c; sels[nsels++] = 74 + c; }
+                for (int li = 0; li < nsels && T->n_sols < stop_n; li++) {
+                    if (now_ms() >= dl) break;
+                    int lit = sels[li];
+                    for (int dir = 0; dir < 4 && T->n_sols < stop_n; dir++) {
+                        for (int tm = 0; tm <= 1 && T->n_sols < stop_n; tm++) {
+                            GridSet gs; gs.valid = 1;
+                            int changed = 0;
+                            for (int i = 0; i < T->n_tr; i++) {
+                                w7_rigid_slide_grid(&src->tr[i], &tr_ol[i], tr_m[i], lit, -1, dir, tm, &gs.tr[i]);
+                                if (!g_eq(&gs.tr[i], &src->tr[i])) changed = 1;
+                            }
+                            if (!changed) continue;
+                            for (int i = 0; i < T->n_te; i++)
+                                w7_rigid_slide_grid(&src->te[i], &te_ol[i], te_m[i], lit, -1, dir, tm, &gs.te[i]);
+                            char nm[NAME_STRIDE];
+                            snprintf(nm, NAME_STRIDE, "%sw7_slide(p%d,l%d,d%d,t%d)", pfx, pm, lit, dir, tm);
+                            check_and_record(T, &gs, base_cost + 9 + (lit >= 0 ? 3 : 0), nm, 0, 0);
+                            if (T->n_sols < stop_n && score_gridset(T, &gs) <= 220)
+                                try_residual_pair_lut(T, &gs, src, base_cost + 12, nm);
+                            if (best_part && T->n_sols < stop_n) {
+                                int sc = score_gridset(T, &gs), strict_ok = 1;
+                                for (int i = 0; i < T->n_tr; i++) {
+                                    int df = 0, nn2 = gs.tr[i].h * gs.tr[i].w;
+                                    for (int k = 0; k < nn2; k++) if (gs.tr[i].c[k] != T->tr_out[i].c[k]) df++;
+                                    if (df * 10 > base_diff[i] * 7) { strict_ok = 0; break; }
+                                }
+                                if (strict_ok && sc < *best_part_sc) {
+                                    *best_part = gs; *best_part_sc = sc;
+                                    snprintf(best_part_nm, 48, "w7_slide(p%d,l%d,d%d)|", pm, lit, dir);
+                                }
+                            }
+                        }
+                    }
+                    if (lit >= 0) {
+                        for (int sc_only = 0; sc_only <= 1 && T->n_sols < stop_n; sc_only++) {
+                            for (int tm = 0; tm <= 2 && T->n_sols < stop_n; tm++) {
+                                GridSet gs; gs.valid = 1;
+                                int changed = 0;
+                                for (int i = 0; i < T->n_tr; i++) {
+                                    w7_magnet_slide_grid(&src->tr[i], &tr_ol[i], tr_m[i], lit, -1, sc_only, tm, &gs.tr[i]);
+                                    if (!g_eq(&gs.tr[i], &src->tr[i])) changed = 1;
+                                }
+                                if (!changed) continue;
+                                for (int i = 0; i < T->n_te; i++)
+                                    w7_magnet_slide_grid(&src->te[i], &te_ol[i], te_m[i], lit, -1, sc_only, tm, &gs.te[i]);
+                                char nm[NAME_STRIDE];
+                                snprintf(nm, NAME_STRIDE, "%sw7_mag(p%d,l%d,s%d,t%d)", pfx, pm, lit, sc_only, tm);
+                                check_and_record(T, &gs, base_cost + 11, nm, 0, 0);
+                            }
+                        }
+                    }
+                }
+            }
+
+            /* W7-D: Per-Object Local Reference-Frame Transform (Monty-style, incl. color selectors!) */
+            if (pm < 4 && T->n_sols < stop_n && now_ms() < dl) {
+                int in_cols2[10] = {0};
+                for (int i = 0; i < T->n_tr; i++)
+                    for (int oi = 0; oi < tr_ol[i].n; oi++)
+                        if (tr_ol[i].o[oi].color < 10) in_cols2[tr_ol[i].o[oi].color] = 1;
+                int lsels[24], nls = 0;
+                static const int loc_lits[11] = {-1, 0, 1, 2, 3, 4, 6, 8, 11, 22, 32};
+                for (int k = 0; k < 11; k++) lsels[nls++] = loc_lits[k];
+                for (int c = 0; c < 10 && nls < 24; c++) if (in_cols2[c]) lsels[nls++] = 64 + c;
+                for (int li = 0; li < nls && T->n_sols < stop_n; li++) {
+                    if (now_ms() >= dl) break;
+                    int lit = lsels[li];
+                    for (int act = 0; act < 14 && T->n_sols < stop_n; act++) {
+                        int need_col = (act == 7 || act == 8 || act == 9);
+                        for (int col = 0; col < (need_col ? 10 : 1) && T->n_sols < stop_n; col++) {
+                            if (need_col && !out_cols[col]) continue;
+                            GridSet gs; gs.valid = 1;
+                            int changed = 0;
+                            for (int i = 0; i < T->n_tr; i++) {
+                                w7_local_obj_transform_grid(&src->tr[i], &tr_ol[i], tr_m[i], lit, -1, act, (uint8_t)col, &gs.tr[i]);
+                                if (!g_eq(&gs.tr[i], &src->tr[i])) changed = 1;
+                            }
+                            if (!changed) continue;
+                            for (int i = 0; i < T->n_te; i++)
+                                w7_local_obj_transform_grid(&src->te[i], &te_ol[i], te_m[i], lit, -1, act, (uint8_t)col, &gs.te[i]);
+                            char nm[NAME_STRIDE];
+                            snprintf(nm, NAME_STRIDE, "%sw7_loc(p%d,l%d,a%d,c%d)", pfx, pm, lit, act, col);
+                            check_and_record(T, &gs, base_cost + 9 + (lit >= 0 ? 3 : 0), nm, 0, 0);
+                        }
+                    }
+                }
+            }
+
+            /* W7-F: Attached Indicator-Dot Ray Emitter & Pairwise Axis Connector */
+            if (pm < 2 && T->n_sols < stop_n && now_ms() < dl) {
+                for (int rev = 0; rev <= 1 && T->n_sols < stop_n; rev++) {
+                    for (int cm = 0; cm <= 1 && T->n_sols < stop_n; cm++) {
+                        GridSet gs; gs.valid = 1;
+                        int changed = 0;
+                        for (int i = 0; i < T->n_tr; i++) {
+                            w7_indicator_ray_grid(&src->tr[i], &tr_ol[i], rev, cm, &gs.tr[i]);
+                            if (!g_eq(&gs.tr[i], &src->tr[i])) changed = 1;
+                        }
+                        if (!changed) continue;
+                        for (int i = 0; i < T->n_te; i++)
+                            w7_indicator_ray_grid(&src->te[i], &te_ol[i], rev, cm, &gs.te[i]);
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "%sw7_iray(p%d,r%d,c%d)", pfx, pm, rev, cm);
+                        check_and_record(T, &gs, base_cost + 10, nm, 0, 0);
+                    }
+                }
+                for (int mode = 0; mode < 4 && T->n_sols < stop_n; mode++) {
+                    for (int fs = 0; fs <= 1 && T->n_sols < stop_n; fs++) {
+                        for (int fc = 0; fc <= 10 && T->n_sols < stop_n; fc++) {
+                            if (fc < 10 && !out_cols[fc]) continue;
+                            GridSet gs; gs.valid = 1;
+                            int changed = 0;
+                            for (int i = 0; i < T->n_tr; i++) {
+                                w7_connect_objects_grid(&src->tr[i], &tr_ol[i], mode, fs, (uint8_t)fc, &gs.tr[i]);
+                                if (!g_eq(&gs.tr[i], &src->tr[i])) changed = 1;
+                            }
+                            if (!changed) continue;
+                            for (int i = 0; i < T->n_te; i++)
+                                w7_connect_objects_grid(&src->te[i], &te_ol[i], mode, fs, (uint8_t)fc, &gs.te[i]);
+                            char nm[NAME_STRIDE];
+                            snprintf(nm, NAME_STRIDE, "%sw7_conn(p%d,m%d,f%d,c%d)", pfx, pm, mode, fs, fc);
+                            check_and_record(T, &gs, base_cost + 10, nm, 0, 0);
+                        }
+                    }
+                }
+            }
+
+            /* W7-E: Template Object Stamp onto 1-px Markers (center-aligned, keep/erase template) */
+            if (pm >= 2 && pm <= 3 && T->n_sols < stop_n && now_ms() < dl) {
+                for (int recol_m = 0; recol_m <= 1 && T->n_sols < stop_n; recol_m++) {
+                    for (int del_tpl = 0; del_tpl <= 1 && T->n_sols < stop_n; del_tpl++) {
+                        GridSet gs; gs.valid = 1;
+                        int valid_all = 1;
+                        for (int i = 0; i < T->n_tr && valid_all; i++) {
+                            const ObjList *ol = &tr_ol[i];
+                            const Grid *gi = &src->tr[i];
+                            int tpl = -1, n_big = 0, n_mk = 0;
+                            for (int oi = 0; oi < ol->n; oi++) {
+                                if (ol->o[oi].area > 1) { tpl = oi; n_big++; }
+                                else n_mk++;
+                            }
+                            if (n_big != 1 || n_mk < 1) { valid_all = 0; break; }
+                            gs.tr[i] = *gi;
+                            const Obj *tb = &ol->o[tpl];
+                            int cr = (tb->r0 + tb->r1) / 2, cc = (tb->c0 + tb->c1) / 2;
+                            if (del_tpl)
+                                for (int t = 0; t < tb->cell_len; t++)
+                                    gs.tr[i].c[ol->cells[tb->cell_off + t]] = ol->bg;
+                            for (int oi = 0; oi < ol->n; oi++) {
+                                if (oi == tpl || ol->o[oi].area != 1) continue;
+                                int mr = ol->o[oi].r0, mc = ol->o[oi].c0;
+                                uint8_t mcol = ol->o[oi].color;
+                                for (int t = 0; t < tb->cell_len; t++) {
+                                    int idx = ol->cells[tb->cell_off + t];
+                                    int nr = mr + (idx / gi->w - cr), nc = mc + (idx % gi->w - cc);
+                                    if (nr >= 0 && nr < gi->h && nc >= 0 && nc < gi->w)
+                                        gs.tr[i].c[nr * gi->w + nc] = recol_m ? mcol : gi->c[idx];
+                                }
+                            }
+                        }
+                        if (!valid_all) continue;
+                        for (int i = 0; i < T->n_te && valid_all; i++) {
+                            const ObjList *ol = &te_ol[i];
+                            const Grid *gi = &src->te[i];
+                            int tpl = -1, n_big = 0;
+                            for (int oi = 0; oi < ol->n; oi++) if (ol->o[oi].area > 1) { tpl = oi; n_big++; }
+                            if (n_big != 1) { valid_all = 0; break; }
+                            gs.te[i] = *gi;
+                            const Obj *tb = &ol->o[tpl];
+                            int cr = (tb->r0 + tb->r1) / 2, cc = (tb->c0 + tb->c1) / 2;
+                            if (del_tpl)
+                                for (int t = 0; t < tb->cell_len; t++)
+                                    gs.te[i].c[ol->cells[tb->cell_off + t]] = ol->bg;
+                            for (int oi = 0; oi < ol->n; oi++) {
+                                if (oi == tpl || ol->o[oi].area != 1) continue;
+                                int mr = ol->o[oi].r0, mc = ol->o[oi].c0;
+                                uint8_t mcol = ol->o[oi].color;
+                                for (int t = 0; t < tb->cell_len; t++) {
+                                    int idx = ol->cells[tb->cell_off + t];
+                                    int nr = mr + (idx / gi->w - cr), nc = mc + (idx % gi->w - cc);
+                                    if (nr >= 0 && nr < gi->h && nc >= 0 && nc < gi->w)
+                                        gs.te[i].c[nr * gi->w + nc] = recol_m ? mcol : gi->c[idx];
+                                }
+                            }
+                        }
+                        if (!valid_all) continue;
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "%sw7_stamp(p%d,r%d,d%d)", pfx, pm, recol_m, del_tpl);
+                        check_and_record(T, &gs, base_cost + 10, nm, 0, 0);
+                    }
+                }
+                /* W7-E2: Anchor-Dot Aligned Template Stamp (unique shared pixel color between template & 1-px markers) */
+                for (int del_tpl = 0; del_tpl <= 1 && T->n_sols < stop_n; del_tpl++) {
+                    for (int d4 = 0; d4 < 8 && T->n_sols < stop_n; d4++) {
+                        GridSet gs; gs.valid = 1;
+                        int ok_all = 1;
+                        for (int pass = 0; pass < 2 && ok_all; pass++) {
+                            int ngrids = pass ? T->n_te : T->n_tr;
+                            for (int i = 0; i < ngrids && ok_all; i++) {
+                                const ObjList *ol = pass ? &te_ol[i] : &tr_ol[i];
+                                const Grid *gi = pass ? &src->te[i] : &src->tr[i];
+                                Grid *go = pass ? &gs.te[i] : &gs.tr[i];
+                                int tpl = -1, n_big = 0, n_mk = 0;
+                                uint8_t mk_col = 255;
+                                for (int oi = 0; oi < ol->n; oi++) {
+                                    if (ol->o[oi].area > 1) { tpl = oi; n_big++; }
+                                    else {
+                                        n_mk++;
+                                        if (mk_col == 255) mk_col = ol->o[oi].color;
+                                        else if (mk_col != ol->o[oi].color) mk_col = 254;
+                                    }
+                                }
+                                if (n_big != 1 || n_mk < 1 || mk_col >= 10) { ok_all = 0; break; }
+                                const Obj *tb = &ol->o[tpl];
+                                /* Extract template into bbox & apply d4 */
+                                Grid sub, tf;
+                                g_fill(&sub, tb->bh, tb->bw, ol->bg);
+                                for (int t = 0; t < tb->cell_len; t++) {
+                                    int idx = ol->cells[tb->cell_off + t];
+                                    sub.c[(idx / gi->w - tb->r0) * tb->bw + (idx % gi->w - tb->c0)] = gi->c[idx];
+                                }
+                                g_d4(&sub, &tf, d4);
+                                int ar = -1, ac = -1, n_anc = 0;
+                                for (int r = 0; r < tf.h; r++)
+                                    for (int c = 0; c < tf.w; c++)
+                                        if (tf.c[r * tf.w + c] == mk_col) { ar = r; ac = c; n_anc++; }
+                                if (n_anc != 1) { ok_all = 0; break; }
+                                *go = *gi;
+                                if (del_tpl)
+                                    for (int t = 0; t < tb->cell_len; t++)
+                                        go->c[ol->cells[tb->cell_off + t]] = ol->bg;
+                                for (int oi = 0; oi < ol->n; oi++) {
+                                    if (oi == tpl || ol->o[oi].area != 1) continue;
+                                    int mr = ol->o[oi].r0, mc = ol->o[oi].c0;
+                                    for (int r = 0; r < tf.h; r++)
+                                        for (int c = 0; c < tf.w; c++) {
+                                            uint8_t v = tf.c[r * tf.w + c];
+                                            if (v == ol->bg) continue;
+                                            int nr = mr + (r - ar), nc = mc + (c - ac);
+                                            if (nr >= 0 && nr < gi->h && nc >= 0 && nc < gi->w)
+                                                go->c[nr * gi->w + nc] = v;
+                                        }
+                                }
+                            }
+                        }
+                        if (!ok_all) continue;
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "%sw7_astamp(p%d,d%d,e%d)", pfx, pm, d4, del_tpl);
+                        check_and_record(T, &gs, base_cost + 9 + (d4 ? 2 : 0), nm, 0, 0);
+                    }
+                }
+            }
+        } else if (pm < 4 && T->n_tr >= 2) {
+            /* W7-G: Diff-Dim Exact Bongard Unique-Object Crop (isolated mask or bbox slice) */
+            for (int iso = 0; iso <= 1 && T->n_sols < stop_n; iso++) {
+                uint32_t pos[MAX_PAIRS * MAX_OBJS], neg[MAX_PAIRS * MAX_OBJS];
+                int np = 0, nn = 0, ok_all = 1;
+                for (int i = 0; i < T->n_tr && ok_all; i++) {
+                    const ObjList *ol = &tr_ol[i];
+                    const Grid *gi = &src->tr[i], *go = &T->tr_out[i];
+                    int match_oi = -1, n_match = 0;
+                    for (int oi = 0; oi < ol->n; oi++) {
+                        const Obj *ob = &ol->o[oi];
+                        if (ob->bh != go->h || ob->bw != go->w) continue;
+                        Grid sub;
+                        if (iso) {
+                            g_fill(&sub, ob->bh, ob->bw, ol->bg);
+                            for (int t = 0; t < ob->cell_len; t++) {
+                                int idx = ol->cells[ob->cell_off + t];
+                                sub.c[(idx / gi->w - ob->r0) * ob->bw + (idx % gi->w - ob->c0)] = gi->c[idx];
+                            }
+                        } else {
+                            op_crop_bbox(gi, &sub, ob->r0, ob->c0, ob->r1, ob->c1);
+                        }
+                        if (g_eq(&sub, go)) { match_oi = oi; n_match++; }
+                    }
+                    if (n_match != 1) { ok_all = 0; break; }
+                    for (int oi = 0; oi < ol->n; oi++) {
+                        if (oi == match_oi) pos[np++] = tr_m[i][oi];
+                        else if (nn < MAX_PAIRS * MAX_OBJS) neg[nn++] = tr_m[i][oi];
+                    }
+                }
+                if (!ok_all || np != T->n_tr || nn < 1) continue;
+                int l1 = -1, l2 = -1;
+                int ar = w7_find_bongard_sep(pos, np, neg, nn, (T->n_tr >= 3), &l1, &l2);
+                if (ar <= 0) continue;
+                GridSet gs; gs.valid = 1;
+                int te_ok = 1;
+                for (int i = 0; i < T->n_tr; i++) gs.tr[i] = T->tr_out[i];
+                for (int i = 0; i < T->n_te && te_ok; i++) {
+                    const ObjList *ol = &te_ol[i];
+                    const Grid *gi = &src->te[i];
+                    int pick = -1, cnt = 0;
+                    for (int oi = 0; oi < ol->n; oi++) {
+                        if (w7_eval_lit(te_m[i][oi], l1) && w7_eval_lit(te_m[i][oi], l2)) { pick = oi; cnt++; }
+                    }
+                    if (cnt != 1) { te_ok = 0; break; }
+                    const Obj *ob = &ol->o[pick];
+                    if (iso) {
+                        g_fill(&gs.te[i], ob->bh, ob->bw, ol->bg);
+                        for (int t = 0; t < ob->cell_len; t++) {
+                            int idx = ol->cells[ob->cell_off + t];
+                            gs.te[i].c[(idx / gi->w - ob->r0) * ob->bw + (idx % gi->w - ob->c0)] = gi->c[idx];
+                        }
+                    } else {
+                        op_crop_bbox(gi, &gs.te[i], ob->r0, ob->c0, ob->r1, ob->c1);
+                    }
+                }
+                if (te_ok) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "%sw7_bcrop(p%d,i%d,l%d,%d)", pfx, pm, iso, l1, l2);
+                    check_and_record(T, &gs, base_cost + 7 + ar * 6, nm, 0, 0);
+                }
+            }
+            /* W7-K2: Diff-Dim Masked-Hole Repair Crop (repair hole color mc via symmetry/2D-period, then crop hole bbox!) */
+            if (pm == 0 && T->n_sols < stop_n && now_ms() < dl) {
+                for (uint8_t mc = 0; mc < 10 && T->n_sols < stop_n; mc++) {
+                    for (int rm = 0; rm < 6 && T->n_sols < stop_n; rm++) {
+                        GridSet gs; gs.valid = 1; int ok = 1;
+                        for (int pass = 0; pass < 2 && ok; pass++) {
+                            int ng = pass ? T->n_te : T->n_tr;
+                            for (int i = 0; i < ng && ok; i++) {
+                                const Grid *gi = pass ? &src->te[i] : &src->tr[i];
+                                Grid *go = pass ? &gs.te[i] : &gs.tr[i];
+                                int r0 = 999, c0 = 999, r1 = -1, c1 = -1, cnt = 0;
+                                for (int r = 0; r < gi->h; r++)
+                                    for (int c = 0; c < gi->w; c++)
+                                        if (gi->c[r * gi->w + c] == mc) {
+                                            if (r < r0) r0 = r;
+                                            if (r > r1) r1 = r;
+                                            if (c < c0) c0 = c;
+                                            if (c > c1) c1 = c;
+                                            cnt++;
+                                        }
+                                if (cnt == 0 || cnt != (r1 - r0 + 1) * (c1 - c0 + 1)) { ok = 0; break; }
+                                if (!pass && (r1 - r0 + 1 != T->tr_out[i].h || c1 - c0 + 1 != T->tr_out[i].w)) { ok = 0; break; }
+                                Grid rep;
+                                if (!w7_repair_mask_grid(gi, mc, rm, &rep)) { ok = 0; break; }
+                                op_crop_bbox(&rep, go, r0, c0, r1, c1);
+                            }
+                        }
+                        if (!ok) continue;
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "%sw7_repcrop(mc%d,m%d)", pfx, mc, rm);
+                        check_and_record(T, &gs, base_cost + 7, nm, 0, 0);
+                    }
+                }
+            }
+            /* W7-G2: Divider-Line Subpanel Partition -> Odd-One-Out / Majority / Minority / NonBg-OR */
+            if (pm == 0 && T->n_sols < stop_n && now_ms() < dl) {
+                for (int rmode = 0; rmode < 4 && T->n_sols < stop_n; rmode++) {
+                    GridSet gs; gs.valid = 1;
+                    int ok_all = 1;
+                    for (int pass = 0; pass < 2 && ok_all; pass++) {
+                        int ngrids = pass ? T->n_te : T->n_tr;
+                        for (int i = 0; i < ngrids && ok_all; i++) {
+                            const Grid *gi = pass ? &src->te[i] : &src->tr[i];
+                            Grid *go = pass ? &gs.te[i] : &gs.tr[i];
+                            int h = gi->h, w = gi->w;
+                            /* Find a uniform separator line color splitting rows and/or cols into equal panels */
+                            int found_sep = 0;
+                            for (uint8_t sc = 0; sc < 10 && !found_sep; sc++) {
+                                int rs[32], re[32], nr = 0, cs[32], ce[32], nc = 0;
+                                int in_seg = 0;
+                                for (int r = 0; r < h; r++) {
+                                    int full = 1;
+                                    for (int c = 0; c < w; c++) if (gi->c[r * w + c] != sc) { full = 0; break; }
+                                    if (!full && !in_seg) { rs[nr] = r; in_seg = 1; }
+                                    else if (full && in_seg) { re[nr++] = r - 1; in_seg = 0; }
+                                }
+                                if (in_seg) re[nr++] = h - 1;
+                                in_seg = 0;
+                                for (int c = 0; c < w; c++) {
+                                    int full = 1;
+                                    for (int r = 0; r < h; r++) if (gi->c[r * w + c] != sc) { full = 0; break; }
+                                    if (!full && !in_seg) { cs[nc] = c; in_seg = 1; }
+                                    else if (full && in_seg) { ce[nc++] = c - 1; in_seg = 0; }
+                                }
+                                if (in_seg) ce[nc++] = w - 1;
+                                int np = nr * nc;
+                                if (np < 2 || np > 36) continue;
+                                int ph = re[0] - rs[0] + 1, pw = ce[0] - cs[0] + 1;
+                                if (ph < 1 || pw < 1) continue;
+                                int eq = 1;
+                                for (int r = 1; r < nr; r++) if (re[r] - rs[r] + 1 != ph) eq = 0;
+                                for (int c = 1; c < nc; c++) if (ce[c] - cs[c] + 1 != pw) eq = 0;
+                                if (!eq) continue;
+                                if (!pass && (ph != T->tr_out[i].h || pw != T->tr_out[i].w)) continue;
+                                Grid pans[36];
+                                for (int r = 0; r < nr; r++)
+                                    for (int c = 0; c < nc; c++)
+                                        op_crop_bbox(gi, &pans[r * nc + c], rs[r], cs[c], re[r], ce[c]);
+                                if (rmode == 0) {
+                                    /* Unique odd-one-out panel */
+                                    int odd = -1, n_odd = 0;
+                                    if (np < 3) continue;
+                                    for (int a = 0; a < np; a++) {
+                                        int matches = 0;
+                                        for (int b = 0; b < np; b++) if (a != b && g_eq(&pans[a], &pans[b])) matches++;
+                                        if (matches == 0) { odd = a; n_odd++; }
+                                    }
+                                    if (n_odd == 1) { *go = pans[odd]; found_sep = 1; }
+                                } else if (rmode == 1 || rmode == 2) {
+                                    /* Cell-wise majority (1) or unique minority (2) */
+                                    if (np < 3) continue;
+                                    go->h = ph; go->w = pw;
+                                    int valid_c = 1;
+                                    for (int k = 0; k < ph * pw && valid_c; k++) {
+                                        int cnt[10] = {0};
+                                        for (int a = 0; a < np; a++) cnt[pans[a].c[k]]++;
+                                        int pick = -1;
+                                        if (rmode == 1) {
+                                            int best = -1, ties = 0;
+                                            for (int cc = 0; cc < 10; cc++) {
+                                                if (cnt[cc] > best) { best = cnt[cc]; pick = cc; ties = 1; }
+                                                else if (cnt[cc] == best) ties++;
+                                            }
+                                            if (ties != 1) valid_c = 0;
+                                        } else {
+                                            int best = 999, ties = 0;
+                                            for (int cc = 0; cc < 10; cc++) {
+                                                if (cnt[cc] > 0 && cnt[cc] < best) { best = cnt[cc]; pick = cc; ties = 1; }
+                                                else if (cnt[cc] == best) ties++;
+                                            }
+                                            if (ties != 1) valid_c = 0;
+                                        }
+                                        if (valid_c) go->c[k] = (uint8_t)pick;
+                                    }
+                                    if (valid_c) found_sep = 1;
+                                } else {
+                                    /* Unique panel with largest fg pixel count */
+                                    uint8_t pbg = g_bg(gi, 0);
+                                    if (pbg == sc) pbg = 0;
+                                    int best = -1, pick = -1, ties = 0;
+                                    for (int a = 0; a < np; a++) {
+                                        int fg = 0;
+                                        for (int k = 0; k < ph * pw; k++) if (pans[a].c[k] != pbg) fg++;
+                                        if (fg > best) { best = fg; pick = a; ties = 1; }
+                                        else if (fg == best) ties++;
+                                    }
+                                    if (ties == 1) { *go = pans[pick]; found_sep = 1; }
+                                }
+                            }
+                            if (!found_sep) ok_all = 0;
+                        }
+                    }
+                    if (ok_all) {
+                        char nm[NAME_STRIDE];
+                        snprintf(nm, NAME_STRIDE, "%sw7_subpan(m%d)", pfx, rmode);
+                        check_and_record(T, &gs, base_cost + 9, nm, 0, 0);
+                    }
+                }
+            }
+        }
+    }
+    free(tr_ol); free(te_ol); free(tr_m); free(te_m);
+}
+
+#ifdef __GNUC__
+__attribute__((noinline))
+#endif
+static void try_wave7_bongard_object_physics(Task *T, const GridSet *base, double dl) {
+    if ((T->n_sols >= 2 && T->sol_cost[0] <= 12) || now_ms() >= dl) return;
+    GridSet *best_part = (GridSet *)calloc(1, sizeof(GridSet));
+    int best_sc = score_gridset(T, base);
+    char best_nm[48] = {0};
+    w7_run_pass(T, base, 0, "", dl, best_part, &best_sc, best_nm);
+    /* W7-H: 2-stage sequential object composition (for multi-rule ARC-2 tasks) */
+    if (T->n_sols == 0 && best_part && best_nm[0] && now_ms() < dl) {
+        w7_run_pass(T, best_part, 10, best_nm, dl, NULL, NULL, NULL);
+        if (T->n_sols == 0 && T->all_same_dim && best_sc <= 220) {
+            try_residual_pair_lut(T, best_part, base, 14, best_nm);
+        }
+    }
+    free(best_part);
+}
+
 int arc_fs_solve_task(
     int n_train,
     const int *tr_in_h, const int *tr_in_w, const uint8_t *tr_in_data,
@@ -8201,6 +9685,13 @@ int arc_fs_solve_task(
         free(nxt_beam);
         free(cur_beam);
         free(seen_ht);
+    }
+
+    /* Stage 3 (Phase BH-1 / Wave 7): Multi-parser Bongard/Causality Object Physics */
+    if ((T->n_sols < 2 || T->sol_cost[0] > 12) && now_ms() < T->deadline_ms) {
+        double w7_dl = now_ms() + 140.0;
+        if (w7_dl > T->deadline_ms) w7_dl = T->deadline_ms;
+        try_wave7_bongard_object_physics(T, &base, w7_dl);
     }
 
     int ns = T->n_sols;

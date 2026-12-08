@@ -12510,35 +12510,56 @@ def _bc_run_dbsp_forgetting(
 
     eng = DbspHindsightStrataMemoryEngine()
     tx_log: List[Dict[str, Any]] = []
+    last_tx_by_ea: Dict[Tuple[str, str], int] = {}
     for op in ops:
         if not isinstance(op, Mapping):
             continue
-        kind = str(op.get("op") or op.get("action") or "inscribe").strip().lower()
+        raw_kind = str(op.get("op") or op.get("action") or "inscribe").strip().lower()
+        ent_val = op.get("entity", op.get("subject", op.get("node", "")))
+        attr_val = op.get("attr", op.get("key", op.get("field", op.get("predicate", op.get("relation", "")))))
+        if raw_kind in ("inscribe", "assert", "insert", "add", "put", "write", "set"):
+            kind = "inscribe"
+        elif raw_kind in ("supersede", "update", "replace", "revise"):
+            kind = "supersede"
+        elif raw_kind in ("retract_tx", "retract", "forget", "delete", "remove"):
+            kind = "retract_tx" if (op.get("tx_id") is not None or (str(ent_val), str(attr_val)) in last_tx_by_ea) else "purge_by_query"
+        else:
+            kind = raw_kind
         if kind == "inscribe":
             res = eng.inscribe(
-                str(op["entity"]),
-                str(op["attr"]),
-                op.get("value"),
+                str(ent_val),
+                str(attr_val),
+                op.get("value", op.get("val")),
                 network=str(op.get("network", "world")),
                 confidence=float(op.get("confidence", 1.0)),
                 tags=tuple(op.get("tags", ())),
                 depends_on=tuple(tuple(d) for d in op.get("depends_on", ())),
             )
+            if isinstance(res, Mapping) and res.get("tx_id") is not None:
+                last_tx_by_ea[(str(ent_val), str(attr_val))] = int(res["tx_id"])
+            elif isinstance(res, int):
+                last_tx_by_ea[(str(ent_val), str(attr_val))] = res
             tx_log.append({"op": kind, "result": res})
         elif kind == "supersede":
-            res = eng.supersede(str(op["entity"]), str(op["attr"]), op.get("value", op.get("new_value")))
+            res = eng.supersede(str(ent_val), str(attr_val), op.get("value", op.get("new_value", op.get("val"))))
+            if isinstance(res, Mapping) and res.get("tx_id") is not None:
+                last_tx_by_ea[(str(ent_val), str(attr_val))] = int(res["tx_id"])
+            elif isinstance(res, int):
+                last_tx_by_ea[(str(ent_val), str(attr_val))] = res
             tx_log.append({"op": kind, "result": res})
         elif kind == "retract_tx":
-            res = eng.retract_tx(int(op["tx_id"]))
-            tx_log.append({"op": kind, "result": res})
+            tid = int(op["tx_id"]) if op.get("tx_id") is not None else last_tx_by_ea[(str(ent_val), str(attr_val))]
+            res = eng.retract_tx(tid)
+            tx_log.append({"op": kind, "tx_id": tid, "result": res})
         elif kind == "purge_by_query":
-            res = eng.purge_by_query(str(op["query"]))
+            q_str = str(op.get("query") or f"{ent_val} {attr_val}".strip())
+            res = eng.purge_by_query(q_str)
             tx_log.append({"op": kind, "result": res})
         elif kind == "add_rollback_edge":
             res = eng.add_rollback_edge(
                 int(op["tx_id"]),
-                str(op["entity"]),
-                str(op["attr"]),
+                str(ent_val),
+                str(attr_val),
                 reason=str(op.get("reason", "causal_revision")),
             )
             tx_log.append({"op": kind, "result": res})
@@ -12548,7 +12569,8 @@ def _bc_run_dbsp_forgetting(
     answers: List[Dict[str, Any]] = []
     for q in queries:
         if isinstance(q, Mapping):
-            ent, attr = str(q.get("entity", "")), str(q.get("attr", ""))
+            ent = str(q.get("entity", q.get("subject", q.get("node", ""))))
+            attr = str(q.get("attr", q.get("key", q.get("field", q.get("predicate", q.get("relation", ""))))))
             want_hist = bool(q.get("history", False))
         elif isinstance(q, (list, tuple)) and len(q) >= 2:
             ent, attr, want_hist = str(q[0]), str(q[1]), False
@@ -13185,6 +13207,26 @@ class UnifiedCapabilityRouter:
         trace: List[Dict[str, Any]] = []
 
         def _done(status: str, solved: bool, winner: Optional[str], answer: Any, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+            if (
+                solved
+                and dom == "swe"
+                and isinstance(answer, Mapping)
+                and answer.get("patched_source")
+                and task.get("source")
+                and task.get("learn_skill", True)
+            ):
+                try:
+                    from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bh_get_flywheel
+
+                    bh_get_flywheel().write_verified_solve(
+                        domain="swe",
+                        summary=str(task.get("instruction") or winner or "swe_repair")[:160],
+                        before_source=str(task["source"]),
+                        after_source=str(answer["patched_source"]),
+                        skill_id=str(winner or "swe"),
+                    )
+                except Exception:
+                    pass
             out: Dict[str, Any] = {
                 "status": status,
                 "solved": bool(solved),
@@ -13201,6 +13243,133 @@ class UnifiedCapabilityRouter:
             if extra:
                 out.update(extra)
             return out
+
+        # --- Phase BH-2/3/4: Unified C99 Flywheel, CoW Impacted Verify, Contract & RGB Seg ---
+        if task.get("flywheel_action"):
+            from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import (
+                bh_get_flywheel,
+                bh_hope_order_and_prune,
+                bh_popper_lff_induce,
+                bh_slotted_topdown_estitch,
+            )
+
+            fw = bh_get_flywheel()
+            fa = str(task["flywheel_action"]).strip().lower()
+            engines_tried.append(f"meta.bh_flywheel:{fa}")
+            if fa == "write":
+                ans_fw = fw.write_verified_solve(
+                    domain=str(task.get("flywheel_domain") or dom),
+                    summary=str(task.get("summary") or task.get("instruction") or ""),
+                    before_source=str(task.get("before_source") or ""),
+                    after_source=str(task.get("after_source") or ""),
+                    cu_goal_kind=str(task.get("cu_goal_kind") or ""),
+                    cu_steps=task.get("cu_steps") or (),
+                    hole_bindings=task.get("hole_bindings") or {},
+                    env_observables=task.get("env_observables") or (),
+                    frame_invariants=task.get("frame_invariants") or (),
+                    argv=task.get("argv") or (),
+                    morphism_spec=task.get("morphism_spec"),
+                    skill_id=str(task.get("skill_id") or ""),
+                )
+            elif fa == "recall":
+                ans_fw = fw.recall_all(
+                    domain=str(task.get("flywheel_domain") or dom),
+                    query=str(task.get("query") or task.get("instruction") or ""),
+                    cu_goal_kind=str(task.get("cu_goal_kind") or ""),
+                    env_observables=task.get("env_observables") or (),
+                    hole_bindings=task.get("hole_bindings") or {},
+                    argv=task.get("argv") or (),
+                    target_snippet=str(task.get("target_snippet") or ""),
+                    target_language=str(task.get("target_language") or ""),
+                )
+            elif fa == "fm_index":
+                meta_fm = fw.build_fm_index_c99(str(task.get("corpus_text") or ""))
+                q_fm = str(task.get("pattern") or task.get("query") or "")
+                ans_fw = {**meta_fm, **(fw.query_fm_index_c99(q_fm, limit=int(task.get("limit", 16))) if q_fm else {})}
+            elif fa == "estitch_compress":
+                ans_fw = bh_slotted_topdown_estitch(
+                    task.get("commits") or (),
+                    mdl_lambda=float(task.get("mdl_lambda", 1.25)),
+                    max_rules=int(task.get("max_rules", 64)),
+                    min_support=int(task.get("min_support", 2)),
+                )
+            elif fa == "hope_prune":
+                ans_fw = bh_hope_order_and_prune(task.get("candidates") or (), task.get("examples") or ())
+            elif fa == "popper_lff":
+                ans_fw = bh_popper_lff_induce(
+                    task.get("pos_rows") or (),
+                    task.get("neg_rows") or (),
+                    task.get("pred_names") or (),
+                    max_len=int(task.get("max_len", 3)),
+                )
+            elif fa == "transfer_ir":
+                trs = fw.transfer_ir_rules(
+                    str(task.get("target_snippet") or ""),
+                    target_language=str(task.get("target_language") or "js"),
+                    witness_pairs=task.get("witness_pairs") or (),
+                )
+                ans_fw = {"transfers": trs, "count": len(trs), "weights": 0}
+            elif fa == "rule_scope":
+                ans_fw = fw.check_rule_scope(task.get("rule") or {}, task.get("instances") or (), task.get("verifier"))
+            elif fa == "oracle_audit":
+                ans_fw = fw.audit_oracle(
+                    str(task.get("test_source") or ""),
+                    predicate=task.get("predicate"),
+                    positive_examples=task.get("positive_examples") or (),
+                    negative_mutants=task.get("negative_mutants") or (),
+                )
+            elif fa == "graph_tm":
+                ans_fw = {
+                    "scores": fw.score_graph_tm(
+                        task.get("node_features") or (),
+                        task.get("edges") or (),
+                        train_labels=task.get("train_labels"),
+                    ),
+                    "kernel": "graph_tm_propagate_vote_u64",
+                    "weights": 0,
+                }
+            elif fa == "dwn_route":
+                ans_fw = fw.route_dwn_lut6(str(task.get("text") or task.get("query") or ""), fit_label=task.get("fit_label"))
+            else:
+                ans_fw = fw.status()
+            return _done("RESOLVED", True, f"meta.bh_flywheel:{fa}", ans_fw)
+
+        if task.get("cow_verify") and task.get("candidate_source") is not None and task.get("test_suite_source") is not None:
+            from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bh_get_flywheel
+
+            engines_tried.append("verify.bh_cow_impacted")
+            cv = bh_get_flywheel().verify_patch_cow_impacted(
+                str(task.get("source") or ""),
+                str(task["candidate_source"]),
+                str(task["test_suite_source"]),
+                changed_symbols=task.get("changed_symbols") or (),
+                timeout_s=min(2.0, max(0.2, deadline - time.perf_counter())),
+            )
+            ok_cv = bool((cv.get("verification") or {}).get("passed"))
+            return _done("VERIFIED" if ok_cv else "FAILED", ok_cv, "verify.bh_cow_impacted", cv)
+
+        if task.get("compile_contract"):
+            from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bh_compile_instruction_contract
+
+            engines_tried.append("meta.bh_instruction_contract")
+            ct = bh_compile_instruction_contract(
+                str(task.get("utterance") or task.get("instruction") or task.get("question") or ""),
+                task.get("observation") or {},
+            )
+            return _done("RESOLVED", True, "meta.bh_instruction_contract", ct)
+
+        if task.get("rgb_frame") is not None or task.get("rgb_bytes") is not None:
+            from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bh_get_flywheel
+
+            engines_tried.append("ui.bh_rgb_segment_c99")
+            raw_rgb = task["rgb_bytes"] if task.get("rgb_bytes") is not None else task["rgb_frame"]
+            sg = bh_get_flywheel().segment_rgb_c99(
+                raw_rgb,
+                width=int(task.get("width", 0)),
+                height=int(task.get("height", 0)),
+                color_tolerance=int(task.get("color_tolerance", 8)),
+            )
+            return _done("RESOLVED", True, "ui.bh_rgb_segment_c99", sg)
 
         # --- Domain: VERIFY (magic-byte artifact oracle, static diagnostics, or ISL bug proof) ---
         if dom == "verify":
@@ -13766,11 +13935,15 @@ class UnifiedCapabilityRouter:
                             ok = False
                     else:
                         try:
-                            ns: Dict[str, Any] = dict(task.get("base_globals") or {})
-                            exec(compile(cand_src, "<cand>", "exec"), ns)
-                            ok = True
-                            for tc in test_cases:
-                                exec(compile(str(tc), "<test>", "exec"), ns)
+                            from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bh_eval_python_candidate_safe
+
+                            ok = bh_eval_python_candidate_safe(
+                                cand_src,
+                                test_cases,
+                                base_globals=task.get("base_globals"),
+                                per_test_timeout_s=min(0.15, max(0.025, deadline - time.perf_counter())),
+                                memoize_pure_recursion=True,
+                            )
                         except Exception:
                             ok = False
                 if ok:
@@ -13788,15 +13961,41 @@ class UnifiedCapabilityRouter:
                 return ok
 
             has_oracle = bool(test_fn is not None or test_cases)
-            # Phase BG-2/3: Fast E-Stitch + sibling-invariant + function-slice AST stage for
-            # large files (>120L), explicit `edit_examples`, or active in-session witnesses.
+            # Phase BH-3: Fast ITIMER_REAL + pure-recursion memoized 1-edit AST pass before heavy tracing
             _lang_hint_bg = str(task.get("language") or "").lower()
             _is_py_bg = _lang_hint_bg in ("", "py", "python", "python3")
+            if _is_py_bg and test_cases and test_fn is None and time.perf_counter() < deadline:
+                try:
+                    from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bh_fast_dp_and_loop_repair
+
+                    dp_hit = bh_fast_dp_and_loop_repair(
+                        src,
+                        test_cases,
+                        base_globals=task.get("base_globals"),
+                        budget_s=min(0.25, max(0.05, (deadline - time.perf_counter()) * 0.2)),
+                    )
+                    if dp_hit and dp_hit.get("patched_source"):
+                        engines_tried.append("swe.bh_dp_loop_memo")
+                        if learn_skill_flag:
+                            self._record_verified_fix_skill(
+                                src,
+                                dp_hit["patched_source"],
+                                exception_type=exc_hint_str,
+                                provenance={"repo": str(task.get("repo", "")), "task_id": str(task.get("task_id", ""))},
+                            )
+                        self.record_outcome("swe.bh_dp_loop_memo", True)
+                        trace.append({"engine": "swe.bh_dp_loop_memo", "solved": True, "mode": dp_hit.get("repair_mode")})
+                        return _done("REPAIRED", True, "swe.bh_dp_loop_memo", dp_hit)
+                except Exception as exc:
+                    trace.append({"engine": "swe.bh_dp_loop_memo", "error": type(exc).__name__})
+            # Phase BG-2/3 + BH-3: Fast E-Stitch + sibling-invariant + function-slice AST stage
+            # runs on ALL multi-function Python modules, large files, `edit_examples`, or session witnesses.
+            _is_multi_fn = (src.count("\ndef ") + (1 if src.lstrip().startswith("def ") else 0)) >= 2
             if (
                 _is_py_bg
                 and has_oracle
                 and time.perf_counter() < deadline
-                and (len(src.splitlines()) > 120 or task.get("edit_examples") or self._estitch_witnesses or task.get("use_estitch_sibling"))
+                and (_is_multi_fn or len(src.splitlines()) > 120 or task.get("edit_examples") or self._estitch_witnesses or task.get("use_estitch_sibling"))
             ):
                 engines_tried.append("swe.estitch_sibling_slice")
                 try:
@@ -14612,6 +14811,30 @@ class UnifiedCapabilityRouter:
                 turns_seq = task["turns"]
                 q_mem = str(task.get("question", ""))
                 tk_mem = int(task.get("top_k", 10))
+                # Phase BH-4d: Hindsight 4-way parallel non-LLM memory fusion (BM25 + C99 HDC
+                # + DBSP bitemporal belief graph + temporal window + AGM universal propagation)
+                if q_mem and (task.get("hindsight_4way") or task.get("team_members") or task.get("as_of_ts") is not None):
+                    try:
+                        from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import bh_hindsight_4way_memory_query
+
+                        h4 = bh_hindsight_4way_memory_query(
+                            turns_seq,
+                            q_mem,
+                            as_of_ts=task.get("as_of_ts"),
+                            team_members=task.get("team_members"),
+                            top_k=tk_mem,
+                        )
+                        engines_tried.append("mem.bh_hindsight_4way")
+                        self.record_outcome("mem.bh_hindsight_4way", bool(h4.get("hits")))
+                        trace.append({
+                            "engine": "mem.bh_hindsight_4way",
+                            "hits": len(h4.get("hits") or ()),
+                            "retracted_univ": len(h4.get("retracted_by_universal") or ()),
+                            "surprise_bits": h4.get("surprise_bits"),
+                        })
+                        return _done("RESOLVED" if h4.get("hits") else "ABSTAINED", bool(h4.get("hits")), "mem.bh_hindsight_4way", h4)
+                    except Exception as exc:
+                        trace.append({"engine": "mem.bh_hindsight_4way", "error": type(exc).__name__})
                 # Phase BG-2: DBSP belief revision, supersession, retraction & cascade-absence QA
                 # via dormant `MEMEDBSPCascadeAbsenceMemoryEngine` (only triggers when an update,
                 # retraction, or causal dependency actually affects the queried entity!).

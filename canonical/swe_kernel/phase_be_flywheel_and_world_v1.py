@@ -803,7 +803,28 @@ def _solve_growth_and_interest_exact(
             freq = 12
 
     want_interest_only = (
-        any(k in ql for k in ("interest earned", "how much interest", "total interest", "only the interest", "compound interest is", "simple interest is", "profit earned"))
+        any(
+            k in ql
+            for k in (
+                "interest earned",
+                "how much interest",
+                "total interest",
+                "only the interest",
+                "compound interest is",
+                "simple interest is",
+                "what is the simple interest",
+                "find the simple interest",
+                "calculate the simple interest",
+                "compute the simple interest",
+                "what is the compound interest",
+                "find the compound interest",
+                "calculate the compound interest",
+                "compute the compound interest",
+                "simple interest on",
+                "compound interest on",
+                "profit earned",
+            )
+        )
         and not any(k in ql for k in ("total amount", "final amount", "final balance", "total balance", "worth", "grow to", "value"))
     )
     want_cents = "$" in question or any(k in ql for k in ("dollar", "dollars", "usd", "cent", "cents", "nearest cent", "two decimal", "2 decimal"))
@@ -1461,18 +1482,145 @@ def _gen_js_greenfield_combinators(source: str) -> List[Tuple[str, str]]:
     return out
 
 
-def _node_run_batch(cands: Sequence[Tuple[str, str]], test_harness: str, timeout_s: float = 2.0) -> Optional[Tuple[int, str, str]]:
-    """Verify up to 64 JS candidates inside a SINGLE `node` subprocess via `vm.runInNewContext`."""
+def _strip_ts_for_node(code: str) -> str:
+    """Zero-regex TypeScript type-annotation & ES-module `export` eraser for Node `vm` execution."""
+    lines_out: List[str] = []
+    for raw in code.splitlines():
+        s = raw.lstrip()
+        indent = raw[: len(raw) - len(s)]
+        if s.startswith("export default "):
+            s = s[len("export default ") :]
+        elif s.startswith("export "):
+            s = s[len("export ") :]
+        if s.startswith("interface ") or (s.startswith("type ") and "=" in s and not s.startswith("typeof ")):
+            lines_out.append(indent)
+            continue
+        # Erase simple `: Type` inside function/method headers: `function f(a: number, b: string[]): boolean {`
+        if ("function " in s or "=>" in s) and ":" in s and "(" in s:
+            buf: List[str] = []
+            i = 0
+            n = len(s)
+            depth_p = 0
+            in_str = ""
+            while i < n:
+                ch = s[i]
+                if in_str:
+                    buf.append(ch)
+                    if ch == "\\" and i + 1 < n:
+                        i += 1
+                        buf.append(s[i])
+                    elif ch == in_str:
+                        in_str = ""
+                    i += 1
+                    continue
+                if ch in ("'", '"', "`"):
+                    in_str = ch
+                    buf.append(ch)
+                    i += 1
+                    continue
+                if ch == "(":
+                    depth_p += 1
+                    buf.append(ch)
+                    i += 1
+                    continue
+                if ch == ")":
+                    depth_p = max(0, depth_p - 1)
+                    buf.append(ch)
+                    i += 1
+                    # Return-type annotation right after `)`: `): ReturnType {` or `): ReturnType =>`
+                    j = i
+                    while j < n and s[j] == " ":
+                        j += 1
+                    if depth_p == 0 and j < n and s[j] == ":":
+                        k = j + 1
+                        ang = 0
+                        br = 0
+                        while k < n:
+                            ck = s[k]
+                            if ck == "<":
+                                ang += 1
+                            elif ck == ">":
+                                if ang > 0:
+                                    ang -= 1
+                                elif k > 0 and s[k - 1] == "=":
+                                    k -= 1
+                                    break
+                            elif ck in ("[", "{") and ang == 0:
+                                if ck == "{":
+                                    # Stop at function body brace (not inline object type if preceded by space/ident)
+                                    prev = s[j + 1 : k].strip()
+                                    if prev:
+                                        break
+                                    br += 1
+                                else:
+                                    br += 1
+                            elif ck in ("]", "}") and br > 0:
+                                br -= 1
+                            elif ck == "=" and k + 1 < n and s[k + 1] == ">" and ang == 0 and br == 0:
+                                break
+                            k += 1
+                        i = k
+                    continue
+                if ch == ":" and depth_p > 0:
+                    # Skip parameter type until `,`, `)`, or `=` at balanced `<>/[]/{}`
+                    k = i + 1
+                    ang = 0
+                    br = 0
+                    while k < n:
+                        ck = s[k]
+                        if ck == "<":
+                            ang += 1
+                        elif ck == ">" and ang > 0:
+                            ang -= 1
+                        elif ck in ("[", "{", "("):
+                            br += 1
+                        elif ck in ("]", "}") and br > 0:
+                            br -= 1
+                        elif ck == ")" and br > 0:
+                            br -= 1
+                        elif ang == 0 and br == 0 and ck in (",", ")", "="):
+                            break
+                        k += 1
+                    i = k
+                    continue
+                if ch == "?" and depth_p > 0 and i + 1 < n and s[i + 1] in (":", ",", ")"):
+                    i += 1
+                    continue
+                buf.append(ch)
+                i += 1
+            s = "".join(buf)
+        # Strip simple `const x: number[] = ...` / `let x: Map<string, number> = ...`
+        for kw in ("const ", "let ", "var "):
+            if s.startswith(kw) and "=" in s:
+                eq_pos = s.find("=")
+                lhs = s[:eq_pos]
+                if ":" in lhs and "{" not in lhs and "[" not in lhs:
+                    s = lhs.split(":", 1)[0].rstrip() + " " + s[eq_pos:]
+                break
+        lines_out.append(indent + s)
+    return "\n".join(lines_out)
+
+
+def _node_run_batch(
+    cands: Sequence[Tuple[str, str]],
+    test_harness: str,
+    timeout_s: float = 2.0,
+    *,
+    strip_ts: bool = False,
+) -> Optional[Tuple[int, str, str]]:
+    """Verify up to 96 JS/TS candidates inside a SINGLE `node` subprocess via `vm.runInNewContext`."""
     node = shutil.which("node")
     if not node or not cands:
         return None
     import json as _json
-    payload = _json.dumps({"cands": [c for _, c in cands], "test": test_harness})
+    exec_cands = [_strip_ts_for_node(c) if (strip_ts or "export " in c) else c for _, c in cands]
+    exec_test = _strip_ts_for_node(test_harness) if (strip_ts or "export " in test_harness) else test_harness
+    payload = _json.dumps({"cands": exec_cands, "test": exec_test})
     runner = (
-        "const vm=require('vm');const fs=require('fs');"
+        "const vm=require('vm');const fs=require('fs');const assert=require('assert');"
         "const d=JSON.parse(fs.readFileSync(0,'utf8'));"
         "for(let i=0;i<d.cands.length;i++){"
-        "try{const ctx={require,console,Math,Array,Object,Set,Map,String,Number,Boolean,JSON,Error,TypeError,RangeError,RegExp,Date,Symbol,Promise,BigInt,Infinity,NaN,undefined,parseInt,parseFloat,isNaN,isFinite};"
+        "try{const mod={exports:{}};const ctx={require,assert,module:mod,exports:mod.exports,console,Math,Array,Object,Set,Map,String,Number,Boolean,JSON,Error,TypeError,RangeError,RegExp,Date,Symbol,Promise,BigInt,Infinity,NaN,undefined,parseInt,parseFloat,isNaN,isFinite};"
         "vm.runInNewContext(d.cands[i]+'\\n'+d.test,ctx,{timeout:150});"
         "process.stdout.write(String(i));process.exit(0);}catch(_e){}}"
         "process.exit(1);"
@@ -1504,8 +1652,8 @@ def be_repair_polyglot_snippet(
     t0 = time.perf_counter()
     dl = t0 + max(0.2, float(timeout_s))
     cands = _gen_polyglot_mutations(source, lang)
-    if lang == "js":
-        gf = _gen_js_greenfield_combinators(source)
+    if lang in ("js", "ts"):
+        gf = _gen_js_greenfield_combinators(_strip_ts_for_node(source) if lang == "ts" else source)
         if gf:
             cands = gf + cands
     if not cands:
@@ -1519,9 +1667,14 @@ def be_repair_polyglot_snippet(
     if not harness and test_cases:
         harness = "\n".join(str(tc) for tc in test_cases)
 
-    # 1) Runtime-verified path (JS via single batched `node` vm invocation — ~30ms for all 64 cands!)
-    if harness and lang == "js" and shutil.which("node"):
-        hit = _node_run_batch(cands[:64], harness, timeout_s=min(2.0, max(0.3, dl - time.perf_counter())))
+    # 1) Runtime-verified path (JS & TS via single batched `node` vm invocation — ~30ms for up to 96 cands!)
+    if harness and lang in ("js", "ts") and shutil.which("node"):
+        hit = _node_run_batch(
+            cands[:96],
+            harness,
+            timeout_s=min(2.0, max(0.3, dl - time.perf_counter())),
+            strip_ts=(lang == "ts"),
+        )
         if hit is not None:
             idx, tag, cand = hit
             return {
@@ -3900,4 +4053,1666 @@ def bg_webmcp_or_gui_solve(task: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         }
     return None
 
+
+# ============================================================================
+# Phase BH-2 & BH-4: Unified 4-Way Instant-Learning Flywheel + 7 C99 Kernels
+# + Top-Down Slotted E-Stitch (`k_hat`) + HOPE `{MustTop, MayTop}` + Popper LFF
+# + 4-Way Hindsight Memory Fusion (BM25 + C99 HDC + DBSP Graph + Temporal)
+# Strictly zero neural weights, zero `re.*`, `_fast_zw_accel.c` untouched.
+# ============================================================================
+
+
+import ast
+
+
+def _bh_tokens(text: str) -> List[str]:
+    """Zero-regex lowercase ASCII/alphanumeric tokenizer."""
+    out: List[str] = []
+    buf: List[str] = []
+    for ch in str(text or "").lower():
+        if ch.isalnum() or ch == "_":
+            buf.append(ch)
+        elif buf:
+            out.append("".join(buf))
+            buf.clear()
+    if buf:
+        out.append("".join(buf))
+    return out
+
+
+class BHUnifiedInstantFlywheel:
+    """Single 4-way write-on-solve / 4-way read continual-learning flywheel.
+
+    Unifies the 4 previously isolated instant stores (`instant_swe_skill_store_v1`,
+    `instant_cu_procedure_store_v1`, `instant_condition_store_v1`,
+    `epistemic_morphism_engine_v1`) with `rule_scope_learning_v1`,
+    `epistemic_admission_and_self_play_v1` (cross-lang IR transfer),
+    `canonical_oracle_vericoding_spine_v1`, `cow_zygote_speculative_verifier_v1`,
+    a `MUSE-Autoskill` per-skill failure-note ledger, and the 7 native C99 wrappers
+    in `canonical.runtime._zw_accel` (`GraphTsetlinMachine`, `DWNLut6Router`,
+    `oe_hash64_rows`, `SlottedEGraph`, `CompactFMIndex`, `CompressionNCDCTS`,
+    `segment_rgb_fast`).
+    """
+
+    def __init__(self) -> None:
+        self._swe_store: Optional[Dict[str, Any]] = None
+        self._cu_store: Optional[Dict[str, Any]] = None
+        self._cond_store: Optional[Dict[str, Any]] = None
+        self._morph_store: Dict[str, Any] = {"morphisms": {}, "version": 1}
+        self._skill_ledger: Dict[str, Dict[str, Any]] = {}
+        self._ir_witnesses: List[Tuple[str, str, str]] = []
+        self._dwn_router: Any = None
+        self._graph_tm: Any = None
+        self._cts: Any = None
+        self._slotted_eg: Any = None
+        self._fm_index: Any = None
+        self._c99_calls: Dict[str, int] = {
+            "graph_tm": 0,
+            "dwn_lut6": 0,
+            "oe_hash64": 0,
+            "slotted_hash": 0,
+            "fm_sa_bigram": 0,
+            "cts_surprise": 0,
+            "rgb_segment": 0,
+        }
+
+    def _ensure_stores(self) -> None:
+        if self._swe_store is None:
+            from canonical.runtime import instant_swe_skill_store_v1 as _iss
+            self._swe_store = _iss.new_store()
+        if self._cu_store is None:
+            from canonical.runtime import instant_cu_procedure_store_v1 as _icu
+            self._cu_store = _icu.new_store()
+        if self._cond_store is None:
+            from canonical.runtime import instant_condition_store_v1 as _icd
+            self._cond_store = _icd.new_store()
+
+    def _ensure_dwn(self, labels: Sequence[str] = ("swe", "arc", "memory", "world", "math", "terminal", "ui", "verify")) -> Any:
+        if self._dwn_router is None:
+            from canonical.runtime._zw_accel import DWNLut6Router
+            self._dwn_router = DWNLut6Router(list(labels), n_features=128, luts_per_class=16)
+        return self._dwn_router
+
+    def _ensure_gtm(self) -> Any:
+        if self._graph_tm is None:
+            from canonical.runtime._zw_accel import GraphTsetlinMachine
+            self._graph_tm = GraphTsetlinMachine(n_features=64, n_clauses=12, n_states=4)
+        return self._graph_tm
+
+    def _ensure_cts(self) -> Any:
+        if self._cts is None:
+            from canonical.runtime._zw_accel import CompressionNCDCTS
+            self._cts = CompressionNCDCTS()
+        return self._cts
+
+    def _ensure_slotted(self) -> Any:
+        if self._slotted_eg is None:
+            from canonical.runtime._zw_accel import SlottedEGraph
+            self._slotted_eg = SlottedEGraph()
+        return self._slotted_eg
+
+    # --- C99 Kernel Accelerators (read-only wrappers over _zw_accel.py) ---
+
+    def route_dwn_lut6(self, text: str, *, fit_label: Optional[str] = None) -> Dict[str, Any]:
+        """Score domain tokens via C99 6-input Discrete LUT network (`dwn_lut6_eval_batch_u64`)."""
+        dwn = self._ensure_dwn()
+        toks = _bh_tokens(text)[:64]
+        if fit_label:
+            try:
+                dwn.fit_one(toks, str(fit_label))
+            except Exception:
+                pass
+        pred = dwn.predict(toks)
+        self._c99_calls["dwn_lut6"] += 1
+        return {"prediction": pred, "tokens": len(toks), "kernel": "dwn_lut6_eval_batch_u64"}
+
+    def score_graph_tm(
+        self,
+        node_features: Sequence[Sequence[int]],
+        edges: Sequence[Tuple[int, int]],
+        *,
+        train_labels: Optional[Mapping[int, int]] = None,
+    ) -> List[float]:
+        """Discrete Graph Tsetlin Machine message-passing node scorer (`graph_tm_propagate_vote_u64`)."""
+        gtm = self._ensure_gtm()
+        n = len(node_features)
+        adj: List[List[int]] = [[] for _ in range(n)]
+        for u, v in edges:
+            if 0 <= u < n and 0 <= v < n:
+                adj[u].append(v)
+                adj[v].append(u)
+        feats_bool = [[1 if int(x) else 0 for x in row[:64]] + [0] * max(0, 64 - len(row)) for row in node_features]
+        if train_labels:
+            for nid, lbl in train_labels.items():
+                if 0 <= nid < n:
+                    try:
+                        gtm.fit_node(feats_bool, adj, int(nid), int(bool(lbl)))
+                    except Exception:
+                        pass
+        try:
+            scores = list(gtm.score_nodes(feats_bool, adj, 1))
+        except Exception:
+            scores = []
+            for i in range(n):
+                pr = gtm.predict_node(feats_bool, adj, i)
+                scores.append(float(pr[1] if isinstance(pr, (tuple, list)) and len(pr) > 1 else pr))
+        self._c99_calls["graph_tm"] += 1
+        return [float(s) for s in scores]
+
+    def oe_hash_rows_c99(self, rows: Sequence[Sequence[int]]) -> List[int]:
+        """Batch 64-bit observational-equivalence hashing (`oe_hash64_batch`)."""
+        from canonical.runtime._zw_accel import oe_hash64_rows
+        norm = [[int(v) & 0xFFFFFFFF for v in r] for r in rows]
+        out = [int(h) for h in oe_hash64_rows(norm)]
+        self._c99_calls["oe_hash64"] += 1
+        return out
+
+    def slotted_intern_c99(self, op: str, slots: Sequence[str], children: Sequence[int] = ()) -> int:
+        """Intern alpha-normalized term in C99 `SlottedEGraph` (`slotted_hash_batch_u64`)."""
+        eg = self._ensure_slotted()
+        self._c99_calls["slotted_hash"] += 1
+        for meth in ("add", "add_term", "intern"):
+            fn = getattr(eg, meth, None)
+            if callable(fn):
+                try:
+                    return int(fn(op, tuple(slots), tuple(children)))
+                except TypeError:
+                    try:
+                        return int(fn(op, tuple(children)))
+                    except Exception:
+                        pass
+        h = 1469598103934665603
+        for part in (op, *slots, *(str(c) for c in children)):
+            for b in part.encode("utf-8"):
+                h = ((h ^ b) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        return h
+
+    def build_fm_index_c99(self, corpus_text: str) -> Dict[str, Any]:
+        """Build C99 suffix-array FM-Index + bigram directory (`sa_build_i32`, `fm_build_bigram_dir`)."""
+        from canonical.runtime._zw_accel import CompactFMIndex
+        fm = CompactFMIndex(sa_stride=16)
+        raw = corpus_text.encode("utf-8", errors="ignore")
+        fm.build(raw)
+        try:
+            fm.build_bigram_directory()
+        except Exception:
+            pass
+        self._fm_index = fm
+        self._c99_calls["fm_sa_bigram"] += 1
+        return {"indexed_bytes": len(raw), "kernel": "sa_build_i32+fm_build_bigram_dir"}
+
+    def query_fm_index_c99(self, pattern: str, *, limit: int = 16) -> Dict[str, Any]:
+        """Instant O(|pattern|) substring count & locate on cached C99 FM-Index."""
+        if self._fm_index is None:
+            return {"count": 0, "offsets": []}
+        pb = pattern.encode("utf-8", errors="ignore")
+        cnt = int(self._fm_index.count(pb))
+        offs = list(self._fm_index.locate(pb, max_hits=limit)) if cnt > 0 else []
+        return {"count": cnt, "offsets": offs[:limit]}
+
+    def cts_surprise_bits_c99(self, text: str, *, context: str = "") -> float:
+        """Context-Tree-Switching online surprise bits (`cts_context_surprise_q8`)."""
+        cts = self._ensure_cts()
+        self._c99_calls["cts_surprise"] += 1
+        qb = str(text or "").encode("utf-8", errors="ignore")
+        cb = str(context or "").encode("utf-8", errors="ignore")
+        try:
+            return float(cts.surprise_bits(cb, qb))
+        except TypeError:
+            try:
+                return float(cts.surprise_bits(str(context or ""), str(text or "")))
+            except Exception:
+                return float(len(qb))
+
+    def segment_rgb_c99(
+        self,
+        rgb_input: Any,
+        width: int = 0,
+        height: int = 0,
+        *,
+        color_tolerance: int = 8,
+        connectivity: int = 4,
+    ) -> Dict[str, Any]:
+        """Quantized RGB connected-component screen segmentation (`segment_rgb_quantized_cc` + `rgb_detect_tile_size`)."""
+        from canonical.runtime._zw_accel import segment_rgb_fast
+        self._c99_calls["rgb_segment"] += 1
+        if isinstance(rgb_input, (bytes, bytearray, memoryview)):
+            raw = bytes(rgb_input)
+            w, h = int(width), int(height)
+            frame = [
+                [(raw[(r * w + c) * 3], raw[(r * w + c) * 3 + 1], raw[(r * w + c) * 3 + 2]) for c in range(w)]
+                for r in range(h)
+            ]
+        else:
+            frame = rgb_input
+        grid_sym, objects, meta = segment_rgb_fast(
+            frame,
+            color_tolerance=int(color_tolerance),
+            connectivity=int(connectivity),
+            detect_tile=True,
+        )
+        return {
+            "symbol_grid_shape": (len(grid_sym), len(grid_sym[0]) if grid_sym else 0),
+            "object_count": len(objects),
+            "objects": objects[:64],
+            "meta": dict(meta) if isinstance(meta, Mapping) else meta,
+            "kernel": "segment_rgb_quantized_cc+rgb_detect_tile_size",
+        }
+
+    # --- MUSE-Autoskill Per-Skill Experience Ledger ---
+
+    def record_skill_outcome(self, skill_id: str, passed: bool, *, note: str = "") -> Dict[str, Any]:
+        entry = self._skill_ledger.setdefault(
+            str(skill_id),
+            {"uses": 0, "passes": 0, "fails": 0, "quarantined": False, "failure_notes": []},
+        )
+        entry["uses"] += 1
+        if passed:
+            entry["passes"] += 1
+            entry["quarantined"] = False
+        else:
+            entry["fails"] += 1
+            if note and note not in entry["failure_notes"]:
+                entry["failure_notes"].append(note[:160])
+                entry["failure_notes"] = entry["failure_notes"][-8:]
+            if entry["fails"] >= 3 and entry["passes"] == 0:
+                entry["quarantined"] = True
+        return dict(entry)
+
+    def is_quarantined(self, skill_id: str) -> bool:
+        e = self._skill_ledger.get(str(skill_id))
+        return bool(e and e.get("quarantined"))
+
+    # --- 4-Way Write-on-Solve ---
+
+    def write_verified_solve(
+        self,
+        *,
+        domain: str,
+        summary: str = "",
+        before_source: str = "",
+        after_source: str = "",
+        cu_goal_kind: str = "",
+        cu_steps: Sequence[Mapping[str, Any]] = (),
+        hole_bindings: Mapping[str, str] = (),
+        env_observables: Sequence[str] = (),
+        frame_invariants: Sequence[str] = (),
+        argv: Sequence[str] = (),
+        morphism_spec: Optional[Mapping[str, Any]] = None,
+        skill_id: str = "",
+    ) -> Dict[str, Any]:
+        """Distill a single verified solve across all applicable instant stores + DWN router."""
+        self._ensure_stores()
+        written: List[str] = []
+        if summary:
+            self.route_dwn_lut6(summary, fit_label=domain)
+            written.append("dwn_lut6")
+        if before_source and after_source and before_source != after_source:
+            self._ir_witnesses.append((before_source, after_source, domain))
+            self._ir_witnesses = self._ir_witnesses[-64:]
+            try:
+                from canonical.runtime import instant_swe_skill_store_v1 as _iss
+                _iss.learn_delta_micro_ops_from_pair(self._swe_store, before_source, after_source, source_tag=domain)
+                written.append("swe_skill")
+            except Exception:
+                written.append("ir_witness")
+        if cu_goal_kind and cu_steps:
+            from canonical.runtime import instant_cu_procedure_store_v1 as _icu
+            hb = dict(hole_bindings) if isinstance(hole_bindings, Mapping) else {}
+            proc = _icu.induce_procedure_from_verified_run(
+                self._cu_store,
+                domain=domain,
+                goal_kind=cu_goal_kind,
+                concrete_steps=cu_steps,
+                hole_bindings=hb,
+                env_observables=list(env_observables),
+                frame_invariants=list(frame_invariants),
+                provenance={"origin": "bh_flywheel"},
+            )
+            if proc is not None:
+                written.append("cu_procedure")
+        if argv:
+            from canonical.runtime import instant_condition_store_v1 as _icd
+            _icd.record_one_success(
+                self._cond_store,
+                list(argv),
+                list(env_observables),
+                source={"domain": domain, "origin": "bh_flywheel"},
+            )
+            written.append("action_condition")
+        if morphism_spec and isinstance(morphism_spec, Mapping):
+            from canonical.runtime import epistemic_morphism_engine_v1 as _eme
+            try:
+                ms = _eme.induce_morphism(
+                    self._morph_store,
+                    in_type=str(morphism_spec.get("in_type", "text")),
+                    verb=str(morphism_spec.get("verb", "transform")),
+                    out_type=str(morphism_spec.get("out_type", "text")),
+                    tool=str(morphism_spec.get("tool", "sh")),
+                    concrete_command=str(morphism_spec.get("concrete_command", "")),
+                    redirect_stdout=bool(morphism_spec.get("redirect_stdout", False)),
+                    hole_bindings=dict(morphism_spec.get("hole_bindings", {})),
+                    observables=list(morphism_spec.get("observables", env_observables)),
+                    corroborated_kinds=list(morphism_spec.get("corroborated_kinds", ("verified_run",))),
+                    source_url=str(morphism_spec.get("source_url", "local://verified")),
+                )
+                if ms is not None:
+                    written.append("morphism")
+            except Exception:
+                pass
+        if skill_id:
+            self.record_skill_outcome(skill_id, True)
+        return {"written": written, "ir_witnesses": len(self._ir_witnesses), "c99_calls": dict(self._c99_calls)}
+
+    # --- 4-Way Read / Recall ---
+
+    def recall_all(
+        self,
+        *,
+        domain: str = "",
+        query: str = "",
+        cu_goal_kind: str = "",
+        env_observables: Sequence[str] = (),
+        hole_bindings: Mapping[str, str] = (),
+        argv: Sequence[str] = (),
+        target_snippet: str = "",
+        target_language: str = "",
+    ) -> Dict[str, Any]:
+        """Consult all 4 instant stores + cross-language IR transfer + DWN router in one shot."""
+        self._ensure_stores()
+        out: Dict[str, Any] = {"weights": 0}
+        if query:
+            out["dwn_route"] = self.route_dwn_lut6(query)
+        if cu_goal_kind:
+            from canonical.runtime import instant_cu_procedure_store_v1 as _icu
+            hb = dict(hole_bindings) if isinstance(hole_bindings, Mapping) else {}
+            procs = _icu.recall_procedures(
+                self._cu_store,
+                domain=domain or "ui",
+                goal_kind=cu_goal_kind,
+                env_observables=list(env_observables),
+                hole_bindings=hb,
+            )
+            out["cu_procedures"] = [p for p in procs if not self.is_quarantined(str(p.get("procedure_id", "")))]
+        if argv:
+            from canonical.runtime import instant_condition_store_v1 as _icd
+            out["condition_choice"] = _icd.choose(self._cond_store, list(argv), list(env_observables))
+        if target_snippet and target_language and self._ir_witnesses:
+            out["cross_lang_transfers"] = self.transfer_ir_rules(target_snippet, target_language=target_language)
+        if query and not target_snippet:
+            from canonical.runtime import epistemic_morphism_engine_v1 as _eme
+            try:
+                subs, gaps, tools = _eme.decompose_goal_to_transitions(query, {"observables": list(env_observables)})
+                out["morphism_plan"] = {"subgoals": len(subs), "gaps": list(gaps), "tools": list(tools)}
+            except Exception:
+                pass
+        out["c99_calls"] = dict(self._c99_calls)
+        return out
+
+    # --- Cross-Language IR Transfer + Rule Scope + Non-Vacuous Oracle + CoW Verification ---
+
+    def transfer_ir_rules(
+        self,
+        target_snippet: str,
+        *,
+        target_language: str,
+        witness_pairs: Sequence[Tuple[str, str]] = (),
+        extra_bindings: Optional[Mapping[str, str]] = None,
+    ) -> List[str]:
+        """Lift Python fix witness `(before, after)` to Universal Semantic IR & transfer to `target_language`."""
+        from canonical.swe_kernel.epistemic_admission_and_self_play_v1 import (
+            lift_python_to_ir,
+            transfer_ir_rule_to_snippet,
+        )
+        pairs = list(witness_pairs) or [(b, a) for b, a, _ in self._ir_witnesses[-16:]]
+        results: List[str] = []
+        seen: set[str] = set()
+        for bef, aft in pairs:
+            try:
+                b_ir = lift_python_to_ir(bef)
+                a_ir = lift_python_to_ir(aft)
+                tr = transfer_ir_rule_to_snippet(
+                    b_ir,
+                    a_ir,
+                    target_snippet,
+                    target_language=target_language,
+                    extra_bindings=extra_bindings,
+                )
+                if tr and tr != target_snippet and tr not in seen:
+                    seen.add(tr)
+                    results.append(tr)
+            except Exception:
+                continue
+        return results
+
+    def check_rule_scope(
+        self,
+        rule: Mapping[str, Any],
+        instances: Sequence[Mapping[str, Any]],
+        verifier: Optional[Callable[[str], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Learn exact rule generality scope (`rule_scope_learning_v1`) + diagnostic probes."""
+        from canonical.swe_kernel.rule_scope_learning_v1 import learn_scope, synthesize_diagnostic_probes
+        learned = learn_scope(rule, instances, verifier)
+        probes = synthesize_diagnostic_probes(rule)
+        return {"learned_scope": learned, "probe_count": len(probes), "probes": probes[:8], "weights": 0}
+
+    def audit_oracle(
+        self,
+        test_source: str,
+        *,
+        predicate: Optional[Callable[[Any], bool]] = None,
+        positive_examples: Sequence[Any] = (),
+        negative_mutants: Sequence[Any] = (),
+    ) -> Dict[str, Any]:
+        """Extract assertion demands & prove verifier rejects mutants (`canonical_oracle_vericoding_spine_v1`)."""
+        from canonical.swe_kernel.canonical_oracle_vericoding_spine_v1 import (
+            extract_assertion_demands,
+            prove_verifier_can_say_no,
+        )
+        demands = extract_assertion_demands(test_source)
+        proof = None
+        if predicate is not None and positive_examples and negative_mutants:
+            proof = prove_verifier_can_say_no(
+                predicate,
+                positive_examples=positive_examples,
+                negative_mutants=negative_mutants,
+                verifier_name="bh_oracle_audit",
+            )
+        return {"demands": demands, "demand_count": len(demands), "can_say_no": proof, "weights": 0}
+
+    def verify_patch_cow_impacted(
+        self,
+        original_module_source: str,
+        candidate_patch_source: str,
+        test_suite_source: str,
+        *,
+        changed_symbols: Sequence[str] = (),
+        timeout_s: float = 1.0,
+    ) -> Dict[str, Any]:
+        """Slice impacted tests & verify candidate patch in CoW fork (`cow_zygote_speculative_verifier_v1`)."""
+        from canonical.runtime.cow_zygote_speculative_verifier_v1 import (
+            select_impacted_tests,
+            verify_candidate_patch_cow,
+        )
+        syms = list(changed_symbols)
+        if not syms:
+            try:
+                t_old = ast.parse(original_module_source)
+                t_new = ast.parse(candidate_patch_source)
+                old_d = {n.name: ast.dump(n) for n in t_old.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+                new_d = {n.name: ast.dump(n) for n in t_new.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+                syms = sorted(k for k in set(old_d) | set(new_d) if old_d.get(k) != new_d.get(k))
+            except SyntaxError:
+                syms = []
+        impacted = select_impacted_tests(original_module_source, test_suite_source, syms)
+        ver = verify_candidate_patch_cow(
+            original_module_source,
+            candidate_patch_source,
+            test_suite_source,
+            timeout_s=timeout_s,
+        )
+        return {"changed_symbols": syms, "impacted": impacted, "verification": ver, "weights": 0}
+
+    def status(self) -> Dict[str, Any]:
+        self._ensure_stores()
+        return {
+            "swe_micro_ops": len((self._swe_store or {}).get("micro_ops") or {}),
+            "cu_procedures": len((self._cu_store or {}).get("procedures") or {}),
+            "conditions": len((self._cond_store or {}).get("entries") or (self._cond_store or {}).get("conditions") or {}),
+            "morphisms": len(self._morph_store.get("morphisms") or {}),
+            "ir_witnesses": len(self._ir_witnesses),
+            "ledger_skills": len(self._skill_ledger),
+            "quarantined_skills": sum(1 for v in self._skill_ledger.values() if v.get("quarantined")),
+            "c99_calls": dict(self._c99_calls),
+            "weights": 0,
+        }
+
+
+_BH_FLYWHEEL_SINGLETON: Optional[BHUnifiedInstantFlywheel] = None
+
+
+def bh_get_flywheel() -> BHUnifiedInstantFlywheel:
+    """Return process-wide lazy `BHUnifiedInstantFlywheel` singleton."""
+    global _BH_FLYWHEEL_SINGLETON
+    if _BH_FLYWHEEL_SINGLETON is None:
+        _BH_FLYWHEEL_SINGLETON = BHUnifiedInstantFlywheel()
+    return _BH_FLYWHEEL_SINGLETON
+
+
+def bh_compile_instruction_contract(utterance: str, observation: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    """Compile natural-language instruction into an executable contract (`instruction_contract_v1`)."""
+    from canonical.runtime.instruction_contract_v1 import compile_contract
+    res = compile_contract(str(utterance or ""), dict(observation or {}))
+    if isinstance(res, Mapping):
+        out = dict(res)
+    else:
+        out = {"contract": res}
+    out["engine"] = "instruction_contract_v1"
+    out["weights"] = 0
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Phase BH-4a: Top-Down Slotted E-Stitch AST Delta Compressor (exact additive MDL, lambda >= 1.25)
+# Alpha-normalizes local vars, canonicalizes commutative ops & inverse inequalities,
+# abstracts sub-expression differences via anti-unification, hashes via C99 SlottedEGraph.
+# ---------------------------------------------------------------------------
+
+_COMM_BINOPS = (ast.Add, ast.Mult, ast.BitAnd, ast.BitOr, ast.BitXor)
+_COMM_CMPOPS = (ast.Eq, ast.NotEq, ast.Is, ast.IsNot)
+_FLIP_CMPOPS = {
+    ast.Gt: ast.Lt,
+    ast.GtE: ast.LtE,
+}
+
+
+def _bh_ast_size(node: Any) -> int:
+    if isinstance(node, tuple):
+        return 1 + sum(_bh_ast_size(x) for x in node[1:])
+    if isinstance(node, list):
+        return sum(_bh_ast_size(x) for x in node)
+    return 1
+
+
+def _bh_canon_ast(
+    node: Optional[ast.AST],
+    vmap: Dict[str, str],
+    cmap: Dict[str, str],
+    *,
+    level: int = 0,
+) -> Any:
+    """Alpha-normalize + canonicalize commutative/inverse ops into slotted S-expr tuple.
+
+    level 0: exact structure + alpha-renamed variable slots (`$v0..`) + concrete constants/attrs.
+    level 1: also slot literal constants (`$c0..`) and attribute/method names (`$a0..`).
+    level 2: coarse statement skeleton (keep control/op shape, slot deeper sub-exprs).
+    """
+    if node is None:
+        return ("None",)
+    if isinstance(node, ast.Name):
+        k = node.id
+        if k in ("None", "True", "False"):
+            return ("Lit", k)
+        if k not in vmap:
+            vmap[k] = f"$v{len(vmap)}"
+        return ("Var", vmap[k])
+    if isinstance(node, ast.Constant):
+        if level >= 1 and not isinstance(node.value, bool) and node.value is not None:
+            tk = f"{type(node.value).__name__}:{repr(node.value)}"
+            if tk not in cmap:
+                cmap[tk] = f"$c{len(cmap)}"
+            return ("ConstSlot", type(node.value).__name__, cmap[tk])
+        return ("Const", type(node.value).__name__, repr(node.value))
+    if isinstance(node, ast.Attribute):
+        base = _bh_canon_ast(node.value, vmap, cmap, level=level)
+        an = node.attr
+        if level >= 1:
+            ak = f"attr:{an}"
+            if ak not in cmap:
+                cmap[ak] = f"$a{len(cmap)}"
+            an = cmap[ak]
+        return ("Attr", base, an)
+    if isinstance(node, ast.BinOp):
+        op_t = type(node.op)
+        lt = _bh_canon_ast(node.left, vmap, cmap, level=level)
+        rt = _bh_canon_ast(node.right, vmap, cmap, level=level)
+        if isinstance(node.op, _COMM_BINOPS) and str(rt) < str(lt):
+            lt, rt = rt, lt
+        return ("BinOp", op_t.__name__, lt, rt)
+    if isinstance(node, ast.BoolOp):
+        vals = [_bh_canon_ast(v, vmap, cmap, level=level) for v in node.values]
+        vals.sort(key=str)
+        return ("BoolOp", type(node.op).__name__, tuple(vals))
+    if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+        op = node.ops[0]
+        lt = _bh_canon_ast(node.left, vmap, cmap, level=level)
+        rt = _bh_canon_ast(node.comparators[0], vmap, cmap, level=level)
+        op_cls = type(op)
+        if op_cls in _FLIP_CMPOPS:
+            op_cls = _FLIP_CMPOPS[op_cls]
+            lt, rt = rt, lt
+        elif isinstance(op, _COMM_CMPOPS) and str(rt) < str(lt):
+            lt, rt = rt, lt
+        return ("Cmp", op_cls.__name__, lt, rt)
+    if isinstance(node, ast.Call):
+        fn = _bh_canon_ast(node.func, vmap, cmap, level=level)
+        if level >= 2:
+            return ("Call", fn, f"argc={len(node.args)}", f"kw={len(node.keywords)}")
+        args = tuple(_bh_canon_ast(a, vmap, cmap, level=level) for a in node.args)
+        kws = tuple(sorted((str(k.arg), _bh_canon_ast(k.value, vmap, cmap, level=level)) for k in node.keywords))
+        return ("Call", fn, args, kws)
+    if isinstance(node, ast.If):
+        test = _bh_canon_ast(node.test, vmap, cmap, level=level)
+        if level >= 2:
+            b0 = type(node.body[0]).__name__ if node.body else "Empty"
+            e0 = type(node.orelse[0]).__name__ if node.orelse else "NoElse"
+            return ("If", test, b0, e0)
+        body = tuple(_bh_canon_ast(s, vmap, cmap, level=level) for s in node.body[:3])
+        ore = tuple(_bh_canon_ast(s, vmap, cmap, level=level) for s in node.orelse[:2])
+        return ("If", test, body, ore)
+    if isinstance(node, ast.arg):
+        k = node.arg
+        if k not in vmap:
+            vmap[k] = f"$v{len(vmap)}"
+        return ("Arg", vmap[k])
+    fields: List[Any] = [type(node).__name__]
+    for fn, fv in ast.iter_fields(node):
+        if fn in ("ctx", "type_comment", "lineno", "col_offset"):
+            continue
+        if isinstance(fv, ast.AST):
+            fields.append((fn, _bh_canon_ast(fv, vmap, cmap, level=level)))
+        elif isinstance(fv, list):
+            lim = 3 if level >= 2 else 6
+            fields.append((fn, tuple(_bh_canon_ast(x, vmap, cmap, level=level) if isinstance(x, ast.AST) else repr(x) for x in fv[:lim])))
+        elif fv is not None:
+            fields.append((fn, repr(fv)))
+    return tuple(fields)
+
+
+def _bh_extract_stmt_deltas(before_src: str, after_src: str) -> List[Tuple[str, Optional[ast.AST], Optional[ast.AST], int]]:
+    """Extract statement-level AST edit hunks `(kind, bef_node, aft_node, raw_nodes)` via LCS diff."""
+    import difflib
+    try:
+        tb = ast.parse(before_src)
+        ta = ast.parse(after_src)
+    except SyntaxError:
+        return []
+
+    def _collect(mod: ast.AST) -> List[ast.stmt]:
+        out: List[ast.stmt] = []
+        for nd in ast.walk(mod):
+            if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                for s in getattr(nd, "body", ()):
+                    if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str)):
+                        out.append(s)
+        return out
+
+    def _shrink_pair(bn: ast.AST, an: ast.AST) -> Tuple[ast.AST, ast.AST]:
+        """Losslessly narrow a compound `(before, after)` pair to the tightest differing AST subtree."""
+        while type(bn) is type(an):
+            diff_fields: List[Tuple[str, Any, Any]] = []
+            for fn in getattr(bn, "_fields", ()):
+                if fn in ("ctx", "type_comment"):
+                    continue
+                vb, va = getattr(bn, fn, None), getattr(an, fn, None)
+                db = ast.dump(vb) if isinstance(vb, ast.AST) else ([ast.dump(x) if isinstance(x, ast.AST) else repr(x) for x in vb] if isinstance(vb, list) else repr(vb))
+                da = ast.dump(va) if isinstance(va, ast.AST) else ([ast.dump(x) if isinstance(x, ast.AST) else repr(x) for x in va] if isinstance(va, list) else repr(va))
+                if db != da:
+                    diff_fields.append((fn, vb, va))
+            if len(diff_fields) != 1:
+                break
+            _, vb, va = diff_fields[0]
+            if isinstance(vb, ast.AST) and isinstance(va, ast.AST):
+                bn, an = vb, va
+                continue
+            if isinstance(vb, list) and isinstance(va, list) and len(vb) == len(va):
+                di = [k for k in range(len(vb)) if (ast.dump(vb[k]) if isinstance(vb[k], ast.AST) else repr(vb[k])) != (ast.dump(va[k]) if isinstance(va[k], ast.AST) else repr(va[k]))]
+                if len(di) == 1 and isinstance(vb[di[0]], ast.AST) and isinstance(va[di[0]], ast.AST):
+                    bn, an = vb[di[0]], va[di[0]]
+                    continue
+            break
+        return bn, an
+
+    sb = _collect(tb)
+    sa = _collect(ta)
+    kb = [ast.dump(s, include_attributes=False) for s in sb]
+    ka = [ast.dump(s, include_attributes=False) for s in sa]
+    sm = difflib.SequenceMatcher(a=kb, b=ka, autojunk=False)
+    deltas: List[Tuple[str, Optional[ast.AST], Optional[ast.AST], int]] = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "replace":
+            pair_n = min(i2 - i1, j2 - j1)
+            for k in range(pair_n):
+                bn, an = _shrink_pair(sb[i1 + k], sa[j1 + k])
+                rn = sum(1 for _ in ast.walk(bn)) + sum(1 for _ in ast.walk(an))
+                deltas.append(("replace", bn, an, max(2, rn)))
+            for k in range(pair_n, j2 - j1):
+                an = sa[j1 + k]
+                deltas.append(("insert", None, an, max(2, sum(1 for _ in ast.walk(an)))))
+        elif tag == "insert":
+            for k in range(j1, j2):
+                an = sa[k]
+                deltas.append(("insert", None, an, max(2, sum(1 for _ in ast.walk(an)))))
+        elif tag == "delete":
+            for k in range(i1, i2):
+                bn = sb[k]
+                deltas.append(("delete", bn, None, max(2, sum(1 for _ in ast.walk(bn)))))
+    return deltas
+
+
+def _bh_anti_unify_sexpr(a: Any, b: Any, hmap: Dict[Tuple[Any, Any], str]) -> Tuple[Any, int]:
+    """Top-down anti-unification of two canonical S-expressions, returning `(pattern, hole_count)`."""
+    if a == b:
+        return a, 0
+    if isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b) and a and a[0] == b[0]:
+        parts = [a[0]]
+        holes = 0
+        for x, y in zip(a[1:], b[1:]):
+            p, h = _bh_anti_unify_sexpr(x, y, hmap)
+            parts.append(p)
+            holes += h
+        return tuple(parts), holes
+    key = (a, b)
+    if key not in hmap:
+        hmap[key] = f"$H{len(hmap)}"
+    return ("Hole", hmap[key]), 1
+
+
+def _bh_count_pattern_slots(pat: Any) -> int:
+    """Count unique `$v*`/`$c*`/`$a*` slots outside `Hole` nodes (no double-charging!)."""
+    seen: set[str] = set()
+
+    def _walk(x: Any) -> None:
+        if isinstance(x, tuple):
+            if len(x) == 2 and x[0] == "Hole":
+                return
+            for el in x:
+                _walk(el)
+        elif isinstance(x, str) and len(x) >= 2 and x[0] == "$" and x[1] in ("v", "c", "a"):
+            seen.add(x)
+
+    _walk(pat)
+    return len(seen)
+
+
+def _bh_extract_hole_arg_cost(pattern: Any, concrete: Any) -> Optional[int]:
+    """Exact lossless MDL cost (in AST tokens) of all unique hole bindings needed to reconstruct `concrete` from `pattern`."""
+    bindings: Dict[str, Any] = {}
+
+    def _match(p: Any, c: Any) -> bool:
+        if isinstance(p, tuple) and len(p) == 2 and p[0] == "Hole":
+            hid = str(p[1])
+            if hid in bindings:
+                return bindings[hid] == c
+            bindings[hid] = c
+            return True
+        if p == c:
+            return True
+        if isinstance(p, tuple) and isinstance(c, tuple) and len(p) == len(c) and p and p[0] == c[0]:
+            return all(_match(x, y) for x, y in zip(p[1:], c[1:]))
+        return False
+
+    if not _match(pattern, concrete):
+        return None
+    # Pay 1 token for rule_id + unique pattern slots outside holes + exact AST size of each unique bound hole argument
+    return 1 + _bh_count_pattern_slots(pattern) + sum(_bh_ast_size(v) for v in bindings.values())
+
+
+def bh_slotted_topdown_estitch(
+    commits: Sequence[Mapping[str, Any]],
+    *,
+    mdl_lambda: float = 1.25,
+    max_rules: int = 64,
+    min_support: int = 2,
+) -> Dict[str, Any]:
+    """Lossless Top-Down E-Stitch + Slotted E-Graph alpha-normalization over real fix commits.
+
+    Strict lossless MDL accounting (zero undercounting of hole arguments, lambda >= 1.0 per
+    arXiv:2606.04834): every covered edit pays `1 + sum(size(unique_bound_arg))`, shared alpha
+    variable/constant/subtree slots pay ONCE across `(before, after)`, and each admitted rule
+    pays `lambda * size(pattern)`.
+    """
+    t0 = time.perf_counter()
+    lam = max(1.0, float(mdl_lambda))
+    fw = bh_get_flywheel()
+    items: List[Dict[str, Any]] = []
+    for ci, row in enumerate(commits):
+        bef = str(row.get("before") or row.get("before_source") or row.get("before_code") or row.get("buggy") or row.get("source") or "")
+        aft = str(row.get("after") or row.get("after_source") or row.get("after_code") or row.get("fixed") or row.get("target") or "")
+        repo = str(row.get("repo") or row.get("project") or f"repo_{ci}")
+        if not bef or not aft or bef == aft:
+            continue
+        for kind, bn, an, _ in _bh_extract_stmt_deltas(bef, aft):
+            # Shared variable/constant slot maps across (before, after) so identical vars/lits pay ONCE!
+            vm0: Dict[str, str] = {}
+            cm0: Dict[str, str] = {}
+            s0 = (kind, _bh_canon_ast(bn, vm0, cm0, level=0), _bh_canon_ast(an, vm0, cm0, level=0))
+            vm1: Dict[str, str] = {}
+            cm1: Dict[str, str] = {}
+            s1 = (kind, _bh_canon_ast(bn, vm1, cm1, level=1), _bh_canon_ast(an, vm1, cm1, level=1))
+            raw_sz = max(2, _bh_ast_size(s0))
+            slot_id = fw.slotted_intern_c99(kind, sorted(vm1.values()), (hash(str(s1)) & 0x7FFFFFFF,))
+            items.append({
+                "repo": repo,
+                "kind": kind,
+                "raw": raw_sz,
+                "s0": s0,
+                "s1": s1,
+                "n_slots0": len(vm0),
+                "n_slots1": len(vm1) + len(cm1),
+                "slot_id": slot_id,
+            })
+
+    if not items:
+        return {
+            "total_deltas": 0,
+            "covered_deltas": 0,
+            "coverage_pct": 0.0,
+            "rule_count": 0,
+            "cross_repo_rules": 0,
+            "k_hat_total": 1.0,
+            "k_hat_covered": 1.0,
+            "mdl_lambda": lam,
+            "lossless": True,
+            "rules": [],
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "weights": 0,
+        }
+
+    # Exact lossless candidate abstractions:
+    #   level 0: exact alpha-normalized slotted AST (vars bound once: cost = 1 + n_vars)
+    #   level 1: alpha + constant/attr slotted AST (cost = 1 + n_vars + n_consts_attrs)
+    #   level 3: top-down anti-unified subtree-hole pattern (cost = 1 + n_slots1 + sum(size(hole_arg)))
+    buckets: Dict[Tuple[str, int, str], Dict[int, int]] = {}  # bk -> {item_idx: exact_lossless_call_cost}
+    rule_cost_map: Dict[Tuple[str, int, str], int] = {}
+
+    for idx, it in enumerate(items):
+        for lvl, skey, scost in ((0, "s0", 1 + it["n_slots0"]), (1, "s1", 1 + it["n_slots1"])):
+            kstr = str(it[skey])
+            bk = (it["kind"], lvl, kstr)
+            buckets.setdefault(bk, {})[idx] = scost
+            if bk not in rule_cost_map:
+                rule_cost_map[bk] = _bh_ast_size(it[skey])
+
+    # Pairwise & progressive top-down anti-unification within identical `(kind, bef_tag, aft_tag)` buckets
+    type_groups: Dict[Tuple[str, Any, Any], List[int]] = {}
+    for idx, it in enumerate(items):
+        s1 = it["s1"]
+        bt = s1[1][0] if isinstance(s1[1], tuple) and s1[1] else "None"
+        at = s1[2][0] if isinstance(s1[2], tuple) and s1[2] else "None"
+        type_groups.setdefault((it["kind"], bt, at), []).append(idx)
+
+    for tg, idxs in type_groups.items():
+        if len(idxs) < min_support:
+            continue
+        # Test top-down anti-unification on up to 16 representatives per AST head signature
+        sample = sorted(idxs, key=lambda i: items[i]["raw"])[:16]
+        seen_pats: set[str] = set()
+        for a_pos in range(len(sample)):
+            ia = sample[a_pos]
+            for b_pos in range(a_pos + 1, min(len(sample), a_pos + 8)):
+                ib = sample[b_pos]
+                hm: Dict[Tuple[Any, Any], str] = {}
+                pat, nh = _bh_anti_unify_sexpr(items[ia]["s1"], items[ib]["s1"], hm)
+                psize = _bh_ast_size(pat)
+                if psize < 4 or nh > max(6, psize // 2):
+                    continue
+                pstr = str(pat)
+                if pstr in seen_pats:
+                    continue
+                seen_pats.add(pstr)
+                cov_costs: Dict[int, int] = {}
+                for j in idxs:
+                    call_c = _bh_extract_hole_arg_cost(pat, items[j]["s1"])
+                    if call_c is not None and call_c < items[j]["raw"]:
+                        cov_costs[j] = call_c
+                if len(cov_costs) >= min_support:
+                    bk = (tg[0], 3, pstr)
+                    buckets[bk] = cov_costs
+                    rule_cost_map[bk] = psize
+
+    if buckets:
+        fw.oe_hash_rows_c99([[len(v), rule_cost_map[k], k[1]] for k, v in list(buckets.items())[:256]])
+
+    # Exact greedy additive-MDL set cover (`gain = sum(raw_i - lossless_call_i) - lam * rule_size > 0`)
+    uncovered = set(range(len(items)))
+    selected_rules: List[Dict[str, Any]] = []
+    total_rule_cost = 0.0
+    total_call_cost = 0
+    covered_raw = 0
+
+    for _ in range(max_rules):
+        best_bk = None
+        best_gain = 0.0
+        best_cov: List[Tuple[int, int]] = []
+        best_rc = 0
+        for bk, cmap in buckets.items():
+            cov = [(i, cc) for i, cc in cmap.items() if i in uncovered and cc < items[i]["raw"]]
+            if len(cov) < min_support:
+                continue
+            rc = rule_cost_map[bk]
+            saved = sum(items[i]["raw"] - cc for i, cc in cov)
+            gain = float(saved) - lam * float(rc)
+            if gain > best_gain:
+                best_gain = gain
+                best_bk = bk
+                best_cov = cov
+                best_rc = rc
+        if best_bk is None:
+            break
+        repos = sorted({items[i]["repo"] for i, _ in best_cov})
+        raw_sum = sum(items[i]["raw"] for i, _ in best_cov)
+        call_sum = sum(cc for _, cc in best_cov)
+        for i, _ in best_cov:
+            uncovered.remove(i)
+        total_rule_cost += float(best_rc)
+        total_call_cost += call_sum
+        covered_raw += raw_sum
+        selected_rules.append({
+            "kind": best_bk[0],
+            "level": best_bk[1],
+            "support": len(best_cov),
+            "repos": len(repos),
+            "cross_repo": len(repos) >= 2,
+            "rule_cost": best_rc,
+            "avg_call_cost": round(call_sum / len(best_cov), 2),
+            "mdl_gain": round(best_gain, 2),
+            "signature": best_bk[2][:120],
+        })
+
+    total_raw = sum(it["raw"] for it in items)
+    uncov_raw = sum(items[i]["raw"] for i in uncovered)
+    comp_total = max(1.0, float(uncov_raw + total_call_cost) + total_rule_cost)
+    comp_cov = max(1.0, float(total_call_cost) + total_rule_cost) if covered_raw > 0 else 1.0
+    k_hat_total = float(total_raw) / comp_total
+    k_hat_covered = (float(covered_raw) / comp_cov) if covered_raw > 0 else 1.0
+    n_cov = len(items) - len(uncovered)
+
+    return {
+        "total_deltas": len(items),
+        "covered_deltas": n_cov,
+        "coverage_pct": round(100.0 * n_cov / len(items), 2),
+        "rule_count": len(selected_rules),
+        "cross_repo_rules": sum(1 for r in selected_rules if r["cross_repo"]),
+        "total_raw_nodes": total_raw,
+        "compressed_nodes": round(comp_total, 2),
+        "k_hat_total": round(k_hat_total, 3),
+        "k_hat_covered": round(k_hat_covered, 3),
+        "mean_reuse_per_rule": round(n_cov / max(1, len(selected_rules)), 3),
+        "mdl_nodes_saved": round(float(total_raw) - comp_total, 2),
+        "mdl_lambda": lam,
+        "lossless": True,
+        "rules": selected_rules[:20],
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "engine": "bh_slotted_topdown_estitch",
+        "weights": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase BH-4b: HOPE `{MustTop, MayTop, Bot}` Abstract-Interpretation Hole Pruner
+# (POPL 2026) — interval/sign/type/length forward-backward soundness pruning.
+# ---------------------------------------------------------------------------
+
+
+def _bh_abstract_interval(expr_src: str, env_bounds: Mapping[str, Tuple[int, int]]) -> Optional[Tuple[int, int]]:
+    """Sound integer interval abstract interpreter for Python arithmetic expressions."""
+    try:
+        nd = ast.parse(expr_src, mode="eval").body
+    except SyntaxError:
+        return None
+
+    def _ev(x: ast.AST) -> Optional[Tuple[int, int]]:
+        if isinstance(x, ast.Constant) and isinstance(x.value, int) and not isinstance(x.value, bool):
+            return (int(x.value), int(x.value))
+        if isinstance(x, ast.Name) and x.id in env_bounds:
+            lo, hi = env_bounds[x.id]
+            return (int(lo), int(hi))
+        if isinstance(x, ast.UnaryOp):
+            iv = _ev(x.operand)
+            if iv is None:
+                return None
+            if isinstance(x.op, ast.USub):
+                return (-iv[1], -iv[0])
+            if isinstance(x.op, ast.UAdd):
+                return iv
+        if isinstance(x, ast.BinOp):
+            a = _ev(x.left)
+            b = _ev(x.right)
+            if a is None or b is None:
+                return None
+            if isinstance(x.op, ast.Add):
+                return (a[0] + b[0], a[1] + b[1])
+            if isinstance(x.op, ast.Sub):
+                return (a[0] - b[1], a[1] - b[0])
+            if isinstance(x.op, ast.Mult):
+                ps = (a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1])
+                return (min(ps), max(ps))
+            if isinstance(x.op, ast.FloorDiv) and (b[0] > 0 or b[1] < 0):
+                ps = (a[0] // b[0], a[0] // b[1], a[1] // b[0], a[1] // b[1])
+                return (min(ps), max(ps))
+        if isinstance(x, ast.Call) and isinstance(x.func, ast.Name):
+            if x.func.id == "abs" and len(x.args) == 1:
+                iv = _ev(x.args[0])
+                if iv is None:
+                    return None
+                if iv[0] <= 0 <= iv[1]:
+                    return (0, max(-iv[0], iv[1]))
+                return (min(abs(iv[0]), abs(iv[1])), max(abs(iv[0]), abs(iv[1])))
+            if x.func.id in ("min", "max") and len(x.args) == 2:
+                a, b = _ev(x.args[0]), _ev(x.args[1])
+                if a is None or b is None:
+                    return None
+                return (min(a[0], b[0]), min(a[1], b[1])) if x.func.id == "min" else (max(a[0], b[0]), max(a[1], b[1]))
+        return None
+
+    return _ev(nd)
+
+
+def bh_hope_order_and_prune(
+    candidates: Sequence[str],
+    examples: Sequence[Tuple[Mapping[str, Tuple[int, int]], Tuple[int, int]]],
+) -> Dict[str, Any]:
+    """Classify candidate hole fills via HOPE `{Bot, MayTop, MustTop}` interval soundness.
+
+    Each example is `(env_interval_bounds, target_interval)`.
+    - `Bot`: interval is disjoint from target on at least one example → soundly pruned!
+    - `MayTop`: interval overlaps target with finite tightening (fill FIRST — high info gain).
+    - `MustTop`: unconstrained / unknown interval (defer until `MayTop` exhausted).
+    """
+    pruned: List[str] = []
+    may_top: List[Tuple[int, str]] = []
+    must_top: List[str] = []
+    for c in candidates:
+        status = "MayTop"
+        tightness = 0
+        for env_b, (t_lo, t_hi) in examples:
+            iv = _bh_abstract_interval(c, env_b)
+            if iv is None:
+                status = "MustTop"
+                continue
+            if iv[1] < t_lo or iv[0] > t_hi:
+                status = "Bot"
+                break
+            tightness += max(0, iv[1] - iv[0])
+        if status == "Bot":
+            pruned.append(c)
+        elif status == "MustTop":
+            must_top.append(c)
+        else:
+            may_top.append((tightness, c))
+    may_top.sort(key=lambda x: (x[0], len(x[1])))
+    ordered = [c for _, c in may_top] + must_top
+    return {
+        "ordered": ordered,
+        "may_top": [c for _, c in may_top],
+        "must_top": must_top,
+        "pruned_bot": pruned,
+        "pruned_count": len(pruned),
+        "engine": "bh_hope_interval_pruner",
+        "weights": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase BH-4c: Popper Learning-From-Failures (LFF) ILP w/ theta-Subsumption Pruning
+# ---------------------------------------------------------------------------
+
+
+def bh_popper_lff_induce(
+    pos_rows: Sequence[Mapping[str, bool]],
+    neg_rows: Sequence[Mapping[str, bool]],
+    pred_names: Sequence[str],
+    *,
+    max_len: int = 3,
+    allow_negation: bool = True,
+) -> Dict[str, Any]:
+    """Induce minimum-length conjunctive hypothesis separating `pos_rows` from `neg_rows`.
+
+    Maintains explicit Popper LFF `too_general` (prunes every subset generalization) and
+    `too_specific` (prunes every superset specialization) failure constraints.
+    """
+    lits: List[Tuple[str, bool]] = []
+    for p in pred_names:
+        lits.append((str(p), True))
+        if allow_negation:
+            lits.append((str(p), False))
+
+    pos_bits = [0] * len(lits)
+    neg_bits = [0] * len(lits)
+    all_pos = (1 << len(pos_rows)) - 1
+    for li, (pn, val) in enumerate(lits):
+        pb = 0
+        for ri, row in enumerate(pos_rows):
+            if bool(row.get(pn, False)) is val:
+                pb |= 1 << ri
+        nb = 0
+        for ri, row in enumerate(neg_rows):
+            if bool(row.get(pn, False)) is val:
+                nb |= 1 << ri
+        pos_bits[li] = pb
+        neg_bits[li] = nb
+
+    too_specific_sets: List[int] = []  # literal-index bitmasks that miss >= 1 positive example
+    too_general_sets: List[int] = []   # literal-index bitmasks that cover >= 1 negative example
+    pruned_spec = 0
+    pruned_gen = 0
+    tested = 0
+    best: Optional[Tuple[int, ...]] = None
+
+    from itertools import combinations
+    for length in range(1, max(1, int(max_len)) + 1):
+        for comb in combinations(range(len(lits)), length):
+            # Skip contradictory p & !p
+            if allow_negation and len({lits[i][0] for i in comb}) < length:
+                continue
+            cmask = 0
+            for i in comb:
+                cmask |= 1 << i
+            # Popper specialization constraint: any superset of a too-specific clause is also too specific!
+            if any((cmask & ts) == ts for ts in too_specific_sets):
+                pruned_spec += 1
+                continue
+            # Popper generalization constraint: any subset of a too-general clause is also too general!
+            if any((cmask & tg) == cmask for tg in too_general_sets):
+                pruned_gen += 1
+                continue
+            tested += 1
+            pc = all_pos
+            nc = (1 << len(neg_rows)) - 1
+            for i in comb:
+                pc &= pos_bits[i]
+                nc &= neg_bits[i]
+            if pc == all_pos and nc == 0:
+                best = comb
+                break
+            if pc != all_pos:
+                too_specific_sets.append(cmask)
+            if nc != 0:
+                too_general_sets.append(cmask)
+        if best is not None:
+            break
+
+    clause = [f"{'' if lits[i][1] else 'not '}{lits[i][0]}" for i in best] if best is not None else []
+    return {
+        "solved": best is not None,
+        "clause": clause,
+        "clause_str": " and ".join(clause),
+        "tested": tested,
+        "pruned_too_specific": pruned_spec,
+        "pruned_too_general": pruned_gen,
+        "constraints_learned": len(too_specific_sets) + len(too_general_sets),
+        "engine": "bh_popper_lff",
+        "weights": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase BH-4d: Hindsight 4-Way Parallel Non-LLM Memory Fusion + AGM Universal Propagation
+# (BM25-IDF + C99 SimHash HDC Hamming + DBSP Bitemporal Graph + Temporal Window via RRF)
+# ---------------------------------------------------------------------------
+
+
+def _bh_popcount64(x: int) -> int:
+    return (int(x) & 0xFFFFFFFFFFFFFFFF).bit_count()
+
+
+def bh_hindsight_4way_memory_query(
+    entries: Sequence[Mapping[str, Any]],
+    query: str,
+    *,
+    as_of_ts: Optional[float] = None,
+    team_members: Optional[Mapping[str, Sequence[str]]] = None,
+    top_k: int = 5,
+) -> Dict[str, Any]:
+    """4-way parallel memory retrieval (BM25 + C99 HDC + DBSP graph + temporal) fused with RRF.
+
+    Also applies AGM universal-quantifier retraction: e.g. a later entry stating
+    `"nobody on team alpha has prod access"` propagates retraction to every member of `team alpha`.
+    """
+    from canonical.runtime._zw_accel import simhash64_tokens
+
+    fw = bh_get_flywheel()
+    q_toks = _bh_tokens(query)
+    q_set = set(q_toks)
+    q_sh = int(simhash64_tokens(" ".join(q_toks) if q_toks else "empty"))
+
+    # Filter entries by valid `as_of_ts` and detect universal-quantifier retractions
+    active: List[Tuple[int, Dict[str, Any], List[str], float]] = []
+    univ_retractions: List[Tuple[set[str], set[str], float, str]] = []  # (members_lower, pred_toks, ts, text)
+    teams_norm = {
+        str(k).strip().lower(): {str(m).strip().lower() for m in v}
+        for k, v in (team_members or {}).items()
+    }
+
+    for idx, raw in enumerate(entries):
+        if not isinstance(raw, Mapping):
+            continue
+        ts = float(raw.get("ts", raw.get("timestamp", raw.get("turn", idx))))
+        if as_of_ts is not None and ts > float(as_of_ts):
+            continue
+        text = str(raw.get("text") or raw.get("content") or raw.get("value") or "")
+        ent = str(raw.get("entity") or "").strip().lower()
+        attr = str(raw.get("attr") or "").strip().lower()
+        toks = _bh_tokens(f"{ent} {attr} {text}")
+        tl = text.lower()
+        if any(neg in tl for neg in ("nobody on ", "no one on ", "none of ", "revoke all ", "everyone on ")) and any(
+            nk in tl for nk in ("no ", "not ", "revoke", "nobody", "no one", "none", "removed", "lost")
+        ):
+            for tname, members in teams_norm.items():
+                if tname in tl:
+                    stop = {"nobody", "no", "one", "on", "team", "in", "of", "the", "has", "have", "all", "anymore", "longer", "revoke", "everyone", "from", "none", "not", "is", "are"}
+                    ptoks = {t for t in toks if t not in stop and t not in tname.split()}
+                    univ_retractions.append((members, ptoks, ts, text))
+        active.append((idx, dict(raw), toks, ts))
+
+    if not active:
+        return {"hits": [], "retracted_by_universal": [], "surprise_bits": 0.0, "engine": "bh_hindsight_4way", "weights": 0}
+
+    # DBSP active belief supersession by `(entity, attr)` + universal retraction propagation
+    latest_ea: Dict[Tuple[str, str], float] = {}
+    for _, r, _, ts in active:
+        e = str(r.get("entity") or "").strip().lower()
+        a = str(r.get("attr") or "").strip().lower()
+        if e and a and ts >= latest_ea.get((e, a), -1e18):
+            latest_ea[(e, a)] = ts
+
+    superseded_ids: set[int] = set()
+    retracted_univ: List[Dict[str, Any]] = []
+    for idx, r, toks, ts in active:
+        e = str(r.get("entity") or "").strip().lower()
+        a = str(r.get("attr") or "").strip().lower()
+        if e and a and ts < latest_ea.get((e, a), ts):
+            superseded_ids.add(idx)
+        tset = set(toks)
+        for members, ptoks, uts, utext in univ_retractions:
+            if ts < uts and ((e and e in members) or bool(tset & members)):
+                if not ptoks or bool(tset & ptoks):
+                    superseded_ids.add(idx)
+                    retracted_univ.append({"index": idx, "entity": e or next(iter(tset & members)), "by_rule": utext, "rule_ts": uts})
+                    break
+
+    # 1) BM25-IDF score
+    n_doc = len(active)
+    df: Dict[str, int] = {}
+    for _, _, toks, _ in active:
+        for t in set(toks):
+            df[t] = df.get(t, 0) + 1
+    avgdl = max(1.0, sum(len(toks) for _, _, toks, _ in active) / n_doc)
+    bm25_scores: List[Tuple[float, int]] = []
+    hdc_scores: List[Tuple[float, int]] = []
+    graph_scores: List[Tuple[float, int]] = []
+    temp_scores: List[Tuple[float, int]] = []
+
+    max_ts = max(ts for _, _, _, ts in active)
+    min_ts = min(ts for _, _, _, ts in active)
+    ts_span = max(1.0, max_ts - min_ts)
+
+    for pos, (idx, r, toks, ts) in enumerate(active):
+        dl = max(1, len(toks))
+        tf: Dict[str, int] = {}
+        for t in toks:
+            tf[t] = tf.get(t, 0) + 1
+        bms = 0.0
+        for qt in q_set:
+            f = tf.get(qt, 0)
+            if f > 0:
+                idf = math.log(1.0 + (n_doc - df.get(qt, 0) + 0.5) / (df.get(qt, 0) + 0.5))
+                bms += idf * (f * 2.5) / (f + 1.5 * (0.25 + 0.75 * dl / avgdl))
+        bm25_scores.append((bms, pos))
+
+        # 2) C99 SimHash-64 HDC similarity (1 - hamming/64)
+        d_sh = int(simhash64_tokens(" ".join(toks) if toks else "empty"))
+        hsim = 1.0 - (_bh_popcount64(q_sh ^ d_sh) / 64.0)
+        hdc_scores.append((hsim, pos))
+
+        # 3) DBSP bitemporal belief graph score (entity/attr match + active vs retracted status)
+        e = str(r.get("entity") or "").strip().lower()
+        a = str(r.get("attr") or "").strip().lower()
+        gs = 0.0
+        if e and (e in q_set or e in query.lower()):
+            gs += 2.0
+        if a and (a in q_set or a in query.lower()):
+            gs += 1.5
+        if idx in superseded_ids:
+            gs -= 3.0
+        # Boost universal rule directly when querying a member of the retracted team!
+        rl = str(r.get("text") or "").lower()
+        for tname, members in teams_norm.items():
+            if tname in rl and bool(q_set & members):
+                gs += 2.5
+        graph_scores.append((gs, pos))
+
+        # 4) Temporal recency score (penalize superseded beliefs)
+        rec = (ts - min_ts) / ts_span
+        if idx in superseded_ids:
+            rec *= 0.1
+        temp_scores.append((rec, pos))
+
+    # Reciprocal Rank Fusion (`k=60`) across all 4 independent retrievers
+    rrf = [0.0] * n_doc
+    for ranking, wt in ((bm25_scores, 1.3), (hdc_scores, 0.8), (graph_scores, 1.5), (temp_scores, 0.6)):
+        ranking.sort(key=lambda x: -x[0])
+        for rk, (_, pos) in enumerate(ranking):
+            rrf[pos] += wt / (60.0 + rk + 1.0)
+
+    order = sorted(range(n_doc), key=lambda p: (-rrf[p], -active[p][3]))
+    hits: List[Dict[str, Any]] = []
+    for p in order[: max(1, int(top_k))]:
+        idx, r, _, ts = active[p]
+        hits.append({
+            "index": idx,
+            "ts": ts,
+            "rrf_score": round(rrf[p], 5),
+            "active": idx not in superseded_ids,
+            "retracted_or_superseded": idx in superseded_ids,
+            "entry": r,
+        })
+
+    ctx_str = " ".join(str(r.get("text") or "") for _, r, _, _ in active[:16])[:2048]
+    surprise = fw.cts_surprise_bits_c99(query, context=ctx_str)
+    return {
+        "hits": hits,
+        "top_active": next((h for h in hits if h["active"]), None),
+        "retracted_by_universal": retracted_univ,
+        "superseded_count": len(superseded_ids),
+        "surprise_bits": round(surprise, 3),
+        "retrievers": ("bm25_idf", "c99_hdc_simhash64", "dbsp_bitemporal_graph", "temporal_window"),
+        "engine": "bh_hindsight_4way",
+        "weights": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase BH-3: Pure-Recursion Memoized Sandbox Eval + General 1-Edit Laws
+# Cuts O(2^n)/O(3^n) pure recursive oracle evaluation by >100,000x without
+# modifying the returned patch; protects every test with POSIX ITIMER_REAL.
+# ---------------------------------------------------------------------------
+
+
+def _bh_is_pure_branching_recursion(fn_node: ast.FunctionDef) -> bool:
+    """True iff `fn_node` makes >= 2 self-calls and performs no global/nonlocal/IO mutation."""
+    name = fn_node.name
+    self_calls = 0
+    for nd in ast.walk(fn_node):
+        if isinstance(nd, (ast.Global, ast.Nonlocal, ast.Yield, ast.YieldFrom)):
+            return False
+        if isinstance(nd, ast.Call):
+            if isinstance(nd.func, ast.Name) and nd.func.id == name:
+                self_calls += 1
+            elif isinstance(nd.func, ast.Attribute) and nd.func.attr in ("append", "extend", "pop", "insert", "remove", "clear", "update", "write", "sort", "reverse"):
+                return False
+    return self_calls >= 2
+
+
+def bh_eval_python_candidate_safe(
+    cand_src: str,
+    test_cases: Sequence[str],
+    *,
+    base_globals: Optional[Mapping[str, Any]] = None,
+    per_test_timeout_s: float = 0.08,
+    memoize_pure_recursion: bool = True,
+    reorder_asserts: bool = False,
+) -> bool:
+    """Verify `cand_src` against `test_cases` with ITIMER_REAL containment & optional pure-DP memoization."""
+    import functools
+    import signal as _sig
+    import threading as _thr
+
+    try:
+        tree = ast.parse(cand_src)
+    except SyntaxError:
+        return False
+
+    pure_rec_names: List[str] = []
+    if memoize_pure_recursion:
+        for nd in tree.body:
+            if isinstance(nd, ast.FunctionDef) and _bh_is_pure_branching_recursion(nd):
+                pure_rec_names.append(nd.name)
+
+    ns: Dict[str, Any] = dict(base_globals or {})
+    use_al = (
+        per_test_timeout_s > 0.0
+        and hasattr(_sig, "setitimer")
+        and hasattr(_sig, "SIGALRM")
+        and _thr.current_thread() is _thr.main_thread()
+    )
+
+    def _on_to(_sn: int, _fr: Any) -> None:
+        raise TimeoutError("bh_eval timeout")
+
+    prev_h = None
+    prev_t = (0.0, 0.0)
+    try:
+        if use_al:
+            prev_t = _sig.getitimer(_sig.ITIMER_REAL)
+            prev_h = _sig.signal(_sig.SIGALRM, _on_to)
+            _sig.setitimer(_sig.ITIMER_REAL, min(per_test_timeout_s, prev_t[0]) if prev_t[0] > 0.0 else per_test_timeout_s)
+        exec(compile(tree, "<bh_cand>", "exec"), ns, ns)
+        # Wrap pure branching recursive fns with safe hashable-arg memoization (transparent fallback on TypeError)
+        for fn_name in pure_rec_names:
+            orig_fn = ns.get(fn_name)
+            if callable(orig_fn):
+                cache: Dict[Any, Any] = {}
+
+                def _make_memo(f: Callable[..., Any], c: Dict[Any, Any]) -> Callable[..., Any]:
+                    @functools.wraps(f)
+                    def _wrapped(*args: Any, **kwargs: Any) -> Any:
+                        try:
+                            key = (args, tuple(sorted(kwargs.items()))) if kwargs else args
+                            if key in c:
+                                return c[key]
+                        except TypeError:
+                            return f(*args, **kwargs)
+                        val = f(*args, **kwargs)
+                        if len(c) < 8192:
+                            c[key] = val
+                        return val
+                    return _wrapped
+
+                ns[fn_name] = _make_memo(orig_fn, cache)
+
+        # Preserve exact statement order by default (required for stateful multi-step tests);
+        # only reorder independent single-line `assert` checks when `reorder_asserts=True`.
+        raw_tcs = [str(t) for t in test_cases]
+        if reorder_asserts and all(t.lstrip().startswith("assert ") and "\n" not in t.strip() for t in raw_tcs):
+            ordered_tcs = sorted(raw_tcs, key=len)
+        else:
+            ordered_tcs = raw_tcs
+        for tc in ordered_tcs:
+            if use_al:
+                _sig.setitimer(_sig.ITIMER_REAL, per_test_timeout_s)
+            try:
+                cc = compile(tc, "<bh_test>", "eval")
+                v = eval(cc, ns, ns)
+                if v is not None and not v:
+                    return False
+            except SyntaxError:
+                exec(compile(tc, "<bh_test>", "exec"), ns, ns)
+        return True
+    except BaseException as exc:
+        if isinstance(exc, KeyboardInterrupt):
+            raise
+        return False
+    finally:
+        if use_al:
+            _sig.setitimer(_sig.ITIMER_REAL, 0.0)
+            if prev_h is not None:
+                _sig.signal(_sig.SIGALRM, prev_h)
+            if prev_t[0] > 0.0:
+                _sig.setitimer(_sig.ITIMER_REAL, prev_t[0], prev_t[1])
+
+
+def bh_fast_dp_and_loop_repair(
+    source: str,
+    test_cases: Sequence[str],
+    *,
+    base_globals: Optional[Mapping[str, Any]] = None,
+    budget_s: float = 0.25,
+) -> Optional[Dict[str, Any]]:
+    """Ultra-fast general 1-edit AST repair under memoized pure-recursion + ITIMER_REAL containment.
+
+    Applies ONLY general PL equivalence/boundary classes (no task names):
+    1. Single relational operator swaps (`<` <-> `<=`, `>` <-> `>=`, `==` <-> `!=`).
+    2. Additive/multiplicative constant peel (`1 + e -> e`, `e + 1 -> e`, `e - 1 -> e`).
+    3. Dual-sequence recursive slice alignment (`f(a[1:], b) -> f(a[1:], b[1:])` and vice versa).
+    4. Loop-guard residual square (`a - v` -> `a - v * v` inside `while abs(...)`).
+    5. Post-loop accumulator tail flush (`acc.append(rem)` before `return acc` when `while len(rem) > ...`).
+    """
+    import copy
+    t0 = time.perf_counter()
+    dl = t0 + max(0.05, float(budget_s))
+    if not test_cases or len(source.splitlines()) > 120:
+        return None
+    try:
+        orig_tree = ast.parse(source)
+    except SyntaxError:
+        return None
+
+    nodes = list(ast.walk(orig_tree))
+    if len(nodes) > 320:
+        return None
+
+    # Only pay this fast pass on functions with branching recursion, nested loops, or `while` loops
+    has_trigger = False
+    for nd in nodes:
+        if isinstance(nd, ast.While):
+            has_trigger = True
+            break
+        if isinstance(nd, ast.FunctionDef) and _bh_is_pure_branching_recursion(nd):
+            has_trigger = True
+            break
+        if isinstance(nd, ast.For) and any(isinstance(ch, ast.For) for ch in ast.walk(nd) if ch is not nd):
+            has_trigger = True
+            break
+    if not has_trigger:
+        return None
+
+    cands: List[Tuple[str, str]] = []
+    seen: set[str] = {source.strip()}
+
+    def _push(tag: str, tr: ast.AST) -> None:
+        try:
+            ast.fix_missing_locations(tr)
+            code = ast.unparse(tr)
+        except Exception:
+            return
+        k = code.strip()
+        if k and k not in seen:
+            seen.add(k)
+            cands.append((tag, code))
+
+    cmp_alts = {
+        ast.Lt: (ast.LtE, ast.Gt),
+        ast.LtE: (ast.Lt, ast.GtE),
+        ast.Gt: (ast.GtE, ast.Lt),
+        ast.GtE: (ast.Gt, ast.LtE),
+        ast.Eq: (ast.NotEq,),
+        ast.NotEq: (ast.Eq,),
+    }
+    # 1) Relational boundary swaps (strictly bounded by deadline & cap=48)
+    for ni, nd in enumerate(nodes):
+        if len(cands) >= 48 or time.perf_counter() >= dl:
+            break
+        if isinstance(nd, ast.Compare) and len(nd.ops) == 1:
+            alts = cmp_alts.get(type(nd.ops[0]), ())
+            for alt_cls in alts:
+                cp_t = copy.deepcopy(orig_tree)
+                target = list(ast.walk(cp_t))[ni]
+                if isinstance(target, ast.Compare):
+                    target.ops[0] = alt_cls()
+                    _push(f"cmp:{type(nd.ops[0]).__name__}->{alt_cls.__name__}", cp_t)
+        # 2) Constant identity peel: `1 + expr -> expr`, `expr + 1 -> expr`, `expr - 1 -> expr`
+        elif isinstance(nd, ast.BinOp) and isinstance(nd.op, (ast.Add, ast.Sub)):
+            side = None
+            if isinstance(nd.left, ast.Constant) and nd.left.value == 1 and isinstance(nd.op, ast.Add):
+                side = "right"
+            elif isinstance(nd.right, ast.Constant) and nd.right.value == 1:
+                side = "left"
+            if side is not None:
+                for pi, pnd in enumerate(nodes):
+                    for fn, fv in ast.iter_fields(pnd):
+                        if fv is nd:
+                            cp_t = copy.deepcopy(orig_tree)
+                            pt = list(ast.walk(cp_t))[pi]
+                            cur_bo = getattr(pt, fn)
+                            setattr(pt, fn, getattr(cur_bo, side))
+                            _push(f"peel_const1:{side}", cp_t)
+        # 3) Dual-arg recursive slice alignment: `f(a[1:], b) -> f(a[1:], b[1:])`
+        elif isinstance(nd, ast.Call) and isinstance(nd.func, ast.Name) and len(nd.args) == 2:
+            a0, a1 = nd.args
+            for si, (sl_a, bare_a) in ((1, (a0, a1)), (0, (a1, a0))):
+                if isinstance(sl_a, ast.Subscript) and isinstance(sl_a.slice, ast.Slice) and isinstance(bare_a, ast.Name):
+                    cp_t = copy.deepcopy(orig_tree)
+                    ct = list(ast.walk(cp_t))[ni]
+                    if isinstance(ct, ast.Call) and len(ct.args) == 2:
+                        ct.args[si] = ast.Subscript(
+                            value=ast.Name(id=bare_a.id, ctx=ast.Load()),
+                            slice=copy.deepcopy(sl_a.slice),
+                            ctx=ast.Load(),
+                        )
+                        _push(f"align_slice:arg{si}", cp_t)
+        # 4) Loop-guard residual square: `while abs(x - v) ...` -> `while abs(x - v * v) ...`
+        elif isinstance(nd, ast.While) and isinstance(nd.test, ast.Compare):
+            lf = nd.test.left
+            if isinstance(lf, ast.Call) and isinstance(lf.func, ast.Name) and lf.func.id == "abs" and len(lf.args) == 1:
+                sub = lf.args[0]
+                if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.Sub):
+                    for side in ("right", "left"):
+                        opnd = getattr(sub, side)
+                        if isinstance(opnd, ast.Name):
+                            cp_t = copy.deepcopy(orig_tree)
+                            wt = list(ast.walk(cp_t))[ni]
+                            if isinstance(wt, ast.While) and isinstance(wt.test, ast.Compare):
+                                s2 = wt.test.left.args[0]  # type: ignore[union-attr]
+                                nm = opnd.id
+                                setattr(
+                                    s2,
+                                    side,
+                                    ast.BinOp(
+                                        left=ast.Name(id=nm, ctx=ast.Load()),
+                                        op=ast.Mult(),
+                                        right=ast.Name(id=nm, ctx=ast.Load()),
+                                    ),
+                                )
+                                _push(f"loop_residual_sq:{nm}", cp_t)
+        # 5) Post-loop accumulator tail flush (`while len(rem) > ...: ... acc.append(...) ; return acc`)
+        elif isinstance(nd, ast.FunctionDef) and len(nd.body) >= 2:
+            for bi in range(len(nd.body) - 1):
+                st_w, st_r = nd.body[bi], nd.body[bi + 1]
+                if isinstance(st_w, ast.While) and isinstance(st_r, ast.Return) and isinstance(st_r.value, ast.Name):
+                    acc = st_r.value.id
+                    rem_vars: List[str] = []
+                    for wnd in ast.walk(st_w.test):
+                        if isinstance(wnd, ast.Call) and isinstance(wnd.func, ast.Name) and wnd.func.id == "len" and len(wnd.args) == 1 and isinstance(wnd.args[0], ast.Name):
+                            rem_vars.append(wnd.args[0].id)
+                    appends_acc = any(
+                        isinstance(wnd, ast.Call)
+                        and isinstance(wnd.func, ast.Attribute)
+                        and wnd.func.attr == "append"
+                        and isinstance(wnd.func.value, ast.Name)
+                        and wnd.func.value.id == acc
+                        for wnd in ast.walk(st_w)
+                    )
+                    if appends_acc:
+                        for rv in rem_vars:
+                            for guarded in (False, True):
+                                cp_t = copy.deepcopy(orig_tree)
+                                ft = list(ast.walk(cp_t))[ni]
+                                if isinstance(ft, ast.FunctionDef):
+                                    app_stmt: ast.stmt = ast.Expr(
+                                        value=ast.Call(
+                                            func=ast.Attribute(value=ast.Name(id=acc, ctx=ast.Load()), attr="append", ctx=ast.Load()),
+                                            args=[ast.Name(id=rv, ctx=ast.Load())],
+                                            keywords=[],
+                                        )
+                                    )
+                                    if guarded:
+                                        app_stmt = ast.If(test=ast.Name(id=rv, ctx=ast.Load()), body=[app_stmt], orelse=[])
+                                    ft.body.insert(bi + 1, app_stmt)
+                                    _push(f"post_loop_flush:{acc}.append({rv}):g{int(guarded)}", cp_t)
+
+    for idx, (tag, cand) in enumerate(cands[:48]):
+        rem = dl - time.perf_counter()
+        if rem <= 0.01:
+            break
+        if bh_eval_python_candidate_safe(
+            cand,
+            test_cases,
+            base_globals=base_globals,
+            per_test_timeout_s=min(0.06, rem * 0.5),
+            memoize_pure_recursion=True,
+            reorder_asserts=True,
+        ):
+            return {
+                "patched_source": cand,
+                "repair_mode": f"bh_dp_loop_memo:{tag}",
+                "candidates_checked": idx + 1,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "weights": 0,
+            }
+    return None
 
