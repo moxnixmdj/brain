@@ -2757,13 +2757,15 @@ class UnifiedZeroWeightCoreV1:
         for eng in raw.get("engines", []):
             if isinstance(eng, dict):
                 eid = str(eng.get("id", eng.get("engine_id", ""))).strip()
+                route = eng.get("route") if isinstance(eng.get("route"), dict) else {}
+                epath = str(eng.get("path") or eng.get("module") or route.get("carrier_path") or "").strip()
                 if eid and eid not in registry:
                     registry[eid] = {
                         "source": "engine",
-                        "path": str(eng.get("path", eng.get("module", ""))),
-                        "entrypoint": str(eng.get("entrypoint", "main")),
+                        "path": epath,
+                        "entrypoint": str(eng.get("entrypoint", "run")),
                         "invocation": "callable",
-                        "kind": "ENGINE",
+                        "kind": str(eng.get("kind", "ENGINE")),
                     }
         self.harvested_registry = registry
         return {
