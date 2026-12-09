@@ -751,6 +751,8 @@ def test_unified_core_solve_universal_pipeline() -> None:
         "rgb": [0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0],
     })
     assert r4["status"] == "perceived" and len(r4["objects"]) == 1 and r4["next_action"] == "probe_move_right"
+    r5 = core.solve_universal({"goal": "repair python bug using ast synthesis"})
+    assert r5["status"] == "routed" and r5["routed"] is not None
 
 
 

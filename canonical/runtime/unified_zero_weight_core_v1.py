@@ -2695,7 +2695,22 @@ class UnifiedZeroWeightCoreV1:
             else:
                 result.update({"status": "no_frame", "next_action": "noop"})
         else:
-            result.update({"status": "ready", "macros_available": len(self.learned_macros)})
+            goal = str(task.get("goal", task.get("prompt", ""))).strip()
+            routed: Any = None
+            if goal:
+                try:
+                    from canonical.runtime.brain_unified_model_v1 import open_model
+
+                    if not hasattr(self, "_unified_model_cache") or self._unified_model_cache is None:
+                        self._unified_model_cache = open_model()
+                    routed = self._unified_model_cache.route(goal)
+                except Exception as exc:
+                    routed = {"error": str(exc)}
+            result.update({
+                "status": "routed" if routed else "ready",
+                "routed": routed,
+                "macros_available": len(self.learned_macros),
+            })
 
         result["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
         return result
