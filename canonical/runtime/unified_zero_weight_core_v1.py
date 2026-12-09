@@ -2096,9 +2096,77 @@ class UnifiedZeroWeightCoreV1:
         if kind == "math" or "math_prose" in task:
             ans = solve_math_prose(str(task.get("math_prose", task.get("prompt", ""))))
             result.update({"status": "solved" if ans is not None else "unsolved", "answer": ans})
-        elif kind == "terminal" or "stderr" in task:
+        elif kind in ("terminal", "tb4") or "stderr" in task:
             diag = self.diagnose_cli_error_v2(str(task.get("stderr", "")))
-            result.update({"status": "diagnosed" if diag else "unknown", "diagnosis": diag})
+            next_cmd = diag.get("repair") if isinstance(diag, dict) else None
+            result.update({
+                "status": "diagnosed" if diag else "unknown",
+                "diagnosis": diag,
+                "next_command": next_cmd,
+            })
+        elif kind == "swe":
+            import difflib
+
+            src = str(task.get("source", ""))
+            test_code = str(task.get("test_code", ""))
+            patched = src
+            repair_info: Dict[str, Any] = {}
+            if src and test_code and hasattr(self, "repair_python_source"):
+                try:
+                    repair_info = self.repair_python_source(src, test_code)
+                    patched = str(repair_info.get("patched_source", src))
+                except Exception as exc:
+                    repair_info = {"status": "error", "error": str(exc)}
+            diff_str = "".join(
+                difflib.unified_diff(
+                    src.splitlines(keepends=True),
+                    patched.splitlines(keepends=True),
+                    fromfile=str(task.get("file_path", "a/target.py")),
+                    tofile=str(task.get("file_path", "b/target.py")),
+                )
+            )
+            result.update({
+                "status": repair_info.get("status", "ready"),
+                "unified_diff": diff_str,
+                "patched_source": patched,
+                "macros_available": len(self.learned_macros),
+            })
+        elif kind == "osworld":
+            instr = str(task.get("instruction", ""))
+            a11y = task.get("a11y_tree", [])
+            grounded: Optional[Dict[str, Any]] = None
+            if hasattr(self, "ground_ui_instruction"):
+                try:
+                    grounded = self.ground_ui_instruction(instr, a11y)
+                except Exception:
+                    grounded = None
+            result.update({
+                "status": "grounded" if grounded else "unmatched",
+                "action": grounded,
+            })
+        elif kind == "arc3":
+            from canonical.runtime._zw_accel import segment_rgb_fast
+
+            rgb = task.get("rgb")
+            frame = task.get("frame")
+            w = int(task.get("width", 0))
+            h = int(task.get("height", 0))
+            if frame is None and rgb is not None and w > 0 and h > 0:
+                frame = [
+                    [tuple(rgb[(r * w + c) * 3 : (r * w + c) * 3 + 3]) for c in range(w)]
+                    for r in range(h)
+                ]
+            if frame is not None:
+                seg = segment_rgb_fast(frame)
+                grid_seg, objs_seg = seg[0], seg[1]
+                result.update({
+                    "status": "perceived",
+                    "grid": grid_seg,
+                    "objects": objs_seg,
+                    "next_action": "probe_move_right" if objs_seg else "noop",
+                })
+            else:
+                result.update({"status": "no_frame", "next_action": "noop"})
         else:
             result.update({"status": "ready", "macros_available": len(self.learned_macros)})
 
@@ -10196,6 +10264,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_har.add_argument("--suite", choices=["swe", "tb4", "osworld", "arc3", "math"], required=True)
     p_har.add_argument("--task-json", required=True)
 
+    p_uni = sub.add_parser("universal", help="Single 5-primitive JSON CLI adapter (SWE/TB4/OSWorld/ARC3/Math)")
+    p_uni.add_argument("--task-json", required=True)
+
     p_ev = sub.add_parser("eval-matrix", help="P5 non-circular JSONL batch evaluation with unconditional 3-factor reporting")
     p_ev.add_argument("--suite", required=True)
     p_ev.add_argument("--jsonl", required=True)
@@ -10220,6 +10291,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "macros_learned": len(rep.macros_learned),
             "elapsed_ms": rep.elapsed_ms,
         }, indent=2))
+    elif args.cmd == "universal":
+        payload = json.loads(args.task_json)
+        print(json.dumps(core.solve_universal(payload), indent=2))
     elif args.cmd == "eval-matrix":
         from canonical.runtime._zw_eval_harness import run_jsonl_suite
 
