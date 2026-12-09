@@ -1434,6 +1434,46 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
         self._ensure_knowledge()
         return self._knowledge_df_cache  # type: ignore[return-value]
 
+    # ---------------------------------------------------------- control plane
+
+    def pre_action_gate(self, plan: Mapping[str, Any] | Any) -> dict[str, Any]:
+        """Evaluate an exact, model-free pre-action admission plan.
+
+        This is a control-plane receipt only.  It cannot promote a declaration,
+        route, sandbox result, or external model claim into capability evidence.
+        """
+        from canonical.runtime.pre_action_math_gate_v1 import evaluate_pre_action
+
+        return evaluate_pre_action(plan).as_dict()
+
+    def frontier_gap_inventory(self, model_path: str | Path | None = None) -> dict[str, Any]:
+        """Return the read-only current-head reachability/admission census."""
+        from canonical.runtime.frontier_gap_inventory_v1 import build_inventory
+
+        target = model_path or self._target_path or (ROOT / DEFAULT_ARTIFACT)
+        return build_inventory(target)
+
+    def dispatch_descriptor(
+        self,
+        descriptor: Mapping[str, Any],
+        *,
+        goal: str,
+        inputs: Mapping[str, Any] | None = None,
+        gate: Mapping[str, Any] | Any | None = None,
+    ) -> dict[str, Any]:
+        """Admit and dispatch a generic capability/mode descriptor.
+
+        The descriptor front door deliberately has no named-task branches.  A
+        caller must provide a separately evidenced exact gate plan; otherwise
+        the request is refused before the underlying model is touched.
+        """
+        from canonical.runtime.unified_frontier_runtime_v1 import UnifiedFrontierRuntimeV1
+
+        target = self._target_path or (ROOT / DEFAULT_ARTIFACT)
+        return UnifiedFrontierRuntimeV1(self, model_path=target).dispatch_descriptor(
+            descriptor, goal=goal, inputs=inputs, gate=gate
+        )
+
     # ------------------------------------------------------------------ status
 
     def status(self) -> dict[str, Any]:

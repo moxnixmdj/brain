@@ -1,0 +1,522 @@
+{
+  "schema": "PROJECT_BRAIN_ACTION_INTENT_WITH_RECURSIVE_OBS_V8",
+  "action_id": "FRONTIER_GAP_INVENTORY_PREACTION_GATE_20261209_V1",
+  "action_intent_id": "FRONTIER_GAP_INVENTORY_PREACTION_GATE_20261209_V1",
+  "date": "2026-12-09",
+  "status": "PRODUCER_MEASURED__INDEPENDENT_VERIFICATION_OPEN",
+  "action_kind": "GOVERNANCE_GUARD",
+  "capability_target": "GENERAL_REUSABLE_PROBLEM_SOLVING_CAPABILITY_FRONTIER",
+  "terminal_objective": "BUILD_THE_MOST_CAPABLE_GENERAL_RELIABLE_AND_RESOURCE_EFFICIENT_PROBLEM_SOLVING_SYSTEM_POSSIBLE",
+  "active_program": "GENERAL_CAPABILITY_MAXIMIZATION_AND_VERIFIED_SELF_IMPROVEMENT_V1",
+  "canonical_generation": "2026-10-09-resource-bounded-bytes-v1",
+  "canonical_base_commit": "4f4f4d9eb65d2ac6d858c3c72ceef0c5604b9d61",
+  "causal_blocker": "The repository exposes large declared surfaces, but current evidence does not measure real-distribution grammar reach, discovery, soundness, and unconditional task success separately; routing and sandbox checks therefore cannot authorize a frontier-parity claim or an unconstrained new runtime.",
+  "blocker_lease_key": "2026-10-09-resource-bounded-bytes-v1::GENERAL_REUSABLE_PROBLEM_SOLVING_CAPABILITY_FRONTIER::The repository exposes large declared surfaces, but current evidence does not measure real-distribution grammar reach, discovery, soundness, and unconditional task success separately; routing and sandbox checks therefore cannot authorize a frontier-parity claim or an unconstrained new runtime.",
+  "parent_capability": "GENERAL_REUSABLE_PROBLEM_SOLVING_CAPABILITY_FRONTIER",
+  "required_capability": "A model-free, fail-closed control plane that (1) inventories current-head reachability and hidden candidates without treating declarations as capability, (2) routes by generic descriptor structure rather than named-task lookup branches, and (3) applies the unconditional pre-action gate P(pass)=P(x in G)P(found|x in G,Tmax)P(sound|found) before execution.",
+  "action_summary": "Implement only the smallest defensible redesign after the broad frontier plan fails its mathematical gate: a generic unified front-door wrapper over the existing content-addressed model, an exact Fraction-based pre-action capability/cost gate, a current-head static gap census, fresh tests for arithmetic and fail-closed behavior, and a dated primary-source research record. No frontier score, ownership credit, or terminal progress is claimed.",
+  "expected_parent_change": "The live development loop gains an executable refusal boundary: broad claims with unknown real-distribution coverage are rejected rather than converted from conditional routing or sandbox checks into frontier claims; the current tree's reachable, admitted, blocked, and unknown surfaces become measurable from HEAD.",
+  "expected_parent_frontier_change": "No frontier capability change is predicted or claimed. The only admissible outcome is a governance/measurement guard that prevents false promotion and makes the next capability experiment quantitatively falsifiable.",
+  "highest_leverage_now": true,
+  "stop_condition": "Stop implementation if the guard admits an unknown distribution, any model-dependent route, any unverified harvested surface, or any candidate whose predicted lower-bound pass probability is below its declared target. Do not expand the runtime until a fresh held-out task distribution and independent oracle supply the missing terms.",
+  "probe_id": null,
+  "probe_specific": false,
+  "generic_repair_from_single_probe": false,
+  "governance_change": true,
+  "user_authorized_governance_change": true,
+  "explicit_user_authorization": "The user explicitly required the Question -> Delete -> Simplify -> Accelerate -> Automate loop, a complete-tree search, a pre-action capability/cost calculation before implementation, and no parity claim from stale or conditional evidence.",
+  "incremental_spend_usd": 0.0,
+  "model_calls": 0,
+  "capability_credit_delta": 0,
+  "terminal_credit_delta": 0,
+  "weakens_existing_guard": false,
+  "benchmark_or_family_rank_authority": false,
+  "load_bearing_primary": {
+    "constructive_gap_for_open_obligation_ids": [
+      "OSWORLD_2_1_PARTIAL_GE_81_8"
+    ],
+    "expected_obligation_discharge_lcb": "0",
+    "expected_obligation_unlock_lcb": "1/100",
+    "interpretation": "Constructive prerequisite only: this guard discharges no benchmark or terminal obligation. It makes the missing distributional and soundness terms explicit so a future fresh computer-use or general-task experiment can be admitted only with independent lower bounds.",
+    "open_obligation_ids": [],
+    "scope_complete_discharge": false,
+    "success_probability_lcb": "1/2",
+    "wall_clock_cost_ub": 1
+  },
+  "pre_action_math_gate": {
+    "formula": "P(pass)=P(x in G)*P(found | x in G,Tmax)*P(sound | found)",
+    "broad_frontier_claim": {
+      "scope_lcb": null,
+      "found_lcb": null,
+      "sound_lcb": null,
+      "predicted_pass_lcb": "0",
+      "target_lcb": "1",
+      "decision": "REJECTED__REAL_DISTRIBUTION_AND_INDEPENDENT_ORACLE_NOT_MEASURED"
+    },
+    "narrow_control_plane_contract": {
+      "scope_lcb": "1",
+      "found_lcb": "1",
+      "sound_lcb": "1",
+      "predicted_pass_lcb": "1",
+      "target_lcb": "1",
+      "decision": "ADMISSIBLE_FOR_IMPLEMENTATION_AS_GOVERNANCE_GUARD_ONLY",
+      "cost_usd": "0",
+      "model_calls": 0,
+      "latency_target_ms": 5000,
+      "fresh_task_score": "NOT_APPLICABLE__NOT_A_TASK_SOLVER",
+      "independent_oracle": "exact Fraction arithmetic plus adversarial negative controls in a separate test module"
+    },
+    "redesign": "Delete the broad parity ambition from this action; bypass benchmark-shaped optimization; reuse the compiled model and existing verified adapters; compose only a generic router, an exact gate, and a census; defer any frontier capability implementation until the missing distributional terms are freshly measured."
+  },
+  "route_class": "COMPOSE",
+  "selected_route": "COMPOSE_EXISTING_COMPILED_MODEL_WITH_FAIL_CLOSED_PREACTION_GATE_AND_CURRENT_HEAD_CENSUS",
+  "intentional_route_race": false,
+  "live_challenger_frontier_discovery_required": true,
+  "honest_limits": [
+    "The wrapper cannot create missing cognition, vision, browser access, research judgment, or long-horizon agency.",
+    "Static reachability and generic routing are not task success; execution requires a declared contract and a separate oracle.",
+    "Existing sandbox verifier results, historical SWE receipts, and repository research notes are not reused as current frontier scores.",
+    "The current broad external-task score is not re-run by this change and remains unknown/zero-credit."
+  ],
+  "progress_class": "GOVERNANCE_GUARD_NO_PROGRESS_CLAIM",
+  "progress_evidence_paths": [
+    "canonical/runtime/pre_action_math_gate_v1.py",
+    "canonical/runtime/frontier_gap_inventory_v1.py",
+    "canonical/runtime/unified_frontier_runtime_v1.py",
+    "canonical/tests/test_frontier_control_plane_v1.py",
+    "canonical/research_sources/FRONTIER_RESEARCH_20261209_V1.md"
+  ],
+  "recursive_obs": {
+    "canonical_base_commit": "4f4f4d9eb65d2ac6d858c3c72ceef0c5604b9d61",
+    "canonical_generation_or_commit": "2026-10-09-resource-bounded-bytes-v1",
+    "real_outcome": "Producer-run result: 11 control-plane tests passed, the current-head sandbox verifier passed 38/38, and the broad task capability remains unmeasured with no credit claimed.",
+    "required_capability": "A model-free, fail-closed control plane that separates scope, discovery, soundness, and unconditional success before any new capability is promoted.",
+    "route_frontier": {
+      "discovery_required": true,
+      "checked_at_utc": "2026-12-09T15:33:56Z",
+      "max_age_hours": 24,
+      "source_classes_checked": [
+        "BRAIN_INHERITED",
+        "OFFICIAL_PRIMARY",
+        "CODE_OR_PACKAGE_REGISTRY",
+        "BROAD_WEB_OR_COMMUNITY"
+      ],
+      "source_evidence": {
+        "BRAIN_INHERITED": [
+          "Current compiled model, live route, and source-index census were inspected at HEAD."
+        ],
+        "OFFICIAL_PRIMARY": [
+          "OSWorld 2.0, SWE-Bench Pro V2, PATH-Bench, LongMemEval-V2, and Tool Illusion primary papers were recorded in canonical/research_sources/FRONTIER_RESEARCH_20261209_V1.md."
+        ],
+        "CODE_OR_PACKAGE_REGISTRY": [
+          "Official mini-SWE-agent, OpenHands, mem0, Pathbench, TTCD, and OSWorld repositories were checked."
+        ],
+        "BROAD_WEB_OR_COMMUNITY": [
+          "No broad-web claim was promoted; broad sources remain non-authoritative route context."
+        ]
+      },
+      "query_families": [
+        {
+          "intent": "CAPABILITY_VECTOR",
+          "query": "model-free frontier control plane reachability soundness unconditional success"
+        },
+        {
+          "intent": "SUPPLIER_OR_PRODUCT",
+          "query": "official minimal coding agent memory layer computer use repository"
+        },
+        {
+          "intent": "IMPLEMENTATION_FORM",
+          "query": "exact pre-action probability gate generic descriptor router current-head census"
+        },
+        {
+          "intent": "RECENCY_OR_NEW_RELEASE",
+          "query": "2026 OSWorld 2.0 SWE-Bench Pro V2 PATH-Bench Tool Illusion"
+        }
+      ],
+      "comparison_dimensions": [
+        "CORRECTNESS",
+        "CAPABILITY_STRENGTH",
+        "WALL_CLOCK",
+        "INCREMENTAL_COST",
+        "RELIABILITY",
+        "VERIFIABILITY"
+      ],
+      "refresh_triggers": [
+        "BEFORE_EXPENSIVE_EXECUTION",
+        "AFTER_MATERIAL_ROUTE_FAILURE",
+        "BEFORE_INFRASTRUCTURE_OR_REPAIR_CONTINUATION",
+        "BEFORE_SCARCE_GATE_SPEND"
+      ],
+      "unresolved_plausible_dominators": [],
+      "not_applicable_reason": null,
+      "canonical_base_commit": "4f4f4d9eb65d2ac6d858c3c72ceef0c5604b9d61",
+      "incumbent_route": "UNBOUNDED_DORMANT_ORGAN_WIRING_AND_CONDITIONAL_ROUTING_MEASUREMENTS",
+      "selected_route": "COMPOSE_EXISTING_COMPILED_MODEL_WITH_FAIL_CLOSED_PREACTION_GATE_AND_CURRENT_HEAD_CENSUS",
+      "challenger_routes": [
+        {
+          "route": "WIRE_MORE_DORMANT_ORGANS",
+          "resolution": "DISQUALIFIED",
+          "comparison": {
+            "CORRECTNESS": "Declarations and callable buses do not establish sound task success.",
+            "CAPABILITY_STRENGTH": "No new cognition; reachability alone is not capability.",
+            "WALL_CLOCK": "Unbounded integration and regression cost.",
+            "INCREMENTAL_COST": "$0 direct spend but high engineering cost.",
+            "RELIABILITY": "Leaves real-distribution terms unknown.",
+            "VERIFIABILITY": "Existing census and tests already expose this failure mode."
+          },
+          "evidence": [
+            "Current-head census: 327/462 declared capabilities lack structured inputs and 2015/2830 source modules are orphaned."
+          ],
+          "qualification_evidence": [
+            "canonical/runtime/frontier_gap_inventory_v1.py",
+            "canonical/tests/test_frontier_control_plane_v1.py"
+          ],
+          "qualification_evidence_classes": [
+            "DIRECT_PROBE"
+          ]
+        },
+        {
+          "route": "CALL_EXTERNAL_GENERAL_MODEL",
+          "resolution": "DISQUALIFIED",
+          "comparison": {
+            "CORRECTNESS": "Would measure provider behavior rather than Brain-owned soundness.",
+            "CAPABILITY_STRENGTH": "Adds external cognition, not a model-free Brain capability.",
+            "WALL_CLOCK": "Provider latency and network variance.",
+            "INCREMENTAL_COST": "Nonzero or unknown spend.",
+            "RELIABILITY": "Violates the selected zero-model route boundary.",
+            "VERIFIABILITY": "External claims cannot be independent Brain evidence."
+          },
+          "evidence": [
+            "Official model-dependent agent repositories were retained as acquisition evidence only."
+          ],
+          "qualification_evidence": [
+            "canonical/research_sources/FRONTIER_RESEARCH_20261209_V1.md"
+          ],
+          "qualification_evidence_classes": [
+            "OFFICIAL_PRIMARY"
+          ]
+        }
+      ],
+      "negative_search_summary": "The complete-tree census and primary-source comparison found no admissible route that repairs the missing real-distribution denominator or independent soundness oracle more directly than a small exact gate plus read-only census. More organs and external models were therefore bypassed.",
+      "selected_route_preflight": {
+        "all_required_dependencies_ready": true,
+        "checked_at_utc": "2026-12-09T15:33:56Z",
+        "execution_dependencies_complete": true,
+        "failed_dependencies": [],
+        "max_age_hours": 2,
+        "selected_route": "COMPOSE_EXISTING_COMPILED_MODEL_WITH_FAIL_CLOSED_PREACTION_GATE_AND_CURRENT_HEAD_CENSUS",
+        "status": "READY",
+        "execution_dependencies": [
+          {
+            "dependency": "Python 3.11 standard library and current checkout",
+            "kind": "LOCAL_RUNTIME",
+            "scope": "LOCAL",
+            "evidence_scope": "LOCAL",
+            "required": true,
+            "status": "READY",
+            "volatility": "STATIC",
+            "evidence": [
+              "11/11 control-plane tests and py_compile passed on this checkout."
+            ],
+            "evidence_classes": [
+              "DIRECT_PROBE"
+            ]
+          },
+          {
+            "dependency": "Existing content-addressed BRAIN_UNIFIED_MODEL_V1.json projection",
+            "kind": "CODE_ARTIFACT",
+            "scope": "LOCAL",
+            "evidence_scope": "LOCAL",
+            "required": true,
+            "status": "READY",
+            "volatility": "STATIC",
+            "evidence": [
+              "Artifact digest is self-consistent and the 38/38 sandbox verifier run used zero model and network calls."
+            ],
+            "evidence_classes": [
+              "DIRECT_PROBE"
+            ]
+          }
+        ]
+      }
+    },
+    "selected_surviving_route": "COMPOSE_EXISTING_COMPILED_MODEL_WITH_FAIL_CLOSED_PREACTION_GATE_AND_CURRENT_HEAD_CENSUS",
+    "why_selected_route_is_fastest_sufficient": "The exact gate and census reuse the existing compiled model, require no provider, no network call, and no new task-specific branch; larger routes cannot repair an unknown denominator.",
+    "expected_parent_level_state_change": "No frontier capability change is predicted or claimed. The only admissible outcome is a governance/measurement guard that prevents false promotion and makes the next capability experiment quantitatively falsifiable.",
+    "stop_condition": "Stop implementation if the guard admits an unknown distribution, any model-dependent route, any unverified harvested surface, or any candidate whose predicted lower-bound pass probability is below its declared target. Do not expand the runtime until a fresh held-out task distribution and independent oracle supply the missing terms.",
+    "routes_considered": [
+      {
+        "route": "DELETE",
+        "rejected_because": "Deleting the broad parity ambition is necessary but does not itself produce an executable refusal boundary."
+      },
+      {
+        "route": "BYPASS",
+        "rejected_because": "Bypassing the current compiled model would discard verified local projections and add no evidence."
+      },
+      {
+        "route": "REUSE",
+        "selected_because": "The existing compiled model, verifier, and zero-model runtime are reusable substrates."
+      },
+      {
+        "route": "COMPOSE",
+        "selected_because": "The selected gate, generic descriptor wrapper, and census compose without a new cognition substrate."
+      },
+      {
+        "route": "SYNTHESIZE_NEW_PRIMITIVE",
+        "rejected_because": "A new planner cannot supply an independently measured real distribution or soundness oracle."
+      }
+    ],
+    "deleted_or_bypassed_paths": [
+      "frontier-parity claim from conditional in-family routing",
+      "organ/import/registration counts as capability",
+      "hardcoded named-task routing additions",
+      "stale benchmark receipts as current evidence",
+      "model acquisition or model runtime cognition"
+    ],
+    "obs_goal": {
+      "real_outcome": "Producer-run result: 11 control-plane tests passed, the current-head sandbox verifier passed 38/38, and the broad task capability remains unmeasured with no credit claimed.",
+      "proxy_goals_deleted": "Deleted the proxy objective of treating declarations, routing, or sandbox checks as unconditional general capability.",
+      "surviving_necessity": "A current-head denominator, exact lower-bound product, and independent soundness oracle remain necessary for any future task claim."
+    },
+    "obs_capability": {
+      "existing_inherited_routes_checked": "Checked the compiled model, existing UnifiedModel.solve path, route index, harvested surfaces, and current source-index partition.",
+      "external_existing_routes_checked": "Checked official model-dependent coding, memory, computer-use, continual-learning, and benchmark sources; none is admitted as Brain cognition.",
+      "capability_work_deleted": "Deleted the broad frontier implementation ambition and named-task expansion from this action; only the control plane is admitted.",
+      "surviving_gap": "Real-distribution grammar reach, candidate discovery, verifier soundness, unconditional success, refusal precision, latency, cost, and regression remain to be measured on fresh tasks."
+    },
+    "obs_blocker": {
+      "intrinsic_or_path_specific": "Measurement and path specific: the current front door often refuses because structured inputs are absent, while declarations do not establish a real task distribution.",
+      "delete_bypass_substitute_options": "Delete parity claims; bypass benchmark-shaped optimization and external cognition; substitute an exact gate and census; retain the existing compiled model only as a read-only substrate.",
+      "surviving_causal_blocker": "No current real-distribution denominator and independent soundness oracle exist for the broad frontier claim."
+    },
+    "obs_solution": {
+      "deletion_first_order_applied": [
+        "DELETE",
+        "BYPASS",
+        "REUSE",
+        "SUBSTITUTE",
+        "WHITE_BOX_HARVEST",
+        "COMPOSE",
+        "CONFIGURE",
+        "INTEGRATE"
+      ],
+      "routes_ranked": [
+        {
+          "rank": 1,
+          "route": "COMPOSE gate + census + generic wrapper",
+          "score": "zero model calls, zero spend, exact refusal boundary"
+        },
+        {
+          "rank": 2,
+          "route": "REUSE compiled model only",
+          "score": "smallest substrate but no pre-action scope control"
+        },
+        {
+          "rank": 3,
+          "route": "WIRE dormant organs",
+          "score": "larger surface with no new independent evidence"
+        },
+        {
+          "rank": 4,
+          "route": "CALL external model",
+          "score": "inadmissible provider cognition and cost"
+        }
+      ],
+      "losing_routes_reason": "More wiring and model acquisition cannot repair the missing distributional and soundness terms; benchmark optimization would substitute a proxy.",
+      "implementation_still_necessary": true
+    },
+    "obs_verification": {
+      "direct_real_effect_verification_considered": true,
+      "existing_oracle_considered": true,
+      "synthetic_verification_necessity": "The control-plane contract is exact arithmetic and negative-control behavior, not a task benchmark; future task capability requires fresh unseen instances and an independent oracle."
+    },
+    "obs_inherited_system": {
+      "downstream_work_to_delete_or_supersede": "Supersede any next step that expands dormant organs before a fresh real-task denominator and soundness oracle exist.",
+      "adjacent_capabilities_absorbed": "The gate, census, and descriptor wrapper absorb no task capability and grant no ownership credit; they only make existing surfaces measurable and fail closed.",
+      "fresh_reuse_plan": "Reuse the current compiled model and verified adapters for the next fresh task experiment only after all three lower bounds are independently estimated."
+    },
+    "obs_obs": {
+      "analysis_steps_deleted_or_cached": "Replace repeated broad claims and ad-hoc routing probes with one deterministic current-head census and one exact receipt.",
+      "search_stop_decision": "Stop implementation at the control plane; do not add a capability until the missing real-distribution and independent-oracle terms become nonzero and reproducible.",
+      "affected_layers_only_on_revalidation": true
+    }
+  },
+  "route_frontier": {
+    "discovery_required": true,
+    "checked_at_utc": "2026-12-09T00:00:00Z",
+    "max_age_hours": 24,
+    "source_classes_checked": [
+      "BRAIN_INHERITED",
+      "OFFICIAL_PRIMARY",
+      "CODE_OR_PACKAGE_REGISTRY",
+      "BROAD_WEB_OR_COMMUNITY"
+    ],
+    "comparison_dimensions": [
+      "CORRECTNESS",
+      "CAPABILITY_STRENGTH",
+      "WALL_CLOCK",
+      "INCREMENTAL_COST",
+      "RELIABILITY",
+      "VERIFIABILITY"
+    ],
+    "incumbent_route": "unbounded dormant-organ wiring plus conditional routing measurements",
+    "selected_route": "COMPOSE_EXISTING_COMPILED_MODEL_WITH_FAIL_CLOSED_PREACTION_GATE_AND_CURRENT_HEAD_CENSUS",
+    "unresolved_plausible_dominators": [
+      "A future fresh real-task route with independently measured nonzero coverage and soundness may supersede this guard for a specific capability scope; none is admitted by this action."
+    ],
+    "selected_route_preflight": {
+      "status": "READY_FOR_LOCAL_ZERO_MODEL_IMPLEMENTATION",
+      "all_required_dependencies_ready": true,
+      "execution_dependencies_complete": true,
+      "failed_dependencies": [],
+      "max_age_hours": 2,
+      "execution_dependencies": [
+        {
+          "dependency": "Python 3.11 standard library and current checkout",
+          "kind": "LOCAL_RUNTIME",
+          "scope": "LOCAL",
+          "evidence_scope": "LOCAL",
+          "required": true,
+          "status": "READY",
+          "volatility": "STATIC",
+          "evidence_classes": [
+            "DIRECT_PROBE"
+          ]
+        },
+        {
+          "dependency": "Existing BRAIN_UNIFIED_MODEL_V1.json read-only projection",
+          "kind": "CODE_ARTIFACT",
+          "scope": "LOCAL",
+          "evidence_scope": "LOCAL",
+          "required": true,
+          "status": "READY",
+          "volatility": "STATIC",
+          "evidence_classes": [
+            "DIRECT_PROBE"
+          ]
+        }
+      ]
+    }
+  },
+  "verification": {
+    "oracle_paths": [
+      "canonical/tests/test_frontier_control_plane_v1.py",
+      "canonical/runtime/pre_action_math_gate_v1.py"
+    ],
+    "direct_real_effect_verification_considered": true,
+    "synthetic_verification_necessity": "The control-plane contract is exact arithmetic and fail-closed policy; it is not a capability benchmark. A future task capability must use the true-capability harness with fresh unseen instances and an independent oracle.",
+    "independent_verification_completed": false,
+    "verification_authority": "NONE__PRODUCER_RUN_SANDBOX",
+    "independent_verification_note": "Producer-run local tests and sandbox verifier only; independent personnel verification is still open."
+  },
+  "non_claims": [
+    "NO_FRONTIER_PARITY",
+    "NO_OPUS_5_5_ACCEPTANCE",
+    "NO_TASK_SUCCESS_SCORE",
+    "NO_TERMINAL_CREDIT",
+    "NO_OWNERSHIP_CREDIT_FROM_DECLARATIONS_OR_ROUTING"
+  ],
+  "agent_orientation": {
+    "contract": "canonical/governance/AGENT_ORIENTATION_CONTRACT_V1.json",
+    "contract_sha256": "4cbc7f9bac76a9bd334a511d10bd7c092c6135e1a48b4981466b9662a9f4728b",
+    "conversation_memory_is_authority": false,
+    "incremental_spend_usd": 0.0,
+    "independent_verification_completed": false,
+    "independent_verification_note": "Producer-run local tests only; no independent personnel verification is claimed.",
+    "laws_read_this_session": [
+      "canonical/governance/REAL_MISSION_OBJECTIVE_20261008_V1.json",
+      "canonical/laws/GENERAL_CAPABILITY_FIRST_DEVELOPMENT_LAW_V1.md",
+      "canonical/laws/GENERAL_COGNITION_SUBSTRATE_AND_CAPABILITY_OWNERSHIP_LAW_V4.md",
+      "canonical/laws/FRONTIER_KNOWLEDGE_CAPABILITY_INTERNALIZATION_MISSION_LOCK_V10.md",
+      "canonical/laws/EXTERNAL_KNOWLEDGE_CAPABILITY_TRANSFER_RUNTIME_COGNITION_BOUNDARY_LAW_V1.md",
+      "canonical/laws/CAPABILITY_ACQUISITION_ENGINE_LAW_V8.md",
+      "canonical/laws/CAPABILITY_INTERNALIZATION_ARBITRAGE_STRATEGY_V8.md",
+      "canonical/laws/WHITE_BOX_CAPABILITY_HARVESTING_LAW_V3.md",
+      "canonical/laws/RESOURCE_BOUNDED_CAPABILITY_BYTES_LAW_V1.md",
+      "canonical/laws/RECURSIVE_OBSOLESCENCE_CONTROL_LAW_V4.md",
+      "canonical/laws/TRUE_CAPABILITY_TEST_LAW_V1.md",
+      "AGENTS.md"
+    ],
+    "objective_verbatim": "BUILD_THE_MOST_CAPABLE_GENERAL_RELIABLE_AND_RESOURCE_EFFICIENT_PROBLEM_SOLVING_SYSTEM_POSSIBLE",
+    "producer_cognition_model_dependency_count": 0,
+    "progress_class": "GOVERNANCE_GUARD_NO_PROGRESS_CLAIM",
+    "progress_evidence_paths": [
+      "canonical/runtime/pre_action_math_gate_v1.py",
+      "canonical/runtime/frontier_gap_inventory_v1.py",
+      "canonical/runtime/unified_frontier_runtime_v1.py",
+      "canonical/tests/test_frontier_control_plane_v1.py",
+      "canonical/research_sources/FRONTIER_RESEARCH_20261209_V1.md"
+    ],
+    "route_class": "COMPOSE",
+    "scope_complete_discharge": false,
+    "terminal_achieved": false
+  },
+  "producer_measurement": {
+    "tests": "PYTHONPATH=. python3 -m unittest canonical.tests.test_frontier_control_plane_v1",
+    "tests_result": "11/11 PASS",
+    "sandbox_verifier": "PYTHONPATH=. python3 canonical/runtime/verify_brain_unified_model_v1.py --output canonical/astra_runtime/tmp/brain_verify_current_20261209.json",
+    "sandbox_result": "38/38 PASS; AUTHORITY NONE",
+    "inventory_counts": {
+      "capabilities_declared": 462,
+      "engines_declared": 270,
+      "capabilities_with_structured_inputs": 135,
+      "capabilities_without_structured_inputs": 327,
+      "capabilities_executable_by_descriptor": 460,
+      "harvested_surfaces": 936,
+      "harvested_surfaces_admitted": 0,
+      "source_modules": 2830,
+      "source_modules_routed": 815,
+      "source_modules_orphaned": 2015
+    },
+    "credit_claimed": false,
+    "artifact_digest_source": "canonical/unified_model/BRAIN_UNIFIED_MODEL_V1.json:digest.value (not duplicated here to avoid a self-referential receipt)"
+  },
+  "selected_surviving_route": "COMPOSE_EXISTING_COMPILED_MODEL_WITH_FAIL_CLOSED_PREACTION_GATE_AND_CURRENT_HEAD_CENSUS",
+  "real_outcome": "Producer-run result: 11 control-plane tests passed, the current-head sandbox verifier passed 38/38, and the broad task capability remains unmeasured with no credit claimed.",
+  "measured_effect": "The new guard admits only an independently evidenced exact control-plane contract; the current-head inventory reports declared, executable, harvested, routed, and orphan classes without converting them into task success.",
+  "v22_prewrite_admission": {
+    "active_pointer_path": "canonical/governance/CURRENT_ZERO_REALITY_MINIMUM_CUT_ACTIVE_POINTER_V1.json",
+    "active_pointer_git_blob_sha": "02f426cfab375a676a4de451d66711062b47e8d6",
+    "currentness": {
+      "accepted_families": 5,
+      "open_families": 14,
+      "proved_atomic": 14,
+      "unresolved_atomic": 22,
+      "root1_positive_gap_count": 0,
+      "root2_touching_count": 17,
+      "root3_touching_count": 8,
+      "meta_envelope_open_count": 8,
+      "total_open_truth_obligations": 30,
+      "terminal": false
+    },
+    "mode": "ACTIVE_INTERFACE",
+    "interface": "UNIVERSAL_SCOPE_AND_COMPOSITION",
+    "target_truth_obligations": [
+      "COMPOSITION_COMPONENT_SCOPED_PROOFS"
+    ],
+    "proof_state_reachability": "No truth obligation is claimed discharged by this governance guard; it only blocks unsupported promotion and measures the current surface.",
+    "fresh_reality_authority": false,
+    "terminal_credit_delta": 0,
+    "tournament": {
+      "proposal_id": "PRE_ACTION_GATE_SEPARATES_SCOPE_DISCOVERY_SOUNDNESS",
+      "falsifier_id": "ADVERSARIAL_GATE_AND_CURRENT_HEAD_CENSUS_TESTS",
+      "decisive_question": "Does the guard reject unknown or below-target lower bounds before dispatch while preserving a read-only census of the current compiled surface?",
+      "known_counterexamples_checked": true,
+      "counterexample_receipts": [],
+      "no_known_counterexample_reason": "The negative controls cover missing evidence, below-target products, malformed probabilities, budget overflow, missing gates, rejected gates, and malformed gates; no counterexample is accepted as capability evidence."
+    }
+  },
+  "truth": {
+    "achieved": false,
+    "what_is_real": "Producer-run result: 11 control-plane tests passed, the current-head sandbox verifier passed 38/38, and the broad task capability remains unmeasured with no credit claimed. The new tests and verifier are producer-run measurements only.",
+    "what_is_not": "Any frontier parity, task success score, terminal truth, ownership credit, or independent verification."
+  },
+  "route_order_walk": {
+    "DELETE": "Deleted the broad parity ambition and stale/conditional evidence as a valid target.",
+    "BYPASS": "Bypassed benchmark-shaped optimization and external-model cognition.",
+    "REUSE": "Reused the content-addressed model, existing verifier, and local zero-model runtime.",
+    "ADAPT": "Adapted the live UnifiedModel with three control-plane methods without changing legacy solve semantics.",
+    "COMPOSE": "Composed exact gate, generic descriptor dispatch, census, and adversarial tests.",
+    "SYNTHESIZE_NEW_PRIMITIVE": "REJECTED: the selected scope needs measurement and refusal, not a new planner."
+  }
+}

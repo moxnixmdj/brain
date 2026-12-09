@@ -33043,20 +33043,20 @@
   "harvested_capabilities": 936,
   "harvested_contract_surfaces": 121,
   "harvested_program_surfaces": 815,
-  "knowledge_documents": 787,
+  "knowledge_documents": 788,
   "promotion_callable": 31,
   "promotion_candidates": 849,
   "receipt_backed_capabilities": 309,
-  "research_index_records": 7471,
+  "research_index_records": 7472,
   "routing_tokens": 4116,
   "skills": 18,
   "source_index_entry_points": 767,
-  "source_index_modules": 2827
+  "source_index_modules": 2830
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "cf9a49b531eb06fa8d8bb7f1ffdf55ba4a718ae863c5389b5e47fc32d3f378ab"
+  "value": "f0adf85a79c1da0ecbaace82597a849a057a5a865a0e94ce24992af9ce4468ab"
  },
  "engines": [
   {
@@ -95601,7 +95601,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "e7315c2a44691fefc315bc2d3dd170a35bc6fd7b3a78bd7373d42bfaa65acfb5",
+   "sha256": "367771e35c5862ed679e24012a8d1c860d33e7ac155893c31f0db38c46199d54",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "triggers": [
     "brain",
@@ -170288,6 +170288,80 @@
   },
   {
    "authority": "NOT_A_LAW",
+   "bytes": 5952,
+   "headings": [
+    "Frontier route research record — 2026-12-09",
+    "Decision",
+    "Primary sources checked",
+    "Current-head interpretation",
+    "Route comparison",
+    "Limits"
+   ],
+   "kind": "DOCUMENT",
+   "path": "canonical/research_sources/FRONTIER_RESEARCH_20261209_V1.md",
+   "sha256": "c075468c7542c0e212e4fd12a9ed12dbaab6bc7c23bfe548227605b056700bab",
+   "summary": "No external result is promoted into Brain capability evidence or a frontier score. The selected route is a local, model-free control-plane guard: exact pre-action admission math, a generic descriptor front door, and a current-head reachability/admission census. The route is intentionally narrower than the broad frontier objective because the current real-distribution denominator and independent so",
+   "terms": {
+    "abs": 8,
+    "acquisition": 3,
+    "adaptation": 2,
+    "arxiv.org": 10,
+    "benchmark": 5,
+    "brain": 4,
+    "brain-owned": 3,
+    "broad": 4,
+    "but": 3,
+    "capability": 3,
+    "census": 3,
+    "cognition": 4,
+    "credit": 4,
+    "current": 3,
+    "current-head": 3,
+    "descriptor": 3,
+    "evidence": 6,
+    "exact": 3,
+    "external": 5,
+    "frontier": 5,
+    "future": 3,
+    "general": 3,
+    "generic": 3,
+    "github.com": 6,
+    "harness": 3,
+    "held-out": 3,
+    "https": 16,
+    "implementation": 3,
+    "independent": 3,
+    "memory": 5,
+    "model": 9,
+    "no": 4,
+    "not": 10,
+    "official": 4,
+    "only": 4,
+    "openhands": 3,
+    "osworld": 3,
+    "protocol": 6,
+    "rejected": 3,
+    "repository": 5,
+    "result": 4,
+    "route": 5,
+    "runtime": 3,
+    "small": 3,
+    "state": 3,
+    "than": 3,
+    "tool": 3,
+    "transfer": 5
+   },
+   "title": "Frontier route research record — 2026-12-09",
+   "title_terms": [
+    "2026-12-09",
+    "frontier",
+    "record",
+    "research",
+    "route"
+   ]
+  },
+  {
+   "authority": "NOT_A_LAW",
    "bytes": 10287,
    "headings": [
     "Capability versus frontier — 24 November 2026",
@@ -176717,10 +176791,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2800,
+  "included_source_count": 2801,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "6fb6572813cd379cf1c13f5b3d42f9ca7ef42e21d8a4fb3b3928c137a5557cd9"
+  "source_tree_digest": "b669bebb6eb51be33edfcf69ee0d4ad9c18f1c1ec300835a73230105497be73c"
  },
  "research_index": [
   {
@@ -338996,6 +339070,51 @@
    }
   },
   {
+   "action_id": "FRONTIER_GAP_INVENTORY_PREACTION_GATE_20261209_V1",
+   "capability": false,
+   "date": "2026-12-09",
+   "id": "research:canonical/action_intents/FRONTIER_GAP_INVENTORY_PREACTION_GATE_20261209_V1.json",
+   "kind": "RESEARCH_RECORD",
+   "path": "canonical/action_intents/FRONTIER_GAP_INVENTORY_PREACTION_GATE_20261209_V1.json",
+   "schema": "PROJECT_BRAIN_ACTION_INTENT_WITH_RECURSIVE_OBS_V8",
+   "sha256": "bddd0abd7d70aae7443649839c892273120444e463d3dcfbdfa31cd62e938968",
+   "status": "PRODUCER_MEASURED__INDEPENDENT_VERIFICATION_OPEN",
+   "terms": {
+    "20261209": 1,
+    "admissible": 1,
+    "authorize": 1,
+    "but": 1,
+    "cannot": 1,
+    "capability": 2,
+    "change": 1,
+    "checks": 1,
+    "claim": 1,
+    "claimed": 1,
+    "compose_existing_compiled_model_with_fail_closed_preaction_gate_and_current_head_census": 1,
+    "current": 1,
+    "declared": 1,
+    "discovery": 1,
+    "evidence": 1,
+    "experiment": 1,
+    "exposes": 1,
+    "false": 1,
+    "falsifiable": 1,
+    "frontier": 2,
+    "frontier-parity": 1,
+    "frontier_gap_inventory_preaction_gate_20261209_v1": 1,
+    "gap": 1,
+    "gate": 1,
+    "general_reusable_problem_solving_capability_frontier": 1,
+    "governance": 1,
+    "grammar": 1,
+    "guard": 1,
+    "inventory": 1,
+    "large": 1,
+    "makes": 1,
+    "measure": 1
+   }
+  },
+  {
    "action_id": "FRONTIER_GUARD_DERIVES_FROM_THE_LIVE_R2_FILE_UNBLOCKING_THE_ONE_SHOT_SKY_IMPACT_PLANNER_V1_20261021_V1",
    "capability": false,
    "date": "2026-10-21",
@@ -369077,7 +369196,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
-   "sha256": "e7315c2a44691fefc315bc2d3dd170a35bc6fd7b3a78bd7373d42bfaa65acfb5",
+   "sha256": "367771e35c5862ed679e24012a8d1c860d33e7ac155893c31f0db38c46199d54",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "symbol_count": 31,
    "symbols": [
@@ -391908,6 +392027,39 @@
     "v1": 1,
     "wire": 1,
     "xy": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
+   "id": "source:canonical/runtime/frontier_gap_inventory_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/frontier_gap_inventory_v1.py",
+   "sha256": "76807a6f2eb159784f63c0ae8199796c5a1bdaa1fc45fe18fe86c5255c64b1d1",
+   "summary": "Current-head, read-only reachability and admission census.",
+   "symbol_count": 4,
+   "symbols": [
+    "_records_by_id",
+    "_sha256",
+    "build_inventory",
+    "dump_inventory"
+   ],
+   "terms": {
+    "admission": 1,
+    "build_inventory": 1,
+    "census": 1,
+    "current-head": 1,
+    "dump_inventory": 1,
+    "frontier": 1,
+    "gap": 1,
+    "inventory": 1,
+    "reachability": 1,
+    "read-only": 1,
+    "records_by_id": 1,
+    "sha256": 1,
+    "v1": 1
    }
   },
   {
@@ -420149,6 +420301,48 @@
     "project": 1,
     "reducer": 2,
     "rows_by_family": 1,
+    "v1": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
+   "id": "source:canonical/runtime/pre_action_math_gate_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/pre_action_math_gate_v1.py",
+   "sha256": "b6721e4e33efbe4f8e4ea8d472db1119f8584171a8cbdaad6f00e8b100ff385f",
+   "summary": "Exact pre-action admission math for capability plans.",
+   "symbol_count": 8,
+   "symbols": [
+    "PreActionDecision",
+    "PreActionGateError",
+    "PreActionPlan",
+    "_fraction",
+    "_nonnegative",
+    "_probability",
+    "evaluate_pre_action",
+    "require_admission"
+   ],
+   "terms": {
+    "action": 1,
+    "admission": 1,
+    "capability": 1,
+    "evaluate_pre_action": 1,
+    "exact": 1,
+    "fraction": 1,
+    "gate": 1,
+    "math": 2,
+    "nonnegative": 1,
+    "plans": 1,
+    "pre": 1,
+    "pre-action": 1,
+    "preactiondecision": 1,
+    "preactiongateerror": 1,
+    "preactionplan": 1,
+    "probability": 1,
+    "require_admission": 1,
     "v1": 1
    }
   },
@@ -450093,6 +450287,35 @@
     "verify_frame_invariants": 1,
     "zero-llm": 1,
     "zero-weight": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
+   "id": "source:canonical/runtime/unified_frontier_runtime_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/unified_frontier_runtime_v1.py",
+   "sha256": "d2c773e6ef9a8641252a1477271ad1f114b63314bed24e289e4ae49451d7d97b",
+   "summary": "Small generic control-plane wrapper around the existing unified model.",
+   "symbol_count": 1,
+   "symbols": [
+    "UnifiedFrontierRuntimeV1"
+   ],
+   "terms": {
+    "around": 1,
+    "control-plane": 1,
+    "existing": 1,
+    "frontier": 1,
+    "generic": 1,
+    "model": 1,
+    "runtime": 1,
+    "small": 1,
+    "unified": 2,
+    "unifiedfrontierruntimev1": 1,
+    "v1": 1,
+    "wrapper": 1
    }
   },
   {
