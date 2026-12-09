@@ -2784,26 +2784,50 @@ class UnifiedZeroWeightCoreV1:
         if not meta:
             return {"status": "not_found", "cap_id": cap_id}
         repo_root = _Path(__file__).resolve().parents[2]
-        fpath = repo_root / meta["path"]
-        if not fpath.exists():
-            return {"status": "missing_file", "cap_id": cap_id, "path": str(fpath)}
-        mod_name = f"_zw_harvested_{abs(hash(cap_id))}"
-        spec = importlib.util.spec_from_file_location(mod_name, str(fpath))
-        if spec is None or spec.loader is None:
-            return {"status": "spec_error", "cap_id": cap_id}
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[mod_name] = mod
-        try:
-            spec.loader.exec_module(mod)
-        except Exception as exc:
-            return {"status": "import_error", "cap_id": cap_id, "error": f"{type(exc).__name__}: {exc}"}
+        raw_path = meta["path"]
+        mod = None
+        if raw_path.endswith(".py"):
+            fpath = repo_root / raw_path
+            if not fpath.exists():
+                return {"status": "missing_file", "cap_id": cap_id, "path": str(fpath)}
+            mod_name = f"_zw_harvested_{abs(hash(cap_id))}"
+            spec = importlib.util.spec_from_file_location(mod_name, str(fpath))
+            if spec is None or spec.loader is None:
+                return {"status": "spec_error", "cap_id": cap_id}
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[mod_name] = mod
+            try:
+                spec.loader.exec_module(mod)
+            except Exception as exc:
+                return {"status": "import_error", "cap_id": cap_id, "error": f"{type(exc).__name__}: {exc}"}
+        elif raw_path:
+            import importlib as _importlib
+            try:
+                mod = _importlib.import_module(raw_path)
+            except Exception as exc:
+                return {"status": "import_error", "cap_id": cap_id, "error": f"{type(exc).__name__}: {exc}"}
+        else:
+            return {"status": "missing_path", "cap_id": cap_id}
         fn = getattr(mod, meta["entrypoint"], None)
+        if not callable(fn):
+            for cand in ("run", "solve", "execute", "verify", "compile_model"):
+                cand_fn = getattr(mod, cand, None)
+                if callable(cand_fn):
+                    fn = cand_fn
+                    break
+        if not callable(fn):
+            callables = [
+                getattr(mod, k) for k in dir(mod)
+                if not k.startswith("_") and callable(getattr(mod, k, None))
+            ]
+            if callables:
+                fn = callables[0]
         if not callable(fn):
             return {"status": "loaded_no_callable", "cap_id": cap_id, "entrypoint": meta["entrypoint"]}
         if args or kwargs:
             out = fn(*args, **kwargs)
             return {"status": "executed", "cap_id": cap_id, "result": out}
-        return {"status": "callable_ready", "cap_id": cap_id, "entrypoint": meta["entrypoint"]}
+        return {"status": "callable_ready", "cap_id": cap_id, "entrypoint": getattr(fn, "__name__", meta["entrypoint"])}
 
     def semcache_record(self, key_text: str, payload: Dict[str, Any], *, tag: str = "ep") -> int:
         """PRO-LONG / SEMCACHE: record any episode/failed attempt as zero-bit free context."""
