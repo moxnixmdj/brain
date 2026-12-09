@@ -2768,11 +2768,30 @@ class UnifiedZeroWeightCoreV1:
                         "kind": str(eng.get("kind", "ENGINE")),
                     }
         self.harvested_registry = registry
+        repo_root = _Path(__file__).resolve().parents[2]
+        reg_paths = {m["path"] for m in registry.values() if m.get("path")}
+        discovered_extra = 0
+        for p in (repo_root / "canonical").rglob("*.py"):
+            if "tests" in p.parts or "__pycache__" in p.parts or p.name.startswith("test_") or p.name == "__init__.py":
+                continue
+            rel = str(p.relative_to(repo_root))
+            if rel in reg_paths:
+                continue
+            cid = f"repo:{rel[:-3].replace('/', '.')}"
+            registry[cid] = {
+                "source": "repo_scan",
+                "path": rel,
+                "entrypoint": "main",
+                "invocation": "callable",
+                "kind": "CANONICAL_MODULE",
+            }
+            discovered_extra += 1
         return {
             "total_registered": len(registry),
             "harvested_count": len(raw.get("harvested_capabilities", [])),
             "engines_count": len(raw.get("engines", [])),
             "capabilities_count": len(raw.get("capabilities", [])),
+            "repo_modules_registered": discovered_extra,
         }
 
     def invoke_harvested_capability(self, cap_id: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
