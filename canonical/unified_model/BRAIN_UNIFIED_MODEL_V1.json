@@ -33040,9 +33040,9 @@
   "extended_source_index_modules": 711,
   "federated_kernel_engines": 244,
   "harvested_admitted": 0,
-  "harvested_capabilities": 713,
+  "harvested_capabilities": 714,
   "harvested_contract_surfaces": 44,
-  "harvested_program_surfaces": 669,
+  "harvested_program_surfaces": 670,
   "knowledge_documents": 787,
   "promotion_callable": 31,
   "promotion_candidates": 849,
@@ -33050,13 +33050,13 @@
   "research_index_records": 7471,
   "routing_tokens": 4116,
   "skills": 18,
-  "source_index_entry_points": 582,
-  "source_index_modules": 2365
+  "source_index_entry_points": 583,
+  "source_index_modules": 2366
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "216766b29ead66f271c5efed81c6c2b26eb4cb7a4276d90335a5af2b9a955a31"
+  "value": "8512510bb0887a1c86abccdbd7a4c4ced3206d5fc91d2de29354dfef0b71b348"
  },
  "engines": [
   {
@@ -96310,6 +96310,28 @@
    "admitted": false,
    "also_in_source_index": true,
    "capability": false,
+   "declared_capability_id": "run_all_capabilities_v1.py",
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
+   "id": "canonical.runtime.run_all_capabilities_v1.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/runtime/run_all_capabilities_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "6c7b39d7d528d910add6cbd45c0fb9ac999cafd9da0c1d9582d5268e23d9362d",
+   "summary": "run_all_capabilities_v1.py — Single-command, single-runtime end-to-end runner.",
+   "triggers": [
+    "run",
+    "all",
+    "capabilities"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": true,
+   "capability": false,
    "declared_capability_id": null,
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -96540,7 +96562,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "c98d903aaba51a7a5f405e863aba22195a05827b096e74e12f3e8c5390243d3d",
+   "sha256": "8a2c8d6abf4225b0cac295ad059d1e054cdc1ca210104f66c6a2086c696e5226",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171461,10 +171483,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2577,
+  "included_source_count": 2578,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "7be4e6a0b4ddf934a17a5e0cc24f3b96ef33199853e14d47adfeee39dbf183a2"
+  "source_tree_digest": "f54d38c4939d4553f69d3c8de898e13be7fd4d9a8a6e74ee5ead67ee1913a0c2"
  },
  "research_index": [
   {
@@ -418774,6 +418796,37 @@
    "capability": false,
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
+   "id": "source:canonical/runtime/run_all_capabilities_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/run_all_capabilities_v1.py",
+   "sha256": "6c7b39d7d528d910add6cbd45c0fb9ac999cafd9da0c1d9582d5268e23d9362d",
+   "summary": "run_all_capabilities_v1.py — Single-command, single-runtime end-to-end runner.",
+   "symbol_count": 3,
+   "symbols": [
+    "_run_step",
+    "main",
+    "run_all_capabilities"
+   ],
+   "terms": {
+    "all": 1,
+    "capabilities": 1,
+    "end-to-end": 1,
+    "main": 1,
+    "run": 1,
+    "run_all_capabilities": 1,
+    "run_all_capabilities_v1.py": 1,
+    "run_step": 1,
+    "runner": 1,
+    "single-command": 1,
+    "single-runtime": 1,
+    "v1": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
    "id": "source:canonical/runtime/run_whole_machine_v1.py",
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
@@ -429254,7 +429307,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "c98d903aaba51a7a5f405e863aba22195a05827b096e74e12f3e8c5390243d3d",
+   "sha256": "8a2c8d6abf4225b0cac295ad059d1e054cdc1ca210104f66c6a2086c696e5226",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 46,
    "symbols": [

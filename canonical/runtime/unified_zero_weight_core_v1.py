@@ -2660,9 +2660,19 @@ class UnifiedZeroWeightCoreV1:
             })
         elif kind == "osworld":
             instr = str(task.get("instruction", ""))
-            a11y = task.get("a11y_tree", [])
+            a11y = task.get("a11y_tree", task.get("a11y_nodes", []))
             grounded: Optional[Dict[str, Any]] = None
-            if hasattr(self, "ground_ui_instruction"):
+            if hasattr(self, "futamura") and hasattr(self.futamura, "ground_ui_action"):
+                try:
+                    grounded = self.futamura.ground_ui_action(instr, a11y)
+                except Exception:
+                    grounded = None
+            elif hasattr(self, "bind_ui_action"):
+                try:
+                    grounded = self.bind_ui_action(instr, a11y)
+                except Exception:
+                    grounded = None
+            elif hasattr(self, "ground_ui_instruction"):
                 try:
                     grounded = self.ground_ui_instruction(instr, a11y)
                 except Exception:
