@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "93d217b8f0eab49990a5a3b3b5c3f0762d5d880f8ab2986590f89ca17c570d3e"
+  "value": "2f50ae0ad5c2423ca0dc3ae8aac2b70d333f5a90d77f5276488dbefab4f1cbca"
  },
  "engines": [
   {
@@ -96538,7 +96538,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "4b66e1e593d07c3a4fc24c62715d0861009755c4cf6e727cb88439f7e98ed32c",
+   "sha256": "f2ace8b0c0392e86a0da6333fc25d150a48f658614126ed5ec8925f36e9dfa29",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171440,7 +171440,7 @@
   "included_source_count": 2576,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "8d838915cd93464d9789b39869b02b3164f06dc07518a667b1f94f1648984951"
+  "source_tree_digest": "98b0b543f828b91daf6461c1a73a686f02bea2c063deb664ab4a88fbdd6fd132"
  },
  "research_index": [
   {
@@ -352551,7 +352551,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_accel.py",
-   "sha256": "a718876ff1699416ad85989e05f4475c6e18932f2beea261119bf4145e540e6e",
+   "sha256": "e9337566f0345f662362d375e41f5548200e3959056b4ca2ee1659bb42602edf",
    "summary": "Zero-weight C99 accelerator bridge + Dual Suffix-Array infini-gram prior.",
    "symbol_count": 51,
    "symbols": [
@@ -429102,9 +429102,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "4b66e1e593d07c3a4fc24c62715d0861009755c4cf6e727cb88439f7e98ed32c",
+   "sha256": "f2ace8b0c0392e86a0da6333fc25d150a48f658614126ed5ec8925f36e9dfa29",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
-   "symbol_count": 44,
+   "symbol_count": 45,
    "symbols": [
     "BidirectionalSpecLearner",
     "CCGCategory",
