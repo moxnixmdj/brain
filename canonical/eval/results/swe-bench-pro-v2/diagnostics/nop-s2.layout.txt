@@ -1,118 +1,34 @@
 W=/home/runner/work/brain/brain/work-nop-2
 /home/runner/work/brain/brain/work-nop-2/jobs
 /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-e9e600__uGZxeA6
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-e9e600__uGZxeA6/artifacts
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-e9e600__uGZxeA6/config.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-e9e600__uGZxeA6/agent
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-e9e600__uGZxeA6/verifier
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-e9e600__uGZxeA6/lock.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-e9e600__uGZxeA6/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-e9e600__uGZxeA6/trial.log
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_navidrome__navidrome-69__46EXL9w
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_navidrome__navidrome-69__46EXL9w/artifacts
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_navidrome__navidrome-69__46EXL9w/config.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_navidrome__navidrome-69__46EXL9w/agent
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_navidrome__navidrome-69__46EXL9w/verifier
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_navidrome__navidrome-69__46EXL9w/lock.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_navidrome__navidrome-69__46EXL9w/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_navidrome__navidrome-69__46EXL9w/trial.log
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_flipt-io__flipt-3d5a345__pgNqW4T
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_flipt-io__flipt-3d5a345__pgNqW4T/artifacts
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_flipt-io__flipt-3d5a345__pgNqW4T/config.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_flipt-io__flipt-3d5a345__pgNqW4T/agent
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_flipt-io__flipt-3d5a345__pgNqW4T/verifier
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_flipt-io__flipt-3d5a345__pgNqW4T/lock.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_flipt-io__flipt-3d5a345__pgNqW4T/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_flipt-io__flipt-3d5a345__pgNqW4T/trial.log
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/artifacts
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/config.json
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/agent
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/verifier
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/lock.json
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/result.json
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/trial.log
 /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/job.log
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_future-architect__vuls__E88tGZ9
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_future-architect__vuls__E88tGZ9/artifacts
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_future-architect__vuls__E88tGZ9/config.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_future-architect__vuls__E88tGZ9/agent
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_future-architect__vuls__E88tGZ9/verifier
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_future-architect__vuls__E88tGZ9/lock.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_future-architect__vuls__E88tGZ9/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_future-architect__vuls__E88tGZ9/trial.log
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_tutao__tutanota-f373ac3__NYtaBZg
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_tutao__tutanota-f373ac3__NYtaBZg/artifacts
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_tutao__tutanota-f373ac3__NYtaBZg/config.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_tutao__tutanota-f373ac3__NYtaBZg/agent
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_tutao__tutanota-f373ac3__NYtaBZg/verifier
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_tutao__tutanota-f373ac3__NYtaBZg/lock.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_tutao__tutanota-f373ac3__NYtaBZg/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_tutao__tutanota-f373ac3__NYtaBZg/trial.log
 /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/config.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_internetarchive__openli__V6ZjgLA
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_internetarchive__openli__V6ZjgLA/artifacts
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_internetarchive__openli__V6ZjgLA/config.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_internetarchive__openli__V6ZjgLA/agent
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_internetarchive__openli__V6ZjgLA/verifier
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_internetarchive__openli__V6ZjgLA/lock.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_internetarchive__openli__V6ZjgLA/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_internetarchive__openli__V6ZjgLA/trial.log
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_gravitational__teleport__ec9o3hj
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_gravitational__teleport__ec9o3hj/artifacts
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_gravitational__teleport__ec9o3hj/config.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_gravitational__teleport__ec9o3hj/agent
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_gravitational__teleport__ec9o3hj/verifier
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_gravitational__teleport__ec9o3hj/lock.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_gravitational__teleport__ec9o3hj/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_gravitational__teleport__ec9o3hj/trial.log
 /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/lock.json
 /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_protonmail__webclients__koe8DKa
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_protonmail__webclients__koe8DKa/artifacts
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_protonmail__webclients__koe8DKa/config.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_protonmail__webclients__koe8DKa/agent
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_protonmail__webclients__koe8DKa/verifier
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_protonmail__webclients__koe8DKa/lock.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_protonmail__webclients__koe8DKa/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_protonmail__webclients__koe8DKa/trial.log
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-b748ed__YgcQREE
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-b748ed__YgcQREE/artifacts
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-b748ed__YgcQREE/config.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-b748ed__YgcQREE/agent
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-b748ed__YgcQREE/verifier
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-b748ed__YgcQREE/lock.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-b748ed__YgcQREE/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-b748ed__YgcQREE/trial.log
 --- result.json files ---
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-e9e600__uGZxeA6/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_navidrome__navidrome-69__46EXL9w/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_flipt-io__flipt-3d5a345__pgNqW4T/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_future-architect__vuls__E88tGZ9/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_tutao__tutanota-f373ac3__NYtaBZg/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_internetarchive__openli__V6ZjgLA/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_gravitational__teleport__ec9o3hj/result.json
+/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/result.json
 /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_protonmail__webclients__koe8DKa/result.json
-/home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-b748ed__YgcQREE/result.json
 --- keys of the first result.json found ---
-## /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_ansible__ansible-e9e600__uGZxeA6/result.json
+## /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_qutebrowser__qutebrowse__ZzrL7F9/result.json
 ['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_ansible__ansible-e9e6001263f51103e96e58ad382660df0f3d0e39-v30a923fb5c164d6cd18280c02422f75e611e8fb2'
-  trial_name= 'instance_ansible__ansible-e9e600__uGZxeA6'
-  task_id= {'path': '/home/runner/work/brain/brain/work-nop-2/tasks/instance_ansible__ansible-e9e6001263f51103e96e58ad382660df0f3d0e39-v30a923fb5c164d6cd18280c02422f75e611e8fb2'}
+  task_name= 'swebench-pro/instance_qutebrowser__qutebrowser-deeb15d6f009b3ca0c3bd503a7cef07462bd16b4-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d'
+  trial_name= 'instance_qutebrowser__qutebrowse__ZzrL7F9'
+  task_id= {'path': '/home/runner/work/brain/brain/work-nop-2/tasks/instance_qutebrowser__qutebrowser-deeb15d6f009b3ca0c3bd503a7cef07462bd16b4-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d'}
   verifier_result= {"rewards": {"reward": 0.0}}
-## /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_navidrome__navidrome-69__46EXL9w/result.json
-['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_navidrome__navidrome-69e0a266f48bae24a11312e9efbe495a337e4c84'
-  trial_name= 'instance_navidrome__navidrome-69__46EXL9w'
-  task_id= {'path': '/home/runner/work/brain/brain/work-nop-2/tasks/instance_navidrome__navidrome-69e0a266f48bae24a11312e9efbe495a337e4c84'}
-  verifier_result= {"rewards": {"reward": 0.0}}
-## /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_flipt-io__flipt-3d5a345__pgNqW4T/result.json
-['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_flipt-io__flipt-3d5a345f94c2adc8a0eaa102c189c08ad4c0f8e8'
-  trial_name= 'instance_flipt-io__flipt-3d5a345__pgNqW4T'
-  task_id= {'path': '/home/runner/work/brain/brain/work-nop-2/tasks/instance_flipt-io__flipt-3d5a345f94c2adc8a0eaa102c189c08ad4c0f8e8'}
-  verifier_result= {"rewards": {"reward": 0.0}}
-## /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/instance_future-architect__vuls__E88tGZ9/result.json
-['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_future-architect__vuls-5af1a227339e46c7abf3f2815e4c636a0c01098e'
-  trial_name= 'instance_future-architect__vuls__E88tGZ9'
-  task_id= {'path': '/home/runner/work/brain/brain/work-nop-2/tasks/instance_future-architect__vuls-5af1a227339e46c7abf3f2815e4c636a0c01098e'}
-  verifier_result= {"rewards": {"reward": 0.0}}
+## /home/runner/work/brain/brain/work-nop-2/jobs/swe-pro-v2-nop-s2/result.json
+['finished_at', 'id', 'n_total_trials', 'started_at', 'stats', 'updated_at']
+  task_name= None
+  trial_name= None
+  task_id= None
+  verifier_result= null
 --- manifest ids (first 3) ---
 Traceback (most recent call last):
   File "<string>", line 1, in <module>

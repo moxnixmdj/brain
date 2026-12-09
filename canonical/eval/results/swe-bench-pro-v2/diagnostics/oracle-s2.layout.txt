@@ -1,118 +1,34 @@
 W=/home/runner/work/brain/brain/work-oracle-2
 /home/runner/work/brain/brain/work-oracle-2/jobs
 /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_tutao__tutanota-f373ac3__JbqRTmo
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_tutao__tutanota-f373ac3__JbqRTmo/artifacts
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_tutao__tutanota-f373ac3__JbqRTmo/config.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_tutao__tutanota-f373ac3__JbqRTmo/agent
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_tutao__tutanota-f373ac3__JbqRTmo/verifier
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_tutao__tutanota-f373ac3__JbqRTmo/lock.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_tutao__tutanota-f373ac3__JbqRTmo/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_tutao__tutanota-f373ac3__JbqRTmo/trial.log
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-b748ed__TFnwaTX
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-b748ed__TFnwaTX/artifacts
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-b748ed__TFnwaTX/config.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-b748ed__TFnwaTX/agent
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-b748ed__TFnwaTX/verifier
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-b748ed__TFnwaTX/lock.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-b748ed__TFnwaTX/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-b748ed__TFnwaTX/trial.log
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_protonmail__webclients__gaKVrWY
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_protonmail__webclients__gaKVrWY/artifacts
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_protonmail__webclients__gaKVrWY/config.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_protonmail__webclients__gaKVrWY/agent
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_protonmail__webclients__gaKVrWY/verifier
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_protonmail__webclients__gaKVrWY/lock.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_protonmail__webclients__gaKVrWY/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_protonmail__webclients__gaKVrWY/trial.log
 /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/job.log
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_gravitational__teleport__b7sdupn
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_gravitational__teleport__b7sdupn/artifacts
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_gravitational__teleport__b7sdupn/config.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_gravitational__teleport__b7sdupn/agent
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_gravitational__teleport__b7sdupn/verifier
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_gravitational__teleport__b7sdupn/lock.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_gravitational__teleport__b7sdupn/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_gravitational__teleport__b7sdupn/trial.log
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_future-architect__vuls__3Uj5MAk
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_future-architect__vuls__3Uj5MAk/artifacts
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_future-architect__vuls__3Uj5MAk/config.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_future-architect__vuls__3Uj5MAk/agent
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_future-architect__vuls__3Uj5MAk/verifier
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_future-architect__vuls__3Uj5MAk/lock.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_future-architect__vuls__3Uj5MAk/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_future-architect__vuls__3Uj5MAk/trial.log
+/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_qutebrowser__qutebrowse__aGgqRos
+/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_qutebrowser__qutebrowse__aGgqRos/artifacts
+/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_qutebrowser__qutebrowse__aGgqRos/config.json
+/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_qutebrowser__qutebrowse__aGgqRos/agent
+/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_qutebrowser__qutebrowse__aGgqRos/verifier
+/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_qutebrowser__qutebrowse__aGgqRos/lock.json
+/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_qutebrowser__qutebrowse__aGgqRos/result.json
+/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_qutebrowser__qutebrowse__aGgqRos/trial.log
 /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/config.json
 /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/lock.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_navidrome__navidrome-69__gk9fmjU
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_navidrome__navidrome-69__gk9fmjU/artifacts
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_navidrome__navidrome-69__gk9fmjU/config.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_navidrome__navidrome-69__gk9fmjU/agent
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_navidrome__navidrome-69__gk9fmjU/verifier
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_navidrome__navidrome-69__gk9fmjU/lock.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_navidrome__navidrome-69__gk9fmjU/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_navidrome__navidrome-69__gk9fmjU/trial.log
 /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_internetarchive__openli__fLwPFbx
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_internetarchive__openli__fLwPFbx/artifacts
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_internetarchive__openli__fLwPFbx/config.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_internetarchive__openli__fLwPFbx/agent
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_internetarchive__openli__fLwPFbx/verifier
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_internetarchive__openli__fLwPFbx/lock.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_internetarchive__openli__fLwPFbx/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_internetarchive__openli__fLwPFbx/trial.log
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_flipt-io__flipt-3d5a345__oKpWe2A
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_flipt-io__flipt-3d5a345__oKpWe2A/artifacts
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_flipt-io__flipt-3d5a345__oKpWe2A/config.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_flipt-io__flipt-3d5a345__oKpWe2A/agent
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_flipt-io__flipt-3d5a345__oKpWe2A/verifier
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_flipt-io__flipt-3d5a345__oKpWe2A/lock.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_flipt-io__flipt-3d5a345__oKpWe2A/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_flipt-io__flipt-3d5a345__oKpWe2A/trial.log
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-e9e600__zDJVU2s
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-e9e600__zDJVU2s/artifacts
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-e9e600__zDJVU2s/config.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-e9e600__zDJVU2s/agent
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-e9e600__zDJVU2s/verifier
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-e9e600__zDJVU2s/lock.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-e9e600__zDJVU2s/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-e9e600__zDJVU2s/trial.log
 --- result.json files ---
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_tutao__tutanota-f373ac3__JbqRTmo/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-b748ed__TFnwaTX/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_protonmail__webclients__gaKVrWY/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_gravitational__teleport__b7sdupn/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_future-architect__vuls__3Uj5MAk/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_navidrome__navidrome-69__gk9fmjU/result.json
+/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_qutebrowser__qutebrowse__aGgqRos/result.json
 /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_internetarchive__openli__fLwPFbx/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_flipt-io__flipt-3d5a345__oKpWe2A/result.json
-/home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-e9e600__zDJVU2s/result.json
 --- keys of the first result.json found ---
-## /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_tutao__tutanota-f373ac3__JbqRTmo/result.json
+## /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_qutebrowser__qutebrowse__aGgqRos/result.json
 ['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_tutao__tutanota-f373ac3808deefce8183dad8d16729839cc330c1-v2939aa9f4356f0dc9f523ee5ce19d09e08ab979b'
-  trial_name= 'instance_tutao__tutanota-f373ac3__JbqRTmo'
-  task_id= {'path': '/home/runner/work/brain/brain/work-oracle-2/tasks/instance_tutao__tutanota-f373ac3808deefce8183dad8d16729839cc330c1-v2939aa9f4356f0dc9f523ee5ce19d09e08ab979b'}
+  task_name= 'swebench-pro/instance_qutebrowser__qutebrowser-deeb15d6f009b3ca0c3bd503a7cef07462bd16b4-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d'
+  trial_name= 'instance_qutebrowser__qutebrowse__aGgqRos'
+  task_id= {'path': '/home/runner/work/brain/brain/work-oracle-2/tasks/instance_qutebrowser__qutebrowser-deeb15d6f009b3ca0c3bd503a7cef07462bd16b4-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d'}
   verifier_result= {"rewards": {"reward": 1.0}}
-## /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_ansible__ansible-b748ed__TFnwaTX/result.json
-['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_ansible__ansible-b748edea457a4576847a10275678127895d2f02f-v1055803c3a812189a1133297f7f5468579283f86'
-  trial_name= 'instance_ansible__ansible-b748ed__TFnwaTX'
-  task_id= {'path': '/home/runner/work/brain/brain/work-oracle-2/tasks/instance_ansible__ansible-b748edea457a4576847a10275678127895d2f02f-v1055803c3a812189a1133297f7f5468579283f86'}
-  verifier_result= {"rewards": {"reward": 1.0}}
-## /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_protonmail__webclients__gaKVrWY/result.json
-['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_protonmail__webclients-c5a2089ca2bfe9aa1d85a664b8ad87ef843a1c9c'
-  trial_name= 'instance_protonmail__webclients__gaKVrWY'
-  task_id= {'path': '/home/runner/work/brain/brain/work-oracle-2/tasks/instance_protonmail__webclients-c5a2089ca2bfe9aa1d85a664b8ad87ef843a1c9c'}
-  verifier_result= {"rewards": {"reward": 1.0}}
-## /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/instance_gravitational__teleport__b7sdupn/result.json
-['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_gravitational__teleport-65438e6e44b6ce51458d09b7bb028a2797cfb0ea-vce94f93ad1030e3136852817f2423c1b3ac37bc4'
-  trial_name= 'instance_gravitational__teleport__b7sdupn'
-  task_id= {'path': '/home/runner/work/brain/brain/work-oracle-2/tasks/instance_gravitational__teleport-65438e6e44b6ce51458d09b7bb028a2797cfb0ea-vce94f93ad1030e3136852817f2423c1b3ac37bc4'}
-  verifier_result= {"rewards": {"reward": 1.0}}
+## /home/runner/work/brain/brain/work-oracle-2/jobs/swe-pro-v2-oracle-s2/result.json
+['finished_at', 'id', 'n_total_trials', 'started_at', 'stats', 'updated_at']
+  task_name= None
+  trial_name= None
+  task_id= None
+  verifier_result= null
 --- manifest ids (first 3) ---
 Traceback (most recent call last):
   File "<string>", line 1, in <module>
