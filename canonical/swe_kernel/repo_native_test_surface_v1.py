@@ -116,8 +116,17 @@ def test_surface(root, targets, *, timeout):
         xml = Path(td)/'report.xml'
         cmd = [sys.executable, '-m', 'pytest', '-q', '--tb=short', '-p', 'no:cacheprovider',
                '-o', 'addopts=', '--junitxml='+str(xml), '--', *(targets or ['.'])]
+        # HOME is redirected to a scratch dir so pytest cannot read or write the
+        # caller's config/cache. That redirect also hides user-site packages, which
+        # made every run report NO_REPORT on machines where pytest lives in
+        # ~/.local/lib/python3.11/site-packages. Carry the interpreter's own
+        # sys.path across explicitly: the oracle must see the same interpreter the
+        # process is running under, and only the config location should move.
         env={'PATH':f'{Path(sys.executable).parent}:/usr/bin:/bin', 'HOME':td, 'LC_ALL':'C.UTF-8',
-             'PYTHONPATH':os.pathsep.join([str(Path(root)/'src'), str(root)]), 'PYTHONDONTWRITEBYTECODE':'1',
+             'PYTHONPATH':os.pathsep.join(
+                 [str(Path(root)/'src'), str(root)]
+                 + [p for p in sys.path if p and os.path.isdir(p) and str(root) not in p]),
+             'PYTHONDONTWRITEBYTECODE':'1',
              'PYTEST_DISABLE_PLUGIN_AUTOLOAD':'1'}
         with tempfile.TemporaryFile() as log:
             proc = subprocess.Popen(cmd,cwd=root,env=env,stdin=subprocess.DEVNULL,stdout=log,
