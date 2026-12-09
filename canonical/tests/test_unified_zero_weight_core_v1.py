@@ -13,7 +13,9 @@ from canonical.runtime.unified_zero_weight_core_v1 import (
     UnifiedZeroWeightCoreV1,
     anti_unify,
     estitch_compress_corpus,
+    estitch_compress_hierarchical,
     eval_formal_term,
+    expand_term,
     python_ast_to_term,
     slice_neighbor_tests,
 )
@@ -685,6 +687,70 @@ def test_ccg_semantic_parser_and_futamura_bridge(tmp_path: Path) -> None:
     fresh.load_compounding_bank(bank_path)
     assert sum(1 for m in fresh.learned_macros if m.digest == macro.digest) == 1
     assert sum(1 for p, b in fresh.learned_bodies if (p, b) == (("x",), "return x * 7")) == 1
+
+
+def test_estitch_hierarchical_real_repo_lossless() -> None:
+    """Multi-round hierarchical E-Stitch compresses real repo ASTs with 100% lossless round-trip."""
+    import ast
+
+    files = sorted(glob.glob("canonical/tests/fixtures/retained_repair_projects_v1/*.py"))
+    assert len(files) >= 4
+    cons_terms = []
+    for f in files:
+        tree = ast.parse(Path(f).read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                cons_terms.append(python_ast_to_term(node))
+    assert len(cons_terms) >= 80
+    comp, rep, fmap = estitch_compress_hierarchical(
+        cons_terms, rounds=3, max_macros=48, max_spine_rounds=160
+    )
+    assert rep.depth_collapse_k >= 2.70
+    assert rep.node_compression_ratio >= 4.05
+    assert rep.true_mdl_compression_ratio >= 2.60
+    assert rep.mdl_compression_ratio >= 1.5
+    for orig, c in zip(cons_terms, comp):
+        assert expand_term(c, fmap) == orig
+
+
+def test_unified_core_jit_ingest_real_repo_compounding(tmp_path: Path) -> None:
+    """UnifiedZeroWeightCoreV1 JIT-ingests a real repo, compresses it, and persists the macro bank."""
+    core = UnifiedZeroWeightCoreV1()
+    rep = core.jit_ingest_repo_corpus("canonical/tests/fixtures/retained_repair_projects_v1")
+    assert rep.corpus_size >= 80
+    assert rep.depth_collapse_k >= 2.65
+    assert rep.node_compression_ratio >= 3.95
+    assert rep.true_mdl_compression_ratio >= 2.60
+    assert len(core.learned_macros) >= 30
+    assert len(core.hierarchical_macro_map) >= 100
+    bank_path = tmp_path / "jit_repo_bank.json"
+    stats = core.persist_compounding_bank(bank_path)
+    assert stats["macros"] == len(core.learned_macros)
+    fresh = UnifiedZeroWeightCoreV1()
+    loaded = fresh.load_compounding_bank(bank_path)
+    assert loaded["loaded"] is True and loaded["macros"] == len(core.learned_macros)
+
+
+def test_unified_core_solve_universal_pipeline() -> None:
+    """Single universal entrypoint auto-ingests repo JIT corpus and routes math/terminal tasks."""
+    core = UnifiedZeroWeightCoreV1()
+    r1 = core.solve_universal({
+        "kind": "math",
+        "math_prose": "solve x^2 - 5x + 6 = 0",
+        "repo_dir": "canonical/tests/fixtures/retained_repair_projects_v1",
+    })
+    assert r1["weights"] == 0
+    assert r1["jit_ingested"] is True
+    assert r1["jit_depth_collapse_k"] >= 2.70
+    assert r1["status"] == "solved" and r1["answer"] == [2, 3]
+    r2 = core.solve_universal({
+        "kind": "terminal",
+        "stderr": "ModuleNotFoundError: No module named 'yaml'",
+    })
+    assert r2["status"] == "diagnosed" and r2["diagnosis"]["kind"] == "missing_python_module"
+
+
+
 
 
 

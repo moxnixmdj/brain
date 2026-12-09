@@ -1303,3 +1303,26 @@ int32_t ast_shingle_jaccard_topk_u64(
     }
     return k_found;
 }
+
+/* C99 #25: Batch hash-consing for flattened e-graph / AST nodes (op_id + children). */
+void egraph_hash_cons_batch_u64(
+    const uint64_t *node_ops,
+    const int32_t *offsets,
+    const uint64_t *children,
+    int32_t n_nodes,
+    uint64_t *out_hashes
+) {
+    for (int32_t i = 0; i < n_nodes; i++) {
+        uint64_t h = node_ops[i] ^ 0x9e3779b97f4a7c15ULL;
+        int32_t lo = offsets[i];
+        int32_t hi = offsets[i + 1];
+        for (int32_t j = lo; j < hi; j++) {
+            uint64_t x = children[j] + 0x9e3779b97f4a7c15ULL;
+            x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+            h ^= (x ^ (x >> 31)) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        }
+        out_hashes[i] = h;
+    }
+}
+

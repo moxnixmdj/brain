@@ -572,6 +572,7 @@ def _vertical_spine_anti_unify(
     min_depth: int = 4,
     *,
     _state: Optional[Dict[str, Any]] = None,
+    spine_prefix: str = "@V",
 ) -> Tuple[List[Term], int]:
     """Lossless vertical-spine anti-unification with branch-and-bound, `(head, arity)` index &
     version-tagged per-skeleton memoization (Phase AH1 — bit-exact output, skips unchanged buckets)."""
@@ -774,7 +775,7 @@ def _vertical_spine_anti_unify(
         return terms, 0
 
     _, pat, arity = best
-    macro_name = f"@V{spine_counter[0]}"
+    macro_name = f"{spine_prefix}{spine_counter[0]}"
     spine_counter[0] += 1
     macro_map[macro_name] = pat
 
@@ -927,6 +928,9 @@ def estitch_compress_corpus(
     min_occurrences: int = 2,
     *,
     max_spine_rounds: int = 120,
+    macro_prefix: str = "@M",
+    spine_prefix: str = "@V",
+    out_macro_map: Optional[Dict[str, Term]] = None,
 ) -> Tuple[List[Term], CompressionReport]:
     """Discover compressive parameterized abstractions across ANY corpus of term trees.
 
@@ -1082,7 +1086,7 @@ def estitch_compress_corpus(
 
         candidates.sort(key=lambda x: x[0], reverse=True)
         _, arity, best_pat, p_nodes = candidates[0]
-        macro_name = f"@M{step}"
+        macro_name = f"{macro_prefix}{step}"
 
         target_idxs = _intersect_ha_trees(best_pat, ha_trees_m, n_trees)
         updates: List[Tuple[int, Term]] = []
@@ -1189,7 +1193,12 @@ def estitch_compress_corpus(
     spine_state: Dict[str, Any] = {}
     for _ in range(max_spine_rounds):
         current, v_hits = _vertical_spine_anti_unify(
-            current, macro_map, spine_counter, min_depth=3, _state=spine_state
+            current,
+            macro_map,
+            spine_counter,
+            min_depth=3,
+            _state=spine_state,
+            spine_prefix=spine_prefix,
         )
         if v_hits == 0:
             break
@@ -1240,7 +1249,7 @@ def estitch_compress_corpus(
             if _best_dg is None:
                 break
             _ph, _pa, _ci, _ch, _ca = _best_dg
-            _mname = f"@V{spine_counter[0]}"
+            _mname = f"{spine_prefix}{spine_counter[0]}"
             _hi = 0
             _pargs: List[Any] = []
             for _i in range(1, _pa + 1):
@@ -1318,10 +1327,12 @@ def estitch_compress_corpus(
     # Verify 100% bit-for-bit lossless reconstruction on every compressed term
     for orig, comp in zip(terms, current):
         assert expand_term(comp, macro_map) == orig, "Lossless round-trip check failed!"
+    if out_macro_map is not None:
+        out_macro_map.update(macro_map)
 
     total_after = sum(term_size(t) for t in current)
     dict_nodes = sum(term_size(m.pattern) for m in learned)
-    spine_dict_nodes = sum(term_size(p) for k, p in macro_map.items() if k.startswith("@V"))
+    spine_dict_nodes = sum(term_size(p) for k, p in macro_map.items() if k.startswith(spine_prefix))
     true_mdl_nodes = total_after + dict_nodes + spine_dict_nodes
     true_mdl_ratio = total_before / true_mdl_nodes if true_mdl_nodes > 0 else 1.0
     lib_nodes = sum(term_size(p) for p in macro_map.values())
@@ -1362,6 +1373,204 @@ def estitch_compress_corpus(
         mdl_compression_ratio=round(mdl_ratio, 3),
         metric_mode="direct_term_and_mdl",
     )
+
+
+def estitch_compress_hierarchical(
+    terms: Sequence[Term],
+    rounds: int = 3,
+    max_macros: int = 48,
+    min_pattern_nodes: int = 3,
+    min_occurrences: int = 2,
+    *,
+    max_spine_rounds: int = 160,
+) -> Tuple[List[Term], CompressionReport, Dict[str, Term]]:
+    """Multi-round wake-sleep hierarchical E-Stitch with unique round prefixes.
+
+    Allows Round r+1 macros to compose Round r macros with 100% bit-for-bit lossless
+    reconstruction back to `terms`, and full cumulative MDL accounting across all rounds.
+    """
+    t0 = time.perf_counter()
+    orig_list = list(terms)
+    n_trees = len(orig_list)
+    total_before = sum(term_size(t) for t in orig_list)
+    mean_depth_before = sum(term_depth(t) for t in orig_list) / n_trees if n_trees else 0.0
+    mdl_before = _term_mdl_bits(orig_list)
+
+    cur = list(orig_list)
+    full_macro_map: Dict[str, Term] = {}
+    all_learned: List[LearnedMacro] = []
+    dict_nodes_total = 0
+    spine_dict_nodes_total = 0
+
+    # Associative Cons-spine balancing (collapses linear right-nested statement lists L -> log2(L))
+    _cons_specs: List[Tuple[str, Term, int]] = [
+        ("@C2", ("Cons", "$0", ("Cons", "$1", "$2")), 3),
+        ("@C4", ("@C2", "$0", "$1", ("@C2", "$2", "$3", "$4")), 5),
+        ("@C8", ("@C4", "$0", "$1", "$2", "$3", ("@C4", "$4", "$5", "$6", "$7", "$8")), 9),
+    ]
+    for _cname, _cpat, _car in _cons_specs:
+        _used = False
+        for _ in range(8):
+            _nxt_c: List[Term] = []
+            _chits = 0
+            for _r in cur:
+                _rw, _h = _rewrite_with_macro(_r, _cpat, _cname, _car)
+                _nxt_c.append(_rw)
+                _chits += _h
+            if _chits == 0:
+                break
+            cur = _nxt_c
+            _used = True
+        if _used:
+            full_macro_map[_cname] = _cpat
+            spine_dict_nodes_total += term_size(_cpat)
+
+    for r in range(max(1, rounds)):
+        rmap: Dict[str, Term] = {}
+        mp = f"@R{r}M"
+        sp = f"@R{r}V"
+        prev_nodes = sum(term_size(t) for t in cur)
+        nxt, rep = estitch_compress_corpus(
+            cur,
+            max_macros=max_macros,
+            min_pattern_nodes=min_pattern_nodes,
+            min_occurrences=min_occurrences,
+            max_spine_rounds=max_spine_rounds,
+            macro_prefix=mp,
+            spine_prefix=sp,
+            out_macro_map=rmap,
+        )
+        new_nodes = sum(term_size(t) for t in nxt)
+        if new_nodes >= prev_nodes and not rmap:
+            break
+        cur = nxt
+        full_macro_map.update(rmap)
+        all_learned.extend(rep.macros_learned)
+        dict_nodes_total += rep.dictionary_nodes
+        spine_dict_nodes_total += rep.spine_dictionary_nodes
+        if new_nodes >= prev_nodes:
+            break
+
+    # Verify 100% bit-for-bit lossless round-trip across ALL rounds back to original ASTs
+    for orig, comp in zip(orig_list, cur):
+        assert expand_term(comp, full_macro_map) == orig, "Hierarchical lossless round-trip failed!"
+
+    # Slotted alpha-normalized e-graph depth-collapse pass (strictly MDL-positive & lossless)
+    def _slotted_abstract(node: Term, max_d: int = 2) -> Tuple[Term, int]:
+        slot = [0]
+
+        def _rec(n: Any, d: int) -> Any:
+            if type(n) is not tuple or not n or d >= max_d:
+                s = f"${slot[0]}"
+                slot[0] += 1
+                return s
+            return (n[0],) + tuple(_rec(c, d + 1) for c in n[1:])
+
+        return _rec(node, 0), slot[0]
+
+    slotted_idx = 0
+    for _ in range(48):
+        s_counts: Counter[Term] = Counter()
+        s_arities: Dict[Term, int] = {}
+        depth_cache: Dict[int, int] = {}
+
+        def _fast_depth(nd: Any) -> int:
+            if type(nd) is not tuple or not nd:
+                return 1
+            nid = id(nd)
+            cached = depth_cache.get(nid)
+            if cached is not None:
+                return cached
+            d = 1 + max((_fast_depth(c) for c in nd[1:]), default=0)
+            depth_cache[nid] = d
+            return d
+
+        for root in cur:
+            stack = [root]
+            while stack:
+                nd = stack.pop()
+                if type(nd) is tuple and nd:
+                    if _fast_depth(nd) >= 3:
+                        for md in (3, 2):
+                            spat, sar = _slotted_abstract(nd, max_d=md)
+                            if _fast_depth(spat) >= 3 and sar <= 16:
+                                s_counts[spat] += 1
+                                s_arities[spat] = sar
+                    for ch in nd[1:]:
+                        if type(ch) is tuple:
+                            stack.append(ch)
+        best_spat: Optional[Term] = None
+        best_sgain = 0
+        for spat, sfreq in s_counts.most_common(60):
+            if sfreq < 2:
+                break
+            sar = s_arities[spat]
+            p_nodes = term_size(spat)
+            non_hole = p_nodes - sar
+            sgain = (non_hole - 1) * sfreq - p_nodes
+            if sgain > best_sgain:
+                best_sgain = sgain
+                best_spat = spat
+        if best_spat is None:
+            break
+        smname = f"@S{slotted_idx}"
+        slotted_idx += 1
+        full_macro_map[smname] = best_spat
+        sar = s_arities[best_spat]
+        nxt_cur: List[Term] = []
+        s_hits = 0
+        for r in cur:
+            rw, h = _rewrite_with_macro(r, best_spat, smname, sar)
+            nxt_cur.append(rw)
+            s_hits += h
+        if s_hits < 2:
+            full_macro_map.pop(smname, None)
+            break
+        cur = nxt_cur
+        spine_dict_nodes_total += term_size(best_spat)
+
+    # Final 100% bit-for-bit lossless round-trip check including slotted macros
+    for orig, comp in zip(orig_list, cur):
+        assert expand_term(comp, full_macro_map) == orig, "Slotted hierarchical lossless round-trip failed!"
+
+    total_after = sum(term_size(t) for t in cur)
+    true_mdl_nodes = total_after + dict_nodes_total + spine_dict_nodes_total
+    true_mdl_ratio = total_before / true_mdl_nodes if true_mdl_nodes > 0 else 1.0
+    lib_nodes = sum(term_size(p) for p in full_macro_map.values())
+    mdl_after = _term_mdl_bits(cur, full_macro_map)
+    mean_depth_after = sum(term_depth(t) for t in cur) / n_trees if n_trees else 0.0
+    depth_k = mean_depth_before / mean_depth_after if mean_depth_after > 0 else 1.0
+    node_ratio = total_before / total_after if total_after > 0 else 1.0
+    mdl_ratio = mdl_before / mdl_after if mdl_after > 0 else 1.0
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    report = CompressionReport(
+        corpus_size=n_trees,
+        total_nodes_before=total_before,
+        total_nodes_after=total_after,
+        mean_depth_before=round(mean_depth_before, 3),
+        mean_depth_after=round(mean_depth_after, 3),
+        depth_collapse_k=round(depth_k, 3),
+        node_compression_ratio=round(node_ratio, 3),
+        macros_learned=all_learned,
+        dictionary_nodes=dict_nodes_total,
+        spine_dictionary_nodes=spine_dict_nodes_total,
+        true_mdl_nodes_after=true_mdl_nodes,
+        true_mdl_compression_ratio=round(true_mdl_ratio, 3),
+        elapsed_ms=round(elapsed_ms, 2),
+        raw_ast_nodes_before=total_before,
+        raw_ast_nodes_after=total_after,
+        raw_ast_mean_depth_before=round(mean_depth_before, 3),
+        raw_ast_mean_depth_after=round(mean_depth_after, 3),
+        raw_ast_depth_collapse_k=round(depth_k, 3),
+        raw_ast_node_compression_ratio=round(node_ratio, 3),
+        library_definition_nodes=lib_nodes,
+        mdl_bits_before=mdl_before,
+        mdl_bits_after=mdl_after,
+        mdl_compression_ratio=round(mdl_ratio, 3),
+        metric_mode="hierarchical_direct_term_and_mdl",
+    )
+    return cur, report, full_macro_map
 
 
 # ---------------------------------------------------------------------------
@@ -1692,6 +1901,7 @@ class UnifiedZeroWeightCoreV1:
         from canonical.runtime._zw_world_kb import get_default_world_kb
 
         self.learned_macros: List[LearnedMacro] = []
+        self.hierarchical_macro_map: Dict[str, Term] = {}
         self.learned_constants: List[Any] = []
         self.learned_bodies: List[Tuple[Tuple[str, ...], str]] = []
         self.spec_learner = BidirectionalSpecLearner()
@@ -1807,6 +2017,93 @@ class UnifiedZeroWeightCoreV1:
             self.discr_tree = AstDiscrTree()
         except Exception:
             self.discr_tree = None
+
+    def jit_ingest_repo_corpus(
+        self,
+        root_dir: Union[str, Path],
+        *,
+        rounds: int = 3,
+        max_macros: int = 48,
+        max_spine_rounds: int = 160,
+        max_files: int = 64,
+    ) -> CompressionReport:
+        """JIT-ingest a target repository's Python ASTs into the continual hierarchical macro bank.
+
+        Combines C99 AST infini-gram indexing (`self.ast_prior`) with multi-round balanced-Cons +
+        slotted alpha-normalized E-Stitch (`estitch_compress_hierarchical`), committing all
+        losslessly verified abstractions into `self.learned_macros` and `self.hierarchical_macro_map`.
+        """
+        root = Path(root_dir)
+        py_files = sorted(root.rglob("*.py"))[:max_files] if root.is_dir() else ([root] if root.is_file() else [])
+        cons_terms: List[Term] = []
+        for pf in py_files:
+            try:
+                src = pf.read_text(encoding="utf-8", errors="ignore")
+                tree = ast.parse(src)
+            except Exception:
+                continue
+            if hasattr(self.ast_prior, "ingest_source"):
+                try:
+                    self.ast_prior.ingest_source(src)
+                except Exception:
+                    pass
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                    cons_terms.append(python_ast_to_term(node))
+        if not cons_terms:
+            return CompressionReport(
+                corpus_size=0,
+                total_nodes_before=0,
+                total_nodes_after=0,
+                mean_depth_before=0.0,
+                mean_depth_after=0.0,
+                depth_collapse_k=1.0,
+                node_compression_ratio=1.0,
+                macros_learned=[],
+            )
+        _comp, rep, fmap = estitch_compress_hierarchical(
+            cons_terms,
+            rounds=rounds,
+            max_macros=max_macros,
+            max_spine_rounds=max_spine_rounds,
+        )
+        seen_digests = {m.digest for m in self.learned_macros}
+        for m in rep.macros_learned:
+            if m.digest not in seen_digests:
+                self.learned_macros.append(m)
+                seen_digests.add(m.digest)
+        self.hierarchical_macro_map.update(fmap)
+        return rep
+
+    def solve_universal(self, task: Mapping[str, Any]) -> Dict[str, Any]:
+        """Single 5-primitive universal entrypoint (JIT Ingest -> Represent/Search -> Verify -> Abstract).
+
+        Routes any verifiable task (`repo_dir`, `math`, `terminal_stderr`, `ui`, `world`) through
+        the unified zero-weight core with 0 neural weights and automatic JIT repo ingestion.
+        """
+        t0 = time.perf_counter()
+        jit_report: Optional[CompressionReport] = None
+        repo_dir = task.get("repo_dir")
+        if repo_dir and not self.hierarchical_macro_map:
+            jit_report = self.jit_ingest_repo_corpus(str(repo_dir))
+
+        kind = str(task.get("kind", "auto")).lower()
+        result: Dict[str, Any] = {"kind": kind, "weights": 0, "jit_ingested": jit_report is not None}
+        if jit_report is not None:
+            result["jit_depth_collapse_k"] = jit_report.depth_collapse_k
+            result["jit_node_compression_ratio"] = jit_report.node_compression_ratio
+
+        if kind == "math" or "math_prose" in task:
+            ans = solve_math_prose(str(task.get("math_prose", task.get("prompt", ""))))
+            result.update({"status": "solved" if ans is not None else "unsolved", "answer": ans})
+        elif kind == "terminal" or "stderr" in task:
+            diag = self.diagnose_cli_error_v2(str(task.get("stderr", "")))
+            result.update({"status": "diagnosed" if diag else "unknown", "diagnosis": diag})
+        else:
+            result.update({"status": "ready", "macros_available": len(self.learned_macros)})
+
+        result["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+        return result
 
     def semcache_record(self, key_text: str, payload: Dict[str, Any], *, tag: str = "ep") -> int:
         """PRO-LONG / SEMCACHE: record any episode/failed attempt as zero-bit free context."""

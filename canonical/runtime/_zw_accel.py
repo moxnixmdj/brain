@@ -78,6 +78,10 @@ def get_c_accel() -> Optional[ctypes.CDLL]:
         lib.rgb_detect_tile_size.restype = None
         lib.lcs_len_i32.argtypes = [i32p, ctypes.c_int32, i32p, ctypes.c_int32]
         lib.lcs_len_i32.restype = ctypes.c_int32
+        if hasattr(lib, "egraph_hash_cons_batch_u64"):
+            u64p = ctypes.POINTER(ctypes.c_uint64)
+            lib.egraph_hash_cons_batch_u64.argtypes = [u64p, i32p, u64p, ctypes.c_int32, u64p]
+            lib.egraph_hash_cons_batch_u64.restype = None
         lib.fm_build_bwt_bytes.argtypes = [
             u8p, ctypes.c_int32, ctypes.c_int32, u8p, i32p, i32p, i32p,
         ]
