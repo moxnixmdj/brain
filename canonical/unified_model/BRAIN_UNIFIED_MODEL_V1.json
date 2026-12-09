@@ -33040,9 +33040,9 @@
   "extended_source_index_modules": 711,
   "federated_kernel_engines": 244,
   "harvested_admitted": 0,
-  "harvested_capabilities": 935,
+  "harvested_capabilities": 936,
   "harvested_contract_surfaces": 121,
-  "harvested_program_surfaces": 814,
+  "harvested_program_surfaces": 815,
   "knowledge_documents": 787,
   "promotion_callable": 31,
   "promotion_candidates": 849,
@@ -33050,13 +33050,13 @@
   "research_index_records": 7471,
   "routing_tokens": 4116,
   "skills": 18,
-  "source_index_entry_points": 765,
-  "source_index_modules": 2824
+  "source_index_entry_points": 767,
+  "source_index_modules": 2827
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "ddee1cf87b946c8236147d2c699a8cc29c13f3cdaaacbbceae078a0720172d74"
+  "value": "ffbc4d461eb61f60e2e8f9885ea7bc48ba6b6bd265841ef78b80ef1d2cdc9c66"
  },
  "engines": [
   {
@@ -99783,6 +99783,28 @@
     "description",
     "template",
     "inverter"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": true,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
+   "id": "canonical.runtime.reconcile_frontier_mirrors.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/runtime/reconcile_frontier_mirrors.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "2b7486e8390032f567893345531a9c8a67b9eb13855de14da0bac381f48d2eb7",
+   "summary": "Reconcile stale frontier mirrors to the live goal hierarchy.",
+   "triggers": [
+    "reconcile",
+    "frontier",
+    "mirrors"
    ]
   },
   {
@@ -176695,10 +176717,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2799,
+  "included_source_count": 2800,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "11e74cbaaab0dd2d657d556103516de28e649e7a99482aa23a70cc6a5adad048"
+  "source_tree_digest": "562d50c70b6d0102d88491bfd86530b842f76674b36831d8b247e57ead040c8b"
  },
  "research_index": [
   {
@@ -387586,6 +387608,35 @@
   },
   {
    "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
+   "id": "source:canonical/runtime/execution_surface_package_parity.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/execution_surface_package_parity.py",
+   "sha256": "5103f1bd10f9d4444316970d4f6f5108eeb77a1b377a58b247944a934d8f2799",
+   "summary": "Fail-closed execution-surface parity checker for Stage-B prequalification.",
+   "symbol_count": 2,
+   "symbols": [
+    "_norm",
+    "assess_surface_parity"
+   ],
+   "terms": {
+    "assess_surface_parity": 1,
+    "checker": 1,
+    "execution": 1,
+    "execution-surface": 1,
+    "fail-closed": 1,
+    "norm": 1,
+    "package": 1,
+    "parity": 2,
+    "prequalification": 1,
+    "stage-b": 1,
+    "surface": 1
+   }
+  },
+  {
+   "capability": false,
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "source:canonical/runtime/execution_traced_callable_compiler_v1.py",
@@ -431027,6 +431078,36 @@
    "capability": false,
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
+   "id": "source:canonical/runtime/reconcile_frontier_mirrors.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/reconcile_frontier_mirrors.py",
+   "sha256": "2b7486e8390032f567893345531a9c8a67b9eb13855de14da0bac381f48d2eb7",
+   "summary": "Reconcile stale frontier mirrors to the live goal hierarchy.",
+   "symbol_count": 4,
+   "symbols": [
+    "Doc",
+    "current_version",
+    "main",
+    "reconcile"
+   ],
+   "terms": {
+    "current_version": 1,
+    "doc": 1,
+    "frontier": 2,
+    "goal": 1,
+    "hierarchy": 1,
+    "live": 1,
+    "main": 1,
+    "mirrors": 2,
+    "reconcile": 3,
+    "stale": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
    "id": "source:canonical/runtime/recovery_acceptance_integrator_v1.py",
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
@@ -446674,6 +446755,31 @@
     "test": 1,
     "testgenericstagea": 1,
     "v2": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
+   "id": "source:canonical/runtime/test_reconcile_frontier_mirrors.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/test_reconcile_frontier_mirrors.py",
+   "sha256": "0dd001e4b330555992d360bd7b9a640db30180b1f7d32ecae862fb883599ec31",
+   "summary": "Tests for the frontier mirror reconciler.",
+   "symbol_count": 1,
+   "symbols": [
+    "ReconcileFrontierMirrorsTests"
+   ],
+   "terms": {
+    "frontier": 2,
+    "mirror": 1,
+    "mirrors": 1,
+    "reconcile": 1,
+    "reconcilefrontiermirrorstests": 1,
+    "reconciler": 1,
+    "test": 1,
+    "tests": 1
    }
   },
   {
