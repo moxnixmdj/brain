@@ -2638,7 +2638,14 @@ class UnifiedZeroWeightCoreV1:
             test_code = str(task.get("test_code", ""))
             patched = src
             repair_info: Dict[str, Any] = {}
-            if src and test_code and hasattr(self, "repair_python_source"):
+            if src and (test_code or task.get("test_cases")) and hasattr(self, "futamura") and hasattr(self.futamura, "closed_loop_swe_repair"):
+                try:
+                    test_cases = task.get("test_cases") or [ln.strip() for ln in test_code.splitlines() if ln.strip()]
+                    repair_info = self.futamura.closed_loop_swe_repair(src, test_cases)
+                    patched = str(repair_info.get("patched_source", src))
+                except Exception as exc:
+                    repair_info = {"status": "error", "error": str(exc)}
+            elif src and test_code and hasattr(self, "repair_python_source"):
                 try:
                     repair_info = self.repair_python_source(src, test_code)
                     patched = str(repair_info.get("patched_source", src))

@@ -94,12 +94,11 @@ def run_all_capabilities() -> Dict[str, Any]:
             "kind": "swe",
             "file_path": "target.py",
             "source": "def f(x):\n    return x < 5\n",
-            "test_code": "assert f(5) is True\nassert f(6) is False\n",
+            "test_cases": ["assert f(5) is True", "assert f(6) is False"],
         })
-        assert res["weights"] == 0 and "unified_diff" in res, f"Unexpected SWE result: {res}"
-        from canonical.eval.harbor import swebench_pro_v2_agent
-        assert len(dir(swebench_pro_v2_agent)) > 10
-        return {"status": res.get("status"), "agent_module_loaded": True}
+        assert res["status"] == "repaired", f"Expected repaired, got: {res}"
+        assert "<=" in res["patched_source"] and len(res["unified_diff"]) > 0, f"Patch missing: {res}"
+        return {"status": res["status"], "diff_bytes": len(res["unified_diff"])}
 
     results.append(_run_step("4_swe_pro_v2_ast_repair_and_agent", step_swe))
 
@@ -153,18 +152,17 @@ def run_all_capabilities() -> Dict[str, Any]:
 
     results.append(_run_step("8_continual_flywheel_and_jitrl", step_flywheel))
 
-    # 9. Dormant / High-Leverage Organs (Futamura + Witness Inversion + E-Stitch Generalizer)
+    # 9. Futamura STRIPS Planning Execution (Real Plan Synthesis, Not Import)
     def step_organs() -> Dict[str, Any]:
-        import canonical.runtime.futamura_leapfrog_kernel_v1 as futamura
-        import canonical.swe_kernel.witness_inversion_v1 as witness
-        import canonical.swe_kernel.e_stitch_semantic_generalizer_v1 as estitch_gen
-        return {
-            "futamura": bool(futamura),
-            "witness_inversion": bool(witness),
-            "estitch_generalizer": bool(estitch_gen),
-        }
+        plan = core.futamura.plan_strips(
+            init_state=["at_home", "have_key"],
+            goal_state=["door_open"],
+            actions=[{"name": "unlock_door", "pre": ["at_home", "have_key"], "add": ["door_open"], "del": []}],
+        )
+        assert plan and "unlock_door" in str(plan), f"Expected STRIPS plan, got: {plan}"
+        return {"strips_plan": plan}
 
-    results.append(_run_step("9_futamura_witness_estitch_organs", step_organs))
+    results.append(_run_step("9_futamura_strips_planning_exec", step_organs))
 
     # 10. Full Federated Unified Model (462 Capabilities / 270 Engines / 713 Harvested)
     def step_federated_model() -> Dict[str, Any]:
