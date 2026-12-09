@@ -3687,11 +3687,53 @@ def ground_playwright_aria_yaml(
     """Zero-regex Playwright ARIA YAML snapshot parser + deterministic grounding + state-diff verifier."""
     nodes: List[Dict[str, Any]] = []
     stack: List[Tuple[int, str]] = []
+    def _strip_quotes(val: str) -> str:
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            return val[1:-1]
+        return val
+
+    cur_map_indent: int = -1
     for raw_ln in aria_yaml.splitlines():
         st = raw_ln.lstrip(" ")
-        if not st.startswith("- "):
+        if not st or st.startswith("#"):
             continue
         indent = len(raw_ln) - len(st)
+        if not st.startswith("- "):
+            # Support multi-line YAML mapping ARIA nodes:
+            # - role: button
+            #   name: Delete item delta
+            #   id: b2
+            if nodes and cur_map_indent >= 0 and indent > cur_map_indent and ":" in st:
+                mk, mv = st.split(":", 1)
+                mk_l = mk.strip().lower()
+                mv_s = _strip_quotes(mv)
+                nd_cur = nodes[-1]
+                if mk_l == "role" and mv_s:
+                    nd_cur["role"] = mv_s.lower()
+                elif mk_l in ("name", "label", "text", "title", "accessible_name") and mv_s:
+                    nd_cur["name"] = mv_s
+                elif mk_l in ("id", "ref", "node_id") and mv_s:
+                    nd_cur["id"] = mv_s
+                elif mk_l in ("disabled", "hidden", "aria-hidden", "checked", "selected", "expanded", "pressed", "readonly", "required", "focused", "current"):
+                    is_on = mv_s.lower() in ("true", "1", "yes")
+                    fk = "hidden" if mk_l == "aria-hidden" else mk_l
+                    if fk == "disabled":
+                        nd_cur["disabled"] = is_on
+                    if is_on:
+                        nd_cur["flags"] = sorted(set(nd_cur["flags"]) | {fk})
+                    else:
+                        nd_cur["flags"] = sorted(set(nd_cur["flags"]) - {fk})
+                elif mk_l == "flags" and mv_s:
+                    raw_f = mv_s.strip("[]")
+                    parsed_f = {x.strip().strip("\"'").lower() for x in raw_f.split(",") if x.strip()}
+                    nd_cur["flags"] = sorted(set(nd_cur["flags"]) | parsed_f)
+                    if "disabled" in parsed_f:
+                        nd_cur["disabled"] = True
+                if stack and stack[-1][0] == cur_map_indent:
+                    stack[-1] = (cur_map_indent, f"{nd_cur['role']} {nd_cur['name']}".strip())
+            continue
+        cur_map_indent = -1
         body = st[2:].strip()
         if body.endswith(":"):
             body = body[:-1].strip()
@@ -3699,7 +3741,17 @@ def ground_playwright_aria_yaml(
             stack.pop()
         role = body.split(None, 1)[0].rstrip(":") if body else ""
         name = ""
-        if '"' in body:
+        node_id = f"aria_{len(nodes)}"
+        if role.lower() in ("role", "name", "label", "id", "ref") and ":" in body:
+            cur_map_indent = indent
+            mk, mv = body.split(":", 1)
+            mk_l = mk.strip().lower()
+            mv_s = _strip_quotes(mv)
+            role = mv_s.lower() if mk_l == "role" else ""
+            name = mv_s if mk_l in ("name", "label") else ""
+            if mk_l in ("id", "ref") and mv_s:
+                node_id = mv_s
+        elif '"' in body:
             q0 = body.find('"'); q1 = body.find('"', q0 + 1)
             if q1 > q0: name = body[q0 + 1 : q1]
         elif ":" in body:
@@ -3709,28 +3761,86 @@ def ground_playwright_aria_yaml(
         while True:
             b0 = body.find("[", pos); b1 = body.find("]", b0 + 1) if b0 >= 0 else -1
             if b0 < 0 or b1 < 0: break
-            flags.add(body[b0 + 1 : b1].strip().lower()); pos = b1 + 1
+            fl_raw = body[b0 + 1 : b1].strip().lower()
+            for part_f in fl_raw.split(","):
+                pf = part_f.strip()
+                if not pf:
+                    continue
+                if "=" in pf:
+                    fk, fv = pf.split("=", 1)
+                    if fv.strip() in ("true", "1", "yes"):
+                        flags.add(fk.strip())
+                    elif fv.strip() not in ("false", "0", "no"):
+                        flags.add(pf)
+                else:
+                    flags.add("hidden" if pf == "aria-hidden" else pf)
+            pos = b1 + 1
         anc = [a for _, a in stack]
-        nodes.append({"id": f"aria_{len(nodes)}", "role": role.lower(), "name": name, "flags": sorted(flags), "ancestors": anc, "disabled": "disabled" in flags})
+        nodes.append({"id": node_id, "role": role.lower(), "name": name, "flags": sorted(flags), "ancestors": anc, "disabled": "disabled" in flags})
         stack.append((indent, f"{role.lower()} {name}".strip()))
-    q_toks = set(_zw_toks(instruction.lower(), 2))
-    best_sc, best_nd, best_dis_sc = -1.0, None, -1.0
+
+    il = instruction.lower()
+    raw_q_toks = _zw_toks(il, 2)
+    req_on: Set[str] = set()
+    req_off: Set[str] = set()
+    explicit_enabled = (
+        "enabled" in raw_q_toks or "active" in raw_q_toks or "available" in raw_q_toks
+        or "not disabled" in il or "non-disabled" in il or "clickable" in il
+    )
+    if explicit_enabled:
+        req_off.add("disabled")
+    for neg_w, flag_nm in (
+        ("unchecked", "checked"), ("unselected", "selected"),
+        ("collapsed", "expanded"), ("unpressed", "pressed"),
+    ):
+        if neg_w in raw_q_toks or f"not {flag_nm}" in il:
+            req_off.add(flag_nm)
+    for flag_nm in ("checked", "selected", "expanded", "pressed", "readonly", "required", "focused", "hidden"):
+        if flag_nm in raw_q_toks and f"not {flag_nm}" not in il and flag_nm not in req_off:
+            req_on.add(flag_nm)
+    state_stop = {
+        "enabled", "disabled", "active", "available", "clickable", "checked", "unchecked",
+        "selected", "unselected", "expanded", "collapsed", "pressed", "unpressed",
+        "readonly", "required", "focused", "hidden",
+    }
+    q_toks = set(raw_q_toks) - state_stop if (set(raw_q_toks) - state_stop) else set(raw_q_toks)
+
+    best_sc, best_nd, best_blocked_sc = -1.0, None, -1.0
     for nd in nodes:
+        nflags = set(nd["flags"])
+        is_hidden_blk = ("hidden" in nflags and "hidden" not in req_on)
+        if not is_hidden_blk:
+            if any(f not in nflags for f in req_on):
+                continue
+            if any(f in nflags for f in req_off if f != "disabled"):
+                continue
         nt = set(_zw_toks(nd["name"].lower(), 2))
         rt = {nd["role"]} if nd["role"] else set()
         at = set(_zw_toks(" ".join(nd["ancestors"]).lower(), 2))
         sc = 3.0 * len(q_toks & nt) + 1.5 * len(q_toks & rt) + 0.8 * len(q_toks & at)
-        if nd["name"] and nd["name"].lower() in instruction.lower(): sc += 4.0
-        if nd["role"] in ("button", "link", "textbox", "checkbox", "menuitem", "tab", "combobox", "radio"): sc += 0.4
+        if nd["name"] and nd["name"].lower() in il:
+            sc += 4.0
+        if nd["role"] in ("button", "link", "textbox", "checkbox", "menuitem", "tab", "combobox", "radio"):
+            sc += 0.4
         if not (q_toks & (nt | rt)):
             continue
-        if nd["disabled"]:
-            if sc > best_dis_sc: best_dis_sc = sc
+        if is_hidden_blk:
+            if sc > best_blocked_sc:
+                best_blocked_sc = sc
+        elif nd["disabled"] and "disabled" not in req_on:
+            if not explicit_enabled and sc > best_blocked_sc:
+                best_blocked_sc = sc
         elif sc > best_sc:
             best_sc, best_nd = sc, nd
-    if best_dis_sc > best_sc:
+    if best_blocked_sc > best_sc:
         best_nd, best_sc = None, -1.0
-    res: Dict[str, Any] = {"matched": best_nd, "score": round(max(0.0, best_sc), 3), "total_nodes": len(nodes), "weights": 0}
+    res: Dict[str, Any] = {
+        "matched": best_nd,
+        "score": round(max(0.0, best_sc), 3),
+        "total_nodes": len(nodes),
+        "state_filters": {"require_on": sorted(req_on), "require_off": sorted(req_off)},
+        "weights": 0,
+    }
     if after_yaml is not None:
         b_set = {ln.strip() for ln in aria_yaml.splitlines() if ln.strip().startswith("- ")}
         a_set = {ln.strip() for ln in after_yaml.splitlines() if ln.strip().startswith("- ")}

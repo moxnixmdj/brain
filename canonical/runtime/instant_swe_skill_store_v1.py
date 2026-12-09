@@ -583,6 +583,118 @@ def _as_module(stmts: list[ast.stmt]) -> ast.Module:
     return mod
 
 
+def _is_docstring_stmt(stmt: ast.AST) -> bool:
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    )
+
+
+def _ignore_docstring_only_diff(b_node: ast.AST, a_node: ast.AST) -> bool:
+    """True when both nodes are leading string-literal docstrings."""
+    return _is_docstring_stmt(b_node) and _is_docstring_stmt(a_node)
+
+
+def _extract_param_names(fn: ast.AST) -> list[str]:
+    if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return []
+    args = fn.args
+    names = [a.arg for a in getattr(args, "posonlyargs", ())]
+    names.extend(a.arg for a in args.args)
+    names.extend(a.arg for a in args.kwonlyargs)
+    if args.vararg is not None:
+        names.append(args.vararg.arg)
+    if args.kwarg is not None:
+        names.append(args.kwarg.arg)
+    return names
+
+
+def _extract_guard_insertion(
+    before_source: str,
+    after_source: str,
+) -> dict[str, Any] | None:
+    """Detect a pure parameter-bound guard insertion (1..4 `if` stmts) inside ONE function.
+
+    Refuses any insertion referencing non-builtin identifiers absent from the enclosing
+    function's parameter list (zero foreign-identifier grafting).
+    """
+    try:
+        b_tree = ast.parse(before_source)
+        a_tree = ast.parse(after_source)
+    except SyntaxError:
+        return None
+    hits = _find_stmt_list_length_mismatch(b_tree, a_tree)
+    if len(hits) != 1:
+        return None
+    field_name, b_parent, a_parent, b_list, a_list = hits[0]
+    if field_name != "body" or not isinstance(b_parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    if not isinstance(a_parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    # Align ignoring leading docstring-only text edits
+    b_start = 1 if (b_list and _is_docstring_stmt(b_list[0])) else 0
+    a_start = 1 if (a_list and _is_docstring_stmt(a_list[0])) else 0
+    b_slice, a_slice = _trim_changed_slice(b_list[b_start:], a_list[a_start:])
+    if b_slice or not (1 <= len(a_slice) <= 4):
+        return None
+    if not all(isinstance(s, ast.If) for s in a_slice):
+        return None
+    params = _extract_param_names(b_parent)
+    param_set = set(params)
+    if not param_set:
+        return None
+    # Collect free names in a_slice; every non-builtin Load name must be a parameter (or locally bound)
+    stored: set[str] = set()
+    used_params: list[str] = []
+    for st in a_slice:
+        for nd in ast.walk(st):
+            if isinstance(nd, ast.Name):
+                if isinstance(nd.ctx, (ast.Store, ast.Del)):
+                    stored.add(nd.id)
+                elif isinstance(nd.ctx, ast.Load):
+                    if nd.id in _BUILTIN_NAMES or nd.id in stored:
+                        continue
+                    if nd.id not in param_set:
+                        return None
+                    if nd.id not in used_params:
+                        used_params.append(nd.id)
+    if not used_params:
+        return None
+    # Check whether insertion sits right at function entry (after optional docstring)
+    ins_offset = 0
+    b_body = b_list[b_start:]
+    a_body = a_list[a_start:]
+    while ins_offset < len(b_body) and _ast_dump_structural(b_body[ins_offset]) == _ast_dump_structural(a_body[ins_offset]):
+        ins_offset += 1
+    at_entry = ins_offset == 0
+    # Alpha-canonicalize used parameters to __BRAIN_HOLE_i__
+    p_to_hole = {p: f"{_HOLE_PREFIX}{i}__" for i, p in enumerate(used_params)}
+    hole_to_orig = {h: p for p, h in p_to_hole.items()}
+    hole_kinds = {h: "param" for h in hole_to_orig}
+    ins_mod = _as_module(a_slice)
+    pat_mod = _alpha_rename(ins_mod, p_to_hole)
+    # Round-trip verify exact reconstruction
+    inv_map = {h: p for p, h in p_to_hole.items()}
+    rebuilt = _alpha_rename(pat_mod, inv_map)
+    if _ast_dump_structural(rebuilt) != _ast_dump_structural(ins_mod):
+        return None
+    # Record parameter index hints & anchor stmt head if present
+    param_indices = [params.index(p) for p in used_params]
+    anchor_head = type(b_body[ins_offset]).__name__ if ins_offset < len(b_body) else ""
+    return {
+        "after_pattern": ast.unparse(pat_mod),
+        "before_pattern": "# <entry_guard_slot>" if at_entry else f"# <before:{anchor_head}>",
+        "hole_to_orig": hole_to_orig,
+        "hole_kinds": hole_kinds,
+        "param_indices": param_indices,
+        "param_names": used_params,
+        "at_entry": at_entry,
+        "anchor_head": anchor_head,
+        "guard_count": len(a_slice),
+    }
+
+
 def _changed_region(
     before_source: str,
     after_source: str,
@@ -609,11 +721,19 @@ def _changed_region(
     if len(block_hits) == 1:
         _, _b_parent, _a_parent, b_list, a_list = block_hits[0]
         b_slice, a_slice = _trim_changed_slice(b_list, a_list)
+        # Strip leading/trailing pure-docstring edits so real block fixes don't wrap docstrings
+        while b_slice and a_slice and _ignore_docstring_only_diff(b_slice[0], a_slice[0]):
+            b_slice, a_slice = b_slice[1:], a_slice[1:]
+        while b_slice and a_slice and _ignore_docstring_only_diff(b_slice[-1], a_slice[-1]):
+            b_slice, a_slice = b_slice[:-1], a_slice[:-1]
         if not b_slice or not a_slice:
             # Pure deletion/insertion blocks carry no cross-side dataflow holes;
             # they fail the >=1 hole admission gate anyway, so refuse early.
             return None
         if len(b_slice) > 6 or len(a_slice) > 6:
+            return None
+        # Never admit whole class/function definition rewrites as portable block skills
+        if any(isinstance(s, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) for s in b_slice + a_slice):
             return None
         return _as_module(b_slice), _as_module(a_slice), "blk"
 
@@ -664,7 +784,13 @@ def _changed_region(
                 if len(b_val) != len(a_val):
                     scalar_diff = True
                 else:
-                    for bi, ai in zip(b_val, a_val):
+                    is_body_list = (
+                        field_name == "body"
+                        and isinstance(b_node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                    )
+                    for idx_c, (bi, ai) in enumerate(zip(b_val, a_val)):
+                        if is_body_list and idx_c == 0 and _ignore_docstring_only_diff(bi, ai):
+                            continue
                         if isinstance(bi, ast.AST) and isinstance(ai, ast.AST):
                             if not _same_node(bi, ai):
                                 diff_children.append((bi, ai))
@@ -714,7 +840,55 @@ def induce_skill_from_verified_fix(
     """
     found = _changed_region(before_source, after_source)
     if found is None:
-        return None
+        gins = _extract_guard_insertion(before_source, after_source)
+        if gins is None:
+            return None
+        ast_position = str(failure_context.get("ast_position") or "guard_ins")
+        exception_type = str(failure_context.get("exception_type") or "")
+        sig_payload = json.dumps(
+            {
+                "mode": "guard_ins",
+                "before": gins["before_pattern"],
+                "after": gins["after_pattern"],
+                "pos": ast_position,
+            },
+            sort_keys=True,
+        )
+        skill_id = "skill_" + hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:12]
+        existing = store["skills"].get(skill_id)
+        if existing is not None:
+            existing["support_count"] = int(existing.get("support_count", 1)) + 1
+            if provenance:
+                provs = list(existing.get("provenance_examples") or [])
+                provs.append(dict(provenance))
+                existing["provenance_examples"] = provs[-10:]
+            return existing
+        record_g: dict[str, Any] = {
+            "skill_id": skill_id,
+            "status": STATUS_PROVISIONAL,
+            "mode": "guard_ins",
+            "ast_position": ast_position,
+            "before_pattern": gins["before_pattern"],
+            "after_pattern": gins["after_pattern"],
+            "hole_kinds": dict(gins["hole_kinds"]),
+            "hole_to_orig": dict(gins["hole_to_orig"]),
+            "param_indices": list(gins["param_indices"]),
+            "at_entry": bool(gins["at_entry"]),
+            "anchor_head": str(gins["anchor_head"]),
+            "alpha_locals": [],
+            "hole_dataflow": {h: ["param_guard"] for h in gins["hole_kinds"]},
+            "required_hole_traits": {},
+            "support_hole_traits": {},
+            "exception_type_hint": exception_type,
+            "angelic_kind_hint": str(failure_context.get("angelic_kind") or ""),
+            "support_count": 1,
+            "refutations": [],
+            "provenance_examples": [dict(provenance)] if provenance else [],
+            "external_model_dependency": False,
+            "parameters_stored": 0,
+        }
+        store["skills"][skill_id] = record_g
+        return record_g
     b_node, a_node, mode = found
     if mode == "blk":
         # Refuse rewrites that delete nothing/keep nothing
@@ -1144,3 +1318,1220 @@ def propose_block_skills(
                     "bound_traits": bound_traits,
                 })
     return proposals
+
+
+def propose_guard_insertion_skills(
+    store: Mapping[str, Any],
+    target_source: str,
+    *,
+    func_name: str | None = None,
+    exception_type: str = "",
+    max_proposals: int = 24,
+) -> list[dict[str, Any]]:
+    """Propose parameter-bound entry-guard insertions learned via `mode='guard_ins'`.
+
+    Binds alpha-canonical parameter holes `__BRAIN_HOLE_i__` to parameters of target
+    functions (skipping `self`/`cls` unless matched explicitly), preserving zero
+    foreign-identifier grafting and exact syntactic validity via `ast.unparse`.
+    """
+    skills = [
+        s
+        for s in (store.get("skills") or {}).values()
+        if s.get("mode") == "guard_ins" and s.get("status") != STATUS_QUARANTINED
+    ]
+    if not skills:
+        return []
+    try:
+        base_tree = ast.parse(target_source)
+    except SyntaxError:
+        return []
+    ordered_skills = sorted(
+        skills,
+        key=lambda s: (
+            s.get("status") == STATUS_NARROWED,
+            int(s.get("support_count", 0)),
+        ),
+        reverse=True,
+    )
+    proposals: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for skill in ordered_skills:
+        if len(proposals) >= max_proposals:
+            break
+        exc_hint = str(skill.get("exception_type_hint") or "")
+        if exc_hint and exception_type and exc_hint != exception_type:
+            if exc_hint != "AssertionError":
+                continue
+        try:
+            a_pat = ast.parse(str(skill["after_pattern"]))
+        except SyntaxError:
+            continue
+        hole_to_orig = dict(skill.get("hole_to_orig") or {})
+        holes = sorted(hole_to_orig.keys())
+        if not holes or len(holes) > 2:
+            continue
+        p_indices = list(skill.get("param_indices") or ())
+        for fn_idx, fn_nd in enumerate(ast.walk(base_tree)):
+            if not isinstance(fn_nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if func_name and fn_nd.name != func_name:
+                continue
+            raw_params = _extract_param_names(fn_nd)
+            cand_params = [p for p in raw_params if p not in ("self", "cls")]
+            if len(cand_params) < len(holes):
+                continue
+            bindings: list[dict[str, str]] = []
+            # Priority 1: matching parameter names
+            orig_names = [hole_to_orig[h] for h in holes]
+            if all(on in raw_params for on in orig_names):
+                bindings.append(dict(zip(holes, orig_names)))
+            # Priority 2: matching parameter position
+            if len(p_indices) == len(holes) and all(0 <= pi < len(raw_params) for pi in p_indices):
+                pos_names = [raw_params[pi] for pi in p_indices]
+                if len(set(pos_names)) == len(holes) and pos_names[0] not in ("self", "cls"):
+                    bm = dict(zip(holes, pos_names))
+                    if bm not in bindings:
+                        bindings.append(bm)
+            # Priority 3: remaining alpha-renamed parameters (bounded for arity 1..2)
+            if len(holes) == 1:
+                for p in cand_params[:4]:
+                    bm = {holes[0]: p}
+                    if bm not in bindings:
+                        bindings.append(bm)
+            for bm in bindings:
+                if len(proposals) >= max_proposals:
+                    break
+                inst_mod = _alpha_rename(copy.deepcopy(a_pat), bm)
+                # Skip if exact guard already exists at top of function
+                ins_at = 1 if (fn_nd.body and _is_docstring_stmt(fn_nd.body[0])) else 0
+                if len(fn_nd.body) >= ins_at + len(inst_mod.body):
+                    head_dump = [_ast_dump_structural(s) for s in fn_nd.body[ins_at : ins_at + len(inst_mod.body)]]
+                    pat_dump = [_ast_dump_structural(s) for s in inst_mod.body]
+                    if head_dump == pat_dump:
+                        continue
+                # Splice cleanly into source lines preserving original formatting around function
+                src_lines = target_source.splitlines(keepends=True)
+                anchor_stmt = fn_nd.body[ins_at] if ins_at < len(fn_nd.body) else fn_nd.body[-1]
+                alno = int(getattr(anchor_stmt, "lineno", fn_nd.lineno + 1))
+                acol = int(getattr(anchor_stmt, "col_offset", fn_nd.col_offset + 4))
+                indent_str = " " * acol
+                guard_code = ast.unparse(inst_mod)
+                guard_lines = [
+                    (indent_str + gl + "\n") if gl.strip() else "\n"
+                    for gl in guard_code.splitlines()
+                ]
+                patched_lines = src_lines[: alno - 1] + guard_lines + src_lines[alno - 1 :]
+                patched_src = "".join(patched_lines)
+                try:
+                    ast.parse(patched_src)
+                except SyntaxError:
+                    continue
+                key = f"{skill['skill_id']}:{fn_nd.name}:{hashlib.sha256(patched_src.encode('utf-8')).hexdigest()[:12]}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                proposals.append({
+                    "skill_id": skill["skill_id"],
+                    "function": fn_nd.name,
+                    "lineno": alno,
+                    "code": guard_code,
+                    "patched_source": patched_src,
+                    "bound_holes": dict(bm),
+                    "bound_traits": {h: ["param_guard"] for h in holes},
+                })
+    return proposals
+
+
+def _plotkin_lgg_ast(
+    n1: ast.AST,
+    n2: ast.AST,
+    pair_to_hole: dict[tuple[str, str], str],
+    hole_to_kind: dict[str, str],
+) -> ast.AST | None:
+    """Simultaneous Plotkin anti-unification (least general generalization) of two ASTs.
+
+    Never collapses operator constructors (Add/Sub, Lt/Gt, And/Or) or statements into bare
+    wildcards; only abstracts mismatched `ast.expr` subtrees into shared canonical holes
+    `__BRAIN_HOLE_k__` so repeated pairs `(x, y)` across before/after stay linked.
+    """
+    if type(n1) is not type(n2):
+        if isinstance(n1, ast.expr) and isinstance(n2, ast.expr):
+            key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+            hid = pair_to_hole.get(key)
+            if hid is None:
+                hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                pair_to_hole[key] = hid
+                hole_to_kind[hid] = "expr"
+            return ast.Name(id=hid, ctx=ast.Load())
+        return None
+
+    # Exact structural equality (unless already a hole placeholder whose numbering differs)
+    if isinstance(n1, ast.Name) and isinstance(n2, ast.Name):
+        if n1.id == n2.id and not n1.id.startswith(_HOLE_PREFIX):
+            return ast.Name(id=n1.id, ctx=copy.deepcopy(n1.ctx))
+        if isinstance(n1.ctx, ast.Load) and isinstance(n2.ctx, ast.Load):
+            key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+            hid = pair_to_hole.get(key)
+            if hid is None:
+                hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                pair_to_hole[key] = hid
+                hole_to_kind[hid] = "name"
+            return ast.Name(id=hid, ctx=ast.Load())
+        return None
+
+    if isinstance(n1, ast.Constant) and isinstance(n2, ast.Constant):
+        if type(n1.value) is type(n2.value) and n1.value == n2.value:
+            return ast.Constant(value=n1.value)
+        key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+        hid = pair_to_hole.get(key)
+        if hid is None:
+            hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+            pair_to_hole[key] = hid
+            hole_to_kind[hid] = "const"
+        return ast.Name(id=hid, ctx=ast.Load())
+
+    # Preserve exact operator / cmpop / boolop / unaryop constructors
+    if isinstance(n1, (ast.operator, ast.cmpop, ast.boolop, ast.unaryop, ast.expr_context)):
+        return copy.deepcopy(n1)
+
+    kwargs: dict[str, Any] = {}
+    for fname, v1 in ast.iter_fields(n1):
+        v2 = getattr(n2, fname)
+        if fname == "ctx":
+            kwargs[fname] = copy.deepcopy(v1)
+        elif isinstance(v1, ast.AST) and isinstance(v2, ast.AST):
+            sub = _plotkin_lgg_ast(v1, v2, pair_to_hole, hole_to_kind)
+            if sub is None:
+                if isinstance(n1, ast.expr):
+                    key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+                    hid = pair_to_hole.get(key)
+                    if hid is None:
+                        hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                        pair_to_hole[key] = hid
+                        hole_to_kind[hid] = "expr"
+                    return ast.Name(id=hid, ctx=ast.Load())
+                return None
+            kwargs[fname] = sub
+        elif isinstance(v1, list) and isinstance(v2, list):
+            if len(v1) != len(v2):
+                if isinstance(n1, ast.expr):
+                    key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+                    hid = pair_to_hole.get(key)
+                    if hid is None:
+                        hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                        pair_to_hole[key] = hid
+                        hole_to_kind[hid] = "expr"
+                    return ast.Name(id=hid, ctx=ast.Load())
+                return None
+            out_lst = []
+            for i1, i2 in zip(v1, v2):
+                if isinstance(i1, ast.AST) and isinstance(i2, ast.AST):
+                    sub = _plotkin_lgg_ast(i1, i2, pair_to_hole, hole_to_kind)
+                    if sub is None:
+                        if isinstance(n1, ast.expr):
+                            key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+                            hid = pair_to_hole.get(key)
+                            if hid is None:
+                                hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                                pair_to_hole[key] = hid
+                                hole_to_kind[hid] = "expr"
+                            return ast.Name(id=hid, ctx=ast.Load())
+                        return None
+                    out_lst.append(sub)
+                elif i1 == i2:
+                    out_lst.append(copy.deepcopy(i1))
+                else:
+                    return None
+            kwargs[fname] = out_lst
+        elif v1 == v2:
+            kwargs[fname] = copy.deepcopy(v1)
+        else:
+            if isinstance(n1, ast.expr):
+                key = (_ast_dump_structural(n1), _ast_dump_structural(n2))
+                hid = pair_to_hole.get(key)
+                if hid is None:
+                    hid = f"{_HOLE_PREFIX}{len(pair_to_hole)}__"
+                    pair_to_hole[key] = hid
+                    hole_to_kind[hid] = "expr"
+                return ast.Name(id=hid, ctx=ast.Load())
+            return None
+    node = type(n1)(**kwargs)
+    ast.fix_missing_locations(node)
+    return node
+
+
+def _is_bare_hole(node: ast.AST) -> bool:
+    return isinstance(node, ast.Name) and node.id.startswith(_HOLE_PREFIX)
+
+
+def _non_hole_ast_nodes(node: ast.AST) -> int:
+    cnt = 0
+    for nd in ast.walk(node):
+        if isinstance(nd, ast.expr_context):
+            continue
+        if isinstance(nd, ast.Name) and nd.id.startswith(_HOLE_PREFIX):
+            continue
+        cnt += 1
+    return cnt
+
+
+def sleep_consolidate_skills(
+    store: dict[str, Any],
+    *,
+    prune_quarantined: bool = False,
+    max_pairs: int = 2000,
+) -> dict[str, Any]:
+    """2nd-order Wake-Sleep Plotkin anti-unification + drift-aware consolidation.
+
+    Pairs admitted `expr`/`stmt`/`blk` skills, synthesizes their least general
+    generalization (LGG) when non-trivial (`>=1` shared structural constructor,
+    `0` unbound after-holes, exact bidirectional round-trip verification against
+    both parent skills, strict description-length reduction), and optionally prunes
+    quarantined skills (`SKILL-KD`-style drift control).
+    """
+    skills_dict = store.setdefault("skills", {})
+    quarantined_pruned = 0
+    if prune_quarantined:
+        qids = [sid for sid, s in list(skills_dict.items()) if s.get("status") == STATUS_QUARANTINED]
+        for qid in qids:
+            del skills_dict[qid]
+            quarantined_pruned += 1
+
+    active = [
+        s for s in skills_dict.values()
+        if s.get("status") != STATUS_QUARANTINED
+        and s.get("mode") in ("expr", "stmt", "blk")
+    ]
+    parsed: list[tuple[dict[str, Any], ast.AST, ast.AST]] = []
+    for s in active:
+        mode = str(s.get("mode"))
+        try:
+            bp = _parse_fragment(str(s["before_pattern"]), mode)
+            ap = _parse_fragment(str(s["after_pattern"]), mode)
+            parsed.append((s, bp, ap))
+        except Exception:
+            continue
+
+    induced_ids: list[str] = []
+    merged_pairs = 0
+    mdl_chars_saved = 0
+    cross_repo_lgg = 0
+    checked = 0
+
+    for i in range(len(parsed)):
+        s1, b1, a1 = parsed[i]
+        m1 = str(s1["mode"])
+        for j in range(i + 1, len(parsed)):
+            if checked >= max_pairs:
+                break
+            s2, b2, a2 = parsed[j]
+            if str(s2["mode"]) != m1:
+                continue
+            if type(b1) is not type(b2) or type(a1) is not type(a2):
+                continue
+            checked += 1
+            pair_to_hole: dict[tuple[str, str], str] = {}
+            hole_to_kind: dict[str, str] = {}
+            b_lgg = _plotkin_lgg_ast(b1, b2, pair_to_hole, hole_to_kind)
+            if b_lgg is None or _is_bare_hole(b_lgg):
+                continue
+            a_lgg = _plotkin_lgg_ast(a1, a2, pair_to_hole, hole_to_kind)
+            if a_lgg is None or _is_bare_hole(a_lgg):
+                continue
+            # Anti-overfit guards: require shared operator/structure & zero unbound after-holes
+            if _non_hole_ast_nodes(b_lgg) < 2 or _non_hole_ast_nodes(a_lgg) < 1:
+                continue
+            b_holes = _holes_of(b_lgg)
+            a_holes = _holes_of(a_lgg)
+            if not b_holes or (a_holes - b_holes):
+                continue
+            if _ast_dump_structural(b_lgg) == _ast_dump_structural(a_lgg):
+                continue
+            # Must generalize cleanly back to BOTH parents!
+            e1: dict[str, ast.AST] = {}
+            e2: dict[str, ast.AST] = {}
+            if not (_unify_ast(b_lgg, b1, e1) and _unify_ast(b_lgg, b2, e2)):
+                continue
+            if _ast_dump_structural(_instantiate_ast(a_lgg, e1)) != _ast_dump_structural(a1):
+                continue
+            if _ast_dump_structural(_instantiate_ast(a_lgg, e2)) != _ast_dump_structural(a2):
+                continue
+            b_code = ast.unparse(b_lgg)
+            a_code = ast.unparse(a_lgg)
+            if b_code == a_code:
+                continue
+            if b_code == s1["before_pattern"] and a_code == s1["after_pattern"]:
+                sub_seen = set(s1.get("subsumed_skills") or ())
+                if s2["skill_id"] not in sub_seen:
+                    s1["subsumed_skills"] = sorted(sub_seen | {s2["skill_id"]})
+                    s1["support_count"] = max(
+                        int(s1.get("support_count", 1)) + 1,
+                        1 + len(s1["subsumed_skills"]),
+                    )
+                    merged_pairs += 1
+                continue
+            if b_code == s2["before_pattern"] and a_code == s2["after_pattern"]:
+                sub_seen = set(s2.get("subsumed_skills") or ())
+                if s1["skill_id"] not in sub_seen:
+                    s2["subsumed_skills"] = sorted(sub_seen | {s1["skill_id"]})
+                    s2["support_count"] = max(
+                        int(s2.get("support_count", 1)) + 1,
+                        1 + len(s2["subsumed_skills"]),
+                    )
+                    merged_pairs += 1
+                continue
+            # Strict MDL char check
+            parent_len = (
+                len(str(s1["before_pattern"])) + len(str(s1["after_pattern"]))
+                + len(str(s2["before_pattern"])) + len(str(s2["after_pattern"]))
+            )
+            lgg_len = len(b_code) + len(a_code)
+            if lgg_len >= parent_len:
+                continue
+            sig_payload = json.dumps(
+                {"mode": m1, "before": b_code, "after": a_code, "pos": m1},
+                sort_keys=True,
+            )
+            sid = "skill_" + hashlib.sha256(sig_payload.encode("utf-8")).hexdigest()[:12]
+            repos: set[str] = set()
+            for ps in (s1, s2):
+                for pv in (ps.get("provenance_examples") or ()):
+                    if isinstance(pv, Mapping) and pv.get("repo"):
+                        repos.add(str(pv["repo"]))
+            existing = skills_dict.get(sid)
+            if existing is not None:
+                parents_seen = set(existing.get("lgg_parents") or ())
+                new_p = {s1["skill_id"], s2["skill_id"]} - parents_seen
+                if new_p:
+                    existing["lgg_parents"] = sorted(parents_seen | new_p)
+                    existing["support_count"] = max(
+                        int(existing.get("support_count", 1)),
+                        len(existing["lgg_parents"]),
+                    )
+                    merged_pairs += 1
+                continue
+            rec: dict[str, Any] = {
+                "skill_id": sid,
+                "status": STATUS_PROVISIONAL,
+                "mode": m1,
+                "ast_position": m1,
+                "before_pattern": b_code,
+                "after_pattern": a_code,
+                "hole_kinds": dict(hole_to_kind),
+                "hole_to_orig": {h: h for h in hole_to_kind},
+                "alpha_locals": [],
+                "hole_dataflow": _hole_dataflow_tags(b_lgg, a_lgg),
+                "required_hole_traits": {},
+                "support_hole_traits": {},
+                "exception_type_hint": (
+                    s1.get("exception_type_hint", "")
+                    if s1.get("exception_type_hint") == s2.get("exception_type_hint")
+                    else ""
+                ),
+                "angelic_kind_hint": "",
+                "support_count": int(s1.get("support_count", 1)) + int(s2.get("support_count", 1)),
+                "lgg_parents": sorted([s1["skill_id"], s2["skill_id"]]),
+                "refutations": [],
+                "provenance_examples": (
+                    list(s1.get("provenance_examples") or ())[:3]
+                    + list(s2.get("provenance_examples") or ())[:3]
+                ),
+                "external_model_dependency": False,
+                "parameters_stored": 0,
+            }
+            skills_dict[sid] = rec
+            induced_ids.append(sid)
+            merged_pairs += 1
+            mdl_chars_saved += parent_len - lgg_len
+            if len(repos) >= 2:
+                cross_repo_lgg += 1
+
+    return {
+        "pairs_checked": checked,
+        "merged_pairs": merged_pairs,
+        "induced_lgg_skills": len(induced_ids),
+        "induced_skill_ids": induced_ids,
+        "cross_repo_lgg": cross_repo_lgg,
+        "mdl_chars_saved": mdl_chars_saved,
+        "quarantined_pruned": quarantined_pruned,
+        "total_skills": len(skills_dict),
+        "weights": 0,
+    }
+
+
+def extract_delta_micro_ops(
+    before_source: str,
+    after_source: str,
+    *,
+    max_ops: int = 16,
+) -> list[dict[str, str]]:
+    """Extract portable sub-expression ΔAST micro-operators from ANY verified diff.
+
+    Captures exact algebraic local edits inside arbitrary outer contexts (`swap_cmp`,
+    `swap_binop`, `swap_boolop`, `swap_augassign`, `swap_unaryop`, `swap_bool_const`,
+    `shift_int_const`, `ifexp_none_default`, `wrap_none_check`, `negate_expr`,
+    `unnegate_expr`, `wrap_method`, `swap_method`, `wrap_call`, `swap_call_name`,
+    `dict_sub_to_get`, `extend_boolop`, `insert_guard_if`, `slice_bound_shift`,
+    `add_kwarg_const`) together with parent statement context for `MemRL` retrieval.
+    """
+    try:
+        bt = ast.parse(before_source)
+        at = ast.parse(after_source)
+    except SyntaxError:
+        return []
+    ops: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _emit(kind: str, before_pat: str, after_pat: str, ctx: str = "Any") -> None:
+        if len(ops) >= max_ops or before_pat == after_pat:
+            return
+        k = (kind, f"{before_pat}=>{after_pat}")
+        if k in seen:
+            return
+        seen.add(k)
+        ops.append({
+            "kind": kind,
+            "before": before_pat,
+            "after": after_pat,
+            "ctx": ctx,
+            "sig": f"{kind}:{before_pat}=>{after_pat}",
+        })
+
+    def _walk_pair(bn: ast.AST, an: ast.AST, ctx: str = "Module") -> None:
+        if len(ops) >= max_ops:
+            return
+        cur_ctx = type(bn).__name__ if isinstance(bn, ast.stmt) else ctx
+        bd, ad = _ast_dump_structural(bn), _ast_dump_structural(an)
+        if bd == ad:
+            return
+        if isinstance(bn, ast.Compare) and isinstance(an, ast.Compare):
+            if len(bn.ops) == 1 and len(an.ops) == 1 and type(bn.ops[0]) is not type(an.ops[0]):
+                if _ast_dump_structural(bn.left) == _ast_dump_structural(an.left) and _ast_dump_structural(bn.comparators[0]) == _ast_dump_structural(an.comparators[0]):
+                    _emit("swap_cmp", type(bn.ops[0]).__name__, type(an.ops[0]).__name__, cur_ctx)
+                    return
+        if isinstance(bn, ast.BinOp) and isinstance(an, ast.BinOp) and type(bn.op) is not type(an.op):
+            if _ast_dump_structural(bn.left) == _ast_dump_structural(an.left) and _ast_dump_structural(bn.right) == _ast_dump_structural(an.right):
+                _emit("swap_binop", type(bn.op).__name__, type(an.op).__name__, cur_ctx)
+                return
+        if isinstance(bn, ast.AugAssign) and isinstance(an, ast.AugAssign) and type(bn.op) is not type(an.op):
+            if _ast_dump_structural(bn.target) == _ast_dump_structural(an.target) and _ast_dump_structural(bn.value) == _ast_dump_structural(an.value):
+                _emit("swap_augassign", type(bn.op).__name__, type(an.op).__name__, cur_ctx)
+                return
+        if isinstance(bn, ast.UnaryOp) and isinstance(an, ast.UnaryOp) and type(bn.op) is not type(an.op):
+            if _ast_dump_structural(bn.operand) == _ast_dump_structural(an.operand):
+                _emit("swap_unaryop", type(bn.op).__name__, type(an.op).__name__, cur_ctx)
+                return
+        if isinstance(bn, ast.Constant) and isinstance(an, ast.Constant):
+            if isinstance(bn.value, bool) and isinstance(an.value, bool) and bn.value != an.value:
+                _emit("swap_bool_const", str(bn.value), str(an.value), cur_ctx)
+                return
+            if (
+                isinstance(bn.value, int) and not isinstance(bn.value, bool)
+                and isinstance(an.value, int) and not isinstance(an.value, bool)
+                and abs(an.value - bn.value) == 1 and abs(bn.value) <= 16
+            ):
+                delta = "+1" if an.value > bn.value else "-1"
+                _emit("shift_int_const", str(bn.value), f"{bn.value}{delta}", cur_ctx)
+                return
+        # `x` -> `x + 1` or `x - 1` (e.g. `range(n)` -> `range(n + 1)`)
+        if isinstance(bn, ast.expr) and isinstance(an, ast.BinOp) and isinstance(an.op, (ast.Add, ast.Sub)):
+            if isinstance(an.right, ast.Constant) and an.right.value == 1 and not isinstance(an.right.value, bool):
+                if _ast_dump_structural(an.left) == bd:
+                    sym = "+" if isinstance(an.op, ast.Add) else "-"
+                    _emit("shift_expr_one", "$0", f"$0 {sym} 1", cur_ctx)
+                    return
+        if isinstance(bn, ast.BinOp) and isinstance(bn.op, (ast.Add, ast.Sub)) and isinstance(an, ast.expr):
+            if isinstance(bn.right, ast.Constant) and bn.right.value == 1 and not isinstance(bn.right.value, bool):
+                if _ast_dump_structural(bn.left) == ad:
+                    sym = "+" if isinstance(bn.op, ast.Add) else "-"
+                    _emit("unshift_expr_one", f"$0 {sym} 1", "$0", cur_ctx)
+                    return
+        if isinstance(bn, ast.BoolOp) and isinstance(an, ast.BoolOp) and type(bn.op) is not type(an.op):
+            _emit("swap_boolop", type(bn.op).__name__, type(an.op).__name__, cur_ctx)
+        if isinstance(bn, ast.BoolOp) and isinstance(bn.op, ast.Or) and len(bn.values) == 2 and isinstance(an, ast.IfExp):
+            if isinstance(an.test, ast.Compare) and len(an.test.ops) == 1 and isinstance(an.test.ops[0], (ast.IsNot, ast.Is)):
+                if isinstance(an.test.comparators[0], ast.Constant) and an.test.comparators[0].value is None:
+                    _emit("ifexp_none_default", "$0 or $1", "$0 if $0 is not None else $1", cur_ctx)
+                    return
+        if isinstance(bn, ast.expr) and isinstance(an, ast.Compare) and len(an.ops) == 1:
+            if isinstance(an.ops[0], (ast.IsNot, ast.Is)) and isinstance(an.comparators[0], ast.Constant) and an.comparators[0].value is None:
+                if _ast_dump_structural(an.left) == bd:
+                    op_s = "is not None" if isinstance(an.ops[0], ast.IsNot) else "is None"
+                    _emit("wrap_none_check", "$0", f"$0 {op_s}", cur_ctx)
+                    return
+        if isinstance(bn, ast.expr) and isinstance(an, ast.UnaryOp) and isinstance(an.op, ast.Not):
+            if _ast_dump_structural(an.operand) == bd:
+                _emit("negate_expr", "$0", "not $0", cur_ctx)
+                return
+        if isinstance(an, ast.expr) and isinstance(bn, ast.UnaryOp) and isinstance(bn.op, ast.Not):
+            if _ast_dump_structural(bn.operand) == ad:
+                _emit("unnegate_expr", "not $0", "$0", cur_ctx)
+                return
+        # `d[k]` -> `d.get(k)` or `d.get(k, const)`
+        if isinstance(bn, ast.Subscript) and isinstance(an, ast.Call):
+            if isinstance(an.func, ast.Attribute) and an.func.attr == "get" and 1 <= len(an.args) <= 2 and not an.keywords:
+                if _ast_dump_structural(bn.value) == _ast_dump_structural(an.func.value) and _ast_dump_structural(bn.slice) == _ast_dump_structural(an.args[0]):
+                    if len(an.args) == 1:
+                        _emit("dict_sub_to_get", "$0[$1]", "$0.get($1)", cur_ctx)
+                        return
+                    if isinstance(an.args[1], ast.Constant) and an.args[1].value in (None, 0, False, ""):
+                        _emit("dict_sub_to_get", "$0[$1]", f"$0.get($1, {an.args[1].value!r})", cur_ctx)
+                        return
+        # `x.m1(a)` -> `x.m2(a)` or `f(a)` -> `g(a)` or adding 1 constant kwarg
+        if isinstance(bn, ast.Call) and isinstance(an, ast.Call):
+            if (
+                isinstance(bn.func, ast.Attribute) and isinstance(an.func, ast.Attribute)
+                and bn.func.attr != an.func.attr
+                and _ast_dump_structural(bn.func.value) == _ast_dump_structural(an.func.value)
+                and len(bn.args) == len(an.args)
+                and all(_ast_dump_structural(x) == _ast_dump_structural(y) for x, y in zip(bn.args, an.args))
+            ):
+                _emit("swap_method", f".{bn.func.attr}", f".{an.func.attr}", cur_ctx)
+                return
+            if (
+                isinstance(bn.func, ast.Name) and isinstance(an.func, ast.Name)
+                and bn.func.id != an.func.id
+                and len(bn.args) == len(an.args)
+                and all(_ast_dump_structural(x) == _ast_dump_structural(y) for x, y in zip(bn.args, an.args))
+            ):
+                _emit("swap_call_name", bn.func.id, an.func.id, cur_ctx)
+                return
+            if (
+                _ast_dump_structural(bn.func) == _ast_dump_structural(an.func)
+                and len(bn.args) == len(an.args)
+                and len(an.keywords) == len(bn.keywords) + 1
+                and all(_ast_dump_structural(x) == _ast_dump_structural(y) for x, y in zip(bn.args, an.args))
+            ):
+                b_kws = {kw.arg for kw in bn.keywords}
+                added = [kw for kw in an.keywords if kw.arg and kw.arg not in b_kws]
+                if len(added) == 1 and isinstance(added[0].value, ast.Constant) and added[0].value.value in (True, False, None, 0, 1, ""):
+                    fn_lbl = bn.func.attr if isinstance(bn.func, ast.Attribute) else (bn.func.id if isinstance(bn.func, ast.Name) else "")
+                    if fn_lbl:
+                        _emit("add_kwarg_const", fn_lbl, f"{fn_lbl}(..., {added[0].arg}={added[0].value.value!r})", cur_ctx)
+                        return
+        if isinstance(bn, ast.expr) and isinstance(an, ast.Call):
+            if isinstance(an.func, ast.Attribute) and _ast_dump_structural(an.func.value) == bd and not an.args and not an.keywords:
+                _emit("wrap_method", "$0", f"$0.{an.func.attr}()", cur_ctx)
+                return
+            if isinstance(an.func, ast.Name) and len(an.args) == 1 and not an.keywords and _ast_dump_structural(an.args[0]) == bd:
+                _emit("wrap_call", "$0", f"{an.func.id}($0)", cur_ctx)
+                return
+        if isinstance(bn, ast.BoolOp) and isinstance(an, ast.BoolOp) and type(bn.op) is type(an.op) and len(an.values) == len(bn.values) + 1:
+            _emit("extend_boolop", type(bn.op).__name__, f"{type(an.op).__name__}+1", cur_ctx)
+        if type(bn) is type(an):
+            for fname, bv in ast.iter_fields(bn):
+                if fname == "ctx":
+                    continue
+                av = getattr(an, fname)
+                if isinstance(bv, ast.AST) and isinstance(av, ast.AST):
+                    _walk_pair(bv, av, cur_ctx)
+                elif isinstance(bv, list) and isinstance(av, list):
+                    if len(bv) == len(av):
+                        for bi, ai in zip(bv, av):
+                            if isinstance(bi, ast.AST) and isinstance(ai, ast.AST):
+                                _walk_pair(bi, ai, cur_ctx)
+                    elif fname == "body" and all(isinstance(x, ast.stmt) for x in bv + av):
+                        bs, as_ = _trim_changed_slice(bv, av)
+                        if not bs and 1 <= len(as_) <= 4 and all(isinstance(s, ast.If) for s in as_):
+                            first_if = as_[0]
+                            has_raise = any(isinstance(x, ast.Raise) for x in ast.walk(first_if))
+                            has_ret = any(isinstance(x, ast.Return) for x in ast.walk(first_if))
+                            eff = "raise" if has_raise else ("return" if has_ret else "body")
+                            _emit("insert_guard_if", "<slot>", f"if <cond>: {eff}", cur_ctx)
+                        elif len(bs) == len(as_):
+                            for bi, ai in zip(bs, as_):
+                                _walk_pair(bi, ai, cur_ctx)
+                        else:
+                            # Align functions/classes by name so multi-hunk files still yield exact ΔAST ops
+                            b_map = {n.name: n for n in bs if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+                            for an_i in as_:
+                                nm = getattr(an_i, "name", None)
+                                if nm and nm in b_map:
+                                    _walk_pair(b_map[nm], an_i, cur_ctx)
+
+    _walk_pair(bt, at)
+    return ops
+
+
+# ---------------------------------------------------------------------------
+# Phase BE: Executable `MemRL` Q-Value ΔAST Micro-Op Bank + JIT `git log` Miner
+# ---------------------------------------------------------------------------
+
+_CMP_CLS_MAP: dict[str, type[ast.cmpop]] = {
+    "Lt": ast.Lt, "LtE": ast.LtE, "Gt": ast.Gt, "GtE": ast.GtE,
+    "Eq": ast.Eq, "NotEq": ast.NotEq, "Is": ast.Is, "IsNot": ast.IsNot,
+    "In": ast.In, "NotIn": ast.NotIn,
+}
+_BIN_CLS_MAP: dict[str, type[ast.operator]] = {
+    "Add": ast.Add, "Sub": ast.Sub, "Mult": ast.Mult, "Div": ast.Div,
+    "FloorDiv": ast.FloorDiv, "Mod": ast.Mod, "Pow": ast.Pow,
+    "BitAnd": ast.BitAnd, "BitOr": ast.BitOr, "BitXor": ast.BitXor,
+    "LShift": ast.LShift, "RShift": ast.RShift,
+}
+_BOOL_CLS_MAP: dict[str, type[ast.boolop]] = {"And": ast.And, "Or": ast.Or}
+_UNARY_CLS_MAP: dict[str, type[ast.unaryop]] = {
+    "UAdd": ast.UAdd, "USub": ast.USub, "Invert": ast.Invert, "Not": ast.Not,
+}
+
+
+def record_delta_micro_ops(
+    store: dict[str, Any],
+    before_source: str,
+    after_source: str,
+    *,
+    exception_type: str = "",
+    repo: str = "",
+    reward: float = 1.0,
+    alpha: float = 0.35,
+) -> list[str]:
+    """Record portable ΔAST micro-ops from a verified diff with `MemRL` Q-values."""
+    ops = extract_delta_micro_ops(before_source, after_source)
+    if not ops:
+        return []
+    bank = store.setdefault("micro_ops", {})
+    sigs: list[str] = []
+    exc_k = str(exception_type or "").strip()
+    repo_k = str(repo or "").strip()
+    for op in ops:
+        sig = op["sig"]
+        sigs.append(sig)
+        rec = bank.get(sig)
+        if rec is None:
+            rec = {
+                "kind": op["kind"],
+                "before": op["before"],
+                "after": op["after"],
+                "sig": sig,
+                "count": 0,
+                "q_value": max(0.1, min(1.0, 0.55 + 0.25 * float(reward))),
+                "wins": 0,
+                "tries": 0,
+                "repos": [],
+                "ctxs": {},
+                "exc_counts": {},
+            }
+            bank[sig] = rec
+        else:
+            q_old = float(rec.get("q_value", 0.5))
+            rec["q_value"] = round(max(0.01, min(1.0, q_old + float(alpha) * (float(reward) - q_old))), 4)
+        rec["count"] = int(rec.get("count", 0)) + 1
+        if repo_k and repo_k not in rec["repos"] and len(rec["repos"]) < 64:
+            rec["repos"].append(repo_k)
+        ctx_k = str(op.get("ctx") or "Any")
+        ctxs = rec.setdefault("ctxs", {})
+        ctxs[ctx_k] = int(ctxs.get(ctx_k, 0)) + 1
+        if exc_k:
+            ec = rec.setdefault("exc_counts", {})
+            ec[exc_k] = int(ec.get(exc_k, 0)) + 1
+    return sigs
+
+
+def update_delta_micro_op_q(
+    store: dict[str, Any],
+    sig: str,
+    reward: float,
+    *,
+    exception_type: str = "",
+    alpha: float = 0.30,
+) -> float:
+    """Online Monte-Carlo `MemRL` Q-value update `Q <- Q + alpha * (r - Q)`."""
+    bank = store.get("micro_ops")
+    if not isinstance(bank, dict) or sig not in bank:
+        return 0.0
+    rec = bank[sig]
+    q_old = float(rec.get("q_value", 0.5))
+    q_new = round(max(0.01, min(1.0, q_old + float(alpha) * (float(reward) - q_old))), 4)
+    rec["q_value"] = q_new
+    rec["tries"] = int(rec.get("tries", 0)) + 1
+    if reward > 0.5:
+        rec["wins"] = int(rec.get("wins", 0)) + 1
+        exc_k = str(exception_type or "").strip()
+        if exc_k:
+            ec = rec.setdefault("exc_counts", {})
+            ec[exc_k] = int(ec.get(exc_k, 0)) + 1
+    return q_new
+
+
+def _splice_ast_node(src: str, s_lines: list[str], nd: ast.AST, new_code: str) -> str:
+    lno = int(getattr(nd, "lineno", 0) or 0)
+    elno = int(getattr(nd, "end_lineno", lno) or lno)
+    c0 = int(getattr(nd, "col_offset", 0) or 0)
+    ec0 = int(getattr(nd, "end_col_offset", 0) or 0)
+    if 1 <= lno <= len(s_lines) and lno == elno and 0 <= c0 <= ec0 <= len(s_lines[lno - 1]):
+        orig_ln = s_lines[lno - 1]
+        return "".join(s_lines[: lno - 1]) + orig_ln[:c0] + new_code + orig_ln[ec0:] + "".join(s_lines[lno:])
+    if 1 <= lno <= elno <= len(s_lines):
+        head = s_lines[lno - 1][:c0]
+        tail = s_lines[elno - 1][ec0:]
+        return "".join(s_lines[: lno - 1]) + head + new_code + tail + "".join(s_lines[elno:])
+    seg = ast.get_source_segment(src, nd)
+    return src.replace(seg, new_code, 1) if seg else ""
+
+
+def _apply_one_micro_op_to_node(op: dict[str, Any], nd: ast.AST) -> Optional[str]:
+    """Execute one portable ΔAST micro-op on an AST node; returns new Python expr/stmt string."""
+    kind = str(op.get("kind") or "")
+    bp = str(op.get("before") or "")
+    ap = str(op.get("after") or "")
+    if kind == "swap_cmp" and isinstance(nd, ast.Compare) and len(nd.ops) == 1:
+        if type(nd.ops[0]).__name__ == bp and ap in _CMP_CLS_MAP:
+            nn = copy.deepcopy(nd)
+            nn.ops = [_CMP_CLS_MAP[ap]()]
+            return ast.unparse(nn)
+    elif kind == "swap_binop" and isinstance(nd, ast.BinOp):
+        if type(nd.op).__name__ == bp and ap in _BIN_CLS_MAP:
+            nn = copy.deepcopy(nd)
+            nn.op = _BIN_CLS_MAP[ap]()
+            return ast.unparse(nn)
+    elif kind == "swap_augassign" and isinstance(nd, ast.AugAssign):
+        if type(nd.op).__name__ == bp and ap in _BIN_CLS_MAP:
+            nn = copy.deepcopy(nd)
+            nn.op = _BIN_CLS_MAP[ap]()
+            return ast.unparse(nn)
+    elif kind == "swap_boolop" and isinstance(nd, ast.BoolOp):
+        if type(nd.op).__name__ == bp and ap in _BOOL_CLS_MAP:
+            nn = copy.deepcopy(nd)
+            nn.op = _BOOL_CLS_MAP[ap]()
+            return ast.unparse(nn)
+    elif kind == "swap_unaryop" and isinstance(nd, ast.UnaryOp):
+        if type(nd.op).__name__ == bp and ap in _UNARY_CLS_MAP:
+            nn = copy.deepcopy(nd)
+            nn.op = _UNARY_CLS_MAP[ap]()
+            return ast.unparse(nn)
+    elif kind == "swap_bool_const" and isinstance(nd, ast.Constant) and isinstance(nd.value, bool):
+        if str(nd.value) == bp and ap in ("True", "False"):
+            return ap
+    elif kind == "shift_int_const" and isinstance(nd, ast.Constant) and isinstance(nd.value, int) and not isinstance(nd.value, bool):
+        if str(nd.value) == bp:
+            if ap.endswith("+1"):
+                return str(nd.value + 1)
+            if ap.endswith("-1"):
+                return str(nd.value - 1)
+    elif kind == "shift_expr_one" and isinstance(nd, (ast.Name, ast.Attribute, ast.Call)):
+        base_s = ast.unparse(nd)
+        if ap == "$0 + 1":
+            return f"({base_s} + 1)"
+        if ap == "$0 - 1":
+            return f"({base_s} - 1)"
+    elif kind == "unshift_expr_one" and isinstance(nd, ast.BinOp) and isinstance(nd.right, ast.Constant) and nd.right.value == 1:
+        if (bp == "$0 + 1" and isinstance(nd.op, ast.Add)) or (bp == "$0 - 1" and isinstance(nd.op, ast.Sub)):
+            return ast.unparse(nd.left)
+    elif kind == "ifexp_none_default" and isinstance(nd, ast.BoolOp) and isinstance(nd.op, ast.Or) and len(nd.values) == 2:
+        a_s = ast.unparse(nd.values[0])
+        b_s = ast.unparse(nd.values[1])
+        return f"({a_s} if {a_s} is not None else {b_s})"
+    elif kind == "wrap_none_check" and isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)):
+        a_s = ast.unparse(nd)
+        if ap == "$0 is not None":
+            return f"({a_s} is not None)"
+        if ap == "$0 is None":
+            return f"({a_s} is None)"
+    elif kind == "negate_expr" and isinstance(nd, (ast.Compare, ast.Name, ast.Call, ast.Attribute)):
+        return f"(not ({ast.unparse(nd)}))"
+    elif kind == "unnegate_expr" and isinstance(nd, ast.UnaryOp) and isinstance(nd.op, ast.Not):
+        return ast.unparse(nd.operand)
+    elif kind == "dict_sub_to_get" and isinstance(nd, ast.Subscript) and isinstance(nd.ctx, ast.Load):
+        dv = ast.unparse(nd.value)
+        ds = ast.unparse(nd.slice)
+        if ap == "$0.get($1)":
+            return f"{dv}.get({ds})"
+        if ap.startswith("$0.get($1, ") and ap.endswith(")"):
+            dflt = ap[len("$0.get($1, "):-1]
+            return f"{dv}.get({ds}, {dflt})"
+    elif kind == "swap_method" and isinstance(nd, ast.Call) and isinstance(nd.func, ast.Attribute):
+        old_m = bp.lstrip(".")
+        new_m = ap.lstrip(".")
+        if nd.func.attr == old_m and new_m.isidentifier():
+            nn = copy.deepcopy(nd)
+            nn.func.attr = new_m
+            return ast.unparse(nn)
+    elif kind == "swap_call_name" and isinstance(nd, ast.Call) and isinstance(nd.func, ast.Name):
+        if nd.func.id == bp and ap.isidentifier():
+            nn = copy.deepcopy(nd)
+            nn.func.id = ap
+            return ast.unparse(nn)
+    elif kind == "wrap_method" and isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)) and isinstance(nd.ctx, ast.Load):
+        if ap.startswith("$0.") and ap.endswith("()"):
+            meth = ap[3:-2]
+            if meth.isidentifier():
+                return f"{ast.unparse(nd)}.{meth}()"
+    elif kind == "wrap_call" and isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)) and isinstance(nd.ctx, ast.Load):
+        if ap.endswith("($0)"):
+            fn = ap[:-4]
+            if fn.isidentifier() and fn in ("int", "float", "str", "bool", "list", "tuple", "set", "len", "abs", "sorted", "reversed", "repr"):
+                return f"{fn}({ast.unparse(nd)})"
+    return None
+
+
+def propose_from_delta_micro_ops(
+    store: dict[str, Any],
+    source: str,
+    *,
+    fault_lines: Sequence[int] = (),
+    exception_type: str = "",
+    top_k_ops: int = 16,
+    max_candidates: int = 40,
+) -> list[dict[str, Any]]:
+    """Two-phase `MemRL` retrieval (structural similarity × Q-value) -> executable AST patches."""
+    bank = store.get("micro_ops")
+    if not isinstance(bank, dict) or not bank:
+        return []
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+
+    target_lns = {int(x) for x in fault_lines if int(x) > 0}
+    s_lines = source.splitlines(keepends=True)
+
+    # Collect parent-statement context & skip bare callee/lhs-store positions
+    node_ctx: dict[int, str] = {}
+    skip_ids: set[int] = set()
+    test_ids: set[int] = set()
+    range_arg_ids: set[int] = set()
+    stmt_ctxs_present: set[str] = set()
+
+    def _tag_walk(nd: ast.AST, cur_stmt: str) -> None:
+        nxt_stmt = type(nd).__name__ if isinstance(nd, ast.stmt) else cur_stmt
+        node_ctx[id(nd)] = nxt_stmt
+        lno = int(getattr(nd, "lineno", 0) or 0)
+        elno = int(getattr(nd, "end_lineno", lno) or lno)
+        if not target_lns or any(lno <= fl <= elno for fl in target_lns):
+            if isinstance(nd, ast.stmt):
+                stmt_ctxs_present.add(type(nd).__name__)
+        if isinstance(nd, ast.Call):
+            skip_ids.add(id(nd.func))
+            if isinstance(nd.func, ast.Name) and nd.func.id == "range":
+                for ag in nd.args:
+                    range_arg_ids.add(id(ag))
+        elif isinstance(nd, ast.Subscript):
+            skip_ids.add(id(nd.value))
+        elif isinstance(nd, (ast.If, ast.While, ast.IfExp)):
+            test_ids.add(id(nd.test))
+        for ch in ast.iter_child_nodes(nd):
+            _tag_walk(ch, nxt_stmt)
+
+    _tag_walk(tree, "Module")
+
+    # Phase 1 + Phase 2 `MemRL` scoring of ops
+    exc_k = str(exception_type or "").strip()
+    scored_ops: list[tuple[float, dict[str, Any]]] = []
+    guard_ops: list[tuple[float, dict[str, Any]]] = []
+    for rec in bank.values():
+        if not isinstance(rec, dict) or rec.get("kind") in ("extend_boolop", "add_kwarg_const"):
+            continue
+        q_val = float(rec.get("q_value", 0.5))
+        cnt = max(1, int(rec.get("count", 1)))
+        xrepo = len(rec.get("repos") or ())
+        ctxs = rec.get("ctxs") or {}
+        ctx_hit = 1.35 if (stmt_ctxs_present and any(c in stmt_ctxs_present for c in ctxs)) else 1.0
+        exc_hit = 1.45 if (exc_k and int((rec.get("exc_counts") or {}).get(exc_k, 0)) > 0) else 1.0
+        freq_bonus = 1.0 + 0.12 * min(cnt, 10) + 0.20 * min(xrepo, 5)
+        sim = ctx_hit * exc_hit * freq_bonus
+        util = 0.35 + 0.65 * q_val
+        if rec.get("kind") == "insert_guard_if":
+            guard_ops.append((sim * util, rec))
+        else:
+            scored_ops.append((sim * util, rec))
+
+    scored_ops.sort(key=lambda x: (-x[0], str(x[1].get("sig", ""))))
+    guard_ops.sort(key=lambda x: (-x[0], str(x[1].get("sig", ""))))
+    top_ops = scored_ops[:max(1, int(top_k_ops))]
+
+    # Candidate AST nodes in target lines (deterministic source order)
+    nodes: list[ast.AST] = []
+    for nd in ast.walk(tree):
+        if not isinstance(nd, (ast.expr, ast.AugAssign)):
+            continue
+        if id(nd) in skip_ids:
+            continue
+        if isinstance(nd, (ast.Name, ast.Attribute, ast.Subscript)) and not isinstance(getattr(nd, "ctx", None), ast.Load):
+            continue
+        lno = int(getattr(nd, "lineno", 0) or 0)
+        elno = int(getattr(nd, "end_lineno", lno) or lno)
+        if target_lns and not any(lno <= fl <= elno for fl in target_lns):
+            continue
+        nodes.append(nd)
+    nodes.sort(key=lambda n: (int(getattr(n, "lineno", 0) or 0), int(getattr(n, "col_offset", 0) or 0)))
+
+    proposals: list[dict[str, Any]] = []
+    seen_src: set[str] = {source}
+    for op_score, op in top_ops:
+        if len(proposals) >= max_candidates:
+            break
+        kind = str(op.get("kind") or "")
+        for nd in nodes:
+            if len(proposals) >= max_candidates:
+                break
+            # Tight guard against noisy wrapper spam on non-test / non-range bare expressions
+            if kind in ("negate_expr", "wrap_none_check") and id(nd) not in test_ids:
+                continue
+            if kind == "shift_expr_one" and id(nd) not in range_arg_ids and node_ctx.get(id(nd)) not in ("For", "Return", "Assign", "Subscript"):
+                continue
+            if kind in ("wrap_method", "wrap_call") and len(proposals) >= max_candidates // 2 and not target_lns:
+                continue
+            new_code = _apply_one_micro_op_to_node(op, nd)
+            if not new_code:
+                continue
+            cand = _splice_ast_node(source, s_lines, nd, new_code)
+            if not cand or cand in seen_src:
+                continue
+            try:
+                ast.parse(cand)
+            except SyntaxError:
+                continue
+            seen_src.add(cand)
+            proposals.append({
+                "patched_source": cand,
+                "op_sig": op["sig"],
+                "kind": kind,
+                "line": int(getattr(nd, "lineno", 0) or 0),
+                "q_value": float(op.get("q_value", 0.5)),
+                "score": round(op_score, 4),
+            })
+
+    # Phase BF-2: Instantiate cross-repo `insert_guard_if` micro-ops strictly in the TARGET file's own vocabulary!
+    if guard_ops and len(proposals) < max_candidates:
+        file_excs: list[str] = []
+        for nd in ast.walk(tree):
+            if isinstance(nd, ast.Raise) and isinstance(nd.exc, ast.Call) and isinstance(nd.exc.func, ast.Name):
+                if nd.exc.func.id not in file_excs:
+                    file_excs.append(nd.exc.func.id)
+            elif isinstance(nd, ast.Raise) and isinstance(nd.exc, ast.Name):
+                if nd.exc.id not in file_excs:
+                    file_excs.append(nd.exc.id)
+        if not file_excs:
+            file_excs = ["ValueError"]
+        fn_defs = [nd for nd in ast.walk(tree) if isinstance(nd, ast.FunctionDef)]
+        if target_lns:
+            fn_defs.sort(key=lambda f: (0 if any(f.lineno <= fl <= (getattr(f, "end_lineno", f.lineno) or f.lineno) for fl in target_lns) else 1, f.lineno))
+        for g_score, gop in guard_ops[:4]:
+            if len(proposals) >= max_candidates:
+                break
+            gsig = str(gop.get("sig", ""))
+            is_raise = "raise" in gsig.lower() or str(gop.get("body_kind", "")).lower() == "raise"
+            for fn in fn_defs[:6]:
+                if len(proposals) >= max_candidates or not fn.body:
+                    break
+                pnames = [a.arg for a in fn.args.args if a.arg not in ("self", "cls")][:3]
+                if not pnames:
+                    continue
+                bidx = 1 if (len(fn.body) > 1 and isinstance(fn.body[0], ast.Expr) and isinstance(fn.body[0].value, ast.Constant) and isinstance(fn.body[0].value.value, str)) else 0
+                anchors: list[int] = [fn.body[bidx].lineno - 1]
+                # Also anchor at localized fault line inside this function body (statement boundary only)
+                if target_lns:
+                    stmt_starts = {
+                        st.lineno - 1
+                        for st in ast.walk(fn)
+                        if isinstance(st, ast.stmt) and getattr(st, "lineno", 0) > fn.lineno
+                    }
+                    for fl in sorted(target_lns):
+                        if (fl - 1) in stmt_starts and (fl - 1) not in anchors:
+                            anchors.append(fl - 1)
+                            break
+                ret_vals: list[str] = ["None", "False", '""', "[]", "{}"]
+                has_bare_ret = False
+                for rnd in ast.walk(fn):
+                    if isinstance(rnd, ast.Return):
+                        if rnd.value is None:
+                            has_bare_ret = True
+                        elif isinstance(rnd.value, ast.Constant) and rnd.value.value in (None, False, True, "", 0):
+                            rv = repr(rnd.value.value)
+                            if rv in ret_vals:
+                                ret_vals.remove(rv)
+                            ret_vals.insert(0, rv)
+                if is_raise:
+                    bodies = [f"raise {ex}()" for ex in file_excs[:2]]
+                else:
+                    bodies = (["return"] if has_bare_ret else []) + [f"return {rv}" for rv in ret_vals[:3]]
+                # Local variables assigned inside function (for in-body guards)
+                local_vars: list[str] = []
+                for lnd in ast.walk(fn):
+                    if isinstance(lnd, ast.Assign):
+                        for tg in lnd.targets:
+                            if isinstance(tg, ast.Name) and tg.id not in pnames and tg.id not in local_vars and not tg.id.startswith("_"):
+                                local_vars.append(tg.id)
+                for anchor in anchors[:2]:
+                    if len(proposals) >= max_candidates or anchor < 0 or anchor >= len(s_lines):
+                        break
+                    ind = s_lines[anchor][: len(s_lines[anchor]) - len(s_lines[anchor].lstrip(" \t"))]
+                    # Check target var names: prioritize identifier appearing on the anchor line itself
+                    a_txt = s_lines[anchor]
+                    cand_vars = list(pnames[:2])
+                    for lv in local_vars[:4]:
+                        if lv in a_txt and lv not in cand_vars:
+                            cand_vars.insert(0, lv)
+                    for pn in cand_vars[:2]:
+                        for cond in (f"{pn} is None", f"not {pn}"):
+                            for bstmt in bodies[:3]:
+                                if len(proposals) >= max_candidates:
+                                    break
+                                if not (pn.isidentifier()):
+                                    continue
+                                cand = "".join(s_lines[:anchor] + [f"{ind}if {cond}:\n{ind}    {bstmt}\n"] + s_lines[anchor:])
+                                if cand in seen_src:
+                                    continue
+                                seen_src.add(cand)
+                                proposals.append({
+                                    "patched_source": cand,
+                                    "op_sig": gsig,
+                                    "kind": "insert_guard_if",
+                                    "line": anchor + 1,
+                                    "q_value": float(gop.get("q_value", 0.5)),
+                                    "score": round(g_score * (0.95 if anchor != anchors[0] else 0.90), 4),
+                                })
+    return proposals
+
+
+def _wrap_stmt_for_ast(code_lines: list[str]) -> str:
+    """Wrap dedented 1-3 line Python diff snippet in a dummy function so `ast.parse` succeeds."""
+    stripped = [ln.strip() for ln in code_lines if ln.strip() and not ln.strip().startswith("#")]
+    if not stripped:
+        return ""
+    first = stripped[0]
+    if first.startswith("elif ") and first.endswith(":"):
+        stripped[0] = "if " + first[5:]
+    if stripped[-1].endswith(":"):
+        stripped.append("    pass")
+    indented = "\n".join("    " + ln for ln in stripped)
+    return "def _m():\n" + indented + "\n"
+
+
+def mine_git_log_delta_micro_ops(
+    store: dict[str, Any],
+    repo_dir: str,
+    *,
+    max_commits: int = 120,
+    timeout_s: float = 2.5,
+) -> dict[str, Any]:
+    """Fast single-subprocess JIT miner extracting ΔAST micro-ops from local git history.
+
+    Sets `GIT_NO_LAZY_FETCH=1` so partial/blobless clones never hang on network fetches.
+    """
+    import os as _os
+    import subprocess
+    import time as _time
+
+    t0 = _time.perf_counter()
+    rp = Path(repo_dir)
+    if not rp.is_dir():
+        return {"mined": False, "commits_scanned": 0, "ops_recorded": 0, "weights": 0}
+    repo_label = rp.name
+    env = dict(_os.environ)
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        cp = subprocess.run(
+            [
+                "git", "log", f"-n{int(max(1, max_commits))}",
+                "--no-merges", "-p", "-U0", "--no-color",
+                "--format=COMMIT:%H", "--", "*.py",
+            ],
+            cwd=str(rp),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=max(0.2, float(timeout_s)),
+        )
+        raw_out = cp.stdout or ""
+    except subprocess.TimeoutExpired as te:
+        raw_out = (te.stdout.decode("utf-8", errors="ignore") if isinstance(te.stdout, bytes) else (te.stdout or ""))
+    except Exception:
+        return {"mined": False, "commits_scanned": 0, "ops_recorded": 0, "weights": 0}
+
+    commits_seen: set[str] = set()
+    hunks_parsed = 0
+    ops_recorded = 0
+    unique_sigs: set[str] = set()
+    skip_file = False
+    minus_buf: list[str] = []
+    plus_buf: list[str] = []
+
+    def _flush_hunk() -> None:
+        nonlocal hunks_parsed, ops_recorded
+        if not minus_buf and not plus_buf:
+            return
+        if not skip_file and 1 <= len(minus_buf) <= 3 and 1 <= len(plus_buf) <= 3:
+            b_src = _wrap_stmt_for_ast(minus_buf)
+            a_src = _wrap_stmt_for_ast(plus_buf)
+            if b_src and a_src and b_src != a_src:
+                hunks_parsed += 1
+                sigs = record_delta_micro_ops(
+                    store, b_src, a_src, repo=repo_label, reward=0.65, alpha=0.25,
+                )
+                ops_recorded += len(sigs)
+                unique_sigs.update(sigs)
+        minus_buf.clear()
+        plus_buf.clear()
+
+    for ln in raw_out.splitlines():
+        if ln.startswith("COMMIT:"):
+            _flush_hunk()
+            commits_seen.add(ln[7:].strip())
+            skip_file = False
+        elif ln.startswith("+++ b/"):
+            _flush_hunk()
+            rel = ln[6:].strip()
+            skip_file = rel.startswith("tests/") or "/tests/" in rel or rel.endswith("_test.py")
+        elif ln.startswith("@@ "):
+            _flush_hunk()
+        elif ln.startswith("-") and not ln.startswith("---"):
+            if len(minus_buf) <= 4:
+                minus_buf.append(ln[1:])
+        elif ln.startswith("+") and not ln.startswith("+++"):
+            if len(plus_buf) <= 4:
+                plus_buf.append(ln[1:])
+        else:
+            _flush_hunk()
+    _flush_hunk()
+
+    return {
+        "mined": bool(commits_seen or ops_recorded),
+        "repo": repo_label,
+        "commits_scanned": len(commits_seen),
+        "hunks_parsed": hunks_parsed,
+        "ops_recorded": ops_recorded,
+        "unique_ops": len(unique_sigs),
+        "bank_size": len(store.get("micro_ops") or {}),
+        "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 2),
+        "weights": 0,
+    }
+
+
+def distill_micro_op_bank(
+    store: dict[str, Any],
+    *,
+    max_ops: int = 64,
+    min_q: float = 0.15,
+) -> dict[str, Any]:
+    """`EngramBench`-style consolidation: prune low-Q noisy ops and freeze SHA-256 digest."""
+    bank = store.get("micro_ops")
+    if not isinstance(bank, dict):
+        return {"kept": 0, "pruned": 0, "digest": hashlib.sha256(b"{}").hexdigest()[:16], "weights": 0}
+    before_n = len(bank)
+    ranked = sorted(
+        (
+            (sig, rec)
+            for sig, rec in bank.items()
+            if isinstance(rec, dict) and float(rec.get("q_value", 0.0)) >= float(min_q)
+        ),
+        key=lambda it: (
+            -(float(it[1].get("q_value", 0.0)) * (1.0 + 0.25 * len(it[1].get("repos") or ()) + 0.1 * min(int(it[1].get("count", 1)), 10))),
+            it[0],
+        ),
+    )
+    kept_dict = dict(ranked[:max(1, int(max_ops))])
+    store["micro_ops"] = kept_dict
+    canon = json.dumps(sorted(kept_dict.keys())).encode("utf-8")
+    digest = hashlib.sha256(canon).hexdigest()[:16]
+    return {
+        "kept": len(kept_dict),
+        "pruned": before_n - len(kept_dict),
+        "cross_repo_ops": sum(1 for r in kept_dict.values() if len(r.get("repos") or ()) >= 2),
+        "digest": digest,
+        "weights": 0,
+    }
+
+
+
+

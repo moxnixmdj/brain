@@ -1,118 +1,35 @@
 W=/home/runner/work/brain/brain/work-causal-2
 /home/runner/work/brain/brain/work-causal-2/jobs
 /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-b748ed__9XNjped
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-b748ed__9XNjped/verifier
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-b748ed__9XNjped/agent
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-b748ed__9XNjped/trial.log
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-b748ed__9XNjped/lock.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-b748ed__9XNjped/artifacts
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-b748ed__9XNjped/config.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-b748ed__9XNjped/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_protonmail__webclients__Wogrkcx
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_protonmail__webclients__Wogrkcx/verifier
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_protonmail__webclients__Wogrkcx/agent
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_protonmail__webclients__Wogrkcx/trial.log
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_protonmail__webclients__Wogrkcx/lock.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_protonmail__webclients__Wogrkcx/artifacts
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_protonmail__webclients__Wogrkcx/config.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_protonmail__webclients__Wogrkcx/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_gravitational__teleport__CM92e6c
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_gravitational__teleport__CM92e6c/verifier
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_gravitational__teleport__CM92e6c/agent
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_gravitational__teleport__CM92e6c/trial.log
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_gravitational__teleport__CM92e6c/lock.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_gravitational__teleport__CM92e6c/artifacts
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_gravitational__teleport__CM92e6c/config.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_gravitational__teleport__CM92e6c/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_future-architect__vuls__fVzcvwX
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_future-architect__vuls__fVzcvwX/verifier
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_future-architect__vuls__fVzcvwX/agent
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_future-architect__vuls__fVzcvwX/trial.log
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_future-architect__vuls__fVzcvwX/lock.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_future-architect__vuls__fVzcvwX/artifacts
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_future-architect__vuls__fVzcvwX/config.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_future-architect__vuls__fVzcvwX/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_flipt-io__flipt-3d5a345__6Qss2ak
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_flipt-io__flipt-3d5a345__6Qss2ak/verifier
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_flipt-io__flipt-3d5a345__6Qss2ak/agent
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_flipt-io__flipt-3d5a345__6Qss2ak/trial.log
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_flipt-io__flipt-3d5a345__6Qss2ak/lock.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_flipt-io__flipt-3d5a345__6Qss2ak/artifacts
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_flipt-io__flipt-3d5a345__6Qss2ak/config.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_flipt-io__flipt-3d5a345__6Qss2ak/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_internetarchive__openli__pkoyXLG
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_internetarchive__openli__pkoyXLG/verifier
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_internetarchive__openli__pkoyXLG/agent
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_internetarchive__openli__pkoyXLG/trial.log
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_internetarchive__openli__pkoyXLG/lock.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_internetarchive__openli__pkoyXLG/artifacts
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_internetarchive__openli__pkoyXLG/config.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_internetarchive__openli__pkoyXLG/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/lock.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_tutao__tutanota-f373ac3__YiVzXZa
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_tutao__tutanota-f373ac3__YiVzXZa/verifier
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_tutao__tutanota-f373ac3__YiVzXZa/agent
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_tutao__tutanota-f373ac3__YiVzXZa/trial.log
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_tutao__tutanota-f373ac3__YiVzXZa/lock.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_tutao__tutanota-f373ac3__YiVzXZa/artifacts
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_tutao__tutanota-f373ac3__YiVzXZa/config.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_tutao__tutanota-f373ac3__YiVzXZa/result.json
 /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/job.log
+/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_qutebrowser__qutebrowse__985kYwC
+/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_qutebrowser__qutebrowse__985kYwC/artifacts
+/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_qutebrowser__qutebrowse__985kYwC/exception.txt
+/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_qutebrowser__qutebrowse__985kYwC/config.json
+/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_qutebrowser__qutebrowse__985kYwC/agent
+/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_qutebrowser__qutebrowse__985kYwC/verifier
+/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_qutebrowser__qutebrowse__985kYwC/lock.json
+/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_qutebrowser__qutebrowse__985kYwC/result.json
+/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_qutebrowser__qutebrowse__985kYwC/trial.log
 /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/config.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-e9e600__CPHSx6r
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-e9e600__CPHSx6r/verifier
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-e9e600__CPHSx6r/agent
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-e9e600__CPHSx6r/trial.log
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-e9e600__CPHSx6r/lock.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-e9e600__CPHSx6r/artifacts
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-e9e600__CPHSx6r/config.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-e9e600__CPHSx6r/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_navidrome__navidrome-69__jYhw5HK
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_navidrome__navidrome-69__jYhw5HK/verifier
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_navidrome__navidrome-69__jYhw5HK/agent
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_navidrome__navidrome-69__jYhw5HK/trial.log
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_navidrome__navidrome-69__jYhw5HK/lock.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_navidrome__navidrome-69__jYhw5HK/artifacts
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_navidrome__navidrome-69__jYhw5HK/config.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_navidrome__navidrome-69__jYhw5HK/result.json
+/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/lock.json
 /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/result.json
 --- result.json files ---
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-b748ed__9XNjped/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_protonmail__webclients__Wogrkcx/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_gravitational__teleport__CM92e6c/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_future-architect__vuls__fVzcvwX/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_flipt-io__flipt-3d5a345__6Qss2ak/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_internetarchive__openli__pkoyXLG/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_tutao__tutanota-f373ac3__YiVzXZa/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-e9e600__CPHSx6r/result.json
-/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_navidrome__navidrome-69__jYhw5HK/result.json
+/home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_qutebrowser__qutebrowse__985kYwC/result.json
 /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/result.json
 --- keys of the first result.json found ---
-## /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_ansible__ansible-b748ed__9XNjped/result.json
+## /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_qutebrowser__qutebrowse__985kYwC/result.json
 ['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_ansible__ansible-b748edea457a4576847a10275678127895d2f02f-v1055803c3a812189a1133297f7f5468579283f86'
-  trial_name= 'instance_ansible__ansible-b748ed__9XNjped'
-  task_id= {'path': '/home/runner/work/brain/brain/work-causal-2/tasks/instance_ansible__ansible-b748edea457a4576847a10275678127895d2f02f-v1055803c3a812189a1133297f7f5468579283f86'}
+  task_name= 'swebench-pro/instance_qutebrowser__qutebrowser-deeb15d6f009b3ca0c3bd503a7cef07462bd16b4-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d'
+  trial_name= 'instance_qutebrowser__qutebrowse__985kYwC'
+  task_id= {'path': '/home/runner/work/brain/brain/work-causal-2/tasks/instance_qutebrowser__qutebrowser-deeb15d6f009b3ca0c3bd503a7cef07462bd16b4-v363c8a7e5ccdf6968fc7ab84a2053ac78036691d'}
   verifier_result= {"rewards": {"reward": 0.0}}
-## /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_protonmail__webclients__Wogrkcx/result.json
-['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_protonmail__webclients-c5a2089ca2bfe9aa1d85a664b8ad87ef843a1c9c'
-  trial_name= 'instance_protonmail__webclients__Wogrkcx'
-  task_id= {'path': '/home/runner/work/brain/brain/work-causal-2/tasks/instance_protonmail__webclients-c5a2089ca2bfe9aa1d85a664b8ad87ef843a1c9c'}
-  verifier_result= {"rewards": {"reward": 0.0}}
-## /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_gravitational__teleport__CM92e6c/result.json
-['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_gravitational__teleport-65438e6e44b6ce51458d09b7bb028a2797cfb0ea-vce94f93ad1030e3136852817f2423c1b3ac37bc4'
-  trial_name= 'instance_gravitational__teleport__CM92e6c'
-  task_id= {'path': '/home/runner/work/brain/brain/work-causal-2/tasks/instance_gravitational__teleport-65438e6e44b6ce51458d09b7bb028a2797cfb0ea-vce94f93ad1030e3136852817f2423c1b3ac37bc4'}
-  verifier_result= {"rewards": {"reward": 0.0}}
-## /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/instance_future-architect__vuls__fVzcvwX/result.json
-['agent_execution', 'agent_info', 'agent_result', 'agent_setup', 'config', 'environment_setup', 'exception_info', 'finished_at', 'id', 'source', 'started_at', 'step_results', 'task_checksum', 'task_id', 'task_name', 'trial_name', 'trial_uri', 'verifier', 'verifier_environment_mode', 'verifier_result']
-  task_name= 'swebench-pro/instance_future-architect__vuls-5af1a227339e46c7abf3f2815e4c636a0c01098e'
-  trial_name= 'instance_future-architect__vuls__fVzcvwX'
-  task_id= {'path': '/home/runner/work/brain/brain/work-causal-2/tasks/instance_future-architect__vuls-5af1a227339e46c7abf3f2815e4c636a0c01098e'}
-  verifier_result= {"rewards": {"reward": 0.0}}
+## /home/runner/work/brain/brain/work-causal-2/jobs/swe-pro-v2-causal-s2/result.json
+['finished_at', 'id', 'n_total_trials', 'started_at', 'stats', 'updated_at']
+  task_name= None
+  trial_name= None
+  task_id= None
+  verifier_result= null
 --- manifest ids (first 3) ---
 Traceback (most recent call last):
   File "<string>", line 1, in <module>

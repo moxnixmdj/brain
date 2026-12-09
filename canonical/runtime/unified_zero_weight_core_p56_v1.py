@@ -108,12 +108,16 @@ def python_ast_to_term(node: ast.AST) -> Term:
             children.append((field_name, repr(val)))
     return (type(node).__name__, *children)
 def term_size(t: Term) -> int:
-    if type(t) is not tuple or not t:
+    _tuple = tuple
+    if type(t) is not _tuple or len(t) <= 1:
         return 1
     total = 1
     for i in range(1, len(t)):
         c = t[i]
-        total += term_size(c) if type(c) is tuple else 1
+        if type(c) is _tuple and len(c) > 1:
+            total += term_size(c)
+        else:
+            total += 1
     return total
 def term_depth(t: Term) -> int:
     if type(t) is not tuple or len(t) <= 1:
@@ -160,45 +164,76 @@ def anti_unify(t1: Term, t2: Term) -> Tuple[Term, Dict[str, Tuple[Term, Term]]]:
     return pattern, subst
 def match_pattern(pattern: Term, target: Term) -> Optional[Dict[str, Term]]:
     """Fast tight-loop matcher for generalized patterns (with $0, $1, ... holes)."""
-    if type(pattern) is tuple:
-        if type(target) is not tuple or len(pattern) != len(target) or (pattern and pattern[0] != target[0]):
+    _tuple = tuple
+    _str = str
+    if type(pattern) is _tuple:
+        if type(target) is not _tuple or len(pattern) != len(target) or (pattern and pattern[0] != target[0]):
             return None
     env: Dict[str, Term] = {}
-    def _match(p: Term, t: Term) -> bool:
+    eget = env.get
+    stack: List[Tuple[Term, Term]] = [(pattern, target)]
+    pop = stack.pop
+    append = stack.append
+    while stack:
+        p, t = pop()
         tp = type(p)
-        if tp is str and len(p) >= 2 and p[0] == "$" and p[1:].isdigit():
-            prev = env.get(p)
-            if prev is not None:
-                return prev == t
-            env[p] = t
-            return True
-        if tp is tuple:
-            if type(t) is not tuple or len(p) != len(t):
-                return False
+        if tp is _tuple:
+            if type(t) is not _tuple:
+                return None
             n = len(p)
+            if n != len(t):
+                return None
             if n and p[0] != t[0]:
-                return False
+                return None
             for i in range(1, n):
-                if not _match(p[i], t[i]):
-                    return False
-            return True
-        return p == t
-    return env if _match(pattern, target) else None
+                pi = p[i]
+                ti = t[i]
+                tpi = type(pi)
+                if tpi is _tuple:
+                    if type(ti) is not _tuple or len(pi) != len(ti) or (pi and pi[0] != ti[0]):
+                        return None
+                    if len(pi) > 1:
+                        append((pi, ti))
+                elif tpi is _str and len(pi) >= 2 and pi[0] == "$" and pi[1:].isdigit():
+                    prev = eget(pi)
+                    if prev is not None:
+                        if prev != ti:
+                            return None
+                    else:
+                        env[pi] = ti
+                elif pi != ti:
+                    return None
+        elif tp is _str and len(p) >= 2 and p[0] == "$" and p[1:].isdigit():
+            prev = eget(p)
+            if prev is not None:
+                if prev != t:
+                    return None
+            else:
+                env[p] = t
+        elif p != t:
+            return None
+    return env
 # Part 3: Domain-Agnostic E-Stitch Library Learner & Depth-Collapse Engine
 def _iter_subterms(t: Term, min_size: int = 3) -> Iterable[Term]:
     """Single-pass O(N) bottom-up subterm collector (avoids quadratic term_size recursion)."""
     out: List[Term] = []
+    _tuple = tuple
+    append = out.append
     def _walk(node: Term) -> int:
-        if not isinstance(node, tuple) or not node:
+        if type(node) is not _tuple:
+            return 1
+        n = len(node)
+        if n <= 1:
             return 1
         sz = 1
-        for c in node[1:]:
-            if isinstance(c, tuple):
+        for i in range(1, n):
+            c = node[i]
+            if type(c) is _tuple and len(c) > 1:
                 sz += _walk(c)
             else:
                 sz += 1
         if sz >= min_size:
-            out.append(node)
+            append(node)
         return sz
     _walk(t)
     return out
@@ -229,90 +264,201 @@ def _structural_skeleton(t: Term, max_depth: int = 3) -> Tuple[Any, ...]:
         _structural_skeleton(c2, d1) if type(c2) is tuple else "_",
         _structural_skeleton(c3, d1) if type(c3) is tuple else "_",
     )
+_SLOT_VARS_P56: Tuple[str, ...] = tuple(f"${i}" for i in range(128))
+_LIT_TAG_P56: Any = object()
+
+
 def _rewrite_with_macros_batch(
     terms: List[Term],
     specs: Sequence[Tuple[Term, str, int]],
 ) -> Tuple[List[Term], Dict[str, int]]:
-    """Single bottom-up corpus walk applying multiple macros indexed by `(head, len)`."""
-    by_key: Dict[Tuple[Any, int], List[Tuple[Term, str, Tuple[str, ...]]]] = {}
+    """Single bottom-up corpus walk applying multiple macros indexed by `(head, len)`.
+
+    Phase AX2: compiled zero-dict matcher for linear `$0..$(k-1)` shells (bit-exact
+    equivalence with `match_pattern`, avoids millions of dict allocations).
+    """
+    _tuple = tuple
+    _str = str
+
+    def _compile_linear(pat: Term, arity: int) -> Optional[Any]:
+        """Return integer-indexed pattern if every hole `$i` appears once in `0..arity-1`."""
+        seen: set[int] = set()
+
+        def _cv(x: Term) -> Any:
+            tx = type(x)
+            if tx is _str and len(x) >= 2 and x[0] == "$" and x[1:].isdigit():
+                idx = int(x[1:])
+                if idx >= arity or idx in seen:
+                    return None
+                seen.add(idx)
+                return idx  # bare int marks linear capture slot
+            if tx is _tuple:
+                if not x:
+                    return ()
+                out_c = []
+                for e in x:
+                    ce = _cv(e)
+                    if ce is None:
+                        return None
+                    out_c.append(ce)
+                return _tuple(out_c)
+            return (_LIT_TAG_P56, x)
+
+        cp = _cv(pat)
+        if cp is None or len(seen) != arity:
+            return None
+        return cp
+
+    def _match_lin(cp: Any, nd: Term, buf: List[Any]) -> bool:
+        tcp = type(cp)
+        if tcp is int:
+            buf[cp] = nd
+            return True
+        if tcp is _tuple:
+            if len(cp) == 2 and cp[0] is _LIT_TAG_P56:
+                return nd == cp[1]
+            if type(nd) is not _tuple or len(cp) != len(nd):
+                return False
+            for a, b in zip(cp, nd):
+                if not _match_lin(a, b, buf):
+                    return False
+            return True
+        return cp == nd
+
+    by_key: Dict[Tuple[Any, int], List[Tuple[Term, str, Tuple[str, ...], Optional[Any], int]]] = {}
     for pat, name, arity in specs:
-        if type(pat) is tuple and pat:
-            vk = tuple(f"${i}" for i in range(arity))
-            by_key.setdefault((pat[0], len(pat)), []).append((pat, name, vk))
+        if type(pat) is _tuple and pat:
+            vk = _SLOT_VARS_P56[:arity] if arity <= 128 else tuple(f"${i}" for i in range(arity))
+            lin = _compile_linear(pat, arity)
+            by_key.setdefault((pat[0], len(pat)), []).append((pat, name, vk, lin, arity))
     counts: Dict[str, int] = {name: 0 for _, name, _ in specs}
+    by_get = by_key.get
+    scratch: List[Any] = [None] * 128
+
     def _rw(node: Term) -> Term:
-        if type(node) is not tuple or not node:
+        if type(node) is not _tuple or not node:
             return node
         n = len(node)
         new_ch: Optional[List[Term]] = None
         for i in range(1, n):
             c = node[i]
-            if type(c) is tuple:
+            if type(c) is _tuple:
                 rc = _rw(c)
                 if rc is not c:
                     if new_ch is None:
                         new_ch = list(node)
                     new_ch[i] = rc
-        rebuilt: Term = tuple(new_ch) if new_ch is not None else node
-        cands = by_key.get((rebuilt[0], len(rebuilt)))
+        rebuilt: Term = _tuple(new_ch) if new_ch is not None else node
+        cands = by_get((rebuilt[0], len(rebuilt)))
         if cands is not None:
-            for pat, name, vk in cands:
-                env = match_pattern(pat, rebuilt)
-                if env is not None:
-                    counts[name] += 1
-                    if not vk:
-                        return (name,)
-                    return (name, *(env[k] for k in vk if k in env))
+            for pat, name, vk, lin, arity in cands:
+                if lin is not None:
+                    buf = scratch if arity <= 128 else [None] * arity
+                    if _match_lin(lin, rebuilt, buf):
+                        counts[name] += 1
+                        if arity == 0:
+                            return (name,)
+                        return (name, *buf[:arity])
+                else:
+                    env = match_pattern(pat, rebuilt)
+                    if env is not None:
+                        counts[name] += 1
+                        if not vk:
+                            return (name,)
+                        return (name, *(env[k] for k in vk if k in env))
         return rebuilt
     return [_rw(root) for root in terms], counts
+_FLEX_SLOT_CACHE_P56: Dict[int, Tuple[Term, bool]] = {}
+
+
 def _pattern_has_flex_slot(p: Term) -> bool:
     if type(p) is not tuple or not p:
         return False
+    pid = id(p)
+    hit = _FLEX_SLOT_CACHE_P56.get(pid)
+    if hit is not None and hit[0] is p:
+        return hit[1]
+    res = False
     h = p[0]
     if type(h) is str and len(h) >= 2 and h[0] == "$" and h[1:].isdigit():
-        return True
-    for c in p[1:]:
-        if type(c) is str and len(c) >= 3 and c.startswith("$*") and c[2:].isdigit():
-            return True
-        if type(c) is tuple and _pattern_has_flex_slot(c):
-            return True
-    return False
+        res = True
+    else:
+        for c in p[1:]:
+            if type(c) is str and len(c) >= 3 and c[0] == "$" and c[1] == "*" and c[2:].isdigit():
+                res = True
+                break
+            if type(c) is tuple and _pattern_has_flex_slot(c):
+                res = True
+                break
+    if len(_FLEX_SLOT_CACHE_P56) > 32768:
+        _FLEX_SLOT_CACHE_P56.clear()
+    _FLEX_SLOT_CACHE_P56[pid] = (p, res)
+    return res
 def expand_term(t: Term, macro_map: Dict[str, Term]) -> Term:
-    """Losslessly expand all @M*/@V*/@S*/@F* (incl. variadic `$*k` & head-slot) macros."""
+    """Losslessly expand all @M*/@V*/@S*/@F* (incl. variadic `$*k` & head-slot) macros.
+
+    Phase AW2 + AX2b: strictly linear O(|output|) single-pass substitution with
+    memoized flex-slot detection & list-comprehension child expansion (zero generator frames).
+    """
     if not macro_map or type(t) is not tuple or not t:
         return t
-    pat_cache: Dict[str, Term] = {}
-    flex_heads = {k for k, v in macro_map.items() if _pattern_has_flex_slot(v)}
+    _tuple = tuple
+    _str = str
+    mm_get = macro_map.get
+    _pflex = _pattern_has_flex_slot
+    has_flex = False
+    for v in macro_map.values():
+        if _pflex(v):
+            has_flex = True
+            break
+
     def _subst(p: Term, args: Tuple[Term, ...]) -> Term:
         tp = type(p)
-        if tp is str and len(p) >= 2 and p[0] == "$" and p[1:].isdigit():
-            return args[int(p[1:])]
-        if tp is tuple:
-            if not flex_heads:
-                return tuple(_subst(x, args) for x in p)
-            out: List[Term] = []
-            for x in p:
-                if type(x) is str and len(x) >= 3 and x.startswith("$*") and x[2:].isdigit():
-                    out.extend(args[int(x[2:]):])
-                else:
-                    out.append(_subst(x, args))
-            return tuple(out)
-        return p
-    def _exp_pat(node: Term) -> Term:
-        if type(node) is not tuple or not node:
+        if tp is _str:
+            if len(p) >= 2 and p[0] == "$" and p[1:].isdigit():
+                return args[int(p[1:])]
+            return p
+        if tp is not _tuple or not p:
+            return p
+        ph = p[0]
+        if type(ph) is _str and len(ph) >= 2 and ph[0] == "$" and ph[1:].isdigit():
+            ph = args[int(ph[1:])]
+        lp = len(p)
+        if lp > 1:
+            if not has_flex:
+                pc = _tuple([_subst(x, args) for x in p[1:]])
+            else:
+                out: List[Term] = []
+                for x in p[1:]:
+                    if type(x) is _str and len(x) >= 3 and x[0] == "$" and x[1] == "*" and x[2:].isdigit():
+                        out.extend(args[int(x[2:]):])
+                    else:
+                        out.append(_subst(x, args))
+                pc = _tuple(out)
+        else:
+            pc = ()
+        if type(ph) is _str:
+            mp = mm_get(ph)
+            if mp is not None:
+                return _subst(mp, pc)
+        return (ph, *pc) if pc else (ph,)
+
+    def _exp(node: Term) -> Term:
+        if type(node) is not _tuple or not node:
             return node
         head = node[0]
-        kids = tuple(_exp_pat(c) if type(c) is tuple else c for c in node[1:])
-        if type(head) is str and head in macro_map:
-            if head in flex_heads:
-                return _exp_pat(_subst(macro_map[head], kids))
-            body = pat_cache.get(head)
-            if body is None:
-                body = _exp_pat(macro_map[head])
-                pat_cache[head] = body
-            return _subst(body, kids)
-        return (head, *kids)
-    return _exp_pat(t)
+        ln = len(node)
+        if ln > 1:
+            ec = _tuple([_exp(c) if type(c) is _tuple else c for c in node[1:]])
+        else:
+            ec = ()
+        if type(head) is _str:
+            pat = mm_get(head)
+            if pat is not None:
+                return _subst(pat, ec)
+        return (head, *ec) if ec else (head,)
+
+    return _exp(t)
 def _vertical_spine_anti_unify(
     terms: List[Term],
     macro_map: Dict[str, Term],
@@ -451,71 +597,130 @@ def _slotted_estitch_depth_pass(
     allow_zero_mdl: bool = False,
 ) -> Tuple[List[Term], int]:
     """Single-pass O(N) deepest-spine Slotted E-Stitch contraction with two-stage MDL gate."""
+    _tuple = tuple
+    _sv = _SLOT_VARS_P56
     dcache: Dict[int, int] = {}
-    counts: Counter[Tuple[Term, int]] = Counter()
+    dget = dcache.get
+    counts: Dict[Tuple[Term, int], int] = {}
+    cget = counts.get
+    # Cache deterministic `(head, n, ci, ch_head, ch_len) -> ((head, *outer), ac)` zero-MDL shells!
+    zshell_cache: Dict[Tuple[Any, int, int, Any, int], Tuple[Term, int]] = {}
+    zsget = zshell_cache.get
+
     def _make_shell(node: Term) -> Tuple[Term, int]:
-        ctr = [0]
-        def _fresh() -> str:
-            v = f"${ctr[0]}"; ctr[0] += 1; return v
+        ctr = 0
+
         def _w(t: Term, ud: int) -> Term:
-            if type(t) is not tuple or not t: return _fresh()
+            nonlocal ctr
+            if type(t) is not _tuple or not t:
+                v = _sv[ctr] if ctr < 128 else f"${ctr}"
+                ctr += 1
+                return v
             head, n = t[0], len(t)
-            if n == 1: return t
+            if n == 1:
+                return t
             if head == "Cons" and n == 3:
-                if ud >= shell_depth: return _fresh()
+                if ud >= shell_depth:
+                    v = _sv[ctr] if ctr < 128 else f"${ctr}"
+                    ctr += 1
+                    return v
                 c1, c2 = t[1], t[2]
-                d1 = dcache.get(id(c1), 0) if type(c1) is tuple else 0
-                d2 = dcache.get(id(c2), 0) if type(c2) is tuple else 0
-                if d1 >= d2 and type(c1) is tuple: return ("Cons", _w(c1, ud), _fresh())
-                if type(c2) is tuple and c2 and c2[0] == "Cons": return ("Cons", _fresh(), _w(c2, ud))
-                return _fresh()
-            if ud >= shell_depth: return _fresh()
+                d1 = dget(id(c1), 0) if type(c1) is _tuple else 0
+                d2 = dget(id(c2), 0) if type(c2) is _tuple else 0
+                if d1 >= d2 and type(c1) is _tuple:
+                    w1 = _w(c1, ud)
+                    v = _sv[ctr] if ctr < 128 else f"${ctr}"
+                    ctr += 1
+                    return ("Cons", w1, v)
+                if type(c2) is _tuple and c2 and c2[0] == "Cons":
+                    v = _sv[ctr] if ctr < 128 else f"${ctr}"
+                    ctr += 1
+                    return ("Cons", v, _w(c2, ud))
+                v = _sv[ctr] if ctr < 128 else f"${ctr}"
+                ctr += 1
+                return v
+            if ud >= shell_depth:
+                v = _sv[ctr] if ctr < 128 else f"${ctr}"
+                ctr += 1
+                return v
             best_i, best_d = -1, 0
             for i in range(1, n):
                 c = t[i]
-                if type(c) is tuple and c:
-                    cd = 1 if len(c) == 1 else dcache.get(id(c), 1)
-                    if cd > best_d: best_d, best_i = cd, i
-            if best_i < 0: return (head, *(_fresh() for _ in range(1, n)))
-            return (head, *(
-                (t[i] if (type(t[i]) is tuple and len(t[i]) == 1) else _w(t[i], ud + 1)) if i == best_i
-                else (t[i] if (type(t[i]) is tuple and len(t[i]) == 1) else _fresh())
-                for i in range(1, n)
-            ))
-        return _w(node, 0), ctr[0]
+                if type(c) is _tuple and c:
+                    cd = 1 if len(c) == 1 else dget(id(c), 1)
+                    if cd > best_d:
+                        best_d, best_i = cd, i
+            if best_i < 0:
+                if ctr + n - 1 <= 128:
+                    res = (head, *_sv[ctr : ctr + n - 1])
+                    ctr += n - 1
+                    return res
+                out_k = [head]
+                for _ in range(1, n):
+                    out_k.append(f"${ctr}")
+                    ctr += 1
+                return _tuple(out_k)
+            out_l: List[Any] = [head]
+            for i in range(1, n):
+                ti = t[i]
+                if type(ti) is _tuple and len(ti) == 1:
+                    out_l.append(ti)
+                elif i == best_i:
+                    out_l.append(_w(ti, ud + 1))
+                else:
+                    out_l.append(_sv[ctr] if ctr < 128 else f"${ctr}")
+                    ctr += 1
+            return _tuple(out_l)
+
+        return _w(node, 0), ctr
+
     def _collect(t: Term) -> int:
-        if type(t) is not tuple or not t: return 1
+        if type(t) is not _tuple or not t:
+            return 1
         head, n = t[0], len(t)
-        if head == "Nil": dcache[id(t)] = 0; return 0
+        if head == "Nil":
+            dcache[id(t)] = 0
+            return 0
         if head == "Cons" and n == 3:
-            d1 = _collect(t[1]) if type(t[1]) is tuple else 1
-            d2 = _collect(t[2]) if type(t[2]) is tuple else 0
+            c1, c2 = t[1], t[2]
+            d1 = _collect(c1) if type(c1) is _tuple else 1
+            d2 = _collect(c2) if type(c2) is _tuple else 0
             res = d1 if d1 >= d2 else d2
-            dcache[id(t)] = res; return res
+            dcache[id(t)] = res
+            return res
         md = 0
         for i in range(1, n):
-            c = t[i]; cd = _collect(c) if type(c) is tuple else 1
-            if cd > md: md = cd
-        ud = 1 + md; dcache[id(t)] = ud
+            c = t[i]
+            cd = _collect(c) if type(c) is _tuple else 1
+            if cd > md:
+                md = cd
+        ud = 1 + md
+        dcache[id(t)] = ud
         if ud >= 2:
-            if ud == 2 and all(type(c) is tuple and len(c) == 1 for c in t[1:]):
-                counts[(t, 0)] += 1
+            if ud == 2 and all(type(c) is _tuple and len(c) == 1 for c in t[1:]):
+                k0 = (t, 0)
+                counts[k0] = cget(k0, 0) + 1
             else:
                 pat, arity = _make_shell(t)
-                if type(pat) is tuple and arity <= 40: counts[(pat, arity)] += 1
+                if type(pat) is _tuple and arity <= 40:
+                    kp = (pat, arity)
+                    counts[kp] = cget(kp, 0) + 1
                 if allow_zero_mdl and 2 <= n <= 12:
                     for ci in range(1, n):
                         ch = t[ci]
-                        if type(ch) is tuple and len(ch) >= 2 and dcache.get(id(ch), 0) >= 2:
-                            ac = 0; inner = []; outer = []
-                            for j in range(1, n):
-                                if j == ci:
-                                    for k in range(1, len(ch)):
-                                        inner.append(f"${ac}"); ac += 1
-                                    outer.append((ch[0], *inner))
-                                else:
-                                    outer.append(f"${ac}"); ac += 1
-                            if ac <= 40: counts[((head, *outer), ac)] += 1
+                        if type(ch) is _tuple and len(ch) >= 2 and dget(id(ch), 0) >= 2:
+                            clen = len(ch)
+                            ac = (n - 2) + (clen - 1)
+                            if ac <= 40:
+                                zk = (head, n, ci, ch[0], clen)
+                                zpat = zsget(zk)
+                                if zpat is None:
+                                    pre = _sv[: ci - 1]
+                                    mid = (ch[0], *_sv[ci - 1 : ci - 1 + clen - 1])
+                                    post = _sv[ci - 1 + clen - 1 : ac]
+                                    zpat = ((head, *pre, mid, *post), ac)
+                                    zshell_cache[zk] = zpat
+                                counts[zpat] = cget(zpat, 0) + 1
         return ud
     for root in terms: _collect(root)
     ranked: List[Tuple[int, Term, int, int]] = []
@@ -732,6 +937,53 @@ def estitch_compress_corpus(
     )
     learned: List[LearnedMacro] = []
     macro_step = 0
+    # Phase AW2: reuse C99 flat-arena E-Stitch Stage-1 fast path on large corpora (exact semantics;
+    # keep full flex-slot Stage-1 anti-unifier when caller asks for high macro budgets > 64).
+    if current and 0 < max_macros <= 64 and total_before >= 15000:
+        try:
+            from canonical.runtime._zw_accel import estitch_arena_compress_fast as _p56_c99
+
+            _c_res = _p56_c99(
+                current,
+                max_macros=max_macros,
+                min_pattern_nodes=min_pattern_nodes,
+                min_occurrences=min_occurrences,
+                max_spine_rounds=0,
+            )
+            if _c_res is not None:
+                _c_cur, _c_mt, _c_mmap = _c_res
+                if all(expand_term(cp, _c_mmap) == orig for orig, cp in zip(current, _c_cur)):
+                    current = _c_cur
+                    for _mn, _mp, _mar, _mocc, _msav in _c_mt:
+                        learned.append(
+                            LearnedMacro(
+                                name=_mn,
+                                pattern=_mp,
+                                arity=_mar,
+                                occurrences=_mocc,
+                                pattern_nodes=term_size(_mp),
+                                net_nodes_saved=max(1, int(_msav)),
+                                digest=hashlib.sha256(repr(_mp).encode("utf-8")).hexdigest()[:16],
+                            )
+                        )
+                    # Also include any Stage-3 @T* tree-repair macros emitted by C99
+                    _seen_nm = {m.name for m in learned}
+                    for _mk, _mp in _c_mmap.items():
+                        if _mk not in _seen_nm:
+                            learned.append(
+                                LearnedMacro(
+                                    name=_mk,
+                                    pattern=_mp,
+                                    arity=0,
+                                    occurrences=2,
+                                    pattern_nodes=term_size(_mp),
+                                    net_nodes_saved=1,
+                                    digest=hashlib.sha256(repr(_mp).encode("utf-8")).hexdigest()[:16],
+                                )
+                            )
+                    macro_step = max_macros
+        except Exception:
+            pass
     while macro_step < max_macros:
         # 1. Collect all subterms and bucket by structural skeleton
         exact_counts: Counter[Term] = Counter()
