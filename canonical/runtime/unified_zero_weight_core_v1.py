@@ -2732,6 +2732,79 @@ class UnifiedZeroWeightCoreV1:
         result["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
         return result
 
+    def bind_all_harvested_capabilities(self, model_path: Optional[str] = None) -> Dict[str, Any]:
+        """Load ALL harvested capabilities, engines, and capabilities from BRAIN_UNIFIED_MODEL_V1.json
+        into ONE unified in-memory registry on UnifiedZeroWeightCoreV1 so any of them can be
+        dynamically imported and invoked through this single runtime."""
+        import json as _json
+        from pathlib import Path as _Path
+
+        mpath = _Path(model_path) if model_path else (
+            _Path(__file__).resolve().parents[1] / "unified_model" / "BRAIN_UNIFIED_MODEL_V1.json"
+        )
+        raw = _json.loads(mpath.read_text(encoding="utf-8"))
+        registry: Dict[str, Dict[str, Any]] = {}
+        for item in raw.get("harvested_capabilities", []):
+            cid = str(item.get("id", "")).strip()
+            if cid:
+                registry[cid] = {
+                    "source": "harvested",
+                    "path": str(item.get("path", "")),
+                    "entrypoint": str(item.get("entrypoint", "main")),
+                    "invocation": str(item.get("invocation", "cli")),
+                    "kind": str(item.get("kind", "")),
+                }
+        for eng in raw.get("engines", []):
+            if isinstance(eng, dict):
+                eid = str(eng.get("id", eng.get("engine_id", ""))).strip()
+                if eid and eid not in registry:
+                    registry[eid] = {
+                        "source": "engine",
+                        "path": str(eng.get("path", eng.get("module", ""))),
+                        "entrypoint": str(eng.get("entrypoint", "main")),
+                        "invocation": "callable",
+                        "kind": "ENGINE",
+                    }
+        self.harvested_registry = registry
+        return {
+            "total_registered": len(registry),
+            "harvested_count": len(raw.get("harvested_capabilities", [])),
+            "engines_count": len(raw.get("engines", [])),
+            "capabilities_count": len(raw.get("capabilities", [])),
+        }
+
+    def invoke_harvested_capability(self, cap_id: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+        """Dynamically import and invoke any registered harvested capability or engine by ID."""
+        import importlib.util
+        from pathlib import Path as _Path
+
+        if not hasattr(self, "harvested_registry") or not self.harvested_registry:
+            self.bind_all_harvested_capabilities()
+        meta = self.harvested_registry.get(cap_id)
+        if not meta:
+            return {"status": "not_found", "cap_id": cap_id}
+        repo_root = _Path(__file__).resolve().parents[2]
+        fpath = repo_root / meta["path"]
+        if not fpath.exists():
+            return {"status": "missing_file", "cap_id": cap_id, "path": str(fpath)}
+        mod_name = f"_zw_harvested_{abs(hash(cap_id))}"
+        spec = importlib.util.spec_from_file_location(mod_name, str(fpath))
+        if spec is None or spec.loader is None:
+            return {"status": "spec_error", "cap_id": cap_id}
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except Exception as exc:
+            return {"status": "import_error", "cap_id": cap_id, "error": f"{type(exc).__name__}: {exc}"}
+        fn = getattr(mod, meta["entrypoint"], None)
+        if not callable(fn):
+            return {"status": "loaded_no_callable", "cap_id": cap_id, "entrypoint": meta["entrypoint"]}
+        if args or kwargs:
+            out = fn(*args, **kwargs)
+            return {"status": "executed", "cap_id": cap_id, "result": out}
+        return {"status": "callable_ready", "cap_id": cap_id, "entrypoint": meta["entrypoint"]}
+
     def semcache_record(self, key_text: str, payload: Dict[str, Any], *, tag: str = "ep") -> int:
         """PRO-LONG / SEMCACHE: record any episode/failed attempt as zero-bit free context."""
         return self.semcache.record(key_text, payload, tag=tag)

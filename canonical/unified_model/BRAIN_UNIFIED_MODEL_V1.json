@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "5c084c978d4c740e4261f51c66207742cbbe5f3ea96fa8fe65fb87d3a9b6447f"
+  "value": "8f94a0f71e3201e487d5a70924a2da613b9719c3fc56ad113e6eb432d46d02f2"
  },
  "engines": [
   {
@@ -96319,7 +96319,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/run_all_capabilities_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "4b8d237c8c96586e011da0b4a616c4ffdebbd5c3f10d71d4da546aaa7449fa2e",
+   "sha256": "2e7abdf672906985f205a50e639275f4dfc831482eb90363b6442aa1512b843c",
    "summary": "run_all_capabilities_v1.py — Single-command, single-runtime end-to-end runner.",
    "triggers": [
     "run",
@@ -96562,7 +96562,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "70d453118f14812d1c8610d1874d82855c384f199989e727451d74cd4f6890d9",
+   "sha256": "d758129469dba1581d5a2aa2ea59dc26d5e99e98acf9b8a802f6c933add9aa85",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -171486,7 +171486,7 @@
   "included_source_count": 2578,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "e7ffb2a14720085c1737a1d0f6cb744523e3935e25de7cbd4d27868fe358d919"
+  "source_tree_digest": "ace472d6ee27f3216ad8ae20181b9c30a4e2e38a45e153e39f2a942bf448d00a"
  },
  "research_index": [
   {
@@ -418800,7 +418800,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/run_all_capabilities_v1.py",
-   "sha256": "4b8d237c8c96586e011da0b4a616c4ffdebbd5c3f10d71d4da546aaa7449fa2e",
+   "sha256": "2e7abdf672906985f205a50e639275f4dfc831482eb90363b6442aa1512b843c",
    "summary": "run_all_capabilities_v1.py — Single-command, single-runtime end-to-end runner.",
    "symbol_count": 3,
    "symbols": [
@@ -429307,7 +429307,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "70d453118f14812d1c8610d1874d82855c384f199989e727451d74cd4f6890d9",
+   "sha256": "d758129469dba1581d5a2aa2ea59dc26d5e99e98acf9b8a802f6c933add9aa85",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 46,
    "symbols": [

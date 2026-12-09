@@ -175,6 +175,31 @@ def run_all_capabilities() -> Dict[str, Any]:
 
     results.append(_run_step("10_federated_unified_model_462_caps", step_federated_model))
 
+    # 11. Mass Harvested Capability Registry & Live Dynamic Binding (714 Harvested + 270 Engines)
+    def step_harvested_registry() -> Dict[str, Any]:
+        stats = core.bind_all_harvested_capabilities()
+        assert stats["total_registered"] >= 700, f"Expected >=700 registered, got {stats}"
+        # Live-verify dynamic loading + callable resolution on top canonical/runtime harvested surfaces
+        sample_ids = [
+            cid for cid, meta in core.harvested_registry.items()
+            if meta["path"].startswith("canonical/runtime/") and meta["path"].endswith(".py")
+        ][:12]
+        ready = 0
+        for cid in sample_ids:
+            r = core.invoke_harvested_capability(cid)
+            if r["status"] in ("callable_ready", "executed"):
+                ready += 1
+        assert ready >= 6, f"Expected >=6/12 live callable harvested surfaces, got {ready}/{len(sample_ids)}"
+        return {
+            "total_registered": stats["total_registered"],
+            "harvested_count": stats["harvested_count"],
+            "engines_count": stats["engines_count"],
+            "capabilities_count": stats["capabilities_count"],
+            "live_callable_sample": f"{ready}/{len(sample_ids)}",
+        }
+
+    results.append(_run_step("11_mass_harvested_registry_714_caps", step_harvested_registry))
+
     passed = sum(1 for r in results if r["status"] == "PASS")
     total = len(results)
     return {
