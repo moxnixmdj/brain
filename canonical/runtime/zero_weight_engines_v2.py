@@ -1790,6 +1790,60 @@ def _batch_verify_unittest_fork(repo_root: pathlib.Path, file_path: pathlib.Path
         return list(d["passing"]), int(d["tested"])
     except Exception:
         return None
+def bi_batch_cow_eval_python(
+    repo_root: pathlib.Path,
+    file_path: pathlib.Path,
+    test_command: Sequence[str],
+    candidates: Sequence[Tuple[str, str]],
+    *,
+    batch_size: int = 16,
+    per_cand_timeout_s: float = 1.0,
+) -> Optional[Tuple[List[int], int]]:
+    """Batched 16-candidates/fork CoW zygote verifier.
+
+    Amortizes `os.fork()` cost by evaluating up to `batch_size` candidates inside a
+    SINGLE forked CoW child (each candidate verified in-process against the pre-compiled
+    test suite, with a per-candidate alarm). Read-only Python bytecode pages are shared
+    copy-on-write across the batch. Strictly fewer forks than the per-candidate path
+    for batches >= 2, with identical pass/fail semantics.
+    """
+    if os.name != "posix" or not hasattr(os, "fork") or not candidates:
+        return None
+    cmd = list(test_command)
+    if not cmd or "python" not in pathlib.Path(cmd[0]).name.lower():
+        return None
+    args = cmd[1:]
+    while args and args[0] in ("-B", "-u", "-O", "-OO", "-s", "-S", "-E", "-I"):
+        args = args[1:]
+    if not (len(args) >= 2 and args[0] == "-m" and args[1] == "unittest"):
+        return None
+    targs = [a for a in args[2:] if not a.startswith("-")]
+    worker = (
+        "import io,json,os,pathlib,signal,sys,time,unittest\nrt,fp,ta,pt=pathlib.Path(sys.argv[1]).resolve(),pathlib.Path(sys.argv[2]).resolve(),json.loads(sys.argv[3]),float(sys.argv[4])\ncs=json.loads(sys.stdin.read()); orig=fp.read_text(encoding='utf-8'); sys.dont_write_bytecode=True; sys.path.insert(0,str(rt))\nps,ts=[],0\ntry:\n for i,src in enumerate(cs):\n  ts+=1; fp.write_text(src,encoding='utf-8'); pid=os.fork()\n  if pid==0:\n   try:\n    signal.alarm(max(1,int(pt+0.99))); ld=unittest.TestLoader()\n    st=ld.discover(str(rt)) if (not ta or ta[0]=='discover') else unittest.TestSuite([ld.loadTestsFromName(t[:-3].replace('/','.').replace('\\\\','.') if t.endswith('.py') else t) for t in ta])\n    r=unittest.TextTestRunner(stream=io.StringIO(),verbosity=0,failfast=True).run(st)\n    os._exit(0 if (r.wasSuccessful() and r.testsRun>0) else 1)\n   except BaseException: os._exit(2)\n  dl,rc=time.monotonic()+pt,1\n  while True:\n   wp,st=os.waitpid(pid,os.WNOHANG)\n   if wp==pid: rc=os.waitstatus_to_exitcode(st); break\n   if time.monotonic()>=dl:\n    try: os.kill(pid,signal.SIGKILL)\n    except OSError: pass\n    os.waitpid(pid,0); rc=124; break\n   time.sleep(0.002)\n  if rc==0: ps.append(i)\nfinally: fp.write_text(orig,encoding='utf-8')\nprint(json.dumps({'passing':ps,'tested':ts}))"
+    )
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    passing: List[int] = []
+    tested = 0
+    sources = [s for _, s in candidates]
+    try:
+        for off in range(0, len(sources), batch_size):
+            batch = sources[off:off + batch_size]
+            p = subprocess.run(
+                [sys.executable, "-B", "-c", worker, str(repo_root), str(file_path), json.dumps(targs), str(per_cand_timeout_s)],
+                input=json.dumps(batch), cwd=str(repo_root), env=env, capture_output=True, text=True,
+                timeout=max(4.0, len(batch) * 0.25 + 2.0),
+            )
+            if p.returncode != 0 or not p.stdout.strip():
+                continue
+            d = json.loads(p.stdout.strip().splitlines()[-1])
+            for i in d.get("passing", []):
+                passing.append(off + i)
+            tested += int(d.get("tested", 0))
+    except Exception:
+        return None
+    return passing, tested
+
+
 def repair_single_file_with_oracle(
     file_path: pathlib.Path,
     verify_fn: Callable[[pathlib.Path], bool],
@@ -1885,9 +1939,16 @@ def repair_single_file_with_oracle(
         if batch_verify_cmd is not None and neighbor_verify_fn is None:
             b_root, b_cmd, b_to = batch_verify_cmd
             _purge_pyc_for(file_path)
-            fast_res = _batch_verify_unittest_fork(
-                b_root, file_path, b_cmd, batch, vs_cap=rem_cap, per_cand_timeout_s=b_to
-            )
+            # BI-3: batched 16-candidates/fork CoW zygote amortizes fork cost for large
+            # batches; per-candidate fork path used for small batches (< 16).
+            if len(batch) >= 16:
+                fast_res = bi_batch_cow_eval_python(
+                    b_root, file_path, b_cmd, batch, batch_size=16, per_cand_timeout_s=b_to
+                )
+            if fast_res is None:
+                fast_res = _batch_verify_unittest_fork(
+                    b_root, file_path, b_cmd, batch, vs_cap=rem_cap, per_cand_timeout_s=b_to
+                )
         if fast_res is not None:
             pass_idxs, t_cnt = fast_res
             tested += t_cnt

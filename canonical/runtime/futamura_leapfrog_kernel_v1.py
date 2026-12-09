@@ -912,7 +912,7 @@ def splice_ast_byte_span(source: str, node: ast.AST, replacement_code: str) -> s
     return spliced.decode("utf-8")
 
 
-def _exec_test_case(ns: dict[str, Any], test_expr: str) -> None:
+def _exec_test_case(ns: dict[str, Any], test_expr: str, *, timeout_s: float = 0.25) -> None:
     """Run one test case FALSIFIABLY against namespace `ns`; raise on failure.
 
     A bare expression (`f(2) == 5`) compiled with `exec` is *evaluated and then
@@ -922,18 +922,80 @@ def _exec_test_case(ns: dict[str, Any], test_expr: str) -> None:
     `eval` mode and require truthiness when it yields a value. `None` means the
     case is statement-shaped (`check(x)` / `assert ...`) and passes iff it does
     not raise, which is the standard assertion convention.
+    Phase BF-1: Protected by POSIX `ITIMER_REAL` on the main thread so infinite
+    loops in buggy programs (e.g. QuixBugs `bitcount`) raise `TimeoutError` cleanly.
     """
+    import signal as _fsig
+    import threading as _fthr
+
+    use_al = (
+        timeout_s > 0.0
+        and hasattr(_fsig, "setitimer")
+        and hasattr(_fsig, "SIGALRM")
+        and _fthr.current_thread() is _fthr.main_thread()
+    )
+    prev_h = None
+    prev_t = (0.0, 0.0)
+
+    def _on_to(_sn: int, _fr: Any) -> None:
+        raise TimeoutError(f"futamura test timed out after {timeout_s:.2f}s")
+
     try:
-        expr_code = compile(test_expr, "<futamura_test>", "eval")
-    except SyntaxError:
-        exec(compile(test_expr, "<futamura_test>", "exec"), ns, ns)
-        return
-    value = eval(expr_code, ns, ns)
-    if value is not None and not value:
-        raise AssertionError(f"test case returned falsey value {value!r}: {test_expr}")
+        try:
+            expr_code = compile(test_expr, "<futamura_test>", "eval")
+            is_eval = True
+        except SyntaxError:
+            expr_code = compile(test_expr, "<futamura_test>", "exec")
+            is_eval = False
+        if use_al:
+            prev_t = _fsig.getitimer(_fsig.ITIMER_REAL)
+            prev_h = _fsig.signal(_fsig.SIGALRM, _on_to)
+            _fsig.setitimer(_fsig.ITIMER_REAL, min(timeout_s, prev_t[0]) if prev_t[0] > 0.0 else timeout_s)
+        if not is_eval:
+            exec(expr_code, ns, ns)
+            return
+        value = eval(expr_code, ns, ns)
+        if value is not None and not value:
+            raise AssertionError(f"test case returned falsey value {value!r}: {test_expr}")
+    finally:
+        if use_al:
+            _fsig.setitimer(_fsig.ITIMER_REAL, 0.0)
+            if prev_h is not None:
+                _fsig.signal(_fsig.SIGALRM, prev_h)
+            if prev_t[0] > 0.0:
+                _fsig.setitimer(_fsig.ITIMER_REAL, prev_t[0], prev_t[1])
 
 
-def _run_case_with_line_trace(source: str, test_expr: str) -> tuple[bool, set[int], str]:
+def _apply_safe_cow_rlimit_as(headroom_mb: int = 384, cap_mb: int = 960) -> None:
+    """Cap forked child virtual memory so runaway allocations raise `MemoryError` instead of OOM-killing host."""
+    try:
+        import resource as _fres
+
+        soft, hard = _fres.getrlimit(_fres.RLIMIT_AS)
+        cur_bytes = 0
+        try:
+            with open("/proc/self/statm", "r", encoding="ascii") as _fh:
+                parts = _fh.read().split()
+                if parts:
+                    cur_bytes = int(parts[0]) * os.sysconf("SC_PAGE_SIZE")
+        except Exception:
+            cur_bytes = 256 * 1024 * 1024
+        want = max(cur_bytes + int(headroom_mb) * 1024 * 1024, 512 * 1024 * 1024)
+        want = min(want, max(cur_bytes + 128 * 1024 * 1024, int(cap_mb) * 1024 * 1024))
+        if hard != _fres.RLIM_INFINITY:
+            want = min(want, hard)
+        if soft == _fres.RLIM_INFINITY or want < soft:
+            _fres.setrlimit(_fres.RLIMIT_AS, (want, hard))
+    except Exception:
+        pass
+
+
+def _run_case_with_line_trace(
+    source: str,
+    test_expr: str,
+    *,
+    timeout_s: float = 0.25,
+) -> tuple[bool, set[int], str]:
     """Execute one test against compiled `source` collecting exact executed line numbers."""
     ns: dict[str, Any] = {}
     filename = "<futamura_subject>"
@@ -949,7 +1011,7 @@ def _run_case_with_line_trace(source: str, test_expr: str) -> tuple[bool, set[in
 
     def _run_test() -> tuple[bool, str]:
         try:
-            _exec_test_case(ns, test_expr)
+            _exec_test_case(ns, test_expr, timeout_s=timeout_s)
             return True, "OK"
         except Exception as exc:
             return False, f"{type(exc).__name__}:{exc}"
@@ -996,23 +1058,46 @@ def _run_case_with_line_trace(source: str, test_expr: str) -> tuple[bool, set[in
     return ok, executed_lines, err
 
 
-def localize_fault_ochiai(source: str, test_cases: Sequence[str]) -> dict[str, Any]:
-    """Compute exact Ochiai suspiciousness scores over executed lines of `source`."""
+def localize_fault_ochiai(
+    source: str,
+    test_cases: Sequence[str],
+    *,
+    budget_s: float | None = None,
+    max_timeouts: int = 2,
+) -> dict[str, Any]:
+    """Compute exact Ochiai suspiciousness scores over executed lines of `source`.
+
+    Phase BG-3: Scales per-test `ITIMER_REAL` timeout by `budget_s / len(test_cases)`
+    and halts tracing early after `max_timeouts` infinite-loop timeouts so buggy
+    non-terminating inputs (e.g. QuixBugs `bitcount`) never starve downstream repair.
+    """
     t0 = time.perf_counter()
     fail_counts: dict[int, int] = {}
     pass_counts: dict[int, int] = {}
     total_fail = 0
     total_pass = 0
+    timeouts_seen = 0
     failure_witnesses: list[str] = []
+    n_tc = max(1, len(test_cases))
+    if budget_s is not None and budget_s > 0.0:
+        per_tc_timeout = min(0.20, max(0.025, float(budget_s) * 0.25 / n_tc))
+    else:
+        per_tc_timeout = min(0.18, max(0.03, 0.40 / n_tc)) if n_tc > 3 else 0.18
 
     for tc in test_cases:
-        ok, lines, err = _run_case_with_line_trace(source, tc)
+        if timeouts_seen >= max(1, int(max_timeouts)):
+            total_fail += 1
+            failure_witnesses.append("TimeoutError:early_stop_after_repeated_timeouts")
+            break
+        ok, lines, err = _run_case_with_line_trace(source, tc, timeout_s=per_tc_timeout)
         if ok:
             total_pass += 1
             for ln in lines:
                 pass_counts[ln] = pass_counts.get(ln, 0) + 1
         else:
             total_fail += 1
+            if err.startswith("TimeoutError:"):
+                timeouts_seen += 1
             failure_witnesses.append(err)
             for ln in lines:
                 fail_counts[ln] = fail_counts.get(ln, 0) + 1
@@ -1029,6 +1114,7 @@ def localize_fault_ochiai(source: str, test_cases: Sequence[str]) -> dict[str, A
         "backend": "pep669_sys_monitoring" if hasattr(sys, "monitoring") else "python311_sys_settrace",
         "total_pass": total_pass,
         "total_fail": total_fail,
+        "timeouts_seen": timeouts_seen,
         "failure_witnesses": failure_witnesses,
         "ranked_lines": [{"line": ln, "ochiai": sc} for sc, ln in scores],
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 4),
@@ -1043,6 +1129,7 @@ def _eval_candidate_in_cow_fork(candidate_source: str, test_cases: Sequence[str]
     pid = os.fork()
     if pid == 0:
         os.close(r_fd)
+        _apply_safe_cow_rlimit_as()
         ok = False
         try:
             ok = _eval_candidate_in_process(candidate_source, test_cases)
