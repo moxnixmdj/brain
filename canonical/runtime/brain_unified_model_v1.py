@@ -6980,6 +6980,24 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
             limit=int(limit),
         )
 
+    def zero_weight_core(self) -> Any:
+        """Return the lazily cached UnifiedZeroWeightCoreV1 instance (C99 #1-#25,
+        Phases AN-BI, Futamura, E-Stitch JIT, and all 1,206 registered surfaces)
+        so open_model() and UnifiedZeroWeightCoreV1 are ONE unified runtime."""
+        core = getattr(self, "_zero_weight_core_cache", None)
+        if core is None:
+            from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+            core = UnifiedZeroWeightCoreV1()
+            core._unified_model_cache = self
+            self._zero_weight_core_cache = core
+        return core
+
+    def solve_universal(self, task: Mapping[str, Any]) -> dict[str, Any]:
+        """Execute any SWE / TB4 / OSWorld / ARC-3 / Math / open-goal task through
+        the unified zero-weight core directly from open_model()."""
+        return self.zero_weight_core().solve_universal(dict(task))
+
 # --------------------------------------------------------------------------- helpers
 
 _VERSION_FAMILY_RE = re.compile(r"^(.+?)(?:_v(\d+))(\.[^.]+)$", re.IGNORECASE)

@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "ffbc4d461eb61f60e2e8f9885ea7bc48ba6b6bd265841ef78b80ef1d2cdc9c66"
+  "value": "098f3ebbd325f6c0aaf8af8ddddbbc02f95904b4e738421ee98bed9074198d32"
  },
  "engines": [
   {
@@ -95601,7 +95601,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "671bc0d1138e4586faa347ca9c1e3fc7014d092f82b61765ac6f18fe29bb3f4e",
+   "sha256": "e7315c2a44691fefc315bc2d3dd170a35bc6fd7b3a78bd7373d42bfaa65acfb5",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "triggers": [
     "brain",
@@ -176720,7 +176720,7 @@
   "included_source_count": 2800,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "562d50c70b6d0102d88491bfd86530b842f76674b36831d8b247e57ead040c8b"
+  "source_tree_digest": "4ffe2dcadac0fce7f56ca2f59fe2752a1d59afab3511a8ab74c607001a0bb0ae"
  },
  "research_index": [
   {
@@ -369077,7 +369077,7 @@
    "imported_by_count": 1,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
-   "sha256": "671bc0d1138e4586faa347ca9c1e3fc7014d092f82b61765ac6f18fe29bb3f4e",
+   "sha256": "e7315c2a44691fefc315bc2d3dd170a35bc6fd7b3a78bd7373d42bfaa65acfb5",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "symbol_count": 31,
    "symbols": [
