@@ -1,0 +1,26 @@
+name: Frontier Zero-Weight Benchmark Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Benchmark suite (local, swe, terminal, cdp, math)"
+        required: false
+        default: "local"
+
+jobs:
+  run-zero-weight-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run UnifiedZeroWeightCoreV1 Local Suite (weights=0)
+        run: python3 -m canonical.runtime.unified_zero_weight_core_v1 --suite local
+      - name: Verify Docker Container Bridge (SWE-Pro / TB-4.1 ready)
+        run: |
+          docker --version
+          python3 -m canonical.runtime.unified_zero_weight_core_v1 --suite terminal --cmd "sh -c 'echo CI_OK'"
+      - name: Verify Chromium CDP Bridge (OSWorld 2.0 ready)
+        run: python3 -m canonical.runtime.unified_zero_weight_core_v1 --suite cdp
