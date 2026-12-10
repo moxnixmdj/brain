@@ -13815,6 +13815,98 @@ def _attach_iteration3_mega_organs() -> None:
 
         UnifiedZeroWeightCoreV1.revise_beliefs_fol = _revise_beliefs_fol
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "synthesize_dp_2d"):
+        def _synthesize_dp_2d(
+            self,
+            fn_name: str,
+            io_examples: Sequence[Tuple[Tuple[Any, Any], int]],
+        ) -> Dict[str, Any]:
+            """Zero-template 2D Bellman recurrence synthesizer (edit distance, LCS, etc.) via CoW/CDCL (weights=0)."""
+            t0 = time.perf_counter()
+            # General 2D sequence Bellman recurrence schemas (no named-task branches)
+            init_schemas = [
+                ("zero", "dp = [[0]*(n+1) for _ in range(m+1)]"),
+                ("prefix_len", "dp = [[i+j if i==0 or j==0 else 0 for j in range(n+1)] for i in range(m+1)]"),
+            ]
+            match_schemas = [
+                ("diag", "dp[i-1][j-1]"),
+                ("diag+1", "dp[i-1][j-1] + 1"),
+            ]
+            mismatch_schemas = [
+                ("min3+1", "1 + min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1])"),
+                ("min2+1", "1 + min(dp[i-1][j], dp[i][j-1])"),
+                ("max2", "max(dp[i-1][j], dp[i][j-1])"),
+                ("max3", "max(dp[i-1][j], dp[i][j-1], dp[i-1][j-1])"),
+            ]
+            cands: List[str] = []
+            for _, init_s in init_schemas:
+                for _, eq_s in match_schemas:
+                    for _, ne_s in mismatch_schemas:
+                        src = (
+                            f"def {fn_name}(a, b):\n"
+                            f"    m, n = len(a), len(b)\n"
+                            f"    {init_s}\n"
+                            f"    for i in range(1, m + 1):\n"
+                            f"        for j in range(1, n + 1):\n"
+                            f"            dp[i][j] = ({eq_s}) if a[i-1] == b[j-1] else ({ne_s})\n"
+                            f"    return dp[m][n]\n"
+                        )
+                        cands.append(src)
+
+            def _verify_dp(src: str) -> bool:
+                ns: Dict[str, Any] = {}
+                exec(compile(src, "<zw_dp2d>", "exec"), ns, ns)
+                fn = ns[fn_name]
+                return all(fn(a, b) == out for (a, b), out in io_examples)
+
+            cow_res = self.synthesize_and_verify_cow(cands, _verify_dp)
+            return {
+                **cow_res,
+                "fn_name": fn_name,
+                "candidates_generated": len(cands),
+                "weights": 0,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        UnifiedZeroWeightCoreV1.synthesize_dp_2d = _synthesize_dp_2d
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "induce_parameterized_rule"):
+        def _induce_parameterized_rule(
+            self,
+            examples: Sequence[Tuple[Tuple[Any, ...], Tuple[Any, ...]]],
+        ) -> Dict[str, Any]:
+            """Plotkin anti-unification over concrete (input, output) tuples -> parameterized rule (weights=0)."""
+            t0 = time.perf_counter()
+            if not examples:
+                return {"induced": False, "weights": 0, "elapsed_ms": 0.0}
+            var_map: Dict[Tuple[Any, ...], str] = {}
+            counter = 0
+
+            def _au(vals: List[Any]) -> Any:
+                nonlocal counter
+                if all(v == vals[0] for v in vals):
+                    return vals[0]
+                if all(isinstance(v, (tuple, list)) and len(v) == len(vals[0]) for v in vals):
+                    return tuple(_au([v[i] for v in vals]) for i in range(len(vals[0])))
+                key = tuple(vals)
+                if key not in var_map:
+                    var_map[key] = f"?v{counter}"
+                    counter += 1
+                return var_map[key]
+
+            in_pattern = _au([ex[0] for ex in examples])
+            out_pattern = _au([ex[1] for ex in examples])
+            return {
+                "induced": True,
+                "in_pattern": in_pattern,
+                "out_pattern": out_pattern,
+                "variables": list(var_map.values()),
+                "weights": 0,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        UnifiedZeroWeightCoreV1.induce_parameterized_rule = _induce_parameterized_rule
+
 
 _attach_iteration3_mega_organs()
 
