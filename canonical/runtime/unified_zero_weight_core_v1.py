@@ -13590,6 +13590,89 @@ def _attach_iteration3_mega_organs() -> None:
 
         UnifiedZeroWeightCoreV1.synthesize_stateful_class = _synthesize_stateful_class
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "solve_math_prose"):
+        def _solve_math_prose(self, text: str) -> Dict[str, Any]:
+            """Zero-weight exact math prose -> AST -> CRT / Gauss-Jordan / rational CAS (no JSON, no templates)."""
+            import ast as _ast
+            import math as _math
+            import re as _re
+            from fractions import Fraction as _Frac
+            t0 = time.perf_counter()
+            s = (text or "").strip()
+            # 1) System of modular congruences: x ≡ a (mod m) or x = a mod m
+            cong = _re.findall(r'[A-Za-z]\s*(?:≡|==|=)\s*(-?\d+)\s*\(?\s*mod\s*(\d+)\s*\)?', s, flags=_re.IGNORECASE)
+            if cong:
+                rem, mod = 0, 1
+                for a_s, m_s in cong:
+                    a, m = int(a_s) % int(m_s), int(m_s)
+                    g = _math.gcd(mod, m)
+                    if (a - rem) % g != 0:
+                        return {"solved": False, "kind": "crt", "error": "no_solution", "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+                    lcm = mod // g * m
+                    # Extended Euclid for (mod // g) * k ≡ (a - rem) // g (mod m // g)
+                    inv = pow(mod // g, -1, m // g)
+                    k = (((a - rem) // g) * inv) % (m // g)
+                    rem = (rem + mod * k) % lcm
+                    mod = lcm
+                return {"solved": True, "kind": "crt", "answer": rem, "modulus": mod, "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+            # 2) Linear equations: e.g. "2x + 3y = 13 and x - y = 1"
+            eqs = _re.findall(r'([+-]?\s*\d*\s*[A-Za-z](?:\s*[+-]\s*\d*\s*[A-Za-z])*)\s*=\s*(-?\d+(?:/\d+)?)', s)
+            if eqs:
+                vars_set: List[str] = []
+                parsed_rows: List[Tuple[Dict[str, _Frac], _Frac]] = []
+                for lhs, rhs in eqs:
+                    row: Dict[str, _Frac] = {}
+                    for sign_coef, var in _re.findall(r'([+-]?\s*\d*)\s*([A-Za-z])', lhs):
+                        c_str = sign_coef.replace(" ", "")
+                        coef = _Frac(1) if c_str in ("", "+") else (_Frac(-1) if c_str == "-" else _Frac(c_str))
+                        row[var] = row.get(var, _Frac(0)) + coef
+                        if var not in vars_set:
+                            vars_set.append(var)
+                    parsed_rows.append((row, _Frac(rhs)))
+                n = len(vars_set)
+                if n > 0 and len(parsed_rows) >= n:
+                    mat = [[r.get(v, _Frac(0)) for v in vars_set] + [b] for r, b in parsed_rows[:n]]
+                    for col in range(n):
+                        piv = next((r for r in range(col, n) if mat[r][col] != 0), None)
+                        if piv is None:
+                            return {"solved": False, "kind": "linear_system", "error": "singular", "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+                        mat[col], mat[piv] = mat[piv], mat[col]
+                        pv = mat[col][col]
+                        mat[col] = [x / pv for x in mat[col]]
+                        for r in range(n):
+                            if r != col and mat[r][col] != 0:
+                                f = mat[r][col]
+                                mat[r] = [mat[r][c] - f * mat[col][c] for c in range(n + 1)]
+                    sol = {vars_set[i]: (int(mat[i][n]) if mat[i][n].denominator == 1 else str(mat[i][n])) for i in range(n)}
+                    return {"solved": True, "kind": "linear_system", "answer": sol, "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+            # 3) Exact rational arithmetic expression via safe AST
+            expr_m = _re.search(r'([\d\s\+\-\*/\(\)\^]+)', s)
+            if expr_m:
+                expr_s = expr_m.group(1).replace("^", "**").strip()
+                try:
+                    node = _ast.parse(expr_s, mode="eval").body
+                    def _ev(nd):
+                        if isinstance(nd, _ast.Constant) and isinstance(nd.value, (int, float)):
+                            return _Frac(nd.value)
+                        if isinstance(nd, _ast.UnaryOp) and isinstance(nd.op, _ast.USub):
+                            return -_ev(nd.operand)
+                        if isinstance(nd, _ast.BinOp):
+                            l, r = _ev(nd.left), _ev(nd.right)
+                            if isinstance(nd.op, _ast.Add): return l + r
+                            if isinstance(nd.op, _ast.Sub): return l - r
+                            if isinstance(nd.op, _ast.Mult): return l * r
+                            if isinstance(nd.op, _ast.Div): return l / r
+                            if isinstance(nd.op, _ast.Pow) and r.denominator == 1: return l ** int(r)
+                        raise ValueError("unsupported")
+                    val = _ev(node)
+                    ans = int(val) if val.denominator == 1 else str(val)
+                    return {"solved": True, "kind": "rational_ast", "answer": ans, "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+                except Exception:
+                    pass
+            return {"solved": False, "kind": "unparsed", "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+
+        UnifiedZeroWeightCoreV1.solve_math_prose = _solve_math_prose
+
 
 _attach_iteration3_mega_organs()
 
