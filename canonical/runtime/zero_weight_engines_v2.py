@@ -2488,9 +2488,7 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                                 return {"repaired": True, "engine": "history_induced_edit_grammar_v1", "operator": str(hc.get("template_id") or hc.get("rule") or "hist_grammar"), "patched_files": {str(pf.relative_to(root)): cs}, "git_prior_used": git_prior is not None, "elapsed_ms": ms()}
                         finally:
                             if not apply_patch: pf.write_text(orig_s, encoding="utf-8"); _purge_pyc_for(pf)
-            ochiai_rows = dynamic_ochiai_localize(root, effective_cmd, timeout_s=max(2.0, test_timeout_s * 2.0)) if (use_dynamic_ochiai and not baseline_timed_out) else []
-            hot_by_key = {(r["rel_path"], r["fn_name"]): list(r.get("hot_lines") or ()) for r in ochiai_rows}
-            # Fast general algebraic phase: relational boundary flips + numeric parameter domain guards via CoW _run_cmd
+            # Fast general algebraic phase (0ms traceback-frame localization BEFORE expensive Ochiai tracing)
             _fast_targets: List[Tuple[pathlib.Path, str]] = []
             _seen_ft: Set[Tuple[str, str]] = set()
             for _tb_m in re.finditer(r'File "([^"]+\.py)", line (\d+), in ([A-Za-z_][A-Za-z0-9_]*)', baseline_output or ""):
@@ -2539,12 +2537,6 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                                 if (_rel2, _n2.name) not in _seen_ft:
                                     _seen_ft.add((_rel2, _n2.name))
                                     _fast_targets.append((_pf2, _n2.name))
-            for _row in ochiai_rows[:6]:
-                _rel = _row["rel_path"]
-                _tbf = _row.get("fn_name") or ""
-                if (_rel, _tbf) not in _seen_ft:
-                    _seen_ft.add((_rel, _tbf))
-                    _fast_targets.append((root / _rel, _tbf))
             if _fast_targets and not baseline_timed_out:
                 _rel_swaps = {ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Lt: ast.LtE, ast.LtE: ast.Lt}
                 for _pf, _fn_name in _fast_targets[:8]:
@@ -2574,7 +2566,6 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                         continue
                     _cands: List[Tuple[str, str]] = []
                     _lines = _orig.splitlines(keepends=True)
-                    # 1) General relational boundary flips on ast.Compare inside the hot function
                     for _sub in ast.walk(_target_fn):
                         if isinstance(_sub, ast.Compare) and len(_sub.ops) == 1 and type(_sub.ops[0]) in _rel_swaps:
                             _ln = getattr(_sub, "lineno", 0)
@@ -2587,7 +2578,6 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                                         _new_line = _old_line.replace(_a, _b, 1)
                                         if _new_line != _old_line:
                                             _cands.append(("relational_boundary_flip", "".join(_lines[:_ln - 1] + [_new_line] + _lines[_ln:])))
-                    # 2) General numeric parameter domain guards at function body entry
                     _body_idx = 1 if (_target_fn.body and isinstance(_target_fn.body[0], ast.Expr) and isinstance(getattr(_target_fn.body[0], "value", None), ast.Constant) and isinstance(_target_fn.body[0].value.value, str)) else 0
                     if _body_idx < len(_target_fn.body):
                         _ins_ln = _target_fn.body[_body_idx].lineno - 1
@@ -2615,6 +2605,8 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                             if not apply_patch:
                                 _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
                     _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
+            ochiai_rows = dynamic_ochiai_localize(root, effective_cmd, timeout_s=max(2.0, test_timeout_s * 2.0)) if (use_dynamic_ochiai and not baseline_timed_out) else []
+            hot_by_key = {(r["rel_path"], r["fn_name"]): list(r.get("hot_lines") or ()) for r in ochiai_rows}
             target_queue: List[Tuple[pathlib.Path, str, List[int]]] = []
             queued: Set[Tuple[str, str]] = set()
             def _enq(pfo: pathlib.Path, sn: str, hl: Sequence[int] = ()) -> None:
