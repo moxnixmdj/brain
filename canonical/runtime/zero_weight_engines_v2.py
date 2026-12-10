@@ -2602,7 +2602,7 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                                     ("domain_guard_le_zero", f"{_indent}if {_an} is not None and {_an} <= 0:\n{_indent}    raise ValueError('{_an} must be > 0')\n"),
                                 ):
                                     _cands.append((_op_lbl, "".join(_lines[:_ins_ln] + [_guard] + _lines[_ins_ln:])))
-                    for _op_lbl, _cs in _cands[:24]:
+                    for _op_lbl, _cs in _cands[:48]:
                         if _cs == _orig:
                             continue
                         try:
