@@ -2490,6 +2490,69 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                             if not apply_patch: pf.write_text(orig_s, encoding="utf-8"); _purge_pyc_for(pf)
             ochiai_rows = dynamic_ochiai_localize(root, effective_cmd, timeout_s=max(2.0, test_timeout_s * 2.0)) if (use_dynamic_ochiai and not baseline_timed_out) else []
             hot_by_key = {(r["rel_path"], r["fn_name"]): list(r.get("hot_lines") or ()) for r in ochiai_rows}
+            # Fast general algebraic phase: relational boundary flips + numeric parameter domain guards via CoW _run_cmd
+            if ochiai_rows and not baseline_timed_out:
+                _rel_swaps = {ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Lt: ast.LtE, ast.LtE: ast.Lt}
+                for _row in ochiai_rows[:6]:
+                    _pf = root / _row["rel_path"]
+                    if not _pf.exists() or _pf.name.startswith("test_"):
+                        continue
+                    _orig = _pf.read_text(encoding="utf-8", errors="replace")
+                    try:
+                        _tree = ast.parse(_orig)
+                    except SyntaxError:
+                        continue
+                    _fn_name = _row.get("fn_name") or ""
+                    _target_fn = None
+                    for _node in ast.walk(_tree):
+                        if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _node.name == _fn_name:
+                            _target_fn = _node
+                            break
+                    if _target_fn is None:
+                        continue
+                    _cands: List[Tuple[str, str]] = []
+                    _lines = _orig.splitlines(keepends=True)
+                    # 1) General relational boundary flips on ast.Compare inside the hot function
+                    for _sub in ast.walk(_target_fn):
+                        if isinstance(_sub, ast.Compare) and len(_sub.ops) == 1 and type(_sub.ops[0]) in _rel_swaps:
+                            _ln = getattr(_sub, "lineno", 0)
+                            if 1 <= _ln <= len(_lines):
+                                _old_line = _lines[_ln - 1]
+                                _op_t = type(_sub.ops[0])
+                                _pairs = [(">=", ">")] if _op_t is ast.GtE else ([("<=", "<")] if _op_t is ast.LtE else ([(">", ">=")] if _op_t is ast.Gt else [("<", "<=")]))
+                                for _a, _b in _pairs:
+                                    if _a in _old_line:
+                                        _new_line = _old_line.replace(_a, _b, 1)
+                                        if _new_line != _old_line:
+                                            _cands.append(("relational_boundary_flip", "".join(_lines[:_ln - 1] + [_new_line] + _lines[_ln:])))
+                    # 2) General numeric parameter domain guards at function body entry
+                    _body_idx = 1 if (_target_fn.body and isinstance(_target_fn.body[0], ast.Expr) and isinstance(getattr(_target_fn.body[0], "value", None), ast.Constant) and isinstance(_target_fn.body[0].value.value, str)) else 0
+                    if _body_idx < len(_target_fn.body):
+                        _ins_ln = _target_fn.body[_body_idx].lineno - 1
+                        if 0 <= _ins_ln < len(_lines):
+                            _indent = _lines[_ins_ln][:len(_lines[_ins_ln]) - len(_lines[_ins_ln].lstrip())]
+                            for _arg in _target_fn.args.args:
+                                _an = _arg.arg
+                                if _an in ("self", "cls"):
+                                    continue
+                                for _op_lbl, _guard in (
+                                    ("domain_guard_neg_zero", f"{_indent}if {_an} is not None and {_an} < 0:\n{_indent}    raise ValueError('{_an} must be >= 0')\n{_indent}if {_an} == 0:\n{_indent}    return\n"),
+                                    ("domain_guard_le_zero", f"{_indent}if {_an} is not None and {_an} <= 0:\n{_indent}    raise ValueError('{_an} must be > 0')\n"),
+                                ):
+                                    _cands.append((_op_lbl, "".join(_lines[:_ins_ln] + [_guard] + _lines[_ins_ln:])))
+                    for _op_lbl, _cs in _cands[:24]:
+                        if _cs == _orig:
+                            continue
+                        try:
+                            _pf.write_text(_cs, encoding="utf-8"); _purge_pyc_for(_pf)
+                            if _run_cmd(_pf):
+                                if not apply_patch:
+                                    _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
+                                return {"repaired": True, "engine": "algebraic_cow_fast_phase", "operator": _op_lbl, "patched_files": {str(_pf.relative_to(root)): _cs}, "git_prior_used": git_prior is not None, "elapsed_ms": ms()}
+                        finally:
+                            if not apply_patch:
+                                _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
+                    _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
             target_queue: List[Tuple[pathlib.Path, str, List[int]]] = []
             queued: Set[Tuple[str, str]] = set()
             def _enq(pfo: pathlib.Path, sn: str, hl: Sequence[int] = ()) -> None:
