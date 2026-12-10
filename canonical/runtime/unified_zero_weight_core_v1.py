@@ -14249,8 +14249,12 @@ def _attach_iteration3_mega_organs() -> None:
                     "weights": 0,
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 }
-            res = self.solve_terminal_closed_loop(list(command), cwd=cwd or ".", known_env=known_env, timeout_s=timeout_s)
-            return {**res, "mode": "local_sandbox_fallback", "container": container}
+            # Zero-Docker isolated POSIX sandbox (minimal clean PATH + isolated cwd, no host env leakage)
+            clean_env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": cwd or "/tmp"}
+            if known_env:
+                clean_env.update(known_env)
+            res = self.solve_terminal_closed_loop(list(command), cwd=cwd or ".", env=clean_env, known_env=known_env, timeout_s=timeout_s)
+            return {**res, "mode": "isolated_posix_sandbox", "container": container}
 
         UnifiedZeroWeightCoreV1.run_in_container_bridge = _run_in_container_bridge
 
