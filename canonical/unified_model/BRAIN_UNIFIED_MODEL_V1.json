@@ -33040,9 +33040,9 @@
   "extended_source_index_modules": 711,
   "federated_kernel_engines": 244,
   "harvested_admitted": 0,
-  "harvested_capabilities": 936,
+  "harvested_capabilities": 939,
   "harvested_contract_surfaces": 121,
-  "harvested_program_surfaces": 815,
+  "harvested_program_surfaces": 818,
   "knowledge_documents": 787,
   "promotion_callable": 31,
   "promotion_candidates": 849,
@@ -33050,13 +33050,13 @@
   "research_index_records": 7471,
   "routing_tokens": 4116,
   "skills": 18,
-  "source_index_entry_points": 767,
-  "source_index_modules": 2827
+  "source_index_entry_points": 768,
+  "source_index_modules": 2828
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "cf9a49b531eb06fa8d8bb7f1ffdf55ba4a718ae863c5389b5e47fc32d3f378ab"
+  "value": "a60f884e54bba28ebd6736fecd4793679c8f013c849b665e5f73599ef8cdf61f"
  },
  "engines": [
   {
@@ -93768,6 +93768,52 @@
    "declared_inputs": [],
    "declared_result_fields": [],
    "entrypoint": "main",
+   "id": "canonical.audits.first_party_blind_measure_v1.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/audits/first_party_blind_measure_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "4d5fd14e0b1d77b108a096885dc9312154cf3d2033fb2e1c3205146339c7db20",
+   "summary": "First-party blind measurement — the only number a benchmark is allowed to produce.",
+   "triggers": [
+    "first",
+    "party",
+    "blind",
+    "measure"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": false,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
+   "id": "canonical.audits.front_door_reach_probe_v1.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/audits/front_door_reach_probe_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "49461cdfbe7c8610f5e432106befca15a6834b84fbb3d51f74b21076a8811bc9",
+   "summary": "Front-door reach probe — where a plain-English request actually dies.",
+   "triggers": [
+    "front",
+    "door",
+    "reach",
+    "probe"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": false,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
    "id": "canonical.capabilities.true.generators.python_contract_mutation_gen_v1.hidden.v1",
    "invocation": "cli",
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
@@ -95601,7 +95647,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "e7315c2a44691fefc315bc2d3dd170a35bc6fd7b3a78bd7373d42bfaa65acfb5",
+   "sha256": "9afdc56a18c6329c21e83ae2199c9bd2af961f3e72d9b021b68f94498e0a1f55",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "triggers": [
     "brain",
@@ -100264,6 +100310,27 @@
    "admitted": false,
    "also_in_source_index": true,
    "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
+   "id": "canonical.runtime.route_chain_v1.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/runtime/route_chain_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "3d8d02f14026a369c54b028250dc4409a9b7c533111e7bcb0da6560fdf668105",
+   "summary": "The route chain: one front door that walks the route instead of trusting its first guess.",
+   "triggers": [
+    "route",
+    "chain"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": true,
+   "capability": false,
    "declared_capability_id": "run_all_capabilities_v1.py",
    "declared_inputs": [],
    "declared_result_fields": [],
@@ -101198,7 +101265,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "bdf06775508866b57403ab912f5a3f8e015baf8d9db43346bb754db17c8974a0",
+   "sha256": "af1ce6c5578813cdb9b237ffb813fbb772a57a97d6d34ba95e8ff74356b4dee4",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -101890,7 +101957,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/zero_weight_engines_v2.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "c2fb6e46cce329c96619b29f1795fbda4647ae680ddbacd0cea2b2552c8ece6c",
+   "sha256": "61cae03c05c592c5975bae362295776915572e9c8cf3ef847d066f63af145d9c",
    "summary": "Zero-weight unified Phase 6–9 engines for `UnifiedZeroWeightCoreV1`.",
    "triggers": [
     "zero",
@@ -176717,10 +176784,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2800,
+  "included_source_count": 2803,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "6fb6572813cd379cf1c13f5b3d42f9ca7ef42e21d8a4fb3b3928c137a5557cd9"
+  "source_tree_digest": "c7e106b618c1126cb889b9c20037485a7778686e73c3723038b8239337bb07a8"
  },
  "research_index": [
   {
@@ -369074,10 +369141,10 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "source:canonical/runtime/brain_unified_model_v1.py",
-   "imported_by_count": 1,
+   "imported_by_count": 3,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/brain_unified_model_v1.py",
-   "sha256": "e7315c2a44691fefc315bc2d3dd170a35bc6fd7b3a78bd7373d42bfaa65acfb5",
+   "sha256": "9afdc56a18c6329c21e83ae2199c9bd2af961f3e72d9b021b68f94498e0a1f55",
    "summary": "Brain Unified Model V1 — one front door over the compiled Brain.",
    "symbol_count": 31,
    "symbols": [
@@ -437147,6 +437214,38 @@
   },
   {
    "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
+   "id": "source:canonical/runtime/route_chain_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/route_chain_v1.py",
+   "sha256": "3d8d02f14026a369c54b028250dc4409a9b7c533111e7bcb0da6560fdf668105",
+   "summary": "The route chain: one front door that walks the route instead of trusting its first guess.",
+   "symbol_count": 3,
+   "symbols": [
+    "_call_with_budget",
+    "chain",
+    "main"
+   ],
+   "terms": {
+    "call_with_budget": 1,
+    "chain": 3,
+    "door": 1,
+    "first": 1,
+    "front": 1,
+    "guess": 1,
+    "instead": 1,
+    "main": 1,
+    "one": 1,
+    "route": 3,
+    "trusting": 1,
+    "v1": 1,
+    "walks": 1
+   }
+  },
+  {
+   "capability": false,
    "classification": "ORPHAN",
    "executable_entry_point": false,
    "id": "source:canonical/runtime/router_deployment_canary_v1.py",
@@ -450295,9 +450394,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "bdf06775508866b57403ab912f5a3f8e015baf8d9db43346bb754db17c8974a0",
+   "sha256": "af1ce6c5578813cdb9b237ffb813fbb772a57a97d6d34ba95e8ff74356b4dee4",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
-   "symbol_count": 46,
+   "symbol_count": 47,
    "symbols": [
     "BidirectionalSpecLearner",
     "CCGCategory",
@@ -450310,6 +450409,7 @@
     "UnifiedFutamuraAccelerationBridge",
     "UnifiedZeroWeightCoreV1",
     "ZeroWeightCCGParser",
+    "_attach_iteration3_mega_organs",
     "_attach_p56_disjoint_methods",
     "_collapse_flat_sequences",
     "_collect_subterms_single_pass",
@@ -450321,8 +450421,7 @@
     "_match_rec",
     "_match_varlen_tokens",
     "_pattern_is_linear",
-    "_pattern_req_head_arities",
-    "_rewrite_with_macro"
+    "_pattern_req_head_arities"
    ],
    "terms": {
     "anti_unify": 1,
@@ -456386,7 +456485,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_engines_v2.py",
-   "sha256": "c2fb6e46cce329c96619b29f1795fbda4647ae680ddbacd0cea2b2552c8ece6c",
+   "sha256": "61cae03c05c592c5975bae362295776915572e9c8cf3ef847d066f63af145d9c",
    "summary": "Zero-weight unified Phase 6–9 engines for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 105,
    "symbols": [

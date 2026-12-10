@@ -2726,6 +2726,16 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
                     return self._solve_via_epistemic_workspace_cow(goal, inputs=inputs, cwd=cwd)
             return self._solve_via_universal_epistemic_kernel(goal, inputs=inputs, cwd=cwd)
 
+        if requested == "CHAIN":
+            # Measured 2026-12-10: the top-1 route candidate accepts a plain-English goal 1.7% of the
+            # time while the top-5 walk gets past an input-blocked candidate 90% of the time. The
+            # front door used to execute only `route.best`. This walks the route in the router's own
+            # order and stops at the first honest pass; it adds no engine, no store and no model.
+            from canonical.runtime import route_chain_v1 as _chain
+
+            return self._epistemic_envelope(
+                requested, goal, _chain.chain(self, goal, k=int(inputs.pop("chain_k", 5)), budget_s=float(inputs.pop("chain_budget_s", 3.0)))
+            )
         # Unified Hidden-Arsenal fast rungs (addressable via explicit mode or AUTO structured inputs)
         if requested == "CHECKABILITY" or (requested == "AUTO" and "checkability_workspace" in inputs):
             ws = inputs.pop("checkability_workspace", inputs.pop("workspace_root", cwd or ROOT))
@@ -2994,15 +3004,45 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
             chosen = str(routing["best"]["id"])
 
         if chosen.startswith("engine:") or chosen.startswith("meta:"):
-            return self._dispatch_engine(goal, chosen, inputs, routing)
-        out = self._execute_capability(
-            goal, chosen, inputs, routing, instance_id, context_paths
-        )
+            out = self._dispatch_engine(goal, chosen, inputs, routing)
+        else:
+            out = self._execute_capability(
+                goal, chosen, inputs, routing, instance_id, context_paths
+            )
+        if (
+            not capability_id
+            and os.environ.get("BRAIN_DISABLE_ROUTE_HOP", "") != "1"
+            and not (out.get("pass") is True)
+            and out.get("status") != "CHAIN_ALREADY_TRIED"
+        ):
+            # One hop, not a search. Measured: the top-1 candidate is input-blocked far more often
+            # than the route is wrong, and the other candidates in the same route are runnable.
+            # The hop runs only through candidates the router already returned, in its order.
+            try:
+                from canonical.runtime import route_chain_v1 as _chain
+
+                hop_out = _chain.chain(self, goal, k=5, budget_s=3.0)
+            except Exception:
+                hop_out = None
+            if hop_out and hop_out.get("solved"):
+                out = dict(out)
+                out["status"] = "PASS__VIA_ROUTE_CHAIN"
+                out["reason"] = "TOP1_REFUSED__CHAIN_FOUND_A_PASS"
+                out["pass"] = True
+                out["route_chain"] = {k: v for k, v in hop_out.items() if k != "attempts"}
+                out["route_chain_attempts"] = hop_out.get("attempts")
+            else:
+                out = dict(out)
+                out["route_chain"] = (
+                    {k: v for k, v in hop_out.items() if k != "attempts"} if hop_out else None
+                )
+                out["route_chain_attempts"] = hop_out.get("attempts") if hop_out else None
+                return out
         if not capability_id and out.get("pass") is True:
             try:
                 from canonical.swe_kernel.upstream_routing_ledger_v1 import default_ledger as _default_ledger
 
-                _default_ledger(ledger_db).record_verified_route(goal, chosen)
+                _default_ledger(ledger_db).record_verified_route(goal, str(out.get("route_chain", {}).get("solved_by") or chosen))
             except Exception:
                 pass
         return out
