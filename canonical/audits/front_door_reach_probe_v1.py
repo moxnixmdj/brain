@@ -129,7 +129,35 @@ def _solve_status(model: Any, goal: str, capability_id: str, budget_s: float) ->
 
 
 def _is_success(status: str) -> bool:
+    """PASS/SOLVED in words. NOT the number this probe reports — see `_carries`.
+
+    Kept because the front door's own status is still worth counting: 60 goals produce 20 PASS
+    statuses and only 1 of those carries an answer (measured 2026-12-10). The gap between this
+    and `_carries` is the repo's false-green rate, and it is the whole reason the chain's stop
+    rule is structural rather than a prefix match."""
     return status.startswith(("PASS", "SOLVED"))
+
+
+def _carries(model: Any, goal: str, capability_id: str, budget_s: float) -> tuple[str, str | None, float]:
+    """Solve once and report whether the envelope carries an answer a caller could use."""
+    from canonical.runtime.route_chain_v1 import answer_field
+
+    started = time.monotonic()
+    box: dict[str, Any] = {}
+
+    def _call() -> None:
+        try:
+            box["result"] = model.solve(goal, capability_id=capability_id)
+        except Exception as exc:
+            box["status"] = "EXC:" + type(exc).__name__
+
+    worker = threading.Thread(target=_call, daemon=True)
+    worker.start()
+    worker.join(budget_s)
+    if "result" not in box:
+        return box.get("status", "BUDGET_EXCEEDED"), None, round(time.monotonic() - started, 3)
+    result = box["result"] or {}
+    return str(result.get("status")), answer_field(result), round(time.monotonic() - started, 3)
 
 
 def probe(limit: int | None = None, chain_budget_s: float = 3.0) -> dict[str, Any]:
@@ -143,7 +171,7 @@ def probe(limit: int | None = None, chain_budget_s: float = 3.0) -> dict[str, An
     goals = list(GOALS[:limit] if limit else GOALS)
 
     rows: list[dict[str, Any]] = []
-    reach = first_hop = chained_past_block = chained_solved = 0
+    reach = first_hop = chained_past_block = chained_solved = pass_statuses = carrying = 0
     t0 = time.monotonic()
     for goal in goals:
         route = model.route(goal, top_k=5)
@@ -154,21 +182,23 @@ def probe(limit: int | None = None, chain_budget_s: float = 3.0) -> dict[str, An
             1 for cid in ids if (index.get(cid.replace("source:", ""), {}) or {}).get("executable_entry_point")
         )
         reach += 1 if ids else 0
-        statuses: list[tuple[str, str, float]] = []
+        statuses: list[tuple[str, str, float, str | None]] = []
         if best:
-            status, seconds = _solve_status(model, goal, best, chain_budget_s)
-            statuses.append((best, status, seconds))
-            first_hop += 1 if _is_success(status) else 0
+            status, carries, seconds = _carries(model, goal, best, chain_budget_s)
+            statuses.append((best, status, seconds, carries))
+            first_hop += 1 if (carries and _is_success(status)) else 0
             for cid in ids:
                 if cid == best:
                     continue
-                status, seconds = _solve_status(model, goal, cid, chain_budget_s)
-                statuses.append((cid, status, seconds))
-                if _is_success(status):
+                status, carries, seconds = _carries(model, goal, cid, chain_budget_s)
+                statuses.append((cid, status, seconds, carries))
+                if carries and _is_success(status):
                     break
-        blocked = all("ENGINE_INPUTS_MISSING" in s for _, s, _ in statuses) or not statuses
+        pass_statuses += 1 if any(_is_success(s) for _, s, _, _ in statuses) else 0
+        carrying += 1 if any(c for _, _, _, c in statuses) else 0
+        blocked = all("ENGINE_INPUTS_MISSING" in s for _, s, _, _ in statuses) or not statuses
         chained_past_block += 0 if blocked else 1
-        chained_solved += 1 if any(_is_success(s) for _, s, _ in statuses) else 0
+        chained_solved += 1 if any(c and _is_success(s) for _, s, _, c in statuses) else 0
         rows.append(
             {
                 "goal": goal,
@@ -177,7 +207,9 @@ def probe(limit: int | None = None, chain_budget_s: float = 3.0) -> dict[str, An
                 "best": best,
                 "n_candidates": len(ids),
                 "executable_source_in_top5": executable_in_top5,
-                "attempted": [{"id": cid, "status": s, "s": sec} for cid, s, sec in statuses],
+                "attempted": [
+                    {"id": cid, "status": s, "s": sec, "carries": c} for cid, s, sec, c in statuses
+                ],
             }
         )
 
@@ -213,6 +245,13 @@ def probe(limit: int | None = None, chain_budget_s: float = 3.0) -> dict[str, An
         "r2_first_hop": first_hop / n if n else 0.0,
         "r3_chained_past_input_block": chained_past_block / n if n else 0.0,
         "r3_chained_solved": chained_solved / n if n else 0.0,
+        "r3b_pass_status_without_answer": (pass_statuses - chained_solved) / n if n else 0.0,
+        "r3b_false_green_note": (
+            "a goal counts here when some candidate returned a PASS/SOLVED status but none of its "
+            "envelopes carried an answer a caller could use (see route_chain_v1.answer_field)"
+        ),
+        "goals_with_any_pass_status": pass_statuses,
+        "goals_with_any_carrying_result": carrying,
         "r4_recall_at_1": {
             "n_sample": len(sample),
             "by_own_summary": by_summary / len(sample) if sample else 0.0,

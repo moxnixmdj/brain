@@ -3009,9 +3009,13 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
             out = self._execute_capability(
                 goal, chosen, inputs, routing, instance_id, context_paths
             )
+        # The hop is on by default because it removes real input-block deaths (10/60 -> 7/60
+        # measured 2026-12-10). It is NOT a source of solves: with the chain's structural stop rule
+        # (an answer must be carried, not just a PASS status) the hop adds 0/60 carrying results.
+        # BRAIN_CHAIN=0 turns it back into the old single-candidate front door for A/B runs.
         if (
             not capability_id
-            and os.environ.get("BRAIN_DISABLE_ROUTE_HOP", "") != "1"
+            and os.environ.get("BRAIN_CHAIN", "1") != "0"
             and not (out.get("pass") is True)
             and out.get("status") != "CHAIN_ALREADY_TRIED"
         ):
