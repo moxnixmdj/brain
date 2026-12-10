@@ -1,0 +1,52 @@
+{
+ "B11": {
+  "pass": true,
+  "notes": "post_rc=0 hidden=True fixed_in_callee=True status=PASS__PROVENANCE_GUIDED_COUPLED_REPAIR tail=HIDDEN_OK\n",
+  "elapsed_s": 0.97
+ },
+ "B12": {
+  "pass": true,
+  "notes": "post_rc=0 hidden=True fixed_in_callee=True status=PASS__PROVENANCE_GUIDED_COUPLED_REPAIR tail=HIDDEN_OK\n",
+  "elapsed_s": 0.9
+ },
+ "B13": {
+  "pass": true,
+  "notes": "extended 13-step unseen trace OK cands=1024",
+  "elapsed_s": 0.64
+ },
+ "B14": {
+  "pass": true,
+  "notes": "7/7 incl hidden body=_prev = [0] * (len(b) + 1)\nfor _i in range(len(a)):\n    _cur = [0] + [0] * len(b)\n    for _j in range(len(b)):\n        _cur[_j + 1] = _prev[_j] + 1 if a[_i] == ",
+  "elapsed_s": 0.35
+ },
+ "B15": {
+  "pass": false,
+  "notes": "synthesis returned None",
+  "elapsed_s": 0.36
+ },
+ "B16": {
+  "pass": true,
+  "notes": "pass=True steps=3 out='fetch-ok' trace=ChmodX', './job.sh')\", 'diagnostic': 'permission_denied'}, {'step': 2, 'action': './job.sh', 'rc': 126, 'refusal': './job.sh: 3: ./fetch.sh: Permission denied', 'repair': \"('ChmodX', './fetch.sh')\", 'diagnostic': 'permission_denied'}, {'step': 3, 'action': './job.sh', 'rc': 0, 'stdout': 'finished'}]",
+  "elapsed_s": 0.01
+ },
+ "B17": {
+  "pass": false,
+  "notes": "solved=False steps=80 keys=['solved', 'steps', 'actions', 'replan_count', 'ego_token', 'learned_actions', 'pushables', 'walls', 'toggles', 'collectibles', 'ontology_error_rate', 'episode_log_len'] extra={'solved': False, 'steps': 80, 'actions': ['U', 'D', 'U', 'L', 'R', 'D', 'D', 'R', 'R', 'L', 'U', 'R', 'R', 'D', 'D', 'R', 'D', 'L', 'L', 'L', 'D', 'U', 'U', 'U', 'U', 'R', 'L', 'D', 'D', 'D', 'L', 'U', 'U', 'R', 'L', 'U', 'R', 'U', 'L', 'U', 'D', 'D",
+  "elapsed_s": 0.02
+ },
+ "B18": {
+  "pass": true,
+  "notes": "3/3 ",
+  "elapsed_s": 0.0
+ },
+ "B19": {
+  "pass": true,
+  "notes": "pre_d=ESTABLISHED dave=ABSENCE__SUPPORT_PREMISE_INVALIDATED erin=ABSENCE__SUPPORT_PREMISE_INVALIDATED frank=ESTABLISHED/['app'] cascaded=4 single_op_universal=False",
+  "elapsed_s": 0.01
+ },
+ "B20": {
+  "pass": true,
+  "notes": "2/2 ",
+  "elapsed_s": 0.01
+ }
+}

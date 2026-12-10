@@ -1,0 +1,52 @@
+{
+ "B1": {
+  "pass": true,
+  "notes": "post_rc=0 hidden=True fixed_in_helper=True status=PASS__PROVENANCE_GUIDED_COUPLED_REPAIR tail=HIDDEN_OK\n",
+  "elapsed_s": 0.81
+ },
+ "B2": {
+  "pass": true,
+  "notes": "extended 13-step unseen trace OK cands=1024",
+  "elapsed_s": 0.62
+ },
+ "B3": {
+  "pass": true,
+  "notes": "7/7 incl hidden body=_prev = list(range(len(t) + 1))\nfor _i in range(len(s)):\n    _cur = [_i + 1] + [0] * len(t)\n    for _j in range(len(t)):\n        _cur[_j + 1] = min(_prev[_j + 1",
+  "elapsed_s": 0.33
+ },
+ "B4": {
+  "pass": true,
+  "notes": "3/3 incl hidden body=out = {}\nfor row in rows:\n    out.setdefault(row['k'], []).append(row['v'])\nreturn out",
+  "elapsed_s": 0.35
+ },
+ "B5": {
+  "pass": true,
+  "notes": "pass=True steps=3 out='helper-ok' trace=modX', './task.sh')\", 'diagnostic': 'permission_denied'}, {'step': 2, 'action': './task.sh', 'rc': 126, 'refusal': './task.sh: 3: ./helper.sh: Permission denied', 'repair': \"('ChmodX', './helper.sh')\", 'diagnostic': 'permission_denied'}, {'step': 3, 'action': './task.sh', 'rc': 0, 'stdout': 'done'}]",
+  "elapsed_s": 0.01
+ },
+ "B6": {
+  "pass": true,
+  "notes": "solved=True steps=12 keys=['solved', 'steps', 'actions', 'replan_count', 'ego_token', 'learned_actions', 'pushables', 'walls', 'toggles', 'collectibles', 'ontology_error_rate', 'episode_log_len'] extra={'solved': True, 'steps': 12, 'actions': ['U', 'D', 'U', 'L', 'R', 'D', 'D', 'R', 'U', 'R', 'D', 'D'], 'replan_count': 2, 'ego_token': 'A', 'learned_actions': ['D', 'R', 'U'], 'pushables': ['B'], 'walls': [], 'toggles': {}, 'collectibles': [], 'ontol",
+  "elapsed_s": 0.0
+ },
+ "B7": {
+  "pass": true,
+  "notes": "3/3 ",
+  "elapsed_s": 0.0
+ },
+ "B8": {
+  "pass": true,
+  "notes": "pre_a=ESTABLISHED alice=ABSENCE__SUPPORT_PREMISE_INVALIDATED bob=ABSENCE__SUPPORT_PREMISE_INVALIDATED carol=ESTABLISHED/['repo'] cascaded=4 single_op_universal=False",
+  "elapsed_s": 0.01
+ },
+ "B9": {
+  "pass": true,
+  "notes": "4/4 hidden body=return [_e * _e for _e in xs if _e % 2 == 0]",
+  "elapsed_s": 0.0
+ },
+ "B10": {
+  "pass": true,
+  "notes": "2/2 ",
+  "elapsed_s": 0.01
+ }
+}
