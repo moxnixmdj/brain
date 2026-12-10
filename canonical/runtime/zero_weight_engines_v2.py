@@ -2409,10 +2409,65 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                 if sr and sr.get("repaired"):
                     return {**sr, "engine": "cross_file_symbol_resolver", "git_prior_used": git_prior is not None, "reproducer_extracted": extracted_repro_path is not None, "elapsed_ms": ms()}
             pcto = min(0.35, test_timeout_s) if baseline_timed_out else test_timeout_s
+            _cdcl_failed_hashes: Set[str] = set()
+            _is_pytest_cmd = (
+                hasattr(os, "fork")
+                and len(effective_cmd) >= 3
+                and effective_cmd[1] == "-m"
+                and effective_cmd[2] == "pytest"
+            )
+            _pytest_mod = None
+            _pytest_args: List[str] = []
+            if _is_pytest_cmd:
+                try:
+                    import pytest as _pytest_mod  # pre-import once for CoW fork zygote
+                    _pytest_args = list(effective_cmd[3:])
+                except Exception:
+                    _pytest_mod = None
             def _run_cmd(_fp: pathlib.Path) -> bool:
                 try:
-                    return subprocess.run(effective_cmd, cwd=str(root), env=npenv, capture_output=True, text=True, timeout=pcto).returncode == 0
+                    _h = hashlib.sha256(_fp.read_bytes()).hexdigest()[:16]
+                    if _h in _cdcl_failed_hashes:
+                        return False
+                except Exception:
+                    _h = ""
+                if _pytest_mod is not None:
+                    r_fd, w_fd = os.pipe()
+                    pid = os.fork()
+                    if pid == 0:
+                        try:
+                            import signal as _sig
+                            _sig.alarm(max(1, int(pcto) + 1))
+                            os.chdir(str(root))
+                            if str(root) not in sys.path:
+                                sys.path.insert(0, str(root))
+                            devnull = os.open(os.devnull, os.O_WRONLY)
+                            os.dup2(devnull, 1)
+                            os.dup2(devnull, 2)
+                            os.close(devnull)
+                            rc = int(_pytest_mod.main(_pytest_args))
+                            os.write(w_fd, b"1" if rc == 0 else b"0")
+                        except Exception:
+                            os.write(w_fd, b"0")
+                        finally:
+                            os._exit(0)
+                    else:
+                        os.close(w_fd)
+                        data = os.read(r_fd, 4)
+                        os.close(r_fd)
+                        os.waitpid(pid, 0)
+                        ok = data == b"1"
+                        if not ok and _h:
+                            _cdcl_failed_hashes.add(_h)
+                        return ok
+                try:
+                    ok = subprocess.run(effective_cmd, cwd=str(root), env=npenv, capture_output=True, text=True, timeout=pcto).returncode == 0
+                    if not ok and _h:
+                        _cdcl_failed_hashes.add(_h)
+                    return ok
                 except subprocess.TimeoutExpired:
+                    if _h:
+                        _cdcl_failed_hashes.add(_h)
                     return False
             prod_py = [pf for pf in py_files[:48] if not pf.name.startswith("test_")]
             if use_history_grammar and prior_edit_pairs and not baseline_timed_out:
