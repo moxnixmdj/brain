@@ -14320,9 +14320,10 @@ def _attach_iteration3_mega_organs() -> None:
                 return {"ok": False, "error": f"unknown_kind:{kind}", "available": sorted(routes.keys()), "weights": 0}
             return fn(**kwargs)
 
-        def _solve_with_continual_flywheel(self, task_kind: str, **kwargs: Any) -> Dict[str, Any]:
+        def _solve_with_continual_flywheel(self, task_kind: str, *, store_path: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
             import hashlib as _hl
             import json as _js
+            import os as _os
             import time as _tm
 
             t0 = _tm.perf_counter()
@@ -14330,6 +14331,14 @@ def _attach_iteration3_mega_organs() -> None:
             if cache is None:
                 cache = {}
                 setattr(self, "_continual_flywheel_cache", cache)
+            if store_path and not cache and _os.path.exists(store_path):
+                try:
+                    with open(store_path, "r", encoding="utf-8") as _fh:
+                        loaded = _js.load(_fh)
+                    if isinstance(loaded, dict):
+                        cache.update(loaded)
+                except Exception:
+                    pass
             sig_payload = _js.dumps({"k": task_kind, "a": repr(sorted(kwargs.items()))}, sort_keys=True)
             sig = _hl.sha256(sig_payload.encode("utf-8")).hexdigest()[:24]
             if sig in cache:
@@ -14341,7 +14350,12 @@ def _attach_iteration3_mega_organs() -> None:
             res = self.dispatch_task(task_kind, **kwargs)
             if isinstance(res, dict) and (res.get("solved") or res.get("repaired") or res.get("induced")):
                 cache[sig] = dict(res)
-                # Consolidate learned code into the in-memory E-Stitch macro library when present
+                if store_path:
+                    try:
+                        with open(store_path, "w", encoding="utf-8") as _fh:
+                            _js.dump(cache, _fh, default=str)
+                    except Exception:
+                        pass
                 code_str = res.get("code") or res.get("patch")
                 if isinstance(code_str, str) and code_str.strip():
                     learned = getattr(self, "_continual_learned_snippets", None)

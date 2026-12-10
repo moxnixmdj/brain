@@ -89,7 +89,7 @@ jobs:
           import glob, json, time
           from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
           core = UnifiedZeroWeightCoreV1()
-          files = sorted(glob.glob("/tmp/arc-agi/data/training/*.json"))[:20]
+          files = sorted(glob.glob("/tmp/arc-agi/data/training/*.json"))[:100]
           t0 = time.perf_counter()
           total_objs = 0
           induced = 0
@@ -145,8 +145,9 @@ jobs:
           assert core.dispatch_task("synthesize_class", class_name="MinStack", method_specs={"push": ["x"], "pop": [], "get_min": []}, trace=[("push", (3,), None), ("push", (1,), None), ("get_min", (), 1)])["solved"] is True
           assert core.dispatch_task("synthesize_recursive", fn_name="flatten_dict", io_examples=[(({ "a": {"b": 1} },), {"a.b": 1})])["solved"] is True
           assert core.dispatch_task("synthesize_graph", fn_name="shortest_dist", io_examples=[(({ "a": ["b"], "b": ["c"] }, "a", "c"), 2)])["solved"] is True
-          cold = core.dispatch_task("continual_solve", task_kind="synthesize_dp2d", fn_name="edit_dist", io_examples=[(("kitten", "sitting"), 3), (("flaw", "lawn"), 2)])
-          warm = core.dispatch_task("continual_solve", task_kind="synthesize_dp2d", fn_name="edit_dist", io_examples=[(("kitten", "sitting"), 3), (("flaw", "lawn"), 2)])
+          cold = core.dispatch_task("continual_solve", task_kind="synthesize_dp2d", store_path="/tmp/zw_flywheel.json", fn_name="edit_dist", io_examples=[(("kitten", "sitting"), 3), (("flaw", "lawn"), 2)])
+          core2 = UnifiedZeroWeightCoreV1()
+          warm = core2.dispatch_task("continual_solve", task_kind="synthesize_dp2d", store_path="/tmp/zw_flywheel.json", fn_name="edit_dist", io_examples=[(("kitten", "sitting"), 3), (("flaw", "lawn"), 2)])
           assert cold["solved"] is True and cold["flywheel_hit"] is False
           assert warm["solved"] is True and warm["flywheel_hit"] is True and warm["elapsed_ms"] < cold["elapsed_ms"]
           dt_all = (time.perf_counter() - t1) * 1000
