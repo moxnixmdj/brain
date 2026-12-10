@@ -2493,9 +2493,10 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
             # Fast general algebraic phase: relational boundary flips + numeric parameter domain guards via CoW _run_cmd
             _fast_targets: List[Tuple[pathlib.Path, str]] = []
             _seen_ft: Set[Tuple[str, str]] = set()
-            for _tb_m in re.finditer(r'File "([^"]+\.py)", line \d+, in ([A-Za-z_][A-Za-z0-9_]*)', baseline_output or ""):
+            for _tb_m in re.finditer(r'File "([^"]+\.py)", line (\d+), in ([A-Za-z_][A-Za-z0-9_]*)', baseline_output or ""):
                 _tbp = pathlib.Path(_tb_m.group(1))
-                _tbf = _tb_m.group(2)
+                _tbln = int(_tb_m.group(2))
+                _tbf = _tb_m.group(3)
                 try:
                     _rel = str(_tbp.resolve().relative_to(root.resolve()))
                 except Exception:
@@ -2503,6 +2504,27 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                 if not _tbp.name.startswith("test_") and (_rel, _tbf) not in _seen_ft:
                     _seen_ft.add((_rel, _tbf))
                     _fast_targets.append((_tbp, _tbf))
+                elif _tbp.name.startswith("test_") and _tbp.exists():
+                    # General failing-test-line callee localization (catches silent non-raise bugs like Class.__init__)
+                    _tlines = _tbp.read_text(encoding="utf-8", errors="replace").splitlines()
+                    _snip = "\n".join(_tlines[max(0, _tbln - 4):min(len(_tlines), _tbln + 1)])
+                    _callees = set(re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\(', _snip))
+                    for _pf2 in prod_py:
+                        try:
+                            _tr2 = ast.parse(_pf2.read_text(encoding="utf-8", errors="replace"))
+                        except SyntaxError:
+                            continue
+                        _rel2 = str(_pf2.relative_to(root))
+                        for _n2 in _tr2.body:
+                            if isinstance(_n2, ast.ClassDef) and _n2.name in _callees:
+                                _qname = f"{_n2.name}.__init__"
+                                if (_rel2, _qname) not in _seen_ft:
+                                    _seen_ft.add((_rel2, _qname))
+                                    _fast_targets.append((_pf2, _qname))
+                            elif isinstance(_n2, (ast.FunctionDef, ast.AsyncFunctionDef)) and _n2.name in _callees:
+                                if (_rel2, _n2.name) not in _seen_ft:
+                                    _seen_ft.add((_rel2, _n2.name))
+                                    _fast_targets.append((_pf2, _n2.name))
             for _row in ochiai_rows[:6]:
                 _rel = _row["rel_path"]
                 _tbf = _row.get("fn_name") or ""
@@ -2520,10 +2542,20 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                     except SyntaxError:
                         continue
                     _target_fn = None
-                    for _node in ast.walk(_tree):
-                        if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _node.name == _fn_name:
-                            _target_fn = _node
-                            break
+                    if "." in _fn_name:
+                        _cls_n, _m_n = _fn_name.split(".", 1)
+                        for _node in _tree.body:
+                            if isinstance(_node, ast.ClassDef) and _node.name == _cls_n:
+                                for _sub_m in _node.body:
+                                    if isinstance(_sub_m, (ast.FunctionDef, ast.AsyncFunctionDef)) and _sub_m.name == _m_n:
+                                        _target_fn = _sub_m
+                                        break
+                                break
+                    else:
+                        for _node in ast.walk(_tree):
+                            if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _node.name == _fn_name:
+                                _target_fn = _node
+                                break
                     if _target_fn is None:
                         continue
                     _cands: List[Tuple[str, str]] = []
