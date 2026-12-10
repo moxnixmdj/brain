@@ -14326,4 +14326,34 @@ _attach_iteration3_mega_organs()
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    import argparse as _ap
+    import json as _json
+    import shlex as _shlex
+
+    _p = _ap.ArgumentParser(description="UnifiedZeroWeightCoreV1 frontier benchmark & task CLI (weights=0)")
+    _p.add_argument("--suite", choices=["local", "swe", "terminal", "cdp", "math"], default="local")
+    _p.add_argument("--repo", default=".")
+    _p.add_argument("--cmd", default="")
+    _p.add_argument("--cwd", default=".")
+    _p.add_argument("--container", default=None)
+    _p.add_argument("--cdp-url", default="http://127.0.0.1:9222")
+    _p.add_argument("--prompt", default="")
+    _args = _p.parse_args()
+    _core = UnifiedZeroWeightCoreV1()
+    if _args.suite == "local":
+        _out = {
+            "math_crt": _core.dispatch_task("math_prose", text="x ≡ 2 (mod 3), x ≡ 3 (mod 5), x ≡ 2 (mod 7)"),
+            "math_deriv": _core.dispatch_task("math_prose", text="differentiate 3x^4 - 5x^2 + 2x - 7"),
+            "induce_rule": _core.dispatch_task("induce_rule", examples=[(("click", "a"), ("ok", "a")), (("click", "b"), ("ok", "b"))]),
+            "perceive_grid": _core.dispatch_task("perceive_grid", grid=[[0, 1], [2, 2]], background=0),
+            "weights": 0,
+        }
+    elif _args.suite == "swe":
+        _out = _core.dispatch_task("repair_repo", repo_root=_args.repo, issue_text=_args.prompt or "fix failing test", test_command=_shlex.split(_args.cmd) if _args.cmd else None, apply_patch=False)
+    elif _args.suite == "terminal":
+        _out = _core.dispatch_task("container_bridge", command=_shlex.split(_args.cmd), container=_args.container, cwd=_args.cwd)
+    elif _args.suite == "cdp":
+        _out = _core.dispatch_task("cdp_bridge", actions=[], cdp_url=_args.cdp_url)
+    else:
+        _out = _core.dispatch_task("math_prose", text=_args.prompt)
+    print(_json.dumps(_out, indent=2, default=str))
