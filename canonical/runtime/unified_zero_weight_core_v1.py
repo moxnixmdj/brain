@@ -13468,6 +13468,30 @@ def _attach_iteration3_mega_organs() -> None:
 
         UnifiedZeroWeightCoreV1.ground_prose_jit = _ground_prose_jit
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "verify_patch_with_neighbor_cow"):
+        def _verify_patch_with_neighbor_cow(
+            self,
+            candidates: Sequence[Any],
+            primary_test_fn: Callable[[Any], bool],
+            neighbor_test_fns: Sequence[Callable[[Any], bool]],
+        ) -> Dict[str, Any]:
+            """Gap #1: Reject patches that pass the primary test but break any neighbor invariant, in os.fork() CoW."""
+            def _combined_verify(cand: Any) -> bool:
+                if not primary_test_fn(cand):
+                    return False
+                for nfn in neighbor_test_fns:
+                    if not nfn(cand):
+                        return False
+                return True
+
+            res = self.synthesize_and_verify_cow(candidates, _combined_verify)
+            return {
+                **res,
+                "neighbor_tests_checked": len(neighbor_test_fns),
+            }
+
+        UnifiedZeroWeightCoreV1.verify_patch_with_neighbor_cow = _verify_patch_with_neighbor_cow
+
 
 _attach_iteration3_mega_organs()
 
