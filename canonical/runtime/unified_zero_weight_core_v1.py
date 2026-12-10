@@ -13673,6 +13673,93 @@ def _attach_iteration3_mega_organs() -> None:
 
         UnifiedZeroWeightCoreV1.solve_math_prose = _solve_math_prose
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "solve_terminal_closed_loop"):
+        def _solve_terminal_closed_loop(
+            self,
+            command: Sequence[str],
+            *,
+            cwd: str,
+            env: Optional[Dict[str, str]] = None,
+            known_env: Optional[Dict[str, str]] = None,
+            max_turns: int = 6,
+            timeout_s: float = 5.0,
+        ) -> Dict[str, Any]:
+            """Closed iterative POSIX/CLI refusal -> prerequisite repair loop (weights=0, zero task templates)."""
+            import os as _os
+            import re as _re
+            import subprocess as _sp
+            t0 = time.perf_counter()
+            run_env = dict(_os.environ)
+            if env:
+                run_env.update(env)
+            repairs: List[str] = []
+            last_out = ""
+            last_rc = -1
+            for turn in range(1, max_turns + 1):
+                try:
+                    p = _sp.run(list(command), cwd=cwd, env=run_env, capture_output=True, text=True, timeout=timeout_s)
+                    last_rc = p.returncode
+                    last_out = (p.stderr or "") + "\n" + (p.stdout or "")
+                except PermissionError as exc:
+                    last_rc = 126
+                    last_out = f"Permission denied: {exc.filename or command[0]}"
+                except Exception as exc:
+                    last_rc = 1
+                    last_out = str(exc)
+                if last_rc == 0:
+                    return {
+                        "solved": True,
+                        "turns": turn,
+                        "repairs": repairs,
+                        "stdout": last_out.strip(),
+                        "weights": 0,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    }
+                repaired_this_turn = False
+                # 1) Permission denied -> chmod +x on target executable
+                if "permission denied" in last_out.lower():
+                    cand_path = command[0] if command else ""
+                    full_p = cand_path if _os.path.isabs(cand_path) else _os.path.join(cwd, cand_path)
+                    if _os.path.exists(full_p):
+                        _os.chmod(full_p, _os.stat(full_p).st_mode | 0o111)
+                        repairs.append(f"chmod+x:{cand_path}")
+                        repaired_this_turn = True
+                # 2) Missing env variable -> bind from known_env (or safe non-empty fallback)
+                if not repaired_this_turn:
+                    m_env = (
+                        _re.search(r"KeyError:\s*['\"]([A-Z][A-Z0-9_]+)['\"]", last_out)
+                        or _re.search(r"\b([A-Z][A-Z0-9_]{2,})\b.*(?:not set|missing|required|unset)", last_out, flags=_re.IGNORECASE)
+                    )
+                    if m_env:
+                        var = m_env.group(1)
+                        val = (known_env or {}).get(var, "1")
+                        if run_env.get(var) != val:
+                            run_env[var] = val
+                            repairs.append(f"env:{var}")
+                            repaired_this_turn = True
+                # 3) Missing parent directory -> mkdir -p
+                if not repaired_this_turn and "no such file or directory" in last_out.lower():
+                    m_path = _re.search(r"['\"]([^'\"]+/[^'\"]+)['\"]", last_out)
+                    if m_path:
+                        parent = _os.path.dirname(m_path.group(1))
+                        if parent and not _os.path.exists(parent):
+                            _os.makedirs(parent, exist_ok=True)
+                            repairs.append(f"mkdir:{parent}")
+                            repaired_this_turn = True
+                if not repaired_this_turn:
+                    break
+            return {
+                "solved": False,
+                "turns": len(repairs) + 1,
+                "repairs": repairs,
+                "last_rc": last_rc,
+                "last_out": last_out.strip()[:300],
+                "weights": 0,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        UnifiedZeroWeightCoreV1.solve_terminal_closed_loop = _solve_terminal_closed_loop
+
 
 _attach_iteration3_mega_organs()
 
