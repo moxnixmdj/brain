@@ -13760,6 +13760,61 @@ def _attach_iteration3_mega_organs() -> None:
 
         UnifiedZeroWeightCoreV1.solve_terminal_closed_loop = _solve_terminal_closed_loop
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "revise_beliefs_fol"):
+        def _revise_beliefs_fol(
+            self,
+            statements: Sequence[Tuple[Any, ...]],
+        ) -> Dict[str, Any]:
+            """First-order universal-quantifier AGM belief revision (weights=0, zero templates).
+            Statement forms:
+              - ("assert", subj, pred, obj)
+              - ("retract", subj, pred, obj)
+              - ("forall_not", group, pred, obj)   # ∀x: member_of(x, group) -> ¬pred(x, obj)
+              - ("forall_assert", group, pred, obj) # ∀x: member_of(x, group) -> pred(x, obj)
+            """
+            t0 = time.perf_counter()
+            facts: Set[Tuple[str, str, str]] = self.__dict__.setdefault("_fol_facts", set())
+            retracted: List[Tuple[str, str, str]] = []
+            added: List[Tuple[str, str, str]] = []
+            for st in statements:
+                op = str(st[0])
+                if op == "assert":
+                    t = (str(st[1]), str(st[2]), str(st[3]))
+                    if t not in facts:
+                        facts.add(t)
+                        added.append(t)
+                elif op == "retract":
+                    t = (str(st[1]), str(st[2]), str(st[3]))
+                    if t in facts:
+                        facts.remove(t)
+                        retracted.append(t)
+                elif op == "forall_not":
+                    grp, pred, obj = str(st[1]), str(st[2]), str(st[3])
+                    members = {s for (s, p, o) in facts if p == "member_of" and o == grp}
+                    for m in sorted(members):
+                        t = (m, pred, obj)
+                        if t in facts:
+                            facts.remove(t)
+                            retracted.append(t)
+                elif op == "forall_assert":
+                    grp, pred, obj = str(st[1]), str(st[2]), str(st[3])
+                    members = {s for (s, p, o) in facts if p == "member_of" and o == grp}
+                    for m in sorted(members):
+                        t = (m, pred, obj)
+                        if t not in facts:
+                            facts.add(t)
+                            added.append(t)
+            return {
+                "total_facts": len(facts),
+                "added": added,
+                "retracted": retracted,
+                "facts": sorted(facts),
+                "weights": 0,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        UnifiedZeroWeightCoreV1.revise_beliefs_fol = _revise_beliefs_fol
+
 
 _attach_iteration3_mega_organs()
 
