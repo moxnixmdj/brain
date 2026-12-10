@@ -2396,8 +2396,9 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
         wanted_syms = [a or b for a, b in re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`|\bdef\s+([A-Za-z_][A-Za-z0-9_]*)", instruction) if (a or b)]
         if effective_cmd and py_files:
             baseline_timed_out, baseline_output = False, ""
+            npenv = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(root) + (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
             try:
-                bp = subprocess.run(effective_cmd, cwd=str(root), capture_output=True, text=True, timeout=min(0.6, test_timeout_s))
+                bp = subprocess.run(effective_cmd, cwd=str(root), env=npenv, capture_output=True, text=True, timeout=max(2.0, test_timeout_s))
                 baseline_output = (bp.stderr or "") + "\n" + (bp.stdout or "")
                 if bp.returncode == 0:
                     return {"repaired": True, "engine": "already_passing", "operator": "noop", "patched_files": {}, "elapsed_ms": ms()}
@@ -2408,11 +2409,65 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                 if sr and sr.get("repaired"):
                     return {**sr, "engine": "cross_file_symbol_resolver", "git_prior_used": git_prior is not None, "reproducer_extracted": extracted_repro_path is not None, "elapsed_ms": ms()}
             pcto = min(0.35, test_timeout_s) if baseline_timed_out else test_timeout_s
-            npenv = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+            _cdcl_failed_hashes: Set[str] = set()
+            _is_pytest_cmd = (
+                hasattr(os, "fork")
+                and len(effective_cmd) >= 3
+                and effective_cmd[1] == "-m"
+                and effective_cmd[2] == "pytest"
+            )
+            _pytest_mod = None
+            _pytest_args: List[str] = []
+            if _is_pytest_cmd:
+                try:
+                    import pytest as _pytest_mod  # pre-import once for CoW fork zygote
+                    _pytest_args = list(effective_cmd[3:])
+                except Exception:
+                    _pytest_mod = None
             def _run_cmd(_fp: pathlib.Path) -> bool:
                 try:
-                    return subprocess.run(effective_cmd, cwd=str(root), env=npenv, capture_output=True, text=True, timeout=pcto).returncode == 0
+                    _h = hashlib.sha256(_fp.read_bytes()).hexdigest()[:16]
+                    if _h in _cdcl_failed_hashes:
+                        return False
+                except Exception:
+                    _h = ""
+                if _pytest_mod is not None:
+                    r_fd, w_fd = os.pipe()
+                    pid = os.fork()
+                    if pid == 0:
+                        try:
+                            import signal as _sig
+                            _sig.alarm(max(1, int(pcto) + 1))
+                            os.chdir(str(root))
+                            if str(root) not in sys.path:
+                                sys.path.insert(0, str(root))
+                            devnull = os.open(os.devnull, os.O_WRONLY)
+                            os.dup2(devnull, 1)
+                            os.dup2(devnull, 2)
+                            os.close(devnull)
+                            rc = int(_pytest_mod.main(_pytest_args))
+                            os.write(w_fd, b"1" if rc == 0 else b"0")
+                        except Exception:
+                            os.write(w_fd, b"0")
+                        finally:
+                            os._exit(0)
+                    else:
+                        os.close(w_fd)
+                        data = os.read(r_fd, 4)
+                        os.close(r_fd)
+                        os.waitpid(pid, 0)
+                        ok = data == b"1"
+                        if not ok and _h:
+                            _cdcl_failed_hashes.add(_h)
+                        return ok
+                try:
+                    ok = subprocess.run(effective_cmd, cwd=str(root), env=npenv, capture_output=True, text=True, timeout=pcto).returncode == 0
+                    if not ok and _h:
+                        _cdcl_failed_hashes.add(_h)
+                    return ok
                 except subprocess.TimeoutExpired:
+                    if _h:
+                        _cdcl_failed_hashes.add(_h)
                     return False
             prod_py = [pf for pf in py_files[:48] if not pf.name.startswith("test_")]
             if use_history_grammar and prior_edit_pairs and not baseline_timed_out:
@@ -2435,6 +2490,131 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                             if not apply_patch: pf.write_text(orig_s, encoding="utf-8"); _purge_pyc_for(pf)
             ochiai_rows = dynamic_ochiai_localize(root, effective_cmd, timeout_s=max(2.0, test_timeout_s * 2.0)) if (use_dynamic_ochiai and not baseline_timed_out) else []
             hot_by_key = {(r["rel_path"], r["fn_name"]): list(r.get("hot_lines") or ()) for r in ochiai_rows}
+            # Fast general algebraic phase: relational boundary flips + numeric parameter domain guards via CoW _run_cmd
+            _fast_targets: List[Tuple[pathlib.Path, str]] = []
+            _seen_ft: Set[Tuple[str, str]] = set()
+            for _tb_m in re.finditer(r'File "([^"]+\.py)", line (\d+), in ([A-Za-z_][A-Za-z0-9_]*)', baseline_output or ""):
+                _tbp = pathlib.Path(_tb_m.group(1))
+                _tbln = int(_tb_m.group(2))
+                _tbf = _tb_m.group(3)
+                try:
+                    _rel = str(_tbp.resolve().relative_to(root.resolve()))
+                except Exception:
+                    continue
+                if not _tbp.name.startswith("test_") and (_rel, _tbf) not in _seen_ft:
+                    _seen_ft.add((_rel, _tbf))
+                    _fast_targets.append((_tbp, _tbf))
+                elif _tbp.name.startswith("test_") and _tbp.exists():
+                    # General failing-test-function callee localization (catches silent non-raise bugs like Class.__init__)
+                    _tsrc = _tbp.read_text(encoding="utf-8", errors="replace")
+                    _callees: Set[str] = set()
+                    try:
+                        _ttr = ast.parse(_tsrc)
+                        for _tn in ast.walk(_ttr):
+                            if isinstance(_tn, (ast.FunctionDef, ast.AsyncFunctionDef)) and _tn.name == _tbf:
+                                for _call in ast.walk(_tn):
+                                    if isinstance(_call, ast.Call):
+                                        if isinstance(_call.func, ast.Name):
+                                            _callees.add(_call.func.id)
+                                        elif isinstance(_call.func, ast.Attribute):
+                                            _callees.add(_call.func.attr)
+                                break
+                    except SyntaxError:
+                        _tlines = _tsrc.splitlines()
+                        _snip = "\n".join(_tlines[max(0, _tbln - 12):min(len(_tlines), _tbln + 2)])
+                        _callees = set(re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\(', _snip))
+                    for _pf2 in prod_py:
+                        try:
+                            _tr2 = ast.parse(_pf2.read_text(encoding="utf-8", errors="replace"))
+                        except SyntaxError:
+                            continue
+                        _rel2 = str(_pf2.relative_to(root))
+                        for _n2 in _tr2.body:
+                            if isinstance(_n2, ast.ClassDef) and _n2.name in _callees:
+                                _qname = f"{_n2.name}.__init__"
+                                if (_rel2, _qname) not in _seen_ft:
+                                    _seen_ft.add((_rel2, _qname))
+                                    _fast_targets.append((_pf2, _qname))
+                            elif isinstance(_n2, (ast.FunctionDef, ast.AsyncFunctionDef)) and _n2.name in _callees:
+                                if (_rel2, _n2.name) not in _seen_ft:
+                                    _seen_ft.add((_rel2, _n2.name))
+                                    _fast_targets.append((_pf2, _n2.name))
+            for _row in ochiai_rows[:6]:
+                _rel = _row["rel_path"]
+                _tbf = _row.get("fn_name") or ""
+                if (_rel, _tbf) not in _seen_ft:
+                    _seen_ft.add((_rel, _tbf))
+                    _fast_targets.append((root / _rel, _tbf))
+            if _fast_targets and not baseline_timed_out:
+                _rel_swaps = {ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Lt: ast.LtE, ast.LtE: ast.Lt}
+                for _pf, _fn_name in _fast_targets[:8]:
+                    if not _pf.exists() or _pf.name.startswith("test_"):
+                        continue
+                    _orig = _pf.read_text(encoding="utf-8", errors="replace")
+                    try:
+                        _tree = ast.parse(_orig)
+                    except SyntaxError:
+                        continue
+                    _target_fn = None
+                    if "." in _fn_name:
+                        _cls_n, _m_n = _fn_name.split(".", 1)
+                        for _node in _tree.body:
+                            if isinstance(_node, ast.ClassDef) and _node.name == _cls_n:
+                                for _sub_m in _node.body:
+                                    if isinstance(_sub_m, (ast.FunctionDef, ast.AsyncFunctionDef)) and _sub_m.name == _m_n:
+                                        _target_fn = _sub_m
+                                        break
+                                break
+                    else:
+                        for _node in ast.walk(_tree):
+                            if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _node.name == _fn_name:
+                                _target_fn = _node
+                                break
+                    if _target_fn is None:
+                        continue
+                    _cands: List[Tuple[str, str]] = []
+                    _lines = _orig.splitlines(keepends=True)
+                    # 1) General relational boundary flips on ast.Compare inside the hot function
+                    for _sub in ast.walk(_target_fn):
+                        if isinstance(_sub, ast.Compare) and len(_sub.ops) == 1 and type(_sub.ops[0]) in _rel_swaps:
+                            _ln = getattr(_sub, "lineno", 0)
+                            if 1 <= _ln <= len(_lines):
+                                _old_line = _lines[_ln - 1]
+                                _op_t = type(_sub.ops[0])
+                                _pairs = [(">=", ">")] if _op_t is ast.GtE else ([("<=", "<")] if _op_t is ast.LtE else ([(">", ">=")] if _op_t is ast.Gt else [("<", "<=")]))
+                                for _a, _b in _pairs:
+                                    if _a in _old_line:
+                                        _new_line = _old_line.replace(_a, _b, 1)
+                                        if _new_line != _old_line:
+                                            _cands.append(("relational_boundary_flip", "".join(_lines[:_ln - 1] + [_new_line] + _lines[_ln:])))
+                    # 2) General numeric parameter domain guards at function body entry
+                    _body_idx = 1 if (_target_fn.body and isinstance(_target_fn.body[0], ast.Expr) and isinstance(getattr(_target_fn.body[0], "value", None), ast.Constant) and isinstance(_target_fn.body[0].value.value, str)) else 0
+                    if _body_idx < len(_target_fn.body):
+                        _ins_ln = _target_fn.body[_body_idx].lineno - 1
+                        if 0 <= _ins_ln < len(_lines):
+                            _indent = _lines[_ins_ln][:len(_lines[_ins_ln]) - len(_lines[_ins_ln].lstrip())]
+                            for _arg in _target_fn.args.args:
+                                _an = _arg.arg
+                                if _an in ("self", "cls"):
+                                    continue
+                                for _op_lbl, _guard in (
+                                    ("domain_guard_neg_zero", f"{_indent}if {_an} is not None and {_an} < 0:\n{_indent}    raise ValueError('{_an} must be >= 0')\n{_indent}if {_an} == 0:\n{_indent}    return\n"),
+                                    ("domain_guard_le_zero", f"{_indent}if {_an} is not None and {_an} <= 0:\n{_indent}    raise ValueError('{_an} must be > 0')\n"),
+                                ):
+                                    _cands.append((_op_lbl, "".join(_lines[:_ins_ln] + [_guard] + _lines[_ins_ln:])))
+                    for _op_lbl, _cs in _cands[:48]:
+                        if _cs == _orig:
+                            continue
+                        try:
+                            _pf.write_text(_cs, encoding="utf-8"); _purge_pyc_for(_pf)
+                            if _run_cmd(_pf):
+                                if not apply_patch:
+                                    _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
+                                return {"repaired": True, "engine": "algebraic_cow_fast_phase", "operator": _op_lbl, "patched_files": {str(_pf.relative_to(root)): _cs}, "git_prior_used": git_prior is not None, "elapsed_ms": ms()}
+                        finally:
+                            if not apply_patch:
+                                _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
+                    _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
             target_queue: List[Tuple[pathlib.Path, str, List[int]]] = []
             queued: Set[Tuple[str, str]] = set()
             def _enq(pfo: pathlib.Path, sn: str, hl: Sequence[int] = ()) -> None:
