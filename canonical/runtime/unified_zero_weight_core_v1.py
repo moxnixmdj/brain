@@ -13601,6 +13601,51 @@ def _attach_iteration3_mega_organs() -> None:
             from fractions import Fraction as _Frac
             t0 = time.perf_counter()
             s = (text or "").strip()
+            # 0a) Symbolic polynomial differentiation: "differentiate 3x^4 - 5x^2 + 2x - 7" or "d/dx(...)"
+            if _re.search(r'\b(?:differentiate|derivative|d/d[a-z])\b', s, flags=_re.IGNORECASE):
+                m_var = _re.search(r'd/d([a-z])', s, flags=_re.IGNORECASE)
+                var = m_var.group(1) if m_var else "x"
+                body = _re.sub(r'^.*?(?:differentiate|derivative(?:\s+of)?|d/d[a-z])\s*\(?', '', s, flags=_re.IGNORECASE).rstrip(").? ")
+                terms: Dict[int, _Frac] = {}
+                for raw_c, has_v, raw_p in _re.findall(rf'([+-]?\s*\d*)\s*({var})?(?:\^(\d+))?', body.replace(" ", "")):
+                    if not raw_c and not has_v:
+                        continue
+                    coef = _Frac(1) if raw_c in ("", "+") else (_Frac(-1) if raw_c == "-" else _Frac(raw_c))
+                    power = int(raw_p) if raw_p else (1 if has_v else 0)
+                    if power > 0:
+                        terms[power - 1] = terms.get(power - 1, _Frac(0)) + coef * power
+                if terms:
+                    parts: List[str] = []
+                    for p in sorted(terms.keys(), reverse=True):
+                        c = terms[p]
+                        if c == 0:
+                            continue
+                        sign = " - " if (c < 0 and parts) else ("-" if c < 0 else (" + " if parts else ""))
+                        ac = abs(c)
+                        c_s = str(int(ac) if ac.denominator == 1 else ac)
+                        if p == 0:
+                            parts.append(f"{sign}{c_s}")
+                        elif p == 1:
+                            parts.append(f"{sign}{'' if ac == 1 else c_s}{var}")
+                        else:
+                            parts.append(f"{sign}{'' if ac == 1 else c_s}{var}^{p}")
+                    return {"solved": True, "kind": "symbolic_derivative", "answer": "".join(parts) or "0", "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+            # 0b) Exact quadratic equation: "ax^2 + bx + c = 0"
+            m_q = _re.search(r'([+-]?\s*\d*)\s*x\^2\s*([+-]\s*\d*)\s*x\s*([+-]\s*\d+)\s*=\s*0', s.replace(" ", ""))
+            if m_q:
+                def _pc(tok: str) -> _Frac:
+                    return _Frac(1) if tok in ("", "+") else (_Frac(-1) if tok == "-" else _Frac(tok))
+                qa, qb, qc = _pc(m_q.group(1)), _pc(m_q.group(2)), _pc(m_q.group(3))
+                disc = qb * qb - 4 * qa * qc
+                if disc >= 0:
+                    if disc.denominator == 1 and _math.isqrt(disc.numerator) ** 2 == disc.numerator:
+                        sd = _Frac(_math.isqrt(disc.numerator))
+                        r1, r2 = (-qb - sd) / (2 * qa), (-qb + sd) / (2 * qa)
+                        roots = sorted([int(r) if r.denominator == 1 else str(r) for r in (r1, r2)])
+                    else:
+                        sd = _math.sqrt(float(disc))
+                        roots = sorted([round((-float(qb) - sd) / (2 * float(qa)), 6), round((-float(qb) + sd) / (2 * float(qa)), 6)])
+                    return {"solved": True, "kind": "quadratic", "answer": roots, "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
             # 1) System of modular congruences: x ≡ a (mod m) or x = a mod m
             cong = _re.findall(r'[A-Za-z]\s*(?:≡|==|=)\s*(-?\d+)\s*\(?\s*mod\s*(\d+)\s*\)?', s, flags=_re.IGNORECASE)
             if cong:
