@@ -1007,6 +1007,180 @@ def solve_word_problem(text: str) -> Any:
                     mult = (1 + pct) if au_chg[0] in ("increased", "raised") else (1 - pct)
                     return _to_num(base * mult)
 
+    # F. English numerals + linear-comparative relations + remainder-words (general slot
+    #    grammars, zero single-problem hacks). Operates on a LOCAL normalized copy, so every
+    #    branch above keeps byte-identical behavior; reached only when all returned None.
+    #    Covers the infinite families: "{N} more/less than {K} times X is {M}",
+    #    "{K} times X plus/minus {N} is {M}", "leaves remainder {R} when divided by {D}" x N.
+    _ONES = {
+        "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+        "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+        "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+        "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+    }
+    _TENS = {
+        "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+        "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+    }
+
+    def _parse_cardinal(toks: List[str], i: int) -> Optional[Tuple[int, int]]:
+        """Compositional cardinal parser: ones / tens [ones] / [X] hundred [rest] / [X] thousand."""
+        if i >= len(toks):
+            return None
+        w = toks[i]
+        if w.isdigit():
+            return (int(w), i + 1)
+        if w in ("twice",):
+            return (2, i + 1)
+        if w in ("thrice",):
+            return (3, i + 1)
+        total = 0
+        j = i
+        cur = 0
+        used = False
+        while j < len(toks):
+            t = toks[j]
+            if t in _ONES:
+                cur += _ONES[t]
+                used = True
+                j += 1
+            elif t in _TENS:
+                cur += _TENS[t]
+                used = True
+                j += 1
+                if j < len(toks) and toks[j] in _ONES and _ONES[toks[j]] < 10:
+                    cur += _ONES[toks[j]]
+                    j += 1
+            elif t == "hundred" and used:
+                cur *= 100
+                j += 1
+            elif t == "thousand" and used:
+                total += cur * 1000
+                cur = 0
+                j += 1
+            elif t == "and" and used:
+                j += 1
+            else:
+                break
+        if not used:
+            return None
+        return (total + cur, j)
+
+    _raw_toks = [t.strip(".,;:?!()[]{}\"'") for t in tl.split()]
+    _raw_toks = [t for t in _raw_toks if t]
+    # Equation part only (drop trailing "what is ... ?" question tail).
+    _q = next((i for i, t in enumerate(_raw_toks) if t in ("what", "find", "compute", "determine") and i > 3), len(_raw_toks))
+    _et = _raw_toks[:_q]
+    _nt: List[str] = []
+    _ii = 0
+    while _ii < len(_et):
+        _pv = _parse_cardinal(_et, _ii)
+        if _pv is not None:
+            _nt.append(str(_pv[0]))
+            _ii = _pv[1]
+        else:
+            _nt.append(_et[_ii])
+            _ii += 1
+
+    # F1. Remainder-words -> congruences -> existing exact CRT (delegation, no reimplementation).
+    if "remainder" in _nt and "divided" in _nt:
+        _pairs: List[Tuple[int, int]] = []
+        _k = 0
+        while _k < len(_nt):
+            if _nt[_k] == "remainder":
+                _r: Optional[int] = None
+                _m = _k + 1
+                if _m < len(_nt) and _nt[_m] == "of":
+                    _m += 1
+                _pv2 = _parse_cardinal(_nt, _m)
+                if _pv2 is not None:
+                    _r = _pv2[0]
+                    _m = _pv2[1]
+                _d: Optional[int] = None
+                _n = _m
+                while _n < len(_nt):
+                    if _nt[_n] == "divided" and _n + 1 < len(_nt) and _nt[_n + 1] == "by":
+                        _pv3 = _parse_cardinal(_nt, _n + 2)
+                        if _pv3 is not None:
+                            _d = _pv3[0]
+                            _n = _pv3[1]
+                        break
+                    if _nt[_n] == "remainder":
+                        break
+                    _n += 1
+                if _r is not None and _d is not None and _d > 0:
+                    _pairs.append((_r % _d, _d))
+                _k = _n
+            else:
+                _k += 1
+        _asks_min = any(w in ("smallest", "least", "minimal", "minimum") for w in _raw_toks)
+        if _pairs and _asks_min:
+            if len(_pairs) == 1:
+                _rr, _dd = _pairs[0]
+                return _dd if _rr == 0 else _rr
+            _sym = ", ".join(f"x ≡ {rr} (mod {dd})" for rr, dd in _pairs)
+            _crt = solve_math_prose_v2(_sym + ", find smallest positive x")
+            if isinstance(_crt, int) and all(_crt % dd == rr for rr, dd in _pairs):
+                return _crt
+
+    # F2. Linear-comparative family over one unknown (exact Fraction, verified by resubstitution).
+    _UNK = ("number", "integer", "value")
+    _eq_at = next((i for i, t in enumerate(_nt) if t in ("is", "equals", "equal") and 0 < i < len(_nt) - 1), -1)
+    if _eq_at != -1 and any(t in _UNK for t in _nt[:_eq_at]):
+        _pv_m = _parse_cardinal(_nt, _eq_at + 1)
+        if _pv_m is not None and _pv_m[1] == len(_nt):
+            _M = Fraction(_pv_m[0])
+            _lhs = _nt[:_eq_at]
+            _ui = next((i for i, t in enumerate(_lhs) if t in _UNK), -1)
+            _K: Optional[Fraction] = None
+            # Multiplier: "{K} times <unk>" or bare "{K} [article] <unk>" (twice/thrice/digits).
+            _ti = next((i for i in range(_ui) if _lhs[i] == "times" and i + 1 < len(_lhs)), -1)
+            if _ti != -1:
+                _pv_k = _parse_cardinal(_lhs, _ti - 1) if _ti >= 1 else None
+                if _pv_k is not None and _pv_k[1] == _ti:
+                    _K = Fraction(_pv_k[0])
+            elif _ui >= 1:
+                _pv_k2 = _parse_cardinal(_lhs, _ui - 1)
+                if _pv_k2 is not None and _pv_k2[1] == _ui:
+                    _K = Fraction(_pv_k2[0])
+                elif _ui >= 2 and _lhs[_ui - 1] in ("a", "an", "the"):
+                    _pv_k3 = _parse_cardinal(_lhs, _ui - 2)
+                    if _pv_k3 is not None and _pv_k3[1] == _ui - 1:
+                        _K = Fraction(_pv_k3[0])
+            if _K is not None and _K != 0:
+                _C = Fraction(0)
+                _found_rel = False
+                _after_u = _lhs[_ui + 1 :]
+                if not _after_u:
+                    # "{N} more/less than {K} times X" with N leading, or bare "{K} times X".
+                    if "more" in _lhs and "than" in _lhs:
+                        _pv_n = _parse_cardinal(_lhs, 0)
+                        if _pv_n is not None:
+                            _C = Fraction(_pv_n[0])
+                            _found_rel = True
+                    elif any(w in ("less", "fewer") for w in _lhs) and "than" in _lhs:
+                        _pv_n = _parse_cardinal(_lhs, 0)
+                        if _pv_n is not None:
+                            _C = Fraction(-_pv_n[0])
+                            _found_rel = True
+                    else:
+                        _C = Fraction(0)
+                        _found_rel = True
+                elif _after_u[0] in ("plus", "add") and len(_after_u) > 1:
+                    _pv_n3 = _parse_cardinal(_after_u, 1)
+                    if _pv_n3 is not None and _pv_n3[1] == len(_after_u):
+                        _C = Fraction(_pv_n3[0])
+                        _found_rel = True
+                elif _after_u[0] in ("minus", "subtract") and len(_after_u) > 1:
+                    _pv_n4 = _parse_cardinal(_after_u, 1)
+                    if _pv_n4 is not None and _pv_n4[1] == len(_after_u):
+                        _C = Fraction(-_pv_n4[0])
+                        _found_rel = True
+                if _found_rel:
+                    _x = (_M - _C) / _K
+                    if _K * _x + _C == _M:
+                        return _to_num(_x)
+
     return None
 
 

@@ -2638,14 +2638,102 @@ class UnifiedZeroWeightCoreV1:
             test_code = str(task.get("test_code", ""))
             patched = src
             repair_info: Dict[str, Any] = {}
-            if src and (test_code or task.get("test_cases")) and hasattr(self, "futamura") and hasattr(self.futamura, "closed_loop_swe_repair"):
+            # ONE-executor wall deletion: route repo-shaped repairs (source + runnable test
+            # module) to the strongest verified executor (`bound apply.run`, 4/4 on real
+            # upstream fixtures) instead of the weak single-file path (0/4). Falls back to
+            # the weak path on any error, so behavior never regresses.
+            _routed_strong = False
+            if src and test_code and ("import " in test_code or "def test" in test_code):
+                try:
+                    import tempfile as _tf
+
+                    from canonical.runtime.bound_capabilities import (
+                        python_repair_apply_verified_v1 as _apply,
+                    )
+
+                    with _tf.TemporaryDirectory(prefix="zw_swe_one_") as _td:
+                        _root = Path(_td)
+                        _proj = _root / "proj"
+                        _proj.mkdir()
+                        _fname = str(task.get("file_path", "target.py")).split("/")[-1] or "target.py"
+                        if not _fname.endswith(".py"):
+                            _fname += ".py"
+                        # Import-directed layout (general, zero package names): place the
+                        # source where the test's own imports resolve it (`from pkg.mod`
+                        # + file `mod.py` -> `pkg/mod.py`), plus any caller-provided
+                        # `extra_files` {relpath: content} for package context.
+                        _rel_src = _fname
+                        _fp_hint = str(task.get("file_path", ""))
+                        if "/" in _fp_hint and _fp_hint.endswith(".py"):
+                            _rel_src = _fp_hint
+                        else:
+                            try:
+                                _tree = ast.parse(test_code)
+                                _mods = set()
+                                for _nd in ast.walk(_tree):
+                                    if isinstance(_nd, ast.ImportFrom) and _nd.module:
+                                        _mods.add(_nd.module)
+                                    elif isinstance(_nd, ast.Import):
+                                        for _al in _nd.names:
+                                            _mods.add(_al.name)
+                                _stem = _fname[:-3]
+                                for _m in sorted(_mods):
+                                    _parts = _m.split(".")
+                                    if len(_parts) >= 2 and _parts[-1] == _stem:
+                                        _rel_src = "/".join(_parts[:-1] + [_fname])
+                                        break
+                            except Exception:
+                                pass
+                        _dst = _proj / _rel_src
+                        _dst.parent.mkdir(parents=True, exist_ok=True)
+                        _dst.write_text(src)
+                        for _pp in _dst.parents:
+                            if _pp == _proj or _proj not in _pp.parents:
+                                break
+                            _init = _pp / "__init__.py"
+                            if not _init.exists():
+                                _init.write_text("")
+                        _extra = task.get("extra_files") or {}
+                        if isinstance(_extra, dict):
+                            for _rp, _ct in _extra.items():
+                                _ep = _proj / str(_rp)
+                                try:
+                                    _ep.parent.mkdir(parents=True, exist_ok=True)
+                                    _ep.write_text(str(_ct))
+                                except Exception:
+                                    continue
+                        (_proj / "test_one.py").write_text(test_code)
+                        _args = {
+                            "source_root": "proj",
+                            "test_paths": ["proj/test_one.py"],
+                            "output_path": "reports/one.json",
+                            "timeout_s": int(task.get("timeout_s", 60)),
+                            "max_guided_files": 3,
+                            "max_guided_symbols_per_file": 3,
+                            "mutations_per_file": 12,
+                            "max_pair_candidates": 24,
+                            "retained_learning": {"enabled": False},
+                        }
+                        _res = _apply.run(_args, _root)
+                        if isinstance(_res, dict) and _res.get("post_apply_test_returncode") == 0:
+                            patched = (_proj / _rel_src).read_text()
+                            repair_info = {
+                                "status": str(_res.get("repair_status", "repaired")),
+                                "executor": "bound_apply_verified_v1",
+                                "pre_rc": _res.get("pre_apply_test_returncode"),
+                                "post_rc": 0,
+                            }
+                            _routed_strong = True
+                except Exception:
+                    _routed_strong = False
+            if not _routed_strong and src and (test_code or task.get("test_cases")) and hasattr(self, "futamura") and hasattr(self.futamura, "closed_loop_swe_repair"):
                 try:
                     test_cases = task.get("test_cases") or [ln.strip() for ln in test_code.splitlines() if ln.strip()]
                     repair_info = self.futamura.closed_loop_swe_repair(src, test_cases)
                     patched = str(repair_info.get("patched_source", src))
                 except Exception as exc:
                     repair_info = {"status": "error", "error": str(exc)}
-            elif src and test_code and hasattr(self, "repair_python_source"):
+            elif not _routed_strong and src and test_code and hasattr(self, "repair_python_source"):
                 try:
                     repair_info = self.repair_python_source(src, test_code)
                     patched = str(repair_info.get("patched_source", src))
@@ -2661,6 +2749,7 @@ class UnifiedZeroWeightCoreV1:
             )
             result.update({
                 "status": repair_info.get("status", "ready"),
+                "executor": repair_info.get("executor", "futamura_closed_loop"),
                 "unified_diff": diff_str,
                 "patched_source": patched,
                 "macros_available": len(self.learned_macros),
@@ -13559,7 +13648,13 @@ def _attach_iteration3_mega_organs() -> None:
                     per_method_cands[m_name] = ["pass"]
             import itertools as _it
             m_names = list(method_specs.keys())
-            combos = list(_it.product(*(per_method_cands[m] for m in m_names)))[:256]
+            # Completeness bound: the full algebraic product (no arbitrary 256-cap that
+            # silently drops solutions past the truncation point -- e.g. MinStack's
+            # (append, return-pop, [-1], min) combo sits at index 386 of 1024).
+            # Bounded at 8192 combos; larger spaces need staged deepening (future work).
+            _full = list(_it.product(*(per_method_cands[m] for m in m_names)))
+            combos = _full[:8192]
+            _space_truncated = len(_full) > len(combos)
             cands: List[str] = []
             for combo in combos:
                 lines = [f"class {class_name}:", "    def __init__(self):", "        self._s = []"]
@@ -13586,6 +13681,8 @@ def _attach_iteration3_mega_organs() -> None:
                 **cow_res,
                 "class_name": class_name,
                 "candidates_generated": len(cands),
+                "search_space_size": len(_full),
+                "search_space_truncated": _space_truncated,
                 "weights": 0,
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }

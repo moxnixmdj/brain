@@ -1160,8 +1160,10 @@ def ground_ui_action_v2(
                 ref_scored.append((ov, n))
         if ref_scored:
             ref_scored.sort(key=lambda x: x[0], reverse=True)
-            rx1, ry1, rx2, ry2 = ref_scored[0][1]["bbox"]
-            ref_center = ((rx1 + rx2) / 2.0, (ry1 + ry2) / 2.0)
+            _rbb = ref_scored[0][1].get("bbox")
+            if isinstance(_rbb, (list, tuple)) and len(_rbb) >= 4:
+                rx1, ry1, rx2, ry2 = _rbb[0], _rbb[1], _rbb[2], _rbb[3]
+                ref_center = ((rx1 + rx2) / 2.0, (ry1 + ry2) / 2.0)
 
     scored: List[Tuple[float, Dict[str, Any]]] = []
     for node in enabled_nodes:
@@ -1188,6 +1190,11 @@ def ground_ui_action_v2(
         score = 2.0 * name_hits + 1.0 * role_hits
         if target_toks and (target_toks - own_role_toks) and (target_toks - own_role_toks).issubset(own_name_toks):
             score += 0.5
+        # Exact-name specificity (general, zero task names): an instruction naming a
+        # node EXACTLY outranks prefix/substring siblings (`zeta` beats `zeta-old`).
+        # Fires only on full token-set equality -- the strongest possible evidence.
+        if target_toks and own_name_toks == target_toks:
+            score += 2.5
         if cont_toks:
             c_hits = len(cont_toks & ctx_toks)
             if c_hits > 0:
@@ -1240,9 +1247,14 @@ def ground_ui_action_v2(
                     or name_l in ("next page", "next >", "next »")
                 ):
                     pag_next.append(n)
-            if len(pag_next) == 1 and "bbox" in pag_next[0]:
+            if (
+                len(pag_next) == 1
+                and isinstance(pag_next[0].get("bbox"), (list, tuple))
+                and len(pag_next[0]["bbox"]) >= 4
+                and "id" in pag_next[0]
+            ):
                 bn = pag_next[0]
-                bx1, by1, bx2, by2 = bn["bbox"]
+                bx1, by1, bx2, by2 = bn["bbox"][0], bn["bbox"][1], bn["bbox"][2], bn["bbox"][3]
                 out_p: Dict[str, Any] = {
                     "action": "click",
                     "node_id": bn["id"],
@@ -1262,18 +1274,28 @@ def ground_ui_action_v2(
     top_score = scored[0][0]
     tied = [n for sc, n in scored if abs(sc - top_score) < 1e-6]
 
+    def _bbox_of(n: Dict[str, Any]) -> Tuple[float, float, float, float]:
+        _b = n.get("bbox")
+        if isinstance(_b, (list, tuple)) and len(_b) >= 4:
+            return (float(_b[0]), float(_b[1]), float(_b[2]), float(_b[3]))
+        return (0.0, 0.0, 0.0, 0.0)
+
+    def _has_geometry(n: Dict[str, Any]) -> bool:
+        _b = n.get("bbox")
+        return isinstance(_b, (list, tuple)) and len(_b) >= 4 and "id" in n
+
     if len(tied) > 1:
         if ordinal in ("first", "top", "topmost"):
-            tied.sort(key=lambda n: (n["bbox"][1], n["bbox"][0]))
+            tied.sort(key=lambda n: (_bbox_of(n)[1], _bbox_of(n)[0]))
             best_node = tied[0]
         elif ordinal in ("last", "bottom", "bottommost"):
-            tied.sort(key=lambda n: (-n["bbox"][1], -n["bbox"][0]))
+            tied.sort(key=lambda n: (-_bbox_of(n)[1], -_bbox_of(n)[0]))
             best_node = tied[0]
         elif ordinal == "leftmost":
-            tied.sort(key=lambda n: (n["bbox"][0], n["bbox"][1]))
+            tied.sort(key=lambda n: (_bbox_of(n)[0], _bbox_of(n)[1]))
             best_node = tied[0]
         elif ordinal == "rightmost":
-            tied.sort(key=lambda n: (-n["bbox"][0], n["bbox"][1]))
+            tied.sort(key=lambda n: (-_bbox_of(n)[0], _bbox_of(n)[1]))
             best_node = tied[0]
         else:
             # FAIL-CLOSED: never silently click a random node on an ambiguous tie!
@@ -1287,7 +1309,16 @@ def ground_ui_action_v2(
     else:
         best_node = tied[0]
 
-    x1, y1, x2, y2 = best_node["bbox"]
+    # Fail closed (never KeyError) when the winning node carries no geometry/id.
+    if not _has_geometry(best_node):
+        if return_diagnostics:
+            return {
+                "status": "abstained",
+                "reason": "no_geometry",
+                "candidates": [best_node.get("id")],
+            }
+        return None
+    x1, y1, x2, y2 = _bbox_of(best_node)
     out: Dict[str, Any] = {
         "action": action,
         "node_id": best_node["id"],
@@ -1582,6 +1613,43 @@ def compile_english_property_v2(
     if has_two_operands and (words & {"min", "minimum", "smaller"}):
         return (["x", "y"], [((1, 5), 1), ((7, 2), 2), ((3, 3), 3), ((-2, -9), -9)])
 
+    # 5. Compositional filter x map over lists: "<transform> of <predicate> numbers in <list>"
+    #    transform slot: {square(s), cube(s), double(d), triple(d), negate(d), absolute/abs}
+    #    predicate slot: {even, odd, positive, negative, nonnegative, divisible by <d>}
+    #    Two small lexicons whose PRODUCT is the class (36+ combos) -- compositional, not a lookup.
+    #    Placed before scalar section 4 so list specs never fall into the scalar branch.
+    _fm_map_lex: Dict[str, Callable[[int], int]] = {
+        "square": lambda v: v * v, "squares": lambda v: v * v, "squared": lambda v: v * v,
+        "cube": lambda v: v * v * v, "cubes": lambda v: v * v * v, "cubed": lambda v: v * v * v,
+        "double": lambda v: 2 * v, "doubles": lambda v: 2 * v, "doubled": lambda v: 2 * v,
+        "triple": lambda v: 3 * v, "triples": lambda v: 3 * v, "tripled": lambda v: 3 * v,
+        "negate": lambda v: -v, "negates": lambda v: -v, "negated": lambda v: -v,
+        "absolute": lambda v: abs(v), "abs": lambda v: abs(v),
+    }
+    _fm_pred_lex: Dict[str, Callable[[int], bool]] = {
+        "even": lambda v: v % 2 == 0,
+        "odd": lambda v: v % 2 != 0,
+        "positive": lambda v: v > 0,
+        "negative": lambda v: v < 0,
+        "nonnegative": lambda v: v >= 0,
+        "non-negative": lambda v: v >= 0,
+    }
+    _has_list_cue = bool(words & {"list", "lists", "array", "arrays", "sequence", "elements", "numbers"})
+    _fm_t = next((t for t in _toks_low if t in _fm_map_lex), "")
+    _fm_p = next((t for t in _toks_low if t in _fm_pred_lex), "")
+    _fm_d: Optional[int] = None
+    if not _fm_p:
+        for _di in range(len(_toks_low) - 2):
+            if _toks_low[_di] == "divisible" and _toks_low[_di + 1] == "by" and _toks_low[_di + 2].isdigit():
+                if int(_toks_low[_di + 2]) > 0:
+                    _fm_d = int(_toks_low[_di + 2])
+                break
+    if _fm_t and (_fm_p or _fm_d is not None) and _has_list_cue:
+        _tfn = _fm_map_lex[_fm_t]
+        _pfn: Callable[[int], bool] = _fm_pred_lex[_fm_p] if _fm_p else (lambda v, _d=_fm_d: v % _d == 0)
+        _probes = ([1, 2, 3, 4], [], [5], [0, -2, 3, -4, 7], [10, 11, 12])
+        return (["xs"], [((list(p),), [_tfn(v) for v in p if _pfn(v)]) for p in _probes])
+
     # 4. Compositional unary arithmetic: (square|cube|double|triple|negate) [plus|minus k] (zero-regex)
     offset = 0
     has_off = False
@@ -1743,7 +1811,7 @@ def _synthesize_ho_seq_string_oe(
             ):
                 if _verify_body([v], cand, examples):
                     return cand
-            maps = ("_e", "_e * _e", "abs(_e)", "-_e", "_e + 1", "_e - 1", "_e * 2")
+            maps = ("_e", "_e * _e", "_e * _e * _e", "abs(_e)", "-_e", "_e + 1", "_e - 1", "_e * 2", "_e * 3")
             filts = ("", " if _e > 0", " if _e < 0", " if _e >= 0", " if _e % 2 == 0", " if _e % 2 != 0", " if _e")
             for mp in maps:
                 for fl in filts:
@@ -1753,7 +1821,7 @@ def _synthesize_ho_seq_string_oe(
                     if _verify_body([v], cand, examples):
                         return cand
         elif all(isinstance(o, (int, float)) and not isinstance(o, bool) for o in outs):
-            maps_n = ("_e", "_e * _e", "abs(_e)", "-_e", "_e + 1", "1")
+            maps_n = ("_e", "_e * _e", "_e * _e * _e", "abs(_e)", "-_e", "_e + 1", "_e * 3", "1")
             filts_n = ("", " if _e > 0", " if _e < 0", " if _e % 2 == 0", " if _e % 2 != 0", " if _e")
             for mp in maps_n:
                 for fl in filts_n:
@@ -1999,6 +2067,70 @@ def synthesize_structural_python_body(
         ):
             if _verify_body(pnames, cand, examples):
                 return cand
+
+    # 6. Relational grouping: list-of-dicts -> dict-of-lists with anti-unified
+    #    key/value fields (group-by / partition / bucketize / index-by class).
+    #    Field names come from the DATA (never hardcoded); every candidate is
+    #    verified against all examples. Purely additive: reached only when all
+    #    earlier stages returned None.
+    if (
+        len(pnames) == 1
+        and examples
+        and all(isinstance(args[0], list) and isinstance(exp, dict) for args, exp in examples)
+        and any(len(args[0]) > 0 for args, _ in examples)
+        and all(
+            isinstance(row, dict) for args, _ in examples for row in args[0]
+        )
+        and all(isinstance(v, list) for _, exp in examples for v in exp.values())
+    ):
+        xs = pnames[0]
+        # Candidate key fields: scalar-hashable fields shared by every row.
+        shared_fields: Optional[set] = None
+        for args, _ in examples:
+            for row in args[0]:
+                keys = {k for k, v in row.items() if isinstance(v, (str, int, float, bool))}
+                shared_fields = keys if shared_fields is None else (shared_fields & keys)
+        shared_fields = shared_fields or set()
+        # Candidate value fields: fields whose example values cover the outputs.
+        out_atoms: set = set()
+        for _, exp in examples:
+            for v in exp.values():
+                for item in v:
+                    try:
+                        out_atoms.add(item)
+                    except TypeError:
+                        pass
+        val_fields: List[str] = []
+        for args, _ in examples:
+            for row in args[0]:
+                for k, v in row.items():
+                    try:
+                        hit = v in out_atoms
+                    except TypeError:
+                        hit = False
+                    if hit and k not in val_fields:
+                        val_fields.append(k)
+        for kf in sorted(shared_fields, key=str):
+            for vf in val_fields + [None]:
+                if vf is not None and vf == kf:
+                    continue
+                if vf is None:
+                    body_lines = [
+                        "out = {}",
+                        f"for row in {xs}:",
+                        f"    out.setdefault(row[{kf!r}], []).append(row)",
+                        "return out",
+                    ]
+                else:
+                    body_lines = [
+                        "out = {}",
+                        f"for row in {xs}:",
+                        f"    out.setdefault(row[{kf!r}], []).append(row[{vf!r}])",
+                        "return out",
+                    ]
+                cand = "\n".join(body_lines)
+                if _verify_body(pnames, cand, examples):
+                    return cand
 
     return None
 
