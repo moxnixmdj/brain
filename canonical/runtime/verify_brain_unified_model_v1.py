@@ -101,6 +101,19 @@ UNKNOWN_GOALS = (
     "negotiate a lower price on a used bicycle",
     "predict the winner of next year's tournament",
 )
+# Ordinary human requests in domains this repository deliberately does not serve. Selected to
+# contain no identifier it owns, and to *share* words with it where ordinary language would:
+# "table", "plan", "find", "book", "write", "explain", "check", "open", "send". Sharing words is
+# the point -- a negative set with no shared vocabulary cannot be failed.
+BLIND_NEGATIVE_WORDS = (
+    "book", "table", "reserve", "flight", "hotel", "recipe", "dinner", "recipe",
+    "invite", "birthday", "plant", "garden", "haircut", "plumber", "recipe",
+    "headache", "knee", "allergy", "dentist", "recipe", "sunscreen",
+    "letter", "landlord", "complaint", "refund", "invoice", "receipt",
+    "translate", "poem", "haiku", "song", "story", "recipe", "cartoon",
+    "weather", "traffic", "ferry", "tram", "parking", "recipe",
+)
+BLIND_NEGATIVE_ATTEMPTS = 60
 ROUTING_FILLER = (
     "please",
     "now",
@@ -369,6 +382,43 @@ def check_routing(model: unified_model.UnifiedModel, rng: random.Random) -> dict
             not false_positives,
             "HAND_AUTHORED_NEGATIVE_SET",
             {"false_positives": false_positives},
+        )
+    )
+
+    # A hand-picked negative set proves that *these* ten sentences fail closed, which is the
+    # weakest possible form of the claim: the eight sentences were written by the same person
+    # who wrote the router, and eight of them share no vocabulary with any capability at all.
+    # Measured before this case existed: "book a table for two on friday" routed confidently
+    # to `sqlite.table.create_from_json_records` (the word "table") and "find me a cheaper
+    # phone plan" to a world-model engine (the word "plan"). So the negatives are now drawn
+    # blind from an ordinary-request vocabulary that this repository never uses for anything
+    # it owns, at run time, seeded by the run.
+    blind_false_positives = []
+    for _ in range(BLIND_NEGATIVE_ATTEMPTS):
+        # distinct words: "recipe table a recipe recipe" is not a sentence anyone types, and a
+        # negative case that no human would write proves nothing about a human's request.
+        words = rng.sample(sorted(set(BLIND_NEGATIVE_WORDS)), k=4)
+        goal = f"{words[0]} {words[1]} a {words[2]} {words[3]}"
+        result = model.route(goal)
+        if result["confident"]:
+            blind_false_positives.append(
+                {
+                    "goal": goal,
+                    "best": (result["best"] or {}).get("id"),
+                    "coverage": result.get("coverage"),
+                    "served_fraction": result.get("served_fraction"),
+                }
+            )
+    cases.append(
+        _case(
+            "blind_ordinary_requests_fail_closed",
+            not blind_false_positives,
+            "BLIND_GENERATED_NEGATIVE_SET",
+            {
+                "attempts": BLIND_NEGATIVE_ATTEMPTS,
+                "false_positives": blind_false_positives,
+                "vocabulary": "ordinary requests this repository owns no surface for",
+            },
         )
     )
     return _category("ROUTING_FRESH_GOALS", cases)
@@ -1081,6 +1131,138 @@ def check_harvested(model: Mapping[str, Any]) -> dict[str, Any]:
     ])
 
 
+
+# ------------------------------------------------------------------ measured invariants
+
+
+def check_confident_answers_are_served(model: unified_model.UnifiedModel, rng: random.Random) -> dict[str, Any]:
+    """Confidence must be a claim about the *ask*, not about the sentence's vocabulary.
+
+    Two questions used to share one number. `coverage` says the model has a surface for the
+    goal's words at all; it says nothing about whether the surface it then proposes serves
+    them. Falsified on this tree: "summarise a 200 page legal contract" was answered
+    confidently by `python.contract.check.crosshair.v1` and "reconcile two csv files and
+    report the difference" by `source.candidates.enumerate.stdlib`, both on half a sentence.
+    The case below is the property, evaluated on fresh goals: whenever the front door says it
+    is confident, the surface it names must serve at least as much of the ask as the coverage
+    it claims -- and it must say which words it does not serve.
+    """
+    cases: list[dict[str, Any]] = []
+    violations: list[dict[str, Any]] = []
+    inspected = 0
+    pool = [row for row in model.capabilities.values() if _capability_tokens(row)]
+    for _ in range(120):
+        target = rng.choice(pool)
+        tokens = _capability_tokens(target)
+        if len(tokens) < 2:
+            continue
+        rng.shuffle(tokens)
+        goal = " ".join(tokens[:3])
+        result = model.route(goal, top_k=3)
+        inspected += 1
+        if not result["confident"]:
+            continue
+        row = {
+            "goal": goal,
+            "best": (result["best"] or {}).get("id"),
+            "coverage": result.get("coverage"),
+            "served_fraction": result.get("served_fraction"),
+            "unserved_terms": result.get("unserved_terms"),
+        }
+        if result.get("served_fraction") is None:
+            violations.append({**row, "why": "no served_fraction reported"})
+        elif float(result["served_fraction"]) < float(model.min_coverage):
+            violations.append({**row, "why": "confident while the named surface does not serve the ask"})
+        elif not isinstance(result.get("unserved_terms"), list):
+            violations.append({**row, "why": "unserved terms not reported"})
+    cases.append(
+        _case(
+            "confidence_is_about_the_ask_not_the_vocabulary",
+            not violations,
+            "PROPERTY_OVER_FRESH_GOALS",
+            {"goals_inspected": inspected, "violations": violations[:8]},
+        )
+    )
+    return _category("CONFIDENCE_IS_SERVED", cases)
+
+
+def check_space_reach(model: unified_model.UnifiedModel) -> dict[str, Any]:
+    """The repair space is fully enumerable, and the shipped core does not enumerate it.
+
+    Measured by `canonical/tools/mutation_harness_v1.py` on 25 real bugs in the standard
+    library (semantic mutations of real code, judged by the library's own documented output,
+    so nobody in this repository chose either the bug or the oracle):
+
+        enumeration arm   25 of 25 solved, 0.69 s mean
+        shipped core       0 of  6 solved, 6.61 s mean
+
+    The enumeration arm localises nothing -- it tries every site in the space -- so the gap is
+    reach, not search. This case pins the invariant that follows from it and can be checked
+    without re-running the whole corpus: the core's repair space for a tens-of-lines module
+    stays small enough to enumerate exactly, in well under a second, and the core returns a
+    *named* status instead of raising. Both halves failed before this round: the budget path
+    raised `NameError: fault_line`, so every timed-out search crashed.
+    """
+    from canonical.tools import mutation_harness_v1 as MH
+
+    cases: list[dict[str, Any]] = []
+    try:
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        core = UnifiedZeroWeightCoreV1()
+        src = MH.module_source("statistics").read_text(encoding="utf-8")
+        norm = MH._normalise(src)
+        space = len(MH.mutate_sites(norm["src"], 1, norm["src"].count("\n") + 1)) if norm else None
+        cases.append(
+            _case(
+                "repair_space_for_one_module_is_enumerable",
+                space is not None and 0 < space <= 200,
+                "REFERENCE_ENUMERATION",
+                {"sites_in_space": space, "module": "statistics (normalised)"},
+            )
+        )
+        # a real detected bug, run through the shipped core with a small budget: it must answer
+        fn = next(f for f in (norm["defs"] if norm else []) if f["name"] == "median")
+        script, n_asserts = MH.oracle_session(fn["examples"])
+        built = MH.apply_site(norm["src"], 0, fn["lineno"], fn["end_lineno"])
+        mutant = built[0] if built else None
+        detected = bool(mutant) and n_asserts > 0 and not MH.runs_clean(mutant, script)[0]
+        cases.append(
+            _case(
+                "a_detected_bug_is_detected",
+                detected,
+                "OWN_ORACLE",
+                {"mutant": built[1] if built else None, "detected": detected},
+            )
+        )
+        raised = None
+        status = None
+        if detected:
+            try:
+                rep = core.futamura.closed_loop_swe_repair(mutant, script, time_budget_s=0.2)
+                status = str(rep.get("status"))
+            except BaseException as exc:  # the failure this case exists for
+                raised = f"{type(exc).__name__}: {exc}"
+        cases.append(
+            _case(
+                "token_budget_expiry_is_a_named_status_not_a_crash",
+                detected and raised is None and bool(status),
+                "PROPERTY",
+                {"status": status, "raised": raised},
+            )
+        )
+    except Exception as exc:  # a verifier that crashes has not verified anything
+        cases.append(
+            _case(
+                "reach_invariants_are_measurable",
+                False,
+                "HARNESS",
+                {"error": f"{type(exc).__name__}: {exc}"},
+            )
+        )
+    return _category("SPACE_REACH", cases)
+
+
 def run_verification(
     *,
     seed: str | None = None,
@@ -1110,6 +1292,8 @@ def run_verification(
             check_model_dependence(model),
             check_one_front_door(front_door),
             check_harvested(model),
+            check_confident_answers_are_served(front_door, rng),
+            check_space_reach(model),
         ]
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
