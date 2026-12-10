@@ -64,8 +64,9 @@ jobs:
                   ok = bool(rep.get("repaired"))
                   passed += int(ok)
                   print(f"  SWE UPSTREAM {cid:20s}: repaired={ok} ({dt:.0f} ms)")
-          print(f"REAL UPSTREAM SWE TOTAL: {passed}/{len(prov[\"cases\"])} PASS")
-          assert passed == len(prov["cases"])
+          total = len(prov["cases"])
+          print(f"REAL UPSTREAM SWE TOTAL: {passed}/{total} PASS")
+          assert passed == total
           '
       - name: Run Real Live Docker Container Bridge (SWE-Pro / TB-4.1)
         run: |
