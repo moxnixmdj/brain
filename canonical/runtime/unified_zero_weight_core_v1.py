@@ -13392,12 +13392,37 @@ def _attach_iteration3_mega_organs() -> None:
             *,
             py_paths: Sequence[str] | None = None,
             max_depth: int = 3,
+            context_modules: Optional[Dict[str, str]] = None,
         ) -> Dict[str, Any]:
-            """Inject learned E-Stitch macro library into mental_cegis bottom-up synthesis + CoW/CDCL verification."""
+            """Inject learned E-Stitch macro library + multi-file context_modules into bottom-up synthesis + CoW/CDCL verification."""
             if py_paths:
                 self.compress_and_learn_from_repo(py_paths, max_functions=40)
             lib = self.__dict__.get("_learned_macro_library", {})
             cands: List[str] = []
+            # 0) Multi-file cross-module AST context: load helper functions/classes from context_modules
+            ctx_ns: Dict[str, Any] = {}
+            ctx_callables: List[str] = []
+            if context_modules:
+                for _mod_name, _mod_src in context_modules.items():
+                    try:
+                        _m_ns: Dict[str, Any] = {}
+                        exec(compile(_mod_src, f"<{_mod_name}>", "exec"), _m_ns, _m_ns)
+                        _mod_obj = type(_mod_name, (), {k: staticmethod(v) if callable(v) else v for k, v in _m_ns.items() if not k.startswith("_")})
+                        ctx_ns[_mod_name] = _mod_obj
+                        for _k, _v in _m_ns.items():
+                            if not _k.startswith("_") and callable(_v):
+                                ctx_ns[_k] = _v
+                                ctx_callables.append(f"{_mod_name}.{_k}")
+                                ctx_callables.append(_k)
+                    except Exception:
+                        continue
+            for _cf in ctx_callables[:16]:
+                if len(param_names) == 1:
+                    p0 = param_names[0]
+                    cands.extend([f"{_cf}({p0})", f"len({_cf}({p0}))", f"sorted({_cf}({p0}))"])
+                elif len(param_names) == 2:
+                    p0, p1 = param_names[0], param_names[1]
+                    cands.extend([f"{_cf}({p0}, {p1})", f"len({_cf}({p0}, {p1}))", f"sorted({_cf}({p0}, {p1}))"])
             # 1) Bottom-up observational-equivalence synthesis via mental_cegis
             try:
                 env_examples = [
@@ -13424,7 +13449,7 @@ def _attach_iteration3_mega_organs() -> None:
                     pass
 
             def _verify_expr(code_str: str) -> bool:
-                ns: Dict[str, Any] = {}
+                ns: Dict[str, Any] = dict(ctx_ns)
                 if "return " in code_str:
                     fn_src = f"def _f({', '.join(param_names)}):\n" + "\n".join("    " + ln for ln in code_str.splitlines())
                 else:
@@ -13437,6 +13462,7 @@ def _attach_iteration3_mega_organs() -> None:
             return {
                 **cow_res,
                 "macro_library_size": len(lib),
+                "context_callables": len(ctx_callables),
                 "candidates_generated": len(cands),
                 "weights": 0,
             }
