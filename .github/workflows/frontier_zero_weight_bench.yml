@@ -24,6 +24,8 @@ jobs:
       - name: Run UnifiedZeroWeightCoreV1 Local Suite (weights=0)
         run: python3 -m canonical.runtime.unified_zero_weight_core_v1 --suite local
       - name: Run Real Upstream Open-Source SWE Fixtures (boltons + more-itertools, weights=0)
+        env:
+          PYTHONPATH: .
         run: |
           python3 -u - <<'PY'
           import json, os, shutil, sys, tempfile, time
