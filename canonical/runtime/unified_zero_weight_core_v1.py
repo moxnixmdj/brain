@@ -14414,6 +14414,44 @@ def _attach_iteration3_mega_organs() -> None:
             def _tile(g: List[List[int]], ky: int, kx: int) -> List[List[int]]:
                 return [row * kx for _ in range(ky) for row in g]
 
+            def _grav_down(g: List[List[int]]) -> List[List[int]]:
+                if not g:
+                    return g
+                h, w = len(g), len(g[0])
+                out = [[0] * w for _ in range(h)]
+                for c in range(w):
+                    nz = [g[r][c] for r in range(h) if g[r][c] != 0]
+                    for i, v in enumerate(nz):
+                        out[h - len(nz) + i][c] = v
+                return out
+
+            def _grav_up(g: List[List[int]]) -> List[List[int]]:
+                return _flipv(_grav_down(_flipv(g)))
+
+            def _grav_left(g: List[List[int]]) -> List[List[int]]:
+                return _trans(_grav_up(_trans(g)))
+
+            def _grav_right(g: List[List[int]]) -> List[List[int]]:
+                return _trans(_grav_down(_trans(g)))
+
+            def _mirror_h_fill(g: List[List[int]]) -> List[List[int]]:
+                return [[v if v != 0 else row[len(row) - 1 - c] for c, v in enumerate(row)] for row in g]
+
+            def _mirror_v_fill(g: List[List[int]]) -> List[List[int]]:
+                h = len(g)
+                return [[g[r][c] if g[r][c] != 0 else g[h - 1 - r][c] for c in range(len(g[r]))] for r in range(h)]
+
+            def _keep_freq_color(g: List[List[int]], largest: bool) -> List[List[int]]:
+                counts: Dict[int, int] = {}
+                for row in g:
+                    for v in row:
+                        if v != 0:
+                            counts[v] = counts.get(v, 0) + 1
+                if not counts:
+                    return g
+                target = max(counts, key=counts.get) if largest else min(counts, key=counts.get)
+                return [[v if v == target else 0 for v in row] for row in g]
+
             def _apply_cmap(g: List[List[int]], cmap: Dict[int, int]) -> List[List[int]]:
                 return [[cmap.get(v, v) for v in row] for row in g]
 
@@ -14444,6 +14482,14 @@ def _attach_iteration3_mega_organs() -> None:
                 ("tile3x3", lambda g: _tile(g, 3, 3)),
                 ("tile1x2", lambda g: _tile(g, 1, 2)),
                 ("tile2x1", lambda g: _tile(g, 2, 1)),
+                ("grav_down", _grav_down),
+                ("grav_up", _grav_up),
+                ("grav_left", _grav_left),
+                ("grav_right", _grav_right),
+                ("mirror_h_fill", _mirror_h_fill),
+                ("mirror_v_fill", _mirror_v_fill),
+                ("keep_largest_color", lambda g: _keep_freq_color(g, True)),
+                ("keep_smallest_color", lambda g: _keep_freq_color(g, False)),
             ]
 
             # Depth-1 + color bijection search
