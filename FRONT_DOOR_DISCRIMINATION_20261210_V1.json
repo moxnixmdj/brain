@@ -1,0 +1,240 @@
+{
+ "schema": "PROJECT_BRAIN_FRONT_DOOR_DISCRIMINATION_V1",
+ "generated_at_utc": "2026-12-10T10:10:49.255620+00:00",
+ "authority": "NONE__PRODUCER_RUN_SANDBOX",
+ "claim_limit": "In-family discrimination only. The goals name capabilities the registry already declares. This does not measure generalisation to unseen work, and a high score here says nothing about the frontier.",
+ "model_calls": 0,
+ "network_calls": 0,
+ "stored_parameters": 0,
+ "positive_in_family": {
+  "n": 15,
+  "top1_correct": 13,
+  "top5_correct": 15,
+  "confident_frac": 1.0,
+  "top1_rate": 0.8667,
+  "top5_rate": 1.0
+ },
+ "negative_controls": {
+  "n": 4,
+  "refused": 1,
+  "confident_and_wrong": [
+   {
+    "goal": "play sokoban",
+    "best": "engine:LEAPFROG_W40_SELFPLAY_STEER_HORIZON_COMMIT"
+   }
+  ],
+  "refusal_rate": 0.25
+ },
+ "rows": [
+  {
+   "goal": "extract text from a pdf",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "pdf.extract.text.pypdf",
+    "pdf.extract.ocr.tesseract",
+    "image.extract.ocr.tesseract",
+    "engine:PDF_NATIVE_TEXT_OPERAND_EDIT",
+    "source.evidence.extract.objective_grounded.stdlib"
+   ]
+  },
+  {
+   "goal": "audit python source structure",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "python.source.audit.ast",
+    "python.tests.audit.unittest",
+    "python.source.taint_flow.v1",
+    "python.source.add_function.v1",
+    "python.source.add_parameter.v1"
+   ]
+  },
+  {
+   "goal": "count the definitions in this python file",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "python.source.definition_count.v1",
+    "python.source.symbols.index.ast",
+    "python.tests.audit.unittest",
+    "python.software.repair.semantic_acceptance.v1",
+    "file.copy.v1"
+   ]
+  },
+  {
+   "goal": "find dead code in this module",
+   "top1_correct": false,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "python.swe.transform_and_synthesize.v1",
+    "software.analysis.diagnose_and_architect.v1",
+    "python.source.dead_code.v1",
+    "brain.module.function.invoke",
+    "code.impact.tree_sitter.testselect.v1"
+   ]
+  },
+  {
+   "goal": "move a function to another module",
+   "top1_correct": false,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 0.75,
+   "returned": [
+    "brain.module.function.invoke",
+    "engine:ADMITTED_BRAIN_MODULE_SOLVER",
+    "python.refactor.move_function.v1",
+    "python.refactor.move_symbol.v1",
+    "python.swe.transform_and_synthesize.v1"
+   ]
+  },
+  {
+   "goal": "add a parameter to a function",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "python.source.add_parameter.v1",
+    "python.feature.implement_function_spec.v1",
+    "brain.module.function.invoke",
+    "file.line.appended.v1",
+    "engine:EXACT_RATIONAL_POLYTOPE_SOLVER"
+   ]
+  },
+  {
+   "goal": "read a chart image and give the axis title",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 0.833333,
+   "returned": [
+    "chart.read.legend_linear_intersection.v1",
+    "chart.raster.axis_title_unit_binding.v1",
+    "chart.read.binary_phase_solvus.v1",
+    "chart.raster.curve_value_query.v1",
+    "chart.raster.curve_x_at_y_query.v1"
+   ]
+  },
+  {
+   "goal": "create a tar.gz from a manifest",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "archive.tar_gz.create_from_manifest",
+    "docx.document.create.python_docx",
+    "engine:LEAPFROG_W46_THREE_TIER_ZERO_FORGETTING_CONTINUAL",
+    "engine:LEAPFROG_W50_KERNEL_BOUNDARY_DUAL_CHANNEL_EFFECT_HCU",
+    "archive.verify.tar_gz.gnu"
+   ]
+  },
+  {
+   "goal": "verify a tar archive",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "archive.verify.tar_gz.gnu",
+    "archive.tar_gz.create_from_manifest",
+    "code.patch.tree_sitter.verify.v1",
+    "decision.synthesis.verify.stdlib",
+    "docx.document.verify.intent_ooxml"
+   ]
+  },
+  {
+   "goal": "query a sqlite table",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "sqlite.table.verify_against_json_records",
+    "sqlite.table.create_from_json_records",
+    "json.query.jq",
+    "xlsx.table.create_from_json_records",
+    "xlsx.table.verify_against_json_records"
+   ]
+  },
+  {
+   "goal": "run a shell command",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "shell.command.run",
+    "execution.pipeline.8stage.v1",
+    "python.review.diff_security_gate.v1",
+    "engine:DOCX_RUN_SPAN_REPLACE",
+    "engine:LEAPFROG_W39_OBSERVATION_REFUTATION_AND_PROVENANCE"
+   ]
+  },
+  {
+   "goal": "compute an expression numerically",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 0.666667,
+   "returned": [
+    "math.numeric_expression.sympy",
+    "engine:LEAPFROG_W48_FIVE_TIMESCALE_SLEEP_CSR_MEMORY",
+    "finance.saccr.credit.addon.v1",
+    "engine:FIRST_PRINCIPLES_MENTAL_CEGIS",
+    "engine:LEAPFROG_W41_WHITEBOX_TRACE_ABDUCTION_AND_OE"
+   ]
+  },
+  {
+   "goal": "read an xlsx cell",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "xlsx.table.create_from_json_records",
+    "xlsx.table.verify_against_json_records",
+    "chart.read.binary_phase_solvus.v1",
+    "chart.read.legend_linear_intersection.v1",
+    "engine:LEAPFROG_W38_OSWORLD_VERIFIED_LEDGER"
+   ]
+  },
+  {
+   "goal": "audit pypi package provenance",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "pypi.provenance.audit_live_artifact",
+    "auto.pypi.bson-modern",
+    "auto.pypi.msgpack",
+    "python.fault.provenance.fusion.v1",
+    "python.fault.provenance.interprocedural.value.v1"
+   ]
+  },
+  {
+   "goal": "apply a diff and run the repo test gate",
+   "top1_correct": true,
+   "top5_correct": true,
+   "confident": true,
+   "coverage": 1.0,
+   "returned": [
+    "python.repo.diff_apply_full_testgate.v1",
+    "python.software.repair.apply.verified.v1",
+    "python.review.diff_coverage_gate.v1",
+    "python.review.diff_mutation_gate.v1",
+    "python.repo.pr_realize.v1"
+   ]
+  }
+ ]
+}

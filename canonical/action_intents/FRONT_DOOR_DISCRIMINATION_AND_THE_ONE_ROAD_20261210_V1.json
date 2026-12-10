@@ -1,0 +1,49 @@
+{
+  "id": "FRONT_DOOR_DISCRIMINATION_AND_THE_ONE_ROAD_20261210_V1",
+  "action_kind": "MEASUREMENT",
+  "date": "2026-12-10",
+  "agent_orientation": {
+    "contract": "canonical/governance/AGENT_ORIENTATION_CONTRACT_V1.json",
+    "contract_sha256": "4cbc7f9bac76a9bd334a511d10bd7c092c6135e1a48b4981466b9662a9f4728b",
+    "objective_verbatim": "BUILD_THE_MOST_CAPABLE_GENERAL_RELIABLE_AND_RESOURCE_EFFICIENT_PROBLEM_SOLVING_SYSTEM_POSSIBLE",
+    "progress_class": "INDEPENDENT_FALSIFICATION_OF_A_FALSE_GENERAL_CLAIM",
+    "progress_evidence_paths": [
+      "FRONT_DOOR_DISCRIMINATION_20261210_V1.json",
+      "WHY_WE_ARE_SLOW_AND_THE_ONE_ROAD_20261210_V1.md"
+    ],
+    "route_class": "COMPOSE",
+    "producer_cognition_model_dependency_count": 0,
+    "incremental_spend_usd": 0,
+    "conversation_memory_is_authority": false,
+    "laws_read_this_session": [
+      "canonical/governance/REAL_MISSION_OBJECTIVE_20261008_V1.json",
+      "canonical/laws/GENERAL_CAPABILITY_FIRST_DEVELOPMENT_LAW_V1.md",
+      "canonical/laws/GENERAL_COGNITION_SUBSTRATE_AND_CAPABILITY_OWNERSHIP_LAW_V4.md",
+      "canonical/laws/FRONTIER_KNOWLEDGE_CAPABILITY_INTERNALIZATION_MISSION_LOCK_V10.md",
+      "canonical/laws/EXTERNAL_KNOWLEDGE_CAPABILITY_TRANSFER_RUNTIME_COGNITION_BOUNDARY_LAW_V1.md",
+      "canonical/laws/CAPABILITY_ACQUISITION_ENGINE_LAW_V8.md",
+      "canonical/laws/CAPABILITY_INTERNALIZATION_ARBITRAGE_STRATEGY_V8.md",
+      "canonical/laws/WHITE_BOX_CAPABILITY_HARVESTING_LAW_V3.md",
+      "canonical/laws/RESOURCE_BOUNDED_CAPABILITY_BYTES_LAW_V1.md",
+      "canonical/laws/RECURSIVE_OBSOLESCENCE_CONTROL_LAW_V4.md",
+      "canonical/laws/TRUE_CAPABILITY_TEST_LAW_V1.md",
+      "AGENTS.md"
+    ]
+  },
+  "falsified_claim": "the repository already carries the credited capability, so the remaining work is to wire hidden engines into the unified runtime",
+  "falsification_evidence": {
+    "named_phase_11_12_artifact_absent": "git log --all -S synthesize_greenfield_from_spec returns 0 commits; git rev-list --all --count is 2",
+    "reach_is_the_binding_term": "18.7% of real fix pieces expressible, flat across experience quartiles",
+    "candidate_resolve_rate": "10 of 2422 candidates resolve (0.41%) on 231 tasks",
+    "real_repair": "2 of 4 on upstream bug fixtures with a hidden audit; both wins are comparison-boundary errors only",
+    "freshness": "168 receipts assert network_calls 0 and 0 assert otherwise, so no measurement this month is against a fresh task"
+  },
+  "what_is_added": [
+    "front_door_discrimination_probe_20261210.py - a reproducible in-family discrimination probe (13/15 top-1, 15/15 top-5, 1/4 negatives refused, 2 confident-and-wrong)",
+    "FRONT_DOOR_DISCRIMINATION_20261210_V1.json - its receipt",
+    "WHY_WE_ARE_SLOW_AND_THE_ONE_ROAD_20261210_V1.md - the plan, with the two-factor math and the named deletions"
+  ],
+  "claim_limit": "no capability is claimed; the probe measures discrimination inside the registry's own declared families and says nothing about unseen work",
+  "incremental_spend_usd": 0,
+  "model_calls_in_producer_path": 0
+}
