@@ -14313,12 +14313,51 @@ def _attach_iteration3_mega_organs() -> None:
                 "ground_prose": self.ground_prose_jit,
                 "compress_repo": self.compress_and_learn_from_repo,
                 "verify_neighbor_cow": self.verify_patch_with_neighbor_cow,
+                "continual_solve": self.solve_with_continual_flywheel,
             }
             fn = routes.get(kind)
             if fn is None:
                 return {"ok": False, "error": f"unknown_kind:{kind}", "available": sorted(routes.keys()), "weights": 0}
             return fn(**kwargs)
 
+        def _solve_with_continual_flywheel(self, task_kind: str, **kwargs: Any) -> Dict[str, Any]:
+            import hashlib as _hl
+            import json as _js
+            import time as _tm
+
+            t0 = _tm.perf_counter()
+            cache = getattr(self, "_continual_flywheel_cache", None)
+            if cache is None:
+                cache = {}
+                setattr(self, "_continual_flywheel_cache", cache)
+            sig_payload = _js.dumps({"k": task_kind, "a": repr(sorted(kwargs.items()))}, sort_keys=True)
+            sig = _hl.sha256(sig_payload.encode("utf-8")).hexdigest()[:24]
+            if sig in cache:
+                hit = dict(cache[sig])
+                hit["flywheel_hit"] = True
+                hit["elapsed_ms"] = round((_tm.perf_counter() - t0) * 1000.0, 3)
+                hit["weights"] = 0
+                return hit
+            res = self.dispatch_task(task_kind, **kwargs)
+            if isinstance(res, dict) and (res.get("solved") or res.get("repaired") or res.get("induced")):
+                cache[sig] = dict(res)
+                # Consolidate learned code into the in-memory E-Stitch macro library when present
+                code_str = res.get("code") or res.get("patch")
+                if isinstance(code_str, str) and code_str.strip():
+                    learned = getattr(self, "_continual_learned_snippets", None)
+                    if learned is None:
+                        learned = []
+                        setattr(self, "_continual_learned_snippets", learned)
+                    learned.append(code_str)
+            if isinstance(res, dict):
+                res = dict(res)
+                res["flywheel_hit"] = False
+                res["flywheel_cache_size"] = len(cache)
+                res["elapsed_ms"] = round((_tm.perf_counter() - t0) * 1000.0, 3)
+                res["weights"] = 0
+            return res
+
+        UnifiedZeroWeightCoreV1.solve_with_continual_flywheel = _solve_with_continual_flywheel
         UnifiedZeroWeightCoreV1.dispatch_task = _dispatch_task
 
 
