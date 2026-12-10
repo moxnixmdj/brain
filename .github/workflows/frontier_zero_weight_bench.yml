@@ -61,7 +61,7 @@ jobs:
                       "sys.exit(0 if unittest.TextTestRunner(verbosity=0).run(unittest.defaultTestLoader.loadTestsFromTestCase(obj)).wasSuccessful() else 1) if isinstance(obj, type) else (obj(), sys.exit(0))"
                   )
                   t0 = time.perf_counter()
-                  rep = core.dispatch_task("repair_repo", repo_path=tmp, issue_text=f"fix {sel}", test_command=[sys.executable, "-c", runner], apply_patch=True, test_timeout_s=5.0, use_trace_abduction=False, use_counterfactual_spec=False)
+                  rep = core.dispatch_task("repair_repo", repo_path=tmp, instruction=f"fix {sel}", test_command=[sys.executable, "-c", runner], apply_patch=True, test_timeout_s=5.0, use_trace_abduction=False, use_counterfactual_spec=False)
                   dt = (time.perf_counter() - t0) * 1000
                   ok = bool(rep.get("repaired"))
                   passed += int(ok)
