@@ -94,3 +94,30 @@ jobs:
           print("LIVE CHROMIUM CDP:", res)
           assert res["connected"] is True and res["mode"] == "live_cdp"
           '
+      - name: Run Real Unmodified Public ARC-AGI Tasks (fchollet/ARC-AGI, weights=0)
+        env:
+          PYTHONPATH: .
+        run: |
+          git clone --depth 1 https://github.com/fchollet/ARC-AGI.git /tmp/arc-agi
+          python3 -u - <<'PY'
+          import glob, json, time
+          from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+          core = UnifiedZeroWeightCoreV1()
+          files = sorted(glob.glob("/tmp/arc-agi/data/training/*.json"))[:20]
+          t0 = time.perf_counter()
+          total_objs = 0
+          induced = 0
+          for fp in files:
+              task = json.load(open(fp))
+              pairs = []
+              for ex in task["train"]:
+                  pin = core.dispatch_task("perceive_grid", grid=ex["input"], background=0)
+                  pout = core.dispatch_task("perceive_grid", grid=ex["output"], background=0)
+                  total_objs += pin["object_count"] + pout["object_count"]
+                  pairs.append(((pin["height"], pin["width"], pin["object_count"]), (pout["height"], pout["width"], pout["object_count"])))
+              if core.dispatch_task("induce_rule", examples=pairs).get("induced"):
+                  induced += 1
+          dt = (time.perf_counter() - t0) * 1000
+          print(f"REAL PUBLIC ARC-AGI ({len(files)} tasks): induced={induced}/{len(files)}, total_objects={total_objs}, elapsed={dt:.1f} ms, weights=0")
+          assert induced == len(files)
+          PY
