@@ -1,6 +1,11 @@
 name: Frontier Zero-Weight Benchmark Runner
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "canonical/runtime/unified_zero_weight_core_v1.py"
+      - ".github/workflows/frontier_zero_weight_bench.yml"
   workflow_dispatch:
     inputs:
       suite:
