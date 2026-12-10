@@ -1,0 +1,110 @@
+{
+ "schema": "EXTERNAL_CAPABILITY_METER_RECEIPT_V1",
+ "date": "2026-12-10",
+ "authority": "NONE__PRODUCER_RUN_SANDBOX_MEASUREMENT__NOT_A_LEADERBOARD_SCORE",
+ "instrument": "canonical/tools/external_capability_meter_v1.py",
+ "datasets": {
+  "human-eval": "github.com/openai/human-eval @ depth-1 clone, not in tree",
+  "QuixBugs": "github.com/jkoppel/QuixBugs @ depth-1 clone, not in tree",
+  "grade-school-math": "github.com/openai/grade-school-math @ depth-1 clone, not in tree"
+ },
+ "leakage_control": [
+  "no task file was copied into the tree; the meter reads --data-root only",
+  "no runtime code was changed between the wired and hidden repair runs",
+  "the judge is the benchmark's own hidden cases, never the engine's self-report"
+ ],
+ "axes": {
+  "greenfield": {
+   "items": 60,
+   "outcomes": {
+    "PASS": 0,
+    "WRONG": 0,
+    "REFUSED": 60,
+    "TIMEOUT": 0,
+    "ERROR": 0
+   },
+   "coverage": 0.0,
+   "reach_given_coverage": 0.0,
+   "soundness": null,
+   "pass_at_1": 0.0,
+   "product_check": 0.0,
+   "silent_wrong_rate": 0.0,
+   "timeout_rate": 0.0,
+   "p50_ms": 81.9,
+   "p95_ms": 102.7
+  },
+  "math_prose": {
+   "items": 60,
+   "outcomes": {
+    "PASS": 0,
+    "WRONG": 0,
+    "REFUSED": 60,
+    "TIMEOUT": 0,
+    "ERROR": 0
+   },
+   "coverage": 0.0,
+   "reach_given_coverage": 0.0,
+   "soundness": null,
+   "pass_at_1": 0.0,
+   "product_check": 0.0,
+   "silent_wrong_rate": 0.0,
+   "timeout_rate": 0.0,
+   "p50_ms": 82.1,
+   "p95_ms": 7029.5
+  },
+  "repair_wired": {
+   "items": 31,
+   "outcomes": {
+    "PASS": 2,
+    "WRONG": 8,
+    "REFUSED": 15,
+    "TIMEOUT": 6,
+    "ERROR": 0
+   },
+   "coverage": 0.5161,
+   "reach_given_coverage": 0.625,
+   "soundness": 0.2,
+   "pass_at_1": 0.0645,
+   "product_check": 0.0645,
+   "silent_wrong_rate": 0.2581,
+   "timeout_rate": 0.1935,
+   "p50_ms": 41.3,
+   "p95_ms": 13007.5
+  },
+  "repair_hidden": {
+   "items": 31,
+   "outcomes": {
+    "PASS": 19,
+    "WRONG": 3,
+    "REFUSED": 8,
+    "TIMEOUT": 1,
+    "ERROR": 0
+   },
+   "coverage": 0.7419,
+   "reach_given_coverage": 0.9565,
+   "soundness": 0.8636,
+   "pass_at_1": 0.6129,
+   "product_check": 0.6129,
+   "silent_wrong_rate": 0.0968,
+   "timeout_rate": 0.0323,
+   "p50_ms": 1061.0,
+   "p95_ms": 15645.2
+  },
+  "memory_protocol": {
+   "items": 36,
+   "pass_at_1": 1.0,
+   "flat_baseline_pass_at_1": 0.3333,
+   "instrument_discrimination": 0.8333,
+   "elapsed_ms": 4.679,
+   "judge": "reference_fixpoint (from-scratch semi-naive evaluator)",
+   "source": "canonical/evaluation/meme_protocol_bench_v1.py, re-run 2026-12-10"
+  }
+ },
+ "denominators": {
+  "repair_all_31": "pass@1 0.613 for the hidden engine, 0.065 for the wired path",
+  "repair_valid_26": "5 QuixBugs items pass their first two visible cases unfixed (the bug shows only on later cases); excluding them post hoc gives pass@1 0.731 for the hidden engine. Both denominators are reported."
+ },
+ "model_calls": 0,
+ "parameters_stored": 0,
+ "spend_usd": 0.0
+}
