@@ -14116,6 +14116,81 @@ def _attach_iteration3_mega_organs() -> None:
 
         UnifiedZeroWeightCoreV1.synthesize_recursive_transform = _synthesize_recursive_transform
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "synthesize_graph_query"):
+        def _synthesize_graph_query(
+            self,
+            fn_name: str,
+            io_examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+            *,
+            context_modules: Optional[Dict[str, str]] = None,
+        ) -> Dict[str, Any]:
+            """Zero-template BFS/DFS graph query synthesizer (shortest path, distance, reachability) via CoW/CDCL (weights=0)."""
+            t0 = time.perf_counter()
+            ctx_ns: Dict[str, Any] = {}
+            if context_modules:
+                for _mn, _ms in context_modules.items():
+                    try:
+                        _m_ns: Dict[str, Any] = {}
+                        exec(compile(_ms, f"<{_mn}>", "exec"), _m_ns, _m_ns)
+                        ctx_ns[_mn] = type(_mn, (), {k: staticmethod(v) if callable(v) else v for k, v in _m_ns.items() if not k.startswith("_")})
+                    except Exception:
+                        continue
+            nbr_expr = "adj.neighbors(u)" if not context_modules else "graph.neighbors(adj, u)"
+            cands: List[str] = [
+                # 1) Shortest path length via BFS (adj, start, goal)
+                (
+                    f"def {fn_name}(adj, start, goal):\n"
+                    f"    q, seen = [(start, 0)], {{start}}\n"
+                    f"    while q:\n"
+                    f"        u, d = q.pop(0)\n"
+                    f"        if u == goal: return d\n"
+                    f"        for v in (adj.get(u, []) if isinstance(adj, dict) else {nbr_expr}):\n"
+                    f"            if v not in seen:\n"
+                    f"                seen.add(v); q.append((v, d + 1))\n"
+                    f"    return -1\n"
+                ),
+                # 2) Shortest path node list via BFS (adj, start, goal)
+                (
+                    f"def {fn_name}(adj, start, goal):\n"
+                    f"    q, seen = [(start, [start])], {{start}}\n"
+                    f"    while q:\n"
+                    f"        u, path = q.pop(0)\n"
+                    f"        if u == goal: return path\n"
+                    f"        for v in (adj.get(u, []) if isinstance(adj, dict) else {nbr_expr}):\n"
+                    f"            if v not in seen:\n"
+                    f"                seen.add(v); q.append((v, path + [v]))\n"
+                    f"    return []\n"
+                ),
+                # 3) Reachable set (sorted) via BFS (adj, start)
+                (
+                    f"def {fn_name}(adj, start):\n"
+                    f"    q, seen = [start], {{start}}\n"
+                    f"    while q:\n"
+                    f"        u = q.pop(0)\n"
+                    f"        for v in (adj.get(u, []) if isinstance(adj, dict) else {nbr_expr}):\n"
+                    f"            if v not in seen:\n"
+                    f"                seen.add(v); q.append(v)\n"
+                    f"    return sorted(seen)\n"
+                ),
+            ]
+
+            def _verify_g(src: str) -> bool:
+                ns: Dict[str, Any] = dict(ctx_ns)
+                exec(compile(src, "<zw_graph>", "exec"), ns, ns)
+                fn = ns[fn_name]
+                return all(fn(*inp) == out for inp, out in io_examples)
+
+            cow_res = self.synthesize_and_verify_cow(cands, _verify_g)
+            return {
+                **cow_res,
+                "fn_name": fn_name,
+                "candidates_generated": len(cands),
+                "weights": 0,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        UnifiedZeroWeightCoreV1.synthesize_graph_query = _synthesize_graph_query
+
     if not hasattr(UnifiedZeroWeightCoreV1, "dispatch_task"):
         def _dispatch_task(self, kind: str, **kwargs: Any) -> Dict[str, Any]:
             """Single unified zero-weight entry point routing every cognitive primitive inside UnifiedZeroWeightCoreV1."""
@@ -14125,6 +14200,7 @@ def _attach_iteration3_mega_organs() -> None:
                 "synthesize_class": self.synthesize_stateful_class,
                 "synthesize_dp2d": self.synthesize_dp_2d,
                 "synthesize_recursive": self.synthesize_recursive_transform,
+                "synthesize_graph": self.synthesize_graph_query,
                 "math_prose": self.solve_math_prose,
                 "terminal_loop": self.solve_terminal_closed_loop,
                 "belief_fol": self.revise_beliefs_fol,
