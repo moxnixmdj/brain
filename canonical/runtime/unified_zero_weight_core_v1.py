@@ -13197,8 +13197,10 @@ def _attach_iteration3_mega_organs() -> None:
                 terms,
                 rounds=rounds,
                 min_occurrences=min_occurrences,
+                max_spine_rounds=320,
                 apply_top_dag=True,
-                top_dag_rounds=top_dag_rounds,
+                top_dag_rounds=max(top_dag_rounds, 24),
+                top_dag_max_per_round=64,
                 mdl_gated=mdl_gated,
             )
             lib = self.__dict__.setdefault("_learned_macro_library", {})
