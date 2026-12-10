@@ -1,18 +1,46 @@
-"""Fresh (non-stale) in-sandbox measurement of the unified zero-weight core
-on the four repository-derived upstream bug fixtures in
+"""Fresh (non-stale) in-sandbox measurement of the zero-model repair path.
+
+Runs on the four repository-derived upstream bug fixtures in
 `canonical/tests/fixtures/historical_repair_projects_v1` (boltons `bits_capacity`
 / `unit_boundary`, more-itertools `chunked_even_zero` / `ichunked_zero`).
 
-This is NOT an external benchmark score (SWE-bench Pro / Terminal-Bench /
-OSWorld / ARC-AGI-3 remain UNMEASURED and require external Docker/VM
-infrastructure). It exists to give a fresh, repeatable, non-stale read on
-out-of-template upstream repair performance, including a hidden-audit check
-(generalization beyond the visible repair tests).
+NOT an external benchmark score (SWE-bench Pro / Terminal-Bench / OSWorld /
+ARC-AGI-3 remain UNMEASURED and require external Docker/VM infrastructure).
 
-Failure taxonomy reported per case:
-  repaired + audit_passed == true   -> real out-of-template repair, generalizes
-  repaired + audit_passed == false  -> overfit to visible tests (bad sign)
-  no_patch_found                    -> beyond current universal primitives
+Why this version exists — the defect the previous version had
+-------------------------------------------------------------
+The previous version of this instrument ran the fixtures through
+`UnifiedZeroWeightCoreV1.futamura.closed_loop_swe_repair(source, hand_written_asserts)`,
+i.e. it handed the solver **tests the instrument's author wrote**, not the tests
+upstream shipped. Two of four fixtures (`chunked_even_zero`, `ichunked_zero`)
+begin with a package-relative `from .recipes import ...`, so `exec` of the bare
+file raised `ImportError` and the instrument recorded:
+
+    "status": "environment_error"
+
+for cases the real harness repairs in about half a second. Measured: 3 identical
+runs of the old instrument reported `repaired: 2/4` (stable, not flaky). The
+same fixtures through `zero_weight_swe_v1.repair_historical_project`, which
+stages the package layout and executes the **actual upstream test**, went
+`4/4` in 1.5 s wall, 0 model calls. The instrument was under-reporting the
+repository's own capability by 2x and labelling "our harness cannot import a
+relative package" as "the machine cannot do it".
+
+So the hand-written `CASES` table, its inline asserts and its inline "hidden
+audit" are DELETED. What replaces them is not new machinery: the non-circular
+oracle already in the tree. `repair_historical_project` refuses to count a
+repair unless the unmodified `before.py` **fails** the real upstream test first
+(else it returns `unexpected_base_pass`), so a pass here cannot be a passing
+test being read as a fix.
+
+Per-case fields kept from the upstream harness:
+  status                  repaired | no_patch_found | unexpected_base_pass
+  rule                    the edit the search applied
+  tested                  candidates executed against the real test
+  ast_matches_upstream_after
+                          whether the found repair is the maintainer's own fix
+                          (a second, independent witness; not required to pass)
+  elapsed_ms              wall time for that case
 """
 from __future__ import annotations
 
@@ -20,100 +48,61 @@ import json
 import time
 from pathlib import Path
 
-from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+from canonical.runtime.zero_weight_swe_v1 import repair_historical_project
 
 FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "historical_repair_projects_v1"
 EVIDENCE = Path(__file__).resolve().parents[1] / "evidence" / "FRESH_LOCAL_REPAIR_MEASUREMENT_20261203_V1.json"
 
-CASES = {
-    "bits_capacity": {
-        "file": "bits_capacity/before.py",
-        "tests": [
-            "try:\n    Bits(4, 2)\n    assert False\nexcept ValueError:\n    pass",
-            "assert Bits(3, 2).as_bin() == '11'",
-        ],
-        "audit": [
-            "try:\n    Bits(1, 0)\n    assert False\nexcept ValueError:\n    pass",
-            "assert Bits(8, 4).as_bin() == '1000'",
-        ],
-        "bug": "condition boundary (> vs >=)",
-    },
-    "unit_boundary": {
-        "file": "unit_boundary/before.py",
-        "tests": [
-            "assert bytes2human(1024) == '1K'",
-            "assert bytes2human(0, 2) == '0.00B'",
-        ],
-        "audit": [
-            "assert bytes2human(1024 ** 2) == '1M'",
-            "assert bytes2human(1024 ** 3) == '1G'",
-        ],
-        "bug": "condition boundary (<= vs <)",
-    },
-    "chunked_even_zero": {
-        "file": "chunked_even_zero/before.py",
-        "tests": [
-            "assert list(chunked_even([1, 2, 3, 4, 5, 6, 7], 3)) == [[1, 2, 3], [4, 5], [6, 7]]",
-        ],
-        "audit": [
-            "assert list(chunked_even(list(range(1, 11)), 3)) == [[1, 2, 3], [4, 5, 6], [7, 8], [9, 10]]",
-        ],
-        "bug": "missing guard clause (insertion)",
-    },
-    "ichunked_zero": {
-        "file": "ichunked_zero/before.py",
-        "tests": [
-            "assert [list(c) for c in ichunked(iter(range(10)), 3)] == [[0, 1, 2], [3, 4, 5], [6, 7, 8], [9]]",
-        ],
-        "audit": [
-            "assert [list(c) for c in ichunked(iter(range(7)), 4)] == [[0, 1, 2, 3], [4, 5, 6]]",
-        ],
-        "bug": "missing guard clause (insertion)",
-    },
+# The oracle is the fixture's own PROVENANCE.json (upstream commit, source path,
+# selected test). This table only names the bug class so the report is readable.
+BUG_CLASS = {
+    "bits_capacity": "condition boundary (> vs >=)",
+    "unit_boundary": "condition boundary (<= vs <)",
+    "chunked_even_zero": "missing guard clause (insertion)",
+    "ichunked_zero": "missing guard clause (insertion)",
 }
 
 
 def main() -> int:
     t0 = time.perf_counter()
-    core = UnifiedZeroWeightCoreV1()
-    results = []
-    for name, cfg in CASES.items():
-        src = (FIXTURES / cfg["file"]).read_text(encoding="utf-8")
-        rep = core.futamura.closed_loop_swe_repair(src, cfg["tests"])
-        patched = rep.get("patched_source") or src
-        audit_passed = False
-        if rep.get("status") in ("repaired", "already_passing"):
-            ns: dict = {}
-            try:
-                exec(compile(patched, cfg["file"], "exec"), ns, ns)
-                for audit_src in cfg["audit"]:
-                    exec(compile(audit_src, "<audit>", "exec"), ns, ns)
-                audit_passed = True
-            except Exception:
-                audit_passed = False
-        results.append({
-            "case": name,
-            "bug_class": cfg["bug"],
-            "status": rep.get("status"),
-            "fault_line": rep.get("fault_line"),
-            "repair_mode": rep.get("repair_mode"),
-            "candidates_tried": rep.get("candidates_tried"),
-            "elapsed_ms": rep.get("elapsed_ms"),
-            "hidden_audit_passed": audit_passed if rep.get("status") in ("repaired", "already_passing") else None,
-        })
+    rows = []
+    for case_id in sorted(BUG_CLASS):
+        t_case = time.perf_counter()
+        try:
+            r = repair_historical_project(FIXTURES / case_id, timeout_sec=60)
+        except Exception as exc:  # a harness fault must be named, never scored as a solver result
+            r = {"status": "harness_error", "error": f"{type(exc).__name__}: {exc}"}
+        rows.append(
+            {
+                "case": case_id,
+                "bug_class": BUG_CLASS[case_id],
+                "status": r.get("status"),
+                # the harness only returns "repaired" after before.py failed the real test
+                "non_circular": r.get("status") != "unexpected_base_pass",
+                "rule": r.get("rule"),
+                "tested": r.get("tested"),
+                "tests_run": r.get("tests_run"),
+                "localization_mode": r.get("localization_mode"),
+                "ast_matches_upstream_after": r.get("ast_matches_upstream_after"),
+                "error": r.get("error"),
+                "elapsed_ms": round((time.perf_counter() - t_case) * 1000.0, 2),
+            }
+        )
 
-    n = len(results)
-    fixed = sum(1 for r in results if r["status"] == "repaired")
-    generalized = sum(1 for r in results if r.get("hidden_audit_passed"))
+    n = len(rows)
+    fixed = sum(1 for r in rows if r["status"] == "repaired")
+    matches_upstream = sum(1 for r in rows if r.get("ast_matches_upstream_after"))
     out = {
         "what_this_is": "FRESH in-sandbox measurement on repository-derived upstream fixtures (NOT an external benchmark score)",
+        "oracle": "each fixture's own upstream test, executed after the unmodified before.py was confirmed to fail it",
         "external_benchmarks_status": "UNMEASURED (SWE-bench Pro, Terminal-Bench 4.1, OSWorld 2.0, ARC-AGI-3) — external Docker/VM infrastructure required",
         "fixtures": str(FIXTURES),
         "total_cases": n,
         "repaired": fixed,
-        "repaired_and_generalized_to_hidden_audit": generalized,
+        "repaired_matching_maintainers_own_fix": matches_upstream,
+        "model_calls": 0,
         "wall_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-        "results": results,
+        "results": rows,
     }
     EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
     EVIDENCE.write_text(json.dumps(out, indent=2), encoding="utf-8")

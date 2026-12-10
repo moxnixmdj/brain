@@ -2054,10 +2054,44 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
                 }
             )
         best = ranked[0] if ranked else None
+        # What this answer is a claim ABOUT.
+        #
+        # Two different questions were being answered by one number. `coverage` is the share
+        # of the goal's words the model has a surface for at all -- it is evidence that the
+        # model understood the sentence. Whether the *chosen surface* serves those words is a
+        # separate fact, and until now it was never checked: "reconcile two csv files and
+        # report the difference" was answered confidently by `source.candidates.enumerate.stdlib`
+        # at coverage 0.50, "summarise a 200 page legal contract" by
+        # `python.contract.check.crosshair.v1` at 0.40. Both are matches on half a sentence.
+        #
+        # So the answer carries the words the chosen surface does not serve. Confidence
+        # requires an answer to the ask that is also well served -- otherwise the caller
+        # learns which half of a goal was dropped instead of discovering the gap by running a
+        # capability that cannot do it. This is the same defect class as a verdict anchored on
+        # something the judge cannot read; here the anchor was the model's own vocabulary.
+        best_surface_tokens: set[str] = set()
+        if best is not None:
+            # An id is one token (`pdf.extract.text.pypdf`), so the id and its parts are both
+            # part of the surface's vocabulary: `pdf` is served by a surface whose own name is
+            # `pdf.<something>`, and `extract` by one that says `extract`.
+            best_surface_tokens = set(tokenize(best[0])) | set(
+                str(best[0]).casefold().replace("_", " ").replace(".", " ").replace(":", " ").split()
+            )
+        # Match on stems, not on spelling: the goal's `csv` must be served by a surface that
+        # says `csv`, but `report`/`reporting` are one word for this purpose.
+        def _stem(word: str) -> str:
+            return word[:4] if len(word) > 4 else word
+
+        best_stems = {_stem(t) for t in best_surface_tokens}
+        unserved = tuple(
+            sorted(w for w in ask if _stem(w) not in best_stems)
+        )
+        served_fraction = round(1.0 - (len(unserved) / len(ask)), 6) if ask else 0.0
         confident = bool(
             best
             and best[1] >= self.min_score
             and coverage >= self.min_coverage
+            and served_fraction >= self.min_coverage
         )
         out_route = {
             "schema": SOLUTION_SCHEMA,
@@ -2067,6 +2101,8 @@ class UnifiedModel(_Wave53To54UnifiedCapabilityBusMixin):
             "query_tokens": tokens,
             "matched_token_count": len(matched),
             "coverage": round(coverage, 6),
+            "served_fraction": served_fraction,
+            "unserved_terms": list(unserved),
             "unrunnable_on_this_host": sorted(unrunnable_matched),
             "confident": confident,
             "best": rows[0] if rows else None,

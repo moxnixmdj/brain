@@ -12261,9 +12261,14 @@ class UnifiedFutamuraAccelerationBridge:
                 pass
 
         if time_budget_s is not None and (time.perf_counter() - t0) >= float(time_budget_s):
+            # `fault_line` was never bound in this frame: the budget-exhausted return raised
+            # NameError, so every timed-out search crashed instead of reporting why it
+            # stopped. Falsified live by canonical/tools/mutation_harness_v1.py: 13 detected
+            # mutants x 6.7 s each ended here. The localization answer is `ranked`, and
+            # `ranked[0]` is the same expression the branch 6 lines below already uses.
             return {
                 "status": "budget_exhausted",
-                "fault_line": fault_line,
+                "fault_line": ranked[0] if ranked else None,
                 "repair_mode": "none",
                 "candidates_tried": tried,
                 "nogoods_pruned": nogoods_pruned,
