@@ -2491,10 +2491,27 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
             ochiai_rows = dynamic_ochiai_localize(root, effective_cmd, timeout_s=max(2.0, test_timeout_s * 2.0)) if (use_dynamic_ochiai and not baseline_timed_out) else []
             hot_by_key = {(r["rel_path"], r["fn_name"]): list(r.get("hot_lines") or ()) for r in ochiai_rows}
             # Fast general algebraic phase: relational boundary flips + numeric parameter domain guards via CoW _run_cmd
-            if ochiai_rows and not baseline_timed_out:
+            _fast_targets: List[Tuple[pathlib.Path, str]] = []
+            _seen_ft: Set[Tuple[str, str]] = set()
+            for _tb_m in re.finditer(r'File "([^"]+\.py)", line \d+, in ([A-Za-z_][A-Za-z0-9_]*)', baseline_output or ""):
+                _tbp = pathlib.Path(_tb_m.group(1))
+                _tbf = _tb_m.group(2)
+                try:
+                    _rel = str(_tbp.resolve().relative_to(root.resolve()))
+                except Exception:
+                    continue
+                if not _tbp.name.startswith("test_") and (_rel, _tbf) not in _seen_ft:
+                    _seen_ft.add((_rel, _tbf))
+                    _fast_targets.append((_tbp, _tbf))
+            for _row in ochiai_rows[:6]:
+                _rel = _row["rel_path"]
+                _tbf = _row.get("fn_name") or ""
+                if (_rel, _tbf) not in _seen_ft:
+                    _seen_ft.add((_rel, _tbf))
+                    _fast_targets.append((root / _rel, _tbf))
+            if _fast_targets and not baseline_timed_out:
                 _rel_swaps = {ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Lt: ast.LtE, ast.LtE: ast.Lt}
-                for _row in ochiai_rows[:6]:
-                    _pf = root / _row["rel_path"]
+                for _pf, _fn_name in _fast_targets[:8]:
                     if not _pf.exists() or _pf.name.startswith("test_"):
                         continue
                     _orig = _pf.read_text(encoding="utf-8", errors="replace")
@@ -2502,7 +2519,6 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                         _tree = ast.parse(_orig)
                     except SyntaxError:
                         continue
-                    _fn_name = _row.get("fn_name") or ""
                     _target_fn = None
                     for _node in ast.walk(_tree):
                         if isinstance(_node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _node.name == _fn_name:
