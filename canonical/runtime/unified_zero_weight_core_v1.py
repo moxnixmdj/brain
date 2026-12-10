@@ -13601,6 +13601,33 @@ def _attach_iteration3_mega_organs() -> None:
             from fractions import Fraction as _Frac
             t0 = time.perf_counter()
             s = (text or "").strip()
+            # 0) Exact combinatorics & number theory: C(n,k) / n choose k / P(n,k) / gcd / lcm / factor(n)
+            m_comb = _re.search(r'(?:C\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)|(\d+)\s+choose\s+(\d+))', s, flags=_re.IGNORECASE)
+            if m_comb:
+                cn = int(m_comb.group(1) or m_comb.group(3))
+                ck = int(m_comb.group(2) or m_comb.group(4))
+                return {"solved": True, "kind": "combinatorics_comb", "answer": _math.comb(cn, ck), "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+            m_perm = _re.search(r'P\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)', s)
+            if m_perm:
+                return {"solved": True, "kind": "combinatorics_perm", "answer": _math.perm(int(m_perm.group(1)), int(m_perm.group(2))), "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+            m_gl = _re.search(r'\b(gcd|lcm)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)', s, flags=_re.IGNORECASE)
+            if m_gl:
+                op_gl, a_gl, b_gl = m_gl.group(1).lower(), int(m_gl.group(2)), int(m_gl.group(3))
+                ans_gl = _math.gcd(a_gl, b_gl) if op_gl == "gcd" else _math.lcm(a_gl, b_gl)
+                return {"solved": True, "kind": f"number_theory_{op_gl}", "answer": ans_gl, "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+            m_fac = _re.search(r'\bfactor(?:ize)?\s+(\d+)\b', s, flags=_re.IGNORECASE)
+            if m_fac:
+                fn_v = int(m_fac.group(1))
+                facs: List[int] = []
+                d = 2
+                while d * d <= fn_v:
+                    while fn_v % d == 0:
+                        facs.append(d)
+                        fn_v //= d
+                    d += 1 if d == 2 else 2
+                if fn_v > 1:
+                    facs.append(fn_v)
+                return {"solved": True, "kind": "prime_factorization", "answer": facs, "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
             # 0a) Symbolic polynomial differentiation: "differentiate 3x^4 - 5x^2 + 2x - 7" or "d/dx(...)"
             if _re.search(r'\b(?:differentiate|derivative|d/d[a-z])\b', s, flags=_re.IGNORECASE):
                 m_var = _re.search(r'd/d([a-z])', s, flags=_re.IGNORECASE)
