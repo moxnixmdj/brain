@@ -2505,10 +2505,24 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                     _seen_ft.add((_rel, _tbf))
                     _fast_targets.append((_tbp, _tbf))
                 elif _tbp.name.startswith("test_") and _tbp.exists():
-                    # General failing-test-line callee localization (catches silent non-raise bugs like Class.__init__)
-                    _tlines = _tbp.read_text(encoding="utf-8", errors="replace").splitlines()
-                    _snip = "\n".join(_tlines[max(0, _tbln - 4):min(len(_tlines), _tbln + 1)])
-                    _callees = set(re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\(', _snip))
+                    # General failing-test-function callee localization (catches silent non-raise bugs like Class.__init__)
+                    _tsrc = _tbp.read_text(encoding="utf-8", errors="replace")
+                    _callees: Set[str] = set()
+                    try:
+                        _ttr = ast.parse(_tsrc)
+                        for _tn in ast.walk(_ttr):
+                            if isinstance(_tn, (ast.FunctionDef, ast.AsyncFunctionDef)) and _tn.name == _tbf:
+                                for _call in ast.walk(_tn):
+                                    if isinstance(_call, ast.Call):
+                                        if isinstance(_call.func, ast.Name):
+                                            _callees.add(_call.func.id)
+                                        elif isinstance(_call.func, ast.Attribute):
+                                            _callees.add(_call.func.attr)
+                                break
+                    except SyntaxError:
+                        _tlines = _tsrc.splitlines()
+                        _snip = "\n".join(_tlines[max(0, _tbln - 12):min(len(_tlines), _tbln + 2)])
+                        _callees = set(re.findall(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\(', _snip))
                     for _pf2 in prod_py:
                         try:
                             _tr2 = ast.parse(_pf2.read_text(encoding="utf-8", errors="replace"))
