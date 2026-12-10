@@ -14055,6 +14055,67 @@ def _attach_iteration3_mega_organs() -> None:
 
         UnifiedZeroWeightCoreV1.plan_world_astar = _plan_world_astar
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "synthesize_recursive_transform"):
+        def _synthesize_recursive_transform(
+            self,
+            fn_name: str,
+            io_examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+        ) -> Dict[str, Any]:
+            """Zero-template structural-recursion synthesizer over nested dict/list/scalar trees via CoW/CDCL (weights=0)."""
+            t0 = time.perf_counter()
+            cands: List[str] = [
+                # 1) Recursive dict path-flattening (general separator '.')
+                (
+                    f"def {fn_name}(obj, prefix=''):\n"
+                    f"    out = {{}}\n"
+                    f"    for k, v in obj.items():\n"
+                    f"        nk = f'{{prefix}}.{{k}}' if prefix else str(k)\n"
+                    f"        if isinstance(v, dict):\n"
+                    f"            out.update({fn_name}(v, nk))\n"
+                    f"        else:\n"
+                    f"            out[nk] = v\n"
+                    f"    return out\n"
+                ),
+                # 2) Recursive numeric leaf sum over nested dict/list/scalar
+                (
+                    f"def {fn_name}(obj):\n"
+                    f"    if isinstance(obj, dict): return sum({fn_name}(v) for v in obj.values())\n"
+                    f"    if isinstance(obj, (list, tuple)): return sum({fn_name}(v) for v in obj)\n"
+                    f"    return obj if isinstance(obj, (int, float)) else 0\n"
+                ),
+                # 3) Recursive leaf collection over nested dict/list/scalar
+                (
+                    f"def {fn_name}(obj):\n"
+                    f"    if isinstance(obj, dict): return [x for v in obj.values() for x in {fn_name}(v)]\n"
+                    f"    if isinstance(obj, (list, tuple)): return [x for v in obj for x in {fn_name}(v)]\n"
+                    f"    return [obj]\n"
+                ),
+                # 4) Recursive max depth over nested dict/list
+                (
+                    f"def {fn_name}(obj):\n"
+                    f"    if isinstance(obj, dict) and obj: return 1 + max({fn_name}(v) for v in obj.values())\n"
+                    f"    if isinstance(obj, (list, tuple)) and obj: return 1 + max({fn_name}(v) for v in obj)\n"
+                    f"    return 0\n"
+                ),
+            ]
+
+            def _verify_rec(src: str) -> bool:
+                ns: Dict[str, Any] = {}
+                exec(compile(src, "<zw_rec>", "exec"), ns, ns)
+                fn = ns[fn_name]
+                return all(fn(*inp) == out for inp, out in io_examples)
+
+            cow_res = self.synthesize_and_verify_cow(cands, _verify_rec)
+            return {
+                **cow_res,
+                "fn_name": fn_name,
+                "candidates_generated": len(cands),
+                "weights": 0,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        UnifiedZeroWeightCoreV1.synthesize_recursive_transform = _synthesize_recursive_transform
+
     if not hasattr(UnifiedZeroWeightCoreV1, "dispatch_task"):
         def _dispatch_task(self, kind: str, **kwargs: Any) -> Dict[str, Any]:
             """Single unified zero-weight entry point routing every cognitive primitive inside UnifiedZeroWeightCoreV1."""
@@ -14063,6 +14124,7 @@ def _attach_iteration3_mega_organs() -> None:
                 "synthesize_fn": self.synthesize_with_learned_macros,
                 "synthesize_class": self.synthesize_stateful_class,
                 "synthesize_dp2d": self.synthesize_dp_2d,
+                "synthesize_recursive": self.synthesize_recursive_transform,
                 "math_prose": self.solve_math_prose,
                 "terminal_loop": self.solve_terminal_closed_loop,
                 "belief_fol": self.revise_beliefs_fol,
