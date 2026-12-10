@@ -13443,6 +13443,31 @@ def _attach_iteration3_mega_organs() -> None:
 
         UnifiedZeroWeightCoreV1.synthesize_with_learned_macros = _synthesize_with_learned_macros
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "ground_prose_jit"):
+        def _ground_prose_jit(self, text: str, *, py_paths: Sequence[str] | None = None) -> Dict[str, Any]:
+            """Gap #2: Automatic JIT refusal-to-operator semantic grounding for arbitrary prose."""
+            import re as _re
+            route = self.unified_model.route(text)
+            tokens = [t for t in _re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", text) if t.lower() not in {"the", "and", "for", "with", "that", "this", "from", "into", "when", "then"}]
+            grounded_ops: List[Dict[str, Any]] = []
+            learned_new = 0
+            for tok in dict.fromkeys(tokens[:12]):
+                entry = self.jit_acquire_lexicon(tok, py_paths=py_paths)
+                if entry.get("grounded"):
+                    grounded_ops.append(entry)
+                    if not entry.get("cache_hit"):
+                        learned_new += 1
+            return {
+                "text": text,
+                "route_status": route.get("status") if isinstance(route, dict) else str(route),
+                "grounded_operators": len(grounded_ops),
+                "learned_on_fly": learned_new,
+                "operators": [g["term"] for g in grounded_ops],
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.ground_prose_jit = _ground_prose_jit
+
 
 _attach_iteration3_mega_organs()
 
