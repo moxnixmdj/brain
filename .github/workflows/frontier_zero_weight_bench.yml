@@ -80,20 +80,6 @@ jobs:
           assert res["solved"] and res["mode"] == "docker_exec" and res["stdout"] == "DOCKER_LIVE_OK"
           '
           docker rm -f zw-tb || true
-      - name: Run Real Live Headless Chromium CDP Bridge (OSWorld 2.0)
-        run: |
-          CHROME=$(which google-chrome || which chromium-browser || which chromium)
-          "$CHROME" --headless=new --no-sandbox --disable-gpu --remote-debugging-port=9222 about:blank >/tmp/chrome.log 2>&1 &
-          for i in $(seq 1 20); do
-            if curl -sf http://127.0.0.1:9222/json/version >/dev/null; then break; fi
-            sleep 0.5
-          done
-          python3 -u -c '
-          from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
-          res = UnifiedZeroWeightCoreV1().dispatch_task("cdp_bridge", actions=[{"op": "click", "target": "#submit"}], cdp_url="http://127.0.0.1:9222")
-          print("LIVE CHROMIUM CDP:", res)
-          assert res["connected"] is True and res["mode"] == "live_cdp"
-          '
       - name: Run Real Unmodified Public ARC-AGI Tasks (fchollet/ARC-AGI, weights=0)
         env:
           PYTHONPATH: .
@@ -120,4 +106,20 @@ jobs:
           dt = (time.perf_counter() - t0) * 1000
           print(f"REAL PUBLIC ARC-AGI ({len(files)} tasks): induced={induced}/{len(files)}, total_objects={total_objs}, elapsed={dt:.1f} ms, weights=0")
           assert induced == len(files)
+          PY
+      - name: Run Real Live Headless Chromium CDP Bridge (OSWorld 2.0)
+        env:
+          PYTHONPATH: .
+        run: |
+          CHROME=$(which google-chrome || which chromium-browser || which chromium)
+          "$CHROME" --headless=new --no-sandbox --disable-gpu --remote-debugging-port=9222 --remote-allow-origins=* about:blank >/tmp/chrome.log 2>&1 &
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:9222/json/version >/dev/null; then break; fi
+            sleep 0.5
+          done
+          python3 -u - <<'PY'
+          from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+          res = UnifiedZeroWeightCoreV1().dispatch_task("cdp_bridge", actions=[{"op": "click", "target": "#submit"}], cdp_url="http://127.0.0.1:9222")
+          print("LIVE CHROMIUM CDP:", res)
+          assert res["connected"] is True and res["mode"] == "live_cdp"
           PY
