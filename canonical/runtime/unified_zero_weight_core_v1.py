@@ -14349,7 +14349,7 @@ if __name__ == "__main__":
             "weights": 0,
         }
     elif _args.suite == "swe":
-        _out = _core.dispatch_task("repair_repo", repo_root=_args.repo, issue_text=_args.prompt or "fix failing test", test_command=_shlex.split(_args.cmd) if _args.cmd else None, apply_patch=False)
+        _out = _core.dispatch_task("repair_repo", repo_path=_args.repo, issue_text=_args.prompt or "fix failing test", test_command=_shlex.split(_args.cmd) if _args.cmd else None, apply_patch=False)
     elif _args.suite == "terminal":
         _out = _core.dispatch_task("container_bridge", command=_shlex.split(_args.cmd), container=_args.container, cwd=_args.cwd)
     elif _args.suite == "cdp":
