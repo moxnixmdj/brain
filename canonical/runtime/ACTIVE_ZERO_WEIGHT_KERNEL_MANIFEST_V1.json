@@ -158,7 +158,12 @@
     "canonical/runtime/residual_witness_backend_router_v1.py",
     "canonical/runtime/raw_task_acceptance_residual_localizer_v1.py",
     "canonical/runtime/benchmark_witness_elimination_compiler_v4.py",
-    "canonical/runtime/temporal_proof_transport_v1.py"
+    "canonical/runtime/temporal_proof_transport_v1.py",
+    "canonical/runtime/brain_unified_model_v1.py",
+    "canonical/swe_kernel/egraph_and_deductive_synthesizer_v1.py",
+    "canonical/swe_kernel/first_principles_mental_cegis_v1.py",
+    "canonical/swe_kernel/reverse_tomography_algebra_v1.py",
+    "canonical/swe_kernel/canonical_memory_crystallizer_v1.py"
   ],
   "legacy_quarantine_note": {
     "non_test_py_files_total_observed": 3491,
