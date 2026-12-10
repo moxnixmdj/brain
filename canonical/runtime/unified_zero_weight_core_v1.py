@@ -13907,6 +13907,107 @@ def _attach_iteration3_mega_organs() -> None:
 
         UnifiedZeroWeightCoreV1.induce_parameterized_rule = _induce_parameterized_rule
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "perceive_grid_objects"):
+        def _perceive_grid_objects(
+            self,
+            grid: Sequence[Sequence[Any]],
+            *,
+            background: Any = 0,
+        ) -> Dict[str, Any]:
+            """Zero-weight connected-component object perception on raw 2D grids (ARC-AGI-3 / visual worlds)."""
+            t0 = time.perf_counter()
+            h = len(grid)
+            w = len(grid[0]) if h else 0
+            visited: Set[Tuple[int, int]] = set()
+            objects: List[Dict[str, Any]] = []
+            for r in range(h):
+                for c in range(w):
+                    val = grid[r][c]
+                    if val == background or (r, c) in visited:
+                        continue
+                    q = [(r, c)]
+                    visited.add((r, c))
+                    cells: List[Tuple[int, int]] = []
+                    while q:
+                        cr, cc = q.pop(0)
+                        cells.append((cr, cc))
+                        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            nr, nc = cr + dr, cc + dc
+                            if 0 <= nr < h and 0 <= nc < w and (nr, nc) not in visited and grid[nr][nc] == val:
+                                visited.add((nr, nc))
+                                q.append((nr, nc))
+                    rs = [p[0] for p in cells]
+                    cs = [p[1] for p in cells]
+                    objects.append({
+                        "symbol": val,
+                        "area": len(cells),
+                        "bbox": (min(rs), min(cs), max(rs), max(cs)),
+                        "centroid": (round(sum(rs) / len(cells), 2), round(sum(cs) / len(cells), 2)),
+                        "cells": cells,
+                    })
+            return {
+                "height": h,
+                "width": w,
+                "object_count": len(objects),
+                "objects": objects,
+                "weights": 0,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        UnifiedZeroWeightCoreV1.perceive_grid_objects = _perceive_grid_objects
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "plan_world_astar"):
+        def _plan_world_astar(
+            self,
+            start_state: Any,
+            goal_fn: Callable[[Any], bool],
+            step_fn: Callable[[Any, Any], Any],
+            actions: Sequence[Any],
+            *,
+            heuristic_fn: Optional[Callable[[Any], float]] = None,
+            max_expansions: int = 2048,
+        ) -> Dict[str, Any]:
+            """Zero-weight general k-object relational A* planner over arbitrary hashable world states."""
+            import heapq as _hq
+            t0 = time.perf_counter()
+            h_fn = heuristic_fn or (lambda _s: 0.0)
+            pq: List[Tuple[float, int, int, Any, Tuple[Any, ...]]] = [(h_fn(start_state), 0, 0, start_state, ())]
+            best_g: Dict[Any, int] = {start_state: 0}
+            tie = 0
+            expansions = 0
+            while pq and expansions < max_expansions:
+                _f, g, _t, state, plan = _hq.heappop(pq)
+                if goal_fn(state):
+                    return {
+                        "solved": True,
+                        "plan": list(plan),
+                        "steps": len(plan),
+                        "expansions": expansions,
+                        "weights": 0,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    }
+                if g > best_g.get(state, 10**9):
+                    continue
+                expansions += 1
+                for act in actions:
+                    nxt = step_fn(state, act)
+                    if nxt is None:
+                        continue
+                    ng = g + 1
+                    if ng < best_g.get(nxt, 10**9):
+                        best_g[nxt] = ng
+                        tie += 1
+                        _hq.heappush(pq, (ng + h_fn(nxt), ng, tie, nxt, plan + (act,)))
+            return {
+                "solved": False,
+                "plan": [],
+                "expansions": expansions,
+                "weights": 0,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        UnifiedZeroWeightCoreV1.plan_world_astar = _plan_world_astar
+
 
 _attach_iteration3_mega_organs()
 
