@@ -2396,8 +2396,9 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
         wanted_syms = [a or b for a, b in re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`|\bdef\s+([A-Za-z_][A-Za-z0-9_]*)", instruction) if (a or b)]
         if effective_cmd and py_files:
             baseline_timed_out, baseline_output = False, ""
+            npenv = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(root) + (":" + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else "")}
             try:
-                bp = subprocess.run(effective_cmd, cwd=str(root), capture_output=True, text=True, timeout=min(0.6, test_timeout_s))
+                bp = subprocess.run(effective_cmd, cwd=str(root), env=npenv, capture_output=True, text=True, timeout=max(2.0, test_timeout_s))
                 baseline_output = (bp.stderr or "") + "\n" + (bp.stdout or "")
                 if bp.returncode == 0:
                     return {"repaired": True, "engine": "already_passing", "operator": "noop", "patched_files": {}, "elapsed_ms": ms()}
@@ -2408,7 +2409,6 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                 if sr and sr.get("repaired"):
                     return {**sr, "engine": "cross_file_symbol_resolver", "git_prior_used": git_prior is not None, "reproducer_extracted": extracted_repro_path is not None, "elapsed_ms": ms()}
             pcto = min(0.35, test_timeout_s) if baseline_timed_out else test_timeout_s
-            npenv = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
             def _run_cmd(_fp: pathlib.Path) -> bool:
                 try:
                     return subprocess.run(effective_cmd, cwd=str(root), env=npenv, capture_output=True, text=True, timeout=pcto).returncode == 0
