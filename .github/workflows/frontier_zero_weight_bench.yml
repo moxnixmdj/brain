@@ -23,9 +23,27 @@ jobs:
           python-version: "3.11"
       - name: Run UnifiedZeroWeightCoreV1 Local Suite (weights=0)
         run: python3 -m canonical.runtime.unified_zero_weight_core_v1 --suite local
-      - name: Verify Docker Container Bridge (SWE-Pro / TB-4.1 ready)
+      - name: Run Real Live Docker Container Bridge (SWE-Pro / TB-4.1)
         run: |
-          docker --version
-          python3 -m canonical.runtime.unified_zero_weight_core_v1 --suite terminal --cmd "sh -c 'echo CI_OK'"
-      - name: Verify Chromium CDP Bridge (OSWorld 2.0 ready)
-        run: python3 -m canonical.runtime.unified_zero_weight_core_v1 --suite cdp
+          docker run -d --rm --name zw-tb alpine:3.20 sleep 120
+          python3 -u -c '
+          from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+          res = UnifiedZeroWeightCoreV1().dispatch_task("container_bridge", command=["sh", "-c", "echo DOCKER_LIVE_OK"], container="zw-tb")
+          print("LIVE DOCKER:", res)
+          assert res["solved"] and res["mode"] == "docker_exec" and res["stdout"] == "DOCKER_LIVE_OK"
+          '
+          docker rm -f zw-tb || true
+      - name: Run Real Live Headless Chromium CDP Bridge (OSWorld 2.0)
+        run: |
+          CHROME=$(which google-chrome || which chromium-browser || which chromium)
+          "$CHROME" --headless=new --no-sandbox --disable-gpu --remote-debugging-port=9222 about:blank >/tmp/chrome.log 2>&1 &
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:9222/json/version >/dev/null; then break; fi
+            sleep 0.5
+          done
+          python3 -u -c '
+          from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+          res = UnifiedZeroWeightCoreV1().dispatch_task("cdp_bridge", actions=[{"op": "click", "target": "#submit"}], cdp_url="http://127.0.0.1:9222")
+          print("LIVE CHROMIUM CDP:", res)
+          assert res["connected"] is True and res["mode"] == "live_cdp"
+          '
