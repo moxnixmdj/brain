@@ -89,7 +89,7 @@ jobs:
           import glob, json, time
           from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
           core = UnifiedZeroWeightCoreV1()
-          files = sorted(glob.glob("/tmp/arc-agi/data/training/*.json"))
+          files = sorted(glob.glob("/tmp/arc-agi/data/training/*.json")) + sorted(glob.glob("/tmp/arc-agi/data/evaluation/*.json"))
           t0 = time.perf_counter()
           total_objs = 0
           induced = 0
