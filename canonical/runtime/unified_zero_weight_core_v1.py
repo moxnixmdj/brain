@@ -14314,6 +14314,7 @@ def _attach_iteration3_mega_organs() -> None:
                 "compress_repo": self.compress_and_learn_from_repo,
                 "verify_neighbor_cow": self.verify_patch_with_neighbor_cow,
                 "continual_solve": self.solve_with_continual_flywheel,
+                "solve_arc_grid": self.solve_arc_grid_transform,
             }
             fn = routes.get(kind)
             if fn is None:
@@ -14371,6 +14372,110 @@ def _attach_iteration3_mega_organs() -> None:
                 res["weights"] = 0
             return res
 
+        def _solve_arc_grid_transform(self, train_pairs: Sequence[Tuple[List[List[int]], List[List[int]]]], test_input: List[List[int]]) -> Dict[str, Any]:
+            import time as _tm
+
+            t0 = _tm.perf_counter()
+
+            def _rot90(g: List[List[int]]) -> List[List[int]]:
+                return [list(r) for r in zip(*g[::-1])] if g else []
+
+            def _rot180(g: List[List[int]]) -> List[List[int]]:
+                return [r[::-1] for r in g[::-1]]
+
+            def _rot270(g: List[List[int]]) -> List[List[int]]:
+                return [list(r) for r in zip(*g)][::-1] if g else []
+
+            def _fliph(g: List[List[int]]) -> List[List[int]]:
+                return [r[::-1] for r in g]
+
+            def _flipv(g: List[List[int]]) -> List[List[int]]:
+                return g[::-1]
+
+            def _trans(g: List[List[int]]) -> List[List[int]]:
+                return [list(r) for r in zip(*g)] if g else []
+
+            def _crop_nz(g: List[List[int]]) -> List[List[int]]:
+                pts = [(r, c) for r, row in enumerate(g) for c, v in enumerate(row) if v != 0]
+                if not pts:
+                    return g
+                r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+                c0, c1 = min(c for _, c in pts), max(c for _, c in pts)
+                return [row[c0 : c1 + 1] for row in g[r0 : r1 + 1]]
+
+            def _scale(g: List[List[int]], k: int) -> List[List[int]]:
+                out: List[List[int]] = []
+                for row in g:
+                    srow = [v for v in row for _ in range(k)]
+                    for _ in range(k):
+                        out.append(list(srow))
+                return out
+
+            def _tile(g: List[List[int]], ky: int, kx: int) -> List[List[int]]:
+                return [row * kx for _ in range(ky) for row in g]
+
+            def _apply_cmap(g: List[List[int]], cmap: Dict[int, int]) -> List[List[int]]:
+                return [[cmap.get(v, v) for v in row] for row in g]
+
+            def _infer_cmap(pairs: Sequence[Tuple[List[List[int]], List[List[int]]]]) -> Optional[Dict[int, int]]:
+                cmap: Dict[int, int] = {}
+                for gi, go in pairs:
+                    if len(gi) != len(go) or (gi and len(gi[0]) != len(go[0])):
+                        return None
+                    for r1, r2 in zip(gi, go):
+                        for a, b in zip(r1, r2):
+                            if a in cmap and cmap[a] != b:
+                                return None
+                            cmap[a] = b
+                return cmap
+
+            prims: List[Tuple[str, Any]] = [
+                ("id", lambda g: g),
+                ("rot90", _rot90),
+                ("rot180", _rot180),
+                ("rot270", _rot270),
+                ("fliph", _fliph),
+                ("flipv", _flipv),
+                ("trans", _trans),
+                ("crop_nz", _crop_nz),
+                ("scale2", lambda g: _scale(g, 2)),
+                ("scale3", lambda g: _scale(g, 3)),
+                ("tile2x2", lambda g: _tile(g, 2, 2)),
+                ("tile3x3", lambda g: _tile(g, 3, 3)),
+                ("tile1x2", lambda g: _tile(g, 1, 2)),
+                ("tile2x1", lambda g: _tile(g, 2, 1)),
+            ]
+
+            # Depth-1 + color bijection search
+            for name, fn in prims:
+                try:
+                    mapped = [(fn(gi), go) for gi, go in train_pairs]
+                except Exception:
+                    continue
+                if all(a == b for a, b in mapped):
+                    return {"solved": True, "program": name, "prediction": fn(test_input), "elapsed_ms": round((_tm.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                cm = _infer_cmap(mapped)
+                if cm is not None and all(_apply_cmap(a, cm) == b for a, b in mapped):
+                    return {"solved": True, "program": f"cmap({name})", "prediction": _apply_cmap(fn(test_input), cm), "elapsed_ms": round((_tm.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+
+            # Depth-2 compositional search (fn2(fn1(g))) + optional color bijection
+            for n1, f1 in prims[1:10]:
+                for n2, f2 in prims[1:10]:
+                    if n1 == n2:
+                        continue
+                    try:
+                        mapped = [(f2(f1(gi)), go) for gi, go in train_pairs]
+                    except Exception:
+                        continue
+                    if all(a == b for a, b in mapped):
+                        return {"solved": True, "program": f"{n2}({n1})", "prediction": f2(f1(test_input)), "elapsed_ms": round((_tm.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                    cm = _infer_cmap(mapped)
+                    if cm is not None and all(_apply_cmap(a, cm) == b for a, b in mapped):
+                        return {"solved": True, "program": f"cmap({n2}({n1}))", "prediction": _apply_cmap(f2(f1(test_input)), cm), "elapsed_ms": round((_tm.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+
+            return {"solved": False, "program": None, "prediction": None, "elapsed_ms": round((_tm.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+
+        UnifiedZeroWeightCoreV1.solve_arc_grid_transform = _solve_arc_grid_transform
         UnifiedZeroWeightCoreV1.solve_with_continual_flywheel = _solve_with_continual_flywheel
         UnifiedZeroWeightCoreV1.dispatch_task = _dispatch_task
 
