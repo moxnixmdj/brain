@@ -3695,6 +3695,7 @@ class CausalRepairResult:
     candidates_evaluated: int = 0
     elapsed_ms: float = 0.0
     baseline_failure_excerpt: str = ""
+    admission_refusals: list = field(default_factory=list)
 
 
 def _capture_python_multi_site_frames(

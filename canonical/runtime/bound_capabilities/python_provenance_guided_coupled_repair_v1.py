@@ -55,9 +55,19 @@ def _guided_rows(repo,loc,prov,max_files,max_symbols):
  rows=list(by.values());rows.sort(key=lambda x:(-x["score"],x["rel"]))
  return rows[:max_files]
 
-def _items(rows,tests,per,*,comparison_reserve=0):
- pools={r["path"]:_COUPLED._pool(r,tests,per,comparison_reserve=comparison_reserve) for r in rows}
+def _items(rows,tests,per,*,comparison_reserve=0,expected_consts=()):
+ pools={r["path"]:_COUPLED._pool(r,tests,per,comparison_reserve=comparison_reserve,expected_consts=expected_consts) for r in rows}
  return [(r["path"],e) for r in rows for e in pools[r["path"]]]
+
+def _expected_consts_from_failure(failure_text):
+ # The failing assertions publish the values they wanted; only those literals
+ # steer ranking (actual-side values and call args never do). Lazy import keeps
+ # this module dependency-free when the extractor is unavailable.
+ try:
+  from canonical.swe_kernel.causal_nexus_v1 import extract_value_obligations
+  return tuple({repr(o.expected_value) for o in extract_value_obligations(failure_text or "")})
+ except Exception:
+  return ()
 
 def _pair_space(n):return n*(n-1)//2
 
@@ -138,10 +148,11 @@ def run(args:Mapping[str,Any],root:str|os.PathLike[str]):
  for _row in rows:
   _row["focus"]=sorted(_focus.get(_row["rel"],set()))
  if not rows:raise GuidedRepairError("GUIDANCE_EMPTY")
- all_guided_items=_items(rows,tests,per,comparison_reserve=4)
+ failure_text=_STRICT._text(base)
+ _obl_consts=_expected_consts_from_failure(failure_text)
+ all_guided_items=_items(rows,tests,per,comparison_reserve=4,expected_consts=_obl_consts)
  guided_items=[it for it in all_guided_items if it[1].get("family")!="comparison_reserve"]
  comparison_items=[it for it in all_guided_items if it[1].get("family")=="comparison_reserve"]
- failure_text=_STRICT._text(base)
  control_rows=_COUPLED._localize(repo,src,tests,failure_text,control_files,control_symbols)
  control_items=_items(control_rows,tests,per)
  guidance={

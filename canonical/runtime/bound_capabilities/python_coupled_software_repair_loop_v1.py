@@ -110,7 +110,7 @@ def _edit_node(raw,lines,target,desc,replacer):
  start,end,rb=span
  if raw[start:end]==rb:return None
  return {"start":start,"end":end,"replacement":rb,"mutation":desc}
-def _pool(row,tests,per_file,*,comparison_reserve=0):
+def _pool(row,tests,per_file,*,comparison_reserve=0,expected_consts=()):
  p=row["path"]
  try:
   text=p.read_bytes().decode("utf-8");tree=ast.parse(text,filename=str(p))
@@ -143,6 +143,20 @@ def _pool(row,tests,per_file,*,comparison_reserve=0):
    priority=sym_score+(10000 if focus_near else 0)
   e=renderer.edit(key,desc,replacer)
   if e is not None:
+   # OBLIGATION-DIRECTED RANKING (measured 2026-12-10, blind B1): the failing
+   # assertion publishes the value it wanted (`AssertionError: 4 != 3` names 3).
+   # A bare-literal replacement that IS a transcript-expected value outranks every
+   # static heuristic -- it is the test naming the repair, not a guess. Without
+   # this the `4->3` fix for `scale` sat at legacy index 13 under a per_file=12
+   # cap while operator trivia on the same line consumed slots 0..11, and the
+   # whitebox fallback then shipped a caller-side overfit instead.
+   if expected_consts:
+    try:
+     _rv=ast.literal_eval((e.get("replacement") or b"").decode("utf-8",errors="replace"))
+     if repr(_rv) in expected_consts:
+      priority+=50000
+    except Exception:
+     pass
    e["family"]=desc.get("family") or "legacy"
    if desc.get("ratio"):e["ratio"]=desc["ratio"]
    e["lineno"]=line

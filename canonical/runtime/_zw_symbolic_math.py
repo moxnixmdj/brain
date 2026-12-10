@@ -1068,6 +1068,15 @@ def solve_word_problem(text: str) -> Any:
 
     _raw_toks = [t.strip(".,;:?!()[]{}\"'") for t in tl.split()]
     _raw_toks = [t for t in _raw_toks if t]
+    # Hyphenated compounds ("twenty-six") split into parsable parts; signed numbers (-5)
+    # are preserved whole so a minus can never silently become a plus (blind B20).
+    _split: List[str] = []
+    for _t in _raw_toks:
+        if "-" in _t and not (_t[0] == "-" and _t[1:].replace(".", "", 1).isdigit()):
+            _split.extend(p for p in _t.split("-") if p)
+        else:
+            _split.append(_t)
+    _raw_toks = _split
     # Equation part only (drop trailing "what is ... ?" question tail).
     _q = next((i for i, t in enumerate(_raw_toks) if t in ("what", "find", "compute", "determine") and i > 3), len(_raw_toks))
     _et = _raw_toks[:_q]
@@ -1147,6 +1156,10 @@ def solve_word_problem(text: str) -> Any:
                     _pv_k3 = _parse_cardinal(_lhs, _ui - 2)
                     if _pv_k3 is not None and _pv_k3[1] == _ui - 1:
                         _K = Fraction(_pv_k3[0])
+                    elif (("more" in _lhs or any(w in ("less", "fewer") for w in _lhs))
+                          and "than" in _lhs):
+                        # Implicit unit multiplier: "[N] more/less than a <unk>" is 1 x <unk>.
+                        _K = Fraction(1)
             if _K is not None and _K != 0:
                 _C = Fraction(0)
                 _found_rel = False
