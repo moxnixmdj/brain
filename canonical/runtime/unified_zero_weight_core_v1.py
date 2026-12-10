@@ -14008,6 +14008,31 @@ def _attach_iteration3_mega_organs() -> None:
 
         UnifiedZeroWeightCoreV1.plan_world_astar = _plan_world_astar
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "dispatch_task"):
+        def _dispatch_task(self, kind: str, **kwargs: Any) -> Dict[str, Any]:
+            """Single unified zero-weight entry point routing every cognitive primitive inside UnifiedZeroWeightCoreV1."""
+            routes = {
+                "repair_repo": self.repair_repository_unified,
+                "synthesize_fn": self.synthesize_with_learned_macros,
+                "synthesize_class": self.synthesize_stateful_class,
+                "synthesize_dp2d": self.synthesize_dp_2d,
+                "math_prose": self.solve_math_prose,
+                "terminal_loop": self.solve_terminal_closed_loop,
+                "belief_fol": self.revise_beliefs_fol,
+                "induce_rule": self.induce_parameterized_rule,
+                "perceive_grid": self.perceive_grid_objects,
+                "plan_astar": self.plan_world_astar,
+                "ground_prose": self.ground_prose_jit,
+                "compress_repo": self.compress_and_learn_from_repo,
+                "verify_neighbor_cow": self.verify_patch_with_neighbor_cow,
+            }
+            fn = routes.get(kind)
+            if fn is None:
+                return {"ok": False, "error": f"unknown_kind:{kind}", "available": sorted(routes.keys()), "weights": 0}
+            return fn(**kwargs)
+
+        UnifiedZeroWeightCoreV1.dispatch_task = _dispatch_task
+
 
 _attach_iteration3_mega_organs()
 
