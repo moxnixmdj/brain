@@ -14452,6 +14452,47 @@ def _attach_iteration3_mega_organs() -> None:
                 target = max(counts, key=counts.get) if largest else min(counts, key=counts.get)
                 return [[v if v == target else 0 for v in row] for row in g]
 
+            def _components(g: List[List[int]]) -> List[List[Tuple[int, int, int]]]:
+                if not g:
+                    return []
+                h, w = len(g), len(g[0])
+                seen = [[False] * w for _ in range(h)]
+                comps: List[List[Tuple[int, int, int]]] = []
+                for r in range(h):
+                    for c in range(w):
+                        if g[r][c] != 0 and not seen[r][c]:
+                            col = g[r][c]
+                            q = [(r, c)]
+                            seen[r][c] = True
+                            comp: List[Tuple[int, int, int]] = []
+                            while q:
+                                cr, cc = q.pop()
+                                comp.append((cr, cc, col))
+                                for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                                    nr, nc = cr + dr, cc + dc
+                                    if 0 <= nr < h and 0 <= nc < w and not seen[nr][nc] and g[nr][nc] == col:
+                                        seen[nr][nc] = True
+                                        q.append((nr, nc))
+                            comps.append(comp)
+                return comps
+
+            def _obj_op(g: List[List[int]], largest: bool, crop: bool) -> List[List[int]]:
+                comps = _components(g)
+                if not comps:
+                    return g
+                chosen = max(comps, key=len) if largest else min(comps, key=len)
+                if crop:
+                    r0, r1 = min(r for r, _, _ in chosen), max(r for r, _, _ in chosen)
+                    c0, c1 = min(c for _, c, _ in chosen), max(c for _, c, _ in chosen)
+                    out = [[0] * (c1 - c0 + 1) for _ in range(r1 - r0 + 1)]
+                    for r, c, col in chosen:
+                        out[r - r0][c - c0] = col
+                    return out
+                out = [[0] * len(g[0]) for _ in range(len(g))]
+                for r, c, col in chosen:
+                    out[r][c] = col
+                return out
+
             def _apply_cmap(g: List[List[int]], cmap: Dict[int, int]) -> List[List[int]]:
                 return [[cmap.get(v, v) for v in row] for row in g]
 
@@ -14490,6 +14531,10 @@ def _attach_iteration3_mega_organs() -> None:
                 ("mirror_v_fill", _mirror_v_fill),
                 ("keep_largest_color", lambda g: _keep_freq_color(g, True)),
                 ("keep_smallest_color", lambda g: _keep_freq_color(g, False)),
+                ("crop_largest_obj", lambda g: _obj_op(g, True, True)),
+                ("crop_smallest_obj", lambda g: _obj_op(g, False, True)),
+                ("keep_largest_obj", lambda g: _obj_op(g, True, False)),
+                ("keep_smallest_obj", lambda g: _obj_op(g, False, False)),
             ]
 
             # Depth-1 + color bijection search
