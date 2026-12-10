@@ -14537,6 +14537,20 @@ def _attach_iteration3_mega_organs() -> None:
                 ("keep_smallest_obj", lambda g: _obj_op(g, False, False)),
             ]
 
+            learned_macros = getattr(self, "_arc_learned_macros", None)
+            if learned_macros is None:
+                learned_macros = {}
+                setattr(self, "_arc_learned_macros", learned_macros)
+
+            # Continual instant-learning: try previously discovered compositional macros first
+            for mname, mfn in list(learned_macros.items()):
+                try:
+                    mapped = [(mfn(gi), go) for gi, go in train_pairs]
+                except Exception:
+                    continue
+                if all(a == b for a, b in mapped):
+                    return {"solved": True, "program": mname, "macro_hit": True, "prediction": mfn(test_input), "elapsed_ms": round((_tm.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+
             # Depth-1 + color bijection search
             for name, fn in prims:
                 try:
@@ -14559,7 +14573,9 @@ def _attach_iteration3_mega_organs() -> None:
                     except Exception:
                         continue
                     if all(a == b for a, b in mapped):
-                        return {"solved": True, "program": f"{n2}({n1})", "prediction": f2(f1(test_input)), "elapsed_ms": round((_tm.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                        pname = f"{n2}({n1})"
+                        learned_macros[pname] = (lambda g, _f1=f1, _f2=f2: _f2(_f1(g)))
+                        return {"solved": True, "program": pname, "macro_hit": False, "prediction": f2(f1(test_input)), "elapsed_ms": round((_tm.perf_counter() - t0) * 1000.0, 3), "weights": 0}
                     cm = _infer_cmap(mapped)
                     if cm is not None and all(_apply_cmap(a, cm) == b for a, b in mapped):
                         return {"solved": True, "program": f"cmap({n2}({n1}))", "prediction": _apply_cmap(f2(f1(test_input)), cm), "elapsed_ms": round((_tm.perf_counter() - t0) * 1000.0, 3), "weights": 0}
