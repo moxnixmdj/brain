@@ -13518,6 +13518,78 @@ def _attach_iteration3_mega_organs() -> None:
 
         UnifiedZeroWeightCoreV1.verify_patch_with_neighbor_cow = _verify_patch_with_neighbor_cow
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "synthesize_stateful_class"):
+        def _synthesize_stateful_class(
+            self,
+            class_name: str,
+            method_specs: Dict[str, List[str]],
+            trace: Sequence[Tuple[Any, ...]],
+        ) -> Dict[str, Any]:
+            """Zero-template stateful class synthesizer from algebraic container transitions + CoW/CDCL verification."""
+            t0 = time.perf_counter()
+            # Infer mutator vs query methods from behavioral trace (entries with 3rd element = expected return value)
+            query_methods: Set[str] = set()
+            for step in trace:
+                if len(step) >= 3 and step[2] is not None:
+                    query_methods.add(str(step[0]))
+            mutator_prims_1 = ["self._s.append({a0})", "self._s.insert(0, {a0})"]
+            mutator_prims_0 = ["self._s.pop()", "self._s.pop(0)", "self._s.clear()"]
+            query_prims_0 = [
+                "return self._s[-1]",
+                "return self._s[0]",
+                "return min(self._s)",
+                "return max(self._s)",
+                "return len(self._s)",
+                "return sum(self._s)",
+                "return self._s.pop()",
+                "return self._s.pop(0)",
+            ]
+            # Per-method candidate bodies (pure algebraic container operations, zero named-task templates)
+            per_method_cands: Dict[str, List[str]] = {}
+            for m_name, m_args in method_specs.items():
+                if m_name in query_methods and len(m_args) == 0:
+                    per_method_cands[m_name] = list(query_prims_0)
+                elif len(m_args) == 1:
+                    per_method_cands[m_name] = [p.format(a0=m_args[0]) for p in mutator_prims_1]
+                elif len(m_args) == 0:
+                    per_method_cands[m_name] = list(mutator_prims_0)
+                else:
+                    per_method_cands[m_name] = ["pass"]
+            import itertools as _it
+            m_names = list(method_specs.keys())
+            combos = list(_it.product(*(per_method_cands[m] for m in m_names)))[:256]
+            cands: List[str] = []
+            for combo in combos:
+                lines = [f"class {class_name}:", "    def __init__(self):", "        self._s = []"]
+                for m_name, body in zip(m_names, combo):
+                    sig = ", ".join(["self"] + list(method_specs[m_name]))
+                    lines.append(f"    def {m_name}({sig}):")
+                    lines.append(f"        {body}")
+                cands.append("\n".join(lines) + "\n")
+
+            def _verify_cls(src: str) -> bool:
+                ns: Dict[str, Any] = {}
+                exec(compile(src, "<zw_cls>", "exec"), ns, ns)
+                obj = ns[class_name]()
+                for step in trace:
+                    m_name = str(step[0])
+                    args = tuple(step[1]) if len(step) >= 2 else ()
+                    res = getattr(obj, m_name)(*args)
+                    if len(step) >= 3 and step[2] is not None and res != step[2]:
+                        return False
+                return True
+
+            cow_res = self.synthesize_and_verify_cow(cands, _verify_cls)
+            return {
+                **cow_res,
+                "class_name": class_name,
+                "candidates_generated": len(cands),
+                "weights": 0,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        UnifiedZeroWeightCoreV1.synthesize_stateful_class = _synthesize_stateful_class
+
 
 _attach_iteration3_mega_organs()
 
