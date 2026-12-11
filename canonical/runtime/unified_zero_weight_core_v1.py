@@ -14593,6 +14593,7 @@ _attach_iteration3_mega_organs()
 def _attach_jit_domain_compiler_v1() -> None:
     """Attach zero-weight JIT Domain Compiler & Capability Index methods to UnifiedZeroWeightCoreV1."""
     from canonical.runtime.jit_domain_compiler_v1 import (
+        JITFirstOrderAGMMemory,
         JITRelationalWorldModel,
         compile_a11y_tree_jit,
         compile_cli_help_jit,
@@ -14602,6 +14603,7 @@ def _attach_jit_domain_compiler_v1() -> None:
         jit_compile_and_solve_math_prose,
         jit_expand_repair_context,
         jit_repair_cli_from_refusal,
+        jit_wake_sleep_compound_repos,
         resolve_ui_action_jit,
     )
     from canonical.tools.capability_index_v1 import (
@@ -14626,6 +14628,12 @@ def _attach_jit_domain_compiler_v1() -> None:
 
     def _jit_compile_and_compress_repo(self, repo_dir: Union[str, Path], *, max_files: int = 100, max_functions: int = 40, rounds: int = 3):
         return jit_compile_and_compress_repo(Path(repo_dir), max_files=max_files, max_functions=max_functions, rounds=rounds)
+
+    def _new_jit_first_order_agm_memory(self):
+        return JITFirstOrderAGMMemory()
+
+    def _jit_wake_sleep_compound_repos(self, repo_dirs: Sequence[Union[str, Path]], *, max_functions_per_repo: int = 30, rounds: int = 3):
+        return jit_wake_sleep_compound_repos(repo_dirs, max_functions_per_repo=max_functions_per_repo, rounds=rounds)
 
     def _jit_expand_repair_context(self, repo_dir: Union[str, Path], error_or_demand: str, *, max_files: int = 200, top_k: int = 6):
         return jit_expand_repair_context(Path(repo_dir), error_or_demand, max_files=max_files, top_k=top_k)
@@ -14652,6 +14660,8 @@ def _attach_jit_domain_compiler_v1() -> None:
     UnifiedZeroWeightCoreV1.jit_closed_loop_terminal_execute = _jit_closed_loop_terminal_execute
     UnifiedZeroWeightCoreV1.jit_compile_and_solve_math_prose = _jit_compile_and_solve_math_prose
     UnifiedZeroWeightCoreV1.jit_compile_and_compress_repo = _jit_compile_and_compress_repo
+    UnifiedZeroWeightCoreV1.new_jit_first_order_agm_memory = _new_jit_first_order_agm_memory
+    UnifiedZeroWeightCoreV1.jit_wake_sleep_compound_repos = _jit_wake_sleep_compound_repos
     UnifiedZeroWeightCoreV1.jit_expand_repair_context = _jit_expand_repair_context
     UnifiedZeroWeightCoreV1.jit_compile_a11y_tree = _jit_compile_a11y_tree
     UnifiedZeroWeightCoreV1.jit_resolve_ui_action = _jit_resolve_ui_action

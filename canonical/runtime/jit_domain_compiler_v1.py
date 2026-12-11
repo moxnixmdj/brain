@@ -825,3 +825,147 @@ def jit_compile_and_compress_repo(
         "c99_accelerated": dom.c99_accelerated,
         "weights": 0,
     }
+
+
+# ---------------------------------------------------------------------------
+# Iteration 7: First-Order Universal Quantifier AGM Belief Revision (MEME)
+# ---------------------------------------------------------------------------
+
+
+class JITFirstOrderAGMMemory:
+    """Zero-weight First-Order AGM Belief Revision with universal quantifier propagation.
+
+    Supports ground facts `(entity, rel, val)` and universal constraints:
+      - `forall(group_rel=group_val) -> (rel=val)`
+      - `none(group_rel=group_val)   -> NOT (rel=val)` (retracts all violating ground facts)
+    """
+
+    def __init__(self) -> None:
+        self.facts: set[Tuple[str, str, str]] = set()
+        self.universal_bans: List[Tuple[str, str, str, str]] = []  # (g_rel, g_val, t_rel, t_val)
+        self.universal_entails: List[Tuple[str, str, str, str]] = []  # (g_rel, g_val, t_rel, t_val)
+        self.retracted_log: List[Tuple[str, str, str]] = []
+
+    def assert_fact(self, entity: str, rel: str, val: str) -> bool:
+        e, r, v = entity.strip(), rel.strip().lower(), val.strip()
+        # Check if banned by any active universal quantifier over this entity's groups
+        entity_groups = {(gr, gv) for (ee, gr, gv) in self.facts if ee == e}
+        for g_rel, g_val, t_rel, t_val in self.universal_bans:
+            if (g_rel, g_val) in entity_groups and r == t_rel and v.lower() == t_val.lower():
+                return False
+        self.facts.add((e, r, v))
+        # Propagate universal entailments when entity joins a group
+        for g_rel, g_val, t_rel, t_val in self.universal_entails:
+            if r == g_rel and v.lower() == g_val.lower():
+                self.facts.add((e, t_rel, t_val))
+        # Retract any existing facts if entity just joined a banned group
+        for g_rel, g_val, t_rel, t_val in self.universal_bans:
+            if r == g_rel and v.lower() == g_val.lower():
+                to_drop = [f for f in self.facts if f[0] == e and f[1] == t_rel and f[2].lower() == t_val.lower()]
+                for f in to_drop:
+                    self.facts.discard(f)
+                    self.retracted_log.append(f)
+        return True
+
+    def assert_universal_ban(self, group_rel: str, group_val: str, target_rel: str, target_val: str) -> int:
+        """Retract `(e, target_rel, target_val)` for ALL entities `e` in `(group_rel, group_val)`."""
+        gr, gv, tr, tv = group_rel.strip().lower(), group_val.strip(), target_rel.strip().lower(), target_val.strip()
+        self.universal_bans.append((gr, gv, tr, tv))
+        members = {e for (e, r, v) in self.facts if r == gr and v.lower() == gv.lower()}
+        to_drop = [f for f in self.facts if f[0] in members and f[1] == tr and f[2].lower() == tv.lower()]
+        for f in to_drop:
+            self.facts.discard(f)
+            self.retracted_log.append(f)
+        return len(to_drop)
+
+    def assert_universal_entailment(self, group_rel: str, group_val: str, target_rel: str, target_val: str) -> int:
+        """Assert `(e, target_rel, target_val)` for ALL entities `e` in `(group_rel, group_val)`."""
+        gr, gv, tr, tv = group_rel.strip().lower(), group_val.strip(), target_rel.strip().lower(), target_val.strip()
+        self.universal_entails.append((gr, gv, tr, tv))
+        members = {e for (e, r, v) in self.facts if r == gr and v.lower() == gv.lower()}
+        added = 0
+        for e in members:
+            if (e, tr, tv) not in self.facts:
+                self.facts.add((e, tr, tv))
+                added += 1
+        return added
+
+    def query(self, entity: str, rel: str, val: Optional[str] = None) -> List[str]:
+        r = rel.strip().lower()
+        hits = [v for (e, rr, v) in self.facts if e == entity.strip() and rr == r]
+        if val is not None:
+            return [v for v in hits if v.lower() == val.strip().lower()]
+        return sorted(hits)
+
+    def ingest_english(self, sentence: str) -> Dict[str, object]:
+        """Parse compositional ground & universal English statements into AGM updates."""
+        s = sentence.strip().rstrip(".")
+        m_none = re.match(r"^(?:nobody|no one)\s+(?:on|in)\s+the\s+([A-Za-z0-9_-]+)\s+team\s+([A-Za-z_]+)\s+(.+)$", s, re.I)
+        if m_none:
+            n = self.assert_universal_ban("team", m_none.group(1), m_none.group(2), m_none.group(3))
+            return {"kind": "universal_ban", "retracted": n}
+        m_all = re.match(r"^(?:everyone|everybody)\s+(?:on|in)\s+the\s+([A-Za-z0-9_-]+)\s+team\s+([A-Za-z_]+)\s+(.+)$", s, re.I)
+        if m_all:
+            n = self.assert_universal_entailment("team", m_all.group(1), m_all.group(2), m_all.group(3))
+            return {"kind": "universal_entailment", "added": n}
+        m_team = re.match(r"^([A-Za-z0-9_-]+)\s+is\s+(?:on|in)\s+the\s+([A-Za-z0-9_-]+)\s+team$", s, re.I)
+        if m_team:
+            ok = self.assert_fact(m_team.group(1), "team", m_team.group(2))
+            return {"kind": "ground_fact", "accepted": ok}
+        m_rel = re.match(r"^([A-Za-z0-9_-]+)\s+([A-Za-z_]+)\s+(.+)$", s, re.I)
+        if m_rel:
+            ok = self.assert_fact(m_rel.group(1), m_rel.group(2), m_rel.group(3))
+            return {"kind": "ground_fact", "accepted": ok}
+        return {"kind": "unparsed"}
+
+
+def jit_wake_sleep_compound_repos(
+    repo_dirs: Sequence[Union[str, Path]],
+    *,
+    max_functions_per_repo: int = 30,
+    rounds: int = 3,
+) -> Dict[str, object]:
+    """Wake-sleep cross-repo raw-AST E-Stitch compounding across multiple unseen repos."""
+    from canonical.runtime.unified_zero_weight_core_v1 import (
+        estitch_compress_hierarchical,
+        python_ast_to_term,
+    )
+
+    t0 = time.perf_counter()
+    all_terms = []
+    per_repo_counts: Dict[str, int] = {}
+    for rd in repo_dirs:
+        p = Path(rd)
+        cnt = 0
+        for py in sorted(p.rglob("*.py")):
+            if "__pycache__" in py.parts:
+                continue
+            try:
+                tree = ast.parse(py.read_text(encoding="utf-8", errors="replace"))
+            except SyntaxError:
+                continue
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef):
+                    all_terms.append(python_ast_to_term(node))
+                    cnt += 1
+                    if cnt >= max_functions_per_repo:
+                        break
+            if cnt >= max_functions_per_repo:
+                break
+        per_repo_counts[p.name] = cnt
+
+    comp = (
+        estitch_compress_hierarchical(all_terms, rounds=rounds, max_macros_per_round=16, min_pattern_nodes=4, min_occurrences=2)
+        if all_terms
+        else {"raw_ast_depth_collapse_k": 1.0, "mdl_compression_ratio": 1.0, "total_macros": 0, "roundtrip_verified": True}
+    )
+    return {
+        "repos": per_repo_counts,
+        "total_functions": len(all_terms),
+        "raw_ast_depth_collapse_k": comp.get("raw_ast_depth_collapse_k", 1.0),
+        "mdl_compression_ratio": comp.get("mdl_compression_ratio", 1.0),
+        "total_macros": comp.get("total_macros", 0),
+        "roundtrip_verified": comp.get("roundtrip_verified", False),
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "weights": 0,
+    }
