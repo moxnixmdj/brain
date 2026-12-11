@@ -33037,12 +33037,12 @@
   "bound_capabilities": 153,
   "capabilities": 462,
   "engines": 270,
-  "extended_source_index_modules": 711,
+  "extended_source_index_modules": 712,
   "federated_kernel_engines": 244,
   "harvested_admitted": 0,
-  "harvested_capabilities": 936,
+  "harvested_capabilities": 937,
   "harvested_contract_surfaces": 121,
-  "harvested_program_surfaces": 815,
+  "harvested_program_surfaces": 816,
   "knowledge_documents": 787,
   "promotion_callable": 31,
   "promotion_candidates": 849,
@@ -33051,12 +33051,12 @@
   "routing_tokens": 4116,
   "skills": 18,
   "source_index_entry_points": 767,
-  "source_index_modules": 2827
+  "source_index_modules": 2828
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "cf9a49b531eb06fa8d8bb7f1ffdf55ba4a718ae863c5389b5e47fc32d3f378ab"
+  "value": "3e13d065a98cb28ecf9d21c41311a236aa994ccacdf06dbbd8ea8cc3a44e54af"
  },
  "engines": [
   {
@@ -44617,6 +44617,49 @@
     "run": 1,
     "tools": 1,
     "v1": 1
+   },
+   "tree": "canonical/tools"
+  },
+  {
+   "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
+   "id": "ext_source:canonical/tools/capability_index_v1.py",
+   "imported_by_count": 2,
+   "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/tools/capability_index_v1.py",
+   "sha256": "6eb8ce5e46145de2635afa2ff2659061d64b615528b7846c7d46af8ab33ae61e",
+   "summary": "Fast AST Capability Index over ACTIVE_ZERO_WEIGHT_KERNEL_MANIFEST_V1.",
+   "symbol_count": 5,
+   "symbols": [
+    "CapabilityEntry",
+    "_first_line",
+    "_format_args",
+    "build_capability_index",
+    "query_capabilities"
+   ],
+   "terms": {
+    "active": 1,
+    "args": 1,
+    "ast": 1,
+    "build": 1,
+    "canonical": 1,
+    "capabilities": 1,
+    "capability": 3,
+    "capabilityentry": 1,
+    "fast": 1,
+    "first": 1,
+    "format": 1,
+    "index": 3,
+    "kernel": 1,
+    "line": 1,
+    "manifest": 1,
+    "over": 1,
+    "query": 1,
+    "tools": 1,
+    "v1": 2,
+    "weight": 1,
+    "zero": 1
    },
    "tree": "canonical/tools"
   },
@@ -101198,7 +101241,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "bdf06775508866b57403ab912f5a3f8e015baf8d9db43346bb754db17c8974a0",
+   "sha256": "03a1ea9badc1a2f8f9202fc4e9b929615dcc04b4eb15a50ac364463d22c08ebc",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -101890,7 +101933,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/zero_weight_engines_v2.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "c2fb6e46cce329c96619b29f1795fbda4647ae680ddbacd0cea2b2552c8ece6c",
+   "sha256": "61cae03c05c592c5975bae362295776915572e9c8cf3ef847d066f63af145d9c",
    "summary": "Zero-weight unified Phase 6–9 engines for `UnifiedZeroWeightCoreV1`.",
    "triggers": [
     "zero",
@@ -105283,6 +105326,27 @@
    "triggers": [
     "capability",
     "fabric"
+   ]
+  },
+  {
+   "admission_state": "DISCOVERED_NOT_ADMITTED",
+   "admitted": false,
+   "also_in_source_index": false,
+   "capability": false,
+   "declared_capability_id": null,
+   "declared_inputs": [],
+   "declared_result_fields": [],
+   "entrypoint": "main",
+   "id": "canonical.tools.capability_index_v1.hidden.v1",
+   "invocation": "cli",
+   "kind": "HARVESTED_EXECUTABLE_SURFACE",
+   "path": "canonical/tools/capability_index_v1.py",
+   "route": "canonical/runtime/harvested_capability_runtime_v1.py",
+   "sha256": "6eb8ce5e46145de2635afa2ff2659061d64b615528b7846c7d46af8ab33ae61e",
+   "summary": "Fast AST Capability Index over ACTIVE_ZERO_WEIGHT_KERNEL_MANIFEST_V1.",
+   "triggers": [
+    "capability",
+    "index"
    ]
   },
   {
@@ -176717,10 +176781,10 @@
   "deterministic": true,
   "external_model_calls": 0,
   "generated_from": "REPOSITORY_TREE_AT_COMPILE_TIME",
-  "included_source_count": 2800,
+  "included_source_count": 2801,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "6fb6572813cd379cf1c13f5b3d42f9ca7ef42e21d8a4fb3b3928c137a5557cd9"
+  "source_tree_digest": "15e7d0ae04dc71297c05aa89eefdedb9d9123a3a7615d6d86e05380d7ef9b2b3"
  },
  "research_index": [
   {
@@ -402480,6 +402544,62 @@
    "capability": false,
    "classification": "ORPHAN",
    "executable_entry_point": false,
+   "id": "source:canonical/runtime/jit_domain_compiler_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/jit_domain_compiler_v1.py",
+   "sha256": "3099fdae33b60f2e5933427a89f7534fb3b7ab8b26e9973afeae5a2dd6b0c62e",
+   "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
+   "symbol_count": 16,
+   "symbols": [
+    "CLIOptionProduction",
+    "JITCompiledDomain",
+    "JITRelationalWorldModel",
+    "RepoSymbolProduction",
+    "UIActionProduction",
+    "_extract_grid_objects",
+    "_unparse_safe",
+    "compile_a11y_tree_jit",
+    "compile_cli_help_jit",
+    "compile_repo_jit",
+    "jit_closed_loop_terminal_execute",
+    "jit_compile_and_compress_repo",
+    "jit_compile_and_solve_math_prose",
+    "jit_expand_repair_context",
+    "jit_repair_cli_from_refusal",
+    "resolve_ui_action_jit"
+   ],
+   "terms": {
+    "cli-help-to-grammar": 1,
+    "clioptionproduction": 1,
+    "compilation": 1,
+    "compile_a11y_tree_jit": 1,
+    "compile_cli_help_jit": 1,
+    "compile_repo_jit": 1,
+    "compiler": 2,
+    "domain": 2,
+    "extract_grid_objects": 1,
+    "instant": 1,
+    "jit": 2,
+    "jit_closed_loop_terminal_execute": 1,
+    "jit_compile_and_compress_repo": 1,
+    "jit_compile_and_solve_math_prose": 1,
+    "jit_expand_repair_context": 1,
+    "jit_repair_cli_from_refusal": 1,
+    "jitcompileddomain": 1,
+    "jitrelationalworldmodel": 1,
+    "repo": 1,
+    "reposymbolproduction": 1,
+    "resolve_ui_action_jit": 1,
+    "uiactionproduction": 1,
+    "unparse_safe": 1,
+    "v1": 2
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
    "id": "source:canonical/runtime/jit_knowledge_capability_boundary_falsifier_v1.py",
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
@@ -450295,9 +450415,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "bdf06775508866b57403ab912f5a3f8e015baf8d9db43346bb754db17c8974a0",
+   "sha256": "03a1ea9badc1a2f8f9202fc4e9b929615dcc04b4eb15a50ac364463d22c08ebc",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
-   "symbol_count": 46,
+   "symbol_count": 48,
    "symbols": [
     "BidirectionalSpecLearner",
     "CCGCategory",
@@ -450310,6 +450430,8 @@
     "UnifiedFutamuraAccelerationBridge",
     "UnifiedZeroWeightCoreV1",
     "ZeroWeightCCGParser",
+    "_attach_iteration3_mega_organs",
+    "_attach_jit_domain_compiler_v1",
     "_attach_p56_disjoint_methods",
     "_collapse_flat_sequences",
     "_collect_subterms_single_pass",
@@ -450320,9 +450442,7 @@
     "_match_linear_rec",
     "_match_rec",
     "_match_varlen_tokens",
-    "_pattern_is_linear",
-    "_pattern_req_head_arities",
-    "_rewrite_with_macro"
+    "_pattern_is_linear"
    ],
    "terms": {
     "anti_unify": 1,
@@ -456386,7 +456506,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_engines_v2.py",
-   "sha256": "c2fb6e46cce329c96619b29f1795fbda4647ae680ddbacd0cea2b2552c8ece6c",
+   "sha256": "61cae03c05c592c5975bae362295776915572e9c8cf3ef847d066f63af145d9c",
    "summary": "Zero-weight unified Phase 6–9 engines for `UnifiedZeroWeightCoreV1`.",
    "symbol_count": 105,
    "symbols": [

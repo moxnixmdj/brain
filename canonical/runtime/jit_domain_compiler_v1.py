@@ -1,0 +1,827 @@
+"""JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.
+
+Zero trained weights. Zero task-specific hardcoded templates.
+Turns Instant Learning + JIT Knowledge from a passive cache into an active
+domain compiler built directly on our existing C99-accelerated primitives:
+  - `_zw_accel.ASTInfiniGramPrior` (C99 suffix-array alpha-normalized AST prior)
+  - `_zw_accel.JitRLAdvantageRanker` (closed-form non-parametric advantage ranking)
+  - `unified_zero_weight_core_v1` (raw n-ary AST + strict MDL E-Stitch compression)
+
+Given ANY unseen repository directory or ANY CLI tool's `--help` / usage text:
+  1. Compiles all function/class signatures, typed callables, import edges, and
+     alpha-normalized AST patterns into an in-memory JIT Grammar in milliseconds.
+  2. Compiles CLI flags, options, subcommands, and refusal/error feedback into
+     typed CLI productions + closed-form JitRL action advantages.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+
+from canonical.runtime._zw_accel import (
+    ASTInfiniGramPrior,
+    JitRLAdvantageRanker,
+    alpha_normalize_ast_tokens,
+    get_c_accel,
+)
+
+
+@dataclass(frozen=True)
+class RepoSymbolProduction:
+    """A typed callable/symbol production compiled JIT from an unseen repo."""
+
+    module: str
+    qualname: str
+    kind: str  # "function" | "method" | "class"
+    params: Tuple[str, ...]
+    returns: str
+    docstring: str
+    lineno: int
+
+
+@dataclass(frozen=True)
+class CLIOptionProduction:
+    """A typed CLI flag/option production compiled JIT from `--help` text."""
+
+    command: str
+    flags: Tuple[str, ...]
+    takes_value: bool
+    metavar: str
+    description: str
+
+
+@dataclass
+class JITCompiledDomain:
+    """Executable JIT grammar + C99 AST prior + JitRL advantage ranker."""
+
+    domain_name: str
+    compile_ms: float
+    c99_accelerated: bool
+    files_parsed: int = 0
+    ast_nodes_indexed: int = 0
+    symbols: List[RepoSymbolProduction] = field(default_factory=list)
+    cli_options: List[CLIOptionProduction] = field(default_factory=list)
+    ast_prior: Optional[ASTInfiniGramPrior] = None
+    jitrl: Optional[JitRLAdvantageRanker] = None
+    _symbol_index: Dict[str, List[RepoSymbolProduction]] = field(default_factory=dict)
+
+    def resolve_symbols(self, demand_text: str, top_k: int = 8) -> List[Tuple[float, RepoSymbolProduction]]:
+        """Rank JIT-compiled repo symbols against a natural-language or assertion demand."""
+        tokens = [t for t in re.split(r"[^a-z0-9_]+", demand_text.lower()) if len(t) >= 2]
+        if not tokens:
+            return []
+        scored: List[Tuple[float, RepoSymbolProduction]] = []
+        for sym in self.symbols:
+            q_low = sym.qualname.lower()
+            m_low = sym.module.lower()
+            p_low = " ".join(sym.params).lower()
+            d_low = sym.docstring.lower()
+            score = 0.0
+            for tok in tokens:
+                if tok == q_low or q_low.endswith(f".{tok}"):
+                    score += 8.0
+                elif tok in q_low:
+                    score += 4.0
+                if tok in p_low:
+                    score += 2.0
+                if tok in m_low:
+                    score += 1.5
+                if tok in d_low:
+                    score += 1.0
+            if score > 0.0:
+                scored.append((score, sym))
+        scored.sort(key=lambda x: (-x[0], x[1].module, x[1].qualname))
+        return scored[:top_k]
+
+    def resolve_cli_flags(self, intent_text: str, top_k: int = 5) -> List[Tuple[float, CLIOptionProduction]]:
+        """Rank JIT-compiled CLI flags from `--help` text against an intent or refusal."""
+        tokens = [t for t in re.split(r"[^a-z0-9_-]+", intent_text.lower()) if len(t) >= 2]
+        if not tokens:
+            return []
+        scored: List[Tuple[float, CLIOptionProduction]] = []
+        for opt in self.cli_options:
+            flags_low = " ".join(opt.flags).lower()
+            desc_low = opt.description.lower()
+            mv_low = opt.metavar.lower()
+            score = 0.0
+            for tok in tokens:
+                if tok in flags_low:
+                    score += 5.0
+                if tok in mv_low:
+                    score += 2.5
+                if tok in desc_low:
+                    score += 1.5
+            if score > 0.0:
+                scored.append((score, opt))
+        scored.sort(key=lambda x: (-x[0], x[1].flags))
+        return scored[:top_k]
+
+
+def _unparse_safe(node: Optional[ast.AST]) -> str:
+    if node is None:
+        return "Any"
+    try:
+        return ast.unparse(node)
+    except Exception:
+        return "Any"
+
+
+def compile_repo_jit(
+    repo_dir: Path,
+    max_files: int = 200,
+    domain_name: Optional[str] = None,
+) -> JITCompiledDomain:
+    """Compile any unseen Python repository into a typed JIT grammar + C99 AST prior."""
+    t0 = time.perf_counter()
+    c_ok = get_c_accel() is not None
+    prior = ASTInfiniGramPrior()
+    jitrl = JitRLAdvantageRanker()
+    symbols: List[RepoSymbolProduction] = []
+    sym_idx: Dict[str, List[RepoSymbolProduction]] = {}
+    files_parsed = 0
+    ast_nodes_indexed = 0
+
+    py_files = sorted(
+        p for p in Path(repo_dir).rglob("*.py")
+        if "__pycache__" not in p.parts and not any(part.startswith(".") for part in p.parts)
+    )[:max_files]
+
+    for py_path in py_files:
+        try:
+            src = py_path.read_text(encoding="utf-8", errors="replace")
+            tree = ast.parse(src, filename=str(py_path))
+        except SyntaxError:
+            continue
+        files_parsed += 1
+        rel_mod = str(py_path.relative_to(repo_dir)).replace("/", ".").removesuffix(".py")
+
+        # Feed alpha-normalized AST tokens into C99 suffix-array prior
+        for node in ast.walk(tree):
+            ast_nodes_indexed += 1
+        try:
+            toks = alpha_normalize_ast_tokens(tree)
+            if toks:
+                prior.add_document(toks)
+        except Exception:
+            pass
+
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                params = tuple(a.arg for a in node.args.args)
+                prod = RepoSymbolProduction(
+                    module=rel_mod,
+                    qualname=node.name,
+                    kind="function",
+                    params=params,
+                    returns=_unparse_safe(node.returns),
+                    docstring=(ast.get_docstring(node) or "").splitlines()[0][:160]
+                    if ast.get_docstring(node)
+                    else "",
+                    lineno=node.lineno,
+                )
+                symbols.append(prod)
+                sym_idx.setdefault(node.name, []).append(prod)
+            elif isinstance(node, ast.ClassDef):
+                c_prod = RepoSymbolProduction(
+                    module=rel_mod,
+                    qualname=node.name,
+                    kind="class",
+                    params=(),
+                    returns=node.name,
+                    docstring=(ast.get_docstring(node) or "").splitlines()[0][:160]
+                    if ast.get_docstring(node)
+                    else "",
+                    lineno=node.lineno,
+                )
+                symbols.append(c_prod)
+                sym_idx.setdefault(node.name, []).append(c_prod)
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        params = tuple(a.arg for a in item.args.args)
+                        m_prod = RepoSymbolProduction(
+                            module=rel_mod,
+                            qualname=f"{node.name}.{item.name}",
+                            kind="method",
+                            params=params,
+                            returns=_unparse_safe(item.returns),
+                            docstring=(ast.get_docstring(item) or "").splitlines()[0][:160]
+                            if ast.get_docstring(item)
+                            else "",
+                            lineno=item.lineno,
+                        )
+                        symbols.append(m_prod)
+                        sym_idx.setdefault(item.name, []).append(m_prod)
+
+    try:
+        prior.build()
+    except Exception:
+        pass
+
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return JITCompiledDomain(
+        domain_name=domain_name or Path(repo_dir).name,
+        compile_ms=elapsed_ms,
+        c99_accelerated=c_ok,
+        files_parsed=files_parsed,
+        ast_nodes_indexed=ast_nodes_indexed,
+        symbols=symbols,
+        ast_prior=prior,
+        jitrl=jitrl,
+        _symbol_index=sym_idx,
+    )
+
+
+_CLI_OPT_RE = re.compile(
+    r"^\s+((?:-[A-Za-z0-9]|--[A-Za-z0-9][A-Za-z0-9_-]*)(?:[,\s]+(?:-[A-Za-z0-9]|--[A-Za-z0-9][A-Za-z0-9_-]*))*)"
+    r"(?:[=\s]+([A-Z0-9_<>|-]+))?"
+    r"\s{2,}(.+)$"
+)
+
+
+def compile_cli_help_jit(command: str, help_text: str) -> JITCompiledDomain:
+    """Compile any unseen CLI tool's `--help` output into typed option productions."""
+    t0 = time.perf_counter()
+    options: List[CLIOptionProduction] = []
+    for line in help_text.splitlines():
+        m = _CLI_OPT_RE.match(line)
+        if not m:
+            continue
+        raw_flags, metavar, desc = m.group(1), m.group(2) or "", m.group(3).strip()
+        flags = tuple(f.strip().rstrip(",") for f in re.split(r"[,\s]+", raw_flags) if f.startswith("-"))
+        if not flags:
+            continue
+        options.append(
+            CLIOptionProduction(
+                command=command,
+                flags=flags,
+                takes_value=bool(metavar),
+                metavar=metavar,
+                description=desc[:200],
+            )
+        )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return JITCompiledDomain(
+        domain_name=f"cli:{command}",
+        compile_ms=elapsed_ms,
+        c99_accelerated=get_c_accel() is not None,
+        cli_options=options,
+        jitrl=JitRLAdvantageRanker(),
+    )
+
+
+_BAD_FLAG_RE = re.compile(r"(?:unrecognized|invalid|illegal|unknown)\s+option\s+['`\"]?(--?[A-Za-z0-9_-]+)['`\"]?", re.I)
+
+
+def jit_repair_cli_from_refusal(
+    command: str,
+    args: Sequence[str],
+    stderr_text: str,
+    intent_text: str = "",
+    *,
+    help_text: Optional[str] = None,
+) -> Dict[str, object]:
+    """Compile `<command> --help` JIT on refusal and propose a repaired CLI invocation."""
+    import subprocess
+
+    t0 = time.perf_counter()
+    if help_text is None:
+        proc = subprocess.run([command, "--help"], capture_output=True, text=True, check=False)
+        help_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    dom = compile_cli_help_jit(command, help_text)
+
+    bad_match = _BAD_FLAG_RE.search(stderr_text or "")
+    bad_flag = bad_match.group(1) if bad_match else None
+    query = " ".join(x for x in [intent_text, (bad_flag or "").lstrip("-").replace("-", " "), stderr_text] if x)
+    hits = dom.resolve_cli_flags(query, top_k=3)
+
+    repaired_args = list(args)
+    replacement_flag = None
+    if hits:
+        replacement_flag = hits[0][1].flags[-1]
+        if bad_flag and bad_flag in repaired_args:
+            repaired_args[repaired_args.index(bad_flag)] = replacement_flag
+        elif replacement_flag not in repaired_args:
+            repaired_args.insert(0, replacement_flag)
+
+    return {
+        "command": command,
+        "bad_flag": bad_flag,
+        "replacement_flag": replacement_flag,
+        "repaired_argv": [command, *repaired_args],
+        "options_compiled": len(dom.cli_options),
+        "candidates": [
+            {"score": round(sc, 2), "flags": list(opt.flags), "desc": opt.description}
+            for sc, opt in hits
+        ],
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+        "weights": 0,
+    }
+
+
+def jit_closed_loop_terminal_execute(
+    argv: Sequence[str],
+    *,
+    intent_text: str = "",
+    stdin_text: Optional[str] = None,
+    cwd: Optional[Union[str, Path]] = None,
+    env_overrides: Optional[Dict[str, str]] = None,
+    max_repairs: int = 3,
+) -> Dict[str, object]:
+    """Execute a CLI command; on multi-step stateful refusals, repair and retry closed-loop.
+
+    Handles:
+      1. `PermissionError` / `Permission denied` on executable path -> `chmod +x` + retry
+      2. Missing env var refusal (`MY_TOKEN not set` / `KeyError: 'MY_TOKEN'`) -> inject from `env_overrides` + retry
+      3. Unknown/invalid CLI flag -> JIT-compile `<cmd> --help` + rewrite argv + retry
+    """
+    import os
+    import subprocess
+
+    if not argv:
+        return {"ok": False, "returncode": -1, "attempts": 0, "argv": [], "weights": 0}
+    cur_argv = list(argv)
+    cur_env = dict(os.environ)
+    history: List[Dict[str, object]] = []
+    repairs_applied: List[str] = []
+    _env_re = re.compile(r"(?:KeyError:\s*['\"]|missing\s+(?:env(?:ironment)?\s+)?(?:var(?:iable)?\s+)?|unset\s+)([A-Z][A-Z0-9_]{2,})|\b([A-Z][A-Z0-9_]{2,})\s+(?:is\s+not\s+set|not\s+set|required)", re.I)
+
+    for attempt in range(1, max_repairs + 2):
+        try:
+            proc = subprocess.run(
+                cur_argv,
+                input=stdin_text,
+                cwd=str(cwd) if cwd is not None else None,
+                env=cur_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            rc, out, err = proc.returncode, proc.stdout, proc.stderr
+        except PermissionError as exc:
+            rc, out, err = 126, "", f"Permission denied: {exc}"
+
+        history.append({"attempt": attempt, "argv": list(cur_argv), "returncode": rc})
+        if rc == 0:
+            return {
+                "ok": True,
+                "returncode": 0,
+                "stdout": out,
+                "stderr": err,
+                "argv": cur_argv,
+                "attempts": attempt,
+                "repaired": attempt > 1,
+                "repairs_applied": repairs_applied,
+                "history": history,
+                "weights": 0,
+            }
+        if attempt > max_repairs:
+            return {
+                "ok": False,
+                "returncode": rc,
+                "stdout": out,
+                "stderr": err,
+                "argv": cur_argv,
+                "attempts": attempt,
+                "repaired": False,
+                "repairs_applied": repairs_applied,
+                "history": history,
+                "weights": 0,
+            }
+
+        combined_err = f"{err}\n{out}"
+        # Stateful Repair 1: Permission denied -> chmod +x
+        if "permission denied" in combined_err.lower() or rc == 126:
+            target = Path(cwd) / cur_argv[0] if cwd and not Path(cur_argv[0]).is_absolute() else Path(cur_argv[0])
+            if target.exists():
+                os.chmod(target, target.stat().st_mode | 0o111)
+                repairs_applied.append(f"chmod+x:{target.name}")
+                continue
+
+        # Stateful Repair 2: Missing env var -> inject from env_overrides
+        env_m = _env_re.search(combined_err)
+        if env_m and env_overrides:
+            var_name = env_m.group(1) or env_m.group(2)
+            if var_name and var_name in env_overrides and cur_env.get(var_name) != env_overrides[var_name]:
+                cur_env[var_name] = env_overrides[var_name]
+                repairs_applied.append(f"env:{var_name}")
+                continue
+
+        # Stateful Repair 3: Unknown CLI flag -> JIT `--help` compilation
+        rep = jit_repair_cli_from_refusal(cur_argv[0], cur_argv[1:], err or "", intent_text=intent_text)
+        next_argv = list(rep["repaired_argv"])
+        if next_argv == cur_argv:
+            return {
+                "ok": False,
+                "returncode": rc,
+                "stdout": out,
+                "stderr": err,
+                "argv": cur_argv,
+                "attempts": attempt,
+                "repaired": False,
+                "repairs_applied": repairs_applied,
+                "history": history,
+                "weights": 0,
+            }
+        repairs_applied.append(f"cli_flag:{rep.get('bad_flag')}->{rep.get('replacement_flag')}")
+        cur_argv = next_argv
+    return {"ok": False, "returncode": -1, "argv": cur_argv, "attempts": len(history), "repairs_applied": repairs_applied, "history": history, "weights": 0}
+
+
+def jit_compile_and_solve_math_prose(prose: str) -> Dict[str, object]:
+    """Compile raw English math/science prose into our zero-weight exact CAS."""
+    from canonical.runtime._zw_symbolic_math import solve_math_prose_v2
+
+    t0 = time.perf_counter()
+    res = solve_math_prose_v2(prose)
+    if isinstance(res, dict):
+        out = dict(res)
+    else:
+        out = {"solved": res is not None, "answer": res}
+    out["jit_elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
+    out["weights"] = 0
+    return out
+
+
+def jit_expand_repair_context(
+    repo_dir: Path,
+    error_or_demand: str,
+    *,
+    max_files: int = 200,
+    top_k: int = 6,
+) -> Dict[str, object]:
+    """JIT-compile an unseen repo and return the top cross-file symbol productions for a failure."""
+    dom = compile_repo_jit(Path(repo_dir), max_files=max_files)
+    hits = dom.resolve_symbols(error_or_demand, top_k=top_k)
+    return {
+        "domain_name": dom.domain_name,
+        "compile_ms": round(dom.compile_ms, 2),
+        "c99_accelerated": dom.c99_accelerated,
+        "files_parsed": dom.files_parsed,
+        "ast_nodes_indexed": dom.ast_nodes_indexed,
+        "symbols_compiled": len(dom.symbols),
+        "matched_symbols": [
+            {
+                "score": round(sc, 2),
+                "module": sym.module,
+                "qualname": sym.qualname,
+                "kind": sym.kind,
+                "params": list(sym.params),
+                "returns": sym.returns,
+                "lineno": sym.lineno,
+            }
+            for sc, sym in hits
+        ],
+        "weights": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Universal JIT Environment Compiler 2: DOM / Accessibility-Tree (OSWorld)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class UIActionProduction:
+    """A typed UI interaction production compiled JIT from a live DOM/A11y tree."""
+
+    node_id: str
+    role: str
+    name: str
+    action_kind: str  # "click" | "type" | "toggle" | "select"
+    bounds: Tuple[int, int, int, int]  # (x, y, w, h)
+    path: str
+
+
+_ROLE_TO_ACTION = {
+    "button": "click",
+    "link": "click",
+    "menuitem": "click",
+    "tab": "click",
+    "textbox": "type",
+    "input": "type",
+    "searchbox": "type",
+    "textarea": "type",
+    "checkbox": "toggle",
+    "switch": "toggle",
+    "radio": "toggle",
+    "combobox": "select",
+    "listbox": "select",
+}
+
+
+def compile_a11y_tree_jit(a11y_root: Dict[str, Any], *, domain_name: str = "ui:a11y") -> Dict[str, object]:
+    """Compile any unseen nested DOM/Accessibility tree into typed UIActionProductions."""
+    t0 = time.perf_counter()
+    productions: List[UIActionProduction] = []
+
+    def _walk(node: Any, prefix: str, idx: int) -> None:
+        if not isinstance(node, dict):
+            return
+        role = str(node.get("role", "")).lower().strip()
+        name = str(node.get("name") or node.get("text") or node.get("label") or "").strip()
+        nid = str(node.get("id") or f"{prefix}/{role or 'node'}[{idx}]")
+        raw_b = node.get("bounds") or (0, 0, 0, 0)
+        bounds = (
+            int(raw_b[0]), int(raw_b[1]), int(raw_b[2]), int(raw_b[3])
+        ) if isinstance(raw_b, (list, tuple)) and len(raw_b) == 4 else (0, 0, 0, 0)
+        cur_path = f"{prefix}/{role or 'node'}[{idx}]"
+        if role in _ROLE_TO_ACTION or node.get("clickable") or node.get("editable"):
+            act = _ROLE_TO_ACTION.get(role, "type" if node.get("editable") else "click")
+            productions.append(
+                UIActionProduction(
+                    node_id=nid,
+                    role=role or "element",
+                    name=name,
+                    action_kind=act,
+                    bounds=bounds,
+                    path=cur_path,
+                )
+            )
+        for ci, child in enumerate(node.get("children") or ()):
+            _walk(child, cur_path, ci)
+
+    _walk(a11y_root, "", 0)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return {
+        "domain_name": domain_name,
+        "compile_ms": round(elapsed_ms, 3),
+        "productions": productions,
+        "count": len(productions),
+        "weights": 0,
+    }
+
+
+def resolve_ui_action_jit(
+    compiled_ui: Dict[str, object],
+    intent_text: str,
+    *,
+    top_k: int = 3,
+) -> List[Dict[str, object]]:
+    """Ground a natural-language UI intent against JIT-compiled A11y productions."""
+    prods: Sequence[UIActionProduction] = compiled_ui.get("productions", ())  # type: ignore[assignment]
+    tokens = [t for t in re.split(r"[^a-z0-9_]+", intent_text.lower()) if len(t) >= 2]
+    if not tokens:
+        return []
+    scored: List[Tuple[float, UIActionProduction]] = []
+    for p in prods:
+        n_low = p.name.lower()
+        r_low = p.role.lower()
+        a_low = p.action_kind.lower()
+        score = 0.0
+        for tok in tokens:
+            if tok == n_low:
+                score += 8.0
+            elif tok in n_low:
+                score += 4.5
+            if tok == a_low or tok in a_low:
+                score += 2.5
+            if tok == r_low or tok in r_low:
+                score += 2.0
+        if score > 0.0:
+            scored.append((score, p))
+    scored.sort(key=lambda x: (-x[0], x[1].node_id))
+    return [
+        {
+            "score": round(sc, 2),
+            "node_id": p.node_id,
+            "action_kind": p.action_kind,
+            "role": p.role,
+            "name": p.name,
+            "center": (p.bounds[0] + p.bounds[2] // 2, p.bounds[1] + p.bounds[3] // 2),
+        }
+        for sc, p in scored[:top_k]
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Universal JIT Environment Compiler 3: Oracle-Free Relational World Model
+# + O(1) Bounded Recurrent Summary Memory (RSM) for Interactive Worlds (ARC-3)
+# ---------------------------------------------------------------------------
+
+
+def _extract_grid_objects(grid: Sequence[Sequence[int]], bg: int = 0) -> Dict[int, Tuple[int, int]]:
+    """Extract per-color object anchor (min_r, min_c) from a raw 2D integer grid."""
+    anchors: Dict[int, List[Tuple[int, int]]] = {}
+    for r, row in enumerate(grid):
+        for c, val in enumerate(row):
+            if val != bg:
+                anchors.setdefault(int(val), []).append((r, c))
+    return {
+        color: (min(p[0] for p in pts), min(p[1] for p in pts))
+        for color, pts in anchors.items()
+    }
+
+
+class JITRelationalWorldModel:
+    """Oracle-free relational transition inducer with O(1) bounded RSM summary.
+
+    Observes raw `(grid_before, action, grid_after)` transitions and induces:
+      1. Ego kinematic deltas: `action -> (ego_color, dr, dc)`
+      2. Multi-object push/collision laws: `(action, pushed_color) -> (dr, dc)`
+         when ego moves onto an adjacent object's cell.
+      3. Bounded O(1) summary memory (`max_laws`) + nogood blocked transitions.
+    """
+
+    def __init__(self, *, bg: int = 0, max_laws: int = 64) -> None:
+        self.bg = bg
+        self.max_laws = max_laws
+        self.ego_laws: Dict[str, Tuple[int, int, int]] = {}  # action -> (ego_color, dr, dc)
+        self.push_laws: Dict[Tuple[str, int], Tuple[int, int]] = {}  # (action, obj_color) -> (dr, dc)
+        self.nogoods: set[Tuple[Tuple[Tuple[int, Tuple[int, int]], ...], str]] = set()
+        self.observations: int = 0
+
+    def observe(
+        self,
+        grid_before: Sequence[Sequence[int]],
+        action: str,
+        grid_after: Sequence[Sequence[int]],
+    ) -> Dict[str, object]:
+        """Induce relational laws from a single raw-grid transition (no oracle)."""
+        self.observations += 1
+        obj_b = _extract_grid_objects(grid_before, self.bg)
+        obj_a = _extract_grid_objects(grid_after, self.bg)
+        moved: Dict[int, Tuple[int, int]] = {}
+        for color, pos_b in obj_b.items():
+            if color in obj_a and obj_a[color] != pos_b:
+                moved[color] = (obj_a[color][0] - pos_b[0], obj_a[color][1] - pos_b[1])
+
+        if not moved:
+            state_sig = tuple(sorted(obj_b.items()))
+            if len(self.nogoods) < self.max_laws * 4:
+                self.nogoods.add((state_sig, action))
+            return {"induced": False, "moved": {}, "nogood_recorded": True}
+
+        # Single-object move -> ego kinematic law
+        if len(moved) == 1:
+            ego_c, (dr, dc) = next(iter(moved.items()))
+            if len(self.ego_laws) < self.max_laws:
+                self.ego_laws[action] = (ego_c, dr, dc)
+        else:
+            # Multi-object move -> identify ego (moved into another object's previous cell) + pushed object
+            ego_c = None
+            for c1, (dr1, dc1) in moved.items():
+                dest1 = (obj_b[c1][0] + dr1, obj_b[c1][1] + dc1)
+                if any(c2 != c1 and obj_b[c2] == dest1 for c2 in moved):
+                    ego_c = c1
+                    break
+            if ego_c is not None:
+                edr, edc = moved[ego_c]
+                if len(self.ego_laws) < self.max_laws:
+                    self.ego_laws[action] = (ego_c, edr, edc)
+                for c2, (dr2, dc2) in moved.items():
+                    if c2 != ego_c and len(self.push_laws) < self.max_laws:
+                        self.push_laws[(action, c2)] = (dr2, dc2)
+        return {"induced": True, "moved": moved, "ego_laws": len(self.ego_laws), "push_laws": len(self.push_laws)}
+
+    def predict(
+        self,
+        state: Dict[int, Tuple[int, int]],
+        action: str,
+        *,
+        rows: int,
+        cols: int,
+    ) -> Optional[Dict[int, Tuple[int, int]]]:
+        """Predict next relational object state under the induced O(1) RSM laws."""
+        if action not in self.ego_laws:
+            return None
+        ego_c, dr, dc = self.ego_laws[action]
+        if ego_c not in state:
+            return None
+        er, ec = state[ego_c]
+        nr, nc = er + dr, ec + dc
+        if not (0 <= nr < rows and 0 <= nc < cols):
+            return None
+        nxt = dict(state)
+        # Check collision with another object
+        occupant = next((c for c, pos in state.items() if c != ego_c and pos == (nr, nc)), None)
+        if occupant is not None:
+            push_delta = self.push_laws.get((action, occupant))
+            if push_delta is None:
+                return None
+            pr, pc = nr + push_delta[0], nc + push_delta[1]
+            if not (0 <= pr < rows and 0 <= pc < cols) or any(pos == (pr, pc) for pos in state.values()):
+                return None
+            nxt[occupant] = (pr, pc)
+        nxt[ego_c] = (nr, nc)
+        return nxt
+
+    def plan_to_target(
+        self,
+        start_grid: Sequence[Sequence[int]],
+        target_positions: Dict[int, Tuple[int, int]],
+        *,
+        max_steps: int = 20,
+    ) -> Optional[List[str]]:
+        """BFS/A* plan over the induced symbolic relational model to reach target_positions."""
+        rows, cols = len(start_grid), len(start_grid[0]) if start_grid else 0
+        start_state = _extract_grid_objects(start_grid, self.bg)
+        start_key = tuple(sorted(start_state.items()))
+        q: deque[Tuple[Dict[int, Tuple[int, int]], List[str]]] = deque([(start_state, [])])
+        visited = {start_key}
+        while q:
+            cur, path = q.popleft()
+            if all(cur.get(c) == pos for c, pos in target_positions.items()):
+                return path
+            if len(path) >= max_steps:
+                continue
+            for act in sorted(self.ego_laws.keys()):
+                nxt = self.predict(cur, act, rows=rows, cols=cols)
+                if nxt is None:
+                    continue
+                k = tuple(sorted(nxt.items()))
+                if k not in visited:
+                    visited.add(k)
+                    q.append((nxt, path + [act]))
+        return None
+
+    def observe_rgb(
+        self,
+        rgb_before: Sequence[Sequence[Tuple[int, int, int]]],
+        action: str,
+        rgb_after: Sequence[Sequence[Tuple[int, int, int]]],
+        *,
+        quant_step: int = 32,
+    ) -> Dict[str, object]:
+        """Quantize raw RGB pixel frames into canonical integer grids and induce relational laws."""
+        palette: Dict[Tuple[int, int, int], int] = {}
+
+        def _quantize(frame: Sequence[Sequence[Tuple[int, int, int]]]) -> List[List[int]]:
+            # Dominant corner pixel is background (0)
+            bg_q = (
+                frame[0][0][0] // quant_step,
+                frame[0][0][1] // quant_step,
+                frame[0][0][2] // quant_step,
+            )
+            palette.setdefault(bg_q, 0)
+            out: List[List[int]] = []
+            for row in frame:
+                r_out: List[int] = []
+                for px in row:
+                    q = (px[0] // quant_step, px[1] // quant_step, px[2] // quant_step)
+                    if q not in palette:
+                        palette[q] = len(palette)
+                    r_out.append(palette[q])
+                out.append(r_out)
+            return out
+
+        gb = _quantize(rgb_before)
+        ga = _quantize(rgb_after)
+        res = self.observe(gb, action, ga)
+        res["palette_colors"] = len(palette)
+        return res
+
+
+def jit_compile_and_compress_repo(
+    repo_dir: Path,
+    *,
+    max_files: int = 100,
+    max_functions: int = 40,
+    rounds: int = 3,
+) -> Dict[str, object]:
+    """One-shot JIT Repo Compilation + C99 Raw-AST E-Stitch Depth-Collapse."""
+    from canonical.runtime.unified_zero_weight_core_v1 import (
+        estitch_compress_hierarchical,
+        python_ast_to_term,
+    )
+
+    dom = compile_repo_jit(Path(repo_dir), max_files=max_files)
+    terms = []
+    for py in sorted(Path(repo_dir).rglob("*.py"))[:max_files]:
+        if "__pycache__" in py.parts:
+            continue
+        try:
+            tree = ast.parse(py.read_text(encoding="utf-8", errors="replace"))
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef):
+                terms.append(python_ast_to_term(node))
+                if len(terms) >= max_functions:
+                    break
+        if len(terms) >= max_functions:
+            break
+
+    comp = (
+        estitch_compress_hierarchical(terms, rounds=rounds, max_macros_per_round=12, min_pattern_nodes=4, min_occurrences=2)
+        if terms
+        else {"raw_ast_depth_collapse_k": 1.0, "mdl_compression_ratio": 1.0, "total_macros": 0, "roundtrip_verified": True}
+    )
+    return {
+        "domain_name": dom.domain_name,
+        "compile_ms": round(dom.compile_ms, 2),
+        "files_parsed": dom.files_parsed,
+        "symbols_compiled": len(dom.symbols),
+        "functions_compressed": len(terms),
+        "raw_ast_depth_collapse_k": comp.get("raw_ast_depth_collapse_k", 1.0),
+        "mdl_compression_ratio": comp.get("mdl_compression_ratio", 1.0),
+        "total_macros": comp.get("total_macros", 0),
+        "roundtrip_verified": comp.get("roundtrip_verified", False),
+        "c99_accelerated": dom.c99_accelerated,
+        "weights": 0,
+    }
