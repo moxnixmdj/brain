@@ -113,6 +113,50 @@ class TestJITDomainCompilerAndCapabilityIndexV1(unittest.TestCase):
         self.assertEqual(res["attempts"], 2)
         self.assertIn("Hello World", res["stdout"])
 
+    def test_jit_a11y_tree_compile_and_ground_live(self) -> None:
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        core = UnifiedZeroWeightCoreV1()
+        a11y = {
+            "role": "window",
+            "name": "Settings",
+            "children": [
+                {"id": "email_in", "role": "textbox", "name": "Email Address", "bounds": [10, 20, 200, 30]},
+                {"id": "save_btn", "role": "button", "name": "Save Changes", "bounds": [10, 60, 120, 40]},
+                {"id": "dark_chk", "role": "checkbox", "name": "Dark Mode", "bounds": [10, 110, 20, 20]},
+            ],
+        }
+        ui = core.jit_compile_a11y_tree(a11y)
+        self.assertEqual(ui["count"], 3)
+        hits = core.jit_resolve_ui_action(ui, "click save changes button")
+        self.assertEqual(hits[0]["node_id"], "save_btn")
+        self.assertEqual(hits[0]["action_kind"], "click")
+        self.assertEqual(hits[0]["center"], (70, 80))
+
+    def test_jit_relational_world_model_sokoban_push_no_oracle(self) -> None:
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        core = UnifiedZeroWeightCoreV1()
+        wm = core.new_jit_relational_world_model(bg=0)
+        # Observe 2 raw transitions (ego=1, box=2): free move right + push box right
+        g0 = [
+            [1, 0, 2, 0, 0],
+            [0, 0, 0, 0, 0],
+        ]
+        g1 = [
+            [0, 1, 2, 0, 0],
+            [0, 0, 0, 0, 0],
+        ]
+        g2 = [
+            [0, 0, 1, 2, 0],
+            [0, 0, 0, 0, 0],
+        ]
+        wm.observe(g0, "RIGHT", g1)
+        wm.observe(g1, "RIGHT", g2)
+        # Plan from g0 to push box (2) all the way to (0, 4) with zero oracle!
+        plan = wm.plan_to_target(g0, {2: (0, 4)}, max_steps=10)
+        self.assertEqual(plan, ["RIGHT", "RIGHT", "RIGHT"])
+
 
 if __name__ == "__main__":
     unittest.main()

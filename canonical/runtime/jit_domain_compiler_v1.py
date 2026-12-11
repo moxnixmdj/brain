@@ -19,9 +19,10 @@ from __future__ import annotations
 import ast
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from canonical.runtime._zw_accel import (
     ASTInfiniGramPrior,
@@ -421,3 +422,263 @@ def jit_expand_repair_context(
         ],
         "weights": 0,
     }
+
+
+# ---------------------------------------------------------------------------
+# Universal JIT Environment Compiler 2: DOM / Accessibility-Tree (OSWorld)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class UIActionProduction:
+    """A typed UI interaction production compiled JIT from a live DOM/A11y tree."""
+
+    node_id: str
+    role: str
+    name: str
+    action_kind: str  # "click" | "type" | "toggle" | "select"
+    bounds: Tuple[int, int, int, int]  # (x, y, w, h)
+    path: str
+
+
+_ROLE_TO_ACTION = {
+    "button": "click",
+    "link": "click",
+    "menuitem": "click",
+    "tab": "click",
+    "textbox": "type",
+    "input": "type",
+    "searchbox": "type",
+    "textarea": "type",
+    "checkbox": "toggle",
+    "switch": "toggle",
+    "radio": "toggle",
+    "combobox": "select",
+    "listbox": "select",
+}
+
+
+def compile_a11y_tree_jit(a11y_root: Dict[str, Any], *, domain_name: str = "ui:a11y") -> Dict[str, object]:
+    """Compile any unseen nested DOM/Accessibility tree into typed UIActionProductions."""
+    t0 = time.perf_counter()
+    productions: List[UIActionProduction] = []
+
+    def _walk(node: Any, prefix: str, idx: int) -> None:
+        if not isinstance(node, dict):
+            return
+        role = str(node.get("role", "")).lower().strip()
+        name = str(node.get("name") or node.get("text") or node.get("label") or "").strip()
+        nid = str(node.get("id") or f"{prefix}/{role or 'node'}[{idx}]")
+        raw_b = node.get("bounds") or (0, 0, 0, 0)
+        bounds = (
+            int(raw_b[0]), int(raw_b[1]), int(raw_b[2]), int(raw_b[3])
+        ) if isinstance(raw_b, (list, tuple)) and len(raw_b) == 4 else (0, 0, 0, 0)
+        cur_path = f"{prefix}/{role or 'node'}[{idx}]"
+        if role in _ROLE_TO_ACTION or node.get("clickable") or node.get("editable"):
+            act = _ROLE_TO_ACTION.get(role, "type" if node.get("editable") else "click")
+            productions.append(
+                UIActionProduction(
+                    node_id=nid,
+                    role=role or "element",
+                    name=name,
+                    action_kind=act,
+                    bounds=bounds,
+                    path=cur_path,
+                )
+            )
+        for ci, child in enumerate(node.get("children") or ()):
+            _walk(child, cur_path, ci)
+
+    _walk(a11y_root, "", 0)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    return {
+        "domain_name": domain_name,
+        "compile_ms": round(elapsed_ms, 3),
+        "productions": productions,
+        "count": len(productions),
+        "weights": 0,
+    }
+
+
+def resolve_ui_action_jit(
+    compiled_ui: Dict[str, object],
+    intent_text: str,
+    *,
+    top_k: int = 3,
+) -> List[Dict[str, object]]:
+    """Ground a natural-language UI intent against JIT-compiled A11y productions."""
+    prods: Sequence[UIActionProduction] = compiled_ui.get("productions", ())  # type: ignore[assignment]
+    tokens = [t for t in re.split(r"[^a-z0-9_]+", intent_text.lower()) if len(t) >= 2]
+    if not tokens:
+        return []
+    scored: List[Tuple[float, UIActionProduction]] = []
+    for p in prods:
+        n_low = p.name.lower()
+        r_low = p.role.lower()
+        a_low = p.action_kind.lower()
+        score = 0.0
+        for tok in tokens:
+            if tok == n_low:
+                score += 8.0
+            elif tok in n_low:
+                score += 4.5
+            if tok == a_low or tok in a_low:
+                score += 2.5
+            if tok == r_low or tok in r_low:
+                score += 2.0
+        if score > 0.0:
+            scored.append((score, p))
+    scored.sort(key=lambda x: (-x[0], x[1].node_id))
+    return [
+        {
+            "score": round(sc, 2),
+            "node_id": p.node_id,
+            "action_kind": p.action_kind,
+            "role": p.role,
+            "name": p.name,
+            "center": (p.bounds[0] + p.bounds[2] // 2, p.bounds[1] + p.bounds[3] // 2),
+        }
+        for sc, p in scored[:top_k]
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Universal JIT Environment Compiler 3: Oracle-Free Relational World Model
+# + O(1) Bounded Recurrent Summary Memory (RSM) for Interactive Worlds (ARC-3)
+# ---------------------------------------------------------------------------
+
+
+def _extract_grid_objects(grid: Sequence[Sequence[int]], bg: int = 0) -> Dict[int, Tuple[int, int]]:
+    """Extract per-color object anchor (min_r, min_c) from a raw 2D integer grid."""
+    anchors: Dict[int, List[Tuple[int, int]]] = {}
+    for r, row in enumerate(grid):
+        for c, val in enumerate(row):
+            if val != bg:
+                anchors.setdefault(int(val), []).append((r, c))
+    return {
+        color: (min(p[0] for p in pts), min(p[1] for p in pts))
+        for color, pts in anchors.items()
+    }
+
+
+class JITRelationalWorldModel:
+    """Oracle-free relational transition inducer with O(1) bounded RSM summary.
+
+    Observes raw `(grid_before, action, grid_after)` transitions and induces:
+      1. Ego kinematic deltas: `action -> (ego_color, dr, dc)`
+      2. Multi-object push/collision laws: `(action, pushed_color) -> (dr, dc)`
+         when ego moves onto an adjacent object's cell.
+      3. Bounded O(1) summary memory (`max_laws`) + nogood blocked transitions.
+    """
+
+    def __init__(self, *, bg: int = 0, max_laws: int = 64) -> None:
+        self.bg = bg
+        self.max_laws = max_laws
+        self.ego_laws: Dict[str, Tuple[int, int, int]] = {}  # action -> (ego_color, dr, dc)
+        self.push_laws: Dict[Tuple[str, int], Tuple[int, int]] = {}  # (action, obj_color) -> (dr, dc)
+        self.nogoods: set[Tuple[Tuple[Tuple[int, Tuple[int, int]], ...], str]] = set()
+        self.observations: int = 0
+
+    def observe(
+        self,
+        grid_before: Sequence[Sequence[int]],
+        action: str,
+        grid_after: Sequence[Sequence[int]],
+    ) -> Dict[str, object]:
+        """Induce relational laws from a single raw-grid transition (no oracle)."""
+        self.observations += 1
+        obj_b = _extract_grid_objects(grid_before, self.bg)
+        obj_a = _extract_grid_objects(grid_after, self.bg)
+        moved: Dict[int, Tuple[int, int]] = {}
+        for color, pos_b in obj_b.items():
+            if color in obj_a and obj_a[color] != pos_b:
+                moved[color] = (obj_a[color][0] - pos_b[0], obj_a[color][1] - pos_b[1])
+
+        if not moved:
+            state_sig = tuple(sorted(obj_b.items()))
+            if len(self.nogoods) < self.max_laws * 4:
+                self.nogoods.add((state_sig, action))
+            return {"induced": False, "moved": {}, "nogood_recorded": True}
+
+        # Single-object move -> ego kinematic law
+        if len(moved) == 1:
+            ego_c, (dr, dc) = next(iter(moved.items()))
+            if len(self.ego_laws) < self.max_laws:
+                self.ego_laws[action] = (ego_c, dr, dc)
+        else:
+            # Multi-object move -> identify ego (moved into another object's previous cell) + pushed object
+            ego_c = None
+            for c1, (dr1, dc1) in moved.items():
+                dest1 = (obj_b[c1][0] + dr1, obj_b[c1][1] + dc1)
+                if any(c2 != c1 and obj_b[c2] == dest1 for c2 in moved):
+                    ego_c = c1
+                    break
+            if ego_c is not None:
+                edr, edc = moved[ego_c]
+                if len(self.ego_laws) < self.max_laws:
+                    self.ego_laws[action] = (ego_c, edr, edc)
+                for c2, (dr2, dc2) in moved.items():
+                    if c2 != ego_c and len(self.push_laws) < self.max_laws:
+                        self.push_laws[(action, c2)] = (dr2, dc2)
+        return {"induced": True, "moved": moved, "ego_laws": len(self.ego_laws), "push_laws": len(self.push_laws)}
+
+    def predict(
+        self,
+        state: Dict[int, Tuple[int, int]],
+        action: str,
+        *,
+        rows: int,
+        cols: int,
+    ) -> Optional[Dict[int, Tuple[int, int]]]:
+        """Predict next relational object state under the induced O(1) RSM laws."""
+        if action not in self.ego_laws:
+            return None
+        ego_c, dr, dc = self.ego_laws[action]
+        if ego_c not in state:
+            return None
+        er, ec = state[ego_c]
+        nr, nc = er + dr, ec + dc
+        if not (0 <= nr < rows and 0 <= nc < cols):
+            return None
+        nxt = dict(state)
+        # Check collision with another object
+        occupant = next((c for c, pos in state.items() if c != ego_c and pos == (nr, nc)), None)
+        if occupant is not None:
+            push_delta = self.push_laws.get((action, occupant))
+            if push_delta is None:
+                return None
+            pr, pc = nr + push_delta[0], nc + push_delta[1]
+            if not (0 <= pr < rows and 0 <= pc < cols) or any(pos == (pr, pc) for pos in state.values()):
+                return None
+            nxt[occupant] = (pr, pc)
+        nxt[ego_c] = (nr, nc)
+        return nxt
+
+    def plan_to_target(
+        self,
+        start_grid: Sequence[Sequence[int]],
+        target_positions: Dict[int, Tuple[int, int]],
+        *,
+        max_steps: int = 20,
+    ) -> Optional[List[str]]:
+        """BFS/A* plan over the induced symbolic relational model to reach target_positions."""
+        rows, cols = len(start_grid), len(start_grid[0]) if start_grid else 0
+        start_state = _extract_grid_objects(start_grid, self.bg)
+        start_key = tuple(sorted(start_state.items()))
+        q: deque[Tuple[Dict[int, Tuple[int, int]], List[str]]] = deque([(start_state, [])])
+        visited = {start_key}
+        while q:
+            cur, path = q.popleft()
+            if all(cur.get(c) == pos for c, pos in target_positions.items()):
+                return path
+            if len(path) >= max_steps:
+                continue
+            for act in sorted(self.ego_laws.keys()):
+                nxt = self.predict(cur, act, rows=rows, cols=cols)
+                if nxt is None:
+                    continue
+                k = tuple(sorted(nxt.items()))
+                if k not in visited:
+                    visited.add(k)
+                    q.append((nxt, path + [act]))
+        return None
