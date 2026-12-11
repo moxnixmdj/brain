@@ -330,65 +330,122 @@ def jit_closed_loop_terminal_execute(
     intent_text: str = "",
     stdin_text: Optional[str] = None,
     cwd: Optional[Union[str, Path]] = None,
-    max_repairs: int = 2,
+    env_overrides: Optional[Dict[str, str]] = None,
+    max_repairs: int = 3,
 ) -> Dict[str, object]:
-    """Execute a CLI command; on refusal, JIT-compile `--help` and retry closed-loop."""
+    """Execute a CLI command; on multi-step stateful refusals, repair and retry closed-loop.
+
+    Handles:
+      1. `PermissionError` / `Permission denied` on executable path -> `chmod +x` + retry
+      2. Missing env var refusal (`MY_TOKEN not set` / `KeyError: 'MY_TOKEN'`) -> inject from `env_overrides` + retry
+      3. Unknown/invalid CLI flag -> JIT-compile `<cmd> --help` + rewrite argv + retry
+    """
+    import os
     import subprocess
 
     if not argv:
         return {"ok": False, "returncode": -1, "attempts": 0, "argv": [], "weights": 0}
     cur_argv = list(argv)
+    cur_env = dict(os.environ)
     history: List[Dict[str, object]] = []
+    repairs_applied: List[str] = []
+    _env_re = re.compile(r"(?:KeyError:\s*['\"]|missing\s+(?:env(?:ironment)?\s+)?(?:var(?:iable)?\s+)?|unset\s+)([A-Z][A-Z0-9_]{2,})|\b([A-Z][A-Z0-9_]{2,})\s+(?:is\s+not\s+set|not\s+set|required)", re.I)
+
     for attempt in range(1, max_repairs + 2):
-        proc = subprocess.run(
-            cur_argv,
-            input=stdin_text,
-            cwd=str(cwd) if cwd is not None else None,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        history.append({"attempt": attempt, "argv": list(cur_argv), "returncode": proc.returncode})
-        if proc.returncode == 0:
+        try:
+            proc = subprocess.run(
+                cur_argv,
+                input=stdin_text,
+                cwd=str(cwd) if cwd is not None else None,
+                env=cur_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            rc, out, err = proc.returncode, proc.stdout, proc.stderr
+        except PermissionError as exc:
+            rc, out, err = 126, "", f"Permission denied: {exc}"
+
+        history.append({"attempt": attempt, "argv": list(cur_argv), "returncode": rc})
+        if rc == 0:
             return {
                 "ok": True,
                 "returncode": 0,
-                "stdout": proc.stdout,
-                "stderr": proc.stderr,
+                "stdout": out,
+                "stderr": err,
                 "argv": cur_argv,
                 "attempts": attempt,
                 "repaired": attempt > 1,
+                "repairs_applied": repairs_applied,
                 "history": history,
                 "weights": 0,
             }
         if attempt > max_repairs:
             return {
                 "ok": False,
-                "returncode": proc.returncode,
-                "stdout": proc.stdout,
-                "stderr": proc.stderr,
+                "returncode": rc,
+                "stdout": out,
+                "stderr": err,
                 "argv": cur_argv,
                 "attempts": attempt,
                 "repaired": False,
+                "repairs_applied": repairs_applied,
                 "history": history,
                 "weights": 0,
             }
-        rep = jit_repair_cli_from_refusal(cur_argv[0], cur_argv[1:], proc.stderr or "", intent_text=intent_text)
+
+        combined_err = f"{err}\n{out}"
+        # Stateful Repair 1: Permission denied -> chmod +x
+        if "permission denied" in combined_err.lower() or rc == 126:
+            target = Path(cwd) / cur_argv[0] if cwd and not Path(cur_argv[0]).is_absolute() else Path(cur_argv[0])
+            if target.exists():
+                os.chmod(target, target.stat().st_mode | 0o111)
+                repairs_applied.append(f"chmod+x:{target.name}")
+                continue
+
+        # Stateful Repair 2: Missing env var -> inject from env_overrides
+        env_m = _env_re.search(combined_err)
+        if env_m and env_overrides:
+            var_name = env_m.group(1) or env_m.group(2)
+            if var_name and var_name in env_overrides and cur_env.get(var_name) != env_overrides[var_name]:
+                cur_env[var_name] = env_overrides[var_name]
+                repairs_applied.append(f"env:{var_name}")
+                continue
+
+        # Stateful Repair 3: Unknown CLI flag -> JIT `--help` compilation
+        rep = jit_repair_cli_from_refusal(cur_argv[0], cur_argv[1:], err or "", intent_text=intent_text)
         next_argv = list(rep["repaired_argv"])
         if next_argv == cur_argv:
             return {
                 "ok": False,
-                "returncode": proc.returncode,
-                "stdout": proc.stdout,
-                "stderr": proc.stderr,
+                "returncode": rc,
+                "stdout": out,
+                "stderr": err,
                 "argv": cur_argv,
                 "attempts": attempt,
                 "repaired": False,
+                "repairs_applied": repairs_applied,
                 "history": history,
                 "weights": 0,
             }
+        repairs_applied.append(f"cli_flag:{rep.get('bad_flag')}->{rep.get('replacement_flag')}")
         cur_argv = next_argv
-    return {"ok": False, "returncode": -1, "argv": cur_argv, "attempts": len(history), "history": history, "weights": 0}
+    return {"ok": False, "returncode": -1, "argv": cur_argv, "attempts": len(history), "repairs_applied": repairs_applied, "history": history, "weights": 0}
+
+
+def jit_compile_and_solve_math_prose(prose: str) -> Dict[str, object]:
+    """Compile raw English math/science prose into our zero-weight exact CAS."""
+    from canonical.runtime._zw_symbolic_math import solve_math_prose_v2
+
+    t0 = time.perf_counter()
+    res = solve_math_prose_v2(prose)
+    if isinstance(res, dict):
+        out = dict(res)
+    else:
+        out = {"solved": res is not None, "answer": res}
+    out["jit_elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
+    out["weights"] = 0
+    return out
 
 
 def jit_expand_repair_context(

@@ -157,6 +157,38 @@ class TestJITDomainCompilerAndCapabilityIndexV1(unittest.TestCase):
         plan = wm.plan_to_target(g0, {2: (0, 4)}, max_steps=10)
         self.assertEqual(plan, ["RIGHT", "RIGHT", "RIGHT"])
 
+    def test_jit_multistep_stateful_terminal_repair_live(self) -> None:
+        import tempfile
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        core = UnifiedZeroWeightCoreV1()
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "run_check.sh"
+            script.write_text(
+                "#!/bin/sh\n"
+                "if [ -z \"$MY_TOKEN\" ]; then echo 'MY_TOKEN is not set' >&2; exit 2; fi\n"
+                "echo \"OK:$MY_TOKEN\"\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o644)  # intentionally not executable!
+            res = core.jit_closed_loop_terminal_execute(
+                [str(script)],
+                env_overrides={"MY_TOKEN": "secret42"},
+                max_repairs=3,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["attempts"], 3)
+            self.assertIn("OK:secret42", res["stdout"])
+            self.assertEqual(len(res["repairs_applied"]), 2)
+
+    def test_jit_compile_and_solve_math_prose_live(self) -> None:
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        core = UnifiedZeroWeightCoreV1()
+        r1 = core.jit_compile_and_solve_math_prose("x ≡ 2 (mod 3), x ≡ 3 (mod 5), x ≡ 2 (mod 7)")
+        self.assertTrue(r1.get("solved"))
+        self.assertEqual(r1.get("weights"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

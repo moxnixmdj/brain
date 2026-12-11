@@ -14598,6 +14598,7 @@ def _attach_jit_domain_compiler_v1() -> None:
         compile_cli_help_jit,
         compile_repo_jit,
         jit_closed_loop_terminal_execute,
+        jit_compile_and_solve_math_prose,
         jit_expand_repair_context,
         jit_repair_cli_from_refusal,
         resolve_ui_action_jit,
@@ -14616,8 +14617,11 @@ def _attach_jit_domain_compiler_v1() -> None:
     def _jit_repair_cli_from_refusal(self, command: str, args: Sequence[str], stderr_text: str, intent_text: str = "", *, help_text: Optional[str] = None):
         return jit_repair_cli_from_refusal(command, args, stderr_text, intent_text, help_text=help_text)
 
-    def _jit_closed_loop_terminal_execute(self, argv: Sequence[str], *, intent_text: str = "", stdin_text: Optional[str] = None, cwd: Optional[Union[str, Path]] = None, max_repairs: int = 2):
-        return jit_closed_loop_terminal_execute(argv, intent_text=intent_text, stdin_text=stdin_text, cwd=cwd, max_repairs=max_repairs)
+    def _jit_closed_loop_terminal_execute(self, argv: Sequence[str], *, intent_text: str = "", stdin_text: Optional[str] = None, cwd: Optional[Union[str, Path]] = None, env_overrides: Optional[Dict[str, str]] = None, max_repairs: int = 3):
+        return jit_closed_loop_terminal_execute(argv, intent_text=intent_text, stdin_text=stdin_text, cwd=cwd, env_overrides=env_overrides, max_repairs=max_repairs)
+
+    def _jit_compile_and_solve_math_prose(self, prose: str):
+        return jit_compile_and_solve_math_prose(prose)
 
     def _jit_expand_repair_context(self, repo_dir: Union[str, Path], error_or_demand: str, *, max_files: int = 200, top_k: int = 6):
         return jit_expand_repair_context(Path(repo_dir), error_or_demand, max_files=max_files, top_k=top_k)
@@ -14642,6 +14646,7 @@ def _attach_jit_domain_compiler_v1() -> None:
     UnifiedZeroWeightCoreV1.jit_compile_cli_help = _jit_compile_cli_help
     UnifiedZeroWeightCoreV1.jit_repair_cli_from_refusal = _jit_repair_cli_from_refusal
     UnifiedZeroWeightCoreV1.jit_closed_loop_terminal_execute = _jit_closed_loop_terminal_execute
+    UnifiedZeroWeightCoreV1.jit_compile_and_solve_math_prose = _jit_compile_and_solve_math_prose
     UnifiedZeroWeightCoreV1.jit_expand_repair_context = _jit_expand_repair_context
     UnifiedZeroWeightCoreV1.jit_compile_a11y_tree = _jit_compile_a11y_tree
     UnifiedZeroWeightCoreV1.jit_resolve_ui_action = _jit_resolve_ui_action
