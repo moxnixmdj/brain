@@ -14590,6 +14590,53 @@ def _attach_iteration3_mega_organs() -> None:
 _attach_iteration3_mega_organs()
 
 
+def _attach_jit_domain_compiler_v1() -> None:
+    """Attach zero-weight JIT Domain Compiler & Capability Index methods to UnifiedZeroWeightCoreV1."""
+    from canonical.runtime.jit_domain_compiler_v1 import (
+        compile_cli_help_jit,
+        compile_repo_jit,
+        jit_closed_loop_terminal_execute,
+        jit_expand_repair_context,
+        jit_repair_cli_from_refusal,
+    )
+    from canonical.tools.capability_index_v1 import (
+        build_capability_index,
+        query_capabilities,
+    )
+
+    def _jit_compile_repo(self, repo_dir: Union[str, Path], *, max_files: int = 200, domain_name: Optional[str] = None):
+        return compile_repo_jit(Path(repo_dir), max_files=max_files, domain_name=domain_name)
+
+    def _jit_compile_cli_help(self, command: str, help_text: str):
+        return compile_cli_help_jit(command, help_text)
+
+    def _jit_repair_cli_from_refusal(self, command: str, args: Sequence[str], stderr_text: str, intent_text: str = "", *, help_text: Optional[str] = None):
+        return jit_repair_cli_from_refusal(command, args, stderr_text, intent_text, help_text=help_text)
+
+    def _jit_closed_loop_terminal_execute(self, argv: Sequence[str], *, intent_text: str = "", stdin_text: Optional[str] = None, cwd: Optional[Union[str, Path]] = None, max_repairs: int = 2):
+        return jit_closed_loop_terminal_execute(argv, intent_text=intent_text, stdin_text=stdin_text, cwd=cwd, max_repairs=max_repairs)
+
+    def _jit_expand_repair_context(self, repo_dir: Union[str, Path], error_or_demand: str, *, max_files: int = 200, top_k: int = 6):
+        return jit_expand_repair_context(Path(repo_dir), error_or_demand, max_files=max_files, top_k=top_k)
+
+    def _capability_index_query(self, query: str, *, top_k: int = 10):
+        entries = getattr(self, "_cached_capability_index", None)
+        if entries is None:
+            entries, _ = build_capability_index()
+            self._cached_capability_index = entries
+        return query_capabilities(entries, query, top_k=top_k)
+
+    UnifiedZeroWeightCoreV1.jit_compile_repo = _jit_compile_repo
+    UnifiedZeroWeightCoreV1.jit_compile_cli_help = _jit_compile_cli_help
+    UnifiedZeroWeightCoreV1.jit_repair_cli_from_refusal = _jit_repair_cli_from_refusal
+    UnifiedZeroWeightCoreV1.jit_closed_loop_terminal_execute = _jit_closed_loop_terminal_execute
+    UnifiedZeroWeightCoreV1.jit_expand_repair_context = _jit_expand_repair_context
+    UnifiedZeroWeightCoreV1.capability_index_query = _capability_index_query
+
+
+_attach_jit_domain_compiler_v1()
+
+
 if __name__ == "__main__":
     import argparse as _ap
     import json as _json
