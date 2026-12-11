@@ -969,3 +969,157 @@ def jit_wake_sleep_compound_repos(
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         "weights": 0,
     }
+
+
+# ---------------------------------------------------------------------------
+# Iteration 8: Compositional ObsEquiv Bottom-Up Synthesizer & CoW Verifier
+# ---------------------------------------------------------------------------
+
+
+def jit_synthesize_from_examples(
+    examples: Sequence[Tuple[Any, Any]],
+    *,
+    max_depth: int = 2,
+) -> Dict[str, object]:
+    """Zero-weight Observational-Equivalence bottom-up synthesizer (COGS ObsEGraph).
+
+    Deduplicates candidate expressions by their observational signature across
+    all input examples, expanding compositionally over general algebraic primitives
+    with zero task-specific templates.
+    """
+    t0 = time.perf_counter()
+    if not examples:
+        return {"solved": False, "expr": None, "obs_classes": 0, "elapsed_ms": 0.0, "weights": 0}
+
+    inputs = [ex[0] for ex in examples]
+    target = tuple(ex[1] for ex in examples)
+
+    # Map observational signature -> (expr_str, callable)
+    obs_bank: Dict[Any, Tuple[str, Any]] = {}
+
+    def _sig(fn: Any) -> Optional[Tuple[Any, ...]]:
+        out = []
+        for x in inputs:
+            try:
+                v = fn(x)
+                # Ensure hashable signature key
+                if isinstance(v, list):
+                    out.append(("__list__", tuple(v)))
+                elif isinstance(v, dict):
+                    out.append(("__dict__", tuple(sorted(v.items()))))
+                elif isinstance(v, set):
+                    out.append(("__set__", tuple(sorted(v))))
+                else:
+                    hash(v)
+                    out.append(v)
+            except Exception:
+                return None
+        return tuple(out)
+
+    def _check_target(fn: Any) -> bool:
+        try:
+            return all(fn(x) == y for x, y in examples)
+        except Exception:
+            return False
+
+    # Depth 0: identity + small universal constants
+    seeds: List[Tuple[str, Any]] = [
+        ("x", lambda x: x),
+        ("0", lambda x: 0),
+        ("1", lambda x: 1),
+        ("2", lambda x: 2),
+    ]
+    for name, fn in seeds:
+        if _check_target(fn):
+            return {"solved": True, "expr": name, "obs_classes": len(obs_bank) + 1, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+        s = _sig(fn)
+        if s is not None and s not in obs_bank:
+            obs_bank[s] = (name, fn)
+
+    unary_ops: List[Tuple[str, Any]] = [
+        ("abs({})", lambda f: (lambda x: abs(f(x)))),
+        ("-({})", lambda f: (lambda x: -f(x))),
+        ("len({})", lambda f: (lambda x: len(f(x)))),
+        ("sum({})", lambda f: (lambda x: sum(f(x)))),
+        ("min({})", lambda f: (lambda x: min(f(x)))),
+        ("max({})", lambda f: (lambda x: max(f(x)))),
+        ("sorted({})", lambda f: (lambda x: sorted(f(x)))),
+        ("list(reversed({}))", lambda f: (lambda x: list(reversed(f(x))))),
+        ("list(set({}))", lambda f: (lambda x: list(set(f(x))))),
+        ("({}).strip()", lambda f: (lambda x: f(x).strip())),
+        ("({}).lower()", lambda f: (lambda x: f(x).lower())),
+        ("({}).upper()", lambda f: (lambda x: f(x).upper())),
+        ("({}).split()", lambda f: (lambda x: f(x).split())),
+        ("({})[::-1]", lambda f: (lambda x: f(x)[::-1])),
+    ]
+    binary_ops: List[Tuple[str, Any]] = [
+        ("({} + {})", lambda f1, f2: (lambda x: f1(x) + f2(x))),
+        ("({} - {})", lambda f1, f2: (lambda x: f1(x) - f2(x))),
+        ("({} * {})", lambda f1, f2: (lambda x: f1(x) * f2(x))),
+        ("({} // {})", lambda f1, f2: (lambda x: f1(x) // f2(x))),
+        ("({} % {})", lambda f1, f2: (lambda x: f1(x) % f2(x))),
+    ]
+
+    for _depth in range(1, max_depth + 1):
+        snapshot = list(obs_bank.values())
+        # Unary expansion
+        for expr, fn in snapshot:
+            for tmpl, op in unary_ops:
+                cand_fn = op(fn)
+                cand_expr = tmpl.format(expr)
+                if _check_target(cand_fn):
+                    return {"solved": True, "expr": cand_expr, "obs_classes": len(obs_bank), "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                s = _sig(cand_fn)
+                if s is not None and s not in obs_bank and len(obs_bank) < 400:
+                    obs_bank[s] = (cand_expr, cand_fn)
+        # Binary expansion over compact frontier
+        bin_pool = snapshot[:18]
+        for e1, f1 in bin_pool:
+            for e2, f2 in bin_pool:
+                for tmpl, op in binary_ops:
+                    cand_fn = op(f1, f2)
+                    cand_expr = tmpl.format(e1, e2)
+                    if _check_target(cand_fn):
+                        return {"solved": True, "expr": cand_expr, "obs_classes": len(obs_bank), "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                    s = _sig(cand_fn)
+                    if s is not None and s not in obs_bank and len(obs_bank) < 400:
+                        obs_bank[s] = (cand_expr, cand_fn)
+
+    return {"solved": False, "expr": None, "obs_classes": len(obs_bank), "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+
+
+def jit_verify_candidates_cow(
+    candidates: Sequence[Any],
+    verifier_fn: Any,
+) -> Dict[str, object]:
+    """Verify candidate solutions in isolated POSIX `os.fork()` Copy-on-Write children."""
+    import os
+
+    t0 = time.perf_counter()
+    passing: List[int] = []
+    use_fork = hasattr(os, "fork") and len(candidates) <= 32
+    for idx, cand in enumerate(candidates):
+        if use_fork:
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    ok = bool(verifier_fn(cand))
+                except Exception:
+                    ok = False
+                os._exit(0 if ok else 1)
+            _, status = os.waitpid(pid, 0)
+            if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0:
+                passing.append(idx)
+        else:
+            try:
+                if bool(verifier_fn(cand)):
+                    passing.append(idx)
+            except Exception:
+                pass
+    return {
+        "total": len(candidates),
+        "passing_indices": passing,
+        "cow_forked": use_fork,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+        "weights": 0,
+    }
