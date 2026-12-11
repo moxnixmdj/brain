@@ -189,6 +189,31 @@ class TestJITDomainCompilerAndCapabilityIndexV1(unittest.TestCase):
         self.assertTrue(r1.get("solved"))
         self.assertEqual(r1.get("weights"), 0)
 
+    def test_jit_relational_world_model_raw_rgb_live(self) -> None:
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        core = UnifiedZeroWeightCoreV1()
+        wm = core.new_jit_relational_world_model(bg=0)
+        bg, ego = (10, 10, 10), (240, 20, 20)
+        f0 = [[bg, bg, bg], [ego, bg, bg]]
+        f1 = [[bg, bg, bg], [bg, ego, bg]]
+        res = wm.observe_rgb(f0, "RIGHT", f1)
+        self.assertTrue(res["induced"])
+        self.assertEqual(res["palette_colors"], 2)
+
+    def test_jit_compile_and_compress_repo_live(self) -> None:
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        fixture_dir = Path("canonical/tests/fixtures/historical_repair_projects_v1")
+        if not fixture_dir.exists():
+            self.skipTest("historical_repair_projects_v1 fixture not present")
+        core = UnifiedZeroWeightCoreV1()
+        out = core.jit_compile_and_compress_repo(fixture_dir, max_functions=40)
+        self.assertTrue(out["roundtrip_verified"])
+        self.assertGreater(out["raw_ast_depth_collapse_k"], 2.0)
+        self.assertGreater(out["mdl_compression_ratio"], 1.3)
+        self.assertEqual(out["weights"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

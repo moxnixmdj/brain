@@ -739,3 +739,89 @@ class JITRelationalWorldModel:
                     visited.add(k)
                     q.append((nxt, path + [act]))
         return None
+
+    def observe_rgb(
+        self,
+        rgb_before: Sequence[Sequence[Tuple[int, int, int]]],
+        action: str,
+        rgb_after: Sequence[Sequence[Tuple[int, int, int]]],
+        *,
+        quant_step: int = 32,
+    ) -> Dict[str, object]:
+        """Quantize raw RGB pixel frames into canonical integer grids and induce relational laws."""
+        palette: Dict[Tuple[int, int, int], int] = {}
+
+        def _quantize(frame: Sequence[Sequence[Tuple[int, int, int]]]) -> List[List[int]]:
+            # Dominant corner pixel is background (0)
+            bg_q = (
+                frame[0][0][0] // quant_step,
+                frame[0][0][1] // quant_step,
+                frame[0][0][2] // quant_step,
+            )
+            palette.setdefault(bg_q, 0)
+            out: List[List[int]] = []
+            for row in frame:
+                r_out: List[int] = []
+                for px in row:
+                    q = (px[0] // quant_step, px[1] // quant_step, px[2] // quant_step)
+                    if q not in palette:
+                        palette[q] = len(palette)
+                    r_out.append(palette[q])
+                out.append(r_out)
+            return out
+
+        gb = _quantize(rgb_before)
+        ga = _quantize(rgb_after)
+        res = self.observe(gb, action, ga)
+        res["palette_colors"] = len(palette)
+        return res
+
+
+def jit_compile_and_compress_repo(
+    repo_dir: Path,
+    *,
+    max_files: int = 100,
+    max_functions: int = 40,
+    rounds: int = 3,
+) -> Dict[str, object]:
+    """One-shot JIT Repo Compilation + C99 Raw-AST E-Stitch Depth-Collapse."""
+    from canonical.runtime.unified_zero_weight_core_v1 import (
+        estitch_compress_hierarchical,
+        python_ast_to_term,
+    )
+
+    dom = compile_repo_jit(Path(repo_dir), max_files=max_files)
+    terms = []
+    for py in sorted(Path(repo_dir).rglob("*.py"))[:max_files]:
+        if "__pycache__" in py.parts:
+            continue
+        try:
+            tree = ast.parse(py.read_text(encoding="utf-8", errors="replace"))
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef):
+                terms.append(python_ast_to_term(node))
+                if len(terms) >= max_functions:
+                    break
+        if len(terms) >= max_functions:
+            break
+
+    comp = (
+        estitch_compress_hierarchical(terms, rounds=rounds, max_macros_per_round=12, min_pattern_nodes=4, min_occurrences=2)
+        if terms
+        else {"raw_ast_depth_collapse_k": 1.0, "mdl_compression_ratio": 1.0, "total_macros": 0, "roundtrip_verified": True}
+    )
+    return {
+        "domain_name": dom.domain_name,
+        "compile_ms": round(dom.compile_ms, 2),
+        "files_parsed": dom.files_parsed,
+        "symbols_compiled": len(dom.symbols),
+        "functions_compressed": len(terms),
+        "raw_ast_depth_collapse_k": comp.get("raw_ast_depth_collapse_k", 1.0),
+        "mdl_compression_ratio": comp.get("mdl_compression_ratio", 1.0),
+        "total_macros": comp.get("total_macros", 0),
+        "roundtrip_verified": comp.get("roundtrip_verified", False),
+        "c99_accelerated": dom.c99_accelerated,
+        "weights": 0,
+    }

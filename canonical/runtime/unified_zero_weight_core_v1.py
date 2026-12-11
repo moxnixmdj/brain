@@ -14598,6 +14598,7 @@ def _attach_jit_domain_compiler_v1() -> None:
         compile_cli_help_jit,
         compile_repo_jit,
         jit_closed_loop_terminal_execute,
+        jit_compile_and_compress_repo,
         jit_compile_and_solve_math_prose,
         jit_expand_repair_context,
         jit_repair_cli_from_refusal,
@@ -14623,6 +14624,9 @@ def _attach_jit_domain_compiler_v1() -> None:
     def _jit_compile_and_solve_math_prose(self, prose: str):
         return jit_compile_and_solve_math_prose(prose)
 
+    def _jit_compile_and_compress_repo(self, repo_dir: Union[str, Path], *, max_files: int = 100, max_functions: int = 40, rounds: int = 3):
+        return jit_compile_and_compress_repo(Path(repo_dir), max_files=max_files, max_functions=max_functions, rounds=rounds)
+
     def _jit_expand_repair_context(self, repo_dir: Union[str, Path], error_or_demand: str, *, max_files: int = 200, top_k: int = 6):
         return jit_expand_repair_context(Path(repo_dir), error_or_demand, max_files=max_files, top_k=top_k)
 
@@ -14647,6 +14651,7 @@ def _attach_jit_domain_compiler_v1() -> None:
     UnifiedZeroWeightCoreV1.jit_repair_cli_from_refusal = _jit_repair_cli_from_refusal
     UnifiedZeroWeightCoreV1.jit_closed_loop_terminal_execute = _jit_closed_loop_terminal_execute
     UnifiedZeroWeightCoreV1.jit_compile_and_solve_math_prose = _jit_compile_and_solve_math_prose
+    UnifiedZeroWeightCoreV1.jit_compile_and_compress_repo = _jit_compile_and_compress_repo
     UnifiedZeroWeightCoreV1.jit_expand_repair_context = _jit_expand_repair_context
     UnifiedZeroWeightCoreV1.jit_compile_a11y_tree = _jit_compile_a11y_tree
     UnifiedZeroWeightCoreV1.jit_resolve_ui_action = _jit_resolve_ui_action
