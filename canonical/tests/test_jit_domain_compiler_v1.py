@@ -214,6 +214,41 @@ class TestJITDomainCompilerAndCapabilityIndexV1(unittest.TestCase):
         self.assertGreater(out["mdl_compression_ratio"], 1.3)
         self.assertEqual(out["weights"], 0)
 
+    def test_jit_first_order_agm_universal_quantifier_live(self) -> None:
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        core = UnifiedZeroWeightCoreV1()
+        mem = core.new_jit_first_order_agm_memory()
+        mem.ingest_english("Alice is on the Berlin team.")
+        mem.ingest_english("Bob is on the Berlin team.")
+        mem.ingest_english("Alice uses Redis.")
+        mem.ingest_english("Bob uses Redis.")
+        mem.ingest_english("Alice uses Postgres.")
+        # Universal quantifier retraction: must retract Redis for BOTH Alice and Bob, keep Postgres!
+        r = mem.ingest_english("Nobody on the Berlin team uses Redis.")
+        self.assertEqual(r["retracted"], 2)
+        self.assertEqual(mem.query("Alice", "uses", "Redis"), [])
+        self.assertEqual(mem.query("Bob", "uses", "Redis"), [])
+        self.assertEqual(mem.query("Alice", "uses", "Postgres"), ["Postgres"])
+        # Universal entailment propagates to new members too
+        mem.ingest_english("Everyone on the Tokyo team uses Go.")
+        mem.ingest_english("Ken is on the Tokyo team.")
+        self.assertEqual(mem.query("Ken", "uses", "Go"), ["Go"])
+
+    def test_jit_wake_sleep_compound_repos_live(self) -> None:
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        d1 = Path("canonical/tests/fixtures/historical_repair_projects_v1")
+        d2 = Path("canonical/tests/fixtures/retained_repair_projects_v1")
+        if not (d1.exists() and d2.exists()):
+            self.skipTest("fixture repos not present")
+        core = UnifiedZeroWeightCoreV1()
+        out = core.jit_wake_sleep_compound_repos([d1, d2], max_functions_per_repo=25)
+        self.assertTrue(out["roundtrip_verified"])
+        self.assertGreater(out["raw_ast_depth_collapse_k"], 2.0)
+        self.assertGreater(out["mdl_compression_ratio"], 1.3)
+        self.assertEqual(out["weights"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

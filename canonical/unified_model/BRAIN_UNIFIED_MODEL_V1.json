@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "3e13d065a98cb28ecf9d21c41311a236aa994ccacdf06dbbd8ea8cc3a44e54af"
+  "value": "cee58d8d8af3a3367e94ee48c2e5d33a845d4c27e5514f38635611640357c6ca"
  },
  "engines": [
   {
@@ -101241,7 +101241,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "03a1ea9badc1a2f8f9202fc4e9b929615dcc04b4eb15a50ac364463d22c08ebc",
+   "sha256": "14255d98ea4c1f74de117d8ea2d64e424a3b1a48a4a9aaa4a81a9a839419bf82",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -176784,7 +176784,7 @@
   "included_source_count": 2801,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "15e7d0ae04dc71297c05aa89eefdedb9d9123a3a7615d6d86e05380d7ef9b2b3"
+  "source_tree_digest": "d2c8279b75466ba43e6c8dd32cefc7036fc2c3538cb36af59592c97cebb33744"
  },
  "research_index": [
   {
@@ -402548,12 +402548,13 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "3099fdae33b60f2e5933427a89f7534fb3b7ab8b26e9973afeae5a2dd6b0c62e",
+   "sha256": "67f51f9bcbed8412a09959e801a62b6b7632c9b65eaf89a1ecd95b543f155db7",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
-   "symbol_count": 16,
+   "symbol_count": 18,
    "symbols": [
     "CLIOptionProduction",
     "JITCompiledDomain",
+    "JITFirstOrderAGMMemory",
     "JITRelationalWorldModel",
     "RepoSymbolProduction",
     "UIActionProduction",
@@ -402567,6 +402568,7 @@
     "jit_compile_and_solve_math_prose",
     "jit_expand_repair_context",
     "jit_repair_cli_from_refusal",
+    "jit_wake_sleep_compound_repos",
     "resolve_ui_action_jit"
    ],
    "terms": {
@@ -402586,7 +402588,9 @@
     "jit_compile_and_solve_math_prose": 1,
     "jit_expand_repair_context": 1,
     "jit_repair_cli_from_refusal": 1,
+    "jit_wake_sleep_compound_repos": 1,
     "jitcompileddomain": 1,
+    "jitfirstorderagmmemory": 1,
     "jitrelationalworldmodel": 1,
     "repo": 1,
     "reposymbolproduction": 1,
@@ -450415,7 +450419,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "03a1ea9badc1a2f8f9202fc4e9b929615dcc04b4eb15a50ac364463d22c08ebc",
+   "sha256": "14255d98ea4c1f74de117d8ea2d64e424a3b1a48a4a9aaa4a81a9a839419bf82",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 48,
    "symbols": [
