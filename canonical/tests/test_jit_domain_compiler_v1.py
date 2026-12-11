@@ -249,6 +249,27 @@ class TestJITDomainCompilerAndCapabilityIndexV1(unittest.TestCase):
         self.assertGreater(out["mdl_compression_ratio"], 1.3)
         self.assertEqual(out["weights"], 0)
 
+    def test_jit_synthesize_from_examples_obsequiv_live(self) -> None:
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        core = UnifiedZeroWeightCoreV1()
+        r1 = core.jit_synthesize_from_examples([("  HeLLo ", "hello"), (" WORLD\t", "world")], max_depth=2)
+        self.assertTrue(r1["solved"])
+        self.assertEqual(r1["weights"], 0)
+        r2 = core.jit_synthesize_from_examples([(0, 1), (3, 7), (5, 11)], max_depth=2)
+        self.assertTrue(r2["solved"])
+        r3 = core.jit_synthesize_from_examples([([3, 1, 2], [3, 2, 1]), ([5, 4], [5, 4])], max_depth=2)
+        self.assertTrue(r3["solved"])
+
+    def test_jit_verify_candidates_cow_live(self) -> None:
+        from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+        core = UnifiedZeroWeightCoreV1()
+        res = core.jit_verify_candidates_cow([1, 2, 3, 4], lambda v: v % 2 == 0)
+        self.assertEqual(res["passing_indices"], [1, 3])
+        self.assertTrue(res["cow_forked"])
+        self.assertEqual(res["weights"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
