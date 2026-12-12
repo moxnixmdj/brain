@@ -3047,6 +3047,249 @@ def induce_universal_frontier_relational(train_pairs: Sequence[tuple[Grid, Grid]
                 if all(_tile_plus_halo(x) == y for x, y in train_pairs):
                     return _tile_plus_halo
 
+    # U16. 2x2 Block Tiling Cover vs Residual Bar Recolor (monochromatic foreground -> c_sq / c_bar)
+    if same_dims_all:
+        # Strict foreground-mask preservation check before testing 2x2 cover
+        _bg_xy = [(_bg(x), _bg(y)) for x, y in train_pairs]
+        mask_preserved = all(
+            (x[r][c] == bx) == (y[r][c] == by)
+            for (x, y), (bx, by) in zip(train_pairs, _bg_xy)
+            for r in range(len(x))
+            for c in range(len(x[0]))
+        )
+        y_nonbg0 = sorted({v for (_, y), (_, by) in zip(train_pairs, _bg_xy) for row in y for v in row if v != by}) if mask_preserved else []
+        x_nonbg0 = sorted({v for (x, _), (bx, _) in zip(train_pairs, _bg_xy) for row in x for v in row if v != bx}) if mask_preserved else []
+        if mask_preserved and len(x_nonbg0) == 1 and len(y_nonbg0) == 2:
+            for c_sq, c_bar in ((y_nonbg0[0], y_nonbg0[1]), (y_nonbg0[1], y_nonbg0[0])):
+                def _cover_2x2_vs_bar(g: Grid, _csq: int = c_sq, _cbar: int = c_bar) -> Grid:
+                    h, w = _dims(g)
+                    b = _bg(g)
+                    fg = {(r, c) for r in range(h) for c in range(w) if g[r][c] != b}
+                    if not fg:
+                        return g
+                    # Exact greedy/order-independent 2x2 cover: collect non-overlapping 2x2 squares
+                    # preferring squares whose corners are isolated from ambiguous overlaps
+                    squares = [
+                        (r, c) for r in range(h - 1) for c in range(w - 1)
+                        if {(r, c), (r + 1, c), (r, c + 1), (r + 1, c + 1)}.issubset(fg)
+                    ]
+                    best_sq: set[tuple[int, int]] = set()
+                    def _bt(idx: int, used: set[tuple[int, int]]) -> None:
+                        nonlocal best_sq
+                        if len(used) > len(best_sq):
+                            best_sq = set(used)
+                        if idx >= len(squares) or len(used) + (len(squares) - idx) * 4 <= len(best_sq):
+                            return
+                        r, c = squares[idx]
+                        blk = {(r, c), (r + 1, c), (r, c + 1), (r + 1, c + 1)}
+                        if not (blk & used):
+                            _bt(idx + 1, used | blk)
+                        _bt(idx + 1, used)
+                    if len(squares) <= 10:
+                        _bt(0, set())
+                    else:
+                        used_g: set[tuple[int, int]] = set()
+                        for r, c in squares:
+                            blk = {(r, c), (r + 1, c), (r, c + 1), (r + 1, c + 1)}
+                            if not (blk & used_g):
+                                used_g |= blk
+                        best_sq = used_g
+                    out = [list(row) for row in g]
+                    for r, c in fg:
+                        out[r][c] = _csq if (r, c) in best_sq else _cbar
+                    return tuple(tuple(row) for row in out)
+
+                if all(_cover_2x2_vs_bar(x) == y for x, y in train_pairs):
+                    return _cover_2x2_vs_bar
+
+    # U17. Uniform-Row / Uniform-Column Monochromatic Highlight Mask
+    if same_dims_all:
+        y_cols_u = sorted({v for _, y in train_pairs for row in y for v in row if v != _bg(y)})
+        out_bg_u = _bg(train_pairs[0][1])
+        for axis in ("rows", "cols"):
+            for fc in y_cols_u[:4]:
+                def _uniform_line_mask(g: Grid, _ax: str = axis, _fc: int = fc, _ob: int = out_bg_u) -> Grid:
+                    h, w = _dims(g)
+                    out = [[_ob] * w for _ in range(h)]
+                    if _ax == "rows":
+                        for r in range(h):
+                            if len(set(g[r])) == 1:
+                                for c in range(w):
+                                    out[r][c] = _fc
+                    else:
+                        for c in range(w):
+                            col = {g[r][c] for r in range(h)}
+                            if len(col) == 1:
+                                for r in range(h):
+                                    out[r][c] = _fc
+                    return tuple(tuple(row) for row in out)
+
+                if all(_uniform_line_mask(x) == y for x, y in train_pairs):
+                    return _uniform_line_mask
+
+    # Helper: ultra-fast foreground connected components returning [(r, c), ...]
+    def _fg_comps(g: Grid, *, conn8: bool = False, same_color: bool = False) -> list[list[tuple[int, int]]]:
+        h, w = _dims(g)
+        b = _bg(g)
+        vis = [[False] * w for _ in range(h)]
+        nbrs = ((-1, 0), (1, 0), (0, -1), (0, 1)) if not conn8 else (
+            (-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)
+        )
+        res_c: list[list[tuple[int, int]]] = []
+        for r in range(h):
+            for c in range(w):
+                v0 = g[r][c]
+                if v0 == b or vis[r][c]:
+                    continue
+                q = [(r, c)]
+                vis[r][c] = True
+                i = 0
+                while i < len(q):
+                    cr, cc = q[i]
+                    i += 1
+                    for dr, dc in nbrs:
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc]:
+                            nv = g[nr][nc]
+                            if (nv == v0) if same_color else (nv != b):
+                                vis[nr][nc] = True
+                                q.append((nr, nc))
+                res_c.append(q)
+        return res_c
+
+    _bg_only_overwritten = same_dims_all and all(
+        x[r][c] == y[r][c] or x[r][c] == bx
+        for x, y in train_pairs
+        for bx in (_bg(x),)
+        for r in range(len(x))
+        for c in range(len(x[0]))
+    )
+
+    # U18. Minority-Marker-to-Majority-Centroid Orthogonal Ray
+    if _bg_only_overwritten:
+        def _marker_centroid_ray(g: Grid) -> Grid:
+            h, w = _dims(g)
+            b = _bg(g)
+            out = [list(row) for row in g]
+            for cells in _fg_comps(g, conn8=False, same_color=False):
+                cols: dict[int, list[tuple[int, int]]] = defaultdict(list)
+                for r, c in cells:
+                    cols[g[r][c]].append((r, c))
+                if len(cols) != 2:
+                    continue
+                ordered = sorted(cols.items(), key=lambda kv: len(kv[1]))
+                (mc, m_pts), (_majc, maj_pts) = ordered[0], ordered[1]
+                if len(m_pts) >= len(maj_pts):
+                    continue
+                mr = sum(p[0] for p in m_pts) / len(m_pts)
+                mc_pos = sum(p[1] for p in m_pts) / len(m_pts)
+                cr = sum(p[0] for p in maj_pts) / len(maj_pts)
+                cc = sum(p[1] for p in maj_pts) / len(maj_pts)
+                dr, dc = cr - mr, cc - mc_pos
+                if abs(dr) >= abs(dc):
+                    ur, uc = (1 if dr > 0 else -1), 0
+                else:
+                    ur, uc = 0, (1 if dc > 0 else -1)
+                for sr, sc in m_pts:
+                    rr, cc2 = sr + ur, sc + uc
+                    while 0 <= rr < h and 0 <= cc2 < w:
+                        if out[rr][cc2] == b:
+                            out[rr][cc2] = mc
+                        rr += ur
+                        cc2 += uc
+            return tuple(tuple(row) for row in out)
+
+        if all(_marker_centroid_ray(x) == y for x, y in train_pairs):
+            return _marker_centroid_ray
+
+    # U19. Foreground Bounding-Box Crop + Grid Tiling (1x2, 2x1, 2x2, 1x3, 3x1)
+    def _crop_bbox(g: Grid) -> Grid:
+        h, w = _dims(g)
+        b = _bg(g)
+        pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] != b]
+        if not pts:
+            return g
+        r0, r1 = min(p[0] for p in pts), max(p[0] for p in pts)
+        c0, c1 = min(p[1] for p in pts), max(p[1] for p in pts)
+        return tuple(tuple(g[r][c] for c in range(c0, c1 + 1)) for r in range(r0, r1 + 1))
+
+    _sub0 = _crop_bbox(train_pairs[0][0])
+    _sh0, _sw0 = _dims(_sub0)
+    _yh0, _yw0 = _dims(train_pairs[0][1])
+    for kr, kc in ((1, 2), (2, 1), (2, 2), (1, 3), (3, 1)):
+        if _sh0 * kr != _yh0 or _sw0 * kc != _yw0:
+            continue
+        def _crop_and_tile(g: Grid, _kr: int = kr, _kc: int = kc) -> Grid:
+            sub = _crop_bbox(g)
+            sh, sw = _dims(sub)
+            return tuple(tuple(sub[r % sh][c % sw] for c in range(sw * _kc)) for r in range(sh * _kr))
+
+        if all(_crop_and_tile(x) == y for x, y in train_pairs):
+            return _crop_and_tile
+
+    # U20. 1x1 Scalar Topological Property Classifier (strict direct identity only — zero memorization)
+    if len(train_pairs) >= 3 and all(_dims(y) == (1, 1) for _, y in train_pairs):
+        y_vals = [y[0][0] for _, y in train_pairs]
+        if len(set(y_vals)) >= 2:
+            def _feat_fg_comps4(g: Grid) -> int:
+                return len(_fg_comps(g, conn8=False, same_color=True))
+            def _feat_fg_comps8(g: Grid) -> int:
+                return len(_fg_comps(g, conn8=True, same_color=True))
+            def _feat_bg_pockets(g: Grid) -> int:
+                h, w = _dims(g)
+                b = _bg(g)
+                seen = [[False] * w for _ in range(h)]
+                cnt = 0
+                for r in range(h):
+                    for c in range(w):
+                        if g[r][c] == b and not seen[r][c]:
+                            cnt += 1
+                            q = [(r, c)]
+                            seen[r][c] = True
+                            while q:
+                                cr, cc = q.pop()
+                                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                                    nr, nc = cr + dr, cc + dc
+                                    if 0 <= nr < h and 0 <= nc < w and not seen[nr][nc] and g[nr][nc] == b:
+                                        seen[nr][nc] = True
+                                        q.append((nr, nc))
+                return cnt
+            def _feat_has_2x2_pair_connected(g: Grid) -> int:
+                b = _bg(g)
+                for col in sorted({v for row in g for v in row if v != b}):
+                    comps = [c for c in _fg_comps(g, conn8=True, same_color=True) if g[c[0][0]][c[0][1]] == col]
+                    if len(comps) == 1 and len(comps[0]) >= 8:
+                        return col
+                return 0
+
+            for feat_fn in (_feat_bg_pockets, _feat_fg_comps4, _feat_fg_comps8, _feat_has_2x2_pair_connected):
+                if all(feat_fn(x) == y[0][0] for x, y in train_pairs):
+                    return lambda g, _ff=feat_fn: ((_ff(g),),)
+
+    # U21. 2-Cell Diagonal Pair Perpendicular Endcap Stamping
+    if _bg_only_overwritten:
+        y_cols21 = sorted({v for _, y in train_pairs for by in (_bg(y),) for row in y for v in row if v != by})
+        x_cols21 = sorted({v for x, _ in train_pairs for row in x for v in row if v != _bg(x)})
+        stamp_cands = [c for c in y_cols21 if c not in x_cols21][:4]
+        for mc in stamp_cands:
+            def _diag_pair_endcaps(g: Grid, _mc: int = mc) -> Grid:
+                h, w = _dims(g)
+                b = _bg(g)
+                out = [list(row) for row in g]
+                for cells in _fg_comps(g, conn8=True, same_color=True):
+                    if len(cells) != 2:
+                        continue
+                    (r1, c1), (r2, c2) = sorted(cells)
+                    dr, dc = r2 - r1, c2 - c1
+                    if abs(dr) == 1 and abs(dc) == 1:
+                        for er, ec in ((r1 - dr, c1 + 2 * dc), (r2 + dr, c2 - 2 * dc)):
+                            if 0 <= er < h and 0 <= ec < w and out[er][ec] == b:
+                                out[er][ec] = _mc
+                return tuple(tuple(row) for row in out)
+
+            if all(_diag_pair_endcaps(x) == y for x, y in train_pairs):
+                return _diag_pair_endcaps
+
     return None
 
 

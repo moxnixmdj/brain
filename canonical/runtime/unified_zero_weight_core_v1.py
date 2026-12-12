@@ -18754,11 +18754,17 @@ def _attach_final_unification_bridges() -> None:
         UnifiedZeroWeightCoreV1.evo_ledger_validate_and_promote = _evo_ledger_validate_and_promote
 
     if not hasattr(UnifiedZeroWeightCoreV1, "compress_corpus_estitch"):
-        def _compress_corpus_estitch(self, sources: Sequence[str], *, max_macros: int = 8) -> Dict[str, Any]:
+        def _compress_corpus_estitch(
+            self,
+            sources: Sequence[str],
+            *,
+            max_macros: int = 8,
+            block_spine: bool = False,
+        ) -> Dict[str, Any]:
             import ast as _ast
             from canonical.runtime.nary_estitch_v1 import compress_ast_nodes
             nodes = [_ast.parse(str(s)) for s in sources]
-            res = compress_ast_nodes(nodes, max_macros=int(max_macros))
+            res = compress_ast_nodes(nodes, max_macros=int(max_macros), block_spine=bool(block_spine))
             return {
                 "macros": len(getattr(res, "macros", ()) or ()),
                 "nodes_before": getattr(res, "total_nodes_before", 0),
@@ -18790,6 +18796,132 @@ def _attach_final_unification_bridges() -> None:
             return res if isinstance(res, dict) else {"result": res, "weights": 0}
 
         UnifiedZeroWeightCoreV1.solve_epistemic_world = _solve_epistemic_world
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "self_improve_cycle"):
+        def _self_improve_cycle(self, out: Optional[Mapping[str, Any]] = None, *, surface: str = "unified_core") -> Dict[str, Any]:
+            from canonical.runtime import autonomous_verified_self_improvement_v1 as avsi
+            if out is not None:
+                res = avsi.integrate_solver_output(out, repo_root=".")
+                return {"integrated": True, "result": res, "weights": 0}
+            return {"next_action": avsi.next_improvement_action(), "weights": 0}
+
+        UnifiedZeroWeightCoreV1.self_improve_cycle = _self_improve_cycle
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "semantic_ir_check"):
+        def _semantic_ir_check(self, source_a: str, source_b: Optional[str] = None, *, language: str = "python") -> Dict[str, Any]:
+            from canonical.swe_kernel import semantic_ir_v1 as sir
+            ma = sir.lower_polyglot_module(str(source_a), file="a.py", language=language)
+            if source_b is None:
+                return {"functions": [f.name for f in ma.functions], "imports": list(ma.imports), "weights": 0}
+            mb = sir.lower_polyglot_module(str(source_b), file="b.py", language=language)
+            if ma.functions and mb.functions:
+                eq, detail = sir.functions_semantically_equivalent(ma.functions[0], mb.functions[0])
+                return {"equivalent": bool(eq), "detail": detail, "weights": 0}
+            return {"equivalent": False, "funcs_a": len(ma.functions), "funcs_b": len(mb.functions), "weights": 0}
+
+        UnifiedZeroWeightCoreV1.semantic_ir_check = _semantic_ir_check
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "opine_prolong_learn_and_plan"):
+        def _opine_prolong_learn_and_plan(
+            self,
+            *,
+            reset_fn: Callable[[], Any],
+            step_fn: Callable[[Any], tuple[Any, float, bool]],
+            actions: Sequence[Any],
+            episode_id: str = "opine_ep0",
+            max_steps: int = 80,
+            obs_key_fn: Optional[Callable[[Any], str]] = None,
+        ) -> Dict[str, Any]:
+            """OPINE-World + PRO-LONG + StepLearn online transition model learner & falsifier (weights=0)."""
+            from collections import deque as _dq
+            _key = obs_key_fn or (lambda o: repr(o))
+            obs = reset_fn()
+            s_key = _key(obs)
+            prolong_log: List[Dict[str, Any]] = []
+            # Learned world transition table: (state_key, action) -> next_state_key
+            world_edges: Dict[tuple[str, Any], str] = {}
+            action_deltas: Dict[Any, int] = {a: 0 for a in actions}
+            contradictions = 0
+            goal_states: set[str] = set()
+            steps = 0
+            solved = False
+            while steps < int(max_steps):
+                # 1. If a known goal state is reachable in learned OPINE-World graph, follow shortest path!
+                chosen = None
+                if goal_states and s_key not in goal_states:
+                    q = _dq([(s_key, [])])
+                    seen = {s_key}
+                    while q:
+                        cur, path = q.popleft()
+                        if cur in goal_states and path:
+                            chosen = path[0]
+                            break
+                        for a in actions:
+                            nx = world_edges.get((cur, a))
+                            if nx is not None and nx not in seen:
+                                seen.add(nx)
+                                q.append((nx, path + [a]))
+                # 2. Otherwise pick an untried (s_key, action) pair first, else shortest path to an unexplored frontier state
+                if chosen is None:
+                    untried = [a for a in actions if (s_key, a) not in world_edges]
+                    if untried:
+                        chosen = untried[0]
+                    else:
+                        q = _dq([(s_key, [])])
+                        seen = {s_key}
+                        while q and chosen is None:
+                            cur, path = q.popleft()
+                            if any((cur, a) not in world_edges for a in actions) and path:
+                                chosen = path[0]
+                                break
+                            for a in actions:
+                                nx = world_edges.get((cur, a))
+                                if nx is not None and nx not in seen:
+                                    seen.add(nx)
+                                    q.append((nx, path + [a]))
+                if chosen is None:
+                    chosen = actions[steps % len(actions)]
+
+                predicted_next = world_edges.get((s_key, chosen))
+                next_obs, reward, done = step_fn(chosen)
+                steps += 1
+                ns_key = _key(next_obs)
+                if predicted_next is not None and predicted_next != ns_key:
+                    contradictions += 1
+                world_edges[(s_key, chosen)] = ns_key
+                if ns_key != s_key:
+                    action_deltas[chosen] = action_deltas.get(chosen, 0) + 1
+                prolong_log.append({
+                    "step": steps,
+                    "state": s_key[:80],
+                    "action": str(chosen),
+                    "next": ns_key[:80],
+                    "reward": float(reward),
+                    "done": bool(done),
+                })
+                self.step_learn_record_transition(
+                    episode_id,
+                    condition_tokens=[f"state:{s_key[:40]}"],
+                    action=str(chosen),
+                    expected_delta=f"next:{ns_key[:40]}",
+                )
+                if done or reward > 0:
+                    goal_states.add(ns_key)
+                    if done:
+                        solved = True
+                        break
+                s_key = ns_key
+            return {
+                "solved": solved,
+                "steps": steps,
+                "learned_transitions": len(world_edges),
+                "contradictions_revised": contradictions,
+                "prolong_log_len": len(prolong_log),
+                "goal_states_discovered": len(goal_states),
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.opine_prolong_learn_and_plan = _opine_prolong_learn_and_plan
 
 
 _attach_final_unification_bridges()

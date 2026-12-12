@@ -5036,6 +5036,7 @@ class BipartiteGetafixEditBank:
         self.q_utility: Dict[Tuple[str, str], float] = {}
         self.attempts: Dict[Tuple[str, str], int] = {}
         self.pairs_observed: int = 0
+        self.inc_evidence: int = 0
 
     def observe_outcome(self, rule: Tuple[str, str], hit: bool) -> None:
         """Causal MemRL Q-utility update for edit rewrite rules."""
@@ -5045,7 +5046,19 @@ class BipartiteGetafixEditBank:
         self.q_utility[rule] = prev + 0.35 * (reward - prev)
 
     def _record_rule(self, os_: str, ns_: str, *, repo: str = "") -> Optional[Tuple[str, str]]:
+        import re as _re
         if self.min_old_len <= len(os_) <= self.max_old_len and len(ns_) <= self.max_new_len and os_ != ns_:
+            # Induce general sequential suffix increment capability (`<prefix><k>` -> `<prefix><k+1>`)
+            _os_q = os_.strip("\"'")
+            _ns_q = ns_.strip("\"'")
+            m_o = _re.match(r"^(.*?)(\d+)$", _os_q)
+            m_n = _re.match(r"^(.*?)(\d+)$", _ns_q)
+            if m_o and m_n and m_o.group(1) == m_n.group(1) and m_o.group(1):
+                try:
+                    if int(m_n.group(2)) == int(m_o.group(2)) + 1:
+                        self.inc_evidence += 1
+                except ValueError:
+                    pass
             key = (os_, ns_)
             self.global_counts[key] = self.global_counts.get(key, 0) + 1
             if repo:
@@ -5096,10 +5109,37 @@ class BipartiteGetafixEditBank:
             return []
         r_map = self.repo_counts.get(repo, {}) if repo else {}
         scored: List[Tuple[float, str, Tuple[str, str], int, int]] = []
+        import re as _re
+
+        # Collect any imported package/module names deleted in this hunk for dependency-list pruning
+        deleted_pkgs: set[str] = set()
+        for raw_ln in pre_lines[:12]:
+            ds = raw_ln.strip()
+            m_imp = _re.match(r"^(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)", ds)
+            if m_imp:
+                deleted_pkgs.add(m_imp.group(1))
+
         for raw_ln in pre_lines[:12]:
             d = raw_ln.strip()
             if not d:
                 continue
+            # Schema 1: Intra-hunk deleted-import dependency-list pruning (e.g. `from X...` deleted -> prune `"X"` from list literal)
+            for pkg in deleted_pkgs:
+                for q in ('"', "'"):
+                    for pat in (f", {q}{pkg}{q}", f"{q}{pkg}{q}, "):
+                        if pat in d:
+                            cand_p = d.replace(pat, "", 1).strip()
+                            if cand_p and cand_p != d and (validator is None or validator(cand_p)):
+                                scored.append((-9.5, cand_p, (pat, ""), 1, 1))
+            # Schema 2: Corpus-induced sequential version/numeric suffix increment (`n -> n+1`)
+            if not cross_repo_only and self.inc_evidence >= 1 and ("version" in d.lower() or "release" in d.lower()):
+                m_ver = _re.search(r"""(['"])([0-9]+(?:\.[0-9]+)*(?:[a-zA-Z]+)?)(\d+)\1""", d)
+                if m_ver:
+                    qch, vpref, vnum = m_ver.group(1), m_ver.group(2), m_ver.group(3)
+                    cand_v = d[:m_ver.start()] + f"{qch}{vpref}{int(vnum) + 1}{qch}" + d[m_ver.end():]
+                    if cand_v != d and (validator is None or validator(cand_v)):
+                        scored.append((-8.5, cand_v, ("__INC__", "+1"), 1, self.inc_evidence))
+
             for (os_, ns_), gcnt in self.global_counts.items():
                 if os_ not in d:
                     continue
@@ -5114,12 +5154,16 @@ class BipartiteGetafixEditBank:
                     if not allow_singleton and rc == 0 and gcnt < 2 and len(os_) < 6:
                         continue
                     sc = (rc * 5.0 + gcnt * 1.5 + min(12, len(os_)) * 0.4) * (0.5 + q_val)
-                cand = d.replace(os_, ns_, 1).strip()
-                if not cand or cand == d:
-                    continue
-                if validator is not None and not validator(cand):
-                    continue
-                scored.append((-sc, cand, (os_, ns_), rc, gcnt))
+                for cand in (
+                    (d.replace(os_, ns_, 1).strip(), d.replace(os_, ns_).strip())
+                    if d.count(os_) > 1
+                    else (d.replace(os_, ns_, 1).strip(),)
+                ):
+                    if not cand or cand == d:
+                        continue
+                    if validator is not None and not validator(cand):
+                        continue
+                    scored.append((-sc, cand, (os_, ns_), rc, gcnt))
         scored.sort(key=lambda x: (x[0], x[1]))
         out: List[Dict[str, Any]] = []
         seen: set[str] = set()

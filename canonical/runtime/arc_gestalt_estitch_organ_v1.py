@@ -61,11 +61,11 @@ class GridObject:
     n_colors: int
 
 
-def extract_objects(g: Grid, *, bg: int | None = None, conn8: bool = False, same_color: bool = True) -> list[GridObject]:
-    """Segment connected components with bounding boxes, color counts, and enclosed-hole counts."""
+@lru_cache(maxsize=4096)
+def _extract_objects_cached(g: Grid, bg: int | None, conn8: bool, same_color: bool) -> tuple[GridObject, ...]:
     h, w = grid_dims(g)
     if h == 0 or w == 0:
-        return []
+        return ()
     b = bg_color_of(g) if bg is None else bg
     visited = [[False] * w for _ in range(h)]
     nbrs = ((-1, 0), (1, 0), (0, -1), (0, 1)) if not conn8 else (
@@ -114,7 +114,12 @@ def extract_objects(g: Grid, *, bg: int | None = None, conn8: bool = False, same
                 n_holes=holes,
                 n_colors=len(colors),
             ))
-    return objs
+    return tuple(objs)
+
+
+def extract_objects(g: Grid, *, bg: int | None = None, conn8: bool = False, same_color: bool = True) -> list[GridObject]:
+    """Segment connected components with bounding boxes, color counts, and enclosed-hole counts."""
+    return list(_extract_objects_cached(g, bg, conn8, same_color))
 
 
 def enclosed_cavity_cells(g: Grid, bg: int) -> set[tuple[int, int]]:

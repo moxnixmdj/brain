@@ -3119,6 +3119,51 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "required_inputs": [],
         "declared_dependencies": [],
     },
+    "AUTONOMOUS_VERIFIED_SELF_IMPROVEMENT_V1": {
+        "domain": "SKILL_COMPILATION_AND_ANTI_UNIFICATION",
+        "source_path": "canonical/runtime/autonomous_verified_self_improvement_v1.py",
+        "entrypoint": "advance_verification_queue",
+        "summary": "Verified continual self-improvement ledger, failure retry capsules, and transfer-queue verification.",
+        "triggers": ["autonomous self improvement", "verification queue", "retry capsule", "continual improvement"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "SEMANTIC_IR_V1": {
+        "domain": "SWE_LOCALIZATION_AND_REPAIR",
+        "source_path": "canonical/swe_kernel/semantic_ir_v1.py",
+        "entrypoint": "lower_polyglot_module",
+        "summary": "Polyglot semantic IR + SemanticEGraph + Z3-backed function & expression equivalence checker.",
+        "triggers": ["semantic ir", "polyglot ir", "semantic equivalence", "egraph equivalence"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "CANONICAL_BOUNDARY_ROUTER_V1": {
+        "domain": "COMPUTER_USE_AND_TERMINAL",
+        "source_path": "canonical/swe_kernel/canonical_boundary_router_v1.py",
+        "entrypoint": "BoundaryRouter",
+        "summary": "Boundary confinement router with deterministic memory-bus dispatch and fail-closed verification.",
+        "triggers": ["boundary router", "confinement route", "boundary check"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "EXECUTABLE_MENTAL_MODEL_V1": {
+        "domain": "WORLD_MODELS_AND_ABDUCTION",
+        "source_path": "canonical/swe_kernel/executable_mental_model_v1.py",
+        "entrypoint": "solve_environment_goal",
+        "summary": "Cross-modal Petri net & RelationalWorldSimulator for speculative CoW rollout planning.",
+        "triggers": ["executable mental model", "world simulator", "petri net planner", "speculative cow"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "PROOF_CARRYING_COUNTERFACTUAL_UNION_V1": {
+        "domain": "VERIFICATION_GATES_AND_PROOFS",
+        "source_path": "canonical/tools/proof_carrying_counterfactual_union_v1.py",
+        "entrypoint": "mechanism_census",
+        "summary": "Proof-carrying counterfactual union mechanism and receipt verification census.",
+        "triggers": ["counterfactual union", "mechanism census", "receipt census"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
 }
 
 
@@ -8090,6 +8135,52 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
             return _fail(mode, "ENGINE_INPUTS_MISSING:adapter")
         res = ewmp.solve_with_epistemic_world_model(inputs["adapter"], max_steps=int(inputs.get("max_steps") or 32))
         return _ok(mode, "EPISTEMIC_WORLD_MODEL_SOLVED", res if isinstance(res, dict) else {"result": res})
+
+    if mode == "AUTONOMOUS_VERIFIED_SELF_IMPROVEMENT_V1":
+        from canonical.runtime import autonomous_verified_self_improvement_v1 as avsi
+
+        if inputs.get("out") is not None and isinstance(inputs.get("out"), Mapping):
+            res = avsi.integrate_solver_output(inputs["out"], repo_root=str(inputs.get("repo_root") or "."))
+            return _ok(mode, "SELF_IMPROVEMENT_INTEGRATED", res if isinstance(res, dict) else {"result": res})
+        act = avsi.next_improvement_action()
+        return _ok(mode, "SELF_IMPROVEMENT_CHECKED", {"next_action": act})
+
+    if mode == "SEMANTIC_IR_V1":
+        from canonical.swe_kernel import semantic_ir_v1 as sir
+
+        src_a = inputs.get("source") or inputs.get("source_a")
+        src_b = inputs.get("source_b")
+        lang = str(inputs.get("language") or "python")
+        if src_a and src_b:
+            ma = sir.lower_polyglot_module(str(src_a), file=str(inputs.get("file_a") or "a.py"), language=lang)
+            mb = sir.lower_polyglot_module(str(src_b), file=str(inputs.get("file_b") or "b.py"), language=lang)
+            if ma.functions and mb.functions:
+                eq, detail = sir.functions_semantically_equivalent(ma.functions[0], mb.functions[0])
+                return _ok(mode, "SEMANTIC_IR_EQUIVALENCE_CHECKED", {"equivalent": bool(eq), "detail": detail})
+            return _ok(mode, "SEMANTIC_IR_LOWERED", {"funcs_a": len(ma.functions), "funcs_b": len(mb.functions)})
+        if src_a:
+            ma = sir.lower_polyglot_module(str(src_a), file=str(inputs.get("file") or "mod.py"), language=lang)
+            return _ok(mode, "SEMANTIC_IR_LOWERED", {"functions": [f.name for f in ma.functions], "imports": list(ma.imports)})
+        return _ok(mode, "SEMANTIC_IR_SELF_CHECK", sir.self_check())
+
+    if mode == "CANONICAL_BOUNDARY_ROUTER_V1":
+        from canonical.swe_kernel import canonical_boundary_router_v1 as cbr
+
+        return _ok(mode, "BOUNDARY_ROUTER_CHECKED", cbr.self_check())
+
+    if mode == "EXECUTABLE_MENTAL_MODEL_V1":
+        from canonical.swe_kernel import executable_mental_model_v1 as emm
+
+        if inputs.get("workspace_root") and inputs.get("goal"):
+            res = emm.solve_environment_goal(inputs["workspace_root"], inputs["goal"], commit_changes=bool(inputs.get("commit_changes", False)))
+            return _ok(mode, "EXECUTABLE_MENTAL_MODEL_SOLVED", {"solved": bool(res.solved), "status": res.status, "plan_steps": res.plan_steps})
+        snap = emm.perceive_environment_state(str(inputs.get("workspace_root") or "."))
+        return _ok(mode, "EXECUTABLE_MENTAL_MODEL_PERCEIVED", {"files": len(snap.files), "tools": len(snap.local_tools)})
+
+    if mode == "PROOF_CARRYING_COUNTERFACTUAL_UNION_V1":
+        from canonical.tools import proof_carrying_counterfactual_union_v1 as pccu
+
+        return _ok(mode, "COUNTERFACTUAL_UNION_CENSUS", pccu.mechanism_census())
 
     return _fail(mode, f"UNKNOWN_FEDERATED_ENGINE_MODE:{mode}")
 
