@@ -595,6 +595,11 @@ def synthesize_guided_chain(
     heap: List[Tuple[float, int, int, Tuple[str, ...], Tuple[Any, ...]]] = [(0.0, 0, 0, (), init_vals)]
     tie = 1
     evals = 0
+    try:
+        from canonical.runtime.fast_substrate_v1 import obsequiv_dedup_hashes as _c11_oe_dedup
+    except Exception:
+        _c11_oe_dedup = None
+    seen_c11_hashes: set[int] = set()
     while heap and evals < max_evals:
         cost, depth, _, chain, vals = heapq.heappop(heap)
         if depth >= max_depth:
@@ -603,6 +608,7 @@ def synthesize_guided_chain(
             ranked, _ = guide.rank_operators(list(zip(vals, goal_vals)), scorer=scorer)
         else:
             ranked = [(nm, 0.0) for nm in op_names_blind]
+        batch_next: List[Tuple[str, Tuple[Any, ...], Any, float]] = []
         for op_name, sim in ranked:
             fn = op_map[op_name]
             nxt: List[Any] = []
@@ -628,12 +634,30 @@ def synthesize_guided_chain(
                 return {"found": True, "program": chain + (op_name,), "evals": evals, "weights": 0}
             obs_k = _freeze_val(ntup)
             if obs_k not in seen_obs and depth + 1 < max_depth:
+                batch_next.append((op_name, ntup, obs_k, sim))
+            if evals >= max_evals:
+                break
+        if batch_next:
+            keep_indices = list(range(len(batch_next)))
+            if _c11_oe_dedup is not None and len(batch_next) >= 4:
+                import zlib as _zlib
+                b_hashes = [
+                    ((_zlib.crc32(repr(obs_k).encode("utf-8", "ignore")) & 0xFFFFFFFF) << 32)
+                    | (_zlib.adler32(repr(obs_k).encode("utf-8", "ignore")) & 0xFFFFFFFF)
+                    or 1
+                    for _, _, obs_k, _ in batch_next
+                ]
+                keep_indices = [i for i in _c11_oe_dedup(b_hashes) if b_hashes[i] not in seen_c11_hashes]
+                for i in keep_indices:
+                    seen_c11_hashes.add(b_hashes[i])
+            for i in keep_indices:
+                op_name, ntup, obs_k, sim = batch_next[i]
+                if obs_k in seen_obs:
+                    continue
                 seen_obs.add(obs_k)
                 step_cost = (1.0 - max(-0.5, min(0.95, sim))) if guided else 1.0
                 heapq.heappush(heap, (cost + step_cost, depth + 1, tie, chain + (op_name,), ntup))
                 tie += 1
-            if evals >= max_evals:
-                break
     return {"found": False, "program": (), "evals": evals, "weights": 0}
 
 

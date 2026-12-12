@@ -7591,10 +7591,77 @@ static int apply_base_op(const Grid *in, Grid *out, int oid) {
             for (int k = 0; k < n; k++) if (vis[k]) out->c[k] = in->c[k];
             return 1;
         }
+        case 96: {
+            /* ARC-2 topological object-relation: keep ONLY strictly interior 4-connected fg objects (not touching any grid border) */
+            int n = in->h * in->w;
+            uint8_t vis[MAX_CELLS] = {0};
+            int q[MAX_CELLS], qh = 0, qt = 0;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    if (r != 0 && r != in->h - 1 && c != 0 && c != in->w - 1) continue;
+                    int k = r * in->w + c;
+                    if (!vis[k] && in->c[k] != bg) { vis[k] = 1; q[qt++] = k; }
+                }
+            while (qh < qt) {
+                int cur = q[qh++], r = cur / in->w, c = cur % in->w;
+                static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+                for (int d = 0; d < 4; d++) {
+                    int nr = r + dr4[d], nc = c + dc4[d];
+                    if (nr >= 0 && nr < in->h && nc >= 0 && nc < in->w) {
+                        int nk = nr * in->w + nc;
+                        if (!vis[nk] && in->c[nk] != bg) { vis[nk] = 1; q[qt++] = nk; }
+                    }
+                }
+            }
+            int kept = 0;
+            g_fill(out, in->h, in->w, bg);
+            for (int k = 0; k < n; k++) {
+                if (!vis[k] && in->c[k] != bg) { out->c[k] = in->c[k]; kept++; }
+            }
+            return kept > 0;
+        }
+        case 97: {
+            /* ARC-2 symmetry completion: horizontal mirror union (fg(r,c) | fg(r,W-1-c)) */
+            *out = *in;
+            int changed = 0;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    uint8_t v = g_at(in, r, c);
+                    uint8_t mv = g_at(in, r, in->w - 1 - c);
+                    if (v == bg && mv != bg) { g_set(out, r, c, mv); changed = 1; }
+                }
+            return changed;
+        }
+        case 98: {
+            /* ARC-2 symmetry completion: vertical mirror union (fg(r,c) | fg(H-1-r,c)) */
+            *out = *in;
+            int changed = 0;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    uint8_t v = g_at(in, r, c);
+                    uint8_t mv = g_at(in, in->h - 1 - r, c);
+                    if (v == bg && mv != bg) { g_set(out, r, c, mv); changed = 1; }
+                }
+            return changed;
+        }
+        case 99: {
+            /* ARC-2 symmetry completion: 4-way dihedral mirror union (H + V + 180) */
+            *out = *in;
+            int changed = 0;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    if (g_at(in, r, c) != bg) continue;
+                    uint8_t cand = g_at(in, r, in->w - 1 - c);
+                    if (cand == bg) cand = g_at(in, in->h - 1 - r, c);
+                    if (cand == bg) cand = g_at(in, in->h - 1 - r, in->w - 1 - c);
+                    if (cand != bg) { g_set(out, r, c, cand); changed = 1; }
+                }
+            return changed;
+        }
         default: return 0;
     }
 }
-#define NUM_BASE_OPS 96
+#define NUM_BASE_OPS 100
 
 /* Optional train-only online discrete bigram transition prior (0 neural floats) */
 static uint16_t g_arc_bigram_prior[NUM_BASE_OPS][NUM_BASE_OPS];
@@ -7705,9 +7772,9 @@ static void compute_graphtm_op_order(const Task *T, int prev_op, int out_order[N
         if (grow && (op >= 62 && op <= 65)) s += 45;
         if (T->all_same_dim && (op >= 8 && op <= 16)) s -= 6;
         if (T->all_same_dim && (op >= 62 && op <= 65)) s -= 8;
-        if (fg_grew && ((op >= 33 && op <= 61) || (op >= 81 && op <= 84) || op == 87 || op == 88)) s += 26;
-        if (fg_shrank && (op == 75 || op == 76 || op == 78 || op == 79 || op == 80 || op == 95 || (op >= 41 && op <= 45))) s += 28;
-        if (fewer_cols && (op == 78 || op == 79 || op == 80 || op == 95)) s += 16;
+        if (fg_grew && ((op >= 33 && op <= 61) || (op >= 81 && op <= 84) || op == 87 || op == 88 || op == 98 || op == 99)) s += 26;
+        if (fg_shrank && (op == 75 || op == 76 || op == 78 || op == 79 || op == 80 || op == 95 || op == 96 || op == 97 || (op >= 41 && op <= 45))) s += 28;
+        if (fewer_cols && (op == 78 || op == 79 || op == 80 || op == 95 || op == 96 || op == 97)) s += 16;
         if (sym_h && (op == 59 || op == 81 || op == 85 || op == 62)) s += 30;
         if (sym_v && (op == 60 || op == 82 || op == 86 || op == 63)) s += 30;
         if (sym_180 && (op == 61 || op == 83)) s += 26;

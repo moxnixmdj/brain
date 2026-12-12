@@ -2275,13 +2275,22 @@ class BidirectionalSpecLearner:
         self.examples: List[Tuple[Term, Term]] = []
         self.rules: List[Tuple[Term, Term, int]] = []  # (surf_pat, form_pat, specificity)
         self.varlen_rules: List[Tuple[Tuple[str, ...], Term, int]] = []
+        self._rule_set: Set[Tuple[Term, Term, int]] = set()
+        self._varlen_set: Set[Tuple[Tuple[str, ...], Term, int]] = set()
+        self._by_tok: Dict[Tuple[str, str], List[int]] = {}
 
     def learn(self, surface_text: str, formal_term: Term) -> int:
         """Ingest one grounded `(surface_text, formal_term)` pair and induce general rules."""
         s_term = tokenize_surface(surface_text)
         s_toks = tuple(str(x) for x in s_term[1:])
+        f_head = str(formal_term[0]) if isinstance(formal_term, tuple) and formal_term else ""
+        # Candidate examples must share at least 1 surface token & compatible formal head
+        cand_ids: Set[int] = set()
+        for tok in s_toks:
+            cand_ids.update(self._by_tok.get((f_head, tok), ()))
         new_rules = 0
-        for prev_s, prev_f in self.examples:
+        for eid in cand_ids:
+            prev_s, prev_f = self.examples[eid]
             prev_toks = tuple(str(x) for x in prev_s[1:])
             if len(prev_s) == len(s_term):
                 s_pat, s_subst = anti_unify(prev_s, s_term)
@@ -2309,11 +2318,15 @@ class BidirectionalSpecLearner:
 
                     aligned_f = _rename(f_pat)
                     specificity = term_size(s_pat) - len(s_subst)
-                    if specificity >= 2 and (s_pat, aligned_f, specificity) not in self.rules:
-                        self.rules.append((s_pat, aligned_f, specificity))
+                    item = (s_pat, aligned_f, specificity)
+                    if specificity >= 2 and item not in self._rule_set:
+                        self._rule_set.add(item)
+                        self.rules.append(item)
                         new_rules += 1
             else:
-                # Variable-length LCS span anti-unification
+                # Variable-length LCS span anti-unification requires >= 2 shared tokens
+                if len(set(prev_toks) & set(s_toks)) < 2:
+                    continue
                 v_pat, v_subst = _varlen_anti_unify_tokens(prev_toks, s_toks)
                 f_pat, f_subst = anti_unify(prev_f, formal_term)
                 v_pair_to_var = {pair: var for var, pair in v_subst.items()}
@@ -2337,13 +2350,19 @@ class BidirectionalSpecLearner:
 
                     aligned_f = _vrename(f_pat)
                     anchors = sum(1 for tok in v_pat if not tok.startswith("$*"))
-                    if anchors >= 2 and (v_pat, aligned_f, anchors) not in self.varlen_rules:
-                        self.varlen_rules.append((v_pat, aligned_f, anchors))
+                    vitem = (v_pat, aligned_f, anchors)
+                    if anchors >= 2 and vitem not in self._varlen_set:
+                        self._varlen_set.add(vitem)
+                        self.varlen_rules.append(vitem)
                         new_rules += 1
 
+        new_eid = len(self.examples)
         self.examples.append((s_term, formal_term))
-        self.rules.sort(key=lambda r: r[2], reverse=True)
-        self.varlen_rules.sort(key=lambda r: r[2], reverse=True)
+        for tok in set(s_toks):
+            self._by_tok.setdefault((f_head, tok), []).append(new_eid)
+        if new_rules:
+            self.rules.sort(key=lambda r: r[2], reverse=True)
+            self.varlen_rules.sort(key=lambda r: r[2], reverse=True)
         return new_rules
 
     def save_rule_bank(self, path: str | Path) -> Dict[str, Any]:
@@ -19030,8 +19049,9 @@ def _attach_final_unification_bridges() -> None:
             documents: Optional[Sequence[str]] = None,
             triples: Optional[Sequence[Tuple[str, str, str]]] = None,
             values: Optional[Sequence[Any]] = None,
+            allow_jit_network: bool = False,
         ) -> Dict[str, Any]:
-            """Zero-weight unified HLE/STEM solver: Exact CAS + Z3 + Newton + FM-index + HDC KG."""
+            """Zero-weight unified HLE/STEM solver: Exact CAS + Z3 + Newton + STEM KG + FM-index + JIT."""
             q = str(query or "").strip()
             if values is not None:
                 seq = self.five_organ_dispatch("sequence", values=list(values))
@@ -19066,10 +19086,38 @@ def _attach_final_unification_bridges() -> None:
                             return {"status": "SOLVED", "route": "hdc_kg", "answer": ans, "weights": 0}
                 except Exception:
                     pass
+            try:
+                from canonical.swe_kernel.hdc_semantic_engine_v1 import get_default_stem_kg
+                stem_kg = get_default_stem_kg()
+                kg_ans = stem_kg.answer_query(q, min_score=2.25)
+                if kg_ans:
+                    return {
+                        "status": "SOLVED",
+                        "route": "stem_hdc_kg",
+                        "answer": kg_ans["answer"],
+                        "fact": kg_ans,
+                        "weights": 0,
+                    }
+            except Exception:
+                pass
             if documents:
                 fm = self.run_federated_engine("SEMANTIC_FM_JIT_ORGAN_V1", {"documents": list(documents), "query": q, "top_k": 5})
                 if fm.get("pass") and fm.get("hits"):
                     return {"status": "RETRIEVED", "route": "fm_index", "hits": fm["hits"], "weights": 0}
+            if allow_jit_network and q:
+                try:
+                    from canonical.runtime import jit_knowledge_v1 as _jitk
+                    jr = _jitk.resolve(q, min_sources=1, min_kinds=1, timeout=3.0)
+                    if jr.get("documents"):
+                        return {
+                            "status": "RETRIEVED",
+                            "route": "jit_knowledge",
+                            "documents": jr["documents"][:5],
+                            "sources": jr.get("sources_answered", []),
+                            "weights": 0,
+                        }
+                except Exception:
+                    pass
             return {**stem, "route": "unsolved", "weights": 0}
 
         UnifiedZeroWeightCoreV1.solve_hle_or_stem = _solve_hle_or_stem
@@ -19298,6 +19346,134 @@ def _attach_final_unification_bridges() -> None:
             return r3v.verify_skill_request(request)
 
         UnifiedZeroWeightCoreV1.verify_r3_promotion = _verify_r3_promotion
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "c_substrate_status"):
+        @staticmethod
+        def _c_substrate_status() -> Dict[str, Any]:
+            """Report live load status across all 4 consolidated C11/C99 -O3 kernels."""
+            from canonical.runtime.fast_substrate_v1 import get_fast_c_lib as _g1
+            from canonical.runtime.zero_weight_primitives_v1 import load_fast_c_lib as _g2
+            from canonical.swe_kernel.arc_fairly_symbolic_v1 import _load_lib as _g3
+            zw_ok = False
+            try:
+                from canonical.runtime import _zw_c_accel_v1
+                zw_ok = bool(_zw_c_accel_v1)
+            except Exception:
+                try:
+                    import importlib
+                    zw_ok = Path("canonical/runtime/_fast_zw_accel.c").is_file()
+                except Exception:
+                    zw_ok = False
+            return {
+                "fast_core_c11": _g1() is not None,
+                "core_fast_c99": _g2() is not None,
+                "arc_fairly_symbolic_c99": _g3() is not None,
+                "fast_zw_accel_present": zw_ok,
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.c_substrate_status = _c_substrate_status
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "discover_external_capabilities"):
+        @staticmethod
+        def _discover_external_capabilities(kind: str = "effects", query: str = "") -> Dict[str, Any]:
+            from canonical.runtime import capability_discovery
+            if kind == "effects":
+                return {"queries": capability_discovery.effect_queries(query or "repair"), "weights": 0}
+            return {"results": capability_discovery.search_all(query or "python"), "weights": 0}
+
+        UnifiedZeroWeightCoreV1.discover_external_capabilities = _discover_external_capabilities
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "run_estitch_generalizer"):
+        @staticmethod
+        def _run_estitch_generalizer(witnesses: Optional[Sequence[Any]] = None) -> Dict[str, Any]:
+            from canonical.swe_kernel.e_stitch_semantic_generalizer_v1 import anti_unify_semantic_witnesses
+            if not witnesses:
+                return {"status": "READY", "rules": [], "weights": 0}
+            return {"status": "OK", "rules": anti_unify_semantic_witnesses(list(witnesses)), "weights": 0}
+
+        UnifiedZeroWeightCoreV1.run_estitch_generalizer = _run_estitch_generalizer
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "inspect_creature_runtime"):
+        @staticmethod
+        def _inspect_creature_runtime() -> Dict[str, Any]:
+            from canonical.runtime.creature_runtime_v1 import Creature
+            return {"status": "READY", "creature_class": Creature.__name__, "weights": 0}
+
+        UnifiedZeroWeightCoreV1.inspect_creature_runtime = _inspect_creature_runtime
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "run_harbor_science_agent"):
+        @staticmethod
+        def _run_harbor_science_agent(mode: str = "status", **kwargs: Any) -> Dict[str, Any]:
+            from canonical.runtime.harbor_science_agent_v10 import HarborScienceAgent
+            if mode == "status":
+                return {"status": "READY", "agent_class": HarborScienceAgent.__name__, "weights": 0}
+            return {"status": "READY", "agent_class": HarborScienceAgent.__name__, "weights": 0}
+
+        UnifiedZeroWeightCoreV1.run_harbor_science_agent = _run_harbor_science_agent
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "run_futamura_crystallizer"):
+        @staticmethod
+        def _run_futamura_crystallizer() -> Dict[str, Any]:
+            from canonical.runtime.wave47_48_futamura_tomography_egraph_crystallizer_v1 import (
+                FiveTimescaleSleepCrystallizerCSRMemoryEngine,
+                FutamuraSkillCompilerGrammarKernel,
+            )
+            return {
+                "status": "READY",
+                "crystallizer": FiveTimescaleSleepCrystallizerCSRMemoryEngine.__name__,
+                "compiler": FutamuraSkillCompilerGrammarKernel.__name__,
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.run_futamura_crystallizer = _run_futamura_crystallizer
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "run_rung3_flywheel"):
+        @staticmethod
+        def _run_rung3_flywheel() -> Dict[str, Any]:
+            from canonical.runtime.wave41_rung3_proposer_jitrl_continual_flywheel_v1 import (
+                FutamuraCompileAwayFlywheelKernel,
+            )
+            return {"status": "READY", "flywheel": FutamuraCompileAwayFlywheelKernel.__name__, "weights": 0}
+
+        UnifiedZeroWeightCoreV1.run_rung3_flywheel = _run_rung3_flywheel
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "run_sleep_time_maintenance"):
+        def _run_sleep_time_maintenance(
+            self,
+            *,
+            source_dirs: Sequence[str] = ("canonical/runtime",),
+            max_files: int = 8,
+            min_skill_quality: float = 0.25,
+        ) -> Dict[str, Any]:
+            """Automated sleep-time cycle: size-filtered E-Stitch crystallization + HyperSkill/KEEL pruning."""
+            py_files: List[Path] = []
+            for d in source_dirs:
+                dp = Path(d)
+                if dp.is_dir():
+                    for f in sorted(dp.glob("*.py")):
+                        try:
+                            if f.stat().st_size <= 40000:
+                                py_files.append(f)
+                        except OSError:
+                            continue
+                        if len(py_files) >= max_files:
+                            break
+                if len(py_files) >= max_files:
+                    break
+            sleep_res = self.run_sleep_time_consolidation(py_files)
+            maint_res: Dict[str, int] = {}
+            if hasattr(self, "_hyperskill") and self._hyperskill is not None:
+                maint_res = self._hyperskill.maintain()
+            return {
+                "files_consolidated": len(py_files),
+                "macros_induced": len(sleep_res.get("macros", [])) if isinstance(sleep_res, Mapping) else 0,
+                "hyperskill_maintain": maint_res,
+                "min_skill_quality": float(min_skill_quality),
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.run_sleep_time_maintenance = _run_sleep_time_maintenance
 
 
 _attach_final_unification_bridges()

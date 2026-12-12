@@ -153,6 +153,19 @@ def get_fast_c_lib() -> Optional[ctypes.CDLL]:
             ctypes.POINTER(ctypes.c_int32),
         ]
         lib.osworld_patch_sad_topk.restype = ctypes.c_int32
+        lib.osworld_patch_norm_topk.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.osworld_patch_norm_topk.restype = ctypes.c_int32
         _LIB_HANDLE = lib
         return lib
     except Exception:
@@ -1445,6 +1458,50 @@ def rasterize_text_5x7(
     return bytes(buf), tw, th
 
 
+def _bilinear_resample_gray(
+    gray: Sequence[int],
+    w: int,
+    h: int,
+    x0: int,
+    y0: int,
+    cw: int,
+    ch: int,
+    tw: int,
+    th: int,
+) -> bytearray:
+    """Fast integer-friendly bilinear crop normalization to `(tw, th)` for anti-aliased fonts."""
+    out = bytearray(tw * th)
+    if cw <= 0 or ch <= 0 or tw <= 0 or th <= 0:
+        return out
+    pmin, pmax = 255, 0
+    raw = [0] * (tw * th)
+    for ty in range(th):
+        sy_f = y0 + (ty + 0.5) * ch / float(th) - 0.5
+        sy0 = max(0, min(h - 1, int(sy_f)))
+        sy1 = max(0, min(h - 1, sy0 + 1))
+        fy = max(0.0, min(1.0, sy_f - sy0))
+        for tx in range(tw):
+            sx_f = x0 + (tx + 0.5) * cw / float(tw) - 0.5
+            sx0 = max(0, min(w - 1, int(sx_f)))
+            sx1 = max(0, min(w - 1, sx0 + 1))
+            fx = max(0.0, min(1.0, sx_f - sx0))
+            v00 = gray[sy0 * w + sx0]
+            v10 = gray[sy0 * w + sx1]
+            v01 = gray[sy1 * w + sx0]
+            v11 = gray[sy1 * w + sx1]
+            val = int(round((1.0 - fy) * ((1.0 - fx) * v00 + fx * v10) + fy * ((1.0 - fx) * v01 + fx * v11)))
+            raw[ty * tw + tx] = val
+            if val < pmin:
+                pmin = val
+            if val > pmax:
+                pmax = val
+    span = pmax - pmin
+    if span >= 18:
+        for i, val in enumerate(raw):
+            out[i] = ((val - pmin) * 255) // span
+    return out
+
+
 def osworld_match_text_regions(
     rgb_grid: Sequence[Sequence[Tuple[int, int, int]]],
     query_tokens: Sequence[str],
@@ -1453,30 +1510,49 @@ def osworld_match_text_regions(
     scale_y: float = 1.0,
     top_k: int = 3,
 ) -> List[Dict[str, Any]]:
-    """Locate rendered text labels directly in an RGB grid using C11 `osworld_patch_sad_topk`."""
+    """Locate rendered or anti-aliased text labels in RGB grids via C11 SAD + contrast-normalized coarse-to-fine OCR."""
     h = len(rgb_grid)
     w = len(rgb_grid[0]) if h else 0
     if h < 7 or w < 5 or not query_tokens:
         return []
     gray = bytearray(h * w)
     inv_gray = bytearray(h * w)
+    flat_rgb = bytearray(h * w * 3)
     for y, row in enumerate(rgb_grid):
         off = y * w
         for x, (r, g, b) in enumerate(row):
-            lum = (299 * int(r) + 587 * int(g) + 114 * int(b)) // 1000
+            ri, gi, bi = int(r) & 0xFF, int(g) & 0xFF, int(b) & 0xFF
+            lum = (299 * ri + 587 * gi + 114 * bi) // 1000
             gray[off + x] = lum & 0xFF
             inv_gray[off + x] = (255 - lum) & 0xFF
+            p = (off + x) * 3
+            flat_rgb[p] = ri
+            flat_rgb[p + 1] = gi
+            flat_rgb[p + 2] = bi
 
     lib = get_fast_c_lib()
     hits: List[Dict[str, Any]] = []
     img_buf = (ctypes.c_uint8 * (h * w)).from_buffer_copy(gray) if lib is not None else None
     inv_buf = (ctypes.c_uint8 * (h * w)).from_buffer_copy(inv_gray) if lib is not None else None
 
+    # Coarse CC-box proposals for non-integer font scales (`GUI-Lens` style widget/text priming)
+    cc_boxes: List[Tuple[int, int, int, int]] = []
+    try:
+        bg_rgb = tuple(int(v) for v in rgb_grid[0][0])
+        _, stats, _ = fast_segment_rgb_cc(bytes(flat_rgb), h, w, quant_step=24, bg_rgb=(bg_rgb[0], bg_rgb[1], bg_rgb[2]), max_objs=256)
+        for st in stats:
+            bw = int(st["max_c"]) - int(st["min_c"]) + 1
+            bh = int(st["max_r"]) - int(st["min_r"]) + 1
+            if bw >= 8 and 5 <= bh <= max(28, h // 2):
+                cc_boxes.append((int(st["min_c"]), int(st["min_r"]), bw, bh))
+    except Exception:
+        pass
+
     for tok in query_tokens:
         clean = "".join(c for c in str(tok).upper() if c in _FONT_5X7)
         if len(clean) < 2:
             continue
-        for sc in (1, 2):
+        for sc in (1, 2, 3):
             tmpl_b, tw, th = rasterize_text_5x7(clean, scale=sc, fg=255, bg=0)
             if tw <= 0 or th <= 0 or tw > w or th > h:
                 continue
@@ -1486,6 +1562,7 @@ def osworld_match_text_regions(
                 oxy = (ctypes.c_int32 * 4)()
                 osad = (ctypes.c_int32 * 2)()
                 for polarity, gbuf in (("light_on_dark", img_buf), ("dark_on_light", inv_buf)):
+                    # Exact pixel SAD pass
                     got = int(lib.osworld_patch_sad_topk(gbuf, w, h, t_buf, tw, th, 1, 1, oxy, osad))
                     if got > 0 and oxy[0] >= 0:
                         norm_err = osad[0] / float(255 * area)
@@ -1496,12 +1573,71 @@ def osworld_match_text_regions(
                                 "token": clean,
                                 "scale": sc,
                                 "polarity": polarity,
+                                "mode": "exact_sad",
                                 "score": round(1.0 - norm_err, 4),
                                 "screen_x": int(round(cx * scale_x)),
                                 "screen_y": int(round(cy * scale_y)),
                                 "bbox": (int(oxy[0]), int(oxy[1]), int(oxy[0] + tw), int(oxy[1] + th)),
                             })
+                    # Contrast-normalized anti-aliased pass (arbitrary fg/bg intensity)
+                    got_n = int(lib.osworld_patch_norm_topk(gbuf, w, h, t_buf, tw, th, 1, 1, oxy, osad))
+                    if got_n > 0 and oxy[0] >= 0:
+                        norm_err = osad[0] / float(255 * area)
+                        if norm_err <= 0.38:
+                            cx = oxy[0] + tw * 0.5
+                            cy = oxy[1] + th * 0.5
+                            hits.append({
+                                "token": clean,
+                                "scale": sc,
+                                "polarity": polarity,
+                                "mode": "norm_aa_sad",
+                                "score": round(1.0 - norm_err, 4),
+                                "screen_x": int(round(cx * scale_x)),
+                                "screen_y": int(round(cy * scale_y)),
+                                "bbox": (int(oxy[0]), int(oxy[1]), int(oxy[0] + tw), int(oxy[1] + th)),
+                            })
+        # Coarse-to-fine CC-box rescaled OCR for non-integer / arbitrary anti-aliased font sizes
+        if cc_boxes:
+            tmpl1_b, tw1, th1 = rasterize_text_5x7(clean, scale=1, fg=255, bg=0)
+            if tw1 > 0 and th1 > 0:
+                t1_bytes = tmpl1_b
+                area1 = tw1 * th1
+                aspect_t = tw1 / float(th1)
+                for bx, by, bw, bh in cc_boxes[:48]:
+                    aspect_b = bw / float(bh)
+                    if not (0.65 * aspect_t <= aspect_b <= 1.55 * aspect_t):
+                        continue
+                    for polarity, gsrc in (("light_on_dark", gray), ("dark_on_light", inv_gray)):
+                        resamp = _bilinear_resample_gray(gsrc, w, h, bx, by, bw, bh, tw1, th1)
+                        sad_c = sum(abs(int(resamp[i]) - int(t1_bytes[i])) for i in range(area1))
+                        norm_err = sad_c / float(255 * area1)
+                        if norm_err <= 0.36:
+                            cx = bx + bw * 0.5
+                            cy = by + bh * 0.5
+                            hits.append({
+                                "token": clean,
+                                "scale": round(bh / float(th1), 2),
+                                "polarity": polarity,
+                                "mode": "cc_bilinear_coarse_to_fine",
+                                "score": round(1.0 - norm_err, 4),
+                                "screen_x": int(round(cx * scale_x)),
+                                "screen_y": int(round(cy * scale_y)),
+                                "bbox": (bx, by, bx + bw, by + bh),
+                            })
     hits.sort(key=lambda d: (-d["score"], -len(d["token"])))
-    return hits[: max(1, int(top_k))]
+    # Deduplicate overlapping bboxes for the same token keeping highest confidence
+    dedup: List[Dict[str, Any]] = []
+    for h_item in hits:
+        if any(
+            d["token"] == h_item["token"]
+            and abs(d["screen_x"] - h_item["screen_x"]) <= 4
+            and abs(d["screen_y"] - h_item["screen_y"]) <= 4
+            for d in dedup
+        ):
+            continue
+        dedup.append(h_item)
+        if len(dedup) >= max(1, int(top_k)):
+            break
+    return dedup
 
 

@@ -711,6 +711,68 @@ class GetafixEditTemplate:
         return (self.edit_kind, self.before_pat, self.after_pat)
 
 
+def arise_def_use_slice(
+    source: str,
+    target_lines: Sequence[int],
+    *,
+    max_hops: int = 2,
+    max_extra: int = 12,
+) -> List[int]:
+    """ARISE-style backward+forward AST def-use dataflow slicing around `target_lines`."""
+    base = [int(ln) for ln in target_lines if int(ln) >= 1]
+    if not base:
+        return []
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return sorted(set(base))
+
+    def _collect_fn_slice(fn: ast.AST, seed_lines: Set[int]) -> Set[int]:
+        defs_by_var: Dict[str, Set[int]] = defaultdict(set)
+        reads_by_line: Dict[int, Set[str]] = defaultdict(set)
+        writes_by_line: Dict[int, Set[str]] = defaultdict(set)
+        for sub in ast.walk(fn):
+            ln = getattr(sub, "lineno", None)
+            if ln is None:
+                continue
+            if isinstance(sub, ast.Name):
+                if isinstance(sub.ctx, (ast.Store, ast.Del)):
+                    defs_by_var[sub.id].add(ln)
+                    writes_by_line[ln].add(sub.id)
+                elif isinstance(sub.ctx, ast.Load):
+                    reads_by_line[ln].add(sub.id)
+            elif isinstance(sub, ast.arg):
+                defs_by_var[sub.arg].add(ln)
+                writes_by_line[ln].add(sub.arg)
+        frontier = set(seed_lines)
+        sliced = set(seed_lines)
+        for _ in range(max(1, int(max_hops))):
+            nxt: Set[int] = set()
+            for ln in frontier:
+                for var in reads_by_line.get(ln, ()):
+                    nxt.update(defs_by_var.get(var, ()))
+                for var in writes_by_line.get(ln, ()):
+                    for r_ln, r_vars in reads_by_line.items():
+                        if var in r_vars:
+                            nxt.add(r_ln)
+            nxt -= sliced
+            if not nxt:
+                break
+            sliced.update(nxt)
+            frontier = nxt
+        return sliced
+
+    out: Set[int] = set(base)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            f_lo, f_hi = node.lineno, (node.end_lineno or node.lineno)
+            seeds = {ln for ln in base if f_lo <= ln <= f_hi}
+            if seeds:
+                out.update(_collect_fn_slice(node, seeds))
+    extras = sorted(out - set(base))[:max_extra]
+    return sorted(set(base) | set(extras))
+
+
 class GetafixASTMiner:
     """Mines hierarchical AST-diff edit schemas from real `(before, after)` commits.
 
@@ -730,7 +792,76 @@ class GetafixASTMiner:
         self.casefold_rewrites: int = 0
         self.basis_templates: List[Any] = []
         self.basis_keys: Set[Tuple[Any, ...]] = set()
+        self.egraph_rules: List[Tuple[Tuple[Any, ...], Tuple[Any, ...], int]] = []
         self.advantage = JitRLAdvantageTable()
+
+    def induce_eclass_rules(self, pairs: Sequence[Tuple[str, str]], *, max_rules: int = 24) -> int:
+        """Induce generalized anti-unified AST-expr rewrite rules via C11/babble EGraph."""
+        try:
+            from canonical.swe_kernel.egraph_and_deductive_synthesizer_v1 import EGraph, ENode, egraph_anti_unify
+        except Exception:
+            return 0
+        added = 0
+        seen_r: Set[Tuple[str, str]] = {(str(b), str(a)) for b, a, _ in self.egraph_rules}
+
+        def _intern_ir(eg: Any, ir: Tuple[Any, ...]) -> int:
+            op, kids = ir[0], ir[1]
+            return eg.add(ENode(op, tuple(_intern_ir(eg, k) for k in kids)))
+
+        def _expr_to_ir(node: ast.AST) -> Optional[Tuple[Any, ...]]:
+            if isinstance(node, ast.Name):
+                return (f"var:{node.id}", ())
+            if isinstance(node, ast.Constant) and isinstance(node.value, (int, str, bool)):
+                return (f"lit:{node.value!r}", ())
+            if isinstance(node, ast.BinOp):
+                op_n = type(node.op).__name__.lower()
+                l_ir, r_ir = _expr_to_ir(node.left), _expr_to_ir(node.right)
+                if l_ir and r_ir:
+                    return (f"bin:{op_n}", (l_ir, r_ir))
+            if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+                op_n = type(node.ops[0]).__name__.lower()
+                l_ir, r_ir = _expr_to_ir(node.left), _expr_to_ir(node.comparators[0])
+                if l_ir and r_ir:
+                    return (f"cmp:{op_n}", (l_ir, r_ir))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and len(node.args) <= 2 and not node.keywords:
+                recv = _expr_to_ir(node.func.value)
+                args_ir = tuple(_expr_to_ir(a) for a in node.args)
+                if recv and all(a is not None for a in args_ir):
+                    return (f"mcall:{node.func.attr}", (recv,) + args_ir)
+            return None
+
+        expr_pairs: List[Tuple[Tuple[Any, ...], Tuple[Any, ...]]] = []
+        for b_src, a_src in pairs[:60]:
+            b_ls, a_ls = b_src.splitlines(), a_src.splitlines()
+            for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=b_ls, b=a_ls).get_opcodes():
+                if tag == "replace" and i2 - i1 == 1 and j2 - j1 == 1:
+                    bs, as_ = b_ls[i1].strip(), a_ls[j1].strip()
+                    if bs.startswith("return ") and as_.startswith("return "):
+                        try:
+                            eb = ast.parse(bs[7:], mode="eval").body
+                            ea = ast.parse(as_[7:], mode="eval").body
+                            ib, ia = _expr_to_ir(eb), _expr_to_ir(ea)
+                            if ib and ia and ib != ia:
+                                expr_pairs.append((ib, ia))
+                        except SyntaxError:
+                            pass
+        if len(expr_pairs) >= 2:
+            eg = EGraph()
+            for idx in range(0, len(expr_pairs) - 1):
+                b1, a1 = expr_pairs[idx]
+                b2, a2 = expr_pairs[idx + 1]
+                cb1, cb2 = _intern_ir(eg, b1), _intern_ir(eg, b2)
+                ca1, ca2 = _intern_ir(eg, a1), _intern_ir(eg, a2)
+                eg.rebuild()
+                anti_b = egraph_anti_unify(eg, cb1, eg, cb2, max_depth=4)
+                anti_a = egraph_anti_unify(eg, ca1, eg, ca2, max_depth=4)
+                if anti_b.get("hole_count", 0) >= 1 and anti_b.get("shared_nodes", 0) >= 2 and anti_a.get("pattern") is not None:
+                    sig = (str(anti_b["pattern"]), str(anti_a["pattern"]))
+                    if sig not in seen_r and len(self.egraph_rules) < max_rules:
+                        seen_r.add(sig)
+                        self.egraph_rules.append((anti_b["pattern"], anti_a["pattern"], 1))
+                        added += 1
+        return added
 
     def _record(self, kind: str, before_pat: str, after_pat: str, meta: Optional[Dict[str, Any]] = None) -> None:
         k = (kind, before_pat, after_pat)
@@ -966,6 +1097,7 @@ class GetafixASTMiner:
                 self.basis_keys = {t.key(1) for t in self.basis_templates}
             except Exception:
                 pass
+        self.induce_eclass_rules(pairs)
         return {
             "pairs_mined": len(pairs),
             "edit_events": total_events,
@@ -976,6 +1108,7 @@ class GetafixASTMiner:
             "op_rewrites": len(self.op_rewrites),
             "kwarg_additions": len(self.kwarg_additions),
             "basis_templates": len(self.basis_templates),
+            "egraph_rules": len(self.egraph_rules),
         }
 
     def explain_edit_class(self, before_src: str, after_src: str) -> Dict[str, Any]:
@@ -1194,18 +1327,37 @@ class GetafixASTMiner:
         lines = before_src.splitlines(keepends=True)
         if not lines:
             return []
-        line_set = set(target_lines) if target_lines else set(range(1, len(lines) + 1))
+        if target_lines:
+            base_ls = {int(x) for x in target_lines if 1 <= int(x) <= len(lines)}
+            arise_extras = (
+                set(arise_def_use_slice(before_src, sorted(base_ls), max_hops=1, max_extra=2)) - base_ls
+                if 1 <= len(base_ls) <= 2
+                else set()
+            )
+            line_set = base_ls | arise_extras
+        else:
+            base_ls = set(range(1, len(lines) + 1))
+            arise_extras = set()
+            line_set = base_ls
         valid_out: List[Tuple[str, str, float]] = []
         seen: Set[str] = {before_src}
 
         def _try_emit(new_src: str, desc: str, base_score: float) -> None:
-            if new_src in seen or len(valid_out) >= max(max_candidates * 6, 720):
+            if new_src in seen or len(valid_out) >= max(max_candidates * 4, 480):
                 return
             try:
                 ast.parse(new_src)
             except SyntaxError:
                 return
             seen.add(new_src)
+            # Slightly prefer edits directly on hinted lines over ARISE def-use neighbor lines
+            if arise_extras and "@L" in desc:
+                try:
+                    ln_num = int(desc.rsplit("@L", 1)[1].split()[0].rstrip(":"))
+                    if ln_num in arise_extras and ln_num not in base_ls:
+                        base_score -= 0.45
+                except Exception:
+                    pass
             adj = base_score + self.advantage.advantage("swe_patch", desc)
             valid_out.append((new_src, desc, adj))
 
@@ -1635,7 +1787,26 @@ class GetafixASTMiner:
             except Exception:
                 pass
 
-        valid_out.sort(key=lambda x: -x[2])
+        # 17. C11 observational-equivalence AST-fingerprint deduplication (`obsequiv_dedup_hashes`)
+        if len(valid_out) > 1:
+            valid_out.sort(key=lambda x: -x[2])
+            try:
+                from canonical.runtime.fast_substrate_v1 import obsequiv_dedup_hashes
+                import zlib as _zlib
+                norm_hashes: List[int] = []
+                for c_src, _, _ in valid_out:
+                    norm_s = "\n".join(ln.rstrip() for ln in c_src.strip().splitlines())
+                    h64 = ((_zlib.crc32(norm_s.encode("utf-8", "ignore")) & 0xFFFFFFFF) << 32) | (
+                        _zlib.adler32(norm_s.encode("utf-8", "ignore")) & 0xFFFFFFFF
+                    )
+                    norm_hashes.append(h64 or 1)
+                keep_idx = obsequiv_dedup_hashes(norm_hashes)
+                if keep_idx:
+                    valid_out = [valid_out[i] for i in keep_idx]
+            except Exception:
+                pass
+        else:
+            valid_out.sort(key=lambda x: -x[2])
         return valid_out[:max_candidates]
 
 
