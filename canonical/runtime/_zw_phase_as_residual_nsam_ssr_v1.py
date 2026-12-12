@@ -5027,25 +5027,53 @@ class BipartiteGetafixEditBank:
     and causal same-repo continual learning strictly without future leakage.
     """
 
-    def __init__(self, *, min_old_len: int = 2, max_old_len: int = 48, max_new_len: int = 64) -> None:
+    def __init__(self, *, min_old_len: int = 2, max_old_len: int = 64, max_new_len: int = 80) -> None:
         self.min_old_len = int(min_old_len)
         self.max_old_len = int(max_old_len)
         self.max_new_len = int(max_new_len)
         self.global_counts: Dict[Tuple[str, str], int] = {}
         self.repo_counts: Dict[str, Dict[Tuple[str, str], int]] = {}
+        self.q_utility: Dict[Tuple[str, str], float] = {}
+        self.attempts: Dict[Tuple[str, str], int] = {}
         self.pairs_observed: int = 0
 
-    def observe_pair(self, before: str, after: str, *, repo: str = "") -> Optional[Tuple[str, str]]:
-        os_, ns_ = _az_minimal_span_edit(before.strip(), after.strip())
+    def observe_outcome(self, rule: Tuple[str, str], hit: bool) -> None:
+        """Causal MemRL Q-utility update for edit rewrite rules."""
+        self.attempts[rule] = self.attempts.get(rule, 0) + 1
+        prev = self.q_utility.get(rule, 0.5)
+        reward = 1.0 if hit else 0.0
+        self.q_utility[rule] = prev + 0.35 * (reward - prev)
+
+    def _record_rule(self, os_: str, ns_: str, *, repo: str = "") -> Optional[Tuple[str, str]]:
         if self.min_old_len <= len(os_) <= self.max_old_len and len(ns_) <= self.max_new_len and os_ != ns_:
             key = (os_, ns_)
             self.global_counts[key] = self.global_counts.get(key, 0) + 1
             if repo:
                 rc = self.repo_counts.setdefault(repo, {})
                 rc[key] = rc.get(key, 0) + 1
-            self.pairs_observed += 1
             return key
         return None
+
+    def observe_pair(self, before: str, after: str, *, repo: str = "") -> Optional[Tuple[str, str]]:
+        b_s, a_s = before.strip(), after.strip()
+        os_, ns_ = _az_minimal_span_edit(b_s, a_s)
+        key = self._record_rule(os_, ns_, repo=repo)
+        # Also mine token-level SequenceMatcher sub-rewrites (dotted/attribute/import migrations)
+        import difflib
+        import re as _re
+        b_toks = _re.findall(r"[A-Za-z_][A-Za-z0-9_.]*|[^\sA-Za-z0-9_]+|\s+", b_s)
+        a_toks = _re.findall(r"[A-Za-z_][A-Za-z0-9_.]*|[^\sA-Za-z0-9_]+|\s+", a_s)
+        if b_toks and a_toks and (len(b_toks) <= 32 and len(a_toks) <= 32):
+            sm = difflib.SequenceMatcher(a=b_toks, b=a_toks)
+            for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                if tag == "replace":
+                    sub_o = "".join(b_toks[i1:i2]).strip()
+                    sub_n = "".join(a_toks[j1:j2]).strip()
+                    if sub_o and sub_n and (sub_o, sub_n) != (os_, ns_):
+                        self._record_rule(sub_o, sub_n, repo=repo)
+        if key is not None:
+            self.pairs_observed += 1
+        return key
 
     def observe_hunk(self, dels: Sequence[str], adds: Sequence[str], *, repo: str = "", min_jaccard: float = 0.45) -> int:
         added = 0
@@ -5076,15 +5104,16 @@ class BipartiteGetafixEditBank:
                 if os_ not in d:
                     continue
                 rc = r_map.get((os_, ns_), 0)
+                q_val = self.q_utility.get((os_, ns_), 0.5)
                 if cross_repo_only:
                     cross_c = gcnt - rc
                     if cross_c < 1:
                         continue
-                    sc = cross_c * 2.0 + min(12, len(os_)) * 0.4
+                    sc = (cross_c * 2.0 + min(12, len(os_)) * 0.4) * (0.5 + q_val)
                 else:
-                    if not allow_singleton and rc == 0 and gcnt < 2:
+                    if not allow_singleton and rc == 0 and gcnt < 2 and len(os_) < 6:
                         continue
-                    sc = rc * 5.0 + gcnt * 1.5 + min(12, len(os_)) * 0.4
+                    sc = (rc * 5.0 + gcnt * 1.5 + min(12, len(os_)) * 0.4) * (0.5 + q_val)
                 cand = d.replace(os_, ns_, 1).strip()
                 if not cand or cand == d:
                     continue
@@ -5202,8 +5231,9 @@ def evaluate_systematic_edit_corpus(
     bp = BluePencilEditLearner() if use_blue_pencil else None
     if bp is not None:
         for _d, _r, _f, _ctx, adds, dels in train_recs:
-            if len(dels) == 1 and len(adds) == 1 and len(bp._rules) < 96:
-                bp.learn_edit_script([(dels[0], adds[0])])
+            for _j, d_s, a_s in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.40):
+                if len(bp._rules) < 128:
+                    bp.learn_edit_script([(d_s, a_s)])
 
     exact_hits = 0
     alpha_hits = 0
@@ -5224,6 +5254,7 @@ def evaluate_systematic_edit_corpus(
         src_ctx = "\n".join(ctx) if ctx else "pass\n"
         # Phase AZ1: Bipartite Getafix minimal-edit proposals on pre-edit deleted lines (and ctx fallback within edit_slots)
         gfix_stmts: List[str] = []
+        gfix_rules_used: List[Tuple[str, Tuple[str, str]]] = []
         if gfix is not None and edit_slots > 0:
             _g_cap = min(int(edit_slots), max(1, top_k - 1))
             if dels:
@@ -5235,6 +5266,7 @@ def evaluate_systematic_edit_corpus(
                     validator=_is_parseable,
                 )
                 gfix_stmts = [x["stmt"] for x in gp]
+                gfix_rules_used = [(x["stmt"], x["rule"]) for x in gp]
             if len(gfix_stmts) < _g_cap and ctx:
                 gp_ctx = gfix.propose(
                     ctx[:16],
@@ -5246,6 +5278,7 @@ def evaluate_systematic_edit_corpus(
                 for _gx in gp_ctx:
                     if _gx["stmt"] not in gfix_stmts:
                         gfix_stmts.append(_gx["stmt"])
+                        gfix_rules_used.append((_gx["stmt"], _gx["rule"]))
         # Optional Blue-Pencil single-line transform proposals on pre-edit lines (ctx + dels, both precede the commit!)
         bp_stmts: List[str] = []
         if bp is not None and bp._rules:
@@ -5335,9 +5368,13 @@ def evaluate_systematic_edit_corpus(
             for ga in gold_alphas:
                 recent_alpha_counts[ga] = recent_alpha_counts.get(ga, 0) + 1
             if gfix is not None:
+                for _gstmt, _grule in gfix_rules_used:
+                    gfix.observe_outcome(_grule, _gstmt in gold_stmts)
                 gfix.observe_hunk(dels, adds, repo=r_s)
-            if bp is not None and len(dels) == 1 and len(adds) == 1 and len(bp._rules) < 128:
-                bp.learn_edit_script([(dels[0], adds[0])])
+            if bp is not None and len(bp._rules) < 192:
+                for _j, d_s, a_s in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.40):
+                    if len(bp._rules) < 192:
+                        bp.learn_edit_script([(d_s, a_s)])
 
     n_test = len(test_recs)
     return {

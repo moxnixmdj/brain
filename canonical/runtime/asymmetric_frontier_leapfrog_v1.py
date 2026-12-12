@@ -2395,7 +2395,9 @@ def asymmetric_leapfrog_dispatch(
 ) -> dict[str, Any]:
     """Single O(1) deterministic router across all 7 Asymmetric Frontier-Leapfrog Pillars (`K3=0`)."""
     p = str(pillar or "AUTO").strip().upper()
-    data = {**dict(inputs or {}), **kwargs}
+    _META_STRIP = ("goal", "text", "prompt", "source", "code", "operation", "dry_run")
+    data = {k: v for k, v in dict(inputs or {}).items() if k not in _META_STRIP}
+    data.update({k: v for k, v in kwargs.items() if k not in _META_STRIP})
 
     if p in ("REFUSAL_AUTOBIND", "ABDUCTIVE_REFUSAL") or (
         p == "AUTO" and ("cli_refusal_text" in data or "autobind_source" in data)

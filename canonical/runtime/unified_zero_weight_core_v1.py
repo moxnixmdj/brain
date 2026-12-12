@@ -17278,7 +17278,9 @@ def _attach_unified_dormant_capabilities() -> None:
                                     run = _sp_c.run([str(bin_p)], cwd=str(td_p), capture_output=True, timeout=2)
                                     return run.returncode == 0
 
-                                if not _run_bare_c():
+                                if _run_bare_c():
+                                    return {"repaired": False, "already_passing": True, "engine": "multilang_c_bare", "issue_contract": issue_contract, "weights": 0}
+                                else:
                                     for c_rel in c_srcs:
                                         orig_c = files_map[c_rel]
                                         c_lines = orig_c.splitlines(keepends=True)
@@ -18588,7 +18590,13 @@ def _attach_final_unification_bridges() -> None:
                     if ov > 0:
                         scored_cands.append((float(ov) / max(1.0, len(e_toks) ** 0.25), eng_id))
                 scored_cands.sort(key=lambda x: (-x[0], x[1]))
-                candidates = [eid for _, eid in scored_cands[: int(top_k)]]
+                candidates = [eid for _, eid in scored_cands[: max(int(top_k) * 2, int(top_k))]]
+            q_table = self.__dict__.setdefault("_memrl_engine_q_table", {})
+            # MemRL Phase-2 Q-utility reranking over shortlist candidates
+            def _memrl_rank(item: Any) -> tuple[float, str]:
+                cid = str(item.get("id") or item.get("capability_id") or item) if isinstance(item, Mapping) else str(item)
+                return (-float(q_table.get(cid, 0.5)), cid)
+            candidates = sorted(candidates, key=_memrl_rank)
             payload = dict(inputs or {})
             payload.setdefault("goal", goal)
             payload.setdefault("text", goal)
@@ -18596,8 +18604,11 @@ def _attach_final_unification_bridges() -> None:
             for item in candidates[: int(top_k)]:
                 cid = str(item.get("id") or item.get("capability_id") or item) if isinstance(item, Mapping) else str(item)
                 res = self.run_federated_engine(cid, payload, goal=goal)
-                executed.append({"engine": cid, "pass": bool(res.get("pass")), "status": res.get("status"), "result": res})
-                if res.get("pass"):
+                passed = bool(res.get("pass"))
+                q_prev = float(q_table.get(cid, 0.5))
+                q_table[cid] = q_prev + 0.25 * ((1.0 if passed else 0.0) - q_prev)
+                executed.append({"engine": cid, "pass": passed, "status": res.get("status"), "q_utility": round(q_table[cid], 4), "result": res})
+                if passed:
                     return {
                         "solved": True,
                         "winner": cid,
@@ -18671,6 +18682,14 @@ def _attach_final_unification_bridges() -> None:
                 conds = set(cand.get("condition_tokens") or ())
                 if not conds or conds.issubset(obs_set):
                     matches.append({"source": "evolegder_persistent", **cand})
+            # MemRL Phase-2 Q-utility sort: higher learned Q-utility & specificity first
+            matches.sort(
+                key=lambda m: (
+                    -float(m.get("q_utility", 0.5)),
+                    -len(m.get("condition_tokens") or ()),
+                    0 if m.get("source") == "evolegder_persistent" else 1,
+                )
+            )
             return {"episode_id": str(episode_id), "advised": matches, "count": len(matches), "weights": 0}
 
         UnifiedZeroWeightCoreV1.step_learn_advise_next = _step_learn_advise_next
@@ -18696,12 +18715,14 @@ def _attach_final_unification_bridges() -> None:
             gate = self.__dict__.setdefault("_evolegder_e_gate", AnytimeEValueGate())
             if observed_delta_matched:
                 cand["prospective_hits"] = int(cand.get("prospective_hits", 0)) + 1
+                cand["q_utility"] = float(cand.get("q_utility", 0.5)) + 0.35 * (1.0 - float(cand.get("q_utility", 0.5)))
                 try:
                     gate.observe(True)
                 except Exception:
                     pass
             else:
                 cand["prospective_misses"] = int(cand.get("prospective_misses", 0)) + 1
+                cand["q_utility"] = float(cand.get("q_utility", 0.5)) + 0.35 * (0.0 - float(cand.get("q_utility", 0.5)))
                 try:
                     gate.observe(False)
                 except Exception:
@@ -18718,18 +18739,57 @@ def _attach_final_unification_bridges() -> None:
                     task_id=str(hypothesis_id),
                     summary=f"{cand['action']} -> {cand['expected_delta']}",
                     observed_facts=cand["condition_tokens"],
-                    meta={"prospective_hits": cand["prospective_hits"], "e_value": getattr(gate, "e_value", 1.0)},
+                    meta={"prospective_hits": cand["prospective_hits"], "q_utility": round(float(cand.get("q_utility", 0.5)), 4), "e_value": getattr(gate, "e_value", 1.0)},
                 )
             return {
                 "hypothesis_id": str(hypothesis_id),
                 "promoted": bool(cand.get("promoted")),
                 "prospective_hits": cand["prospective_hits"],
                 "prospective_misses": cand["prospective_misses"],
+                "q_utility": round(float(cand.get("q_utility", 0.5)), 4),
                 "instant_promotion": promo,
                 "weights": 0,
             }
 
         UnifiedZeroWeightCoreV1.evo_ledger_validate_and_promote = _evo_ledger_validate_and_promote
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "compress_corpus_estitch"):
+        def _compress_corpus_estitch(self, sources: Sequence[str], *, max_macros: int = 8) -> Dict[str, Any]:
+            import ast as _ast
+            from canonical.runtime.nary_estitch_v1 import compress_ast_nodes
+            nodes = [_ast.parse(str(s)) for s in sources]
+            res = compress_ast_nodes(nodes, max_macros=int(max_macros))
+            return {
+                "macros": len(getattr(res, "macros", ()) or ()),
+                "nodes_before": getattr(res, "total_nodes_before", 0),
+                "nodes_after": getattr(res, "total_nodes_after", 0),
+                "depth_collapse_k": getattr(res, "depth_collapse_k", 0.0),
+                "node_compression_ratio": getattr(res, "node_compression_ratio", 1.0),
+                "lossless_verified": getattr(res, "lossless_verified", False),
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.compress_corpus_estitch = _compress_corpus_estitch
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "query_jit_fm"):
+        def _query_jit_fm(self, docs: Sequence[str], query: str, *, limit: int = 5) -> Dict[str, Any]:
+            from canonical.runtime.semantic_fm_jit_organ_v1 import InfiniGramFMIndex
+            idx = InfiniGramFMIndex()
+            for i, d in enumerate(docs):
+                idx.add_document(f"doc_{i}", str(d))
+            idx.build()
+            hits = idx.search_docs(str(query), limit=int(limit))
+            return {"hits": hits, "count": len(hits), "weights": 0}
+
+        UnifiedZeroWeightCoreV1.query_jit_fm = _query_jit_fm
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "solve_epistemic_world"):
+        def _solve_epistemic_world(self, adapter: Any, *, max_steps: int = 32) -> Dict[str, Any]:
+            from canonical.runtime.epistemic_world_model_planner_v1 import solve_with_epistemic_world_model
+            res = solve_with_epistemic_world_model(adapter, max_steps=int(max_steps))
+            return res if isinstance(res, dict) else {"result": res, "weights": 0}
+
+        UnifiedZeroWeightCoreV1.solve_epistemic_world = _solve_epistemic_world
 
 
 _attach_final_unification_bridges()

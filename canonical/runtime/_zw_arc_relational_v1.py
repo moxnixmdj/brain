@@ -78,7 +78,7 @@ def induce_mdl_symmetry_and_lattice(train_pairs: Sequence[tuple[Grid, Grid]]) ->
         return [(r, c)]
 
     for mask_c in mask_cands:
-        for mode in ("H", "V", "ROT180", "D1", "D2", "HV", "D4_4", "D4_8"):
+        for mode in ("D4_8", "D4_4", "HV", "D1", "D2", "ROT180", "H", "V"):
             def _sym_fill(g: Grid, _mc: int = mask_c, _md: str = mode) -> Grid:
                 h, w = _dims(g)
                 out = [list(row) for row in g]
@@ -93,53 +93,59 @@ def induce_mdl_symmetry_and_lattice(train_pairs: Sequence[tuple[Grid, Grid]]) ->
             if all(_sym_fill(x) == y for x, y in train_pairs):
                 return _sym_fill
 
-        # Periodic 2D lattice completion with masked color `_mc`
-        def _lattice_fill(g: Grid, _mc: int = mask_c) -> Grid:
-            h, w = _dims(g)
-            best_p: Optional[tuple[int, int]] = None
-            best_score = 0.0
-            for pr in range(1, min(10, h // 2 + 1)):
-                for pc in range(1, min(10, w // 2 + 1)):
-                    if pr == 1 and pc == 1:
-                        continue
-                    agree = 0
-                    total = 0
-                    for r in range(h):
-                        for c in range(w):
-                            v = g[r][c]
-                            if v == _mc:
-                                continue
-                            if r + pr < h and g[r + pr][c] != _mc:
-                                total += 1
-                                agree += int(g[r + pr][c] == v)
-                            if c + pc < w and g[r][c + pc] != _mc:
-                                total += 1
-                                agree += int(g[r][c + pc] == v)
-                    if total >= 4:
-                        sc = agree / total
-                        if sc > best_score and sc >= 0.92:
-                            best_score = sc
-                            best_p = (pr, pc)
-            if best_p is None:
-                return g
-            pr, pc = best_p
-            buckets: dict[tuple[int, int], Counter[int]] = defaultdict(Counter)
-            for r in range(h):
-                for c in range(w):
-                    if g[r][c] != _mc:
-                        buckets[(r % pr, c % pc)][g[r][c]] += 1
-            out = [list(row) for row in g]
-            for r in range(h):
-                for c in range(w):
-                    if out[r][c] == _mc and buckets[(r % pr, c % pc)]:
-                        out[r][c] = buckets[(r % pr, c % pc)].most_common(1)[0][0]
-            return tuple(tuple(row) for row in out)
+        # Periodic 2D lattice completion with masked color `_mc` (early bailout if any non-mask cell changes)
+        if all(
+            x[r][c] == y[r][c] or x[r][c] == mask_c
+            for x, y in train_pairs
+            for r in range(len(x))
+            for c in range(len(x[0]))
+        ):
+            def _lattice_fill(g: Grid, _mc: int = mask_c) -> Grid:
+                h, w = _dims(g)
+                best_p: Optional[tuple[int, int]] = None
+                best_score = 0.0
+                for pr in range(1, min(10, h // 2 + 1)):
+                    for pc in range(1, min(10, w // 2 + 1)):
+                        if pr == 1 and pc == 1:
+                            continue
+                        agree = 0
+                        total = 0
+                        for r in range(h):
+                            for c in range(w):
+                                v = g[r][c]
+                                if v == _mc:
+                                    continue
+                                if r + pr < h and g[r + pr][c] != _mc:
+                                    total += 1
+                                    agree += int(g[r + pr][c] == v)
+                                if c + pc < w and g[r][c + pc] != _mc:
+                                    total += 1
+                                    agree += int(g[r][c + pc] == v)
+                        if total >= 4:
+                            sc = agree / total
+                            if sc > best_score and sc >= 0.92:
+                                best_score = sc
+                                best_p = (pr, pc)
+                if best_p is None:
+                    return g
+                pr, pc = best_p
+                buckets: dict[tuple[int, int], Counter[int]] = defaultdict(Counter)
+                for r in range(h):
+                    for c in range(w):
+                        if g[r][c] != _mc:
+                            buckets[(r % pr, c % pc)][g[r][c]] += 1
+                out = [list(row) for row in g]
+                for r in range(h):
+                    for c in range(w):
+                        if out[r][c] == _mc and buckets[(r % pr, c % pc)]:
+                            out[r][c] = buckets[(r % pr, c % pc)].most_common(1)[0][0]
+                return tuple(tuple(row) for row in out)
 
-        if all(_lattice_fill(x) == y for x, y in train_pairs):
-            return _lattice_fill
+            if all(_lattice_fill(x) == y for x, y in train_pairs):
+                return _lattice_fill
 
-    # Local foreground bounding-box symmetry completion (H, V, HV, ROT180)
-    for bbox_mode in ("H", "V", "HV", "ROT180"):
+    # Local foreground bounding-box symmetry completion (highest symmetry group first for MDL generalization)
+    for bbox_mode in ("D4_8", "D4_4", "HV", "D1", "D2", "ROT180", "H", "V"):
         def _bbox_sym(g: Grid, _bm: str = bbox_mode) -> Grid:
             h, w = _dims(g)
             b = _bg(g)
@@ -1846,6 +1852,41 @@ def induce_motif_stencil_stamp(train_pairs: Sequence[tuple[Grid, Grid]]) -> Call
             if not ok_p:
                 break
         if ok_p and any(pstencils.values()):
+            # First try role-parameterized `+` stencil ('center' / 'arm' / constant color) for color-invariant generalization
+            role_offsets: dict[tuple[int, int], set[str | int]] = defaultdict(set)
+            for (vc, va), offs in pstencils.items():
+                for off, nv in offs.items():
+                    if nv == vc:
+                        role_offsets[off].add("center")
+                    elif nv == va:
+                        role_offsets[off].add("arm")
+                    else:
+                        role_offsets[off].add(nv)
+            if role_offsets and all(len(v) == 1 for v in role_offsets.values()):
+                role_map: dict[tuple[int, int], str | int] = {off: next(iter(vs)) for off, vs in role_offsets.items()}
+
+                def _apply_role_plus(g: Grid, _rm: dict[tuple[int, int], str | int] = role_map) -> Grid:
+                    h, w = _dims(g)
+                    b = _bg(g)
+                    out = [list(row) for row in g]
+                    for r in range(1, h - 1):
+                        for c in range(1, w - 1):
+                            vc = g[r][c]
+                            if vc == b:
+                                continue
+                            arms = {g[r - 1][c], g[r + 1][c], g[r][c - 1], g[r][c + 1]}
+                            if len(arms) == 1:
+                                va = next(iter(arms))
+                                if va != b and va != vc:
+                                    for (dr, dc), spec in _rm.items():
+                                        nr, nc = r + dr, c + dc
+                                        if 0 <= nr < h and 0 <= nc < w and out[nr][nc] == b:
+                                            out[nr][nc] = vc if spec == "center" else (va if spec == "arm" else int(spec))
+                    return tuple(tuple(row) for row in out)
+
+                if all(_apply_role_plus(x) == y for x, y in train_pairs):
+                    return _apply_role_plus
+
             def _apply_plus_stencil(g: Grid, _st: dict[tuple[int, int], dict[tuple[int, int], int]] = pstencils) -> Grid:
                 h, w = _dims(g)
                 b = _bg(g)
@@ -2803,6 +2844,208 @@ def induce_universal_frontier_relational(train_pairs: Sequence[tuple[Grid, Grid]
 
         if all(_extend_diagonal_runs(x) == y for x, y in train_pairs):
             return _extend_diagonal_runs
+
+    # U12. Non-Background Bounding-Box Quadrant Extraction (TL, TR, BL, BR)
+    if all(len(y) < len(x) and len(y[0]) < len(x[0]) for x, y in train_pairs):
+        for quad in ("TL", "TR", "BL", "BR"):
+            def _bbox_quadrant(g: Grid, _q: str = quad) -> Grid:
+                h, w = _dims(g)
+                b = _bg(g)
+                pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] != b]
+                if not pts:
+                    return g
+                r0, r1 = min(p[0] for p in pts), max(p[0] for p in pts)
+                c0, c1 = min(p[1] for p in pts), max(p[1] for p in pts)
+                sh, sw = r1 - r0 + 1, c1 - c0 + 1
+                if sh < 2 or sw < 2 or sh % 2 != 0 or sw % 2 != 0:
+                    return g
+                qh, qw = sh // 2, sw // 2
+                sr = r0 if _q in ("TL", "TR") else r0 + qh
+                sc = c0 if _q in ("TL", "BL") else c0 + qw
+                return tuple(tuple(g[r][c] for c in range(sc, sc + qw)) for r in range(sr, sr + qh))
+
+            if all(_bbox_quadrant(x) == y for x, y in train_pairs):
+                return _bbox_quadrant
+
+    # U13. Foreground-BBox Symmetry Inpainting with Novel Highlight Color (or self-color)
+    if same_dims_all:
+        added_cols: set[int] = set()
+        bad_inpaint = False
+        for x, y in train_pairs:
+            bx = _bg(x)
+            for r in range(len(x)):
+                for c in range(len(x[0])):
+                    if x[r][c] != y[r][c]:
+                        if x[r][c] == bx:
+                            added_cols.add(y[r][c])
+                        else:
+                            bad_inpaint = True
+                            break
+                if bad_inpaint:
+                    break
+            if bad_inpaint:
+                break
+        if not bad_inpaint and added_cols:
+            fill_opts: list[Optional[int]] = [next(iter(added_cols))] if len(added_cols) == 1 else [None]
+
+            def _bbox_orbit(dr: int, dc: int, sh: int, sw: int, md: str) -> list[tuple[int, int]]:
+                if md == "D4_4" and sh == sw:
+                    return [(dr, dc), (dc, sh - 1 - dr), (sh - 1 - dr, sw - 1 - dc), (sw - 1 - dc, dr)]
+                if md == "D4_8" and sh == sw:
+                    return [
+                        (dr, dc), (dr, sw - 1 - dc), (sh - 1 - dr, dc), (sh - 1 - dr, sw - 1 - dc),
+                        (dc, dr), (dc, sh - 1 - dr), (sw - 1 - dc, dr), (sw - 1 - dc, sh - 1 - dr),
+                    ]
+                if md == "HV":
+                    return [(dr, dc), (dr, sw - 1 - dc), (sh - 1 - dr, dc), (sh - 1 - dr, sw - 1 - dc)]
+                if md == "ROT180":
+                    return [(dr, dc), (sh - 1 - dr, sw - 1 - dc)]
+                if md == "H":
+                    return [(dr, dc), (dr, sw - 1 - dc)]
+                if md == "V":
+                    return [(dr, dc), (sh - 1 - dr, dc)]
+                return [(dr, dc)]
+
+            for sym_md in ("D4_8", "D4_4", "HV", "ROT180", "H", "V"):
+                for fcol in fill_opts:
+                    for anchor_mode in ("tight", "square_tl", "square_tr", "square_bl", "square_br"):
+                        if anchor_mode != "tight" and sym_md not in ("D4_8", "D4_4"):
+                            continue
+
+                        def _bbox_highlight_inpaint(g: Grid, _md: str = sym_md, _fc: Optional[int] = fcol, _am: str = anchor_mode) -> Grid:
+                            h, w = _dims(g)
+                            b = _bg(g)
+                            pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] != b]
+                            if not pts:
+                                return g
+                            r0, r1 = min(p[0] for p in pts), max(p[0] for p in pts)
+                            c0, c1 = min(p[1] for p in pts), max(p[1] for p in pts)
+                            sh, sw = r1 - r0 + 1, c1 - c0 + 1
+                            if _am != "tight":
+                                s = max(sh, sw)
+                                if sh == sw or s > h or s > w:
+                                    return g
+                                if _am == "square_tl":
+                                    sr, sc = r0, c0
+                                elif _am == "square_tr":
+                                    sr, sc = r0, max(0, c1 - s + 1)
+                                elif _am == "square_bl":
+                                    sr, sc = max(0, r1 - s + 1), c0
+                                else:
+                                    sr, sc = max(0, r1 - s + 1), max(0, c1 - s + 1)
+                                if sr + s > h or sc + s > w:
+                                    return g
+                                r0, c0, sh, sw = sr, sc, s, s
+                            out = [list(row) for row in g]
+                            for dr in range(sh):
+                                for dc in range(sw):
+                                    r, c = r0 + dr, c0 + dc
+                                    if out[r][c] == b:
+                                        vals = [
+                                            g[r0 + or_][c0 + oc_]
+                                            for or_, oc_ in _bbox_orbit(dr, dc, sh, sw, _md)
+                                            if g[r0 + or_][c0 + oc_] != b
+                                        ]
+                                        if vals:
+                                            out[r][c] = _fc if _fc is not None else Counter(vals).most_common(1)[0][0]
+                            return tuple(tuple(row) for row in out)
+
+                        if all(_bbox_highlight_inpaint(x) == y for x, y in train_pairs):
+                            return _bbox_highlight_inpaint
+
+    # U14. 2-Anchor Periodic Alternating Stripe Extrapolation (Columns or Rows, auto-selected by border/spacing)
+    if same_dims_all:
+        def _anchor_periodic_stripes(g: Grid) -> Grid:
+            h, w = _dims(g)
+            b = _bg(g)
+            pts = [(r, c, g[r][c]) for r in range(h) for c in range(w) if g[r][c] != b]
+            if len(pts) != 2:
+                return g
+            (r1, c1, v1), (r2, c2, v2) = pts[0], pts[1]
+            # Decide cols vs rows by which axis has boundary anchor points (r in {0, h-1} -> cols; c in {0, w-1} -> rows)
+            on_tb = (r1 in (0, h - 1) or r2 in (0, h - 1)) and c1 != c2
+            on_lr = (c1 in (0, w - 1) or c2 in (0, w - 1)) and r1 != r2
+            use_cols = on_tb and not on_lr
+            if not use_cols and not on_lr:
+                use_cols = abs(c2 - c1) >= abs(r2 - r1)
+            out = [[b] * w for _ in range(h)]
+            if use_cols and c1 != c2:
+                pos1, col1, pos2, col2 = (c1, v1, c2, v2) if c1 < c2 else (c2, v2, c1, v1)
+                step = pos2 - pos1
+                idx = 0
+                cur = pos1
+                while cur < w:
+                    cv = col1 if idx % 2 == 0 else col2
+                    for r in range(h):
+                        out[r][cur] = cv
+                    cur += step
+                    idx += 1
+                return tuple(tuple(row) for row in out)
+            if r1 != r2:
+                pos1, col1, pos2, col2 = (r1, v1, r2, v2) if r1 < r2 else (r2, v2, r1, v1)
+                step = pos2 - pos1
+                idx = 0
+                cur = pos1
+                while cur < h:
+                    cv = col1 if idx % 2 == 0 else col2
+                    for c in range(w):
+                        out[cur][c] = cv
+                    cur += step
+                    idx += 1
+                return tuple(tuple(row) for row in out)
+            return g
+
+        if all(_anchor_periodic_stripes(x) == y for x, y in train_pairs):
+            return _anchor_periodic_stripes
+
+    # U15. k x k Grid Tiling + Foreground-Neighbor Halo Overlay (diag / ortho / moore)
+    if all(len(y) >= len(x) * 2 and len(y[0]) >= len(x[0]) * 2 and len(y) % len(x) == 0 and len(y[0]) % len(x[0]) == 0 for x, y in train_pairs):
+        halo_cands_set: set[int] = set()
+        valid_tile = True
+        for x, y in train_pairs:
+            hx, wx = _dims(x)
+            hy, wy = _dims(y)
+            bx = _bg(x)
+            for r in range(hy):
+                for c in range(wy):
+                    tv = x[r % hx][c % wx]
+                    if tv != bx and y[r][c] != tv:
+                        valid_tile = False
+                        break
+                    if tv == bx and y[r][c] != bx:
+                        halo_cands_set.add(y[r][c])
+                if not valid_tile:
+                    break
+            if not valid_tile:
+                break
+        if valid_tile and len(halo_cands_set) == 1:
+            hc = next(iter(halo_cands_set))
+            nb_sets = (
+                ("diag", ((-1, -1), (-1, 1), (1, -1), (1, 1))),
+                ("ortho", ((-1, 0), (1, 0), (0, -1), (0, 1))),
+                ("moore", ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))),
+            )
+            h0, w0 = _dims(train_pairs[0][0])
+            hy0, wy0 = _dims(train_pairs[0][1])
+            kr0, kc0 = max(1, hy0 // h0), max(1, wy0 // w0)
+            for _nb_name, deltas in nb_sets:
+                def _tile_plus_halo(g: Grid, _deltas: tuple[tuple[int, int], ...] = deltas, _hc: int = hc, _kr: int = kr0, _kc: int = kc0) -> Grid:
+                    h, w = _dims(g)
+                    b = _bg(g)
+                    H, W = h * _kr, w * _kc
+                    out = [[g[r % h][c % w] for c in range(W)] for r in range(H)]
+                    src = [list(row) for row in out]
+                    for r in range(H):
+                        for c in range(W):
+                            if src[r][c] != b:
+                                for dr, dc in _deltas:
+                                    nr, nc = r + dr, c + dc
+                                    if 0 <= nr < H and 0 <= nc < W and out[nr][nc] == b:
+                                        out[nr][nc] = _hc
+                    return tuple(tuple(row) for row in out)
+
+                if all(_tile_plus_halo(x) == y for x, y in train_pairs):
+                    return _tile_plus_halo
 
     return None
 

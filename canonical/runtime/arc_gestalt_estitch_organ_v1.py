@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Callable, Mapping, Sequence
 
 SCHEMA = "brain.arc_gestalt_estitch_organ.v1"
@@ -32,6 +33,7 @@ def grid_dims(g: Grid) -> tuple[int, int]:
     return (len(g), len(g[0]) if g else 0)
 
 
+@lru_cache(maxsize=4096)
 def bg_color_of(g: Grid) -> int:
     flat = [v for row in g for v in row]
     if not flat:
@@ -164,6 +166,7 @@ def count_enclosed_holes(g: Grid, bg: int) -> int:
     return cnt
 
 
+@lru_cache(maxsize=4096)
 def detect_divider_panels(g: Grid) -> tuple[int | None, list[list[Grid]]]:
     """Detect uniform full-row / full-column divider lines splitting grid into an R x C panel matrix."""
     h, w = grid_dims(g)
@@ -2353,9 +2356,10 @@ def induce_monotone_fixpoint_flood(train_pairs: Sequence[tuple[Grid, Grid]]) -> 
         return None
     x0, y0 = train_pairs[0]
     b0 = bg_color_of(x0)
+    bg_by_x = [bg_color_of(x) for x, _ in train_pairs]
     fill_added = sorted({
-        y[r][c] for x, y in train_pairs for r in range(len(x)) for c in range(len(x[0]))
-        if x[r][c] == bg_color_of(x) and y[r][c] != x[r][c]
+        y[r][c] for (x, y), bx in zip(train_pairs, bg_by_x) for r in range(len(x)) for c in range(len(x[0]))
+        if x[r][c] == bx and y[r][c] != x[r][c]
     })
     if not fill_added:
         return None
