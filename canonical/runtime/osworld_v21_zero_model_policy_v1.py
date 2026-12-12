@@ -548,6 +548,39 @@ class ZeroModelOSWorldPolicy:
                 {"schema": SCHEMA, "source": "A11Y_TREE_MATCH", "model_calls": 0},
             )
 
+        # 4e. Channel 1.5: Deterministic 5x7 Pixel Glyph OCR (works with 0 A11y tree!)
+        if rgb_grid:
+            try:
+                from canonical.runtime.fast_substrate_v1 import osworld_match_text_regions
+
+                quoted = re.findall(r"['\"]([A-Za-z0-9 ]{2,24})['\"]", instruction)
+                action_objs = re.findall(
+                    r"\b(?:click|press|select|open|hit|choose|tap|button)\s+(?:the\s+)?([A-Za-z0-9]{2,16})\b",
+                    instruction,
+                    re.I,
+                )
+                ocr_queries = list(dict.fromkeys([*quoted, *action_objs, *sorted(inst_tokens, key=len, reverse=True)[:4]]))
+                ocr_hits = osworld_match_text_regions(rgb_grid, ocr_queries, scale_x=scale_x, scale_y=scale_y, top_k=4)
+                for hit in ocr_hits:
+                    sx = max(0, min(1919, int(hit["screen_x"])))
+                    sy = max(0, min(1079, int(hit["screen_y"])))
+                    act_c = {"type": "CLICK", "x": sx, "y": sy}
+                    akey = self._action_key(act_c)
+                    if akey not in tried and akey not in noops:
+                        return _commit(
+                            act_c,
+                            f"Pixel glyph OCR matched '{hit['token']}' (score={hit['score']}) at ({sx}, {sy}).",
+                            {
+                                "schema": SCHEMA,
+                                "source": "PIXEL_GLYPH_OCR_MATCH",
+                                "token": hit["token"],
+                                "score": hit["score"],
+                                "model_calls": 0,
+                            },
+                        )
+            except Exception:
+                pass
+
         # 5. Channel 2: Pure-Canvas RGB Framebuffer Widget Segmentation (`extract_canvas_regions`)
         if rgb_grid:
             regions = uca.extract_canvas_regions(rgb_grid, min_area=4)

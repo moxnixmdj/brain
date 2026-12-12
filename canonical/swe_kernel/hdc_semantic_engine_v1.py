@@ -538,6 +538,32 @@ class PathHDKnowledgeGraph:
                 target_rels.add(rel)
 
         q_hv = self.encoder.encode_text(question, use_context=True)
+        # C11 SIMD-fast 2048-bit popcnt pre-screen when fact store is large (>=32 facts)
+        c11_hv_bonus: dict[int, float] = {}
+        if len(self.facts) >= 32:
+            try:
+                from canonical.runtime.fast_substrate_v1 import hdc_batch_topk
+
+                def _hv_to_words(hv: int) -> list[int]:
+                    m64 = 0xFFFFFFFFFFFFFFFF
+                    return [(hv >> (64 * w)) & m64 for w in range(32)]
+
+                q_words = _hv_to_words(q_hv)
+                corpus_words: list[list[int]] = []
+                for f in self.facts:
+                    ev_hv = self._fact_hv_cache.get(f.fact_id)
+                    if ev_hv is None:
+                        ev_hv = self.encoder.encode_text(f"{f.subject} {f.relation} {f.obj} {f.evidence_text}", use_context=True)
+                        self._fact_hv_cache[f.fact_id] = ev_hv
+                    corpus_words.append(_hv_to_words(ev_hv))
+                k_pre = min(len(self.facts), max(24, int(top_k) * 6))
+                for fidx, dist in hdc_batch_topk(q_words, corpus_words, k=k_pre):
+                    sim = 1.0 - (2.0 * float(dist) / 2048.0)
+                    if sim > 0.0:
+                        c11_hv_bonus[fidx] = sim * 2.5
+            except Exception:
+                c11_hv_bonus.clear()
+
         scored: list[tuple[float, TemporalFact]] = []
         for f in self.facts:
             sc = 0.0
@@ -556,12 +582,15 @@ class PathHDKnowledgeGraph:
                 self._fact_tok_cache[f.fact_id] = ev_toks
             overlap = len(q_toks & ev_toks)
             sc += min(3.0, overlap * 0.55)
-            # Non-commutative HDC similarity against cached evidence + object hypervector
-            ev_hv = self._fact_hv_cache.get(f.fact_id)
-            if ev_hv is None:
-                ev_hv = self.encoder.encode_text(f"{f.subject} {f.relation} {f.obj} {f.evidence_text}", use_context=True)
-                self._fact_hv_cache[f.fact_id] = ev_hv
-            sc += max(0.0, hv_similarity(q_hv, ev_hv)) * 2.5
+            # Non-commutative HDC similarity (C11 pre-screened when >=32 facts)
+            if c11_hv_bonus:
+                sc += c11_hv_bonus.get(f.fact_id, 0.0)
+            else:
+                ev_hv = self._fact_hv_cache.get(f.fact_id)
+                if ev_hv is None:
+                    ev_hv = self.encoder.encode_text(f"{f.subject} {f.relation} {f.obj} {f.evidence_text}", use_context=True)
+                    self._fact_hv_cache[f.fact_id] = ev_hv
+                sc += max(0.0, hv_similarity(q_hv, ev_hv)) * 2.5
 
             # Temporal supersession resolution
             if f.superseded_by is not None:

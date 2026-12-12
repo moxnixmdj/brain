@@ -374,3 +374,57 @@ int32_t obsequiv_dedup_hashes(const uint64_t *hashes, int32_t n, int32_t *out_ke
     free(used);
     return kept;
 }
+
+/* 7. OSWorld 2.1 Zero-Model Visual Patch SAD Top-K (luminance / glyph matching) */
+int32_t osworld_patch_sad_topk(
+    const uint8_t *img_gray,
+    int32_t w,
+    int32_t h,
+    const uint8_t *tmpl,
+    int32_t tw,
+    int32_t th,
+    int32_t stride,
+    int32_t k,
+    int32_t *out_xy,
+    int32_t *out_sad
+) {
+    if (!img_gray || !tmpl || !out_xy || !out_sad) return 0;
+    if (w <= 0 || h <= 0 || tw <= 0 || th <= 0 || tw > w || th > h || k <= 0) return 0;
+    if (stride < 1) stride = 1;
+    for (int32_t j = 0; j < k; ++j) {
+        out_xy[2 * j] = -1;
+        out_xy[2 * j + 1] = -1;
+        out_sad[j] = 0x7fffffff;
+    }
+    int32_t found = 0;
+    for (int32_t y = 0; y <= h - th; y += stride) {
+        for (int32_t x = 0; x <= w - tw; x += stride) {
+            int32_t sad = 0;
+            int32_t worst = out_sad[k - 1];
+            for (int32_t py = 0; py < th; ++py) {
+                const uint8_t *irow = img_gray + (size_t)(y + py) * (size_t)w + (size_t)x;
+                const uint8_t *trow = tmpl + (size_t)py * (size_t)tw;
+                for (int32_t px = 0; px < tw; ++px) {
+                    int32_t diff = (int32_t)irow[px] - (int32_t)trow[px];
+                    sad += diff < 0 ? -diff : diff;
+                }
+                if (sad >= worst) break;
+            }
+            if (sad < out_sad[k - 1]) {
+                int32_t pos = k - 1;
+                while (pos > 0 && sad < out_sad[pos - 1]) {
+                    out_sad[pos] = out_sad[pos - 1];
+                    out_xy[2 * pos] = out_xy[2 * (pos - 1)];
+                    out_xy[2 * pos + 1] = out_xy[2 * (pos - 1) + 1];
+                    pos--;
+                }
+                out_sad[pos] = sad;
+                out_xy[2 * pos] = x;
+                out_xy[2 * pos + 1] = y;
+                if (found < k) found++;
+            }
+        }
+    }
+    return found;
+}
+

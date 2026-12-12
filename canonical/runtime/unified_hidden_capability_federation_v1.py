@@ -3303,8 +3303,44 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "domain": "COMPUTER_USE_AND_TERMINAL",
         "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
         "entrypoint": "ZeroModelOSWorldPolicy",
-        "summary": "Zero-model OSWorld 2.1 desktop policy fusing Prune4Web A11y matching, pure-canvas tomography, and L2 causal GUI memory.",
+        "summary": "Zero-model OSWorld 2.1 desktop policy fusing Prune4Web A11y matching, 5x7 pixel glyph OCR, pure-canvas tomography, and L2 causal GUI memory.",
         "triggers": ["osworld policy", "zero model gui", "a11y tree match", "canvas tomography"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "UNIFIED_INSTANT_KERNEL_V1": {
+        "domain": "SKILL_COMPILATION_AND_ANTI_UNIFICATION",
+        "source_path": "canonical/runtime/unified_instant_kernel_v1.py",
+        "entrypoint": "dispatch",
+        "summary": "Deterministic instant hot path: AST tomography, E-Stitch macro extraction, relation micro-simulator, and active Mealy learner.",
+        "triggers": ["unified instant kernel", "estitch macro candidates", "tomography jit", "active mealy"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "INSTANT_ONE_SHOT_LEARNING_V1": {
+        "domain": "MEMORY_AND_CONTINUAL_LEARNING",
+        "source_path": "canonical/swe_kernel/instant_one_shot_learning_v1.py",
+        "entrypoint": "InstantOneShotLearning",
+        "summary": "10-stage instant one-shot learning loop: counterfactual credit, contrastive bootstrap, contract extraction, applicability, composition, horizon, admission.",
+        "triggers": ["instant one shot", "credit attribution", "effect contract", "version space applicability"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "COMPOSER_ROUTE_V1": {
+        "domain": "TYPED_ROUTING_AND_COMPOSITION",
+        "source_path": "canonical/runtime/composer_route_v1.py",
+        "entrypoint": "route",
+        "summary": "Typed capability-chain router with token contract scoring and payload contradiction detection.",
+        "triggers": ["composer route", "capability chain", "contract tokens", "contradiction detection"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "R3_INDEPENDENT_VERIFIER_V1": {
+        "domain": "VERIFICATION_AND_CONFINEMENT",
+        "source_path": "canonical/runtime/r3_independent_learning_verifier_v1.py",
+        "entrypoint": "verify_skill_request",
+        "summary": "Independent readback evidence recomputation worker gating R3 skill and episode promotion.",
+        "triggers": ["r3 independent verifier", "skill promotion", "effect readback", "recomputation worker"],
         "required_inputs": [],
         "declared_dependencies": [],
     },
@@ -8495,6 +8531,32 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
             nodes = parse_a11y_nodes(inputs["a11y_tree"])
             return _ok(mode, "OSWORLD_A11Y_PARSED", {"node_count": len(nodes)})
         return _ok(mode, "OSWORLD_POLICY_READY", {"policy_class": ZeroModelOSWorldPolicy.__name__})
+
+    if mode == "UNIFIED_INSTANT_KERNEL_V1":
+        from canonical.runtime import unified_instant_kernel_v1 as uik
+
+        if inputs.get("sources"):
+            macros = uik._estitch_macro_candidates(inputs["sources"])
+            return _ok(mode, "UNIFIED_INSTANT_ESTITCH", {"macros": len(macros), "top": macros[:5]})
+        return _ok(mode, "UNIFIED_INSTANT_READY", uik.self_check())
+
+    if mode == "INSTANT_ONE_SHOT_LEARNING_V1":
+        from canonical.swe_kernel.instant_one_shot_learning_v1 import InstantOneShotLearning
+
+        learner = InstantOneShotLearning(Path(str(inputs.get("environment_root") or ".")))
+        return _ok(mode, "ONE_SHOT_LEARNER_READY", {"learner": type(learner).__name__, "stages": 10})
+
+    if mode == "COMPOSER_ROUTE_V1":
+        from canonical.runtime import composer_route_v1 as cr
+
+        g = str(inputs.get("goal") or "compress notes.txt into notes.txt.gz")
+        cand = cr.candidate_tokens(g)
+        return _ok(mode, "COMPOSER_CANDIDATES", {"goal": g, "candidate_count": len(cand), "candidates": cand[:5]})
+
+    if mode == "R3_INDEPENDENT_VERIFIER_V1":
+        from canonical.runtime import r3_independent_learning_verifier_v1 as r3v
+
+        return _ok(mode, "R3_VERIFIER_READY", {"verifier_id": r3v.INDEPENDENT_VERIFIER_ID, "schema": r3v.SCHEMA})
 
     return _fail(mode, f"UNKNOWN_FEDERATED_ENGINE_MODE:{mode}")
 

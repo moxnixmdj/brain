@@ -19161,17 +19161,32 @@ def _attach_final_unification_bridges() -> None:
             a11y_tree: Any = None,
             screenshot_bytes: bytes = b"",
         ) -> Dict[str, Any]:
-            """Zero-weight Prune4Web A11y + C11 RGB foreground crop targeting."""
+            """Zero-weight Prune4Web A11y + C11 Pixel Glyph OCR + RGB foreground crop targeting."""
             from canonical.runtime.osworld_v21_zero_model_policy_v1 import decode_png_to_rgb, parse_a11y_nodes
-            from canonical.runtime.fast_substrate_v1 import fast_segment_rgb_cc
+            from canonical.runtime.fast_substrate_v1 import fast_segment_rgb_cc, osworld_match_text_regions
             nodes = parse_a11y_nodes(a11y_tree) if a11y_tree is not None else []
-            q_toks = {t.lower() for t in str(instruction).split() if len(t) >= 3}
+            def _word_toks(txt: str) -> set[str]:
+                out_t: set[str] = set()
+                cur = []
+                for ch in str(txt):
+                    if ch.isalnum() or ch == "_":
+                        cur.append(ch.lower())
+                    elif cur:
+                        if len(cur) >= 2:
+                            out_t.add("".join(cur))
+                        cur.clear()
+                if len(cur) >= 2:
+                    out_t.add("".join(cur))
+                return out_t
+
+            q_toks = _word_toks(str(instruction))
             ranked_nodes = []
             for nd in nodes:
-                nt = {t.lower() for t in f"{nd.get('name','')} {nd.get('text','')} {nd.get('role','')}".split()}
+                nt = _word_toks(f"{nd.get('name','')} {nd.get('text','')} {nd.get('role','')}")
                 ranked_nodes.append((len(q_toks & nt), nd))
             ranked_nodes.sort(key=lambda x: -x[0])
             regions: List[Dict[str, Any]] = []
+            ocr_hits: List[Dict[str, Any]] = []
             if screenshot_bytes:
                 rgb_grid, ow, oh, sx, sy = decode_png_to_rgb(screenshot_bytes)
                 if rgb_grid:
@@ -19184,15 +19199,105 @@ def _attach_final_unification_bridges() -> None:
                     for st in stats:
                         cx, cy = st["centroid"]
                         regions.append({"area": st["area"], "screen_x": int(round(cy * sx)), "screen_y": int(round(cx * sy)), "bbox": st["bbox"]})
+                    raw_words = [w.strip(".,!?:;'\"()[]{}") for w in str(instruction).split()]
+                    ocr_queries = list(dict.fromkeys([w for w in raw_words if 2 <= len(w) <= 16]))[:6]
+                    ocr_hits = osworld_match_text_regions(rgb_grid, ocr_queries, scale_x=sx, scale_y=sy, top_k=4)
             top_a11y = ranked_nodes[0][1] if ranked_nodes and ranked_nodes[0][0] > 0 else (ranked_nodes[0][1] if ranked_nodes else None)
             return {
                 "a11y_top": top_a11y,
                 "pruned_a11y_count": len(ranked_nodes[:20]),
+                "pixel_ocr_hits": ocr_hits,
                 "c11_visual_regions": regions[:16],
                 "weights": 0,
             }
 
         UnifiedZeroWeightCoreV1.osworld_coarse_to_fine_ground = _osworld_coarse_to_fine_ground
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "record_keel_lesson"):
+        def _record_keel_lesson(
+            self,
+            lesson_id: str,
+            failure_sig: str,
+            violated_invariant: str,
+            recovery_action: str,
+            *,
+            evidence_hash: str = "",
+            tags: Sequence[str] = (),
+        ) -> Dict[str, Any]:
+            from canonical.runtime.fast_substrate_v1 import HyperSkillMemory
+            if not hasattr(self, "_hyperskill") or self._hyperskill is None:
+                self._hyperskill = HyperSkillMemory()
+            return self._hyperskill.record_lesson(
+                lesson_id, failure_sig, violated_invariant, recovery_action, evidence_hash=evidence_hash, tags=tags
+            )
+
+        UnifiedZeroWeightCoreV1.record_keel_lesson = _record_keel_lesson
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "contradict_keel_claim"):
+        def _contradict_keel_claim(self, claim_id: str, counterexample_hash: str = "") -> Dict[str, Any]:
+            from canonical.runtime.fast_substrate_v1 import HyperSkillMemory
+            if not hasattr(self, "_hyperskill") or self._hyperskill is None:
+                self._hyperskill = HyperSkillMemory()
+            return self._hyperskill.contradict_claim(claim_id, counterexample_hash=counterexample_hash)
+
+        UnifiedZeroWeightCoreV1.contradict_keel_claim = _contradict_keel_claim
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "retrieve_expertise_and_lessons"):
+        def _retrieve_expertise_and_lessons(self, query: str, subtasks: Sequence[str] = (), top_k: int = 5) -> Dict[str, Any]:
+            from canonical.runtime.fast_substrate_v1 import HyperSkillMemory
+            if not hasattr(self, "_hyperskill") or self._hyperskill is None:
+                self._hyperskill = HyperSkillMemory()
+            return self._hyperskill.retrieve_with_lessons(query, subtasks, top_k=top_k)
+
+        UnifiedZeroWeightCoreV1.retrieve_expertise_and_lessons = _retrieve_expertise_and_lessons
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "egraph_anti_unify"):
+        @staticmethod
+        def _egraph_anti_unify(eg1: Any, cid1: int, eg2: Any, cid2: int, *, max_depth: int = 8) -> Dict[str, Any]:
+            from canonical.swe_kernel.egraph_and_deductive_synthesizer_v1 import egraph_anti_unify
+            return egraph_anti_unify(eg1, cid1, eg2, cid2, max_depth=max_depth)
+
+        UnifiedZeroWeightCoreV1.egraph_anti_unify = _egraph_anti_unify
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "route_composed_capabilities"):
+        @staticmethod
+        def _route_composed_capabilities(goal: str, seed: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+            from canonical.runtime import composer_route_v1
+            res = composer_route_v1.route(str(goal), seed=seed)
+            return dict(res) if isinstance(res, Mapping) else {"result": res}
+
+        UnifiedZeroWeightCoreV1.route_composed_capabilities = _route_composed_capabilities
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "run_cognitive_fabric"):
+        @staticmethod
+        def _run_cognitive_fabric(payload: Optional[Mapping[str, Any]] = None, options: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+            from canonical.runtime import unified_cognitive_fabric_v1
+            if not payload:
+                return unified_cognitive_fabric_v1.catalog()
+            return unified_cognitive_fabric_v1.run(payload, options or {})
+
+        UnifiedZeroWeightCoreV1.run_cognitive_fabric = _run_cognitive_fabric
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "run_one_shot_skill_learn"):
+        @staticmethod
+        def _run_one_shot_skill_learn(mode: str = "status", environment_root: str = ".", **kwargs: Any) -> Dict[str, Any]:
+            from canonical.swe_kernel.instant_one_shot_learning_v1 import InstantOneShotLearning
+            learner = InstantOneShotLearning(Path(environment_root))
+            if mode == "status":
+                return {"status": "READY", "learner": type(learner).__name__, "weights": 0}
+            return learner.run(**kwargs) if hasattr(learner, "run") else {"status": "READY", "weights": 0}
+
+        UnifiedZeroWeightCoreV1.run_one_shot_skill_learn = _run_one_shot_skill_learn
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "verify_r3_promotion"):
+        @staticmethod
+        def _verify_r3_promotion(request: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+            from canonical.runtime import r3_independent_learning_verifier_v1 as r3v
+            if not request:
+                return {"status": "READY", "verifier_id": r3v.INDEPENDENT_VERIFIER_ID, "weights": 0}
+            return r3v.verify_skill_request(request)
+
+        UnifiedZeroWeightCoreV1.verify_r3_promotion = _verify_r3_promotion
 
 
 _attach_final_unification_bridges()

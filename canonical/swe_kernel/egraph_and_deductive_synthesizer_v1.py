@@ -331,6 +331,46 @@ class EGraph:
         return ra
 
     def rebuild(self) -> None:
+        # C11 congruence-closure fast pre-pass on larger binary/unary e-graphs
+        if len(self.classes) >= 12:
+            try:
+                from canonical.runtime.fast_substrate_v1 import egraph_congruence_closure
+
+                all_nodes: list[tuple[int, ENode]] = []
+                op_ids: dict[str, int] = {}
+                cids = sorted(self.classes.keys())
+                cid_to_idx: dict[int, int] = {}
+                enodes_c: list[tuple[int, int, int]] = []
+                for cid in cids:
+                    rcid = self.find(cid)
+                    for nd in self.classes[cid].nodes:
+                        if len(nd.children) <= 2:
+                            idx = len(all_nodes)
+                            all_nodes.append((rcid, nd))
+                            cid_to_idx.setdefault(rcid, idx)
+                if len(all_nodes) >= 12:
+                    unions: list[tuple[int, int]] = []
+                    for idx, (rcid, nd) in enumerate(all_nodes):
+                        rep = cid_to_idx[rcid]
+                        if rep != idx:
+                            unions.append((rep, idx))
+                        oid = op_ids.setdefault(nd.op, len(op_ids) + 1)
+                        a0 = cid_to_idx.get(self.find(nd.children[0]), -1) if len(nd.children) >= 1 else -1
+                        a1 = cid_to_idx.get(self.find(nd.children[1]), -1) if len(nd.children) >= 2 else -1
+                        enodes_c.append((oid, a0, a1))
+                    cc = egraph_congruence_closure(enodes_c, unions)
+                    parents = cc.get("parents") or []
+                    if len(parents) == len(all_nodes) and cc.get("merges", 0) > 0:
+                        groups: dict[int, list[int]] = {}
+                        for idx, (rcid, _nd) in enumerate(all_nodes):
+                            groups.setdefault(parents[idx], []).append(rcid)
+                        for grp in groups.values():
+                            base = self.find(grp[0])
+                            for other in grp[1:]:
+                                if self.find(other) != base:
+                                    base = self.union(base, other)
+            except Exception:
+                pass
         changed = True
         while changed:
             changed = False
@@ -3388,8 +3428,72 @@ def propose_egraph_algebraic_rewrites(source_text: str, rule: dict[str, Any] | A
                 break
             if len(proposals) >= 16:
                 return proposals
-    return proposals
+        return proposals
 
+
+def egraph_anti_unify(
+    eg1: EGraph,
+    cid1: int,
+    eg2: EGraph,
+    cid2: int,
+    *,
+    max_depth: int = 8,
+) -> dict[str, Any]:
+    """babble-style anti-unification directly over saturated e-classes `(cid1, cid2)`.
+
+    Finds the highest-spine-savings parameterized pattern `(op, children / $H_k)` shared
+    by ANY pair of congruent representatives inside `eg1[cid1]` and `eg2[cid2]`.
+    """
+    memo: dict[tuple[int, int], tuple[int, Any, dict[str, tuple[int, int]]]] = {}
+    holes: dict[tuple[int, int], str] = {}
+    active: set[tuple[int, int]] = set()
+
+    def _au(c1: int, c2: int, depth: int) -> tuple[int, Any, dict[str, tuple[int, int]]]:
+        r1, r2 = eg1.find(c1), eg2.find(c2)
+        key = (r1, r2)
+        if key in memo:
+            return memo[key]
+        if key in active or depth <= 0:
+            hname = holes.setdefault(key, f"$H{len(holes)}")
+            return (0, hname, {hname: key})
+        active.add(key)
+        ecls1 = eg1.classes.get(r1)
+        ecls2 = eg2.classes.get(r2)
+        best: tuple[int, Any, dict[str, tuple[int, int]]] | None = None
+        if ecls1 is not None and ecls2 is not None:
+            for n1 in ecls1.nodes:
+                for n2 in ecls2.nodes:
+                    if n1.op == n2.op and len(n1.children) == len(n2.children):
+                        # Skip self-referential cyclic enodes (`c -> f(c, ...)`) to guarantee minimal canonical spine
+                        if any(eg1.find(a) == r1 for a in n1.children) or any(eg2.find(b) == r2 for b in n2.children):
+                            continue
+                        ch_pats: list[Any] = []
+                        merged_b: dict[str, tuple[int, int]] = {}
+                        shared = 1
+                        for a, b in zip(n1.children, n2.children):
+                            sc, pat, bmap = _au(a, b, depth - 1)
+                            shared += sc
+                            ch_pats.append(pat)
+                            merged_b.update(bmap)
+                        cand = (shared, (n1.op, tuple(ch_pats)), merged_b)
+                        if best is None or cand[0] > best[0]:
+                            best = cand
+        active.remove(key)
+        if best is None:
+            hname = holes.setdefault(key, f"$H{len(holes)}")
+            best = (0, hname, {hname: key})
+        memo[key] = best
+        return best
+
+    shared_nodes, pattern, bindings = _au(cid1, cid2, max_depth)
+    return {
+        "schema": "BABBLE_ECLASS_ANTI_UNIFY_V1",
+        "shared_nodes": int(shared_nodes),
+        "pattern": pattern,
+        "hole_count": len(bindings),
+        "bindings": {k: {"c1": v[0], "c2": v[1]} for k, v in bindings.items()},
+        "weights": 0,
+    }
 
 
 def self_check() -> dict[str, Any]:

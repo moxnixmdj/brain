@@ -1804,6 +1804,14 @@ class ObsEGraph:
         ]
         return batch_cvec_hash64(int_vecs) if int_vecs else []
 
+    def dedup_int_cvecs(self, vecs: Sequence[Sequence[int]]) -> List[int]:
+        """Return unique indices of integer observational vectors via C11 `obsequiv_dedup_hashes`."""
+        if not vecs:
+            return []
+        from canonical.runtime.fast_substrate_v1 import obsequiv_dedup_hashes
+
+        return obsequiv_dedup_hashes(batch_cvec_hash64(vecs))
+
     def synthesize_int_expr(
         self,
         var_names: Sequence[str],

@@ -938,6 +938,8 @@ class ObjectWorldModel:
         self.state_bbox: dict[str, tuple[int, int, int, int]] = {}
         self.death_bboxes: set[tuple[int, int, int, int]] = set()
         self.visited_bboxes: set[tuple[int, int, int, int]] = set()
+        # PRO-LONG trace-driven discrepancy repair log
+        self.discrepancies: list[dict[str, Any]] = []
 
     def new_level(self) -> None:
         self.avatar_bbox = None
@@ -945,6 +947,39 @@ class ObjectWorldModel:
         self.state_bbox.clear()
         self.death_bboxes.clear()
         self.visited_bboxes.clear()
+        self.discrepancies.clear()
+
+    def record_discrepancy(
+        self,
+        act: str,
+        prev_frame: np.ndarray,
+        *,
+        predicted_blocked: bool,
+        actual_moved: bool,
+    ) -> dict[str, Any] | None:
+        """PRO-LONG discrepancy-triggered world rule repair on prediction mismatch."""
+        if predicted_blocked == (not actual_moved):
+            return None
+        dest_cols = sorted(self.destination_colors(act, prev_frame))
+        if actual_moved and predicted_blocked:
+            # Prediction falsely called a passable color a wall -> immediately promote to passable!
+            for c in dest_cols:
+                if c != self.avatar_color:
+                    self.passable_colors.add(c)
+                    self.wall_votes.pop(c, None)
+        elif (not actual_moved) and (not predicted_blocked):
+            # Prediction expected free passage -> vote blocking colors immediately
+            for c in dest_cols:
+                if c != self.avatar_color and c not in self.passable_colors:
+                    self.wall_votes[c] += 2
+        ev = {
+            "act": act,
+            "predicted_blocked": bool(predicted_blocked),
+            "actual_moved": bool(actual_moved),
+            "dest_colors": dest_cols,
+        }
+        self.discrepancies.append(ev)
+        return ev
 
     def on_reset(self) -> None:
         self.avatar_bbox = None
@@ -1272,6 +1307,74 @@ class ObjectWorldModel:
                     best_tier2 = npath
                 q.append((nbb, npath))
         return best_tier1 or best_tier2 or []
+
+    def plan_ram_lookahead_beam(
+        self,
+        frame: np.ndarray,
+        available_acts: Sequence[str],
+        *,
+        landmarks: Sequence[tuple[float, float, int, int]] = (),
+        visited_landmarks: set[int] | None = None,
+        priority_colors: set[int] | None = None,
+        hazard_colors: set[int] | None = None,
+        depth: int = 4,
+        beam_width: int = 12,
+    ) -> list[str]:
+        """Bounded lookahead beam over learned kinematics (Tufa/OPINE-World style, <0.3ms)."""
+        if self.avatar_bbox is None:
+            return []
+        steps = {a: s for a, s in self.all_steps().items() if a in available_acts}
+        if not steps:
+            return []
+        h, w = frame.shape
+        walls = self.wall_colors(thresh=1 if self.passable_colors else 2)
+        haz = hazard_colors or set()
+        vis_lm = visited_landmarks or set()
+        prio_c = priority_colors or set()
+        targets = [
+            (lx, ly, 3.0 if lcol in prio_c else 1.0)
+            for li, (lx, ly, lcol, _lcnt) in enumerate(landmarks)
+            if li not in vis_lm and lcol not in walls and lcol != self.avatar_color
+        ]
+
+        def _score_bb(bb: tuple[int, int, int, int], path_len: int) -> float:
+            cx = 0.5 * (bb[0] + bb[2])
+            cy = 0.5 * (bb[1] + bb[3])
+            sc = (1.5 if bb not in self.visited_bboxes else -0.4) - 0.1 * path_len
+            if targets:
+                best_t = max(
+                    wt / (1.0 + ((cx - tx) ** 2 + (cy - ty) ** 2) ** 0.5)
+                    for tx, ty, wt in targets
+                )
+                sc += best_t * 6.0
+            return sc
+
+        beam: list[tuple[float, tuple[int, int, int, int], list[str]]] = [(0.0, self.avatar_bbox, [])]
+        seen: set[tuple[int, int, int, int]] = {self.avatar_bbox}
+        best_leaf: tuple[float, list[str]] | None = None
+        for _d in range(max(1, int(depth))):
+            nxt_beam: list[tuple[float, tuple[int, int, int, int], list[str]]] = []
+            for _sc, bb, path in beam:
+                x0, y0, x1, y1 = bb
+                for act, (dx, dy) in steps.items():
+                    nbb = (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+                    nx0, ny0, nx1, ny1 = nbb
+                    if nbb in seen or nx0 < 0 or ny0 < 0 or nx1 >= w or ny1 >= h or nbb in self.death_bboxes:
+                        continue
+                    patch = frame[ny0:ny1 + 1, nx0:nx1 + 1]
+                    if any(np.any(patch == wc) for wc in walls) or any(np.any(patch == hc) for hc in haz):
+                        continue
+                    seen.add(nbb)
+                    npath = path + [act]
+                    nsc = _score_bb(nbb, len(npath))
+                    nxt_beam.append((nsc, nbb, npath))
+                    if best_leaf is None or nsc > best_leaf[0]:
+                        best_leaf = (nsc, npath)
+            if not nxt_beam:
+                break
+            nxt_beam.sort(key=lambda item: -item[0])
+            beam = nxt_beam[: max(1, int(beam_width))]
+        return best_leaf[1] if best_leaf is not None else []
 
 
 def _d4_transform_3x3(grid: np.ndarray, sym_idx: int) -> np.ndarray:
@@ -2553,6 +2656,19 @@ class MinimalArc3Agent:
                     )
                     if ram_acts and (cur_key, ram_acts[0]) not in dead_edges and (cur_key, ram_acts[0]) not in death_edges:
                         ram_pref = ram_acts[0]
+                    elif not ram_acts:
+                        beam_acts = self.world_model.plan_ram_lookahead_beam(
+                            frame,
+                            move_acts_here,
+                            landmarks=landmarks,
+                            visited_landmarks=visited_landmarks,
+                            priority_colors=prio_cols,
+                            hazard_colors=haz_cols,
+                            depth=4,
+                            beam_width=12,
+                        )
+                        if beam_acts and (cur_key, beam_acts[0]) not in dead_edges and (cur_key, beam_acts[0]) not in death_edges:
+                            ram_pref = beam_acts[0]
 
                 # V10-Twin Post-Reset / Stall Digital-Twin Multi-Step Goal Sprint (Zero-Regression Guarded!):
                 # When cur_key has NO untried actions left (e.g. right after reset!) and we already learned
@@ -2848,6 +2964,11 @@ class MinimalArc3Agent:
                 continue
 
             if world_px == 0 or next_key == prev_key:
+                if not chosen["is_click"] and act_name in ("A1", "A2", "A3", "A4"):
+                    pred_blk = self.world_model.is_predicted_wall(act_name, prev_frame)
+                    self.world_model.record_discrepancy(
+                        act_name, prev_frame, predicted_blocked=pred_blk, actual_moved=False
+                    )
                 self.prior.record_affordance(
                     act_name, chosen["cls"], chosen["color_cls"], 0,
                     shape_cls=chosen.get("shape_cls"), proto_cls=chosen.get("proto_cls"), ctx_cls=chosen.get("ctx_cls"),
@@ -2900,6 +3021,10 @@ class MinimalArc3Agent:
                 shape_cls=chosen.get("shape_cls"), proto_cls=chosen.get("proto_cls"), ctx_cls=chosen.get("ctx_cls"),
             )
             if not chosen["is_click"] and act_name in ("A1", "A2", "A3", "A4"):
+                pred_blk = self.world_model.is_predicted_wall(act_name, prev_frame)
+                self.world_model.record_discrepancy(
+                    act_name, prev_frame, predicted_blocked=pred_blk, actual_moved=True
+                )
                 self.world_model.observe_move(
                     act_name, prev_key, next_key, prev_frame, frame, self.prior.hud_mask, True
                 )

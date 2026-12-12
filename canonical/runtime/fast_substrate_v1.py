@@ -140,6 +140,19 @@ def get_fast_c_lib() -> Optional[ctypes.CDLL]:
             ctypes.POINTER(ctypes.c_int32),
         ]
         lib.obsequiv_dedup_hashes.restype = ctypes.c_int32
+        lib.osworld_patch_sad_topk.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.osworld_patch_sad_topk.restype = ctypes.c_int32
         _LIB_HANDLE = lib
         return lib
     except Exception:
@@ -1076,17 +1089,17 @@ def obsequiv_dedup_hashes(hashes: Sequence[int]) -> List[int]:
 
 
 # ---------------------------------------------------------------------------
-# Phase C/D: HyperSkill Hypergraph Experiential Memory (arXiv:2608.16114)
+# Phase C/D: HyperSkill + KEEL Dual-Memory Claim Lifecycle (arXiv:2608.16114 & 2610.34043)
 # ---------------------------------------------------------------------------
 
 
 class HyperSkillMemory:
-    """Hypergraph experiential skill memory over `(subtasks, skills, hyperedges)`.
+    """Hypergraph experiential skill memory + KEEL claim-level Expertise & Lessons.
 
     Implements dual-path retrieval (subtask-token + trajectory-level) with
-    co-occurrence skill ranking and quality-weighted pruning/merging:
-      utility = 0.7 * success_rate + 0.3 * efficiency
-      prune when retrievals >= 3 and utility < 0.2
+    co-occurrence skill ranking, quality-weighted pruning/merging, and KEEL
+    corrective lessons (`support`, `contradict`, `replace`, `retire` with
+    evidence provenance hashes).
     """
 
     def __init__(self, *, beta: float = 0.7, min_retrievals: int = 3, prune_tau: float = 0.2) -> None:
@@ -1094,6 +1107,7 @@ class HyperSkillMemory:
         self.min_retrievals = int(min_retrievals)
         self.prune_tau = float(prune_tau)
         self.skills: Dict[str, Dict[str, Any]] = {}
+        self.lessons: Dict[str, Dict[str, Any]] = {}
         self.hyperedges: List[Dict[str, Any]] = []
 
     @staticmethod
@@ -1109,6 +1123,7 @@ class HyperSkillMemory:
         success: bool,
         efficiency: float = 1.0,
         macro_ast: str = "",
+        evidence_hash: str = "",
     ) -> Dict[str, Any]:
         eff = max(0.0, min(1.0, float(efficiency)))
         rew = self.beta * (1.0 if success else 0.0) + (1.0 - self.beta) * eff
@@ -1119,22 +1134,142 @@ class HyperSkillMemory:
             "skills": [str(s) for s in skills_used],
             "success": bool(success),
             "utility": round(rew, 4),
+            "evidence_hash": str(evidence_hash),
         }
         self.hyperedges.append(edge)
         for sk in skills_used:
             sk_s = str(sk)
             rec = self.skills.setdefault(
                 sk_s,
-                {"skill_id": sk_s, "uses": 0, "retrievals": 0, "successes": 0, "utility_sum": 0.0, "utility": 0.5, "macro_ast": macro_ast},
+                {
+                    "skill_id": sk_s,
+                    "uses": 0,
+                    "retrievals": 0,
+                    "successes": 0,
+                    "supports": 0,
+                    "contradictions": 0,
+                    "status": "active",
+                    "utility_sum": 0.0,
+                    "utility": 0.5,
+                    "macro_ast": macro_ast,
+                    "provenance": [],
+                },
             )
             rec["uses"] += 1
             if success:
                 rec["successes"] += 1
+                rec["supports"] += 1
+            else:
+                rec["contradictions"] += 1
             rec["utility_sum"] += rew
             rec["utility"] = round(rec["utility_sum"] / max(1, rec["uses"]), 4)
+            if evidence_hash and evidence_hash not in rec["provenance"]:
+                rec["provenance"].append(str(evidence_hash))
             if macro_ast and not rec["macro_ast"]:
                 rec["macro_ast"] = macro_ast
         return {"edges": len(self.hyperedges), "skills": len(self.skills), "trajectory_utility": edge["utility"]}
+
+    def record_lesson(
+        self,
+        lesson_id: str,
+        failure_sig: str,
+        violated_invariant: str,
+        recovery_action: str,
+        *,
+        evidence_hash: str = "",
+        tags: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """Record a KEEL corrective lesson (mistake -> invariant -> recovery) with provenance."""
+        lid = str(lesson_id)
+        toks = self._toks(failure_sig) | self._toks(violated_invariant) | {str(t).lower() for t in tags}
+        rec = self.lessons.get(lid)
+        if rec is None:
+            rec = {
+                "lesson_id": lid,
+                "failure_sig": str(failure_sig),
+                "violated_invariant": str(violated_invariant),
+                "recovery_action": str(recovery_action),
+                "tokens": toks,
+                "supports": 1,
+                "contradictions": 0,
+                "status": "active",
+                "replaced_by": "",
+                "provenance": [str(evidence_hash)] if evidence_hash else [],
+            }
+            self.lessons[lid] = rec
+        else:
+            rec["supports"] += 1
+            rec["tokens"] |= toks
+            if recovery_action:
+                rec["recovery_action"] = str(recovery_action)
+            if evidence_hash and evidence_hash not in rec["provenance"]:
+                rec["provenance"].append(str(evidence_hash))
+        return {"lesson_id": lid, "status": rec["status"], "supports": rec["supports"]}
+
+    def support_claim(self, claim_id: str, evidence_hash: str = "") -> Dict[str, Any]:
+        """KEEL claim support update across skills or lessons."""
+        cid = str(claim_id)
+        target = self.skills.get(cid) or self.lessons.get(cid)
+        if target is None:
+            return {"found": False, "claim_id": cid}
+        target["supports"] = int(target.get("supports", 0)) + 1
+        if "utility_sum" in target:
+            target["uses"] = int(target.get("uses", 0)) + 1
+            target["successes"] = int(target.get("successes", 0)) + 1
+            target["utility_sum"] += 1.0
+            target["utility"] = round(target["utility_sum"] / max(1, target["uses"]), 4)
+        if evidence_hash and evidence_hash not in target.get("provenance", []):
+            target.setdefault("provenance", []).append(str(evidence_hash))
+        return {"found": True, "claim_id": cid, "supports": target["supports"], "status": target.get("status", "active")}
+
+    def contradict_claim(self, claim_id: str, counterexample_hash: str = "") -> Dict[str, Any]:
+        """KEEL claim contradiction & automatic retirement when contradicted."""
+        cid = str(claim_id)
+        target = self.skills.get(cid) or self.lessons.get(cid)
+        if target is None:
+            return {"found": False, "claim_id": cid}
+        target["contradictions"] = int(target.get("contradictions", 0)) + 1
+        if "utility_sum" in target:
+            target["uses"] = int(target.get("uses", 0)) + 1
+            target["utility"] = round(target["utility_sum"] / max(1, target["uses"]), 4)
+        if counterexample_hash:
+            target.setdefault("provenance", []).append(f"contradict:{counterexample_hash}")
+        if target["contradictions"] > int(target.get("supports", 0)):
+            target["status"] = "retired"
+        return {
+            "found": True,
+            "claim_id": cid,
+            "contradictions": target["contradictions"],
+            "status": target.get("status", "active"),
+        }
+
+    def replace_claim(
+        self,
+        old_id: str,
+        new_id: str,
+        *,
+        recovery_action: str = "",
+        failure_sig: str = "",
+        violated_invariant: str = "",
+        evidence_hash: str = "",
+    ) -> Dict[str, Any]:
+        """KEEL claim replacement: retire `old_id` with explicit pointer to `new_id`."""
+        oid, nid = str(old_id), str(new_id)
+        if oid in self.lessons:
+            self.lessons[oid]["status"] = "replaced"
+            self.lessons[oid]["replaced_by"] = nid
+        elif oid in self.skills:
+            self.skills[oid]["status"] = "replaced"
+            self.skills[oid]["replaced_by"] = nid
+        if failure_sig or recovery_action:
+            self.record_lesson(
+                nid,
+                failure_sig or oid,
+                violated_invariant or "superseded_claim",
+                recovery_action or nid,
+                evidence_hash=evidence_hash,
+            )
+        return {"old_id": oid, "new_id": nid, "status": "replaced"}
 
     def retrieve(self, query: str, subtasks: Sequence[str] = (), top_k: int = 5) -> List[Dict[str, Any]]:
         qtoks = self._toks(query) | (set().union(*(self._toks(s) for s in subtasks)) if subtasks else set())
@@ -1155,8 +1290,9 @@ class HyperSkillMemory:
                 sub_match = len(st_q & st_e) / max(1, len(st_q | st_e))
             w = (0.6 * jacc + 0.4 * sub_match) * (0.2 + float(edge["utility"]))
             for sk in edge["skills"]:
-                if sk in self.skills:
-                    co_scores[sk] += w * (0.5 + float(self.skills[sk]["utility"]))
+                rec = self.skills.get(sk)
+                if rec is not None and rec.get("status", "active") == "active":
+                    co_scores[sk] += w * (0.5 + float(rec["utility"]))
         ranked = sorted(co_scores.items(), key=lambda kv: (-kv[1], kv[0]))[: max(1, int(top_k))]
         out: List[Dict[str, Any]] = []
         for sk, sc in ranked:
@@ -1164,15 +1300,52 @@ class HyperSkillMemory:
             out.append({"skill_id": sk, "score": round(sc, 4), "utility": self.skills[sk]["utility"], "macro_ast": self.skills[sk]["macro_ast"]})
         return out
 
+    def retrieve_with_lessons(self, query: str, subtasks: Sequence[str] = (), top_k: int = 5) -> Dict[str, Any]:
+        """Return both ranked active Expertise skills and active KEEL corrective Lessons."""
+        expertise = self.retrieve(query, subtasks, top_k=top_k)
+        qtoks = self._toks(query) | (set().union(*(self._toks(s) for s in subtasks)) if subtasks else set())
+        lesson_hits: List[Tuple[float, Dict[str, Any]]] = []
+        for lid, lrec in self.lessons.items():
+            if lrec.get("status", "active") != "active":
+                continue
+            ltoks = lrec.get("tokens") or set()
+            if not ltoks or not qtoks:
+                continue
+            ov = len(qtoks & ltoks) / max(1, len(qtoks | ltoks))
+            if ov > 0.0:
+                conf = (1.0 + lrec.get("supports", 1)) / (1.0 + lrec.get("contradictions", 0))
+                lesson_hits.append((ov * conf, lrec))
+        lesson_hits.sort(key=lambda x: (-x[0], x[1]["lesson_id"]))
+        return {
+            "expertise": expertise,
+            "lessons": [
+                {
+                    "lesson_id": rec["lesson_id"],
+                    "score": round(sc, 4),
+                    "violated_invariant": rec["violated_invariant"],
+                    "recovery_action": rec["recovery_action"],
+                    "supports": rec["supports"],
+                    "contradictions": rec["contradictions"],
+                }
+                for sc, rec in lesson_hits[: max(1, int(top_k))]
+            ],
+        }
+
     def maintain(self) -> Dict[str, int]:
-        """Prune consistently failing skills and merge duplicate macro AST skills."""
+        """Prune consistently failing/contradicted skills & lessons and merge duplicate macro AST skills."""
         to_prune = [
             sk
             for sk, rec in self.skills.items()
-            if rec["retrievals"] >= self.min_retrievals and rec["utility"] < self.prune_tau
+            if rec.get("status") in ("retired", "replaced")
+            or (rec["retrievals"] >= self.min_retrievals and rec["utility"] < self.prune_tau)
         ]
         for sk in to_prune:
             del self.skills[sk]
+        retired_lessons = [
+            lid for lid, rec in self.lessons.items() if rec.get("status") in ("retired", "replaced")
+        ]
+        for lid in retired_lessons:
+            del self.lessons[lid]
         # Merge skills with identical non-empty macro_ast keeping highest utility
         by_macro: Dict[str, str] = {}
         merged = 0
@@ -1188,5 +1361,147 @@ class HyperSkillMemory:
                 merged += 1
             else:
                 by_macro[mast] = sk
-        return {"pruned": len(to_prune), "merged": merged, "remaining_skills": len(self.skills)}
+        return {
+            "pruned": len(to_prune),
+            "retired_lessons": len(retired_lessons),
+            "merged": merged,
+            "remaining_skills": len(self.skills),
+            "remaining_lessons": len(self.lessons),
+        }
+
+
+# ---------------------------------------------------------------------------
+# OSWorld 2.1 Zero-Model Deterministic 5x7 Bitmap Glyph OCR & C11 Patch Matcher
+# ---------------------------------------------------------------------------
+
+_FONT_5X7: Dict[str, Tuple[int, ...]] = {
+    "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+    "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
+    "C": (0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E),
+    "D": (0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C),
+    "E": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F),
+    "F": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10),
+    "G": (0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F),
+    "H": (0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+    "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
+    "J": (0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C),
+    "K": (0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
+    "L": (0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
+    "M": (0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
+    "N": (0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11),
+    "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+    "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
+    "Q": (0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
+    "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
+    "S": (0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E),
+    "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
+    "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+    "V": (0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
+    "W": (0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11),
+    "X": (0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
+    "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
+    "Z": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
+    "0": (0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E),
+    "1": (0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E),
+    "2": (0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F),
+    "3": (0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E),
+    "4": (0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02),
+    "5": (0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E),
+    "6": (0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E),
+    "7": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08),
+    "8": (0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E),
+    "9": (0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E),
+    " ": (0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
+}
+
+
+def rasterize_text_5x7(
+    text: str,
+    *,
+    scale: int = 1,
+    fg: int = 255,
+    bg: int = 0,
+) -> Tuple[bytes, int, int]:
+    """Render ASCII text into an 8-bit grayscale bitmap template `(bytes, tw, th)`."""
+    s = max(1, min(4, int(scale)))
+    chars = [ch.upper() for ch in str(text or "") if ch.upper() in _FONT_5X7]
+    if not chars:
+        return b"", 0, 0
+    gw = len(chars) * 6 - 1
+    gh = 7
+    tw, th = gw * s, gh * s
+    buf = bytearray([bg] * (tw * th))
+    for ci, ch in enumerate(chars):
+        rows = _FONT_5X7[ch]
+        ox = ci * 6
+        for ry in range(7):
+            bits = rows[ry]
+            for rx in range(5):
+                if (bits >> (4 - rx)) & 1:
+                    for sy in range(s):
+                        row_off = (ry * s + sy) * tw
+                        for sx in range(s):
+                            buf[row_off + (ox + rx) * s + sx] = fg
+    return bytes(buf), tw, th
+
+
+def osworld_match_text_regions(
+    rgb_grid: Sequence[Sequence[Tuple[int, int, int]]],
+    query_tokens: Sequence[str],
+    *,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    top_k: int = 3,
+) -> List[Dict[str, Any]]:
+    """Locate rendered text labels directly in an RGB grid using C11 `osworld_patch_sad_topk`."""
+    h = len(rgb_grid)
+    w = len(rgb_grid[0]) if h else 0
+    if h < 7 or w < 5 or not query_tokens:
+        return []
+    gray = bytearray(h * w)
+    inv_gray = bytearray(h * w)
+    for y, row in enumerate(rgb_grid):
+        off = y * w
+        for x, (r, g, b) in enumerate(row):
+            lum = (299 * int(r) + 587 * int(g) + 114 * int(b)) // 1000
+            gray[off + x] = lum & 0xFF
+            inv_gray[off + x] = (255 - lum) & 0xFF
+
+    lib = get_fast_c_lib()
+    hits: List[Dict[str, Any]] = []
+    img_buf = (ctypes.c_uint8 * (h * w)).from_buffer_copy(gray) if lib is not None else None
+    inv_buf = (ctypes.c_uint8 * (h * w)).from_buffer_copy(inv_gray) if lib is not None else None
+
+    for tok in query_tokens:
+        clean = "".join(c for c in str(tok).upper() if c in _FONT_5X7)
+        if len(clean) < 2:
+            continue
+        for sc in (1, 2):
+            tmpl_b, tw, th = rasterize_text_5x7(clean, scale=sc, fg=255, bg=0)
+            if tw <= 0 or th <= 0 or tw > w or th > h:
+                continue
+            area = tw * th
+            if lib is not None and img_buf is not None and inv_buf is not None:
+                t_buf = (ctypes.c_uint8 * area).from_buffer_copy(tmpl_b)
+                oxy = (ctypes.c_int32 * 4)()
+                osad = (ctypes.c_int32 * 2)()
+                for polarity, gbuf in (("light_on_dark", img_buf), ("dark_on_light", inv_buf)):
+                    got = int(lib.osworld_patch_sad_topk(gbuf, w, h, t_buf, tw, th, 1, 1, oxy, osad))
+                    if got > 0 and oxy[0] >= 0:
+                        norm_err = osad[0] / float(255 * area)
+                        if norm_err <= 0.36:
+                            cx = oxy[0] + tw * 0.5
+                            cy = oxy[1] + th * 0.5
+                            hits.append({
+                                "token": clean,
+                                "scale": sc,
+                                "polarity": polarity,
+                                "score": round(1.0 - norm_err, 4),
+                                "screen_x": int(round(cx * scale_x)),
+                                "screen_y": int(round(cy * scale_y)),
+                                "bbox": (int(oxy[0]), int(oxy[1]), int(oxy[0] + tw), int(oxy[1] + th)),
+                            })
+    hits.sort(key=lambda d: (-d["score"], -len(d["token"])))
+    return hits[: max(1, int(top_k))]
+
 
