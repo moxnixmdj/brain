@@ -3290,6 +3290,73 @@ def induce_universal_frontier_relational(train_pairs: Sequence[tuple[Grid, Grid]
             if all(_diag_pair_endcaps(x) == y for x, y in train_pairs):
                 return _diag_pair_endcaps
 
+    # U22. Marker-Corner Block Diagonal Extrusion (kxk block with corner indicator color -> extrude each marked corner vector)
+    if same_dims_all:
+        # Fast pre-check on train_pairs[0][0]: must contain a >=2x2 rectangular 2-color block
+        _has_rect22 = False
+        for _c22 in _fg_comps(train_pairs[0][0], conn8=False, same_color=False):
+            _rs22 = [p[0] for p in _c22]
+            _cs22 = [p[1] for p in _c22]
+            _bh22, _bw22 = max(_rs22) - min(_rs22) + 1, max(_cs22) - min(_cs22) + 1
+            if _bh22 >= 2 and _bw22 >= 2 and len(_c22) == _bh22 * _bw22 and len({train_pairs[0][0][r][c] for r, c in _c22}) == 2:
+                _has_rect22 = True
+                break
+        if _has_rect22:
+            _x_cols_sets = [{v for row in x for v in row if v != _bg(x)} for x, _ in train_pairs]
+            _shared_x_cols = set.intersection(*_x_cols_sets) if _x_cols_sets else set()
+            _marker_cands22 = [None] + sorted(_shared_x_cols)
+            for _forced_mc in _marker_cands22:
+                def _corner_block_extrude(g: Grid, _fmc: int | None = _forced_mc) -> Grid:
+                    h, w = _dims(g)
+                    b = _bg(g)
+                    out = [list(row) for row in g]
+                    for cells in _fg_comps(g, conn8=False, same_color=False):
+                        rs = [p[0] for p in cells]
+                        cs = [p[1] for p in cells]
+                        r0, r1 = min(rs), max(rs)
+                        c0, c1 = min(cs), max(cs)
+                        bh, bw = r1 - r0 + 1, c1 - c0 + 1
+                        if bh < 2 or bw < 2 or len(cells) != bh * bw:
+                            continue
+                        cnt: dict[int, list[tuple[int, int]]] = defaultdict(list)
+                        for r, c in cells:
+                            cnt[g[r][c]].append((r, c))
+                        if len(cnt) != 2:
+                            continue
+                        if _fmc is not None and _fmc in cnt:
+                            mc = _fmc
+                            ac = next(k for k in cnt if k != mc)
+                            mpts = cnt[mc]
+                        else:
+                            ordered = sorted(cnt.items(), key=lambda kv: len(kv[1]))
+                            (mc, mpts), (ac, _apts) = ordered[0], ordered[1]
+                            if len(mpts) >= len(_apts):
+                                continue
+                        if not all(mr in (r0, r1) and mcol in (c0, c1) for mr, mcol in mpts):
+                            continue
+                        for r in range(r0, r1 + 1):
+                            for c in range(c0, c1 + 1):
+                                out[r][c] = ac
+                        for mr, mcol in mpts:
+                            dr = -1 if mr == r0 else 1
+                            dc = -1 if mcol == c0 else 1
+                            step = 1
+                            while True:
+                                placed = False
+                                for r in range(r0 + step * dr, r1 + 1 + step * dr):
+                                    for c in range(c0 + step * dc, c1 + 1 + step * dc):
+                                        if 0 <= r < h and 0 <= c < w:
+                                            placed = True
+                                            if out[r][c] == b:
+                                                out[r][c] = ac
+                                if not placed:
+                                    break
+                                step += 1
+                    return tuple(tuple(row) for row in out)
+
+                if all(_corner_block_extrude(x) == y for x, y in train_pairs):
+                    return _corner_block_extrude
+
     return None
 
 

@@ -9547,6 +9547,24 @@ class UnifiedZeroWeightCoreV1:
             "learned_macro_count": len(self._arc_gestalt_solver.learned_macros),
             "weights": 0,
         }
+        if not out.get("solved_train"):
+            try:
+                from canonical.swe_kernel.arc_fairly_symbolic_v1 import solve_arc_task_c99
+
+                c99 = solve_arc_task_c99(
+                    list(train_pairs),
+                    [{"input": tp["input"]} for tp in test_pairs],
+                    budget_ms=150,
+                )
+                sols = list(c99.get("solutions") or [])
+                if c99.get("solved_train") and sols and sols[0].get("predictions"):
+                    out["solved_train"] = True
+                    out["predictions"] = list(sols[0]["predictions"])
+                    out["pass2_candidates"] = [list(s.get("predictions") or []) for s in sols[:2]]
+                    out["program"] = f"c99:{sols[0].get('program', 'fairly_symbolic')}"
+                    out["backend"] = c99.get("backend", "c99")
+            except Exception:
+                pass
         if learn_macros and out.get("solved_train") and hasattr(self, "instant_promote_verified_solve"):
             try:
                 prog_desc = str(out.get("program") or out.get("rule") or out.get("mode") or "arc_gestalt")
@@ -18922,6 +18940,39 @@ def _attach_final_unification_bridges() -> None:
             }
 
         UnifiedZeroWeightCoreV1.opine_prolong_learn_and_plan = _opine_prolong_learn_and_plan
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "five_organ_dispatch"):
+        def _five_organ_dispatch(self, kind: str, **kwargs: Any) -> Dict[str, Any]:
+            from canonical.runtime.five_organ_kernel_v1 import get_five_organ_kernel
+
+            k = get_five_organ_kernel()
+            if kind == "inventory":
+                return {**k.organ_inventory(), "weights": 0}
+            if kind == "stem":
+                return {**k.solve_formal_stem(str(kwargs.get("query") or "")), "weights": 0}
+            if kind == "z3":
+                return {**k.solve_z3(**kwargs), "weights": 0}
+            if kind == "sequence":
+                return {**k.conjecture_sequence(kwargs.get("values") or ()), "weights": 0}
+            if kind == "issue":
+                return {**k.compile_issue(str(kwargs.get("issue_text") or "")), "weights": 0}
+            if kind == "verify_swe":
+                return {**k.verify_swe_patch(
+                    kwargs.get("repo_root", "."),
+                    kwargs.get("modified_files", ()),
+                    patched_contents=kwargs.get("patched_contents", {}),
+                ), "weights": 0}
+            return {"ok": False, "error": f"unknown_five_organ_kind:{kind}", "weights": 0}
+
+        UnifiedZeroWeightCoreV1.five_organ_dispatch = _five_organ_dispatch
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "solve_formal_stem"):
+        def _solve_formal_stem(self, query: str) -> Dict[str, Any]:
+            from canonical.runtime.five_organ_kernel_v1 import get_five_organ_kernel
+
+            return {**get_five_organ_kernel().solve_formal_stem(query), "weights": 0}
+
+        UnifiedZeroWeightCoreV1.solve_formal_stem = _solve_formal_stem
 
 
 _attach_final_unification_bridges()

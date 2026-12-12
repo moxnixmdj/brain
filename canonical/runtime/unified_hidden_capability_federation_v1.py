@@ -3164,6 +3164,51 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "required_inputs": [],
         "declared_dependencies": [],
     },
+    "FIVE_ORGAN_KERNEL_V1": {
+        "domain": "ORCHESTRATION_AND_ROUTING",
+        "source_path": "canonical/runtime/five_organ_kernel_v1.py",
+        "entrypoint": "get_five_organ_kernel",
+        "summary": "Unified 5-Organ minimal universal kernel (Perceive, Know, Induce, Verify, Compile).",
+        "triggers": ["five organ kernel", "5 organ kernel", "universal 5 organ", "five_organ"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "FORMAL_STEM_PROVER_ORGAN_V1": {
+        "domain": "MATH_AND_LOGIC",
+        "source_path": "canonical/runtime/formal_stem_prover_organ_v1.py",
+        "entrypoint": "solve_sympy_query",
+        "summary": "Zero-LLM formal STEM prover (Z3 SMT/Optimize + exact CAS + Newton sequence induction).",
+        "triggers": ["formal stem prover", "z3 constraints", "symbolic math proof", "sequence induction"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "VISUAL_SYMBOLIC_RULE_INDUCER_V1": {
+        "domain": "ARC_AND_SPATIAL_REASONING",
+        "source_path": "canonical/runtime/visual_symbolic_rule_inducer_v1.py",
+        "entrypoint": "solve",
+        "summary": "Per-cell symbolic decision-tree rule induction over object, neighborhood, and ray features.",
+        "triggers": ["visual symbolic rule", "per cell rule", "grid decision tree"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "MYSTERYMECHANISM_SPARSE_SYMBOLIC_V2": {
+        "domain": "WORLD_MODELS_AND_ABDUCTION",
+        "source_path": "canonical/runtime/mysterymechanism_sparse_symbolic_adapter_v2.py",
+        "entrypoint": "solve",
+        "summary": "Sparse experimental symbolic law discovery over 2d+1 observations with LOO selection.",
+        "triggers": ["mystery mechanism", "sparse symbolic discovery", "experimental law"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "ARC_FAIRLY_SYMBOLIC_C99_V1": {
+        "domain": "ARC_AND_SPATIAL_REASONING",
+        "source_path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
+        "entrypoint": "solve_arc_task_c99",
+        "summary": "Compiled C99 co-evolved multigraph + Bongard object physics + 6-island ARC solver.",
+        "triggers": ["arc c99", "fairly symbolic", "c99 multigraph arc", "bongard arc"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
 }
 
 
@@ -8181,6 +8226,59 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
         from canonical.tools import proof_carrying_counterfactual_union_v1 as pccu
 
         return _ok(mode, "COUNTERFACTUAL_UNION_CENSUS", pccu.mechanism_census())
+
+    if mode == "FIVE_ORGAN_KERNEL_V1":
+        from canonical.runtime import five_organ_kernel_v1 as fok
+
+        k = fok.get_five_organ_kernel()
+        if inputs.get("query"):
+            return _ok(mode, "FIVE_ORGAN_STEM_SOLVED", k.solve_formal_stem(str(inputs["query"])))
+        if inputs.get("issue_text"):
+            return _ok(mode, "FIVE_ORGAN_ISSUE_COMPILED", k.compile_issue(str(inputs["issue_text"])))
+        return _ok(mode, "FIVE_ORGAN_INVENTORY", k.organ_inventory())
+
+    if mode == "FORMAL_STEM_PROVER_ORGAN_V1":
+        from canonical.runtime import formal_stem_prover_organ_v1 as fsp
+
+        if inputs.get("constraints") is not None:
+            return _ok(mode, "FORMAL_STEM_Z3_SOLVED", fsp.solve_z3_constraints(
+                int_vars=inputs.get("int_vars") or (),
+                real_vars=inputs.get("real_vars") or (),
+                bool_vars=inputs.get("bool_vars") or (),
+                constraints=inputs.get("constraints") or (),
+                prove_formula=inputs.get("prove_formula"),
+            ))
+        if inputs.get("values") is not None:
+            return _ok(mode, "FORMAL_STEM_CONJECTURED", fsp.numeric_to_symbolic_conjecture(inputs["values"]))
+        q = str(inputs.get("query") or "totient of 36")
+        return _ok(mode, "FORMAL_STEM_SOLVED", fsp.solve_sympy_query(q))
+
+    if mode == "VISUAL_SYMBOLIC_RULE_INDUCER_V1":
+        from canonical.runtime import visual_symbolic_rule_inducer_v1 as vsri
+
+        if inputs.get("train") is not None:
+            return _ok(mode, "VISUAL_SYMBOLIC_SOLVED", vsri.solve(inputs))
+        demo = {"train": [{"input": [[1, 0], [0, 1]], "output": [[2, 0], [0, 2]]}], "test": [{"input": [[0, 1], [1, 0]]}]}
+        return _ok(mode, "VISUAL_SYMBOLIC_SELF_CHECK", vsri.solve(demo))
+
+    if mode == "MYSTERYMECHANISM_SPARSE_SYMBOLIC_V2":
+        from canonical.runtime import mysterymechanism_sparse_symbolic_adapter_v2 as mm2
+
+        return _ok(mode, "MYSTERY_SPARSE_SELF_CHECK", mm2.self_check())
+
+    if mode == "ARC_FAIRLY_SYMBOLIC_C99_V1":
+        from canonical.swe_kernel import arc_fairly_symbolic_v1 as afs
+
+        if inputs.get("train") is not None:
+            res = afs.solve_arc_task_c99(
+                inputs["train"],
+                inputs.get("test") or [],
+                budget_ms=int(inputs.get("budget_ms") or 200),
+            )
+            return _ok(mode, "ARC_C99_EXECUTED", res)
+        demo_tr = [{"input": [[1, 0], [0, 0]], "output": [[0, 1], [0, 0]]}]
+        demo_te = [{"input": [[2, 0], [0, 0]]}]
+        return _ok(mode, "ARC_C99_SELF_CHECK", afs.solve_arc_task_c99(demo_tr, demo_te, budget_ms=100))
 
     return _fail(mode, f"UNKNOWN_FEDERATED_ENGINE_MODE:{mode}")
 

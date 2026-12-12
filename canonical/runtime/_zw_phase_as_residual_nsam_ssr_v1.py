@@ -5074,8 +5074,8 @@ class BipartiteGetafixEditBank:
         # Also mine token-level SequenceMatcher sub-rewrites (dotted/attribute/import migrations)
         import difflib
         import re as _re
-        b_toks = _re.findall(r"[A-Za-z_][A-Za-z0-9_.]*|[^\sA-Za-z0-9_]+|\s+", b_s)
-        a_toks = _re.findall(r"[A-Za-z_][A-Za-z0-9_.]*|[^\sA-Za-z0-9_]+|\s+", a_s)
+        b_toks = _re.findall(r"""'[^'\n]{1,48}'|"[^"\n]{1,48}"|[A-Za-z_][A-Za-z0-9_.]*|[^\sA-Za-z0-9_]+|\s+""", b_s)
+        a_toks = _re.findall(r"""'[^'\n]{1,48}'|"[^"\n]{1,48}"|[A-Za-z_][A-Za-z0-9_.]*|[^\sA-Za-z0-9_]+|\s+""", a_s)
         if b_toks and a_toks and (len(b_toks) <= 32 and len(a_toks) <= 32):
             sm = difflib.SequenceMatcher(a=b_toks, b=a_toks)
             for tag, i1, i2, j1, j2 in sm.get_opcodes():
