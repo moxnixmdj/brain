@@ -2188,6 +2188,547 @@ def induce_geometric_and_alignment_rules(train_pairs: Sequence[tuple[Grid, Grid]
     return None
 
 
+def induce_universal_frontier_relational(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Nine universal geometric/relational ARC operator families (0 neural weights, 0 task IDs)."""
+    if not train_pairs:
+        return None
+    same_dims_all = all(_dims(x) == _dims(y) for x, y in train_pairs)
+
+    # U1. Color-Partitioned Object-to-Anchor Slide (works for multi-component objects by color)
+    if same_dims_all:
+        for role_rule in ("largest_anchor", "smallest_anchor", "border_anchor"):
+            def _color_slide(g: Grid, _rr: str = role_rule) -> Grid:
+                h, w = _dims(g)
+                b = _bg(g)
+                by_col: dict[int, list[tuple[int, int]]] = defaultdict(list)
+                for r in range(h):
+                    for c in range(w):
+                        if g[r][c] != b:
+                            by_col[g[r][c]].append((r, c))
+                if len(by_col) != 2:
+                    return g
+                cols = sorted(by_col.keys())
+                c0, c1 = cols[0], cols[1]
+                pts0, pts1 = by_col[c0], by_col[c1]
+                if _rr == "largest_anchor":
+                    anc_col, mov_col = (c0, c1) if len(pts0) >= len(pts1) else (c1, c0)
+                elif _rr == "smallest_anchor":
+                    anc_col, mov_col = (c0, c1) if len(pts0) <= len(pts1) else (c1, c0)
+                else:
+                    b0 = sum(r in (0, h - 1) or c in (0, w - 1) for r, c in pts0)
+                    b1 = sum(r in (0, h - 1) or c in (0, w - 1) for r, c in pts1)
+                    anc_col, mov_col = (c0, c1) if (b0, len(pts0)) >= (b1, len(pts1)) else (c1, c0)
+                anc_set = set(by_col[anc_col])
+                mov_pts = by_col[mov_col]
+                for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    step = 1
+                    while True:
+                        shifted = [(r + step * dr, c + step * dc) for r, c in mov_pts]
+                        if any(not (0 <= r < h and 0 <= c < w) for r, c in shifted):
+                            break
+                        if any((r, c) in anc_set for r, c in shifted):
+                            if step > 1:
+                                out = [list(row) for row in g]
+                                for r, c in mov_pts:
+                                    out[r][c] = b
+                                for r, c in mov_pts:
+                                    out[r + (step - 1) * dr][c + (step - 1) * dc] = mov_col
+                                return tuple(tuple(row) for row in out)
+                            break
+                        step += 1
+                return g
+
+            if all(_color_slide(x) == y for x, y in train_pairs):
+                return _color_slide
+
+    # U2. Color-Conditioned Full-Line Ray Emission (row / col / both / diag) with learned priority
+    if same_dims_all:
+        col_modes: dict[int, set[str]] = defaultdict(lambda: {"row", "col", "both", "none"})
+        for x, y in train_pairs:
+            h, w = _dims(x)
+            b = _bg(x)
+            by_c: dict[int, list[tuple[int, int]]] = defaultdict(list)
+            for r in range(h):
+                for c in range(w):
+                    if x[r][c] != b:
+                        by_c[x[r][c]].append((r, c))
+            for col_v, pts in by_c.items():
+                row_ok = all(all(y[r][cc] != b for cc in range(w)) for r, _ in pts)
+                col_ok = all(all(y[rr][c] != b for rr in range(h)) for _, c in pts)
+                allowed: set[str] = {"none"}
+                if row_ok:
+                    allowed.add("row")
+                if col_ok:
+                    allowed.add("col")
+                if row_ok and col_ok:
+                    allowed.add("both")
+                col_modes[col_v] &= allowed
+        active_cols = [c for c, ms in col_modes.items() if ms - {"none"}]
+        if 1 <= len(active_cols) <= 4:
+            choices_per_col = [sorted((col_modes[c] - {"none"}) | {"none"}) for c in active_cols]
+            import itertools as _it
+
+            for combo in _it.product(*choices_per_col):
+                if all(m == "none" for m in combo):
+                    continue
+                mode_map = dict(zip(active_cols, combo))
+                for order in _it.permutations(active_cols):
+                    def _ray_emit(g: Grid, _mm: dict[int, str] = mode_map, _ord: tuple[int, ...] = order) -> Grid:
+                        h, w = _dims(g)
+                        b = _bg(g)
+                        out = [list(row) for row in g]
+                        for c_v in _ord:
+                            m = _mm.get(c_v, "none")
+                            if m == "none":
+                                continue
+                            for r in range(h):
+                                for c in range(w):
+                                    if g[r][c] == c_v:
+                                        if m in ("row", "both"):
+                                            for cc in range(w):
+                                                out[r][cc] = c_v
+                                        if m in ("col", "both"):
+                                            for rr in range(h):
+                                                out[rr][c] = c_v
+                        return tuple(tuple(row) for row in out)
+
+                    if all(_ray_emit(x) == y for x, y in train_pairs):
+                        return _ray_emit
+
+    # U3. Full-Line Magnet Snap & Stray Purge (stray pixels snap to matching full line; unmatched vanish)
+    if same_dims_all:
+        def _snap_to_full_lines(g: Grid) -> Grid:
+            h, w = _dims(g)
+            b = _bg(g)
+            row_lines: dict[int, list[int]] = defaultdict(list)
+            col_lines: dict[int, list[int]] = defaultdict(list)
+            for r in range(h):
+                vals = set(g[r])
+                if len(vals) == 1 and next(iter(vals)) != b:
+                    row_lines[g[r][0]].append(r)
+            for c in range(w):
+                vals = {g[r][c] for r in range(h)}
+                if len(vals) == 1 and next(iter(vals)) != b:
+                    col_lines[g[0][c]].append(c)
+            if not row_lines and not col_lines:
+                return g
+            out = [[b] * w for _ in range(h)]
+            for col_v, rs in row_lines.items():
+                for r in rs:
+                    for c in range(w):
+                        out[r][c] = col_v
+            for col_v, cs in col_lines.items():
+                for c in cs:
+                    for r in range(h):
+                        out[r][c] = col_v
+            for r in range(h):
+                for c in range(w):
+                    v = g[r][c]
+                    if v == b:
+                        continue
+                    if v in row_lines and r not in row_lines[v]:
+                        nr = min(row_lines[v], key=lambda lr: abs(lr - r))
+                        sr = nr - 1 if r < nr else nr + 1
+                        if 0 <= sr < h:
+                            out[sr][c] = v
+                    elif v in col_lines and c not in col_lines[v]:
+                        nc = min(col_lines[v], key=lambda lc: abs(lc - c))
+                        sc = nc - 1 if c < nc else nc + 1
+                        if 0 <= sc < w:
+                            out[r][sc] = v
+            return tuple(tuple(row) for row in out)
+
+        if all(_snap_to_full_lines(x) == y for x, y in train_pairs):
+            return _snap_to_full_lines
+
+    # U4. Split-Band Dual Seed Mirror & Border Frame
+    if same_dims_all:
+        def _split_band_frame(g: Grid) -> Grid:
+            h, w = _dims(g)
+            b = _bg(g)
+            pts = [(r, c, g[r][c]) for r in range(h) for c in range(w) if g[r][c] != b]
+            if len(pts) != 2 or h < 4 or w < 4:
+                return g
+            pts.sort(key=lambda t: t[0])
+            (r1, c1, k1), (r2, c2, k2) = pts
+            mid = h // 2
+            if not (r1 < mid <= r2):
+                return g
+            out = [[b] * w for _ in range(h)]
+            for r in range(h):
+                kv = k1 if r < mid else k2
+                out[r][0] = kv
+                out[r][w - 1] = kv
+            for c in range(w):
+                out[0][c] = k1
+                out[h - 1][c] = k2
+                out[r1][c] = k1
+                out[r2][c] = k2
+            for r in range(0, r1 + 1):
+                out[r][c1] = k1
+            for r in range(r2, h):
+                out[r][c2] = k2
+            return tuple(tuple(row) for row in out)
+
+        if all(_split_band_frame(x) == y for x, y in train_pairs):
+            return _split_band_frame
+
+    # U5. Block / Component Census Unary Bar (counts 2x2 blocks or components -> 1xK or HxW bar)
+    yh0, yw0 = _dims(train_pairs[0][1])
+    if all(_dims(y) == (yh0, yw0) for _, y in train_pairs) and min(yh0, yw0) <= 3:
+        out_cols = sorted({v for _, y in train_pairs for row in y for v in row})
+        in_cols = sorted({v for x, _ in train_pairs for row in x for v in row})
+        for c_cnt in in_cols:
+            for c_fill in out_cols:
+                for mode in ("comp4", "block2x2"):
+                    def _census_bar(g: Grid, _cc: int = c_cnt, _cf: int = c_fill, _m: str = mode, _yh: int = yh0, _yw: int = yw0) -> Grid:
+                        h, w = _dims(g)
+                        b = _bg(g)
+                        if _cc == b or _cf == b:
+                            return tuple(tuple(b for _ in range(_yw)) for _ in range(_yh))
+                        if _m == "block2x2":
+                            cnt = sum(
+                                1 for r in range(h - 1) for c in range(w - 1)
+                                if g[r][c] == _cc and g[r + 1][c] == _cc and g[r][c + 1] == _cc and g[r + 1][c + 1] == _cc
+                            )
+                        else:
+                            objs = [o for o in _extract_objects_fs(g, conn8=False, same_color=True) if o["main_color"] == _cc]
+                            cnt = len(objs)
+                        out = [[b] * _yw for _ in range(_yh)]
+                        if _yh == 1:
+                            for idx in range(min(cnt, _yw)):
+                                out[0][idx] = _cf
+                        elif _yw == 1:
+                            for idx in range(min(cnt, _yh)):
+                                out[idx][0] = _cf
+                        else:
+                            for idx in range(min(cnt, _yh * _yw)):
+                                out[idx // _yw][idx % _yw] = _cf
+                        return tuple(tuple(row) for row in out)
+
+                    if all(_census_bar(x) == y for x, y in train_pairs):
+                        return _census_bar
+
+    # U6. Periodic Row/Col Motif Inference & Dimension Extension (with optional uniform recolor)
+    for axis in ("rows", "cols"):
+        periods: list[int] = []
+        cmaps: list[dict[int, int]] = []
+        valid_u6 = True
+        for x, y in train_pairs:
+            xh, xw = _dims(x)
+            yh, yw = _dims(y)
+            if axis == "rows" and xw == yw and yh > xh:
+                seq_x = list(x)
+                seq_y = list(y)
+            elif axis == "cols" and xh == yh and yw > xw:
+                seq_x = [tuple(x[r][c] for r in range(xh)) for c in range(xw)]
+                seq_y = [tuple(y[r][c] for r in range(yh)) for c in range(yw)]
+            else:
+                valid_u6 = False
+                break
+            # Try infer color map & minimal period p
+            found_p = None
+            for p in range(1, len(seq_x) + 1):
+                if all(seq_x[i] == seq_x[i % p] for i in range(len(seq_x))):
+                    # Check if seq_y is periodic with period p under a bijective/functional color map
+                    cm: dict[int, int] = {}
+                    ok_cm = True
+                    for i, row_y in enumerate(seq_y):
+                        row_x = seq_x[i % p]
+                        for vx, vy in zip(row_x, row_y):
+                            if vx in cm and cm[vx] != vy:
+                                ok_cm = False
+                                break
+                            cm[vx] = vy
+                        if not ok_cm:
+                            break
+                    if ok_cm:
+                        found_p = p
+                        periods.append(p)
+                        cmaps.append(cm)
+                        break
+            if found_p is None:
+                valid_u6 = False
+                break
+        if valid_u6 and periods:
+            # Merge color maps across all train pairs
+            merged_cm: dict[int, int] = {}
+            ok_merge = True
+            for cm in cmaps:
+                for k, v in cm.items():
+                    if k in merged_cm and merged_cm[k] != v:
+                        ok_merge = False
+                        break
+                    merged_cm[k] = v
+                if not ok_merge:
+                    break
+            # Infer target length ratio or fixed size
+            out_lens = [len(y) if axis == "rows" else len(y[0]) for _, y in train_pairs]
+            in_lens = [len(x) if axis == "rows" else len(x[0]) for x, _ in train_pairs]
+            fixed_out = out_lens[0] if len(set(out_lens)) == 1 else None
+            mult_k = (out_lens[0] // in_lens[0]) if all(o % i == 0 and o // i == out_lens[0] // in_lens[0] for i, o in zip(in_lens, out_lens)) else None
+            if ok_merge and (fixed_out is not None or mult_k is not None):
+                def _periodic_extend(g: Grid, _ax: str = axis, _cm: dict[int, int] = merged_cm, _fo: int | None = fixed_out, _mk: int | None = mult_k) -> Grid:
+                    h, w = _dims(g)
+                    seq = list(g) if _ax == "rows" else [tuple(g[r][c] for r in range(h)) for c in range(w)]
+                    p = next((pp for pp in range(1, len(seq) + 1) if all(seq[i] == seq[i % pp] for i in range(len(seq)))), len(seq))
+                    target_n = _fo if _fo is not None else len(seq) * (_mk or 1)
+                    ext = [tuple(_cm.get(v, v) for v in seq[i % p]) for i in range(target_n)]
+                    if _ax == "rows":
+                        return tuple(ext)
+                    return tuple(tuple(ext[c][r] for c in range(target_n)) for r in range(h))
+
+                if all(_periodic_extend(x) == y for x, y in train_pairs):
+                    return _periodic_extend
+
+    # U7. D4 Symmetry Occlusion Inpainting (global D4 partner OR local 1-cell border-ring D4 match)
+    for sym in ("rot180", "flip_h", "flip_v", "four_way", "transpose", "anti_transpose"):
+        def _d4_occlude_inpaint(g: Grid, _sym: str = sym) -> Grid:
+            h, w = _dims(g)
+            counts = Counter(v for row in g for v in row)
+            # Candidate occluder color forms a strict rectangular mask inside g
+            for occ_c, cnt in counts.most_common():
+                if cnt < 2 or cnt == h * w:
+                    continue
+                pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] == occ_c]
+                r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+                c0, c1 = min(c for _, c in pts), max(c for _, c in pts)
+                bh, bw = r1 - r0 + 1, c1 - c0 + 1
+                if bh * bw != cnt or (bh == h and bw == w):
+                    continue
+                out = [[occ_c] * bw for _ in range(bh)]
+                ok_all = True
+                for r in range(r0, r1 + 1):
+                    for c in range(c0, c1 + 1):
+                        partners: list[tuple[int, int]] = []
+                        if _sym in ("flip_h", "four_way"):
+                            partners.append((r, w - 1 - c))
+                        if _sym in ("flip_v", "four_way"):
+                            partners.append((h - 1 - r, c))
+                        if _sym in ("rot180", "four_way"):
+                            partners.append((h - 1 - r, w - 1 - c))
+                        if _sym == "transpose" and h == w:
+                            partners.append((c, r))
+                        if _sym == "anti_transpose" and h == w:
+                            partners.append((w - 1 - c, h - 1 - r))
+                        picked = None
+                        for pr, pc in partners:
+                            if 0 <= pr < h and 0 <= pc < w and g[pr][pc] != occ_c:
+                                picked = g[pr][pc]
+                                break
+                        if picked is None:
+                            ok_all = False
+                            break
+                        out[r - r0][c - c0] = picked
+                    if not ok_all:
+                        break
+                if ok_all:
+                    return tuple(tuple(row) for row in out)
+            return g
+
+        if all(_d4_occlude_inpaint(x) == y for x, y in train_pairs):
+            return _d4_occlude_inpaint
+
+    # U7b: Local-Context D4 Wallpaper / Reflection Patch Recovery (when symmetry axis is arbitrary)
+    def _local_d4_occlude_patch(g: Grid) -> Grid:
+        h, w = _dims(g)
+        counts = Counter(v for row in g for v in row)
+        for occ_c, cnt in counts.most_common():
+            if cnt < 4 or cnt == h * w:
+                continue
+            pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] == occ_c]
+            r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+            c0, c1 = min(c for _, c in pts), max(c for _, c in pts)
+            bh, bw = r1 - r0 + 1, c1 - c0 + 1
+            if bh * bw != cnt or (bh == h and bw == w):
+                continue
+            # Build 1-cell border-ring signature around the occluder bbox
+            ring: list[tuple[int, int, int]] = []
+            for dr in range(-1, bh + 1):
+                for dc in range(-1, bw + 1):
+                    if 0 <= dr < bh and 0 <= dc < bw:
+                        continue
+                    rr, cc = r0 + dr, c0 + dc
+                    if 0 <= rr < h and 0 <= cc < w and g[rr][cc] != occ_c:
+                        ring.append((dr, dc, g[rr][cc]))
+            if len(ring) < 4:
+                continue
+            ring_sample = ring[:24]
+            best_score = -1
+            best_patch: Optional[Grid] = None
+            # Search every candidate window in g under D4 symmetries (id, flip_h, flip_v, rot180, rot90, rot270, tr, atr)
+            def _map_pt(dr: int, dc: int, th: int, tw: int, op: int) -> tuple[int, int]:
+                if op == 0:
+                    return dr, dc
+                if op == 1:
+                    return dr, tw - 1 - dc
+                if op == 2:
+                    return th - 1 - dr, dc
+                if op == 3:
+                    return th - 1 - dr, tw - 1 - dc
+                if op == 4:
+                    return dc, dr
+                if op == 5:
+                    return dc, tw - 1 - dr
+                if op == 6:
+                    return th - 1 - dc, dr
+                return th - 1 - dc, tw - 1 - dr
+
+            for op in range(8):
+                th, tw = (bh, bw) if op < 4 else (bw, bh)
+                for sr0 in range(0, h - th + 1):
+                    for sc0 in range(0, w - tw + 1):
+                        if any(g[sr0 + rr][sc0 + cc] == occ_c for rr in range(th) for cc in range(tw)):
+                            continue
+                        sc_hit = 0
+                        for dr, dc, val in ring_sample:
+                            mr, mc = _map_pt(dr, dc, bh, bw, op)
+                            gr, gc = sr0 + mr, sc0 + mc
+                            if 0 <= gr < h and 0 <= gc < w and g[gr][gc] == val:
+                                sc_hit += 1
+                        if sc_hit > best_score:
+                            best_score = sc_hit
+                            patch_rows: list[tuple[int, ...]] = []
+                            for dr in range(bh):
+                                pr_row: list[int] = []
+                                for dc in range(bw):
+                                    mr, mc = _map_pt(dr, dc, bh, bw, op)
+                                    pr_row.append(g[sr0 + mr][sc0 + mc])
+                                patch_rows.append(tuple(pr_row))
+                            best_patch = tuple(patch_rows)
+            if best_patch is not None and best_score >= max(4, int(0.6 * len(ring_sample))):
+                return best_patch
+        return g
+
+    if all(_dims(x) != _dims(y) and _local_d4_occlude_patch(x) == y for x, y in train_pairs):
+        return _local_d4_occlude_patch
+
+    # U8. Separated Colored Rectangle Matrix Downsample (R x C block cluster compression, noise-tolerant)
+    if all(len(y) < len(x) and len(y[0]) < len(x[0]) for x, y in train_pairs):
+        def _rect_matrix_downsample(g: Grid) -> Grid:
+            b = _bg(g)
+            all_rect = [o for o in _extract_objects_fs(g, conn8=False, same_color=True) if o["h"] >= 2 and o["w"] >= 2 and o["area"] == o["h"] * o["w"]]
+            big_rect = [o for o in all_rect if o["h"] >= 3 and o["w"] >= 3]
+            objs = big_rect if len(big_rect) >= 2 else all_rect
+            if len(objs) >= 2:
+                # Cluster object bounding boxes into row bands and col bands
+                def _cluster_1d(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+                    pts = sorted(intervals)
+                    groups: list[tuple[int, int]] = []
+                    cs, ce = pts[0]
+                    for s, e in pts[1:]:
+                        if s <= ce:
+                            ce = max(ce, e)
+                        else:
+                            groups.append((cs, ce))
+                            cs, ce = s, e
+                    groups.append((cs, ce))
+                    return groups
+                rbands = _cluster_1d([(o["r0"], o["r0"] + o["h"]) for o in objs])
+                cbands = _cluster_1d([(o["c0"], o["c0"] + o["w"]) for o in objs])
+                out_m = [[b] * len(cbands) for _ in range(len(rbands))]
+                for o in objs:
+                    rm = o["r0"] + o["h"] / 2.0
+                    cm = o["c0"] + o["w"] / 2.0
+                    ri = next((i for i, (s, e) in enumerate(rbands) if s <= rm <= e), None)
+                    ci = next((i for i, (s, e) in enumerate(cbands) if s <= cm <= e), None)
+                    if ri is not None and ci is not None:
+                        out_m[ri][ci] = o["main_color"]
+                return tuple(tuple(r) for r in out_m)
+            return g
+
+        if all(_rect_matrix_downsample(x) == y for x, y in train_pairs):
+            return _rect_matrix_downsample
+
+    # U9. Self-Similar Pattern Stamp / Prefix-Band Completion
+    if same_dims_all:
+        # U9a: Prefix-band vertical/horizontal periodic completion (or col-0/row-0 marker prefix-band fill)
+        for ax in ("rows", "cols"):
+            def _prefix_band_complete(g: Grid, _ax: str = ax) -> Grid:
+                h, w = _dims(g)
+                b = _bg(g)
+                seq = list(g) if _ax == "rows" else [tuple(g[r][c] for r in range(h)) for c in range(w)]
+                # Mode 1: border-marker color on col-0 / row-0 marks the motif prefix length k; trailing empty rows repeat prefix[1:]
+                edge_vals = [vec[0] for vec in seq]
+                if edge_vals[0] != b:
+                    mk = edge_vals[0]
+                    k_len = 0
+                    while k_len < len(seq) and edge_vals[k_len] == mk:
+                        k_len += 1
+                    if 1 <= k_len < len(seq) and all(v == b for v in edge_vals[k_len:]):
+                        # Find first trailing completely-empty row/col index
+                        last_ne = max((i for i, vec in enumerate(seq) if any(v != b for v in vec)), default=-1)
+                        if last_ne >= k_len - 1 and last_ne + 1 < len(seq):
+                            motif = [(b,) + vec[1:] for vec in seq[:k_len]]
+                            out_seq = list(seq)
+                            for idx in range(last_ne + 1, len(seq)):
+                                out_seq[idx] = motif[(idx - (last_ne + 1)) % k_len]
+                            if _ax == "rows":
+                                return tuple(out_seq)
+                            return tuple(tuple(out_seq[c][r] for c in range(w)) for r in range(h))
+                # Mode 2: prefix itself is already periodic, fill trailing empty vectors
+                non_empty = [i for i, vec in enumerate(seq) if any(v != b for v in vec)]
+                if not non_empty or len(non_empty) == len(seq):
+                    return g
+                pref_end = max(non_empty) + 1
+                if pref_end >= len(seq):
+                    return g
+                pref = seq[:pref_end]
+                for p in range(1, max(2, pref_end // 2 + 1)):
+                    if all(pref[i] == pref[i % p] for i in range(len(pref))):
+                        filled = [pref[i % p] for i in range(len(seq))]
+                        if _ax == "rows":
+                            return tuple(filled)
+                        return tuple(tuple(filled[c][r] for c in range(w)) for r in range(h))
+                return g
+
+            if all(_prefix_band_complete(x) == y for x, y in train_pairs):
+                return _prefix_band_complete
+
+    # U9b: Self-Similar Uniform-Row/Col Stencil Expansion (`N x N` block tiling)
+    if all(len(y) == len(x) * len(x) and len(y[0]) == len(x[0]) * len(x[0]) for x, y in train_pairs):
+        for stamp_mode in ("uniform_row_or_col_mask", "nonzero_mask"):
+            def _self_fractal(g: Grid, _sm: str = stamp_mode) -> Grid:
+                h, w = _dims(g)
+                b = 0 if 0 not in {v for row in g for v in row} else _bg(g)
+                mask = [[False] * w for _ in range(h)]
+                if _sm == "uniform_row_or_col_mask":
+                    target_c = None
+                    for r in range(h):
+                        vals = set(g[r])
+                        if len(vals) == 1 and g[r][0] != 0:
+                            target_c = g[r][0]
+                            break
+                    if target_c is None:
+                        for c in range(w):
+                            vals = {g[r][c] for r in range(h)}
+                            if len(vals) == 1 and g[0][c] != 0:
+                                target_c = g[0][c]
+                                break
+                    if target_c is None:
+                        return g
+                    for r in range(h):
+                        for c in range(w):
+                            mask[r][c] = (g[r][c] == target_c)
+                else:
+                    for r in range(h):
+                        for c in range(w):
+                            mask[r][c] = (g[r][c] != b)
+                out = [[b] * (w * w) for _ in range(h * h)]
+                for br in range(h):
+                    for bc in range(w):
+                        if mask[br][bc]:
+                            for sr in range(h):
+                                for sc in range(w):
+                                    out[br * h + sr][bc * w + sc] = g[sr][sc]
+                return tuple(tuple(row) for row in out)
+
+            if all(_self_fractal(x) == y for x, y in train_pairs):
+                return _self_fractal
+
+    return None
+
+
 def induce_relational_arc_program(train_pairs: Sequence[tuple[Grid, Grid]]) -> Optional[tuple[str, Callable[[Grid], Grid]]]:
     """Run all compositional relational/MDL/ray/subpanel ARC synthesizers."""
     for name, fn in (
@@ -2200,6 +2741,7 @@ def induce_relational_arc_program(train_pairs: Sequence[tuple[Grid, Grid]]) -> O
         ("OBJECT_SLIDE_AND_STRIPES", induce_object_slide_and_stripes),
         ("MOTIF_STENCIL_STAMP", induce_motif_stencil_stamp),
         ("GEOMETRIC_AND_ALIGNMENT", induce_geometric_and_alignment_rules),
+        ("UNIVERSAL_FRONTIER_RELATIONAL", induce_universal_frontier_relational),
         ("FAIRLY_SYMBOLIC_AND_PERIODIC", induce_fairly_symbolic_and_periodic),
         ("RAY_CONNECT_OR_HALO", induce_ray_and_line_rules),
         ("RAY_VISIBILITY_PARITY_CA", induce_ray_visibility_and_parity_ca),

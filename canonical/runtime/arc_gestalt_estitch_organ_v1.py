@@ -2864,9 +2864,11 @@ class ArcGestaltEStitchSolver:
             from canonical.runtime._zw_arc_relational_v1 import (
                 induce_mdl_symmetry_and_lattice,
                 induce_ray_visibility_and_parity_ca,
+                induce_universal_frontier_relational,
             )
             _rel_inducers: tuple[tuple[str, Callable[[Sequence[tuple[Grid, Grid]]], Callable[[Grid], Grid] | None]], ...] = (
                 ("MDL_SYMMETRY_LATTICE", induce_mdl_symmetry_and_lattice),
+                ("UNIVERSAL_FRONTIER_RELATIONAL", induce_universal_frontier_relational),
                 ("OBJECT_PROPERTY_RECOLOR", induce_object_property_recolor),
                 ("CAVITY_PROPERTY_FILL", induce_cavity_property_or_marker_fill),
                 ("SEEDED_INTERIOR_FLOOD", induce_seeded_interior_flood),
@@ -2897,6 +2899,36 @@ class ArcGestaltEStitchSolver:
                         lambda g, _f1=f1, _f2=ind_prog: _f2(_f1(g)),
                         None,
                     )
+
+        # 3B-loop. Looped Residual Composition (Looped mdlARC-style): pick best same-dim pre-op
+        # reducing cell-diff Hamming distance across all train pairs, then apply 2nd pass
+        if all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+            def _cell_diff(a: Grid, b: Grid) -> int:
+                return sum(va != vb for ra, rb in zip(a, b) for va, vb in zip(ra, rb))
+
+            base_err = sum(_cell_diff(x, y) for x, y in train_pairs)
+            improved_ops: list[tuple[int, str, list[Grid], Callable[[Grid], Grid]]] = []
+            for n1, outs1 in op1_cache:
+                if n1 in _d4_names or not all(grid_dims(o1) == grid_dims(y) for o1, y in zip(outs1, targets)):
+                    continue
+                err1 = sum(_cell_diff(o1, y) for o1, y in zip(outs1, targets))
+                if 0 < err1 < base_err:
+                    improved_ops.append((err1, n1, outs1, ops[n1]))
+            improved_ops.sort(key=lambda t: t[0])
+            for _err1, n1, outs1, f1 in improved_ops[:6]:
+                # Try 2-pass fixed point (f1 >> f1) or f1 >> op2
+                outs_2 = [f1(o1) for o1 in outs1]
+                if all(p == t for p, t in zip(outs_2, targets)):
+                    return _finish(f"{n1} >> {n1} (loop2)", lambda g, _f1=f1: _f1(_f1(g)), None)
+                sub_pairs2 = list(zip(outs1, targets))
+                for n2, f2 in ops.items():
+                    if n2 == "id":
+                        continue
+                    try:
+                        if all(f2(o1) == y for o1, y in sub_pairs2):
+                            return _finish(f"{n1} >> {n2} (residual)", lambda g, _f1=f1, _f2=f2: _f2(_f1(g)), None)
+                    except Exception:
+                        continue
 
         # 3C. SyMetric Observational-Similarity Local Residual Repair
         try:

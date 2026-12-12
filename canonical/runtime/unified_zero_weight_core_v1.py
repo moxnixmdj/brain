@@ -9542,11 +9542,24 @@ class UnifiedZeroWeightCoreV1:
         if not hasattr(self, "_arc_gestalt_solver") or self._arc_gestalt_solver is None:
             self._arc_gestalt_solver = ArcGestaltEStitchSolver()
         res = self._arc_gestalt_solver.solve_task(train_pairs, test_pairs, learn_macros=learn_macros)
-        return {
+        out = {
             **dict(res),
             "learned_macro_count": len(self._arc_gestalt_solver.learned_macros),
             "weights": 0,
         }
+        if learn_macros and out.get("solved_train") and hasattr(self, "instant_promote_verified_solve"):
+            try:
+                prog_desc = str(out.get("program") or out.get("rule") or out.get("mode") or "arc_gestalt")
+                out["instant_promotion"] = self.instant_promote_verified_solve(
+                    domain="arc",
+                    task_id=f"arc:{prog_desc[:64]}",
+                    summary=prog_desc,
+                    observed_facts=["arc_verified", f"train_count={len(train_pairs)}"],
+                    meta={"macro_count": out["learned_macro_count"]},
+                )
+            except Exception:
+                pass
+        return out
 
     @staticmethod
     def answer_cli_metamorphic(
@@ -17111,12 +17124,28 @@ def _attach_unified_dormant_capabilities() -> None:
                 if src_files and test_srcs:
                     mf_res = self.futamura.closed_loop_multifile_swe_repair(src_files, test_srcs)
                     if mf_res.get("status") == "repaired":
+                        _pf = mf_res.get("patched_file")
+                        _ps = mf_res.get("patched_source")
+                        _promo = None
+                        if _pf and _ps and hasattr(self, "instant_promote_verified_solve"):
+                            try:
+                                _promo = self.instant_promote_verified_solve(
+                                    domain="swe",
+                                    task_id=f"swe:{_pf}",
+                                    summary=str(instruction)[:120],
+                                    before_src=src_files.get(_pf, ""),
+                                    after_src=str(_ps),
+                                    observed_facts=["swe_verified", f"file={_pf}"],
+                                )
+                            except Exception:
+                                _promo = None
                         return {
                             "repaired": True,
-                            "patched_file": mf_res.get("patched_file"),
-                            "patched_source": mf_res.get("patched_source"),
+                            "patched_file": _pf,
+                            "patched_source": _ps,
                             "engine": "closed_loop_multifile_swe_repair",
                             "issue_contract": issue_contract,
+                            "instant_promotion": _promo,
                             "weights": 0,
                         }
                     # Trace-demanded missing-function (`ADD`) synthesis: extract `fn(*args) == expected` assertions
@@ -18251,6 +18280,239 @@ def _attach_final_unification_bridges() -> None:
             return Wave48FrontierLeapfrogUnifier()
 
         UnifiedZeroWeightCoreV1.create_wave48_unifier = _create_wave48_unifier
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "instant_promote_verified_solve"):
+        def _instant_promote_verified_solve(
+            self,
+            *,
+            domain: str,
+            task_id: str,
+            summary: str,
+            before_src: str = "",
+            after_src: str = "",
+            observed_facts: Sequence[str] = (),
+            meta: Optional[Mapping[str, Any]] = None,
+        ) -> Dict[str, Any]:
+            """Closed instant-learning loop: Verify -> Anti-Unify -> InstantConditionStore + DBSPMemeMemory."""
+            from canonical.runtime import instant_condition_store_v1 as ics
+            from canonical.runtime.wave48_frontier_leapfrog_unifier_v1 import DBSPMemeMemory
+
+            store = self.__dict__.setdefault("_instant_condition_store", ics.new_store())
+            argv = [str(domain), str(task_id)]
+            facts = [str(f) for f in observed_facts if str(f)] or [f"domain={domain}"]
+            ics_entry = ics.record_one_success(
+                store,
+                argv,
+                facts,
+                source={"caller": "instant_promote_verified_solve", "summary": str(summary)[:160]},
+            )
+            meme_mem = self.__dict__.setdefault("_dbsp_meme_memory", DBSPMemeMemory())
+            try:
+                if hasattr(meme_mem, "add"):
+                    meme_mem.add(f"{domain}:{task_id}", {"summary": summary, **dict(meta or {})})
+                elif hasattr(meme_mem, "insert"):
+                    meme_mem.insert(f"{domain}:{task_id}", {"summary": summary, **dict(meta or {})})
+            except Exception:
+                pass
+            mined_rules = 0
+            if before_src and after_src and before_src != after_src:
+                try:
+                    from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+                    miner = self.__dict__.setdefault("_instant_getafix_miner", GetafixASTMiner())
+                    mined_rules = int(miner.mine_pair(before_src, after_src))
+                except Exception:
+                    mined_rules = 0
+                try:
+                    self.record_entity_intervention(
+                        task_id,
+                        outcome="success",
+                        summary=summary[:160],
+                        patch_expr=after_src[:240],
+                        stmt_source=before_src[:240],
+                    )
+                except Exception:
+                    pass
+            count = int(self.__dict__.get("_instant_promoted_count", 0)) + 1
+            self.__dict__["_instant_promoted_count"] = count
+            return {
+                "promoted": True,
+                "domain": domain,
+                "task_id": task_id,
+                "ics_entry_recorded": bool(ics_entry),
+                "mined_ast_rules": mined_rules,
+                "total_promoted": count,
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.instant_promote_verified_solve = _instant_promote_verified_solve
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "build_dualview_repo_graph"):
+        def _build_dualview_repo_graph(
+            self,
+            repo_or_files: Union[str, Path, Mapping[str, str]],
+            *,
+            max_files: int = 500,
+            max_pdg_files: int = 80,
+        ) -> Dict[str, Any]:
+            """Build DualView (arXiv:2607.01929) 4-view graph: MCG + FCG + CHG + PDG."""
+            from canonical.runtime.zero_weight_swe_v1 import RepoSymbolGraph
+
+            if isinstance(repo_or_files, Mapping):
+                rsg = RepoSymbolGraph.from_files({str(k): str(v) for k, v in repo_or_files.items()})
+            else:
+                rsg = RepoSymbolGraph.from_directory(Path(repo_or_files), max_files=int(max_files))
+            return rsg.to_dualview_graph(max_pdg_files=int(max_pdg_files))
+
+        UnifiedZeroWeightCoreV1.build_dualview_repo_graph = _build_dualview_repo_graph
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "solve_repo_brokered"):
+        def _solve_repo_brokered(
+            self,
+            repo_root: str | Path,
+            instruction: str = "fix failing tests",
+            *,
+            test_command: Optional[Sequence[str]] = None,
+            apply_patch: bool = False,
+            timeout_s: float = 15.0,
+        ) -> Dict[str, Any]:
+            """Step A: Namespace-isolated /input RO + /work tmpfs verified repository repair.
+
+            Preserves computer_execution_boundary_v1 refusal contracts verbatim while
+            executing repair synthesis and isolated unittest verification in a brokered workspace.
+            """
+            from canonical.runtime.brokered_workspace_execution_v1 import (
+                namespace_broker_available,
+                run_staged_confined_command,
+            )
+
+            rp = Path(repo_root).resolve()
+            if not rp.is_dir():
+                return {"repaired": False, "brokered": False, "reason": "REPO_ROOT_NOT_FOUND", "weights": 0}
+            if not namespace_broker_available():
+                return {"repaired": False, "brokered": False, "reason": "NAMESPACE_BROKER_UNAVAILABLE", "weights": 0}
+
+            sol = self.solve_repo_unified(rp, instruction, apply_patch=False, timeout_s=min(float(timeout_s), 10.0))
+            patched_file = sol.get("patched_file")
+            patched_source = sol.get("patched_source")
+            if not (sol.get("repaired") and patched_file and patched_source is not None):
+                return {
+                    **dict(sol),
+                    "repaired": False,
+                    "brokered": True,
+                    "published": False,
+                    "reason": sol.get("reason") or "NO_CANDIDATE_REPAIR",
+                    "weights": 0,
+                }
+
+            rel_target = str(patched_file).replace("\\", "/")
+            if Path(rel_target).is_absolute():
+                try:
+                    rel_target = Path(rel_target).resolve().relative_to(rp).as_posix()
+                except Exception:
+                    pass
+            protected_tests = tuple(
+                sorted(
+                    p.relative_to(rp).as_posix()
+                    for p in rp.rglob("*.py")
+                    if "test" in p.name.lower()
+                )[:32]
+            )
+            cmd = list(test_command) if test_command else ["python3", "-m", "unittest", "discover", "-s", ".", "-p", "test*.py"]
+            broker_res = run_staged_confined_command(
+                rp,
+                cmd,
+                publish=bool(apply_patch),
+                target=rel_target,
+                protected_tests=protected_tests,
+                timeout=max(5, int(timeout_s)),
+                candidate_overrides={rel_target: str(patched_source)},
+                task_id=f"brokered:{rp.name}",
+                goal=str(instruction),
+            )
+            verified = bool(broker_res.get("ok")) or int(broker_res.get("returncode", 1)) == 0
+            promo = None
+            if verified and hasattr(self, "instant_promote_verified_solve"):
+                try:
+                    before_txt = (rp / rel_target).read_text(encoding="utf-8", errors="ignore") if (rp / rel_target).is_file() else ""
+                    promo = self.instant_promote_verified_solve(
+                        domain="swe",
+                        task_id=f"brokered:{rp.name}:{rel_target}",
+                        summary=str(instruction)[:120],
+                        before_src=before_txt,
+                        after_src=str(patched_source),
+                        observed_facts=["brokered_verified", f"target={rel_target}"],
+                    )
+                except Exception:
+                    promo = None
+            return {
+                "repaired": bool(verified),
+                "brokered": True,
+                "published": bool(broker_res.get("published")),
+                "patched_file": rel_target,
+                "patched_source": str(patched_source),
+                "engine": sol.get("engine", "unified_fast_spine_v1"),
+                "broker_returncode": broker_res.get("returncode"),
+                "broker_receipt": broker_res,
+                "instant_promotion": promo,
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.solve_repo_brokered = _solve_repo_brokered
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "run_zero_weight_env"):
+        def _run_zero_weight_env(self, action: str = "diagnose_cli", **kwargs: Any) -> Dict[str, Any]:
+            return dict(self.run_federated_engine("ZERO_WEIGHT_ENV_V1", {"action": action, **kwargs}))
+
+        UnifiedZeroWeightCoreV1.run_zero_weight_env = _run_zero_weight_env
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "build_typed_swe_plan"):
+        def _build_typed_swe_plan(self, goal: str, *, root: str | Path = ".", compiled_context: Any = None) -> Dict[str, Any]:
+            return dict(self.run_federated_engine("SWE_TYPED_PLAN_V1", {"goal": goal, "root": str(root), "compiled_context": compiled_context}, goal=goal))
+
+        UnifiedZeroWeightCoreV1.build_typed_swe_plan = _build_typed_swe_plan
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "shortlist_capabilities"):
+        def _shortlist_capabilities(self, query: str, *, k: int = 5, root: str | Path = ".") -> Dict[str, Any]:
+            return dict(self.run_federated_engine("CAPABILITY_SELECTION_RETRIEVAL_V1", {"query": query, "k": int(k), "root": str(root)}, goal=query))
+
+        UnifiedZeroWeightCoreV1.shortlist_capabilities = _shortlist_capabilities
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "verify_raw_goal_trace"):
+        def _verify_raw_goal_trace(self, goal: str, *, compiled_plan: Any = None, execution: Any = None, raw_contract: Optional[Mapping[str, Any]] = None, root: str | Path = ".") -> Dict[str, Any]:
+            return dict(self.run_federated_engine("RAW_GOAL_TRACE_ACCEPTANCE_V1", {"goal": goal, "compiled_plan": compiled_plan, "execution": execution, "raw_contract": dict(raw_contract or {}), "root": str(root)}, goal=goal))
+
+        UnifiedZeroWeightCoreV1.verify_raw_goal_trace = _verify_raw_goal_trace
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "run_adequate_decision_controller"):
+        def _run_adequate_decision_controller(self, request: Mapping[str, Any], *, repo_root: str | Path = ".") -> Dict[str, Any]:
+            return dict(self.run_federated_engine("GENERAL_ADEQUATE_DECISION_CONTROLLER_V1", {"request": dict(request), "repo_root": str(repo_root)}))
+
+        UnifiedZeroWeightCoreV1.run_adequate_decision_controller = _run_adequate_decision_controller
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "triage_extended_capabilities"):
+        def _triage_extended_capabilities(self, directory: str | Path, reused: Optional[Mapping[str, Sequence[str]]] = None) -> Dict[str, Any]:
+            return dict(self.run_federated_engine("EXTENDED_CAPABILITY_PROMOTER_V1", {"directory": str(directory), "reused": dict(reused or {})}))
+
+        UnifiedZeroWeightCoreV1.triage_extended_capabilities = _triage_extended_capabilities
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "enforce_goal_hierarchy_frontier"):
+        def _enforce_goal_hierarchy_frontier(self, intent: Mapping[str, Any], obs: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+            return dict(self.run_federated_engine("ENFORCE_GOAL_HIERARCHY", {"intent": dict(intent), "obs": dict(obs or {})}))
+
+        UnifiedZeroWeightCoreV1.enforce_goal_hierarchy_frontier = _enforce_goal_hierarchy_frontier
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "preflight_r2_adequacy"):
+        def _preflight_r2_adequacy(self, request: Mapping[str, Any]) -> Dict[str, Any]:
+            return dict(self.run_federated_engine("R2_DIRECT_END_TO_END_ADEQUACY_V1", {"request": dict(request)}))
+
+        UnifiedZeroWeightCoreV1.preflight_r2_adequacy = _preflight_r2_adequacy
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "live_brain_inventory"):
+        def _live_brain_inventory(self, *, state_path: Optional[str | Path] = None) -> Dict[str, Any]:
+            return dict(self.run_federated_engine("LIVE_BRAIN_RUNTIME_V1", {"state_path": str(state_path) if state_path else None}))
+
+        UnifiedZeroWeightCoreV1.live_brain_inventory = _live_brain_inventory
 
 
 _attach_final_unification_bridges()

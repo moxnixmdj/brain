@@ -348,6 +348,88 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "required_inputs": ["repo"],
         "declared_dependencies": [],
     },
+    # --- 0b. UNWIRED CORE ORCHESTRATORS & RUNTIME ENGINES ---
+    "ZERO_WEIGHT_ENV_V1": {
+        "domain": "COMPUTER_USE_AND_UI_GROUNDING",
+        "source_path": "canonical/runtime/zero_weight_env_v1.py",
+        "entrypoint": "diagnose_cli_error_v2",
+        "summary": "Zero-weight CLI error diagnosis, --help grammar compilation, AXTree compression, Set-of-Marks UI grounding, and OPINE-World causal dynamics.",
+        "triggers": ["zero weight env", "cli error diagnosis", "ui grounding", "axtree compress", "opine world"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "SWE_TYPED_PLAN_V1": {
+        "domain": "SOFTWARE_REPAIR_AND_VERIFICATION",
+        "source_path": "canonical/runtime/swe_typed_plan_v1.py",
+        "entrypoint": "build_plan",
+        "summary": "Typed, goal-filtered SWE execution plan builder synthesizing inspect/search/edit/test steps.",
+        "triggers": ["swe typed plan", "typed swe plan", "swe plan builder"],
+        "required_inputs": ["goal"],
+        "declared_dependencies": [],
+    },
+    "CAPABILITY_SELECTION_RETRIEVAL_V1": {
+        "domain": "UNIFIED_CAPABILITY_ORCHESTRATION",
+        "source_path": "canonical/runtime/capability_selection_retrieval_v1.py",
+        "entrypoint": "shortlist",
+        "summary": "Deterministic zero-weight capability shortlist retrieval & ranking engine over registered capabilities.",
+        "triggers": ["capability selection", "capability shortlist", "retrieve capabilities"],
+        "required_inputs": ["query"],
+        "declared_dependencies": [],
+    },
+    "RAW_GOAL_TRACE_ACCEPTANCE_V1": {
+        "domain": "RUNTIME_GOVERNANCE_AND_GATING",
+        "source_path": "canonical/runtime/raw_goal_trace_acceptance_v1.py",
+        "entrypoint": "verify",
+        "summary": "Adversarial raw-goal trace acceptance verifier validating executed routes, receipts, and capability alignment.",
+        "triggers": ["raw goal trace acceptance", "trace acceptance verify", "goal trace verifier"],
+        "required_inputs": ["goal"],
+        "declared_dependencies": [],
+    },
+    "GENERAL_ADEQUATE_DECISION_CONTROLLER_V1": {
+        "domain": "UNIFIED_CAPABILITY_ORCHESTRATION",
+        "source_path": "canonical/runtime/general_adequate_decision_controller_v1.py",
+        "entrypoint": "run",
+        "summary": "General adequate decision controller coordinating bounded observation, diagnosis, and verified execution.",
+        "triggers": ["general adequate decision", "adequate decision controller", "decision controller"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "EXTENDED_CAPABILITY_PROMOTER_V1": {
+        "domain": "CONTINUAL_INSTANT_LEARNING",
+        "source_path": "canonical/runtime/extended_capability_promoter_v1.py",
+        "entrypoint": "triage_batch",
+        "summary": "Batched promotion triage engine verifying candidate capabilities and compiling promoted skill envelopes.",
+        "triggers": ["extended capability promoter", "triage batch", "promote candidate capability"],
+        "required_inputs": ["candidates"],
+        "declared_dependencies": [],
+    },
+    "ENFORCE_GOAL_HIERARCHY": {
+        "domain": "RUNTIME_GOVERNANCE_AND_GATING",
+        "source_path": "canonical/runtime/enforce_goal_hierarchy.py",
+        "entrypoint": "enforce_live_route_frontier",
+        "summary": "Runtime goal-hierarchy and live-route frontier contract enforcer ensuring fail-closed admission.",
+        "triggers": ["enforce goal hierarchy", "goal hierarchy", "live route frontier"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "R2_DIRECT_END_TO_END_ADEQUACY_V1": {
+        "domain": "RUNTIME_GOVERNANCE_AND_GATING",
+        "source_path": "canonical/runtime/r2_direct_end_to_end_adequacy_v1.py",
+        "entrypoint": "preflight",
+        "summary": "End-to-end R2 adequacy preflight verifier checking host runtime, routes, and capability integrity.",
+        "triggers": ["r2 adequacy", "end to end adequacy", "adequacy preflight"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "LIVE_BRAIN_RUNTIME_V1": {
+        "domain": "UNIFIED_CAPABILITY_ORCHESTRATION",
+        "source_path": "canonical/runtime/live_brain_runtime_v1.py",
+        "entrypoint": "inventory",
+        "summary": "Live integrated brain runtime inspector and executor exposing capability inventory and route resolution.",
+        "triggers": ["live brain runtime", "live brain inventory", "runtime inventory"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
     # --- 1. VERIFIED TRUE CAPABILITIES (TRUE_CAPABILITY_LEDGER_V1) ---
     "DOCX_EXACT_TEXT_EDIT": {
         "domain": "TRUE_CAPABILITIES",
@@ -7561,6 +7643,118 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
 
         res = analyze_python_static_soundness(Path(str(inputs["repo"])))
         return _ok(mode, "STATIC_SOUNDNESS_ANALYZED", res)
+
+    if mode == "ZERO_WEIGHT_ENV_V1":
+        from canonical.runtime import zero_weight_env_v1 as zwe
+
+        act = str(inputs.get("action") or "diagnose_cli").strip().lower()
+        if act == "compile_help":
+            res = zwe.compile_cli_help_v2(
+                str(inputs.get("cmd_name") or inputs.get("cmd") or "tool"),
+                help_text=inputs.get("help_text") or inputs.get("text"),
+            )
+        elif act == "compress_a11y":
+            res = zwe.compress_a11y_tree(inputs.get("dom_or_elements") or inputs.get("tree") or inputs.get("nodes") or [])
+        elif act == "ground_ui":
+            res = zwe.ground_ui_action_v2(
+                str(inputs.get("instruction") or goal or ""),
+                inputs.get("dom_or_elements") or inputs.get("elements") or [],
+            )
+        elif act == "segment_rgb":
+            res = zwe.segment_rgb_frame_v2(inputs.get("frame") or inputs.get("grid") or [])
+        else:
+            res = zwe.diagnose_cli_error_v2(
+                str(inputs.get("stderr") or inputs.get("error") or goal or ""),
+                returncode=inputs.get("returncode"),
+            )
+        return _ok(mode, "ZERO_WEIGHT_ENV_COMPLETE", {"action": act, "result": res})
+
+    if mode == "SWE_TYPED_PLAN_V1":
+        from canonical.runtime import swe_typed_plan_v1 as stp
+
+        plan = stp.build_plan(
+            str(inputs.get("goal") or goal or ""),
+            Path(str(inputs.get("root") or inputs.get("repo_root") or ROOT)),
+            compiled_context=inputs.get("compiled_context"),
+        )
+        return _ok(mode, "SWE_TYPED_PLAN_BUILT", {"plan": plan})
+
+    if mode == "CAPABILITY_SELECTION_RETRIEVAL_V1":
+        from canonical.runtime import capability_selection_retrieval_v1 as csr
+
+        q = str(inputs.get("query") or inputs.get("goal") or goal or "")
+        k = int(inputs.get("k") or inputs.get("top_k") or 3)
+        reg = inputs.get("registry")
+        if not isinstance(reg, Mapping):
+            reg = {
+                name: {
+                    "id": name,
+                    "summary": spec.get("summary", ""),
+                    "triggers": spec.get("triggers", []),
+                    "required_inputs": spec.get("required_inputs", []),
+                }
+                for name, spec in FEDERATED_KERNEL_DESCRIPTORS.items()
+            }
+        hits = csr.shortlist(q, reg, Path(str(inputs.get("root") or ROOT)), k=k)
+        return _ok(mode, "CAPABILITIES_SHORTLISTED", hits if isinstance(hits, dict) else {"hits": hits})
+
+    if mode == "RAW_GOAL_TRACE_ACCEPTANCE_V1":
+        from canonical.runtime import raw_goal_trace_acceptance_v1 as rgta
+
+        res = rgta.verify(
+            goal=str(inputs.get("goal") or goal or ""),
+            compiled_plan=inputs.get("compiled_plan"),
+            execution=inputs.get("execution"),
+            raw_contract=dict(inputs.get("raw_contract") or {}),
+            root=Path(str(inputs.get("root") or ROOT)),
+        )
+        return _ok(mode, "RAW_GOAL_TRACE_VERIFIED", res if isinstance(res, dict) else {"result": res})
+
+    if mode == "GENERAL_ADEQUATE_DECISION_CONTROLLER_V1":
+        from canonical.runtime import general_adequate_decision_controller_v1 as gadc
+
+        req = dict(inputs.get("request") or {})
+        if not req:
+            req = {"goal": str(inputs.get("goal") or goal or ""), **{k: v for k, v in inputs.items() if k not in ("repo_root",)}}
+        res = gadc.run(
+            req,
+            repo_root=inputs.get("repo_root") or ROOT,
+        )
+        return _ok(mode, "GENERAL_ADEQUATE_CONTROLLER_DONE", res if isinstance(res, dict) else {"result": res})
+
+    if mode == "EXTENDED_CAPABILITY_PROMOTER_V1":
+        from canonical.runtime import extended_capability_promoter_v1 as ecp
+
+        directory = str(inputs.get("directory") or (ROOT / "canonical" / "runtime"))
+        reused = dict(inputs.get("reused") or {})
+        res = ecp.triage_batch(directory, reused)
+        return _ok(mode, "EXTENDED_CAPABILITY_TRIAGED", res if isinstance(res, dict) else {"result": res})
+
+    if mode == "ENFORCE_GOAL_HIERARCHY":
+        from canonical.runtime import enforce_goal_hierarchy as egh
+
+        intent = dict(inputs.get("intent") or {"goal": str(inputs.get("goal") or goal or "")})
+        obs = dict(inputs.get("obs") or {})
+        res = egh.enforce_live_route_frontier(intent, obs)
+        return _ok(mode, "GOAL_HIERARCHY_ENFORCED", res if isinstance(res, dict) else {"result": res})
+
+    if mode == "R2_DIRECT_END_TO_END_ADEQUACY_V1":
+        from canonical.runtime import r2_direct_end_to_end_adequacy_v1 as r2a
+
+        req = dict(inputs.get("request") or {})
+        if not req:
+            req = {"goal": str(inputs.get("goal") or goal or ""), **{k: v for k, v in inputs.items()}}
+        res = r2a.preflight(req)
+        return _ok(mode, "R2_ADEQUACY_PREFLIGHT", res if isinstance(res, dict) else {"result": res})
+
+    if mode == "LIVE_BRAIN_RUNTIME_V1":
+        from canonical.runtime import live_brain_runtime_v1 as lbr
+
+        if inputs.get("problem") is not None:
+            res = lbr.run_generic(dict(inputs["problem"]), repo_root=inputs.get("repo_root") or ROOT)
+            return _ok(mode, "LIVE_BRAIN_RUN_GENERIC", res if isinstance(res, dict) else {"result": res})
+        inv = lbr.inventory(state_path=inputs.get("state_path"))
+        return _ok(mode, "LIVE_BRAIN_INVENTORY", inv if isinstance(inv, dict) else {"inventory": inv})
 
     _ASYM_MODE_TO_PILLAR = {
         "ABDUCTIVE_REFUSAL_AUTOBINDER": "REFUSAL_AUTOBIND",

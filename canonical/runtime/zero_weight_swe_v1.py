@@ -177,6 +177,8 @@ class RepoSymbolGraph:
         self.stmt_bank: Dict[str, List[str]] = defaultdict(list)
         self.suffix_index: Optional[SuffixArrayIndex] = None
         self.defs_by_symbol: Dict[str, str] = {}
+        self.class_bases: Dict[str, List[str]] = defaultdict(list)
+        self.class_subclasses: Dict[str, Set[str]] = defaultdict(set)
 
     @classmethod
     def from_directory(cls, root: Union[str, Path], max_files: int = 2000) -> "RepoSymbolGraph":
@@ -295,6 +297,15 @@ class RepoSymbolGraph:
                 for c in calls:
                     self.callers[c].add(eid)
                 if isinstance(node, ast.ClassDef):
+                    for _base in node.bases:
+                        try:
+                            _bn = ast.unparse(_base).split(".")[-1]
+                        except Exception:
+                            _bn = ""
+                        if _bn:
+                            self.class_bases[qn].append(_bn)
+                            self.class_bases[node.name].append(_bn)
+                            self.class_subclasses[_bn].add(qn)
                     for child in node.body:
                         _visit_def(child, qn)
 
@@ -335,6 +346,142 @@ class RepoSymbolGraph:
                 toks_all.extend(re.findall(r"[A-Za-z_][A-Za-z0-9_]*|\d+", src))
             sa.build(toks_all)
             self.suffix_index = sa
+
+    def to_dualview_graph(self, *, max_pdg_files: int = 80) -> Dict[str, Any]:
+        """DualView (arXiv:2607.01929) 4-view structural codebase graph: MCG, FCG, CHG, PDG."""
+        mcg: Dict[str, List[str]] = {}
+        mod_to_file: Dict[str, str] = {}
+        for fp in self.files:
+            mod = fp[:-3].replace("/", ".")
+            mod_to_file[mod] = fp
+            if mod.endswith(".__init__"):
+                mod_to_file[mod[:-9]] = fp
+            mod_to_file[Path(fp).stem] = fp
+        for fp, imps in self.imports.items():
+            targets: List[str] = []
+            for imp in sorted(imps):
+                tgt = mod_to_file.get(imp) or mod_to_file.get(imp.rsplit(".", 1)[-1])
+                if tgt and tgt != fp and tgt not in targets:
+                    targets.append(tgt)
+            if targets:
+                mcg[fp] = targets
+
+        fcg: Dict[str, List[str]] = {}
+        for e in self.symbols:
+            if e.calls:
+                callees: List[str] = []
+                for cname in sorted(e.calls):
+                    for ceid in self.by_name.get(cname, ())[:4]:
+                        c_qn = self.symbols[ceid].qualname
+                        if c_qn != e.qualname and c_qn not in callees:
+                            callees.append(c_qn)
+                if callees:
+                    fcg[f"{e.file_path}::{e.qualname}"] = callees
+
+        chg: Dict[str, List[str]] = {
+            cls_name: sorted(dict.fromkeys(bases))
+            for cls_name, bases in self.class_bases.items()
+            if bases
+        }
+
+        pdg: Dict[str, Dict[str, List[str]]] = {}
+        for fp in sorted(self.files)[:max_pdg_files]:
+            src = self.files[fp]
+            try:
+                tree = ast.parse(src)
+            except SyntaxError:
+                continue
+            file_edges: Dict[str, List[str]] = {}
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    defs: Dict[str, Set[int]] = defaultdict(set)
+                    uses: Dict[str, Set[int]] = defaultdict(set)
+                    for sub in ast.walk(node):
+                        ln = getattr(sub, "lineno", 0)
+                        if not ln:
+                            continue
+                        if isinstance(sub, ast.Name):
+                            if isinstance(sub.ctx, ast.Store):
+                                defs[sub.id].add(ln)
+                            elif isinstance(sub.ctx, ast.Load):
+                                uses[sub.id].add(ln)
+                    edges: List[str] = []
+                    for vname, ulns in sorted(uses.items()):
+                        dlns = sorted(defs.get(vname, ()))
+                        if dlns:
+                            for dln in dlns[:4]:
+                                for uln in sorted(ulns):
+                                    if uln >= dln:
+                                        edges.append(f"L{dln}->L{uln}:{vname}")
+                                        if len(edges) >= 24:
+                                            break
+                    if edges:
+                        file_edges[node.name] = edges
+            if file_edges:
+                pdg[fp] = file_edges
+
+        return {
+            "mcg": mcg,
+            "fcg": fcg,
+            "chg": chg,
+            "pdg": pdg,
+            "counts": {
+                "files": len(self.files),
+                "symbols": len(self.symbols),
+                "mcg_nodes": len(mcg),
+                "fcg_nodes": len(fcg),
+                "chg_nodes": len(chg),
+                "pdg_files": len(pdg),
+            },
+        }
+
+    def dualview_ego_slice(self, query_symbol_or_file: str, *, max_hops: int = 2) -> Dict[str, Any]:
+        """Bounded 4-view ego-graph neighborhood around a symbol or module file."""
+        q = str(query_symbol_or_file).strip()
+        visited_files: Set[str] = set()
+        visited_syms: Set[str] = set()
+        frontier_syms: List[str] = []
+        if q in self.files:
+            visited_files.add(q)
+            for eid in self.by_file.get(q, ())[:12]:
+                qn = self.symbols[eid].qualname
+                visited_syms.add(qn)
+                frontier_syms.append(qn)
+        for eid in self.by_name.get(q, ())[:8]:
+            e = self.symbols[eid]
+            visited_files.add(e.file_path)
+            visited_syms.add(e.qualname)
+            frontier_syms.append(e.qualname)
+
+        for _ in range(max(1, int(max_hops))):
+            next_syms: List[str] = []
+            for sym in frontier_syms:
+                short = sym.rsplit(".", 1)[-1]
+                for base in self.class_bases.get(short, ()):
+                    if base not in visited_syms:
+                        visited_syms.add(base)
+                        next_syms.append(base)
+                for sub_c in self.class_subclasses.get(short, ()):
+                    if sub_c not in visited_syms:
+                        visited_syms.add(sub_c)
+                        next_syms.append(sub_c)
+                for caller_id in list(self.callers.get(short, ()))[:8]:
+                    ce = self.symbols[caller_id]
+                    visited_files.add(ce.file_path)
+                    if ce.qualname not in visited_syms:
+                        visited_syms.add(ce.qualname)
+                        next_syms.append(ce.qualname)
+            for fp in list(visited_files):
+                for rev in list(self.reverse_imports.get(fp, ()))[:8]:
+                    visited_files.add(rev)
+            frontier_syms = next_syms[:16]
+
+        return {
+            "query": q,
+            "files": sorted(visited_files),
+            "symbols": sorted(visited_syms),
+            "chg_edges": {s: self.class_bases[s] for s in sorted(visited_syms) if self.class_bases.get(s)},
+        }
 
 
 def localize_zero_line(
@@ -418,6 +565,20 @@ def localize_zero_line(
             for ceid in repo.by_name.get(callee_name, ())[:4]:
                 if ceid != eid:
                     diffused[ceid] += 0.18 * sc
+        # Propagate along CHG (class inheritance bases + subclasses)
+        for base_name in repo.class_bases.get(e.name, ()):
+            for beid in repo.by_name.get(base_name, ())[:4]:
+                if beid != eid:
+                    diffused[beid] += 0.16 * sc
+        for sub_name in repo.class_subclasses.get(e.name, ()):
+            for seid in repo.by_name.get(sub_name, ())[:4]:
+                if seid != eid:
+                    diffused[seid] += 0.14 * sc
+        # Propagate along MCG (reverse-import module coupling)
+        for rev_fp in list(repo.reverse_imports.get(e.file_path, ()))[:6]:
+            for reid in repo.by_file.get(rev_fp, ())[:3]:
+                if reid != eid:
+                    diffused[reid] += 0.08 * sc
     for eid, bonus in diffused.items():
         scores[eid] += bonus
         if bonus >= 1.5:
@@ -1159,6 +1320,23 @@ class GetafixASTMiner:
                     if needle in orig_ln:
                         cand_ln = orig_ln.replace(needle, sa + quote, 1)
                         _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"str_suffix:{sb!r}->{sa!r}@L{idx}", 2.1 + math.log1p(cnt))
+
+            # 9b. Universal regex character-class canonicalization (RFC / Python `re` equivalents)
+            _regex_class_rewrites = (
+                (r"[^ \t]", r"\S"),
+                (r"[^\t ]", r"\S"),
+                (r"[^ \t\n\r\f\v]", r"\S"),
+                (r"[ \t\n\r\f\v]", r"\s"),
+                (r"[^0-9]", r"\D"),
+                (r"[0-9]", r"\d"),
+                (r"[a-zA-Z0-9_]", r"\w"),
+                (r"[A-Za-z0-9_]", r"\w"),
+            )
+            if any(rx_old in orig_ln for rx_old, _ in _regex_class_rewrites):
+                for rx_old, rx_new in _regex_class_rewrites:
+                    if rx_old in orig_ln:
+                        cand_ln = orig_ln.replace(rx_old, rx_new, 1)
+                        _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"regex_cls:{rx_old}->{rx_new}@L{idx}", 2.25)
 
             # 10. Case-folding string comparison (`x != "UTF-8"` -> `x.lower() != "utf-8"`)
             if self.casefold_rewrites > 0 or re.search(r'[!=]=\s*["\'][A-Z][A-Za-z0-9_-]*["\']', orig_ln):

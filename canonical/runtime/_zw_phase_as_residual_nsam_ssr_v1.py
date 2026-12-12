@@ -2593,27 +2593,67 @@ class UnifiedAddSynthesizer:
                 key=lambda x: (-x[0], x[1]),
             )
             sfa_cap = max(top_k, 24)
+            live_set = set(live_vars)
+            # Subtoken & local-def-use affinity scoring for Blue-Pencil alpha concretization
+            _split_sub = lambda name: {p for p in _ay_tokenize_plain(name) if len(p) >= 2}
             for a_sc, dk, afreq, tmpl_s, ovars in a_ranked[: sfa_cap * 2]:
                 if len(sf_alpha_cands) >= sfa_cap:
                     break
-                inst: Optional[str] = None
-                if ovars and len(ovars) <= len(live_vars):
-                    live_set = set(live_vars)
+                inst_list: List[str] = []
+                if ovars and live_vars:
+                    tmpl_sub = _split_sub(tmpl_s)
+                    # Build candidate variable mappings: (1) positional live_vars, (2) subtoken-affinity live_vars
+                    def _rank_live_for(ov_name: str) -> List[str]:
+                        ov_sub = _split_sub(ov_name)
+                        scored_lv: List[Tuple[float, int, str]] = []
+                        for li, lv in enumerate(live_vars):
+                            lv_sub = _split_sub(lv)
+                            aff = 0.0
+                            if lv == ov_name:
+                                aff += 3.0
+                            if ov_sub and lv_sub:
+                                aff += 2.0 * (len(ov_sub & lv_sub) / max(1, len(ov_sub | lv_sub)))
+                            if tmpl_sub and lv_sub:
+                                aff += 0.5 * (len(tmpl_sub & lv_sub) / max(1, len(lv_sub)))
+                            scored_lv.append((-aff, li, lv))
+                        scored_lv.sort()
+                        return [x[2] for x in scored_lv]
+
+                    chosen_pos: List[str] = []
                     unused_live = [v for v in live_vars if v not in ovars]
                     u_i = 0
-                    chosen_v: List[str] = []
                     for ov_name in ovars:
                         if ov_name in live_set:
-                            chosen_v.append(ov_name)
+                            chosen_pos.append(ov_name)
                         elif u_i < len(unused_live):
-                            chosen_v.append(unused_live[u_i])
+                            chosen_pos.append(unused_live[u_i])
                             u_i += 1
                         else:
-                            chosen_v.append(live_vars[min(len(chosen_v), len(live_vars) - 1)])
-                    inst = _instantiate_donor_template(tmpl_s, ovars, chosen_v)
-                cand_s = inst if (inst and inst not in at_target_exact) else tmpl_s
-                if cand_s not in at_target_exact:
-                    sf_alpha_cands.append((cand_s, dk, "jit_same_file_alpha", afreq, a_sc))
+                            chosen_pos.append(live_vars[min(len(chosen_pos), len(live_vars) - 1)])
+                    inst_1 = _instantiate_donor_template(tmpl_s, ovars, chosen_pos)
+                    if inst_1 and inst_1 not in at_target_exact:
+                        inst_list.append(inst_1)
+
+                    # Second binding via ARISE def-use subtoken affinity when different
+                    chosen_aff: List[str] = []
+                    used_aff: set[str] = set()
+                    for ov_name in ovars:
+                        ranked_lv = _rank_live_for(ov_name)
+                        pick = next((lv for lv in ranked_lv if lv not in used_aff), ranked_lv[0])
+                        chosen_aff.append(pick)
+                        used_aff.add(pick)
+                    if chosen_aff != chosen_pos:
+                        inst_2 = _instantiate_donor_template(tmpl_s, ovars, chosen_aff)
+                        if inst_2 and inst_2 not in at_target_exact and inst_2 not in inst_list:
+                            inst_list.append(inst_2)
+
+                if inst_list:
+                    for bi, cand_s in enumerate(inst_list):
+                        if len(sf_alpha_cands) >= sfa_cap:
+                            break
+                        sf_alpha_cands.append((cand_s, dk, "jit_same_file_alpha", afreq, a_sc - 0.15 * bi))
+                elif tmpl_s not in at_target_exact:
+                    sf_alpha_cands.append((tmpl_s, dk, "jit_same_file_alpha", afreq, a_sc))
             same_file_added = len(sf_cands) + len(sf_alpha_cands)
 
         # 4b. Cross-commit diff donors (within-channel normalized MDL + context token affinity)
@@ -2651,22 +2691,44 @@ class UnifiedAddSynthesizer:
                     if tmpl not in at_target_exact and tmpl not in d_seen:
                         d_seen.add(tmpl)
                         diff_cands.append((tmpl, dump_k, "donor_exact", freq, sc))
-                elif len(ovars) == 1:
-                    for vi, v0 in enumerate(live_vars[:2]):
-                        inst = _instantiate_donor_template(tmpl, ovars, [v0])
+                elif ovars and live_vars:
+                    _lv_set = set(live_vars)
+                    _split_s = lambda nm: {p for p in _ay_tokenize_plain(nm) if len(p) >= 2}
+                    if len(ovars) == 1:
+                        _ov0 = ovars[0]
+                        _cands_v0 = [_ov0] if _ov0 in _lv_set else []
+                        for _lv in live_vars[:4]:
+                            if _lv not in _cands_v0:
+                                _cands_v0.append(_lv)
+                        for vi, v0 in enumerate(_cands_v0[:3]):
+                            inst = _instantiate_donor_template(tmpl, ovars, [v0])
+                            if inst and inst not in at_target_exact and inst not in d_seen:
+                                d_seen.add(inst)
+                                diff_cands.append((inst, dump_k, "donor_alpha1", freq, sc - 0.15 * vi))
+                    elif len(ovars) <= len(live_vars) and len(ovars) <= 3:
+                        _chosen_m: List[str] = []
+                        _used_m: set[str] = set()
+                        for _ov in ovars:
+                            if _ov in _lv_set and _ov not in _used_m:
+                                _chosen_m.append(_ov)
+                                _used_m.add(_ov)
+                            else:
+                                _ov_s = _split_s(_ov)
+                                _best = next(
+                                    (
+                                        lv for lv in sorted(
+                                            (lv for lv in live_vars if lv not in _used_m),
+                                            key=lambda lv: (-len(_ov_s & _split_s(lv)), live_vars.index(lv)),
+                                        )
+                                    ),
+                                    live_vars[0],
+                                )
+                                _chosen_m.append(_best)
+                                _used_m.add(_best)
+                        inst = _instantiate_donor_template(tmpl, ovars, _chosen_m)
                         if inst and inst not in at_target_exact and inst not in d_seen:
                             d_seen.add(inst)
-                            diff_cands.append((inst, dump_k, "donor_alpha1", freq, sc - 0.15 * vi))
-                elif len(ovars) == 2 and len(live_vars) >= 2:
-                    inst = _instantiate_donor_template(tmpl, ovars, live_vars[:2])
-                    if inst and inst not in at_target_exact and inst not in d_seen:
-                        d_seen.add(inst)
-                        diff_cands.append((inst, dump_k, "donor_alpha2", freq, sc))
-                elif len(ovars) == 3 and len(live_vars) >= 3:
-                    inst = _instantiate_donor_template(tmpl, ovars, live_vars[:3])
-                    if inst and inst not in at_target_exact and inst not in d_seen:
-                        d_seen.add(inst)
-                        diff_cands.append((inst, dump_k, "donor_alpha3", freq, sc))
+                            diff_cands.append((inst, dump_k, f"donor_alpha{len(ovars)}", freq, sc))
 
         # 4c. Phase AU1: Full-repo source AST donors + angelic OE / reverse tomography structural patches
         aux_cands: List[Tuple[str, str, str, int, float]] = []
