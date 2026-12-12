@@ -2395,46 +2395,71 @@ def asymmetric_leapfrog_dispatch(
 ) -> dict[str, Any]:
     """Single O(1) deterministic router across all 7 Asymmetric Frontier-Leapfrog Pillars (`K3=0`)."""
     p = str(pillar or "AUTO").strip().upper()
-    _META_STRIP = ("goal", "text", "prompt", "source", "code", "operation", "dry_run")
+    _META_STRIP = ("goal", "text", "prompt", "source", "code", "operation", "dry_run", "query")
     data = {k: v for k, v in dict(inputs or {}).items() if k not in _META_STRIP}
     data.update({k: v for k, v in kwargs.items() if k not in _META_STRIP})
+
+    def _call_filtered(fn, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        import inspect
+        sig = inspect.signature(fn)
+        merged = dict(data)
+        if extra:
+            merged.update(extra)
+        accepts_varkw = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values())
+        if not accepts_varkw:
+            merged = {k: v for k, v in merged.items() if k in sig.parameters}
+        missing = [
+            name for name, param in sig.parameters.items()
+            if param.default is inspect.Parameter.empty
+            and param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+            and name not in merged
+        ]
+        if missing:
+            return {
+                "schema": SCHEMA,
+                "pass": False,
+                "status": f"FAIL_CLOSED__ENGINE_INPUTS_MISSING:{','.join(missing)}",
+                "missing_inputs": missing,
+                "model_calls": 0,
+            }
+        return fn(**merged)
 
     if p in ("REFUSAL_AUTOBIND", "ABDUCTIVE_REFUSAL") or (
         p == "AUTO" and ("cli_refusal_text" in data or "autobind_source" in data)
     ):
         if "autobind_source" in data:
             data["source_text"] = data.pop("autobind_source")
-        return abductive_refusal_contract_autobinder(goal=goal, **data)
+        return _call_filtered(abductive_refusal_contract_autobinder, {"goal": goal})
 
     if p in ("ANGELIC_ZYGOTE_SWE", "VERSION_SPACE_SWE_V2") or (
         p == "AUTO" and ("visible_tests" in data or ("repo_root" in data and "test_file" in data))
     ):
-        return angelic_zygote_version_space_swe(**data)
+        return _call_filtered(angelic_zygote_version_space_swe)
 
     if p in ("SHADOW_TRANSDUCER_CU", "ZERO_PIXEL_CU") or (
         p == "AUTO" and ("dom_snapshot" in data or "trace_1" in data or "petri_edges" in data)
     ):
-        return zero_pixel_shadow_transducer_cu(goal=goal, **data)
+        return _call_filtered(zero_pixel_shadow_transducer_cu, {"goal": goal})
 
     if p in ("DIGITAL_TWIN_ARC", "OPINE_TWIN") or (
         p == "AUTO" and ("interactive_env" in data or "arc_train_pairs" in data)
     ):
-        return solve_digital_twin_and_arc(**data)
+        return _call_filtered(solve_digital_twin_and_arc)
 
     if p in ("SHEAF_SRMU_MEMORY", "ALGEBRAIC_MEMORY") or (
         p == "AUTO" and ("episodes" in data or "provenance_query" in data)
     ):
-        return sheaf_srmu_memory_cycle(**data)
+        return _call_filtered(sheaf_srmu_memory_cycle)
 
     if p in ("PC_DGM_EVOLVE", "SUPERCOMPILE_DGM") or (
         p == "AUTO" and "incumbent_source" in data
     ):
-        return pc_dgm_supercompile_evolve(**data)
+        return _call_filtered(pc_dgm_supercompile_evolve)
 
     if p in ("EGGMIND_PROOF", "GOAL_TREE_PROVER") or (
         p == "AUTO" and ("goal_tree" in data or ("lhs_sexpr" in data and "rhs_sexpr" in data))
     ):
-        return eggmind_saturate_and_prove(**data)
+        return _call_filtered(eggmind_saturate_and_prove)
 
     return {
         "schema": SCHEMA,

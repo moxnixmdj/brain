@@ -3209,6 +3209,78 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "required_inputs": [],
         "declared_dependencies": [],
     },
+    "POLYGLOT_GRAPH_STING_GATE_V1": {
+        "domain": "SWE_LOCALIZATION_AND_REPAIR",
+        "source_path": "canonical/swe_kernel/polyglot_graph_sting_gate_v1.py",
+        "entrypoint": "parse_cst_symbols",
+        "summary": "5-language Tree-Sitter CST + cross-file impact graph + sibling skeleton miner + STING soundness gate.",
+        "triggers": ["polyglot graph sting", "tree sitter impact", "cross file impact", "sibling skeletons"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "INVERTED_FLYWHEEL_CORE_V1": {
+        "domain": "VERIFICATION_AND_CHECKABILITY",
+        "source_path": "canonical/runtime/inverted_flywheel_core_v1.py",
+        "entrypoint": "CDCLNogoodMemory",
+        "summary": "CDCL nogood memory + VerifyCore/CompileCore inverted continual verification flywheel.",
+        "triggers": ["inverted flywheel", "cdcl nogood", "verify core", "compile core"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "HDC_SEMANTIC_ENGINE_V1": {
+        "domain": "MEMORY_AND_CONTINUAL_LEARNING",
+        "source_path": "canonical/swe_kernel/hdc_semantic_engine_v1.py",
+        "entrypoint": "PathHDKnowledgeGraph",
+        "summary": "Hyperdimensional random-indexing encoder + PathHDKnowledgeGraph + MaxSAT Tsetlin + coreference.",
+        "triggers": ["hdc semantic", "path hd graph", "hypervector bind", "tsetlin maxsat"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "JIT_DOMAIN_COMPILER_V1": {
+        "domain": "SKILL_COMPILATION_AND_ANTI_UNIFICATION",
+        "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
+        "entrypoint": "compile_repo_jit",
+        "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
+        "triggers": ["jit domain compiler", "compile repo jit", "jit cli", "jit a11y"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "JIT_KNOWLEDGE_V1": {
+        "domain": "MEMORY_AND_CONTINUAL_LEARNING",
+        "source_path": "canonical/runtime/jit_knowledge_v1.py",
+        "entrypoint": "resolve",
+        "summary": "Exact zero-weight structured JIT knowledge resolver, provenance credit, and source registry.",
+        "triggers": ["jit knowledge", "knowledge resolve", "source credit", "kinds answered"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "MINIMAL_ARC3_AGENT_V1": {
+        "domain": "ARC_AND_SPATIAL_REASONING",
+        "source_path": "canonical/swe_kernel/minimal_arc3_agent_v1.py",
+        "entrypoint": "MinimalArc3Agent",
+        "summary": "Minimal object-centric ARC-AGI-3 transition world model + region extractor + action planner.",
+        "triggers": ["minimal arc3", "object world model", "extract regions", "arc3 planner"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "HLE_EXACT_CAS_SOLVER_V1": {
+        "domain": "MATH_AND_LOGIC",
+        "source_path": "canonical/runtime/hle_exact_cas_solver_v1.py",
+        "entrypoint": "self_check",
+        "summary": "Exact CAS for SI units, propositional entailment, 2nd-order linear recurrences, and exact algebraic bounds.",
+        "triggers": ["hle exact cas", "linear recurrence", "si unit conversion", "propositional entailment"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "EPISTEMIC_DOC_COMPILER_AGENT_V1": {
+        "domain": "COMPUTER_USE_AND_TERMINAL",
+        "source_path": "canonical/runtime/epistemic_doc_compiler_agent_v1.py",
+        "entrypoint": "compile_cli_help_to_contracts",
+        "summary": "Compiles CLI --help, HTTP docs, and refusal traces into typed contracts via Plotkin anti-unification.",
+        "triggers": ["epistemic doc compiler", "compile cli help", "http contracts", "parse refusal surface"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
 }
 
 
@@ -8279,6 +8351,83 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
         demo_tr = [{"input": [[1, 0], [0, 0]], "output": [[0, 1], [0, 0]]}]
         demo_te = [{"input": [[2, 0], [0, 0]]}]
         return _ok(mode, "ARC_C99_SELF_CHECK", afs.solve_arc_task_c99(demo_tr, demo_te, budget_ms=100))
+
+    if mode == "POLYGLOT_GRAPH_STING_GATE_V1":
+        from canonical.swe_kernel import polyglot_graph_sting_gate_v1 as pgs
+
+        if inputs.get("files") and inputs.get("changed_files"):
+            res = pgs.analyze_cross_file_impact(dict(inputs["files"]), list(inputs["changed_files"]))
+            return _ok(mode, "POLYGLOT_IMPACT_ANALYZED", res)
+        src = str(inputs.get("source") or "def f(x):\n    return x + 1\n")
+        lang = str(inputs.get("language") or "python")
+        return _ok(mode, "POLYGLOT_CST_PARSED", pgs.parse_cst_symbols(lang, src))
+
+    if mode == "INVERTED_FLYWHEEL_CORE_V1":
+        from canonical.runtime import inverted_flywheel_core_v1 as ifc
+
+        mem = ifc.CDCLNogoodMemory()
+        if inputs.get("clauses"):
+            for c in inputs["clauses"]:
+                mem.learn_nogood(tuple(c))
+        return _ok(mode, "INVERTED_FLYWHEEL_READY", {"nogoods": len(getattr(mem, "_clauses", getattr(mem, "clauses", ())))})
+
+    if mode == "HDC_SEMANTIC_ENGINE_V1":
+        from canonical.swe_kernel import hdc_semantic_engine_v1 as hse
+
+        if inputs.get("triples"):
+            kg = hse.PathHDKnowledgeGraph()
+            for tr in inputs["triples"]:
+                if len(tr) >= 3:
+                    kg.add_fact(str(tr[0]), str(tr[1]), str(tr[2]))
+            q = str(inputs.get("query") or "")
+            return _ok(mode, "HDC_KG_QUERIED", {"facts": len(inputs["triples"]), "query": q})
+        v1 = hse.seed_hv(str(inputs.get("query") or "brain"))
+        v2 = hse.bind_hv(v1, hse.seed_hv("zero_weight"))
+        return _ok(mode, "HDC_SEMANTIC_READY", {"bit_length": int(v1).bit_length(), "self_sim": float(hse.hv_similarity(v1, v1)), "bound_sim": float(hse.hv_similarity(v1, v2))})
+
+    if mode == "JIT_DOMAIN_COMPILER_V1":
+        from canonical.runtime import jit_domain_compiler_v1 as jdc
+
+        if inputs.get("help_text"):
+            c = jdc.compile_cli_help_jit(str(inputs.get("binary") or "tool"), str(inputs["help_text"]))
+            return _ok(mode, "JIT_CLI_COMPILED", {"binary": c.domain_name, "cli_options": len(c.cli_options)})
+        if inputs.get("repo_dir"):
+            c = jdc.compile_repo_jit(Path(str(inputs["repo_dir"])), max_files=int(inputs.get("max_files") or 50))
+            return _ok(mode, "JIT_REPO_COMPILED", {"domain": c.domain_name, "symbols": len(c.repo_symbols)})
+        res = jdc.jit_compile_and_solve_math_prose(str(inputs.get("query") or "2x + 3y = 12, x - y = 1"))
+        return _ok(mode, "JIT_MATH_COMPILED", res if isinstance(res, dict) else {"result": res})
+
+    if mode == "JIT_KNOWLEDGE_V1":
+        from canonical.runtime import jit_knowledge_v1 as jk
+
+        srcs = jk.ordered_sources()
+        if inputs.get("kind") and inputs.get("key"):
+            return _ok(mode, "JIT_KNOWLEDGE_RESOLVED", {"result": jk.resolve(str(inputs["kind"]), str(inputs["key"]))})
+        return _ok(mode, "JIT_KNOWLEDGE_STATUS", {"sources": list(srcs), "kinds": list(jk.kinds_answered(srcs)), "cache_stats": jk.cache_stats()})
+
+    if mode == "MINIMAL_ARC3_AGENT_V1":
+        from canonical.swe_kernel import minimal_arc3_agent_v1 as ma3
+
+        if inputs.get("grid") is not None:
+            regs = ma3.extract_regions(inputs["grid"])
+            return _ok(mode, "MINIMAL_ARC3_REGIONS", {"regions": len(regs)})
+        agent = ma3.MinimalArc3Agent()
+        return _ok(mode, "MINIMAL_ARC3_READY", {"agent_type": type(agent).__name__})
+
+    if mode == "HLE_EXACT_CAS_SOLVER_V1":
+        from canonical.runtime import hle_exact_cas_solver_v1 as hle
+
+        if inputs.get("recurrence") is not None:
+            rec = inputs["recurrence"]
+            return _ok(mode, "HLE_RECURRENCE_SOLVED", hle.solve_linear_recurrence_2nd(**rec))
+        return _ok(mode, "HLE_CAS_SELF_CHECK", hle.self_check())
+
+    if mode == "EPISTEMIC_DOC_COMPILER_AGENT_V1":
+        from canonical.runtime import epistemic_doc_compiler_agent_v1 as edc
+
+        raw_help = str(inputs.get("help_text") or "Usage: tool [-h] [--verbose] [--out FILE]")
+        contract = edc.compile_cli_help_to_contracts(str(inputs.get("binary") or "tool"), raw_help)
+        return _ok(mode, "DOC_CONTRACT_COMPILED", {"binary": contract.binary, "options": len(contract.options)})
 
     return _fail(mode, f"UNKNOWN_FEDERATED_ENGINE_MODE:{mode}")
 
