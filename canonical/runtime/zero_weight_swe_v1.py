@@ -176,6 +176,7 @@ class RepoSymbolGraph:
         self.file_literals: Dict[str, Counter] = defaultdict(Counter)
         self.stmt_bank: Dict[str, List[str]] = defaultdict(list)
         self.suffix_index: Optional[SuffixArrayIndex] = None
+        self.defs_by_symbol: Dict[str, str] = {}
 
     @classmethod
     def from_directory(cls, root: Union[str, Path], max_files: int = 2000) -> "RepoSymbolGraph":
@@ -286,6 +287,11 @@ class RepoSymbolGraph:
                 self.by_name[node.name].append(eid)
                 self.by_name[qn].append(eid)
                 self.by_file[norm].append(eid)
+                if not prefix and node.name not in self.defs_by_symbol:
+                    mod_dotted = Path(norm).with_suffix("").as_posix().replace("/", ".")
+                    if mod_dotted.endswith(".__init__"):
+                        mod_dotted = mod_dotted[: -len(".__init__")]
+                    self.defs_by_symbol[node.name] = mod_dotted
                 for c in calls:
                     self.callers[c].add(eid)
                 if isinstance(node, ast.ClassDef):
@@ -488,6 +494,30 @@ def _abstract_ast_to_skeleton(node: ast.AST, var_map: Dict[str, str], lit_map: D
         return f"if {test_s}: {body_s}"
     if isinstance(node, ast.Raise):
         return "raise" if node.exc is None else f"raise {_abstract_ast_to_skeleton(node.exc, var_map, lit_map)}"
+    if isinstance(node, ast.Assert):
+        t_s = _abstract_ast_to_skeleton(node.test, var_map, lit_map)
+        return f"assert {t_s}" if node.msg is None else f"assert {t_s}, {_abstract_ast_to_skeleton(node.msg, var_map, lit_map)}"
+    if isinstance(node, ast.BoolOp):
+        op_s = " and " if isinstance(node.op, ast.And) else " or "
+        return op_s.join(_abstract_ast_to_skeleton(v, var_map, lit_map) for v in node.values)
+    if isinstance(node, ast.List):
+        return "[" + ", ".join(_abstract_ast_to_skeleton(e, var_map, lit_map) for e in node.elts) + "]"
+    if isinstance(node, ast.Tuple):
+        return "(" + ", ".join(_abstract_ast_to_skeleton(e, var_map, lit_map) for e in node.elts) + ")"
+    if isinstance(node, ast.Set):
+        return "{" + ", ".join(_abstract_ast_to_skeleton(e, var_map, lit_map) for e in node.elts) + "}"
+    if isinstance(node, ast.Dict):
+        ks = [_abstract_ast_to_skeleton(k, var_map, lit_map) if k is not None else "*" for k in node.keys]
+        vs = [_abstract_ast_to_skeleton(v, var_map, lit_map) for v in node.values]
+        return "{" + ", ".join(f"{k}: {v}" for k, v in zip(ks, vs)) + "}"
+    if isinstance(node, ast.Slice):
+        lo = _abstract_ast_to_skeleton(node.lower, var_map, lit_map) if node.lower else ""
+        hi = _abstract_ast_to_skeleton(node.upper, var_map, lit_map) if node.upper else ""
+        return f"{lo}:{hi}"
+    if isinstance(node, ast.Import):
+        return "import " + ", ".join(a.name for a in node.names)
+    if isinstance(node, ast.ImportFrom):
+        return f"from {node.module or ''} import " + ", ".join(a.name for a in node.names)
     try:
         return ast.unparse(node)
     except Exception:
@@ -537,6 +567,8 @@ class GetafixASTMiner:
         self.except_types: Counter = Counter()
         self.boolop_drops: int = 0
         self.casefold_rewrites: int = 0
+        self.basis_templates: List[Any] = []
+        self.basis_keys: Set[Tuple[Any, ...]] = set()
         self.advantage = JitRLAdvantageTable()
 
     def _record(self, kind: str, before_pat: str, after_pat: str, meta: Optional[Dict[str, Any]] = None) -> None:
@@ -754,8 +786,25 @@ class GetafixASTMiner:
     def fit(self, pairs: Sequence[Tuple[str, str]]) -> Dict[str, Any]:
         """Fit edit templates on a strict training/dev set of `(before, after)` pairs."""
         total_events = 0
-        for before_src, after_src in pairs:
+        parseable_triples: List[Tuple[str, str, str]] = []
+        for i, (before_src, after_src) in enumerate(pairs):
             total_events += self.mine_pair(before_src, after_src)
+            if len(before_src) <= 60000 and len(after_src) <= 60000:
+                try:
+                    ast.parse(before_src)
+                    ast.parse(after_src)
+                    parseable_triples.append((f"dev_{i}", before_src, after_src))
+                except SyntaxError:
+                    pass
+        if parseable_triples:
+            try:
+                from canonical.swe_kernel.induced_edit_basis_v1 import induce_templates
+
+                ts = induce_templates(parseable_triples, context_depth=1)
+                self.basis_templates = [t for t in ts if t.executable]
+                self.basis_keys = {t.key(1) for t in self.basis_templates}
+            except Exception:
+                pass
         return {
             "pairs_mined": len(pairs),
             "edit_events": total_events,
@@ -765,6 +814,7 @@ class GetafixASTMiner:
             "attr_rewrites": len(self.attr_rewrites),
             "op_rewrites": len(self.op_rewrites),
             "kwarg_additions": len(self.kwarg_additions),
+            "basis_templates": len(self.basis_templates),
         }
 
     def explain_edit_class(self, before_src: str, after_src: str) -> Dict[str, Any]:
@@ -779,6 +829,17 @@ class GetafixASTMiner:
             if k in self.templates:
                 matched_templates += 1
                 matched_kinds.add(k[0])
+        if self.basis_keys:
+            try:
+                from canonical.swe_kernel.induced_edit_basis_v1 import induce_templates
+
+                ast.parse(before_src)
+                ast.parse(after_src)
+                for pt in induce_templates([("probe", before_src, after_src)], context_depth=1):
+                    if pt.executable and pt.key(1) in self.basis_keys:
+                        matched_kinds.add(f"basis:{pt.node_type}")
+            except Exception:
+                pass
         # Check exact syntactic sub-operator coverage
         for pair in probe.op_rewrites:
             if pair in self.op_rewrites:
@@ -977,7 +1038,7 @@ class GetafixASTMiner:
         seen: Set[str] = {before_src}
 
         def _try_emit(new_src: str, desc: str, base_score: float) -> None:
-            if new_src in seen or len(valid_out) >= max_candidates:
+            if new_src in seen or len(valid_out) >= max(max_candidates * 6, 720):
                 return
             try:
                 ast.parse(new_src)
@@ -1106,7 +1167,7 @@ class GetafixASTMiner:
                     v_expr, cop, qch, lit = m_cf.groups()
                     repl = f"{v_expr}.lower() {cop} {qch}{lit.lower()}{qch}"
                     cand_ln = orig_ln[: m_cf.start()] + repl + orig_ln[m_cf.end() :]
-                    _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"casefold:{v_expr}@L{idx}", 1.9)
+                    _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"casefold:{v_expr}@L{idx}", 2.35)
 
             # 11. AST BoolOp clause drop (`if A or B or C:` -> `if A or B:` / `if A and B:` -> `if A:`)
             if stripped.startswith(("if ", "elif ")) and stripped.endswith(":") and (" or " in stripped or " and " in stripped):
@@ -1120,7 +1181,7 @@ class GetafixASTMiner:
                         for drop_i in range(len(parts_s) - 1, -1, -1):
                             kept_p = parts_s[:drop_i] + parts_s[drop_i + 1 :]
                             cand_ln = f"{indent}{kw_if}{joiner.join(kept_p)}:\n"
-                            _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"boolop_drop:{drop_i}@L{idx}", 1.85)
+                            _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"boolop_drop:{drop_i}@L{idx}", 2.30)
                 except SyntaxError:
                     pass
 
@@ -1159,7 +1220,7 @@ class GetafixASTMiner:
                 _try_emit("".join(lines[: idx - 1] + lines[idx:]), f"delete@L{idx}", 0.5)
 
         # 13. Enclosing AST scope plastic surgery: sibling entry guards + attr unwrap + class qualifier
-        if len(valid_out) < max_candidates:
+        if True:
             try:
                 src_tree = ast.parse(before_src)
             except SyntaxError:
@@ -1181,7 +1242,7 @@ class GetafixASTMiner:
                                     new_ls[ln - 1] = nl
                                     changed_any = True
                             if changed_any:
-                                _try_emit("".join(new_ls), f"class_qual->{cname}", 2.0)
+                                _try_emit("".join(new_ls), f"class_qual->{cname}", 2.35)
                     elif isinstance(node, ast.FunctionDef):
                         f_lo, f_hi = node.lineno, (node.end_lineno or node.lineno)
                         if not any(f_lo <= ln <= f_hi for ln in line_set):
@@ -1274,7 +1335,7 @@ class GetafixASTMiner:
                                 _try_emit("".join(lines[: ln - 1] + [nl] + lines[ln:]), f"widen_except:{m_ex.group(1)}->{tup_s}@L{ln}", 1.85)
 
         # 14. Coordinated multi-hunk propagation when multiple lines are targeted
-        if len(line_set) >= 2 and len(valid_out) < max_candidates:
+        if len(line_set) >= 2:
             t_sorted = [i for i in sorted(line_set) if 1 <= i <= len(lines)]
             for (sb, sa), cnt in self.str_suffix_rewrites.most_common(8):
                 for quote in ('"', "'"):
@@ -1291,6 +1352,39 @@ class GetafixASTMiner:
                     for i in t_sorted:
                         nls[i - 1] = re.sub(pat, f"{new_m}(", nls[i - 1])
                     _try_emit("".join(nls), f"multihunk_call:{old_m}->{new_m}", 2.4 + math.log1p(cnt))
+
+        # 15. Observation-first compositional R1_TERM / R2_SCOPE / R3_NEW_NAME AST synthesis
+        try:
+            from canonical.runtime._zw_obs_swe_synthesizer_v1 import generate_compositional_ast_candidates
+
+            comp_cands = generate_compositional_ast_candidates(
+                before_src,
+                target_lines=sorted(line_set),
+                repo=repo,
+                max_candidates=max_candidates,
+            )
+            for c_src, c_desc, c_sc in comp_cands:
+                if c_src not in seen:
+                    seen.add(c_src)
+                    adj = c_sc + self.advantage.advantage("swe_patch", f"comp:{c_desc}")
+                    valid_out.append((c_src, f"comp:{c_desc}", adj))
+        except Exception:
+            pass
+
+        # 16. History-induced AST-context edit basis (`induced_edit_basis_v1` + `history_induced_edit_grammar_v1`)
+        if self.basis_templates:
+            try:
+                from canonical.swe_kernel.history_induced_edit_grammar_v1 import localized_candidates as _hist_loc_cands
+
+                fn_ln = min(line_set) if line_set else None
+                for hc in _hist_loc_cands(before_src, self.basis_templates[:48], fn_ln, cap=24):
+                    c_src = hc.get("source", "")
+                    if c_src and c_src not in seen:
+                        seen.add(c_src)
+                        sc = 1.9 + 0.1 * min(5, int(hc.get("support", 1))) + (0.35 if hc.get("in_traceback_function") else 0.0)
+                        valid_out.append((c_src, f"basis:{hc.get('mutation', '')}", sc))
+            except Exception:
+                pass
 
         valid_out.sort(key=lambda x: -x[2])
         return valid_out[:max_candidates]

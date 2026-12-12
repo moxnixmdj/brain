@@ -7198,31 +7198,18 @@ def prewarm_sidecar_caches(model: Mapping[str, Any] | None = None, target: Path 
             tmp_f.write_bytes(marshal.dumps({"v": 2, "raw_sha256": raw_sha, "data": sec_data}))
             tmp_f.replace(p)
         try:
-            from canonical.runtime.mmap_csr_slot_index_v1 import (
-                build_csr_bytes,
-                write_csr_atomic,
-            )
-
+            from canonical.runtime.mmap_csr_slot_index_v1 import build_csr_bytes, write_csr_atomic
             src_csr_bytes = build_csr_bytes(sec["source_index"], sec["source_df"])
-            write_csr_atomic(
-                cache_dir / f"unified_model_csr_source_index_{raw_sha[:32]}.bin",
-                src_csr_bytes,
-            )
+            write_csr_atomic(cache_dir / f"unified_model_csr_source_index_{raw_sha[:32]}.bin", src_csr_bytes)
             comb_df: dict[str, int] = dict(sec["source_df"])
             for k_df, v_df in sec["extended_source_df"].items():
                 comb_df[k_df] = comb_df.get(k_df, 0) + int(v_df)
             comb_csr_bytes = build_csr_bytes(sec["combined_source_index"], comb_df)
-            write_csr_atomic(
-                cache_dir / f"unified_model_csr_combined_source_{raw_sha[:32]}.bin",
-                comb_csr_bytes,
-            )
+            write_csr_atomic(cache_dir / f"unified_model_csr_combined_source_{raw_sha[:32]}.bin", comb_csr_bytes)
         except Exception:
             pass
-        # Pre-warm the SQLite FTS5 unified model index at compile time so the very
-        # first fresh-process `fts5_recall()` hits disk cache in ~1 ms instead of ~185 ms.
         try:
             import sqlite3 as _sq
-
             fts_path = cache_dir / f"unified_model_fts5_{raw_sha[:24]}.sqlite3"
             tmp_fts = fts_path.with_name(f".{fts_path.name}.{os.getpid()}.tmp")
             if tmp_fts.exists():
@@ -7231,28 +7218,13 @@ def prewarm_sidecar_caches(model: Mapping[str, Any] | None = None, target: Path 
             fconn.execute("PRAGMA synchronous=OFF")
             fconn.execute("PRAGMA journal_mode=MEMORY")
             fconn.execute("CREATE TABLE fts_meta(key TEXT PRIMARY KEY, val TEXT)")
-            fconn.execute(
-                "CREATE VIRTUAL TABLE unified_fts USING fts5("
-                "doc_id UNINDEXED, kind UNINDEXED, path UNINDEXED, title, body, tokenize='unicode61')"
-            )
+            fconn.execute("CREATE VIRTUAL TABLE unified_fts USING fts5(doc_id UNINDEXED, kind UNINDEXED, path UNINDEXED, title, body, tokenize='unicode61')")
             frows: list[tuple[str, str, str, str, str]] = []
             for cid, cap in (core.get("capabilities_map") or {}).items():
                 trigs = " ".join(str(t) for t in (cap.get("triggers") or ()))
-                frows.append((
-                    str(cid),
-                    "capability",
-                    str(cap.get("adapter_path") or cap.get("path") or ""),
-                    str(cap.get("title") or cap.get("name") or cid),
-                    f"{cap.get('domain', '')} {cap.get('description', '')} {trigs} {' '.join(cap.get('terms') or ())}",
-                ))
+                frows.append((str(cid), "capability", str(cap.get("adapter_path") or cap.get("path") or ""), str(cap.get("title") or cap.get("name") or cid), f"{cap.get('domain', '')} {cap.get('description', '')} {trigs} {' '.join(cap.get('terms') or ())}" ))
             for eid, eng in (core.get("engines_map") or {}).items():
-                frows.append((
-                    str(eid),
-                    "engine",
-                    str(eng.get("path") or ""),
-                    str(eng.get("name") or eid),
-                    f"{eng.get('description', '')} {' '.join(eng.get('terms') or ())}",
-                ))
+                frows.append((str(eid), "engine", str(eng.get("path") or ""), str(eng.get("name") or eid), f"{eng.get('description', '')} {' '.join(eng.get('terms') or ())}" ))
             skills_obj = core.get("skills") or {}
             for sk in (skills_obj.values() if isinstance(skills_obj, Mapping) else skills_obj):
                 if not isinstance(sk, Mapping):
@@ -7260,41 +7232,14 @@ def prewarm_sidecar_caches(model: Mapping[str, Any] | None = None, target: Path 
                 sid = str(sk.get("id") or sk.get("name") or sk.get("path") or "")
                 terms_obj = sk.get("terms")
                 term_str = " ".join(terms_obj.keys()) if isinstance(terms_obj, Mapping) else " ".join(terms_obj or ())
-                frows.append((
-                    sid,
-                    "skill",
-                    str(sk.get("path") or ""),
-                    str(sk.get("title") or sk.get("name") or sid),
-                    f"{sk.get('description', '')} {' '.join(sk.get('headings') or ())} {term_str}",
-                ))
+                frows.append((sid, "skill", str(sk.get("path") or ""), str(sk.get("title") or sk.get("name") or sid), f"{sk.get('description', '')} {' '.join(sk.get('headings') or ())} {term_str}" ))
             for doc in (sec.get("knowledge") or ()):
-                frows.append((
-                    str(doc.get("id") or doc.get("path") or ""),
-                    "knowledge",
-                    str(doc.get("path") or ""),
-                    str(doc.get("title") or doc.get("path") or ""),
-                    str(doc.get("summary") or doc.get("snippet") or "")[:600],
-                ))
+                frows.append((str(doc.get("id") or doc.get("path") or ""), "knowledge", str(doc.get("path") or ""), str(doc.get("title") or doc.get("path") or ""), str(doc.get("summary") or doc.get("snippet") or "")[:600]))
             for spath, srow in (sec.get("source_index") or {}).items():
-                frows.append((
-                    str(srow.get("id") or spath),
-                    "source_index",
-                    str(spath),
-                    str(spath),
-                    f"{srow.get('summary') or ''} {' '.join(srow.get('terms') or ())}"[:600],
-                ))
+                frows.append((str(srow.get("id") or spath), "source_index", str(spath), str(spath), f"{srow.get('summary') or ''} {' '.join(srow.get('terms') or ())}"[:600]))
             for spath, srow in (sec.get("extended_source_index") or {}).items():
-                frows.append((
-                    str(srow.get("id") or spath),
-                    "extended_source",
-                    str(spath),
-                    str(spath),
-                    f"{srow.get('summary') or ''} {' '.join(srow.get('terms') or ())}"[:600],
-                ))
-            fconn.executemany(
-                "INSERT INTO unified_fts(doc_id, kind, path, title, body) VALUES (?, ?, ?, ?, ?)",
-                frows,
-            )
+                frows.append((str(srow.get("id") or spath), "extended_source", str(spath), str(spath), f"{srow.get('summary') or ''} {' '.join(srow.get('terms') or ())}"[:600]))
+            fconn.executemany("INSERT INTO unified_fts(doc_id, kind, path, title, body) VALUES (?, ?, ?, ?, ?)", frows)
             fconn.execute("INSERT OR REPLACE INTO fts_meta(key, val) VALUES ('raw_sha256', ?)", (raw_sha,))
             fconn.commit()
             fconn.close()
@@ -7414,15 +7359,10 @@ def open_model(
     if hdr_file.is_file():
         try:
             hdr = marshal.loads(hdr_file.read_bytes())
-            if (
-                isinstance(hdr, dict)
-                and hdr.get("core_format_v") == 5
-                and hdr.get("packed_marshal_v") == 6
-                and hdr.get("raw_sha256") == raw_sha
-                and hdr.get("schema") == SCHEMA
-                and Path(str(hdr.get("_route_path") or "")).is_file()
-                and Path(str(hdr.get("_tables_path") or "")).is_file()
-            ):
+            if (isinstance(hdr, dict) and hdr.get("core_format_v") == 5 and hdr.get("packed_marshal_v") == 6
+                    and hdr.get("raw_sha256") == raw_sha and hdr.get("schema") == SCHEMA
+                    and Path(str(hdr.get("_route_path") or "")).is_file()
+                    and Path(str(hdr.get("_tables_path") or "")).is_file()):
                 _VERIFIED_BLOB_DIGESTS[raw_sha] = str(hdr.get("digest_value") or "")
                 inst = UnifiedModel(hdr, _raw_bytes=None, _core_only=True, _target_path=target)
                 _OPEN_MODEL_MEM_CACHE[mem_key] = inst
@@ -7434,12 +7374,7 @@ def open_model(
     if cache_file.is_file():
         try:
             core = marshal.loads(cache_file.read_bytes())
-            if (
-                isinstance(core, dict)
-                and core.get("core_format_v") == 5
-                and core.get("raw_sha256") == raw_sha
-                and core.get("schema") == SCHEMA
-            ):
+            if isinstance(core, dict) and core.get("core_format_v") == 5 and core.get("raw_sha256") == raw_sha and core.get("schema") == SCHEMA:
                 _VERIFIED_BLOB_DIGESTS[raw_sha] = str(core.get("digest_value") or "")
                 hdr_out = _write_hot_tier_files(cache_dir, raw_sha, core)
                 inst = UnifiedModel(hdr_out, _raw_bytes=None, _core_only=True, _target_path=target)
@@ -7453,12 +7388,7 @@ def open_model(
     if core_json_path is not None and core_json_path.is_file():
         try:
             core_sidecar = json.loads(core_json_path.read_text(encoding="utf-8"))
-            if (
-                isinstance(core_sidecar, dict)
-                and core_sidecar.get("core_format_v") == 5
-                and core_sidecar.get("raw_sha256") == raw_sha
-                and core_sidecar.get("schema") == SCHEMA
-            ):
+            if isinstance(core_sidecar, dict) and core_sidecar.get("core_format_v") == 5 and core_sidecar.get("raw_sha256") == raw_sha and core_sidecar.get("schema") == SCHEMA:
                 _VERIFIED_BLOB_DIGESTS[raw_sha] = str(core_sidecar.get("digest_value") or "")
                 hdr_out = _write_hot_tier_files(cache_dir, raw_sha, core_sidecar)
                 inst = UnifiedModel(hdr_out, _raw_bytes=None, _core_only=True, _target_path=target)
@@ -7531,10 +7461,7 @@ def _print(payload: Any) -> None:
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
-    parser = argparse.ArgumentParser(
-        prog="brain_unified_model_v1",
-        description="One front door over the compiled Brain model.",
-    )
+    parser = argparse.ArgumentParser(prog="brain_unified_model_v1", description="One front door over the compiled Brain model.")
     parser.add_argument("--artifact", default=None, help="model artifact path")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status", help="show model contents and non-claims")
@@ -7588,13 +7515,7 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(inputs, dict):
         _print({"status": "FAIL_CLOSED", "reason": "INPUTS_NOT_OBJECT"})
         return 2
-    out = model.solve(
-        ns.goal,
-        inputs=inputs,
-        mode=ns.mode,
-        capability_id=ns.capability_id,
-        instance_id=ns.instance_id,
-    )
+    out = model.solve(ns.goal, inputs=inputs, mode=ns.mode, capability_id=ns.capability_id, instance_id=ns.instance_id)
     _print(out)
     return 0 if out.get("pass") or out.get("operation") == "RECALL" else 1
 

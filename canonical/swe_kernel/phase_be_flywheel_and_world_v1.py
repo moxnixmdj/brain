@@ -1634,9 +1634,14 @@ def _node_run_batch(
     runner = (
         "const vm=require('vm');const fs=require('fs');const assert=require('assert');"
         "const d=JSON.parse(fs.readFileSync(0,'utf8'));"
+        "const _base={assert,console,Math,Array,Object,Set,Map,String,Number,Boolean,JSON,Error,TypeError,RangeError,RegExp,Date,Symbol,Promise,BigInt,Infinity,NaN,undefined,parseInt,parseFloat,isNaN,isFinite};"
         "for(let i=0;i<d.cands.length;i++){"
-        "try{const mod={exports:{}};const ctx={require,assert,module:mod,exports:mod.exports,console,Math,Array,Object,Set,Map,String,Number,Boolean,JSON,Error,TypeError,RangeError,RegExp,Date,Symbol,Promise,BigInt,Infinity,NaN,undefined,parseInt,parseFloat,isNaN,isFinite};"
-        "vm.runInNewContext(d.cands[i]+'\\n'+d.test,ctx,{timeout:150});"
+        "try{const mod={exports:{}};const srcCtx=Object.assign({},_base,{require,module:mod,exports:mod.exports});"
+        "vm.runInNewContext(d.cands[i],srcCtx,{timeout:150});"
+        "const exp=(typeof mod.exports==='function'||Object.keys(mod.exports).length)?mod.exports:srcCtx;"
+        "const testCtx=Object.assign({},_base,{assert,require:(id)=>(id.startsWith('./')||id.startsWith('../'))?exp:require(id)});"
+        "if(d.test.indexOf('require(')===-1){for(const k of Object.keys(srcCtx)){if(!(k in testCtx)&&k!=='module'&&k!=='exports')testCtx[k]=srcCtx[k];}if(exp&&typeof exp==='object'){for(const k of Object.keys(exp)){if(!(k in testCtx))testCtx[k]=exp[k];}}}"
+        "vm.runInNewContext(d.test,testCtx,{timeout:150});"
         "process.stdout.write(String(i));process.exit(0);}catch(_e){}}"
         "process.exit(1);"
     )

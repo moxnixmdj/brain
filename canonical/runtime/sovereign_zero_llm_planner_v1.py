@@ -794,13 +794,21 @@ class SovereignZeroLLMPlanner:
                         if not valid_exs:
                             continue
                         merged_c = list(dict.fromkeys([*cfg_consts, *t_consts]))[:16]
-                        body_code = synthesize_python_function_body(
-                            p_names,
-                            valid_exs,
-                            extra_constants=merged_c,
-                            max_weight=4,
-                            concept_library=core.concept_library,
+                        from canonical.runtime._zw_swe_terminal_ui import (
+                            _synthesize_exact_affine_clamp,
+                            _synthesize_exact_q_poly_or_affine,
                         )
+                        body_code = _synthesize_exact_q_poly_or_affine(
+                            p_names, valid_exs, require_overdetermined=True
+                        ) or _synthesize_exact_affine_clamp(p_names, valid_exs)
+                        if not body_code:
+                            body_code = synthesize_python_function_body(
+                                p_names,
+                                valid_exs,
+                                extra_constants=merged_c,
+                                max_weight=4,
+                                concept_library=core.concept_library,
+                            )
                         if not body_code:
                             # Ensemble fallback (plan v5 move 2): OE + stochastic
                             # union for shapes the observational grammar cannot

@@ -516,9 +516,12 @@ def run(args: Mapping[str, Any], root: str | pathlib.Path) -> dict[str, Any]:
         "verified": True,
         "output_verified": True,
     }
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_write_path = out_path
+    if out_write_path == dst_file or out_write_path == src_file or out_write_path.suffix == ".py":
+        out_write_path = out_write_path.with_name(out_write_path.stem + "_move_report.json")
+    out_write_path.parent.mkdir(parents=True, exist_ok=True)
     raw = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    out_path.write_bytes(raw)
+    out_write_path.write_bytes(raw)
     return {
         "adapter": "python_source_move_symbol",
         "symbol": sym,
@@ -527,7 +530,7 @@ def run(args: Mapping[str, Any], root: str | pathlib.Path) -> dict[str, Any]:
         "target_module": report["target_module"],
         "files_edited": edited_rels,
         "tests_ran": ran,
-        "output_path": out_path.relative_to(repo).as_posix(),
+        "output_path": out_write_path.relative_to(repo).as_posix(),
         "output_sha256": hashlib.sha256(raw).hexdigest(),
         "output_verified": True,
         "verified": True,

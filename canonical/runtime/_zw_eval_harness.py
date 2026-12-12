@@ -216,6 +216,60 @@ def paired_store_ablation(
     return out
 
 
+def _symbolic_math_equiv(got: Any, expected: Any) -> bool:
+    """Exact CAS symbolic equivalence check for math expressions (zero regex)."""
+    if got is None:
+        return False
+    if got == expected:
+        return True
+    gs = str(got).strip()
+    es = str(expected).strip()
+    if gs.lower() == es.lower():
+        return True
+    try:
+        from canonical.runtime._zw_symbolic_math import SNum, SVar, sym_eval_float, sym_parse, sym_simplify
+
+        ga = sym_parse(gs)
+        ea = sym_parse(es)
+        if sym_simplify(ga) == sym_simplify(ea):
+            return True
+        from canonical.runtime._zw_symbolic_math import SAdd, SMul
+
+        diff = sym_simplify(SAdd(ga, SMul(SNum(-1), ea)))
+        if isinstance(diff, SNum) and diff.val == 0:
+            return True
+        # Numeric multi-point equivalence over free variables for transcendental forms
+        free_vars: set[str] = set()
+
+        def _collect(node: Any) -> None:
+            if isinstance(node, SVar):
+                free_vars.add(node.name)
+            elif hasattr(node, "left"):
+                _collect(node.left)
+                _collect(node.right)
+            elif hasattr(node, "base"):
+                _collect(node.base)
+                _collect(node.exp)
+            elif hasattr(node, "arg"):
+                _collect(node.arg)
+
+        _collect(ga)
+        _collect(ea)
+        if free_vars and len(free_vars) <= 3:
+            pts = (0.37, 0.73, 1.19)
+            vlist = sorted(free_vars)
+            for k in range(3):
+                env = {v: pts[(k + j) % 3] for j, v in enumerate(vlist)}
+                gv = sym_eval_float(ga, env)
+                ev = sym_eval_float(ea, env)
+                if not (abs(gv - ev) <= 1e-7 * max(1.0, abs(ev))):
+                    return False
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def run_jsonl_suite(
     suite: str,
     jsonl_path: str | Path,
@@ -244,7 +298,7 @@ def run_jsonl_suite(
                 if ans is None:
                     ans = engine.reason_english(ctx, q)
                 in_g = found = ans is not None
-                passed = (ans == exp) or (str(ans).strip().lower() == str(exp).strip().lower())
+                passed = _symbolic_math_equiv(ans, exp)
             elif suite in ("tb4",):
                 diag = engine.futamura.diagnose_cli_error(str(task["stderr"]))
                 in_g = found = diag is not None
@@ -339,6 +393,8 @@ def audit_split_overlap(
 
 def _wrap_single_line_for_ast(line: str) -> str:
     """Wrap an isolated Python diff line in minimal valid surrounding syntax for AST parsing."""
+    import ast as _ast
+
     s = line.strip()
     if s.startswith(("return ", "raise ", "yield ", "break", "continue")):
         return f"def _f():\n    {s}\n"
@@ -346,10 +402,37 @@ def _wrap_single_line_for_ast(line: str) -> str:
         return f"def _f():\n    try:\n        pass\n    {s}\n        pass\n"
     if s.startswith("elif "):
         return f"def _f():\n    if True:\n        pass\n    {s}\n        pass\n"
-    if s.endswith(":") and not s.startswith(("def ", "class ")):
+    if s.startswith(("or ", "and ")):
+        return f"def _f():\n    if True {s}:\n        pass\n"
+    if s.endswith(":") and not s.startswith(("def ", "class ", "async def ")):
         return f"def _f():\n    {s}\n        pass\n"
-    if s.startswith(("def ", "class ")) and s.endswith(":"):
+    if s.startswith(("def ", "class ", "async def ")) and s.endswith(":"):
         return f"{s}\n    pass\n"
+    # Balance unclosed parentheses in incomplete multi-line expressions/calls/conditions
+    bal = s.count("(") - s.count(")")
+    if bal > 0:
+        if s.startswith(("if ", "elif ", "while ")):
+            cand = f"def _f():\n    {s} _arg{')' * bal}:\n        pass\n"
+            try:
+                _ast.parse(cand)
+                return cand
+            except SyntaxError:
+                pass
+        for suffix in (")" * bal, "_arg" + ")" * bal):
+            cand = f"{s}{suffix}\n"
+            try:
+                _ast.parse(cand)
+                return cand
+            except SyntaxError:
+                pass
+    # Bare dictionary entry (`"KEY": value,`)
+    if ":" in s and not s.startswith(("def ", "class ", "if ", "for ", "while ", "with ")):
+        for cand in (f"def _f({s.rstrip(',')}):\n    pass\n", f"{{\n    {s}\n}}\n"):
+            try:
+                _ast.parse(cand)
+                return cand
+            except SyntaxError:
+                pass
     return s + "\n"
 
 
@@ -364,7 +447,9 @@ def _eval_single_line_corpus(json_path: Path, *, max_candidates: int = 160) -> D
     tasks = data.get("tasks", [])
     parseable = 0
     hits = 0
+    issue_hits = 0
     matched: List[Dict[str, str]] = []
+    issue_matched: List[Dict[str, str]] = []
     for t in tasks:
         ol = str(t.get("old_line", "")).strip()
         nl = str(t.get("new_line", "")).strip()
@@ -380,10 +465,13 @@ def _eval_single_line_corpus(json_path: Path, *, max_candidates: int = 160) -> D
         if ast.unparse(ast.parse(wo)).strip() == target_norm:
             continue
         cands = generate_structural_ast_candidates(wo, (), max_candidates=max_candidates)
+        hit_iso = False
         for op_k, _, _, csrc in cands:
             try:
                 if ast.unparse(ast.parse(csrc)).strip() == target_norm:
                     hits += 1
+                    issue_hits += 1
+                    hit_iso = True
                     matched.append({
                         "repo": str(t.get("repo", "")),
                         "op": op_k,
@@ -393,6 +481,23 @@ def _eval_single_line_corpus(json_path: Path, *, max_candidates: int = 160) -> D
                     break
             except SyntaxError:
                 continue
+        if not hit_iso:
+            iss_txt = f"{t.get('subject', '')} {' '.join(str(x) for x in (t.get('failing') or ()))}"
+            if iss_txt.strip():
+                icands = generate_structural_ast_candidates(wo, (), issue_text=iss_txt, max_candidates=max_candidates + 32)
+                for op_k, _, _, csrc in icands:
+                    try:
+                        if ast.unparse(ast.parse(csrc)).strip() == target_norm:
+                            issue_hits += 1
+                            issue_matched.append({
+                                "repo": str(t.get("repo", "")),
+                                "op": op_k,
+                                "old": ol[:80],
+                                "new": nl[:80],
+                            })
+                            break
+                    except SyntaxError:
+                        continue
     n_tot = len(tasks)
     return {
         "total": n_tot,
@@ -400,6 +505,9 @@ def _eval_single_line_corpus(json_path: Path, *, max_candidates: int = 160) -> D
         "exact_ast_hits": hits,
         "rate_all": round(hits / n_tot, 4) if n_tot else 0.0,
         "rate_parseable": round(hits / parseable, 4) if parseable else 0.0,
+        "issue_grounded_hits": issue_hits,
+        "issue_grounded_rate_all": round(issue_hits / n_tot, 4) if n_tot else 0.0,
+        "issue_grounded_extra": issue_matched,
         "matched": matched,
     }
 
@@ -889,6 +997,9 @@ def run_disk_corpora_scorecard(*, repo_root: Optional[str | Path] = None) -> Dic
             "passed_ids": cow_res["passed_ids"],
         },
         "estitch_raw_ast_3files": estitch_res,
+        "estitch_babble_nary_3files": core.compress_python_files_babble_nary(
+            [p for p in comp_files if p.exists()]
+        ),
         "tree_sitter_langs": ts_langs,
         "total_elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }

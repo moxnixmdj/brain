@@ -2536,29 +2536,33 @@ def solve_discrete_math_algorithms(text: str) -> Any:
                     for i in range(n)
                 }
 
-    # 4. Single-variable linear equation: e.g. "3*x + 7 = 22" (zero-regex)
-    _tl_eq = text.replace(" ", "")
-    for _xi_l in range(len(_tl_eq)):
-        if _tl_eq[_xi_l] == "x":
-            _eq_l = _tl_eq.find("=", _xi_l + 1)
-            if _eq_l > _xi_l:
-                _a1 = _xi_l - 1 if (_xi_l > 0 and _tl_eq[_xi_l - 1] == "*") else _xi_l
-                _a0 = _a1
-                while _a0 > 0 and _tl_eq[_a0 - 1].isdigit():
-                    _a0 -= 1
-                if _a0 > 0 and _tl_eq[_a0 - 1] in "+-":
-                    _a0 -= 1
-                a_str = _tl_eq[_a0:_a1]
-                b_str = _tl_eq[_xi_l + 1 : _eq_l]
-                _c_r = _scan_int_at(_tl_eq, _eq_l + 1, signed=True)
-                _b_ok = (b_str == "") or (len(b_str) >= 2 and b_str[0] in "+-" and b_str[1:].isdigit())
-                if _b_ok and _c_r is not None:
-                    a = -1 if a_str == "-" else (1 if a_str in ("", "+") else int(a_str))
-                    b = int(b_str) if b_str else 0
-                    c = _c_r[0]
-                    if a != 0:
-                        sol = Fraction(c - b, a)
-                        return int(sol) if sol.denominator == 1 else sol
+    # 4. Single-variable linear equation: e.g. "3*x + 7 = 22" (zero-regex; never misparse ODEs/dx!)
+    _tl_low = text.lower()
+    if not any(k in _tl_low for k in ("dy/dx", "dy/dt", "d/dx", "y'", "y''", "ode", "differential")):
+        _tl_eq = text.replace(" ", "")
+        for _xi_l in range(len(_tl_eq)):
+            if _tl_eq[_xi_l] == "x" and (_xi_l == 0 or not _tl_eq[_xi_l - 1].isalpha()):
+                _eq_l = _tl_eq.find("=", _xi_l + 1)
+                if _eq_l > _xi_l:
+                    _a1 = _xi_l - 1 if (_xi_l > 0 and _tl_eq[_xi_l - 1] == "*") else _xi_l
+                    _a0 = _a1
+                    while _a0 > 0 and (_tl_eq[_a0 - 1].isdigit() or _tl_eq[_a0 - 1] == "."):
+                        _a0 -= 1
+                    if _a0 > 0 and _tl_eq[_a0 - 1] in "+-":
+                        _a0 -= 1
+                    if _a0 > 0 and _tl_eq[_a0 - 1] in "*/(":
+                        continue
+                    a_str = _tl_eq[_a0:_a1]
+                    b_str = _tl_eq[_xi_l + 1 : _eq_l]
+                    _c_r = _scan_int_at(_tl_eq, _eq_l + 1, signed=True)
+                    _b_ok = (b_str == "") or (len(b_str) >= 2 and b_str[0] in "+-" and b_str[1:].isdigit())
+                    if _b_ok and _c_r is not None:
+                        a = Fraction(-1) if a_str == "-" else (Fraction(1) if a_str in ("", "+") else Fraction(a_str))
+                        b = Fraction(int(b_str)) if b_str else Fraction(0)
+                        c = Fraction(_c_r[0])
+                        if a != 0:
+                            sol = (c - b) / a
+                            return int(sol) if sol.denominator == 1 else sol
 
     # 3. Safe recursive-descent arithmetic/symbolic AST evaluator (no eval())
     expr_str = text.strip().replace("^", "**")

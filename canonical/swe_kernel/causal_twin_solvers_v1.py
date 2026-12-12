@@ -18,7 +18,10 @@ import math
 from collections import Counter, deque
 from typing import Any, Callable, Sequence
 
-import numpy as np
+try:
+    import numpy as np  # type: ignore
+except ImportError:  # pragma: no cover - reuse pure-Python fallback from minimal_arc3_agent_v1
+    from canonical.swe_kernel.minimal_arc3_agent_v1 import np  # type: ignore
 
 
 def _make_click_spec(x: int, y: int, frame: np.ndarray) -> dict[str, Any]:

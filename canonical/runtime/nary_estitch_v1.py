@@ -780,7 +780,7 @@ def _compress_dag(
     scalar_heads = _AST_LEAF_HEADS - {"None"}
 
     def _col_gain(col: Sequence[int], weights: Sequence[int], depth: int = 2) -> int:
-        if depth == 2 and len(col) > 256:
+        if depth == 2 and len(col) > 128:
             depth = 1
         """Admissible max weighted gain from refining one hole column.
 

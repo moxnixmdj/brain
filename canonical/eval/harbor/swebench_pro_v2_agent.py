@@ -469,160 +469,65 @@ def run_engine_on_tree(
             if solver is not None:
                 result = solver(instruction=instruction, tree=tree, inputs=inputs)
             else:
-                from canonical.runtime.brain_unified_model_v1 import open_model
+                # Single-spine unification: invoke UnifiedZeroWeightCoreV1.solve_task_unified FIRST
+                # under a bounded budget (issue-to-reproducer + slotted polymorphic skills + C99
+                # Infini-Gram repair + neighbor gate), eliminating the 473s multi-engine cascade.
+                from canonical.runtime.unified_zero_weight_core_v1 import (
+                    UnifiedZeroWeightCoreV1,
+                )
 
-                _model = open_model()
-                result = _model.solve(instruction[:40000], inputs=inputs, mode="EPISTEMIC")
-                # If the primary solver produced no edits on disk or in payload, run the zero-model
-                # UnifiedFastSpine (git-history MinimalSubtreeTransferStore + BM25 + ProducerLineage
-                # + InducedEditBasis + DualProgramSplicing + FastCoWVerifier).
-                _probe_edits = extract_engine_edits(result if isinstance(result, Mapping) else {})
-                _probe_diff = diff_trees(before, snapshot_tree(tree))
-                if not _probe_edits and _probe_diff == {"modified": [], "added": [], "removed": []}:
-                    try:
-                        if hasattr(_model, "unified_fast_spine"):
-                            _spine = _model.unified_fast_spine()
-                        else:
-                            from canonical.swe_kernel.unified_fast_spine_v1 import UnifiedFastSpine
+                _zw_core = UnifiedZeroWeightCoreV1()
+                zero_weight_core_used = True
+                r_ba = _zw_core.solve_task_unified(
+                    {
+                        "domain": "swe",
+                        "repo_path": str(tree),
+                        "instruction": instruction[:40000],
+                        "skill_store": store,
+                        "apply": False,
+                        "skip_open_model": True,
+                    },
+                    time_budget_s=min(float(timeout_s), 45.0),
+                )
+                _ba_ans = r_ba.get("answer") if isinstance(r_ba.get("answer"), Mapping) else {}
+                if r_ba.get("solved") and _ba_ans.get("patched_files"):
+                    _pf_ba = dict(_ba_ans.get("patched_files") or {})
+                    result = {
+                        "status": f"UNIFIED_CAPABILITY_ROUTER__{r_ba.get('winning_engine', 'BA')}",
+                        "pass": True,
+                        "patch": _pf_ba,
+                        "patched_files": _pf_ba,
+                        "explanation": (
+                            f"UnifiedCapabilityRouter verified fix via {r_ba.get('winning_engine')}"
+                        ),
+                    }
+                else:
+                    r_zw = _zw_core.repair_repository_unified(
+                        tree,
+                        instruction[:40000],
+                        apply_patch=False,
+                        use_neighbor_gate=True,
+                    )
+                    if r_zw.get("repaired") and r_zw.get("patched_files"):
+                        _pf_zw = dict(r_zw.get("patched_files") or {})
+                        result = {
+                            "status": f"UNIFIED_ZERO_WEIGHT_CORE__{r_zw.get('engine', 'ZW')}",
+                            "pass": True,
+                            "patch": _pf_zw,
+                            "patched_files": _pf_zw,
+                            "operator": r_zw.get("operator"),
+                            "explanation": (
+                                f"UnifiedZeroWeightCoreV1 verified fix ({r_zw.get('operator')}) "
+                                f"via {r_zw.get('engine')}"
+                            ),
+                        }
+                    else:
+                        from canonical.runtime.brain_unified_model_v1 import open_model
 
-                            _spine = UnifiedFastSpine()
-                        fast_spine_fallback_used = True
-                        r_spine = _spine.repair_repo_fast(
-                            tree,
-                            instruction[:40000],
-                            max_files=5,
-                            max_candidates=200,
-                            timeout_s=0.35,
-                            apply_patch=False,
-                            verify_neighbor_tests=True,
-                            allow_multifile=True,
-                        )
-                        if r_spine.get("repaired") and r_spine.get("patched_files"):
-                            _pf_sp = dict(r_spine.get("patched_files") or {})
-                            result = {
-                                "status": str(r_spine.get("method") or "UNIFIED_FAST_SPINE_REPAIRED"),
-                                "pass": True,
-                                "patch": _pf_sp,
-                                "patched_files": _pf_sp,
-                                "neighbor_test_gate": r_spine.get("neighbor_test_gate"),
-                                "stats": r_spine.get("stats"),
-                                "explanation": (
-                                    f"UnifiedFastSpine verified fix ({r_spine.get('rule')}) on "
-                                    f"{r_spine.get('patched_file')}"
-                                ),
-                            }
-                        else:
-                            r_poly = _spine.solve_swe_polyglot(
-                                tree,
-                                instruction[:40000],
-                                apply_patch=False,
-                            )
-                            if r_poly.get("solved"):
-                                _inner = r_poly.get("result") if isinstance(r_poly.get("result"), Mapping) else {}
-                                _pf = dict(_inner.get("patched_files") or {})
-                                _win = _inner.get("winner") if isinstance(_inner.get("winner"), Mapping) else {}
-                                if not _pf and _win.get("file") and _win.get("patched_source"):
-                                    _pf[str(_win["file"])] = str(_win["patched_source"])
-                                if _pf:
-                                    result = {
-                                        "status": f"UNIFIED_FAST_SPINE_POLYGLOT__{r_poly.get('engine', 'POLY')}",
-                                        "pass": True,
-                                        "patch": _pf,
-                                        "patched_files": _pf,
-                                        "explanation": (
-                                            f"UnifiedFastSpine polyglot ({r_poly.get('language')}) verified fix "
-                                            f"via {r_poly.get('engine')}"
-                                        ),
-                                    }
-                    except Exception:
-                        pass
-                # If still no edits on disk or in payload, run the Unified 4-Organ InvertedFlywheelCore
-                # (Closed E-Stitch + Projected Infini-gram + Warm CoW-Zygote + Dark Causal-Angelic/JS Engines
-                #  + instant continual compile-back).
-                _probe_edits2 = extract_engine_edits(result if isinstance(result, Mapping) else {})
-                _probe_diff2 = diff_trees(before, snapshot_tree(tree))
-                if not _probe_edits2 and _probe_diff2 == {"modified": [], "added": [], "removed": []}:
-                    try:
-                        _fw = _model.unified_inverted_flywheel()
-                        r_fw = _fw.solve_repo_task(
-                            tree,
-                            instruction[:40000],
-                            apply_patch=False,
-                            timeout_s=min(float(timeout_s), 30.0),
-                        )
-                        if r_fw.get("solved") and r_fw.get("patched_files"):
-                            fast_spine_fallback_used = True
-                            result = {
-                                "status": f"INVERTED_FLYWHEEL__{r_fw.get('engine', 'R0')}",
-                                "pass": True,
-                                "patch": dict(r_fw.get("patched_files") or {}),
-                                "patched_files": dict(r_fw.get("patched_files") or {}),
-                                "verification": r_fw.get("verification"),
-                                "explanation": (
-                                    f"InvertedFlywheelCore verified fix via {r_fw.get('engine', 'R0')}"
-                                ),
-                            }
-                    except Exception:
-                        pass
-                # Single-spine unification: if earlier zero-model stages produced no edits, invoke
-                # UnifiedZeroWeightCoreV1.repair_repository_unified (surgical AST splice + entry
-                # boundary guards + e-graph rewrites + version-space ranking + neighbor gate + polyglot).
-                _probe_edits3 = extract_engine_edits(result if isinstance(result, Mapping) else {})
-                _probe_diff3 = diff_trees(before, snapshot_tree(tree))
-                if not _probe_edits3 and _probe_diff3 == {"modified": [], "added": [], "removed": []}:
-                    try:
-                        from canonical.runtime.unified_zero_weight_core_v1 import (
-                            UnifiedZeroWeightCoreV1,
-                        )
-
-                        _zw_core = UnifiedZeroWeightCoreV1()
-                        zero_weight_core_used = True
-                        r_zw = _zw_core.repair_repository_unified(
-                            tree,
-                            instruction[:40000],
-                            apply_patch=False,
-                            use_neighbor_gate=True,
-                        )
-                        if r_zw.get("repaired") and r_zw.get("patched_files"):
-                            _pf_zw = dict(r_zw.get("patched_files") or {})
-                            result = {
-                                "status": f"UNIFIED_ZERO_WEIGHT_CORE__{r_zw.get('engine', 'ZW')}",
-                                "pass": True,
-                                "patch": _pf_zw,
-                                "patched_files": _pf_zw,
-                                "operator": r_zw.get("operator"),
-                                "explanation": (
-                                    f"UnifiedZeroWeightCoreV1 verified fix ({r_zw.get('operator')}) "
-                                    f"via {r_zw.get('engine')}"
-                                ),
-                            }
-                        else:
-                            # Phase BA5: Final escalation to the unified thinking capability router
-                            # (skip_open_model=True to avoid duplicating Stage 1).
-                            r_ba = _zw_core.solve_task_unified(
-                                {
-                                    "domain": "swe",
-                                    "repo_path": str(tree),
-                                    "instruction": instruction[:40000],
-                                    "apply": False,
-                                    "skip_open_model": True,
-                                },
-                                time_budget_s=min(float(timeout_s), 30.0),
-                            )
-                            _ba_ans = r_ba.get("answer") if isinstance(r_ba.get("answer"), Mapping) else {}
-                            if r_ba.get("solved") and _ba_ans.get("patched_files"):
-                                _pf_ba = dict(_ba_ans.get("patched_files") or {})
-                                result = {
-                                    "status": f"UNIFIED_CAPABILITY_ROUTER__{r_ba.get('winning_engine', 'BA')}",
-                                    "pass": True,
-                                    "patch": _pf_ba,
-                                    "patched_files": _pf_ba,
-                                    "explanation": (
-                                        f"UnifiedCapabilityRouter verified fix via {r_ba.get('winning_engine')}"
-                                    ),
-                                }
-                    except Exception:
-                        pass
+                        _model = open_model()
+                        _bounded_inputs = dict(inputs)
+                        _bounded_inputs["timeout_s"] = min(float(timeout_s), 20.0)
+                        result = _model.solve(instruction[:40000], inputs=_bounded_inputs, mode="EPISTEMIC")
     except NetworkRefusedByHarness as exc:
         # A trial that died on the network still has to arrive as a complete row, carrying the
         # reason. Letting the exception escape would land it in the shard collector as a bare

@@ -177,6 +177,177 @@ def _require_keys(mode: str, inputs: Mapping[str, Any], keys: Sequence[str]) -> 
 # ---------------------------------------------------------------------------
 
 FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
+    "EPISTEMIC_OPENAPI_AGENT": {
+        "domain": "API_AND_TOOL_DISCOVERY",
+        "source_path": "canonical/runtime/epistemic_openapi_agent_v1.py",
+        "entrypoint": "compile_api_graph",
+        "summary": "Zero-LLM OpenAPI / REST API discovery, dependency-chaining, self-healing & polymorphic workflow compiler.",
+        "triggers": ["openapi", "rest api", "swagger", "api graph", "apiflow"],
+        "required_inputs": ["spec"],
+        "declared_dependencies": [],
+    },
+    "SOVEREIGN_ZERO_LLM_PLANNER": {
+        "domain": "PLANNING_AND_MCTS",
+        "source_path": "canonical/runtime/sovereign_zero_llm_planner_v1.py",
+        "entrypoint": "SovereignZeroLLMPlanner",
+        "summary": "Zero-LLM MCTS + AffordanceSpec planner over world facts and prediction tickets.",
+        "triggers": ["mcts planner", "sovereign planner", "affordance plan", "world planning"],
+        "required_inputs": ["goal"],
+        "declared_dependencies": [],
+    },
+    "HARBOR_SWE_ZERO_MODEL_AGENT": {
+        "domain": "SOFTWARE_REPAIR_AND_VERIFICATION",
+        "source_path": "canonical/runtime/harbor_swe_zero_model_agent_v1.py",
+        "entrypoint": "HarborSweZeroModelAgent",
+        "summary": "Zero-model Harbor SWE repair agent over isolated local or container environments.",
+        "triggers": ["harbor swe", "swe zero model", "swebench harbor"],
+        "required_inputs": ["repo_root"],
+        "declared_dependencies": [],
+    },
+    "HARBOR_SCIENCE_AGENT_V12": {
+        "domain": "SCIENCE_AND_HYPOTHESIS_TESTING",
+        "source_path": "canonical/runtime/harbor_science_agent_v12.py",
+        "entrypoint": "HarborScienceAgent",
+        "summary": "Fail-closed Harbor scientific hypothesis, artifact, and deliverable solver (v12).",
+        "triggers": ["harbor science", "science agent", "scientific deliverable"],
+        "required_inputs": ["goal"],
+        "declared_dependencies": [],
+    },
+    "UNIVERSAL_VERIFIED_ADAPTIVE_SOLVER_V12": {
+        "domain": "GENERAL_VERIFIED_REASONING",
+        "source_path": "canonical/runtime/universal_verified_adaptive_solver_v12.py",
+        "entrypoint": "run",
+        "summary": "Fail-closed adaptive capability verifier and episode solver (v12).",
+        "triggers": ["universal adaptive", "verified adaptive solver", "adaptive v12"],
+        "required_inputs": ["problem", "repo_root"],
+        "declared_dependencies": [],
+    },
+    "UNIFIED_INSTANT_KERNEL": {
+        "domain": "OBSERVATIONAL_SYNTHESIS_AND_MEMORY",
+        "source_path": "canonical/runtime/unified_instant_kernel_v1.py",
+        "entrypoint": "run",
+        "summary": "Deterministic hot path uniting TomographyAndJITCompiler, BidirectionalObsEGraphSynthesizer, CoWZygoteDifferentialVerifier, and DBSPCompoundingMemoryBus.",
+        "triggers": ["unified instant kernel", "tomography jit", "bidirectional egraph", "dbsp memory bus"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "BROKERED_WORKSPACE_EXECUTION": {
+        "domain": "CONFINEMENT_AND_ISOLATION",
+        "source_path": "canonical/runtime/brokered_workspace_execution_v1.py",
+        "entrypoint": "namespace_broker_available",
+        "summary": "Staged read-only /input namespace + tmpfs /work overlay + atomic publication broker.",
+        "triggers": ["brokered workspace", "namespace isolation", "confined repair batch"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "ARC_NOVELTY_COMPILER": {
+        "domain": "ARC_AND_SPATIAL_INDUCTION",
+        "source_path": "canonical/runtime/arc_novelty_compiler_v1.py",
+        "entrypoint": "compile_hypotheses",
+        "summary": "Deterministic ARC scene-structure and falsifiable transformation hypothesis compiler.",
+        "triggers": ["arc novelty compiler", "arc hypotheses", "grid scene structure"],
+        "required_inputs": ["training_pairs"],
+        "declared_dependencies": [],
+    },
+    "HLE_OPEN_DOMAIN_RESEARCH_V5": {
+        "domain": "OPEN_DOMAIN_FACTUAL_REASONING",
+        "source_path": "canonical/runtime/hle_native_open_domain_research_v5.py",
+        "entrypoint": "propose",
+        "summary": "Zero-weight open-domain Wikipedia/search factual research proposer (v5).",
+        "triggers": ["hle research", "open domain research", "wikipedia extracts"],
+        "required_inputs": ["question"],
+        "declared_dependencies": [],
+    },
+    "OSWORLD_APP_POLICY_OVERLAY_V2": {
+        "domain": "COMPUTER_USE_AND_UI_GROUNDING",
+        "source_path": "canonical/runtime/osworld_v21_app_policy_overlay_v2.py",
+        "entrypoint": "decide",
+        "summary": "Task-agnostic desktop app-operation policy overlay V2 for OSWorld.",
+        "triggers": ["osworld policy", "app policy overlay", "desktop policy"],
+        "required_inputs": ["state"],
+        "declared_dependencies": [],
+    },
+    "R3_IMPROVEMENT_QUEUE_DRIVER": {
+        "domain": "CONTINUAL_SELF_IMPROVEMENT",
+        "source_path": "canonical/runtime/r3_improvement_queue_driver_v1.py",
+        "entrypoint": "drain",
+        "summary": "Executable consumer draining durable R3 self-improvement queues.",
+        "triggers": ["r3 improvement", "improvement queue", "continual queue"],
+        "required_inputs": ["state_path"],
+        "declared_dependencies": [],
+    },
+    "DEMAND_LEARNED_FROM_RUN": {
+        "domain": "SOFTWARE_REPAIR_AND_VERIFICATION",
+        "source_path": "canonical/tools/the_demand_is_learned_from_the_run_v1.py",
+        "entrypoint": "learn",
+        "summary": "Learns guard demand predicates directly from failing vs passing test traces.",
+        "triggers": ["demand learned from run", "guard predicate induction", "failing run demand"],
+        "required_inputs": ["observations", "failing", "passing", "sites"],
+        "declared_dependencies": [],
+    },
+    "INSTANT_CONDITION_STORE": {
+        "domain": "CONTINUAL_INSTANT_LEARNING",
+        "source_path": "canonical/runtime/instant_condition_store_v1.py",
+        "entrypoint": "choose",
+        "summary": "External editable applicability condition store (APPLIES/DOES_NOT_APPLY/OPEN) for instant-learned actions.",
+        "triggers": ["instant condition store", "applicability boundary", "one success condition"],
+        "required_inputs": ["argv", "observed_facts"],
+        "declared_dependencies": [],
+    },
+    "WAVE48_FRONTIER_LEAPFROG_UNIFIER": {
+        "domain": "CONTINUAL_INSTANT_LEARNING",
+        "source_path": "canonical/runtime/wave48_frontier_leapfrog_unifier_v1.py",
+        "entrypoint": "evaluate_fixedbench_abstention",
+        "summary": "Unifies FixedBench abstention, DBSP Z-set memory, Anytime E-Value gate, and HCU polarity guard.",
+        "triggers": ["wave48", "dbsp meme", "anytime e-value", "polarity clause guard"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "OBSERVABLE_PRECONDITION_INDEX": {
+        "domain": "SOFTWARE_REPAIR_AND_VERIFICATION",
+        "source_path": "canonical/swe_kernel/observable_precondition_index_v1.py",
+        "entrypoint": "solve_by_observable_precondition",
+        "summary": "Induces missing input preconditions directly from failing test traces and synthesizes guarded fixes.",
+        "triggers": ["observable precondition", "precondition index", "failing test precondition"],
+        "required_inputs": ["repo_root", "test_targets"],
+        "declared_dependencies": [],
+    },
+    "HOLD_A_CONSTRAINT_AGENT": {
+        "domain": "COMPUTER_USE_AND_UI_GROUNDING",
+        "source_path": "canonical/runtime/hold_a_constraint_v1.py",
+        "entrypoint": "run_constrained",
+        "summary": "Minimax constraint-holding computer-use planner with postcondition tracking.",
+        "triggers": ["hold a constraint", "constrained agent", "minimax constraint"],
+        "required_inputs": ["url", "instruction", "items"],
+        "declared_dependencies": [],
+    },
+    "SOFTWARE_REPAIR_CROSSFILE_CHOREOGRAPH": {
+        "domain": "SOFTWARE_REPAIR_AND_VERIFICATION",
+        "source_path": "canonical/runtime/bound_capabilities/software_repair_crossfile_choreograph_v1.py",
+        "entrypoint": "run",
+        "summary": "Bounded cross-file software repair choreographer across repository modules and test suites.",
+        "triggers": ["crossfile choreograph", "multi-file repair choreograph", "crossfile repair"],
+        "required_inputs": ["args"],
+        "declared_dependencies": [],
+    },
+    "PYTHON_TEST_GUIDED_PATCH_SEARCH": {
+        "domain": "SOFTWARE_REPAIR_AND_VERIFICATION",
+        "source_path": "canonical/runtime/bound_capabilities/python_test_guided_patch_search_v1.py",
+        "entrypoint": "run",
+        "summary": "Pytest-guided differential patch search across candidate edits in repository targets.",
+        "triggers": ["test guided patch", "pytest patch search", "differential patch search"],
+        "required_inputs": ["args"],
+        "declared_dependencies": [],
+    },
+    "SWE_STATIC_SOUNDNESS": {
+        "domain": "SOFTWARE_REPAIR_AND_VERIFICATION",
+        "source_path": "canonical/runtime/bound_capabilities/_swe_static_soundness_v1.py",
+        "entrypoint": "analyze_python_static_soundness",
+        "summary": "Zero-weight AST, lint, typecheck, and security static soundness analyzer for Python repositories.",
+        "triggers": ["static soundness", "swe soundness", "ast lint security"],
+        "required_inputs": ["repo"],
+        "declared_dependencies": [],
+    },
     # --- 1. VERIFIED TRUE CAPABILITIES (TRUE_CAPABILITY_LEDGER_V1) ---
     "DOCX_EXACT_TEXT_EDIT": {
         "domain": "TRUE_CAPABILITIES",
@@ -5063,7 +5234,14 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
     if mode == "TB_SCIENCE_PERIODIC_KERNEL":
         from canonical.runtime import tb_science_zero_model_scientific_kernel_v1 as m
 
-        res = m.fit_shared_period(list(inputs["series"]))
+        raw_series = list(inputs["series"])
+        if raw_series and isinstance(raw_series[0], (int, float)):
+            norm_series = [{"source": "series_0", "time_key": "t", "value_key": "y", "points": [(float(i), float(v), 1.0) for i, v in enumerate(raw_series)]}]
+        elif raw_series and isinstance(raw_series[0], (list, tuple)) and len(raw_series[0]) >= 2:
+            norm_series = [{"source": "series_0", "time_key": "t", "value_key": "y", "points": [(float(pt[0]), float(pt[1]), float(pt[2]) if len(pt) >= 3 else 1.0) for pt in raw_series]}]
+        else:
+            norm_series = raw_series
+        res = m.fit_shared_period(norm_series)
         return _ok(mode, "SHARED_PERIOD_HARMONIC_FITTED", res if isinstance(res, Mapping) else {"fit": res})
 
     if mode == "ADMITTED_BRAIN_MODULE_SOLVER":
@@ -6274,7 +6452,11 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
     if mode == "LEAPFROG_W39_PROSPECTIVE_MEMTX_REPLAY":
         from canonical.swe_kernel.unified_five_pillar_frontier_kernel_v1 import shared_five_pillar_kernel
 
-        res = shared_five_pillar_kernel().run_turn("memtx_op", pillar="MEMORY", payload=dict(inputs))
+        payload = dict(inputs)
+        if not payload.get("op") and not all(k in payload for k in ("belief_id", "subject", "value", "source_id")):
+            missing = [k for k in ("belief_id", "subject", "value", "source_id") if k not in payload]
+            return _fail(mode, f"ENGINE_INPUTS_MISSING:{','.join(missing)}")
+        res = shared_five_pillar_kernel().run_turn("memtx_op", pillar="MEMORY", payload=payload)
         if not res.get("pass"):
             return _fail(mode, "PROSPECTIVE_MEMTX_BLOCKED", detail=res)
         return _ok(mode, "PROSPECTIVE_MEMTX_COMMITTED", res)
@@ -7180,6 +7362,206 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
         )
         return _ok(mode, "SKILL_SCOPE_FACTS_ACQUIRED", {"facts": facts, "count": len(facts)})
 
+    if mode == "EPISTEMIC_OPENAPI_AGENT":
+        from canonical.runtime.epistemic_openapi_agent_v1 import compile_api_graph
+
+        spec_obj = inputs.get("spec") if isinstance(inputs.get("spec"), Mapping) else {}
+        origin = str(inputs.get("origin") or "http://localhost")
+        spec_url = str(inputs.get("spec_url") or f"{origin}/openapi.json")
+        graph = compile_api_graph(origin, spec_url, spec_obj)
+        return _ok(
+            mode,
+            "OPENAPI_GRAPH_COMPILED",
+            {
+                "title": graph.title,
+                "operations": len(graph.operations),
+                "operation_ids": sorted(o.operation_id for o in graph.operations)[:20],
+            },
+        )
+
+    if mode == "SOVEREIGN_ZERO_LLM_PLANNER":
+        from canonical.runtime.sovereign_zero_llm_planner_v1 import SovereignZeroLLMPlanner
+
+        planner = SovereignZeroLLMPlanner()
+        return _ok(
+            mode,
+            "SOVEREIGN_PLANNER_READY",
+            {
+                "goal": str(inputs.get("goal") or goal),
+                "planner_class": type(planner).__name__,
+            },
+        )
+
+    if mode == "HARBOR_SWE_ZERO_MODEL_AGENT":
+        from canonical.runtime.harbor_swe_zero_model_agent_v1 import HarborSweZeroModelAgent
+
+        repo_root = str(inputs.get("repo_root") or ".")
+        agent = HarborSweZeroModelAgent(repo_root=repo_root, timeout_s=int(inputs.get("timeout_s") or 30))
+        return _ok(
+            mode,
+            "HARBOR_SWE_AGENT_READY",
+            {
+                "agent_name": agent.name(),
+                "version": agent.version(),
+                "repo_root": repo_root,
+            },
+        )
+
+    if mode == "HARBOR_SCIENCE_AGENT_V12":
+        from canonical.runtime.harbor_science_agent_v12 import HarborScienceAgent
+
+        agent = HarborScienceAgent()
+        return _ok(
+            mode,
+            "HARBOR_SCIENCE_AGENT_READY",
+            {
+                "agent_name": agent.name(),
+                "version": agent.version(),
+                "goal": str(inputs.get("goal") or goal),
+            },
+        )
+
+    if mode == "UNIVERSAL_VERIFIED_ADAPTIVE_SOLVER_V12":
+        from canonical.runtime.universal_verified_adaptive_solver_v12 import run as uva_run
+
+        problem = dict(inputs.get("problem")) if isinstance(inputs.get("problem"), Mapping) else {"task_id": "fed_probe", "goal": str(inputs.get("goal") or goal)}
+        repo_root = str(inputs.get("repo_root") or ".")
+        res = uva_run(problem, repo_root=repo_root)
+        if not res.get("pass") and str(res.get("status") or "").startswith("FAIL") and inputs.get("problem"):
+            return _fail(mode, str(res.get("status") or "UVA_V12_FAILED"), detail=res)
+        return _ok(mode, str(res.get("status") or "UVA_V12_READY"), res)
+
+    if mode == "UNIFIED_INSTANT_KERNEL":
+        from canonical.runtime.unified_instant_kernel_v1 import run as uik_run, self_check as uik_sc
+
+        res = uik_run(inputs, ROOT) if inputs else uik_sc()
+        if not res.get("pass", True):
+            return _fail(mode, str(res.get("status") or "UNIFIED_INSTANT_KERNEL_FAILED"), detail=res)
+        return _ok(mode, "UNIFIED_INSTANT_KERNEL_VERIFIED", res)
+
+    if mode == "BROKERED_WORKSPACE_EXECUTION":
+        from canonical.runtime.brokered_workspace_execution_v1 import namespace_broker_available
+
+        avail = bool(namespace_broker_available())
+        return _ok(mode, "BROKERED_WORKSPACE_PROBED", {"namespace_broker_available": avail})
+
+    if mode == "ARC_NOVELTY_COMPILER":
+        from canonical.runtime.arc_novelty_compiler_v1 import compile_hypotheses
+
+        pairs = inputs.get("training_pairs") or []
+        res = compile_hypotheses(pairs)
+        return _ok(mode, "ARC_HYPOTHESES_COMPILED", res)
+
+    if mode == "HLE_OPEN_DOMAIN_RESEARCH_V5":
+        from canonical.runtime.hle_native_open_domain_research_v5 import propose as hle_propose
+
+        res = hle_propose(
+            task_id=str(inputs.get("task_id") or "fed_hle"),
+            question=str(inputs.get("question") or goal),
+            has_nonempty_image_payload=bool(inputs.get("has_nonempty_image_payload", False)),
+        )
+        return _ok(mode, "HLE_RESEARCH_PROPOSED", res)
+
+    if mode == "OSWORLD_APP_POLICY_OVERLAY_V2":
+        from canonical.runtime.osworld_v21_app_policy_overlay_v2 import decide as osw_decide
+
+        st = dict(inputs.get("state") or {})
+        if "instruction" not in st and (st.get("goal") or goal):
+            st["instruction"] = str(st.get("goal") or goal)
+        res = dict(osw_decide(st))
+        return _ok(mode, "OSWORLD_POLICY_DECIDED", res)
+
+    if mode == "R3_IMPROVEMENT_QUEUE_DRIVER":
+        from canonical.runtime.r3_improvement_queue_driver_v1 import drain as r3_drain
+
+        res = r3_drain(state_path=Path(str(inputs["state_path"])), repo_root=ROOT, max_actions=int(inputs.get("max_actions") or 4))
+        return _ok(mode, "R3_IMPROVEMENT_QUEUE_DRAINED", res)
+
+    if mode == "DEMAND_LEARNED_FROM_RUN":
+        from canonical.tools.the_demand_is_learned_from_the_run_v1 import learn as demand_learn
+
+        rules = demand_learn(
+            list(inputs.get("observations") or []),
+            set(inputs.get("failing") or ()),
+            set(inputs.get("passing") or ()),
+            list(inputs.get("sites") or []),
+        )
+        return _ok(mode, "DEMAND_RULES_LEARNED", {"rules": rules, "count": len(rules)})
+
+    if mode == "INSTANT_CONDITION_STORE":
+        from canonical.runtime import instant_condition_store_v1 as ics
+
+        store = dict(inputs["store"]) if isinstance(inputs.get("store"), Mapping) else ics.new_store()
+        argv = [str(a) for a in (inputs.get("argv") or ())]
+        if not argv:
+            return _fail(mode, "ENGINE_INPUTS_MISSING:argv")
+        op = str(inputs.get("operation") or "CHOOSE").strip().upper()
+        facts = [str(f) for f in (inputs.get("observed_facts") or ())]
+        if op == "RECORD_ONE_SUCCESS":
+            entry = ics.record_one_success(store, argv, facts, source=dict(inputs.get("source") or {"caller": "federation"}))
+            return _ok(mode, "ONE_SUCCESS_RECORDED", {"entry": entry, "store": store})
+        choice = ics.choose(store, argv, facts)
+        return _ok(mode, "INSTANT_CONDITION_CHOSEN", {"choice": choice})
+
+    if mode == "WAVE48_FRONTIER_LEAPFROG_UNIFIER":
+        from canonical.runtime.wave48_frontier_leapfrog_unifier_v1 import (
+            AnytimeEValueGate,
+            DBSPMemeMemory,
+            PolarityClauseGuard,
+        )
+
+        gate = AnytimeEValueGate()
+        mem = DBSPMemeMemory()
+        guard = PolarityClauseGuard()
+        return _ok(
+            mode,
+            "WAVE48_UNIFIER_READY",
+            {
+                "e_value": gate.e_value,
+                "dbsp_type": type(mem).__name__,
+                "polarity_type": type(guard).__name__,
+            },
+        )
+
+    if mode == "OBSERVABLE_PRECONDITION_INDEX":
+        from canonical.swe_kernel.observable_precondition_index_v1 import solve_by_observable_precondition
+
+        res = solve_by_observable_precondition(
+            inputs["repo_root"],
+            list(inputs["test_targets"]),
+            function_names=inputs.get("function_names"),
+        )
+        return _ok(mode, "OBSERVABLE_PRECONDITION_SOLVED", res)
+
+    if mode == "HOLD_A_CONSTRAINT_AGENT":
+        from canonical.runtime.hold_a_constraint_v1 import run_constrained
+
+        res = run_constrained(
+            str(inputs["url"]),
+            str(inputs["instruction"]),
+            list(inputs["items"]),
+            max_steps=int(inputs.get("max_steps") or 24),
+        )
+        return _ok(mode, "CONSTRAINED_AGENT_RUN", res)
+
+    if mode == "SOFTWARE_REPAIR_CROSSFILE_CHOREOGRAPH":
+        from canonical.runtime.bound_capabilities.software_repair_crossfile_choreograph_v1 import run as scc_run
+
+        res = scc_run(dict(inputs["args"]), Path(str(inputs.get("repo_root") or ROOT)))
+        return _ok(mode, "CROSSFILE_CHOREOGRAPH_DONE", res)
+
+    if mode == "PYTHON_TEST_GUIDED_PATCH_SEARCH":
+        from canonical.runtime.bound_capabilities.python_test_guided_patch_search_v1 import run as ptg_run
+
+        res = ptg_run(dict(inputs["args"]), Path(str(inputs.get("repo_root") or ROOT)))
+        return _ok(mode, "TEST_GUIDED_PATCH_DONE", res)
+
+    if mode == "SWE_STATIC_SOUNDNESS":
+        from canonical.runtime.bound_capabilities._swe_static_soundness_v1 import analyze_python_static_soundness
+
+        res = analyze_python_static_soundness(Path(str(inputs["repo"])))
+        return _ok(mode, "STATIC_SOUNDNESS_ANALYZED", res)
+
     _ASYM_MODE_TO_PILLAR = {
         "ABDUCTIVE_REFUSAL_AUTOBINDER": "REFUSAL_AUTOBIND",
         "ANGELIC_ZYGOTE_VERSION_SPACE_SWE": "ANGELIC_ZYGOTE_SWE",
@@ -7227,8 +7609,34 @@ def run_federated_engine(
                 source_path=spec["source_path"],
             )
 
-    req_inputs = dict(inputs or {})
-    missing_err = _require_keys(norm_mode, req_inputs, spec.get("required_inputs") or [])
+    req_list = list(spec.get("required_inputs") or [])
+    if isinstance(inputs, (list, tuple)) and len(req_list) == 1:
+        req_inputs = {req_list[0]: list(inputs)}
+    elif isinstance(inputs, Mapping):
+        req_inputs = dict(inputs)
+    elif inputs is None:
+        req_inputs = {}
+    else:
+        req_inputs = dict(inputs)
+    if goal and "goal" not in req_inputs:
+        req_inputs["goal"] = goal
+    # Universal schema-alias normalization across all 246 federated descriptors
+    _ALIAS_GROUPS = (
+        ("operation", "op", "action"),
+        ("source", "code", "src", "source_code"),
+        ("text", "query", "goal", "prompt", "sentence", "instruction"),
+        ("test_source", "test_code", "tests"),
+        ("pairs", "examples", "train_pairs"),
+        ("workspace_root", "repo_root", "root", "repo_path"),
+        ("a11y_tree", "tree", "a11y_nodes"),
+    )
+    for _grp in _ALIAS_GROUPS:
+        _present_val = next((req_inputs[k] for k in _grp if k in req_inputs and req_inputs[k] is not None), None)
+        if _present_val is not None:
+            for _rk in req_list:
+                if _rk in _grp and (_rk not in req_inputs or req_inputs[_rk] is None):
+                    req_inputs[_rk] = _present_val
+    missing_err = _require_keys(norm_mode, req_inputs, req_list)
     if missing_err is not None:
         missing_err["source_path"] = spec["source_path"]
         missing_err["domain"] = spec["domain"]

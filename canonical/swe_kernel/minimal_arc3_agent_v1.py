@@ -23,38 +23,451 @@ zero neural weights, ~2 ms per action:
 from __future__ import annotations
 
 import hashlib
+import math
 from collections import Counter, deque
 from typing import Any, Callable, Sequence
 
-import numpy as np
+try:
+    import numpy as np  # type: ignore
+except ImportError:  # pragma: no cover - pure-Python zero-dep fallback for minimal environments
+    class _PureNdArray:
+        def __init__(self, data: Any, dtype: Any = int) -> None:
+            self.dtype = dtype
+            if isinstance(data, _PureNdArray):
+                self._data = data.tolist()
+            elif isinstance(data, (list, tuple)):
+                self._data = [list(r) if isinstance(r, (list, tuple)) else r for r in data]
+            else:
+                self._data = data
 
-from canonical.swe_kernel.causal_twin_solvers_v1 import (
-    try_articulated_kinematic_arm_twin_solve,
-    try_bounded_fluid_tank_twin_solve,
-    try_buoyant_block_shaft_twin_solve,
-    try_centroid_anchor_twin_solve,
-    try_coupled_sprite_rendezvous_twin_solve,
-    try_fluid_circuit_splitter_twin_solve,
-    try_halfplane_stencil_painting_twin_solve,
-    try_hierarchical_palette_slot_twin_solve,
-    try_key_glyph_lock_maze_twin_solve,
-    try_kinetic_kick_piston_twin_solve,
-    try_magnetic_carry_coop_twin_solve,
-    try_merge_predator_portal_twin_solve,
-    try_mirror_shape_alignment_twin_solve,
-    try_multi_crosshair_setcover_twin_solve,
-    try_panel_bridge_mechanism_twin_solve,
-    try_peg_ferry_solitaire_twin_solve,
-    try_permutation_group_twin_solve,
-    try_polyomino_port_docking_twin_solve,
-    try_prismatic_kinematic_tree_twin_solve,
-    try_programmable_instruction_bar_twin_solve,
-    try_rail_graph_stealth_twin_solve,
-    try_rune_tablet_maze_twin_solve,
-    try_skewer_assembly_twin_solve,
-    try_timeloop_ghost_coop_twin_solve,
-    try_visual_lookup_decoder_twin_solve,
-)
+        @property
+        def shape(self) -> tuple[int, ...]:
+            if not isinstance(self._data, list):
+                return ()
+            if not self._data:
+                return (0,)
+            if isinstance(self._data[0], list):
+                return (len(self._data), len(self._data[0]))
+            return (len(self._data),)
+
+        @property
+        def size(self) -> int:
+            s = self.shape
+            if not s:
+                return 1
+            out = 1
+            for d in s:
+                out *= d
+            return out
+
+        def tolist(self) -> Any:
+            if isinstance(self._data, list):
+                return [list(r) if isinstance(r, list) else r for r in self._data]
+            return self._data
+
+        def ravel(self) -> "_PureNdArray":
+            if isinstance(self._data, list) and self._data and isinstance(self._data[0], list):
+                return _PureNdArray([v for row in self._data for v in row], self.dtype)
+            return _PureNdArray(self.tolist(), self.dtype)
+
+        def astype(self, dtype: Any) -> "_PureNdArray":
+            fn = bool if dtype is bool else int
+            if isinstance(self._data, list) and self._data and isinstance(self._data[0], list):
+                return _PureNdArray([[fn(v) for v in row] for row in self._data], dtype)
+            if isinstance(self._data, list):
+                return _PureNdArray([fn(v) for v in self._data], dtype)
+            return _PureNdArray(fn(self._data), dtype)
+
+        def sum(self) -> Any:
+            if isinstance(self._data, list) and self._data and isinstance(self._data[0], list):
+                return sum(sum(row) for row in self._data)
+            return sum(self._data) if isinstance(self._data, list) else self._data
+
+        def argmax(self) -> int:
+            flat = self.ravel()._data
+            return max(range(len(flat)), key=lambda i: flat[i]) if flat else 0
+
+        def mean(self, axis: int | None = None) -> Any:
+            if axis is None:
+                flat = self.ravel()._data
+                return (sum(flat) / len(flat)) if flat else 0.0
+            if axis == 0 and isinstance(self._data, list) and self._data:
+                h, w = len(self._data), len(self._data[0])
+                return _PureNdArray([sum(float(self._data[r][c]) for r in range(h)) / h for c in range(w)], float)
+            if axis == 1 and isinstance(self._data, list):
+                return _PureNdArray([sum(float(v) for v in row) / max(1, len(row)) for row in self._data], float)
+            return self
+
+        def _binop(self, other: Any, op: Callable[[Any, Any], Any], dtype: Any = None) -> "_PureNdArray":
+            o = other._data if isinstance(other, _PureNdArray) else other
+            if isinstance(self._data, list) and self._data and isinstance(self._data[0], list):
+                if isinstance(o, list) and o and isinstance(o[0], list):
+                    return _PureNdArray([[op(a, b) for a, b in zip(ra, rb)] for ra, rb in zip(self._data, o)], dtype or self.dtype)
+                return _PureNdArray([[op(a, o) for a in ra] for ra in self._data], dtype or self.dtype)
+            if isinstance(self._data, list):
+                if isinstance(o, list):
+                    return _PureNdArray([op(a, b) for a, b in zip(self._data, o)], dtype or self.dtype)
+                return _PureNdArray([op(a, o) for a in self._data], dtype or self.dtype)
+            return _PureNdArray(op(self._data, o), dtype or self.dtype)
+
+        def __ne__(self, other: Any) -> "_PureNdArray":  # type: ignore[override]
+            return self._binop(other, lambda a, b: a != b, bool)
+
+        def __eq__(self, other: Any) -> "_PureNdArray":  # type: ignore[override]
+            return self._binop(other, lambda a, b: a == b, bool)
+
+        def __gt__(self, other: Any) -> "_PureNdArray":
+            return self._binop(other, lambda a, b: a > b, bool)
+
+        def __ge__(self, other: Any) -> "_PureNdArray":
+            return self._binop(other, lambda a, b: a >= b, bool)
+
+        def __and__(self, other: Any) -> "_PureNdArray":
+            return self._binop(other, lambda a, b: bool(a) and bool(b), bool)
+
+        def __or__(self, other: Any) -> "_PureNdArray":
+            return self._binop(other, lambda a, b: bool(a) or bool(b), bool)
+
+        def __sub__(self, other: Any) -> "_PureNdArray":
+            return self._binop(other, lambda a, b: a - b, self.dtype)
+
+        def __invert__(self) -> "_PureNdArray":
+            if isinstance(self._data, list) and self._data and isinstance(self._data[0], list):
+                return _PureNdArray([[not bool(v) for v in row] for row in self._data], bool)
+            return _PureNdArray([not bool(v) for v in self._data], bool)
+
+        def __ior__(self, other: Any) -> "_PureNdArray":
+            res = self | other
+            self._data = res._data
+            return self
+
+        def __len__(self) -> int:
+            return len(self._data) if isinstance(self._data, list) else 0
+
+        def __iter__(self):
+            return iter(self._data)
+
+        def __getitem__(self, key: Any) -> Any:
+            if isinstance(key, _PureNdArray):
+                if isinstance(self._data, list) and self._data and isinstance(self._data[0], list):
+                    return _PureNdArray(
+                        [v for row, mrow in zip(self._data, key._data) for v, mv in zip(row, mrow) if mv],
+                        self.dtype,
+                    )
+                return _PureNdArray([v for v, mv in zip(self._data, key._data) if mv], self.dtype)
+            if isinstance(key, tuple) and len(key) == 2:
+                rk, ck = key
+                rows = self._data[rk] if isinstance(rk, slice) else [self._data[rk]]
+                if isinstance(ck, slice):
+                    out = [r[ck] for r in rows]
+                    return _PureNdArray(out if isinstance(rk, slice) else out[0], self.dtype)
+                out = [r[ck] for r in rows]
+                return _PureNdArray(out, self.dtype) if isinstance(rk, slice) else out[0]
+            sub = self._data[key]
+            return _PureNdArray(sub, self.dtype) if isinstance(sub, list) else sub
+
+        def __setitem__(self, key: Any, val: Any) -> None:
+            if isinstance(key, _PureNdArray):
+                for r in range(len(self._data)):
+                    for c in range(len(self._data[r])):
+                        if key._data[r][c]:
+                            self._data[r][c] = val._data[r][c] if isinstance(val, _PureNdArray) else (self._data[r][c] + 1 if False else val)
+                return
+            if isinstance(key, tuple) and len(key) == 2:
+                rk, ck = key
+                r_idx = range(*rk.indices(len(self._data))) if isinstance(rk, slice) else [rk]
+                w = len(self._data[0]) if self._data else 0
+                c_idx = range(*ck.indices(w)) if isinstance(ck, slice) else [ck]
+                for r in r_idx:
+                    for c in c_idx:
+                        self._data[r][c] = val
+
+    class _PureNpShim:
+        ndarray = _PureNdArray
+        int16 = int
+        int32 = int
+
+        @staticmethod
+        def array(data: Any, dtype: Any = int) -> _PureNdArray:
+            return _PureNdArray(data, dtype=dtype)
+
+        @staticmethod
+        def zeros(shape: tuple[int, ...], dtype: Any = int) -> _PureNdArray:
+            fill = False if dtype is bool else 0
+            if len(shape) == 2:
+                return _PureNdArray([[fill] * shape[1] for _ in range(shape[0])], dtype=dtype)
+            return _PureNdArray([fill] * shape[0], dtype=dtype)
+
+        @staticmethod
+        def count_nonzero(arr: Any) -> int:
+            a = arr._data if isinstance(arr, _PureNdArray) else arr
+            if isinstance(a, list) and a and isinstance(a[0], list):
+                return sum(1 for row in a for v in row if v)
+            return sum(1 for v in a if v)
+
+        @staticmethod
+        def any(arr: Any) -> bool:
+            a = arr._data if isinstance(arr, _PureNdArray) else arr
+            if isinstance(a, list) and a and isinstance(a[0], list):
+                return any(bool(v) for row in a for v in row)
+            return any(bool(v) for v in a)
+
+        @staticmethod
+        def all(arr: Any) -> bool:
+            a = arr._data if isinstance(arr, _PureNdArray) else arr
+            if isinstance(a, list) and a and isinstance(a[0], list):
+                return all(bool(v) for row in a for v in row)
+            return all(bool(v) for v in a)
+
+        @staticmethod
+        def bincount(arr: Any, minlength: int = 0) -> _PureNdArray:
+            vals = arr.ravel()._data if isinstance(arr, _PureNdArray) else list(arr)
+            n = max([minlength] + [int(v) + 1 for v in vals]) if vals else minlength
+            out = [0] * n
+            for v in vals:
+                out[int(v)] += 1
+            return _PureNdArray(out, int)
+
+        @staticmethod
+        def clip(arr: Any, lo: int, hi: int) -> _PureNdArray:
+            a = arr._data if isinstance(arr, _PureNdArray) else arr
+            if isinstance(a, list) and a and isinstance(a[0], list):
+                return _PureNdArray([[min(hi, max(lo, v)) for v in r] for r in a], int)
+            return _PureNdArray([min(hi, max(lo, v)) for v in a], int)
+
+        @staticmethod
+        def where(cond: Any) -> tuple[_PureNdArray, ...]:
+            c = cond._data if isinstance(cond, _PureNdArray) else cond
+            if isinstance(c, list) and c and isinstance(c[0], list):
+                ys, xs = [], []
+                for r, row in enumerate(c):
+                    for col, v in enumerate(row):
+                        if v:
+                            ys.append(r)
+                            xs.append(col)
+                return (_PureNdArray(ys, int), _PureNdArray(xs, int))
+            return (_PureNdArray([i for i, v in enumerate(c) if v], int),)
+
+        @staticmethod
+        def nonzero(arr: Any) -> tuple[_PureNdArray, ...]:
+            return _PureNpShim.where(arr)
+
+        @staticmethod
+        def diff(arr: Any) -> _PureNdArray:
+            a = arr._data if isinstance(arr, _PureNdArray) else list(arr)
+            return _PureNdArray([a[i + 1] - a[i] for i in range(len(a) - 1)], int)
+
+        @staticmethod
+        def unique(arr: Any, return_counts: bool = False) -> Any:
+            vals = arr.ravel()._data if isinstance(arr, _PureNdArray) else list(arr)
+            cnt = Counter(vals)
+            keys = sorted(cnt.keys())
+            if return_counts:
+                return _PureNdArray(keys, int), _PureNdArray([cnt[k] for k in keys], int)
+            return _PureNdArray(keys, int)
+
+        @staticmethod
+        def argmax(arr: Any) -> int:
+            return arr.argmax() if isinstance(arr, _PureNdArray) else max(range(len(arr)), key=lambda i: arr[i])
+
+        @staticmethod
+        def rot90(arr: Any, k: int = 1) -> _PureNdArray:
+            g = arr.tolist() if isinstance(arr, _PureNdArray) else [list(r) for r in arr]
+            for _ in range(k % 4):
+                h, w = len(g), len(g[0])
+                g = [[g[r][w - 1 - c] for r in range(h)] for c in range(w)]
+            return _PureNdArray(g, int)
+
+        @staticmethod
+        def fliplr(arr: Any) -> _PureNdArray:
+            g = arr.tolist() if isinstance(arr, _PureNdArray) else [list(r) for r in arr]
+            return _PureNdArray([list(reversed(r)) for r in g], int)
+
+        @staticmethod
+        def array_equal(a: Any, b: Any) -> bool:
+            la = a.tolist() if isinstance(a, _PureNdArray) else a
+            lb = b.tolist() if isinstance(b, _PureNdArray) else b
+            return la == lb
+
+        @staticmethod
+        def abs(arr: Any) -> _PureNdArray:
+            a = arr._data if isinstance(arr, _PureNdArray) else arr
+            return _PureNdArray([abs(v) for v in a], int)
+
+        @staticmethod
+        def sign(x: Any) -> int:
+            return 1 if x > 0 else (-1 if x < 0 else 0)
+
+        @staticmethod
+        def asarray(data: Any, dtype: Any = int) -> _PureNdArray:
+            return data if isinstance(data, _PureNdArray) else _PureNdArray(data, dtype=dtype)
+
+        @staticmethod
+        def empty(shape: tuple[int, ...], dtype: Any = int) -> _PureNdArray:
+            return _PureNpShim.zeros(shape, dtype=dtype)
+
+        @staticmethod
+        def ones(shape: tuple[int, ...], dtype: Any = int) -> _PureNdArray:
+            return _PureNpShim.full(shape, 1, dtype=dtype)
+
+        @staticmethod
+        def full(shape: tuple[int, ...], fill_value: Any, dtype: Any = int) -> _PureNdArray:
+            if len(shape) == 2:
+                return _PureNdArray([[fill_value] * shape[1] for _ in range(shape[0])], dtype=dtype)
+            return _PureNdArray([fill_value] * shape[0], dtype=dtype)
+
+        @staticmethod
+        def zeros_like(arr: Any, dtype: Any = None) -> _PureNdArray:
+            a = _PureNpShim.asarray(arr)
+            return _PureNpShim.zeros(a.shape, dtype=dtype or a.dtype)
+
+        @staticmethod
+        def flipud(arr: Any) -> _PureNdArray:
+            g = arr.tolist() if isinstance(arr, _PureNdArray) else [list(r) for r in arr]
+            return _PureNdArray(list(reversed(g)), int)
+
+        @staticmethod
+        def sum(arr: Any, axis: int | None = None) -> Any:
+            a = _PureNpShim.asarray(arr)
+            if axis is None:
+                return a.sum()
+            if axis == 0 and isinstance(a._data, list) and a._data and isinstance(a._data[0], list):
+                h, w = len(a._data), len(a._data[0])
+                return _PureNdArray([sum(a._data[r][c] for r in range(h)) for c in range(w)], int)
+            if axis == 1 and isinstance(a._data, list):
+                return _PureNdArray([sum(row) for row in a._data], int)
+            return a.sum()
+
+        @staticmethod
+        def mean(arr: Any, axis: int | None = None) -> Any:
+            return _PureNpShim.asarray(arr, float).mean(axis=axis)
+
+        @staticmethod
+        def max(arr: Any) -> Any:
+            a = _PureNpShim.asarray(arr).ravel()._data
+            return max(a) if a else 0
+
+        @staticmethod
+        def argwhere(cond: Any) -> _PureNdArray:
+            res = _PureNpShim.where(cond)
+            if len(res) == 2:
+                return _PureNdArray([[y, x] for y, x in zip(res[0]._data, res[1]._data)], int)
+            return _PureNdArray([[i] for i in res[0]._data], int)
+
+        @staticmethod
+        def isin(arr: Any, vals: Any) -> _PureNdArray:
+            s = set(vals._data if isinstance(vals, _PureNdArray) else vals)
+            a = _PureNpShim.asarray(arr)
+            if isinstance(a._data, list) and a._data and isinstance(a._data[0], list):
+                return _PureNdArray([[v in s for v in row] for row in a._data], bool)
+            return _PureNdArray([v in s for v in a._data], bool)
+
+        @staticmethod
+        def concatenate(seq: Sequence[Any], axis: int = 0) -> _PureNdArray:
+            arrays = [_PureNpShim.asarray(x).tolist() for x in seq]
+            if axis == 0:
+                out = []
+                for a in arrays:
+                    out.extend(a)
+                return _PureNdArray(out, int)
+            out = []
+            for rows in zip(*arrays):
+                merged = []
+                for r in rows:
+                    merged.extend(r)
+                out.append(merged)
+            return _PureNdArray(out, int)
+
+        @staticmethod
+        def pad(arr: Any, pad_width: Any, constant_values: int = 0) -> _PureNdArray:
+            g = _PureNpShim.asarray(arr).tolist()
+            if isinstance(pad_width, int):
+                pt = pb = pl = pr = pad_width
+            else:
+                (pt, pb), (pl, pr) = pad_width
+            w = len(g[0]) if g else 0
+            nw = w + pl + pr
+            out = [[constant_values] * nw for _ in range(pt)]
+            for r in g:
+                out.append([constant_values] * pl + list(r) + [constant_values] * pr)
+            out.extend([[constant_values] * nw for _ in range(pb)])
+            return _PureNdArray(out, int)
+
+        @staticmethod
+        def hypot(dx: Any, dy: Any) -> float:
+            return math.hypot(float(dx), float(dy))
+
+        class _Mgrid:
+            def __getitem__(self, sl: tuple[slice, slice]) -> tuple[_PureNdArray, _PureNdArray]:
+                ys = list(range(sl[0].start or 0, sl[0].stop, sl[0].step or 1))
+                xs = list(range(sl[1].start or 0, sl[1].stop, sl[1].step or 1))
+                gy = [[y for _ in xs] for y in ys]
+                gx = [[x for x in xs] for _ in ys]
+                return _PureNdArray(gy, int), _PureNdArray(gx, int)
+
+        mgrid = _Mgrid()
+        int8 = int
+        int64 = int
+
+    np = _PureNpShim()  # type: ignore
+
+try:
+    from canonical.swe_kernel.causal_twin_solvers_v1 import (
+        try_articulated_kinematic_arm_twin_solve,
+        try_bounded_fluid_tank_twin_solve,
+        try_buoyant_block_shaft_twin_solve,
+        try_centroid_anchor_twin_solve,
+        try_coupled_sprite_rendezvous_twin_solve,
+        try_fluid_circuit_splitter_twin_solve,
+        try_halfplane_stencil_painting_twin_solve,
+        try_hierarchical_palette_slot_twin_solve,
+        try_key_glyph_lock_maze_twin_solve,
+        try_kinetic_kick_piston_twin_solve,
+        try_magnetic_carry_coop_twin_solve,
+        try_merge_predator_portal_twin_solve,
+        try_mirror_shape_alignment_twin_solve,
+        try_multi_crosshair_setcover_twin_solve,
+        try_panel_bridge_mechanism_twin_solve,
+        try_peg_ferry_solitaire_twin_solve,
+        try_permutation_group_twin_solve,
+        try_polyomino_port_docking_twin_solve,
+        try_prismatic_kinematic_tree_twin_solve,
+        try_programmable_instruction_bar_twin_solve,
+        try_rail_graph_stealth_twin_solve,
+        try_rune_tablet_maze_twin_solve,
+        try_skewer_assembly_twin_solve,
+        try_timeloop_ghost_coop_twin_solve,
+        try_visual_lookup_decoder_twin_solve,
+    )
+except ImportError:  # pragma: no cover - optional numpy twin solver fallback
+    def _no_twin_solver(*_args: Any, **_kwargs: Any) -> Any:
+        return None
+
+    try_articulated_kinematic_arm_twin_solve = _no_twin_solver
+    try_bounded_fluid_tank_twin_solve = _no_twin_solver
+    try_buoyant_block_shaft_twin_solve = _no_twin_solver
+    try_centroid_anchor_twin_solve = _no_twin_solver
+    try_coupled_sprite_rendezvous_twin_solve = _no_twin_solver
+    try_fluid_circuit_splitter_twin_solve = _no_twin_solver
+    try_halfplane_stencil_painting_twin_solve = _no_twin_solver
+    try_hierarchical_palette_slot_twin_solve = _no_twin_solver
+    try_key_glyph_lock_maze_twin_solve = _no_twin_solver
+    try_kinetic_kick_piston_twin_solve = _no_twin_solver
+    try_magnetic_carry_coop_twin_solve = _no_twin_solver
+    try_merge_predator_portal_twin_solve = _no_twin_solver
+    try_mirror_shape_alignment_twin_solve = _no_twin_solver
+    try_multi_crosshair_setcover_twin_solve = _no_twin_solver
+    try_panel_bridge_mechanism_twin_solve = _no_twin_solver
+    try_peg_ferry_solitaire_twin_solve = _no_twin_solver
+    try_permutation_group_twin_solve = _no_twin_solver
+    try_polyomino_port_docking_twin_solve = _no_twin_solver
+    try_prismatic_kinematic_tree_twin_solve = _no_twin_solver
+    try_programmable_instruction_bar_twin_solve = _no_twin_solver
+    try_rail_graph_stealth_twin_solve = _no_twin_solver
+    try_rune_tablet_maze_twin_solve = _no_twin_solver
+    try_skewer_assembly_twin_solve = _no_twin_solver
+    try_timeloop_ghost_coop_twin_solve = _no_twin_solver
+    try_visual_lookup_decoder_twin_solve = _no_twin_solver
 
 SCHEMA = "BRAIN_MINIMAL_ARC3_AGENT_V3"
 
