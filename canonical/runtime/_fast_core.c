@@ -199,3 +199,178 @@ int32_t frame_motion_delta(
     }
     return count;
 }
+
+/* 4. 10k-bit Hyperdimensional Computing (XOR bind + popcount Hamming top-k) */
+static inline int32_t popcnt64(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+    return (int32_t)__builtin_popcountll(x);
+#else
+    int32_t c = 0;
+    while (x) { x &= (x - 1); c++; }
+    return c;
+#endif
+}
+
+void hdc_bind_words(const uint64_t *a, const uint64_t *b, int32_t n_words, uint64_t *out) {
+    if (!a || !b || !out || n_words <= 0) return;
+    for (int32_t i = 0; i < n_words; ++i) out[i] = a[i] ^ b[i];
+}
+
+int32_t hdc_batch_topk(
+    const uint64_t *query,
+    const uint64_t *corpus,
+    int32_t n_items,
+    int32_t n_words,
+    int32_t k,
+    int32_t *out_idx,
+    int32_t *out_dist
+) {
+    if (!query || !corpus || !out_idx || !out_dist || n_items <= 0 || n_words <= 0 || k <= 0) return 0;
+    if (k > n_items) k = n_items;
+    for (int32_t j = 0; j < k; ++j) {
+        out_idx[j] = -1;
+        out_dist[j] = 0x7fffffff;
+    }
+    for (int32_t i = 0; i < n_items; ++i) {
+        const uint64_t *row = corpus + (size_t)i * (size_t)n_words;
+        int32_t d = 0;
+        for (int32_t w = 0; w < n_words; ++w) {
+            d += popcnt64(query[w] ^ row[w]);
+        }
+        if (d < out_dist[k - 1]) {
+            int32_t pos = k - 1;
+            while (pos > 0 && d < out_dist[pos - 1]) {
+                out_dist[pos] = out_dist[pos - 1];
+                out_idx[pos] = out_idx[pos - 1];
+                pos--;
+            }
+            out_dist[pos] = d;
+            out_idx[pos] = i;
+        }
+    }
+    return k;
+}
+
+/* 5. Flat C11 Union-Find + E-Graph Congruence Closure */
+static inline int32_t uf_find_raw(int32_t *parent, int32_t x) {
+    while (parent[x] != x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    return x;
+}
+
+static inline int32_t uf_union_raw(int32_t *parent, int32_t a, int32_t b) {
+    int32_t ra = uf_find_raw(parent, a);
+    int32_t rb = uf_find_raw(parent, b);
+    if (ra == rb) return 0;
+    if (ra < rb) parent[rb] = ra;
+    else parent[ra] = rb;
+    return 1;
+}
+
+int32_t egraph_uf_batch_union(int32_t *parent, int32_t n_nodes, const int32_t *pairs_ab, int32_t n_pairs) {
+    if (!parent || !pairs_ab || n_nodes <= 0 || n_pairs <= 0) return 0;
+    int32_t merges = 0;
+    for (int32_t i = 0; i < n_pairs; ++i) {
+        int32_t a = pairs_ab[2 * i];
+        int32_t b = pairs_ab[2 * i + 1];
+        if (a >= 0 && a < n_nodes && b >= 0 && b < n_nodes) {
+            merges += uf_union_raw(parent, a, b);
+        }
+    }
+    for (int32_t i = 0; i < n_nodes; ++i) parent[i] = uf_find_raw(parent, i);
+    return merges;
+}
+
+int32_t egraph_congruence_closure(
+    int32_t *parent,
+    const int32_t *op,
+    const int32_t *arg0,
+    const int32_t *arg1,
+    int32_t n_enodes
+) {
+    if (!parent || !op || !arg0 || !arg1 || n_enodes <= 1) return 0;
+    /* Open-addressing hash table mapping (op, canon(arg0), canon(arg1)) -> rep_enode */
+    int32_t cap = 16;
+    while (cap < n_enodes * 2) cap <<= 1;
+    uint32_t mask = (uint32_t)(cap - 1);
+    uint64_t *keys = (uint64_t *)malloc((size_t)cap * sizeof(uint64_t));
+    int32_t *vals = (int32_t *)malloc((size_t)cap * sizeof(int32_t));
+    if (!keys || !vals) {
+        free(keys);
+        free(vals);
+        return -1;
+    }
+    int32_t total_merges = 0;
+    for (int32_t pass = 0; pass < 64; ++pass) {
+        for (int32_t j = 0; j < cap; ++j) vals[j] = -1;
+        int32_t pass_merges = 0;
+        for (int32_t i = 0; i < n_enodes; ++i) {
+            int32_t c0 = (arg0[i] >= 0 && arg0[i] < n_enodes) ? uf_find_raw(parent, arg0[i]) : arg0[i];
+            int32_t c1 = (arg1[i] >= 0 && arg1[i] < n_enodes) ? uf_find_raw(parent, arg1[i]) : arg1[i];
+            uint64_t k = mix64((uint64_t)(uint32_t)op[i]) ^
+                         mix64(((uint64_t)(uint32_t)c0 << 32) | (uint64_t)(uint32_t)c1);
+            if (k == 0) k = 1;
+            uint32_t slot = (uint32_t)k & mask;
+            while (vals[slot] != -1) {
+                int32_t prev = vals[slot];
+                if (keys[slot] == k) {
+                    int32_t p0 = (arg0[prev] >= 0 && arg0[prev] < n_enodes) ? uf_find_raw(parent, arg0[prev]) : arg0[prev];
+                    int32_t p1 = (arg1[prev] >= 0 && arg1[prev] < n_enodes) ? uf_find_raw(parent, arg1[prev]) : arg1[prev];
+                    if (op[prev] == op[i] && p0 == c0 && p1 == c1) {
+                        pass_merges += uf_union_raw(parent, prev, i);
+                        break;
+                    }
+                }
+                slot = (slot + 1) & mask;
+            }
+            if (vals[slot] == -1) {
+                keys[slot] = k;
+                vals[slot] = i;
+            }
+        }
+        total_merges += pass_merges;
+        if (pass_merges == 0) break;
+    }
+    for (int32_t i = 0; i < n_enodes; ++i) parent[i] = uf_find_raw(parent, i);
+    free(keys);
+    free(vals);
+    return total_merges;
+}
+
+/* 6. Fast ObsEquiv 64-bit hash deduplication */
+int32_t obsequiv_dedup_hashes(const uint64_t *hashes, int32_t n, int32_t *out_keep_idx) {
+    if (!hashes || !out_keep_idx || n <= 0) return 0;
+    int32_t cap = 16;
+    while (cap < n * 2) cap <<= 1;
+    uint32_t mask = (uint32_t)(cap - 1);
+    uint64_t *table = (uint64_t *)calloc((size_t)cap, sizeof(uint64_t));
+    uint8_t *used = (uint8_t *)calloc((size_t)cap, sizeof(uint8_t));
+    if (!table || !used) {
+        free(table);
+        free(used);
+        return -1;
+    }
+    int32_t kept = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        uint64_t h = hashes[i];
+        uint32_t slot = (uint32_t)mix64(h) & mask;
+        int dup = 0;
+        while (used[slot]) {
+            if (table[slot] == h) {
+                dup = 1;
+                break;
+            }
+            slot = (slot + 1) & mask;
+        }
+        if (!dup) {
+            used[slot] = 1;
+            table[slot] = h;
+            out_keep_idx[kept++] = i;
+        }
+    }
+    free(table);
+    free(used);
+    return kept;
+}

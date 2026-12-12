@@ -19074,6 +19074,126 @@ def _attach_final_unification_bridges() -> None:
 
         UnifiedZeroWeightCoreV1.solve_hle_or_stem = _solve_hle_or_stem
 
+    if not hasattr(UnifiedZeroWeightCoreV1, "c11_egraph_congruence"):
+        @staticmethod
+        def _c11_egraph_congruence(
+            enodes: Sequence[Tuple[int, int, int]],
+            unions: Sequence[Tuple[int, int]] = (),
+        ) -> Dict[str, Any]:
+            from canonical.runtime.fast_substrate_v1 import egraph_congruence_closure
+            return egraph_congruence_closure(enodes, unions)
+
+        UnifiedZeroWeightCoreV1.c11_egraph_congruence = _c11_egraph_congruence
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "c11_hdc_topk"):
+        @staticmethod
+        def _c11_hdc_topk(
+            query: Sequence[int],
+            corpus: Sequence[Sequence[int]],
+            k: int = 5,
+        ) -> List[Tuple[int, int]]:
+            from canonical.runtime.fast_substrate_v1 import hdc_batch_topk
+            return hdc_batch_topk(query, corpus, k=k)
+
+        UnifiedZeroWeightCoreV1.c11_hdc_topk = _c11_hdc_topk
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "c11_obsequiv_dedup"):
+        @staticmethod
+        def _c11_obsequiv_dedup(hashes: Sequence[int]) -> List[int]:
+            from canonical.runtime.fast_substrate_v1 import obsequiv_dedup_hashes
+            return obsequiv_dedup_hashes(hashes)
+
+        UnifiedZeroWeightCoreV1.c11_obsequiv_dedup = _c11_obsequiv_dedup
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "record_hyperskill_trajectory"):
+        def _record_hyperskill_trajectory(
+            self,
+            goal: str,
+            subtasks: Sequence[str],
+            skills_used: Sequence[str],
+            *,
+            success: bool,
+            efficiency: float = 1.0,
+            macro_ast: str = "",
+        ) -> Dict[str, Any]:
+            from canonical.runtime.fast_substrate_v1 import HyperSkillMemory
+            if not hasattr(self, "_hyperskill") or self._hyperskill is None:
+                self._hyperskill = HyperSkillMemory()
+            return self._hyperskill.record_trajectory(
+                goal, subtasks, skills_used, success=success, efficiency=efficiency, macro_ast=macro_ast
+            )
+
+        UnifiedZeroWeightCoreV1.record_hyperskill_trajectory = _record_hyperskill_trajectory
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "retrieve_hyperskills"):
+        def _retrieve_hyperskills(self, query: str, subtasks: Sequence[str] = (), top_k: int = 5) -> List[Dict[str, Any]]:
+            from canonical.runtime.fast_substrate_v1 import HyperSkillMemory
+            if not hasattr(self, "_hyperskill") or self._hyperskill is None:
+                self._hyperskill = HyperSkillMemory()
+            return self._hyperskill.retrieve(query, subtasks, top_k=top_k)
+
+        UnifiedZeroWeightCoreV1.retrieve_hyperskills = _retrieve_hyperskills
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "run_sleep_time_consolidation"):
+        def _run_sleep_time_consolidation(self, sources: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+            """Phase D: Offline sleep-time HyperSkill prune/merge + E-Stitch macro depth collapse."""
+            from canonical.runtime.fast_substrate_v1 import HyperSkillMemory
+            if not hasattr(self, "_hyperskill") or self._hyperskill is None:
+                self._hyperskill = HyperSkillMemory()
+            hs_res = self._hyperskill.maintain()
+            estitch_res: Dict[str, Any] = {"macros": 0}
+            if sources:
+                try:
+                    from canonical.runtime.unified_instant_kernel_v1 import _estitch_macro_candidates
+                    macros = _estitch_macro_candidates(sources)
+                    estitch_res = {"macros": len(macros), "top_macros": macros[:8]}
+                except Exception:
+                    pass
+            return {"status": "CONSOLIDATED", "hyperskill": hs_res, "estitch": estitch_res, "weights": 0}
+
+        UnifiedZeroWeightCoreV1.run_sleep_time_consolidation = _run_sleep_time_consolidation
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "osworld_coarse_to_fine_ground"):
+        @staticmethod
+        def _osworld_coarse_to_fine_ground(
+            instruction: str,
+            *,
+            a11y_tree: Any = None,
+            screenshot_bytes: bytes = b"",
+        ) -> Dict[str, Any]:
+            """Zero-weight Prune4Web A11y + C11 RGB foreground crop targeting."""
+            from canonical.runtime.osworld_v21_zero_model_policy_v1 import decode_png_to_rgb, parse_a11y_nodes
+            from canonical.runtime.fast_substrate_v1 import fast_segment_rgb_cc
+            nodes = parse_a11y_nodes(a11y_tree) if a11y_tree is not None else []
+            q_toks = {t.lower() for t in str(instruction).split() if len(t) >= 3}
+            ranked_nodes = []
+            for nd in nodes:
+                nt = {t.lower() for t in f"{nd.get('name','')} {nd.get('text','')} {nd.get('role','')}".split()}
+                ranked_nodes.append((len(q_toks & nt), nd))
+            ranked_nodes.sort(key=lambda x: -x[0])
+            regions: List[Dict[str, Any]] = []
+            if screenshot_bytes:
+                rgb_grid, ow, oh, sx, sy = decode_png_to_rgb(screenshot_bytes)
+                if rgb_grid:
+                    flat = bytearray()
+                    for row in rgb_grid:
+                        for r, g, b in row:
+                            flat.extend((int(r) & 0xFF, int(g) & 0xFF, int(b) & 0xFF))
+                    bg = rgb_grid[0][0]
+                    _labels, stats, _tot = fast_segment_rgb_cc(bytes(flat), len(rgb_grid), len(rgb_grid[0]), 16, bg, max_objs=64)
+                    for st in stats:
+                        cx, cy = st["centroid"]
+                        regions.append({"area": st["area"], "screen_x": int(round(cy * sx)), "screen_y": int(round(cx * sy)), "bbox": st["bbox"]})
+            top_a11y = ranked_nodes[0][1] if ranked_nodes and ranked_nodes[0][0] > 0 else (ranked_nodes[0][1] if ranked_nodes else None)
+            return {
+                "a11y_top": top_a11y,
+                "pruned_a11y_count": len(ranked_nodes[:20]),
+                "c11_visual_regions": regions[:16],
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.osworld_coarse_to_fine_ground = _osworld_coarse_to_fine_ground
+
 
 _attach_final_unification_bridges()
 

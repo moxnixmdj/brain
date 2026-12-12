@@ -3281,6 +3281,33 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "required_inputs": [],
         "declared_dependencies": [],
     },
+    "HYPERSKILL_MEMORY_V1": {
+        "domain": "MEMORY_AND_CONTINUAL_LEARNING",
+        "source_path": "canonical/runtime/fast_substrate_v1.py",
+        "entrypoint": "HyperSkillMemory",
+        "summary": "Hypergraph experiential skill memory over (subtasks, skills, hyperedges) with dual-path co-occurrence retrieval and quality pruning.",
+        "triggers": ["hyperskill", "hypergraph skill memory", "dual path retrieval", "skill pruning"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "C11_EGRAPH_HDC_SUBSTRATE_V1": {
+        "domain": "SKILL_COMPILATION_AND_ANTI_UNIFICATION",
+        "source_path": "canonical/runtime/fast_substrate_v1.py",
+        "entrypoint": "egraph_congruence_closure",
+        "summary": "Consolidated -O3 C11 kernel for 10k-bit XOR/popcnt HDC, flat E-Graph congruence closure, and ObsEquiv trace deduplication.",
+        "triggers": ["c11 substrate", "egraph congruence", "hdc batch topk", "obsequiv dedup"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
+    "OSWORLD_V21_ZERO_MODEL_POLICY_V1": {
+        "domain": "COMPUTER_USE_AND_TERMINAL",
+        "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
+        "entrypoint": "ZeroModelOSWorldPolicy",
+        "summary": "Zero-model OSWorld 2.1 desktop policy fusing Prune4Web A11y matching, pure-canvas tomography, and L2 causal GUI memory.",
+        "triggers": ["osworld policy", "zero model gui", "a11y tree match", "canvas tomography"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
 }
 
 
@@ -8428,6 +8455,46 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
         raw_help = str(inputs.get("help_text") or "Usage: tool [-h] [--verbose] [--out FILE]")
         contract = edc.compile_cli_help_to_contracts(str(inputs.get("binary") or "tool"), raw_help)
         return _ok(mode, "DOC_CONTRACT_COMPILED", {"binary": contract.binary, "options": len(contract.options)})
+
+    if mode == "HYPERSKILL_MEMORY_V1":
+        from canonical.runtime.fast_substrate_v1 import HyperSkillMemory
+
+        hm = HyperSkillMemory()
+        if inputs.get("goal") and inputs.get("skills_used"):
+            rec = hm.record_trajectory(
+                str(inputs["goal"]),
+                list(inputs.get("subtasks") or ()),
+                list(inputs["skills_used"]),
+                success=bool(inputs.get("success", True)),
+                efficiency=float(inputs.get("efficiency", 1.0)),
+            )
+            return _ok(mode, "HYPERSKILL_RECORDED", rec)
+        return _ok(mode, "HYPERSKILL_READY", {"beta": hm.beta, "min_retrievals": hm.min_retrievals, "prune_tau": hm.prune_tau})
+
+    if mode == "C11_EGRAPH_HDC_SUBSTRATE_V1":
+        from canonical.runtime.fast_substrate_v1 import (
+            egraph_congruence_closure,
+            get_fast_c_lib,
+            obsequiv_dedup_hashes,
+        )
+
+        lib = get_fast_c_lib()
+        if inputs.get("enodes") is not None:
+            res = egraph_congruence_closure(list(inputs["enodes"]), list(inputs.get("unions") or ()))
+            return _ok(mode, "C11_EGRAPH_CONGRUENCE", res)
+        if inputs.get("hashes") is not None:
+            kept = obsequiv_dedup_hashes(list(inputs["hashes"]))
+            return _ok(mode, "C11_OBSEQUIV_DEDUP", {"kept_indices": kept, "c11": lib is not None})
+        probe = egraph_congruence_closure([(1, -1, -1), (2, -1, -1), (10, 0, 1), (10, 1, 1)], unions=[(0, 1)])
+        return _ok(mode, "C11_SUBSTRATE_READY", {"c11_loaded": lib is not None, "probe_classes": probe["classes"]})
+
+    if mode == "OSWORLD_V21_ZERO_MODEL_POLICY_V1":
+        from canonical.runtime.osworld_v21_zero_model_policy_v1 import ZeroModelOSWorldPolicy, parse_a11y_nodes
+
+        if inputs.get("a11y_tree") is not None:
+            nodes = parse_a11y_nodes(inputs["a11y_tree"])
+            return _ok(mode, "OSWORLD_A11Y_PARSED", {"node_count": len(nodes)})
+        return _ok(mode, "OSWORLD_POLICY_READY", {"policy_class": ZeroModelOSWorldPolicy.__name__})
 
     return _fail(mode, f"UNKNOWN_FEDERATED_ENGINE_MODE:{mode}")
 

@@ -1349,6 +1349,66 @@ class GetafixASTMiner:
                         all_clean = [_pat_r.sub(r"{\2}", ln) for ln in lines]
                         _try_emit("".join(all_clean), "fstr_repr_unquote_all", 2.40)
 
+            # 9d. Universal `.format(...)` -> `f"..."` AST lowering
+            if ".format(" in orig_ln:
+                _m_fmt = re.search(
+                    r"""(?P<q>["'])(?P<tmpl>[^{}\n]*(?:\{[!:rs0-9]*\}[^{}\n]*)+)(?P=q)\.format\((?P<args>[^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)""",
+                    orig_ln,
+                )
+                if _m_fmt:
+                    _qch, _tmpl, _raw_args = _m_fmt.group("q"), _m_fmt.group("tmpl"), _m_fmt.group("args")
+                    _args_l: List[str] = []
+                    _dp = 0
+                    _cur_a: List[str] = []
+                    for _ch in _raw_args:
+                        if _ch in "([{":
+                            _dp += 1
+                        elif _ch in ")]}":
+                            _dp = max(0, _dp - 1)
+                        if _ch == "," and _dp == 0:
+                            _args_l.append("".join(_cur_a).strip())
+                            _cur_a = []
+                        else:
+                            _cur_a.append(_ch)
+                    if _cur_a:
+                        _args_l.append("".join(_cur_a).strip())
+                    _phs = list(re.finditer(r"\{([!:rs0-9]*)\}", _tmpl))
+                    if _phs and len(_phs) == len(_args_l):
+                        _fp: List[str] = []
+                        _li = 0
+                        _ok_f = True
+                        for _ph, _as in zip(_phs, _args_l):
+                            _fp.append(_tmpl[_li : _ph.start()])
+                            _cv = _ph.group(1)
+                            if _cv == "" or _cv.startswith("!"):
+                                _fp.append("{" + _as + _cv + "}")
+                            else:
+                                _ok_f = False
+                                break
+                            _li = _ph.end()
+                        if _ok_f:
+                            _fp.append(_tmpl[_li:])
+                            _fstr = f"f{_qch}{''.join(_fp)}{_qch}"
+                            _cand_f = orig_ln[: _m_fmt.start()] + _fstr + orig_ln[_m_fmt.end() :]
+                            _try_emit("".join(lines[: idx - 1] + [_cand_f] + lines[idx:]), f"fmt_to_fstr@L{idx}", 2.30)
+
+            # 9e. Universal PEP 3134 exception chaining (`except E:` + `raise R()` -> `as e` / `from e`)
+            if stripped.startswith("except ") and " as " not in stripped and stripped.endswith(":"):
+                _cand_ex = orig_ln.rstrip("\r\n")[:-1].rstrip() + " as e:\n"
+                _nls_ex = lines[: idx - 1] + [_cand_ex] + lines[idx:]
+                # Also chain immediate `raise ...()` in the block if present
+                for _j in range(idx, min(len(lines), idx + 6)):
+                    _sj = lines[_j].strip()
+                    if _sj.startswith("raise ") and " from " not in _sj:
+                        _nls_ex[_j] = lines[_j].rstrip("\r\n") + " from e\n"
+                _try_emit("".join(_nls_ex), f"pep3134_exc_chain@L{idx}", 2.15)
+
+            # 9f. Universal PEP 484 explicit re-export (`from M import S` -> `from M import S as S`)
+            _m_reexp = re.match(r"^(from\s+\S+\s+import\s+)([A-Za-z_][A-Za-z0-9_]*)$", stripped)
+            if _m_reexp:
+                _cand_re = f"{indent}{_m_reexp.group(1)}{_m_reexp.group(2)} as {_m_reexp.group(2)}\n"
+                _try_emit("".join(lines[: idx - 1] + [_cand_re] + lines[idx:]), f"pep484_reexport@L{idx}", 2.05)
+
             # 10. Case-folding string comparison (`x != "UTF-8"` -> `x.lower() != "utf-8"`)
             if self.casefold_rewrites > 0 or re.search(r'[!=]=\s*["\'][A-Z][A-Za-z0-9_-]*["\']', orig_ln):
                 m_cf = re.search(r'\b([a-z_][a-z0-9_.]*)\s*([!=]=)\s*(["\'])([A-Za-z0-9_-]+)\3', orig_ln)

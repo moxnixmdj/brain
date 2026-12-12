@@ -102,6 +102,44 @@ def get_fast_c_lib() -> Optional[ctypes.CDLL]:
             ctypes.POINTER(ctypes.c_int32),
         ]
         lib.frame_motion_delta.restype = ctypes.c_int32
+        lib.hdc_bind_words.argtypes = [
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        lib.hdc_bind_words.restype = None
+        lib.hdc_batch_topk.argtypes = [
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.hdc_batch_topk.restype = ctypes.c_int32
+        lib.egraph_uf_batch_union.argtypes = [
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int32,
+        ]
+        lib.egraph_uf_batch_union.restype = ctypes.c_int32
+        lib.egraph_congruence_closure.argtypes = [
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int32,
+        ]
+        lib.egraph_congruence_closure.restype = ctypes.c_int32
+        lib.obsequiv_dedup_hashes.argtypes = [
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.obsequiv_dedup_hashes.restype = ctypes.c_int32
         _LIB_HANDLE = lib
         return lib
     except Exception:
@@ -899,3 +937,256 @@ class StructureMappingEngine:
             "matched_pairs": best_pairs,
             "inferences": inferences,
         }
+
+
+# ---------------------------------------------------------------------------
+# Phase B C11 Wrappers: 10k-bit HDC, Flat SSA E-Graph Congruence, ObsEquiv Dedup
+# ---------------------------------------------------------------------------
+
+
+def hdc_bind_words(a: Sequence[int], b: Sequence[int]) -> List[int]:
+    """XOR-bind two equal-length 64-bit word vectors (e.g. 160 words = 10,240 bits)."""
+    n = min(len(a), len(b))
+    if n <= 0:
+        return []
+    lib = get_fast_c_lib()
+    if lib is not None:
+        ca = (ctypes.c_uint64 * n)(*(int(x) & 0xFFFFFFFFFFFFFFFF for x in a[:n]))
+        cb = (ctypes.c_uint64 * n)(*(int(x) & 0xFFFFFFFFFFFFFFFF for x in b[:n]))
+        co = (ctypes.c_uint64 * n)()
+        lib.hdc_bind_words(ca, cb, n, co)
+        return [int(co[i]) for i in range(n)]
+    return [(int(a[i]) ^ int(b[i])) & 0xFFFFFFFFFFFFFFFF for i in range(n)]
+
+
+def hdc_batch_topk(
+    query: Sequence[int],
+    corpus: Sequence[Sequence[int]],
+    k: int = 5,
+) -> List[Tuple[int, int]]:
+    """Return top-k `(index, hamming_distance)` pairs over 64-bit word hypervectors."""
+    n_items = len(corpus)
+    n_words = len(query)
+    if n_items == 0 or n_words == 0 or k <= 0:
+        return []
+    k_eff = min(int(k), n_items)
+    lib = get_fast_c_lib()
+    if lib is not None:
+        cq = (ctypes.c_uint64 * n_words)(*(int(x) & 0xFFFFFFFFFFFFFFFF for x in query))
+        cc = (ctypes.c_uint64 * (n_items * n_words))()
+        idx = 0
+        for row in corpus:
+            for w in range(n_words):
+                cc[idx] = int(row[w]) & 0xFFFFFFFFFFFFFFFF if w < len(row) else 0
+                idx += 1
+        oidx = (ctypes.c_int32 * k_eff)()
+        odist = (ctypes.c_int32 * k_eff)()
+        got = int(lib.hdc_batch_topk(cq, cc, n_items, n_words, k_eff, oidx, odist))
+        return [(int(oidx[j]), int(odist[j])) for j in range(got) if oidx[j] >= 0]
+    scored = []
+    for i, row in enumerate(corpus):
+        d = sum((int(query[w]) ^ int(row[w] if w < len(row) else 0)).bit_count() for w in range(n_words))
+        scored.append((d, i))
+    scored.sort()
+    return [(i, d) for d, i in scored[:k_eff]]
+
+
+def egraph_congruence_closure(
+    enodes: Sequence[Tuple[int, int, int]],
+    unions: Sequence[Tuple[int, int]] = (),
+) -> Dict[str, Any]:
+    """Run C11 union-find + congruence closure over `(op_id, arg0, arg1)` E-nodes."""
+    n = len(enodes)
+    if n == 0:
+        return {"parents": [], "classes": 0, "merges": 0, "c11": False}
+    lib = get_fast_c_lib()
+    if lib is not None:
+        parent = (ctypes.c_int32 * n)(*range(n))
+        op = (ctypes.c_int32 * n)(*(int(e[0]) for e in enodes))
+        a0 = (ctypes.c_int32 * n)(*(int(e[1]) for e in enodes))
+        a1 = (ctypes.c_int32 * n)(*(int(e[2]) for e in enodes))
+        merges = 0
+        if unions:
+            up = (ctypes.c_int32 * (2 * len(unions)))()
+            for ui, (x, y) in enumerate(unions):
+                up[2 * ui] = int(x)
+                up[2 * ui + 1] = int(y)
+            merges += max(0, int(lib.egraph_uf_batch_union(parent, n, up, len(unions))))
+        cm = int(lib.egraph_congruence_closure(parent, op, a0, a1, n))
+        if cm >= 0:
+            merges += cm
+            p_list = [int(parent[i]) for i in range(n)]
+            return {"parents": p_list, "classes": len(set(p_list)), "merges": merges, "c11": True}
+    # Pure-Python fallback
+    par = list(range(n))
+
+    def _find(x: int) -> int:
+        while par[x] != x:
+            par[x] = par[par[x]]
+            x = par[x]
+        return x
+
+    def _union(x: int, y: int) -> int:
+        rx, ry = _find(x), _find(y)
+        if rx == ry:
+            return 0
+        if rx < ry:
+            par[ry] = rx
+        else:
+            par[rx] = ry
+        return 1
+
+    merges = sum(_union(x, y) for x, y in unions if 0 <= x < n and 0 <= y < n)
+    while True:
+        seen: Dict[Tuple[int, int, int], int] = {}
+        pm = 0
+        for i, (o, x, y) in enumerate(enodes):
+            key = (o, _find(x) if 0 <= x < n else x, _find(y) if 0 <= y < n else y)
+            if key in seen:
+                pm += _union(seen[key], i)
+            else:
+                seen[key] = i
+        merges += pm
+        if pm == 0:
+            break
+    p_list = [_find(i) for i in range(n)]
+    return {"parents": p_list, "classes": len(set(p_list)), "merges": merges, "c11": False}
+
+
+def obsequiv_dedup_hashes(hashes: Sequence[int]) -> List[int]:
+    """Return indices of first occurrences of unique 64-bit ObsEquiv trace hashes."""
+    n = len(hashes)
+    if n == 0:
+        return []
+    lib = get_fast_c_lib()
+    if lib is not None:
+        ch = (ctypes.c_uint64 * n)(*(int(h) & 0xFFFFFFFFFFFFFFFF for h in hashes))
+        keep = (ctypes.c_int32 * n)()
+        cnt = int(lib.obsequiv_dedup_hashes(ch, n, keep))
+        if cnt >= 0:
+            return [int(keep[i]) for i in range(cnt)]
+    seen: set[int] = set()
+    out: List[int] = []
+    for i, h in enumerate(hashes):
+        hv = int(h) & 0xFFFFFFFFFFFFFFFF
+        if hv not in seen:
+            seen.add(hv)
+            out.append(i)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Phase C/D: HyperSkill Hypergraph Experiential Memory (arXiv:2608.16114)
+# ---------------------------------------------------------------------------
+
+
+class HyperSkillMemory:
+    """Hypergraph experiential skill memory over `(subtasks, skills, hyperedges)`.
+
+    Implements dual-path retrieval (subtask-token + trajectory-level) with
+    co-occurrence skill ranking and quality-weighted pruning/merging:
+      utility = 0.7 * success_rate + 0.3 * efficiency
+      prune when retrievals >= 3 and utility < 0.2
+    """
+
+    def __init__(self, *, beta: float = 0.7, min_retrievals: int = 3, prune_tau: float = 0.2) -> None:
+        self.beta = float(beta)
+        self.min_retrievals = int(min_retrievals)
+        self.prune_tau = float(prune_tau)
+        self.skills: Dict[str, Dict[str, Any]] = {}
+        self.hyperedges: List[Dict[str, Any]] = []
+
+    @staticmethod
+    def _toks(text: str) -> set[str]:
+        return {t for t in re.findall(r"[a-zA-Z0-9_]{2,}", str(text).lower())}
+
+    def record_trajectory(
+        self,
+        goal: str,
+        subtasks: Sequence[str],
+        skills_used: Sequence[str],
+        *,
+        success: bool,
+        efficiency: float = 1.0,
+        macro_ast: str = "",
+    ) -> Dict[str, Any]:
+        eff = max(0.0, min(1.0, float(efficiency)))
+        rew = self.beta * (1.0 if success else 0.0) + (1.0 - self.beta) * eff
+        edge = {
+            "goal": str(goal),
+            "goal_toks": self._toks(goal) | set().union(*(self._toks(st) for st in subtasks)) if subtasks else self._toks(goal),
+            "subtasks": [str(s) for s in subtasks],
+            "skills": [str(s) for s in skills_used],
+            "success": bool(success),
+            "utility": round(rew, 4),
+        }
+        self.hyperedges.append(edge)
+        for sk in skills_used:
+            sk_s = str(sk)
+            rec = self.skills.setdefault(
+                sk_s,
+                {"skill_id": sk_s, "uses": 0, "retrievals": 0, "successes": 0, "utility_sum": 0.0, "utility": 0.5, "macro_ast": macro_ast},
+            )
+            rec["uses"] += 1
+            if success:
+                rec["successes"] += 1
+            rec["utility_sum"] += rew
+            rec["utility"] = round(rec["utility_sum"] / max(1, rec["uses"]), 4)
+            if macro_ast and not rec["macro_ast"]:
+                rec["macro_ast"] = macro_ast
+        return {"edges": len(self.hyperedges), "skills": len(self.skills), "trajectory_utility": edge["utility"]}
+
+    def retrieve(self, query: str, subtasks: Sequence[str] = (), top_k: int = 5) -> List[Dict[str, Any]]:
+        qtoks = self._toks(query) | (set().union(*(self._toks(s) for s in subtasks)) if subtasks else set())
+        if not qtoks or not self.hyperedges:
+            return []
+        co_scores: Dict[str, float] = defaultdict(float)
+        for edge in self.hyperedges:
+            etoks = edge["goal_toks"]
+            if not etoks:
+                continue
+            jacc = len(qtoks & etoks) / max(1, len(qtoks | etoks))
+            if jacc <= 0.0:
+                continue
+            sub_match = 0.0
+            if subtasks and edge["subtasks"]:
+                st_q = set().union(*(self._toks(s) for s in subtasks))
+                st_e = set().union(*(self._toks(s) for s in edge["subtasks"]))
+                sub_match = len(st_q & st_e) / max(1, len(st_q | st_e))
+            w = (0.6 * jacc + 0.4 * sub_match) * (0.2 + float(edge["utility"]))
+            for sk in edge["skills"]:
+                if sk in self.skills:
+                    co_scores[sk] += w * (0.5 + float(self.skills[sk]["utility"]))
+        ranked = sorted(co_scores.items(), key=lambda kv: (-kv[1], kv[0]))[: max(1, int(top_k))]
+        out: List[Dict[str, Any]] = []
+        for sk, sc in ranked:
+            self.skills[sk]["retrievals"] += 1
+            out.append({"skill_id": sk, "score": round(sc, 4), "utility": self.skills[sk]["utility"], "macro_ast": self.skills[sk]["macro_ast"]})
+        return out
+
+    def maintain(self) -> Dict[str, int]:
+        """Prune consistently failing skills and merge duplicate macro AST skills."""
+        to_prune = [
+            sk
+            for sk, rec in self.skills.items()
+            if rec["retrievals"] >= self.min_retrievals and rec["utility"] < self.prune_tau
+        ]
+        for sk in to_prune:
+            del self.skills[sk]
+        # Merge skills with identical non-empty macro_ast keeping highest utility
+        by_macro: Dict[str, str] = {}
+        merged = 0
+        for sk in sorted(list(self.skills.keys()), key=lambda s: -self.skills[s]["utility"]):
+            mast = self.skills[sk].get("macro_ast") or ""
+            if not mast:
+                continue
+            if mast in by_macro:
+                keeper = by_macro[mast]
+                self.skills[keeper]["uses"] += self.skills[sk]["uses"]
+                self.skills[keeper]["successes"] += self.skills[sk]["successes"]
+                del self.skills[sk]
+                merged += 1
+            else:
+                by_macro[mast] = sk
+        return {"pruned": len(to_prune), "merged": merged, "remaining_skills": len(self.skills)}
+
