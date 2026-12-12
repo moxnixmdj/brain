@@ -5222,17 +5222,30 @@ def evaluate_systematic_edit_corpus(
         if gold_stmts:
             parseable_gold_hunks += 1
         src_ctx = "\n".join(ctx) if ctx else "pass\n"
-        # Phase AZ1: Bipartite Getafix minimal-edit proposals on pre-edit deleted lines (within total top_k!)
+        # Phase AZ1: Bipartite Getafix minimal-edit proposals on pre-edit deleted lines (and ctx fallback within edit_slots)
         gfix_stmts: List[str] = []
-        if gfix is not None and edit_slots > 0 and dels:
-            gp = gfix.propose(
-                dels[:10],
-                repo=r_s,
-                top_k=min(int(edit_slots), max(1, top_k - 1)),
-                cross_repo_only=cross_repo_only,
-                validator=_is_parseable,
-            )
-            gfix_stmts = [x["stmt"] for x in gp]
+        if gfix is not None and edit_slots > 0:
+            _g_cap = min(int(edit_slots), max(1, top_k - 1))
+            if dels:
+                gp = gfix.propose(
+                    dels[:10],
+                    repo=r_s,
+                    top_k=_g_cap,
+                    cross_repo_only=cross_repo_only,
+                    validator=_is_parseable,
+                )
+                gfix_stmts = [x["stmt"] for x in gp]
+            if len(gfix_stmts) < _g_cap and ctx:
+                gp_ctx = gfix.propose(
+                    ctx[:16],
+                    repo=r_s,
+                    top_k=_g_cap - len(gfix_stmts),
+                    cross_repo_only=cross_repo_only,
+                    validator=_is_parseable,
+                )
+                for _gx in gp_ctx:
+                    if _gx["stmt"] not in gfix_stmts:
+                        gfix_stmts.append(_gx["stmt"])
         # Optional Blue-Pencil single-line transform proposals on pre-edit lines (ctx + dels, both precede the commit!)
         bp_stmts: List[str] = []
         if bp is not None and bp._rules:

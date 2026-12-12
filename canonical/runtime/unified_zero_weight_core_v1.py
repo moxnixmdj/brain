@@ -15624,6 +15624,26 @@ def _attach_iteration3_mega_organs() -> None:
                     norm_ans = ans
                     kind = "symbolic_math_v2"
                 return {"solved": True, "kind": kind, "answer": norm_ans, "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+            try:
+                from canonical.runtime import zero_weight_primitives_v1 as _zwp
+
+                _prim = (
+                    _zwp.differentiate_prose_exact(s)
+                    or _zwp.count_real_roots_prose(s)
+                    or _zwp.solve_linear_equation_strict(s)
+                )
+                if _prim is not None:
+                    return {"solved": True, "kind": "zero_weight_primitives_v1", "answer": _prim, "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+            except Exception:
+                pass
+            try:
+                from canonical.runtime._zw_discrete_algs import solve_discrete_math_algorithms as _zda
+
+                _da = _zda(s)
+                if _da is not None:
+                    return {"solved": True, "kind": "discrete_math_algs", "answer": _da, "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+            except Exception:
+                pass
             return {"solved": False, "kind": "unparsed", "weights": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
         UnifiedZeroWeightCoreV1.solve_math_prose = _solve_math_prose
@@ -18513,6 +18533,203 @@ def _attach_final_unification_bridges() -> None:
             return dict(self.run_federated_engine("LIVE_BRAIN_RUNTIME_V1", {"state_path": str(state_path) if state_path else None}))
 
         UnifiedZeroWeightCoreV1.live_brain_inventory = _live_brain_inventory
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "solve_primitives_math"):
+        def _solve_primitives_math(self, text: str, *, operation: str = "auto") -> Dict[str, Any]:
+            return dict(self.run_federated_engine("ZERO_WEIGHT_PRIMITIVES_V1", {"text": text, "operation": operation}, goal=text))
+
+        UnifiedZeroWeightCoreV1.solve_primitives_math = _solve_primitives_math
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "run_harbor_science"):
+        def _run_harbor_science(self, goal: str, *, environment: Any = None, max_cycles: int = 8) -> Dict[str, Any]:
+            return dict(self.run_federated_engine("HARBOR_SCIENCE_AGENT_V11", {"goal": goal, "environment": environment, "max_cycles": int(max_cycles)}, goal=goal))
+
+        UnifiedZeroWeightCoreV1.run_harbor_science = _run_harbor_science
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "solve_discrete_algs"):
+        def _solve_discrete_algs(self, text: str) -> Dict[str, Any]:
+            return dict(self.run_federated_engine("ZW_DISCRETE_ALGS", {"text": text}, goal=text))
+
+        UnifiedZeroWeightCoreV1.solve_discrete_algs = _solve_discrete_algs
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "grounded_action_dispatch"):
+        def _grounded_action_dispatch(self, goal: str, *, root: str | Path = ".", dry_run: bool = True) -> Dict[str, Any]:
+            return dict(self.run_federated_engine("GROUNDED_ACTION_V1", {"goal": goal, "root": str(root), "dry_run": bool(dry_run)}, goal=goal))
+
+        UnifiedZeroWeightCoreV1.grounded_action_dispatch = _grounded_action_dispatch
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "compose_federated_chain"):
+        def _compose_federated_chain(
+            self,
+            goal: str,
+            inputs: Optional[Mapping[str, Any]] = None,
+            *,
+            top_k: int = 3,
+        ) -> Dict[str, Any]:
+            """Goal-driven shortlist -> sequential federated execution with uniform CapabilityRequest aliases."""
+            from canonical.runtime.unified_hidden_capability_federation_v1 import FEDERATED_KERNEL_DESCRIPTORS
+
+            sl = self.shortlist_capabilities(goal, k=int(top_k))
+            candidates: List[Any] = []
+            if isinstance(sl, Mapping):
+                for key in ("proposals", "shortlist", "candidates", "hits", "selected"):
+                    val = sl.get(key)
+                    if isinstance(val, list) and val:
+                        candidates = val
+                        break
+            if not candidates:
+                g_toks = {t.lower() for t in str(goal).replace("-", " ").replace("_", " ").split() if len(t) >= 2}
+                scored_cands: List[tuple[float, str]] = []
+                for eng_id, spec in FEDERATED_KERNEL_DESCRIPTORS.items():
+                    trigs = " ".join(str(x) for x in (spec.get("triggers") or ()))
+                    summ = str(spec.get("summary") or "")
+                    e_toks = {t.lower() for t in (trigs + " " + summ + " " + eng_id).replace("_", " ").split() if len(t) >= 2}
+                    ov = len(g_toks & e_toks)
+                    if ov > 0:
+                        scored_cands.append((float(ov) / max(1.0, len(e_toks) ** 0.25), eng_id))
+                scored_cands.sort(key=lambda x: (-x[0], x[1]))
+                candidates = [eid for _, eid in scored_cands[: int(top_k)]]
+            payload = dict(inputs or {})
+            payload.setdefault("goal", goal)
+            payload.setdefault("text", goal)
+            executed: List[Dict[str, Any]] = []
+            for item in candidates[: int(top_k)]:
+                cid = str(item.get("id") or item.get("capability_id") or item) if isinstance(item, Mapping) else str(item)
+                res = self.run_federated_engine(cid, payload, goal=goal)
+                executed.append({"engine": cid, "pass": bool(res.get("pass")), "status": res.get("status"), "result": res})
+                if res.get("pass"):
+                    return {
+                        "solved": True,
+                        "winner": cid,
+                        "result": res,
+                        "tried": executed,
+                        "weights": 0,
+                    }
+            return {"solved": False, "winner": None, "tried": executed, "weights": 0}
+
+        UnifiedZeroWeightCoreV1.compose_federated_chain = _compose_federated_chain
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "step_learn_record_transition"):
+        def _step_learn_record_transition(
+            self,
+            episode_id: str,
+            *,
+            condition_tokens: Sequence[str],
+            action: str,
+            expected_delta: str,
+            source_error: str = "",
+        ) -> Dict[str, Any]:
+            """StepLearn (arXiv:2609.35911): turn step t transition into immediate step t+1 provisional hypothesis."""
+            buf = self.__dict__.setdefault("_steplearn_runtime_buffer", {})
+            ep_list = buf.setdefault(str(episode_id), [])
+            hyp_id = f"{action}:{','.join(sorted(set(str(c) for c in condition_tokens if c)))[:64]}"
+            hyp = {
+                "hypothesis_id": hyp_id,
+                "episode_id": str(episode_id),
+                "condition_tokens": sorted({str(c) for c in condition_tokens if c}),
+                "action": str(action),
+                "expected_delta": str(expected_delta),
+                "source_error": str(source_error)[:200],
+            }
+            ep_list.append(hyp)
+            cand_pool = self.__dict__.setdefault("_evolegder_candidates", {})
+            cand = cand_pool.setdefault(
+                hyp_id,
+                {
+                    "hypothesis_id": hyp_id,
+                    "source_episode": str(episode_id),
+                    "condition_tokens": hyp["condition_tokens"],
+                    "action": str(action),
+                    "expected_delta": str(expected_delta),
+                    "prospective_hits": 0,
+                    "prospective_misses": 0,
+                    "promoted": False,
+                },
+            )
+            return {"recorded": True, "runtime_hypotheses": len(ep_list), "hypothesis": hyp, "candidate_id": cand["hypothesis_id"], "weights": 0}
+
+        UnifiedZeroWeightCoreV1.step_learn_record_transition = _step_learn_record_transition
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "step_learn_advise_next"):
+        def _step_learn_advise_next(
+            self,
+            episode_id: str,
+            observed_tokens: Sequence[str],
+        ) -> Dict[str, Any]:
+            """Retrieve compatible immediate within-episode hypotheses + EvoLedger-promoted persistent skills."""
+            obs_set = {str(t) for t in observed_tokens if t}
+            matches: List[Dict[str, Any]] = []
+            buf = self.__dict__.get("_steplearn_runtime_buffer") or {}
+            for hyp in reversed(buf.get(str(episode_id), ())):
+                conds = set(hyp.get("condition_tokens") or ())
+                if not conds or conds.issubset(obs_set):
+                    matches.append({"source": "steplearn_episode", **hyp})
+            cand_pool = self.__dict__.get("_evolegder_candidates") or {}
+            for cand in cand_pool.values():
+                if not cand.get("promoted"):
+                    continue
+                conds = set(cand.get("condition_tokens") or ())
+                if not conds or conds.issubset(obs_set):
+                    matches.append({"source": "evolegder_persistent", **cand})
+            return {"episode_id": str(episode_id), "advised": matches, "count": len(matches), "weights": 0}
+
+        UnifiedZeroWeightCoreV1.step_learn_advise_next = _step_learn_advise_next
+
+    if not hasattr(UnifiedZeroWeightCoreV1, "evo_ledger_validate_and_promote"):
+        def _evo_ledger_validate_and_promote(
+            self,
+            hypothesis_id: str,
+            *,
+            validation_episode_id: str,
+            observed_delta_matched: bool,
+            min_prospective_hits: int = 1,
+        ) -> Dict[str, Any]:
+            """EvoLedger + StepLearn prospective validation: promote only after independent out-of-episode confirmation."""
+            from canonical.runtime.wave48_frontier_leapfrog_unifier_v1 import AnytimeEValueGate
+
+            cand_pool = self.__dict__.setdefault("_evolegder_candidates", {})
+            cand = cand_pool.get(str(hypothesis_id))
+            if cand is None:
+                return {"promoted": False, "reason": "HYPOTHESIS_NOT_FOUND", "weights": 0}
+            if str(validation_episode_id) == str(cand.get("source_episode")):
+                return {"promoted": False, "reason": "SAME_EPISODE_EXCLUDED_ANTI_CIRCULAR", "weights": 0}
+            gate = self.__dict__.setdefault("_evolegder_e_gate", AnytimeEValueGate())
+            if observed_delta_matched:
+                cand["prospective_hits"] = int(cand.get("prospective_hits", 0)) + 1
+                try:
+                    gate.observe(True)
+                except Exception:
+                    pass
+            else:
+                cand["prospective_misses"] = int(cand.get("prospective_misses", 0)) + 1
+                try:
+                    gate.observe(False)
+                except Exception:
+                    pass
+            promo = None
+            if (
+                not cand.get("promoted")
+                and cand["prospective_hits"] >= int(min_prospective_hits)
+                and cand["prospective_hits"] > cand["prospective_misses"]
+            ):
+                cand["promoted"] = True
+                promo = self.instant_promote_verified_solve(
+                    domain="steplearn_evolegder",
+                    task_id=str(hypothesis_id),
+                    summary=f"{cand['action']} -> {cand['expected_delta']}",
+                    observed_facts=cand["condition_tokens"],
+                    meta={"prospective_hits": cand["prospective_hits"], "e_value": getattr(gate, "e_value", 1.0)},
+                )
+            return {
+                "hypothesis_id": str(hypothesis_id),
+                "promoted": bool(cand.get("promoted")),
+                "prospective_hits": cand["prospective_hits"],
+                "prospective_misses": cand["prospective_misses"],
+                "instant_promotion": promo,
+                "weights": 0,
+            }
+
+        UnifiedZeroWeightCoreV1.evo_ledger_validate_and_promote = _evo_ledger_validate_and_promote
 
 
 _attach_final_unification_bridges()

@@ -2726,6 +2726,84 @@ def induce_universal_frontier_relational(train_pairs: Sequence[tuple[Grid, Grid]
             if all(_self_fractal(x) == y for x, y in train_pairs):
                 return _self_fractal
 
+    # U10. Enclosed-Cavity Interior Fill (fill all 4-enclosed background cavities inside closed walls)
+    if same_dims_all:
+        y_cols = sorted({v for _, y in train_pairs for row in y for v in row})
+        fill_modes: list[tuple[str, int]] = [("border_color", 0)] + [("const", fc) for fc in y_cols[:8]]
+        for fmode, fval in fill_modes:
+            def _fill_enclosed_cavities(g: Grid, _fm: str = fmode, _fv: int = fval) -> Grid:
+                h, w = _dims(g)
+                b = _bg(g)
+                if _fm == "const" and _fv == b:
+                    return g
+                # Flood exterior background from border
+                ext = [[False] * w for _ in range(h)]
+                q: list[tuple[int, int]] = []
+                for r in range(h):
+                    for c in (0, w - 1):
+                        if g[r][c] == b and not ext[r][c]:
+                            ext[r][c] = True
+                            q.append((r, c))
+                for c in range(w):
+                    for r in (0, h - 1):
+                        if g[r][c] == b and not ext[r][c]:
+                            ext[r][c] = True
+                            q.append((r, c))
+                qi = 0
+                while qi < len(q):
+                    rr, cc = q[qi]
+                    qi += 1
+                    for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        nr, nc = rr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not ext[nr][nc] and g[nr][nc] == b:
+                            ext[nr][nc] = True
+                            q.append((nr, nc))
+                out = [list(row) for row in g]
+                for r in range(h):
+                    for c in range(w):
+                        if g[r][c] == b and not ext[r][c]:
+                            if _fm == "border_color":
+                                nbrs = [
+                                    g[r + dr][c + dc]
+                                    for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                                    if 0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] != b
+                                ]
+                                if nbrs:
+                                    out[r][c] = nbrs[0]
+                            else:
+                                out[r][c] = _fv
+                return tuple(tuple(row) for row in out)
+
+            if all(_fill_enclosed_cavities(x) == y for x, y in train_pairs):
+                return _fill_enclosed_cavities
+
+    # U11. Diagonal Ray / Segment Extension (extend 2+ diagonal runs of same color to borders)
+    if same_dims_all:
+        def _extend_diagonal_runs(g: Grid) -> Grid:
+            h, w = _dims(g)
+            b = _bg(g)
+            out = [list(row) for row in g]
+            for r in range(h):
+                for c in range(w):
+                    v = g[r][c]
+                    if v == b:
+                        continue
+                    for dr, dc in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                        pr, pc = r + dr, c + dc
+                        if 0 <= pr < h and 0 <= pc < w and g[pr][pc] == v:
+                            # Extend both forward and backward along (dr, dc)
+                            for sgn in (1, -1):
+                                rr, cc = r, c
+                                while 0 <= rr < h and 0 <= cc < w:
+                                    if out[rr][cc] == b:
+                                        out[rr][cc] = v
+                                    rr += sgn * dr
+                                    cc += sgn * dc
+            return tuple(tuple(row) for row in out)
+
+        if all(_extend_diagonal_runs(x) == y for x, y in train_pairs):
+            return _extend_diagonal_runs
+
     return None
 
 

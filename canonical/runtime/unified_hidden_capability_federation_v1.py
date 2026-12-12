@@ -430,6 +430,42 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "required_inputs": [],
         "declared_dependencies": [],
     },
+    "ZERO_WEIGHT_PRIMITIVES_V1": {
+        "domain": "MATHEMATICAL_AND_LOGICAL_SOLVERS",
+        "source_path": "canonical/runtime/zero_weight_primitives_v1.py",
+        "entrypoint": "count_real_roots_prose",
+        "summary": "Zero-weight C-accelerated exact algebra, Sturm real-root isolation, symbolic differentiation, polynomial GCD, and strict linear solver.",
+        "triggers": ["sturm roots", "count real roots", "differentiate prose", "zero weight primitives", "polynomial algebra"],
+        "required_inputs": ["text"],
+        "declared_dependencies": [],
+    },
+    "HARBOR_SCIENCE_AGENT_V11": {
+        "domain": "MATHEMATICAL_AND_LOGICAL_SOLVERS",
+        "source_path": "canonical/runtime/harbor_science_agent_v11.py",
+        "entrypoint": "run_science_goal",
+        "summary": "Zero-weight scientific goal planner and verified quantitative problem solver.",
+        "triggers": ["harbor science", "science agent", "quantitative science goal"],
+        "required_inputs": ["goal"],
+        "declared_dependencies": [],
+    },
+    "ZW_DISCRETE_ALGS": {
+        "domain": "MATHEMATICAL_AND_LOGICAL_SOLVERS",
+        "source_path": "canonical/runtime/_zw_discrete_algs.py",
+        "entrypoint": "solve_discrete_math_algorithms",
+        "summary": "Zero-weight discrete mathematics, graph algorithms, DP, combinatorics, and exact algorithmic problem solver.",
+        "triggers": ["discrete math", "discrete algorithms", "combinatorics graph dp"],
+        "required_inputs": ["text"],
+        "declared_dependencies": [],
+    },
+    "GROUNDED_ACTION_V1": {
+        "domain": "UNIFIED_CAPABILITY_ORCHESTRATION",
+        "source_path": "canonical/runtime/grounded_action_v1.py",
+        "entrypoint": "act",
+        "summary": "Keyword and contract-grounded capability action selector and safe executor.",
+        "triggers": ["grounded action", "keyword candidates", "select grounded action"],
+        "required_inputs": ["goal"],
+        "declared_dependencies": [],
+    },
     # --- 1. VERIFIED TRUE CAPABILITIES (TRUE_CAPABILITY_LEDGER_V1) ---
     "DOCX_EXACT_TEXT_EDIT": {
         "domain": "TRUE_CAPABILITIES",
@@ -7756,6 +7792,78 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
         inv = lbr.inventory(state_path=inputs.get("state_path"))
         return _ok(mode, "LIVE_BRAIN_INVENTORY", inv if isinstance(inv, dict) else {"inventory": inv})
 
+    if mode == "ZERO_WEIGHT_PRIMITIVES_V1":
+        from canonical.runtime import zero_weight_primitives_v1 as zwp
+
+        txt = str(inputs.get("text") or inputs.get("expr") or goal or "")
+        op = str(inputs.get("operation") or "auto").strip().lower()
+        res: Any = None
+        if op == "diff" or any(w in txt.lower() for w in ("differentiate", "derivative", "d/dx")):
+            res = zwp.differentiate_prose_exact(txt)
+        elif op == "roots" or any(w in txt.lower() for w in ("real root", "roots of", "distinct root")):
+            res = zwp.count_real_roots_prose(txt)
+        elif op == "linear":
+            res = zwp.solve_linear_equation_strict(txt)
+        else:
+            res = (
+                zwp.differentiate_prose_exact(txt)
+                or zwp.count_real_roots_prose(txt)
+                or zwp.solve_linear_equation_strict(txt)
+            )
+            if res is None:
+                try:
+                    expr = zwp.parse_math_expr(txt)
+                    res = {"simplified": zwp.format_mexpr(zwp.simplify_mexpr(expr)), "value": zwp.eval_mexpr_float(expr)}
+                except Exception as exc:
+                    res = {"error": str(exc)}
+        return _ok(mode, "ZERO_WEIGHT_PRIMITIVES_SOLVED", res if isinstance(res, dict) else {"result": res})
+
+    if mode == "HARBOR_SCIENCE_AGENT_V11":
+        from canonical.runtime import harbor_science_agent_v11 as hsa
+
+        g = str(inputs.get("goal") or inputs.get("text") or goal or "")
+        env = inputs.get("environment")
+        if env is not None:
+            res = hsa.run_science_goal(g, env, max_cycles=int(inputs.get("max_cycles") or 8))
+        else:
+            attempt_id = (
+                hsa.logical_attempt_id_for_goal(g)
+                if os.environ.get("BRAIN_SLOT_ID")
+                else f"local-{hashlib.sha256(g.encode('utf-8')).hexdigest()[:12]}"
+            )
+            res = {
+                "attempt_id": attempt_id,
+                "planner_prompt": hsa.build_science_planner_prompt(
+                    goal=g,
+                    requirements=None,
+                    unresolved=[],
+                    raw_task_prompt_summary={"goal": g},
+                    declared_inputs=[],
+                    brain_deliverables={},
+                    observations=[],
+                ),
+            }
+        return _ok(mode, "HARBOR_SCIENCE_COMPLETE", res if isinstance(res, dict) else {"result": res})
+
+    if mode == "ZW_DISCRETE_ALGS":
+        from canonical.runtime import _zw_discrete_algs as zda
+
+        txt = str(inputs.get("text") or inputs.get("goal") or goal or "")
+        res = zda.solve_discrete_math_algorithms(txt)
+        return _ok(mode, "ZW_DISCRETE_ALGS_SOLVED", res if isinstance(res, dict) else {"result": res})
+
+    if mode == "GROUNDED_ACTION_V1":
+        from canonical.runtime import grounded_action_v1 as ga
+
+        g = str(inputs.get("goal") or inputs.get("text") or goal or "")
+        root_p = inputs.get("workspace_root") or inputs.get("root") or ROOT
+        if inputs.get("dry_run", True):
+            reg = inputs.get("registry") if isinstance(inputs.get("registry"), dict) else ga.load_registry()
+            res = {"goal": g, "candidates": ga.keyword_candidates(g, reg, k=int(inputs.get("k") or 8))}
+        else:
+            res = ga.act(g, root=root_p, prefer=inputs.get("prefer"))
+        return _ok(mode, "GROUNDED_ACTION_DONE", res if isinstance(res, dict) else {"result": res})
+
     _ASYM_MODE_TO_PILLAR = {
         "ABDUCTIVE_REFUSAL_AUTOBINDER": "REFUSAL_AUTOBIND",
         "ANGELIC_ZYGOTE_VERSION_SPACE_SWE": "ANGELIC_ZYGOTE_SWE",
@@ -7814,15 +7922,18 @@ def run_federated_engine(
         req_inputs = dict(inputs)
     if goal and "goal" not in req_inputs:
         req_inputs["goal"] = goal
-    # Universal schema-alias normalization across all 246 federated descriptors
+    # Universal schema-alias normalization across all 276 federated descriptors
     _ALIAS_GROUPS = (
         ("operation", "op", "action"),
-        ("source", "code", "src", "source_code"),
-        ("text", "query", "goal", "prompt", "sentence", "instruction"),
-        ("test_source", "test_code", "tests"),
+        ("source", "code", "src", "source_code", "before_src"),
+        ("text", "query", "goal", "prompt", "sentence", "instruction", "expr", "expression", "problem"),
+        ("test_source", "test_code", "tests", "test_targets"),
         ("pairs", "examples", "train_pairs"),
-        ("workspace_root", "repo_root", "root", "repo_path"),
-        ("a11y_tree", "tree", "a11y_nodes"),
+        ("workspace_root", "repo_root", "root", "repo_path", "repo"),
+        ("a11y_tree", "tree", "a11y_nodes", "dom_or_elements"),
+        ("grid", "frame", "board"),
+        ("file_path", "path", "target_file"),
+        ("argv", "command", "cmd"),
     )
     for _grp in _ALIAS_GROUPS:
         _present_val = next((req_inputs[k] for k in _grp if k in req_inputs and req_inputs[k] is not None), None)

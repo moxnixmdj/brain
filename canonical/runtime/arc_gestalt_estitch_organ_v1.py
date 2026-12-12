@@ -2900,8 +2900,8 @@ class ArcGestaltEStitchSolver:
                         None,
                     )
 
-        # 3B-loop. Looped Residual Composition (Looped mdlARC-style): pick best same-dim pre-op
-        # reducing cell-diff Hamming distance across all train pairs, then apply 2nd pass
+        # 3B-loop. Looped Residual Composition (Looped mdlARC-style, up to 4 passes):
+        # pick best same-dim ops strictly reducing cell-Hamming distance at each step
         if all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
             def _cell_diff(a: Grid, b: Grid) -> int:
                 return sum(va != vb for ra, rb in zip(a, b) for va, vb in zip(ra, rb))
@@ -2916,19 +2916,52 @@ class ArcGestaltEStitchSolver:
                     improved_ops.append((err1, n1, outs1, ops[n1]))
             improved_ops.sort(key=lambda t: t[0])
             for _err1, n1, outs1, f1 in improved_ops[:6]:
-                # Try 2-pass fixed point (f1 >> f1) or f1 >> op2
-                outs_2 = [f1(o1) for o1 in outs1]
-                if all(p == t for p, t in zip(outs_2, targets)):
-                    return _finish(f"{n1} >> {n1} (loop2)", lambda g, _f1=f1: _f1(_f1(g)), None)
-                sub_pairs2 = list(zip(outs1, targets))
-                for n2, f2 in ops.items():
-                    if n2 == "id":
-                        continue
-                    try:
-                        if all(f2(o1) == y for o1, y in sub_pairs2):
-                            return _finish(f"{n1} >> {n2} (residual)", lambda g, _f1=f1, _f2=f2: _f2(_f1(g)), None)
-                    except Exception:
-                        continue
+                # Up to 4-pass fixed-point / greedy residual chain
+                cur_outs = outs1
+                cur_err = _err1
+                chain_names = [n1]
+                chain_fns: list[Callable[[Grid], Grid]] = [f1]
+                for _pass in range(3):
+                    # Try repeating f1 first
+                    next_same = [f1(g) for g in cur_outs]
+                    if all(p == t for p, t in zip(next_same, targets)):
+                        chain_names.append(n1)
+                        chain_fns.append(f1)
+                        def _compose_chain(g: Grid, _fns: tuple[Callable[[Grid], Grid], ...] = tuple(chain_fns)) -> Grid:
+                            res_g = g
+                            for fn_step in _fns:
+                                res_g = fn_step(res_g)
+                            return res_g
+                        return _finish(" >> ".join(chain_names) + f" (loop{len(chain_fns)})", _compose_chain, None)
+                    # Try best single op f2 strictly reducing residual error
+                    best_next: tuple[int, str, list[Grid], Callable[[Grid], Grid]] | None = None
+                    sub_pairs_k = list(zip(cur_outs, targets))
+                    for n2, f2 in ops.items():
+                        if n2 == "id":
+                            continue
+                        try:
+                            outs2 = [f2(o1) for o1, _ in sub_pairs_k]
+                        except Exception:
+                            continue
+                        if not all(grid_dims(o2) == grid_dims(y) for o2, y in zip(outs2, targets)):
+                            continue
+                        err2 = sum(_cell_diff(o2, y) for o2, y in zip(outs2, targets))
+                        if err2 == 0:
+                            chain_names.append(n2)
+                            chain_fns.append(f2)
+                            def _compose_win(g: Grid, _fns: tuple[Callable[[Grid], Grid], ...] = tuple(chain_fns)) -> Grid:
+                                res_g = g
+                                for fn_step in _fns:
+                                    res_g = fn_step(res_g)
+                                return res_g
+                            return _finish(" >> ".join(chain_names) + f" (loop{len(chain_fns)})", _compose_win, None)
+                        if err2 < cur_err and (best_next is None or err2 < best_next[0]):
+                            best_next = (err2, n2, outs2, f2)
+                    if best_next is None:
+                        break
+                    cur_err, bn_name, cur_outs, bn_fn = best_next
+                    chain_names.append(bn_name)
+                    chain_fns.append(bn_fn)
 
         # 3C. SyMetric Observational-Similarity Local Residual Repair
         try:

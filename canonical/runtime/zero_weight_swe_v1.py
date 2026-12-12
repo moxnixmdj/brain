@@ -1338,6 +1338,17 @@ class GetafixASTMiner:
                         cand_ln = orig_ln.replace(rx_old, rx_new, 1)
                         _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"regex_cls:{rx_old}->{rx_new}@L{idx}", 2.25)
 
+            # 9c. Universal f-string double-quoted `{expr!r}` cleanup (f'"{x!r}"' -> f"{x!r}")
+            if "!r}" in orig_ln and ('"{' in orig_ln or "'{" in orig_ln):
+                _pat_r = re.compile(r'(["\'])\{([^{}]+?!r)\}\1')
+                if _pat_r.search(orig_ln):
+                    cand_ln = _pat_r.sub(r"{\2}", orig_ln)
+                    _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"fstr_repr_unquote@L{idx}", 2.20)
+                    # Also apply across all target lines in file when multi-line f-string cleanup occurs
+                    if len(line_set) > 1 or any(_pat_r.search(ln) for ln in lines):
+                        all_clean = [_pat_r.sub(r"{\2}", ln) for ln in lines]
+                        _try_emit("".join(all_clean), "fstr_repr_unquote_all", 2.40)
+
             # 10. Case-folding string comparison (`x != "UTF-8"` -> `x.lower() != "utf-8"`)
             if self.casefold_rewrites > 0 or re.search(r'[!=]=\s*["\'][A-Z][A-Za-z0-9_-]*["\']', orig_ln):
                 m_cf = re.search(r'\b([a-z_][a-z0-9_.]*)\s*([!=]=)\s*(["\'])([A-Za-z0-9_-]+)\3', orig_ln)
