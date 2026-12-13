@@ -493,3 +493,82 @@ int32_t osworld_patch_norm_topk(
     return found;
 }
 
+/* 9. Sobel Edge-Magnitude Patch Matching Top-K (theme-invariant GUI icon grounder) */
+int32_t osworld_patch_edge_topk(
+    const uint8_t *img_gray,
+    int32_t w,
+    int32_t h,
+    const uint8_t *tmpl_edge,
+    int32_t tw,
+    int32_t th,
+    int32_t stride,
+    int32_t k,
+    int32_t *out_xy,
+    int32_t *out_sad
+) {
+    if (!img_gray || !tmpl_edge || !out_xy || !out_sad) return 0;
+    if (w < 3 || h < 3 || tw <= 0 || th <= 0 || tw > w || th > h || k <= 0) return 0;
+    if (stride < 1) stride = 1;
+    uint8_t *edge_map = (uint8_t *)calloc((size_t)w * (size_t)h, 1);
+    if (!edge_map) return 0;
+    for (int32_t y = 1; y < h - 1; ++y) {
+        const uint8_t *r0 = img_gray + (size_t)(y - 1) * (size_t)w;
+        const uint8_t *r1 = img_gray + (size_t)y * (size_t)w;
+        const uint8_t *r2 = img_gray + (size_t)(y + 1) * (size_t)w;
+        uint8_t *eo = edge_map + (size_t)y * (size_t)w;
+        for (int32_t x = 1; x < w - 1; ++x) {
+            int32_t gx = -(int32_t)r0[x - 1] + (int32_t)r0[x + 1]
+                         - 2 * (int32_t)r1[x - 1] + 2 * (int32_t)r1[x + 1]
+                         - (int32_t)r2[x - 1] + (int32_t)r2[x + 1];
+            int32_t gy = -(int32_t)r0[x - 1] - 2 * (int32_t)r0[x] - (int32_t)r0[x + 1]
+                         + (int32_t)r2[x - 1] + 2 * (int32_t)r2[x] + (int32_t)r2[x + 1];
+            int32_t mag = (gx < 0 ? -gx : gx) + (gy < 0 ? -gy : gy);
+            mag /= 4;
+            if (mag > 255) mag = 255;
+            eo[x] = (uint8_t)mag;
+        }
+    }
+    for (int32_t j = 0; j < k; ++j) {
+        out_xy[2 * j] = -1;
+        out_xy[2 * j + 1] = -1;
+        out_sad[j] = 0x7fffffff;
+    }
+    int32_t found = 0;
+    for (int32_t y = 0; y <= h - th; y += stride) {
+        for (int32_t x = 0; x <= w - tw; x += stride) {
+            int32_t e_sum = 0;
+            for (int32_t py = 0; py < th; ++py) {
+                const uint8_t *erow = edge_map + (size_t)(y + py) * (size_t)w + (size_t)x;
+                for (int32_t px = 0; px < tw; ++px) e_sum += erow[px];
+            }
+            if (e_sum < 120) continue;
+            int32_t sad = 0;
+            int32_t worst = out_sad[k - 1];
+            for (int32_t py = 0; py < th; ++py) {
+                const uint8_t *erow = edge_map + (size_t)(y + py) * (size_t)w + (size_t)x;
+                const uint8_t *trow = tmpl_edge + (size_t)py * (size_t)tw;
+                for (int32_t px = 0; px < tw; ++px) {
+                    int32_t d = (int32_t)erow[px] - (int32_t)trow[px];
+                    sad += d < 0 ? -d : d;
+                }
+                if (sad >= worst) break;
+            }
+            if (sad < out_sad[k - 1]) {
+                int32_t pos = k - 1;
+                while (pos > 0 && sad < out_sad[pos - 1]) {
+                    out_sad[pos] = out_sad[pos - 1];
+                    out_xy[2 * pos] = out_xy[2 * (pos - 1)];
+                    out_xy[2 * pos + 1] = out_xy[2 * (pos - 1) + 1];
+                    pos--;
+                }
+                out_sad[pos] = sad;
+                out_xy[2 * pos] = x;
+                out_xy[2 * pos + 1] = y;
+                if (found < k) found++;
+            }
+        }
+    }
+    free(edge_map);
+    return found;
+}
+

@@ -5060,6 +5060,8 @@ class BipartiteGetafixEditBank:
         self.repo_ver_transitions: Dict[str, List[Tuple[str, str]]] = {}
         self.q_utility: Dict[Tuple[str, str], float] = {}
         self.attempts: Dict[Tuple[str, str], int] = {}
+        self.hole_rules: Dict[Tuple[str, str, int], int] = {}
+        self.repo_hole_rules: Dict[str, Dict[Tuple[str, str, int], int]] = {}
         self.pairs_observed: int = 0
         self.inc_evidence: int = 0
         self.reexport_evidence: int = 0
@@ -5070,6 +5072,24 @@ class BipartiteGetafixEditBank:
         prev = self.q_utility.get(rule, 0.5)
         reward = 1.0 if hit else 0.0
         self.q_utility[rule] = prev + 0.35 * (reward - prev)
+
+    @staticmethod
+    def _anti_unify_line_hole(b_s: str, a_s: str) -> Optional[Tuple[str, str, int]]:
+        """Plotkin 1-hole anti-unification over Python string/int literals or identifier tokens."""
+        import re as _re
+        tok_pat = _re.compile(r"""'[^'\n]{1,40}'|"[^"\n]{1,40}"|[A-Za-z_][A-Za-z0-9_]*|\d+""")
+        bt = [(m.start(), m.end(), m.group(0)) for m in tok_pat.finditer(b_s)]
+        at = [(m.start(), m.end(), m.group(0)) for m in tok_pat.finditer(a_s)]
+        if not bt or not at:
+            return None
+        a_vals = {v for _, _, v in at}
+        for s0, e0, val in bt:
+            if val in a_vals and len(val) >= 2:
+                pb = b_s[:s0] + "$0" + b_s[e0:]
+                pa = a_s.replace(val, "$0", 1)
+                if pb != pa and "$0" in pb and "$0" in pa and 6 <= len(pb) <= 96 and len(pa) <= 120:
+                    return (pb, pa, 1)
+        return None
 
     def _record_rule(self, os_: str, ns_: str, *, repo: str = "") -> Optional[Tuple[str, str]]:
         import re as _re
@@ -5121,6 +5141,13 @@ class BipartiteGetafixEditBank:
                     sub_n = "".join(a_toks[j1:j2]).strip()
                     if sub_o and sub_n and (sub_o, sub_n) != (os_, ns_):
                         self._record_rule(sub_o, sub_n, repo=repo)
+        # Plotkin 1-hole anti-unification (`babble` parameterized statement schema)
+        hr = self._anti_unify_line_hole(b_s, a_s)
+        if hr is not None:
+            self.hole_rules[hr] = self.hole_rules.get(hr, 0) + 1
+            if repo:
+                rh = self.repo_hole_rules.setdefault(repo, {})
+                rh[hr] = rh.get(hr, 0) + 1
         if key is not None:
             self.pairs_observed += 1
         return key
@@ -5293,6 +5320,21 @@ class BipartiteGetafixEditBank:
                     if validator is not None and not validator(cand):
                         continue
                     scored.append((-sc, cand, (os_, ns_), rc, gcnt))
+            # Schema 3: Plotkin 1-hole anti-unified statement rules (`$0` slot matching)
+            for (pb, pa, _hc), hg in self.hole_rules.items():
+                h_rc = self.repo_hole_rules.get(repo, {}).get((pb, pa, _hc), 0) if repo else 0
+                if cross_repo_only and (hg - h_rc) < 1:
+                    continue
+                if not cross_repo_only and h_rc == 0 and hg < 2:
+                    continue
+                pre_s, post_s = pb.split("$0", 1)
+                if d.startswith(pre_s) and d.endswith(post_s) and len(d) > len(pre_s) + len(post_s):
+                    hole_val = d[len(pre_s) : len(d) - len(post_s) if post_s else len(d)]
+                    if hole_val and len(hole_val) <= 48 and "\n" not in hole_val:
+                        cand_h = pa.replace("$0", hole_val).strip()
+                        if cand_h and cand_h != d and (validator is None or validator(cand_h)):
+                            sc_h = (h_rc * 4.5 + hg * 1.4) * (0.5 + self.q_utility.get((pb, pa), 0.5))
+                            scored.append((-sc_h, cand_h, (pb, pa), h_rc, hg))
         scored.sort(key=lambda x: (x[0], x[1]))
         out: List[Dict[str, Any]] = []
         seen: set[str] = set()
@@ -5319,7 +5361,7 @@ def evaluate_systematic_edit_corpus(
     top_k: int = 20,
     max_eval: Optional[int] = None,
     causal_online: bool = True,
-    use_blue_pencil: bool = True,
+    use_blue_pencil: bool = False,
     use_jitrl: bool = True,
     jitrl_beta: float = 16.0,
     precision_gate: bool = False,

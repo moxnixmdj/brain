@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "24cf48da20355455723373ed1435ecc05c649f79099904d23e749036664edc48"
+  "value": "64c792f27e514d8883541a47d99ab17848a42d5e389c283e73114bb07fe7229f"
  },
  "engines": [
   {
@@ -34094,7 +34094,7 @@
     "carrier_sha256": "2a3f9b473a26a1b18552a35b8368a91598abd15d8d957e8620bf143a881348a7",
     "entrypoint": "egraph_congruence_closure",
     "source_path": "canonical/runtime/fast_substrate_v1.py",
-    "source_sha256": "e1c2451544b14744bdb71a0062c1b94d59cac706b4747300334abdaca1dbe5d2"
+    "source_sha256": "329b549f231c9be87413b604cd75989b161746b9c7e3120c70be1edb3c6b2b29"
    },
    "summary": "Consolidated -O3 C11 kernel for 10k-bit XOR/popcnt HDC, flat E-Graph congruence closure, and ObsEquiv trace deduplication.",
    "triggers": [
@@ -36733,7 +36733,7 @@
     "carrier_sha256": "2a3f9b473a26a1b18552a35b8368a91598abd15d8d957e8620bf143a881348a7",
     "entrypoint": "PathHDKnowledgeGraph",
     "source_path": "canonical/swe_kernel/hdc_semantic_engine_v1.py",
-    "source_sha256": "a697388e72afbea31cfd95783f3360c6d48517a59896300da7c8e009b0305b2e"
+    "source_sha256": "2f6312aac0cde7b5a6e3820fa814048f38cc45e44a41ad421846173a0397e0fc"
    },
    "summary": "Hyperdimensional random-indexing encoder + PathHDKnowledgeGraph + MaxSAT Tsetlin + coreference.",
    "triggers": [
@@ -36873,7 +36873,7 @@
     "carrier_sha256": "2a3f9b473a26a1b18552a35b8368a91598abd15d8d957e8620bf143a881348a7",
     "entrypoint": "HyperSkillMemory",
     "source_path": "canonical/runtime/fast_substrate_v1.py",
-    "source_sha256": "e1c2451544b14744bdb71a0062c1b94d59cac706b4747300334abdaca1dbe5d2"
+    "source_sha256": "329b549f231c9be87413b604cd75989b161746b9c7e3120c70be1edb3c6b2b29"
    },
    "summary": "Hypergraph experiential skill memory over (subtasks, skills, hyperedges) with dual-path co-occurrence retrieval and quality pruning.",
    "triggers": [
@@ -41116,7 +41116,7 @@
     "carrier_sha256": "2a3f9b473a26a1b18552a35b8368a91598abd15d8d957e8620bf143a881348a7",
     "entrypoint": "MinimalArc3Agent",
     "source_path": "canonical/swe_kernel/minimal_arc3_agent_v1.py",
-    "source_sha256": "2392026ad420f9925cdc4fae094fc071a66e0a269d9124d63857c5d8972b86d6"
+    "source_sha256": "466a90170a9cb459936545250737848a658dbd42b6dcb386bdefd47744fe696f"
    },
    "summary": "Minimal object-centric ARC-AGI-3 transition world model + region extractor + action planner.",
    "triggers": [
@@ -41498,7 +41498,7 @@
     "carrier_sha256": "2a3f9b473a26a1b18552a35b8368a91598abd15d8d957e8620bf143a881348a7",
     "entrypoint": "ZeroModelOSWorldPolicy",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "dd05156649888324f074036518345d3df966606282dfde9ce999ec9f559110ec"
+    "source_sha256": "7060e187476e49bbf95ff31cf7390e92589eb24350b9c149723fb2e4f695e435"
    },
    "summary": "Zero-model OSWorld 2.1 desktop policy fusing Prune4Web A11y matching, 5x7 pixel glyph OCR, pure-canvas tomography, and L2 causal GUI memory.",
    "triggers": [
@@ -41532,7 +41532,7 @@
     "carrier_sha256": "2a3f9b473a26a1b18552a35b8368a91598abd15d8d957e8620bf143a881348a7",
     "entrypoint": "parse_a11y_nodes",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "dd05156649888324f074036518345d3df966606282dfde9ce999ec9f559110ec"
+    "source_sha256": "7060e187476e49bbf95ff31cf7390e92589eb24350b9c149723fb2e4f695e435"
    },
    "summary": "Zero-model desktop GUI and accessibility-tree policy driving unfamiliar desktop applications through structured GUI nodes, reading screen elements, deciding actions, and verifying effects.",
    "triggers": [
@@ -180249,7 +180249,7 @@
   "included_source_count": 2868,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "30854b280839aa33e99f7a7ffd7d3032f18260f8a82ae33c4c47e41e645bbc9d"
+  "source_tree_digest": "c03b7c0850abf148437a974e1bd9ced057c184ca0b01d76ef644f61e9ba017c9"
  },
  "research_index": [
   {
@@ -361847,7 +361847,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "a1af73d9306931a2ffd62e63ae7d5f7d67557a9e424e8c966841d17043c565a3",
+   "sha256": "c8c1fa0a08c09ecc2420c37fb392c54b2658b16d38d5161d564d556eec504840",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 136,
    "symbols": [
@@ -392127,9 +392127,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/fast_substrate_v1.py",
-   "sha256": "e1c2451544b14744bdb71a0062c1b94d59cac706b4747300334abdaca1dbe5d2",
+   "sha256": "329b549f231c9be87413b604cd75989b161746b9c7e3120c70be1edb3c6b2b29",
    "summary": "Shared zero-weight high-speed substrate for UnifiedZeroWeightCoreV1.",
-   "symbol_count": 18,
+   "symbol_count": 19,
    "symbols": [
     "HyperSkillMemory",
     "JitRLAdvantageTable",
@@ -392147,6 +392147,7 @@
     "hdc_batch_topk",
     "hdc_bind_words",
     "obsequiv_dedup_hashes",
+    "osworld_match_icon_regions",
     "osworld_match_text_regions",
     "rasterize_text_5x7"
    ],
@@ -392165,6 +392166,7 @@
     "jitrladvantagetable": 1,
     "mix64_py": 1,
     "obsequiv_dedup_hashes": 1,
+    "osworld_match_icon_regions": 1,
     "osworld_match_text_regions": 1,
     "rasterize_text_5x7": 1,
     "rawtraceledger": 1,
@@ -420654,7 +420656,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-   "sha256": "dd05156649888324f074036518345d3df966606282dfde9ce999ec9f559110ec",
+   "sha256": "7060e187476e49bbf95ff31cf7390e92589eb24350b9c149723fb2e4f695e435",
    "summary": "Zero-Model OSWorld 2.1 Policy Provider for BrainOSWorldAgentV8 (0 Neural Weights, 0 VLMs).",
    "symbol_count": 5,
    "symbols": [
@@ -460396,7 +460398,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_swe_v1.py",
-   "sha256": "9592fc7b978b68650e38dfdf8443fc80433ee47a78d4ad337f086ce9d38b295e",
+   "sha256": "450779fe79d5a39ec751d0d88f7d0184ce0d663aa6ebba6cf2bbaedb72691eae",
    "summary": "Zero-Weight Multi-File SWE Localizer, Getafix Plastic-Surgery Miner,",
    "symbol_count": 22,
    "symbols": [
@@ -465339,7 +465341,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/hdc_semantic_engine_v1.py",
-   "sha256": "a697388e72afbea31cfd95783f3360c6d48517a59896300da7c8e009b0305b2e",
+   "sha256": "2f6312aac0cde7b5a6e3820fa814048f38cc45e44a41ad421846173a0397e0fc",
    "summary": "Zero-Weight Hyperdimensional Computing (HDC/VSA) + PathHD + MaxSAT Tsetlin Engine v1.",
    "symbol_count": 35,
    "symbols": [
@@ -466829,7 +466831,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/minimal_arc3_agent_v1.py",
-   "sha256": "2392026ad420f9925cdc4fae094fc071a66e0a269d9124d63857c5d8972b86d6",
+   "sha256": "466a90170a9cb459936545250737848a658dbd42b6dcb386bdefd47744fe696f",
    "summary": "Minimal Epistemic Core ARC-AGI-3 Agent v3 — Object-Centric Active Moore-Machine World Model.",
    "symbol_count": 10,
    "symbols": [

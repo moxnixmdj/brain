@@ -815,6 +815,26 @@ def get_default_stem_kg() -> PathHDKnowledgeGraph:
         ("comparison_sort", "lower_bound", "Omega(n log n)", "Any comparison-based sorting algorithm requires Omega(n log n) comparisons in the worst case"),
         ("3sat", "belongs_to_class", "np_complete", "3SAT belongs to the NP-complete complexity class"),
         ("np_complete", "assumed_class_inclusion", "NP (and P iff P = NP)", "NP-complete problems lie in NP and are solvable in polynomial time iff P = NP"),
+        # Extended Frontier Physics, Topology, Probability & Optimization Theorems
+        ("noether_theorem", "statement", "every differentiable symmetry of the action yields a conserved current", "Noether theorem connects continuous symmetries to conservation laws"),
+        ("maxwell_equations", "equations", "Gauss, Gauss-magnetism, Faraday, Ampere-Maxwell", "Maxwell classical electrodynamics equations unify electricity, magnetism, and light"),
+        ("navier_stokes", "domain", "incompressible viscous fluid momentum PDE", "Navier-Stokes equations govern viscous fluid velocity and pressure fields"),
+        ("fourier_plancherel", "identity", "||f||_2 = ||F(f)||_2 (unitary L2 norm preservation)", "Plancherel / Parseval theorem preserves L2 energy under Fourier transform"),
+        ("central_limit_theorem", "limit", "standardized sum of iid finite-variance variables converges to N(0, 1)", "Central Limit Theorem: sqrt(n)*(X_bar - mu)/sigma converges in distribution to standard normal"),
+        ("banach_fixed_point", "condition", "contraction mapping on complete metric space has unique fixed point", "Banach fixed-point theorem guarantees unique x* = T(x*) for q < 1 contractions"),
+        ("kkt_conditions", "role", "first-order necessary optimality conditions for constrained nonlinear programs", "Karush-Kuhn-Tucker (KKT) stationarity, primal/dual feasibility, and complementary slackness"),
+        ("master_theorem", "recurrence", "T(n) = a * T(n/b) + f(n)", "Master theorem solves divide-and-conquer recurrences by comparing f(n) against n^(log_b a)"),
+        ("max_flow_min_cut", "duality", "maximum s-t flow equals minimum s-t cut capacity", "Ford-Fulkerson max-flow min-cut theorem proves strong duality for network flows"),
+        ("gauss_bonnet", "formula", "integral(K dA) + integral(k_g ds) = 2 * pi * chi(M)", "Gauss-Bonnet theorem links Gaussian curvature integral to Euler characteristic chi(M)"),
+        ("stokes_theorem", "formula", "integral_M d(omega) = integral_dM omega", "Generalized Stokes theorem equates exterior derivative integral over M to boundary integral"),
+        ("lagrange_group_theorem", "statement", "order of any subgroup H divides order of finite group G", "Lagrange's theorem: |H| divides |G| for any subgroup H <= G"),
+        ("cantor_theorem", "statement", "|A| < |P(A)| for every set A", "Cantor theorem: power set cardinality strictly exceeds base set cardinality"),
+        ("church_turing_thesis", "statement", "effectively calculable functions coincide with Turing-computable functions", "Church-Turing thesis equates lambda-definable, mu-recursive, and Turing-computable functions"),
+        ("kleene_recursion_theorem", "statement", "for any computable F there exists program e with phi_e = phi_{F(e)}", "Kleene fixed-point recursion theorem enables self-referential programs"),
+        ("bell_inequality", "bound", "CHSH S <= 2 locally realistic vs 2*sqrt(2) Tsirelson quantum bound", "Bell CHSH inequality distinguishes local hidden variables (<=2) from quantum entanglement (2*sqrt(2))"),
+        ("shannon_source_coding", "bound", "expected code length >= H(X) bits per symbol", "Shannon source coding theorem sets entropy H(X) as lossless compression lower bound"),
+        ("kleene_recursion_theorem", "belongs_to_class", "fixed_point_theorem", "Kleene recursion theorem is a computability fixed-point theorem"),
+        ("banach_fixed_point", "belongs_to_class", "fixed_point_theorem", "Banach contraction principle is a metric fixed-point theorem"),
     )
     for i, (subj, rel, obj, ev) in enumerate(axioms):
         kg.add_fact(subj, rel, obj, turn_idx=i, source_id="stem_kg_v1", evidence_text=ev)

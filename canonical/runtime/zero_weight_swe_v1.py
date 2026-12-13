@@ -1753,6 +1753,47 @@ class GetafixASTMiner:
                     for i in t_sorted:
                         nls[i - 1] = re.sub(pat, f"{new_m}(", nls[i - 1])
                     _try_emit("".join(nls), f"multihunk_call:{old_m}->{new_m}", 2.4 + math.log1p(cnt))
+            for (old_a, new_a), cnt in self.attr_rewrites.most_common(12):
+                pat = rf"\.{re.escape(old_a)}\b"
+                if sum(1 for i in t_sorted if re.search(pat, lines[i - 1])) >= 2:
+                    nls = list(lines)
+                    for i in t_sorted:
+                        nls[i - 1] = re.sub(pat, f".{new_a}", nls[i - 1])
+                    _try_emit("".join(nls), f"multihunk_attr:{old_a}->{new_a}", 2.35 + math.log1p(cnt))
+            for old_o, new_o, cnt in op_pairs[:16]:
+                if sum(1 for i in t_sorted if f" {old_o} " in lines[i - 1]) >= 2:
+                    nls = list(lines)
+                    for i in t_sorted:
+                        if f" {old_o} " in nls[i - 1]:
+                            nls[i - 1] = nls[i - 1].replace(f" {old_o} ", f" {new_o} ", 1)
+                    _try_emit("".join(nls), f"multihunk_op:{old_o}->{new_o}", 2.1 + math.log1p(cnt))
+            for (fn_name, kw, val_s), cnt in self.kwarg_additions.most_common(10):
+                pat_c = re.compile(rf"\b{re.escape(fn_name)}\(([^()]*)\)")
+                if sum(1 for i in t_sorted if (m := pat_c.search(lines[i - 1])) and f"{kw}=" not in m.group(1)) >= 2:
+                    nls = list(lines)
+                    for i in t_sorted:
+                        m = pat_c.search(nls[i - 1])
+                        if m and f"{kw}=" not in m.group(1):
+                            inner = m.group(1).strip()
+                            new_in = f"{inner}, {kw}={val_s}" if inner else f"{kw}={val_s}"
+                            nls[i - 1] = nls[i - 1][: m.start(1)] + new_in + nls[i - 1][m.end(1) :]
+                    _try_emit("".join(nls), f"multihunk_kwarg:{fn_name}+={kw}", 2.4 + math.log1p(cnt))
+            # Coordinated PEP 484 explicit re-export across multiple targeted import lines
+            _reexp_pat = re.compile(r"^(\s*from\s+\S+\s+import\s+)([A-Za-z_][A-Za-z0-9_]*)$")
+            if sum(1 for i in t_sorted if _reexp_pat.match(lines[i - 1].rstrip("\r\n"))) >= 2:
+                nls = list(lines)
+                for i in t_sorted:
+                    m_re = _reexp_pat.match(nls[i - 1].rstrip("\r\n"))
+                    if m_re:
+                        nls[i - 1] = f"{m_re.group(1)}{m_re.group(2)} as {m_re.group(2)}\n"
+                _try_emit("".join(nls), "multihunk_pep484_reexport", 2.45)
+            # Coordinated regex char-class canonicalization across targeted lines
+            for rx_old, rx_new in ((r"[^ \t]", r"\S"), (r"[^0-9]", r"\D"), (r"[0-9]", r"\d"), (r"[A-Za-z0-9_]", r"\w")):
+                if sum(1 for i in t_sorted if rx_old in lines[i - 1]) >= 2:
+                    nls = list(lines)
+                    for i in t_sorted:
+                        nls[i - 1] = nls[i - 1].replace(rx_old, rx_new)
+                    _try_emit("".join(nls), f"multihunk_regex:{rx_old}->{rx_new}", 2.35)
 
         # 15. Observation-first compositional R1_TERM / R2_SCOPE / R3_NEW_NAME AST synthesis
         try:

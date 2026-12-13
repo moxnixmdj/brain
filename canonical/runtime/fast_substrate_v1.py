@@ -166,6 +166,19 @@ def get_fast_c_lib() -> Optional[ctypes.CDLL]:
             ctypes.POINTER(ctypes.c_int32),
         ]
         lib.osworld_patch_norm_topk.restype = ctypes.c_int32
+        lib.osworld_patch_edge_topk.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.osworld_patch_edge_topk.restype = ctypes.c_int32
         _LIB_HANDLE = lib
         return lib
     except Exception:
@@ -1639,5 +1652,156 @@ def osworld_match_text_regions(
         if len(dedup) >= max(1, int(top_k)):
             break
     return dedup
+
+
+_ICON_TEMPLATES_9X9: Dict[str, Tuple[str, ...]] = {
+    "close": (
+        "#.......#",
+        ".#.....#.",
+        "..#...#..",
+        "...#.#...",
+        "....#....",
+        "...#.#...",
+        "..#...#..",
+        ".#.....#.",
+        "#.......#",
+    ),
+    "add": (
+        "....#....",
+        "....#....",
+        "....#....",
+        "....#....",
+        "#########",
+        "....#....",
+        "....#....",
+        "....#....",
+        "....#....",
+    ),
+    "play": (
+        ".#.......",
+        ".###.....",
+        ".#####...",
+        ".#######.",
+        ".########",
+        ".#######.",
+        ".#####...",
+        ".###.....",
+        ".#.......",
+    ),
+    "search": (
+        "..####...",
+        ".#....#..",
+        "#......#.",
+        "#......#.",
+        ".#....#..",
+        "..####...",
+        ".....##..",
+        "......##.",
+        ".......##",
+    ),
+    "back": (
+        "....#....",
+        "...##....",
+        "..###....",
+        ".####....",
+        "#########",
+        ".####....",
+        "..###....",
+        "...##....",
+        "....#....",
+    ),
+    "next": (
+        "....#....",
+        "....##...",
+        "....###..",
+        "....####.",
+        "#########",
+        "....####.",
+        "....###..",
+        "....##...",
+        "....#....",
+    ),
+    "menu": (
+        "#########",
+        ".........",
+        ".........",
+        "#########",
+        ".........",
+        ".........",
+        "#########",
+        ".........",
+        ".........",
+    ),
+}
+
+
+def osworld_match_icon_regions(
+    rgb_grid: Sequence[Sequence[Tuple[int, int, int]]],
+    instruction: str,
+    *,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    top_k: int = 3,
+) -> List[Dict[str, Any]]:
+    """Locate label-free desktop icons via C11 Sobel edge-magnitude template matching."""
+    h = len(rgb_grid)
+    w = len(rgb_grid[0]) if h else 0
+    if h < 11 or w < 11 or not instruction:
+        return []
+    ilow = instruction.lower()
+    alias_map = {
+        "close": ("close", "dismiss", "exit", "cancel", "cross", "x button"),
+        "add": ("add", "new", "create", "plus", "+"),
+        "play": ("play", "start", "run", "resume"),
+        "search": ("search", "find", "magnify", "lookup"),
+        "back": ("back", "previous", "prev", "undo"),
+        "next": ("next", "forward", "continue"),
+        "menu": ("menu", "hamburger", "more", "options"),
+    }
+    targets = [k for k, words in alias_map.items() if any(wd in ilow for wd in words)]
+    if not targets:
+        return []
+    lib = get_fast_c_lib()
+    if lib is None or not hasattr(lib, "osworld_patch_edge_topk"):
+        return []
+    gray = bytearray(h * w)
+    for y, row in enumerate(rgb_grid):
+        off = y * w
+        for x, (r, g, b) in enumerate(row):
+            gray[off + x] = ((299 * int(r) + 587 * int(g) + 114 * int(b)) // 1000) & 0xFF
+    img_buf = (ctypes.c_uint8 * (h * w)).from_buffer_copy(gray)
+    hits: List[Dict[str, Any]] = []
+    for icon_name in targets:
+        pat = _ICON_TEMPLATES_9X9[icon_name]
+        th, tw = len(pat), len(pat[0])
+        # Compute identical Sobel edge magnitude on padded pattern so edges align 1:1 on center!
+        pw, ph = tw + 2, th + 2
+        p_gray = [[240 if (1 <= r <= th and 1 <= c <= tw and pat[r - 1][c - 1] == "#") else 20 for c in range(pw)] for r in range(ph)]
+        edge_vals: List[int] = []
+        for r in range(1, th + 1):
+            for c in range(1, tw + 1):
+                gx = -p_gray[r - 1][c - 1] + p_gray[r - 1][c + 1] - 2 * p_gray[r][c - 1] + 2 * p_gray[r][c + 1] - p_gray[r + 1][c - 1] + p_gray[r + 1][c + 1]
+                gy = -p_gray[r - 1][c - 1] - 2 * p_gray[r - 1][c] - p_gray[r - 1][c + 1] + p_gray[r + 1][c - 1] + 2 * p_gray[r + 1][c] + p_gray[r + 1][c + 1]
+                mag = min(255, (abs(gx) + abs(gy)) // 4)
+                edge_vals.append(mag)
+        t_edge = (ctypes.c_uint8 * (tw * th))(*edge_vals)
+        oxy = (ctypes.c_int32 * 4)()
+        osad = (ctypes.c_int32 * 2)()
+        got = int(lib.osworld_patch_edge_topk(img_buf, w, h, t_edge, tw, th, 1, 1, oxy, osad))
+        if got > 0 and oxy[0] >= 0:
+            norm_err = osad[0] / float(max(1, sum(edge_vals)))
+            if norm_err <= 0.45:
+                cx = oxy[0] + tw * 0.5
+                cy = oxy[1] + th * 0.5
+                hits.append({
+                    "icon": icon_name,
+                    "score": round(max(0.0, 1.0 - norm_err), 4),
+                    "screen_x": int(round(cx * scale_x)),
+                    "screen_y": int(round(cy * scale_y)),
+                    "bbox": (int(oxy[0]), int(oxy[1]), int(oxy[0] + tw), int(oxy[1] + th)),
+                })
+    hits.sort(key=lambda d: -d["score"])
+    return hits[: max(1, int(top_k))]
+
 
 

@@ -11040,6 +11040,78 @@ static void w8_try_floating_panel_algebra(Task *T, const GridSet *base, double d
     }
 }
 
+static int w8_obj_matches_pred(const ObjList *ol, int oi, int h, int w, int pred, int min_a, int max_a) {
+    const Obj *o = &ol->o[oi];
+    (void)h;
+    (void)w;
+    if (pred == 0) return o->area == min_a && min_a < max_a;
+    if (pred == 1) return o->area == max_a && min_a < max_a;
+    if (pred == 2) return o->is_square && o->bh >= 2;
+    if (pred == 3) return !o->is_square;
+    if (pred == 4) return o->touches_border;
+    if (pred == 5) return !o->touches_border;
+    return o->n_holes > 0;
+}
+
+static void w8_try_bidirectional_obj_relation_cegis(Task *T, const GridSet *base, double dl) {
+    if (!T->all_same_dim || T->n_tr < 2 || now_ms() >= dl) return;
+    /* Bidirectional CEGIS check: infer target color directly from training diffs where input != output */
+    int cand_tgt[10] = {0};
+    for (int i = 0; i < T->n_tr; i++) {
+        const Grid *gi = &base->tr[i];
+        const Grid *go = &T->tr_out[i];
+        for (int k = 0; k < gi->h * gi->w; k++) {
+            if (gi->c[k] != go->c[k]) cand_tgt[go->c[k]] = 1;
+        }
+    }
+    for (int pm = 1; pm <= 2 && T->n_sols == 0 && now_ms() < dl; pm++) {
+        for (int pred = 0; pred < 7 && T->n_sols == 0; pred++) {
+            for (int tc = 0; tc < 10 && T->n_sols == 0; tc++) {
+                if (!cand_tgt[tc]) continue;
+                GridSet gs;
+                gs.valid = 1;
+                int ok_all = 1;
+                int any_changed = 0;
+                for (int pass = 0; pass < 2 && ok_all; pass++) {
+                    int lim = (pass == 0) ? T->n_tr : T->n_te;
+                    for (int pi = 0; pi < lim && ok_all; pi++) {
+                        const Grid *gi = (pass == 0) ? &base->tr[pi] : &base->te[pi];
+                        Grid *go = (pass == 0) ? &gs.tr[pi] : &gs.te[pi];
+                        uint8_t bg = g_bg(gi, 0);
+                        ObjList ol;
+                        extract_objects(gi, bg, pm, &ol);
+                        if (ol.n < 2) { ok_all = 0; break; }
+                        int min_a = 1 << 30, max_a = -1;
+                        for (int oi = 0; oi < ol.n; oi++) {
+                            if (ol.o[oi].area < min_a) min_a = ol.o[oi].area;
+                            if (ol.o[oi].area > max_a) max_a = ol.o[oi].area;
+                        }
+                        *go = *gi;
+                        int matched_here = 0;
+                        for (int oi = 0; oi < ol.n; oi++) {
+                            if (!w8_obj_matches_pred(&ol, oi, gi->h, gi->w, pred, min_a, max_a)) continue;
+                            matched_here++;
+                            const Obj *o = &ol.o[oi];
+                            for (int cj = 0; cj < o->cell_len; cj++) {
+                                int k = ol.cells[o->cell_off + cj];
+                                if (go->c[k] != (uint8_t)tc) any_changed = 1;
+                                go->c[k] = (uint8_t)tc;
+                            }
+                        }
+                        if (matched_here == 0) { ok_all = 0; break; }
+                        if (pass == 0 && !g_eq(go, &T->tr_out[pi])) { ok_all = 0; break; }
+                    }
+                }
+                if (ok_all && any_changed) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w8n_objrel_cegis(pm%d,p%d,c%d)", pm, pred, tc);
+                    check_and_record(T, &gs, 11, nm, 1, 0);
+                }
+            }
+        }
+    }
+}
+
 #ifdef __GNUC__
 __attribute__((noinline))
 #endif
@@ -11051,6 +11123,7 @@ static void try_wave8_island_multigraph_ea(Task *T, const GridSet *base, double 
     w8_run_exact_multigraph_solvers(T, base, 0, "", dl);
     if (T->n_sols == 0 && now_ms() < dl) w8_try_relational_cellular_rules(T, base, dl);
     if (T->n_sols == 0 && now_ms() < dl) w8_try_floating_panel_algebra(T, base, dl);
+    if (T->n_sols == 0 && now_ms() < dl) w8_try_bidirectional_obj_relation_cegis(T, base, dl);
     if (T->n_sols > 0 || now_ms() >= dl) return;
 
     /* Build task-grounded W8Atom catalog combining object-multigraph ops + top GraphTM unary/binary ops */

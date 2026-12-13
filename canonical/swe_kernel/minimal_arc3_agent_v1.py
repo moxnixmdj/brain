@@ -2367,6 +2367,8 @@ class MinimalArc3Agent:
         # efficiency on tight puzzles stays ultra-sharp while navigation puzzles prioritize switches!)
         state_mech_score: dict[str, float] = {cur_key: 0.0}
         seen_mech_sigs: set[tuple[Any, ...]] = set()
+        # Hierarchical L* subgoal factoring: verified macro-options reaching rare mechanic states
+        subgoal_macros: dict[str, list[dict[str, Any]]] = {}
         lattice_enabled = False
 
         steps_since_reset = 0
@@ -2773,8 +2775,17 @@ class MinimalArc3Agent:
                             chosen = path[0]
                             consecutive_empty_resets = 0
                         else:
+                            # Hierarchical L* subgoal macro replay to reach rare mechanic states directly
+                            if cur_key == start_key and subgoal_macros:
+                                for dst_k, macro_seq in subgoal_macros.items():
+                                    if dst_k != cur_key and untried_for(dst_k) and macro_seq:
+                                        if macro_seq[0]["action"] in action_specs.get(cur_key, {}):
+                                            planned_path.extend(macro_seq[1:])
+                                            chosen = macro_seq[0]
+                                            consecutive_empty_resets = 0
+                                            break
                             # V8-2: Proactive energy-exhaustion reset if start_key CAN reach frontier within full energy!
-                            if (
+                            if chosen is None and (
                                 level_step_limit is not None
                                 and steps_since_reset >= max(8, level_step_limit // 2)
                                 and cur_key != start_key
@@ -2800,60 +2811,61 @@ class MinimalArc3Agent:
                                 if re_bb is not None:
                                     player_pos = (0.5 * (re_bb[0] + re_bb[2]), 0.5 * (re_bb[1] + re_bb[3]))
                                 continue
-                            undo_spec = None
-                            for u_act in self.prior.undo_actions:
-                                if u_act in action_specs.get(cur_key, {}) and len(state_stack) >= 2:
-                                    undo_spec = action_specs[cur_key][u_act]
-                                    break
-                            if undo_spec is not None:
-                                chosen = undo_spec
-                            else:
-                                fallbacks = [
-                                    s for act, s in action_specs.get(cur_key, {}).items()
-                                    if (cur_key, act) not in dead_edges and (cur_key, act) not in death_edges
-                                    and act not in self.prior.undo_actions
-                                    and not (s["is_click"] and (self.prior.is_dead_click_color(s["color_cls"]) if s.get("has_move") else self.prior.is_dead_click_cls(s["cls"], s["color_cls"], shape_cls=s.get("shape_cls"))))
-                                ]
-                                if fallbacks and (resets_used >= 2 or consecutive_empty_resets >= 2):
-                                    fallbacks.sort(key=lambda s: visit_count.get(transitions.get(cur_key, {}).get(s["action"], ""), 0))
-                                    chosen = fallbacks[0]
-                                    consecutive_empty_resets = 0
-                                elif (
-                                    actions_used < budget - 1
-                                    and consecutive_empty_resets < 3
-                                    and visit_count[cur_key] >= 1
-                                    and cur_key != next(iter(action_specs))
-                                ):
-                                    frame, avail, st_name, lvl = reset_fn()
-                                    actions_used += 1
-                                    resets_used += 1
-                                    steps_since_reset = 0
-                                    consecutive_empty_resets += 1
-                                    cur_key = self.prior.world_key(frame)
-                                    cur_hist = self.prior.color_histogram(frame)
-                                    ensure_state(cur_key, frame, avail)
-                                    last_action = None
-                                    prev_prev_frame = None
-                                    just_fired_mechanic = False
-                                    state_stack = [cur_key]
-                                    recent_trace.clear()
-                                    planned_path.clear()
-                                    ram_plan_active = False
-                                    self.world_model.on_reset()
-                                    re_bb = self.world_model.locate_avatar_on_frame(frame, self.prior.hud_mask)
-                                    if re_bb is not None:
-                                        player_pos = (0.5 * (re_bb[0] + re_bb[2]), 0.5 * (re_bb[1] + re_bb[3]))
-                                    continue
-                                elif fallbacks:
-                                    fallbacks.sort(key=lambda s: visit_count.get(transitions.get(cur_key, {}).get(s["action"], ""), 0))
-                                    chosen = fallbacks[0]
-                                else:
-                                    # Re-open tried edges if graph exhausted on latent/timed puzzle instead of looping resets
-                                    dead_edges.clear()
-                                    all_acts = list(action_specs.get(cur_key, {}).values())
-                                    if not all_acts:
+                            if chosen is None:
+                                undo_spec = None
+                                for u_act in self.prior.undo_actions:
+                                    if u_act in action_specs.get(cur_key, {}) and len(state_stack) >= 2:
+                                        undo_spec = action_specs[cur_key][u_act]
                                         break
-                                    chosen = all_acts[actions_used % len(all_acts)]
+                                if undo_spec is not None:
+                                    chosen = undo_spec
+                                else:
+                                    fallbacks = [
+                                        s for act, s in action_specs.get(cur_key, {}).items()
+                                        if (cur_key, act) not in dead_edges and (cur_key, act) not in death_edges
+                                        and act not in self.prior.undo_actions
+                                        and not (s["is_click"] and (self.prior.is_dead_click_color(s["color_cls"]) if s.get("has_move") else self.prior.is_dead_click_cls(s["cls"], s["color_cls"], shape_cls=s.get("shape_cls"))))
+                                    ]
+                                    if fallbacks and (resets_used >= 2 or consecutive_empty_resets >= 2):
+                                        fallbacks.sort(key=lambda s: visit_count.get(transitions.get(cur_key, {}).get(s["action"], ""), 0))
+                                        chosen = fallbacks[0]
+                                        consecutive_empty_resets = 0
+                                    elif (
+                                        actions_used < budget - 1
+                                        and consecutive_empty_resets < 3
+                                        and visit_count[cur_key] >= 1
+                                        and cur_key != next(iter(action_specs))
+                                    ):
+                                        frame, avail, st_name, lvl = reset_fn()
+                                        actions_used += 1
+                                        resets_used += 1
+                                        steps_since_reset = 0
+                                        consecutive_empty_resets += 1
+                                        cur_key = self.prior.world_key(frame)
+                                        cur_hist = self.prior.color_histogram(frame)
+                                        ensure_state(cur_key, frame, avail)
+                                        last_action = None
+                                        prev_prev_frame = None
+                                        just_fired_mechanic = False
+                                        state_stack = [cur_key]
+                                        recent_trace.clear()
+                                        planned_path.clear()
+                                        ram_plan_active = False
+                                        self.world_model.on_reset()
+                                        re_bb = self.world_model.locate_avatar_on_frame(frame, self.prior.hud_mask)
+                                        if re_bb is not None:
+                                            player_pos = (0.5 * (re_bb[0] + re_bb[2]), 0.5 * (re_bb[1] + re_bb[3]))
+                                        continue
+                                    elif fallbacks:
+                                        fallbacks.sort(key=lambda s: visit_count.get(transitions.get(cur_key, {}).get(s["action"], ""), 0))
+                                        chosen = fallbacks[0]
+                                    else:
+                                        # Re-open tried edges if graph exhausted on latent/timed puzzle instead of looping resets
+                                        dead_edges.clear()
+                                        all_acts = list(action_specs.get(cur_key, {}).values())
+                                        if not all_acts:
+                                            break
+                                        chosen = all_acts[actions_used % len(all_acts)]
 
             prev_frame = frame
             prev_key = cur_key
@@ -3107,6 +3119,8 @@ class MinimalArc3Agent:
                             state_mech_score.get(next_key, 0.0),
                             state_mech_score.get(prev_key, 0.0) + (2.0 if topo_event else 1.5),
                         )
+                        if len(recent_trace) >= 1 and next_key not in subgoal_macros:
+                            subgoal_macros[next_key] = [dict(s) for s in recent_trace[-12:]]
                         if "A5" in action_specs.get(next_key, {}):
                             tried.setdefault(next_key, set()).discard("A5")
                             dead_edges.discard((next_key, "A5"))
