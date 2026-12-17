@@ -538,11 +538,43 @@ class PathHDKnowledgeGraph:
                 target_rels.add(rel)
 
         q_hv = self.encoder.encode_text(question, use_context=True)
+        # C11 SIMD-fast 2048-bit popcnt pre-screen when fact store is large (>=32 facts)
+        c11_hv_bonus: dict[int, float] = {}
+        if len(self.facts) >= 32:
+            try:
+                from canonical.runtime.fast_substrate_v1 import hdc_batch_topk
+
+                def _hv_to_words(hv: int) -> list[int]:
+                    m64 = 0xFFFFFFFFFFFFFFFF
+                    return [(hv >> (64 * w)) & m64 for w in range(32)]
+
+                q_words = _hv_to_words(q_hv)
+                corpus_words: list[list[int]] = []
+                for f in self.facts:
+                    ev_hv = self._fact_hv_cache.get(f.fact_id)
+                    if ev_hv is None:
+                        ev_hv = self.encoder.encode_text(f"{f.subject} {f.relation} {f.obj} {f.evidence_text}", use_context=True)
+                        self._fact_hv_cache[f.fact_id] = ev_hv
+                    corpus_words.append(_hv_to_words(ev_hv))
+                k_pre = min(len(self.facts), max(24, int(top_k) * 6))
+                for fidx, dist in hdc_batch_topk(q_words, corpus_words, k=k_pre):
+                    sim = 1.0 - (2.0 * float(dist) / 2048.0)
+                    if sim > 0.0:
+                        c11_hv_bonus[fidx] = sim * 2.5
+            except Exception:
+                c11_hv_bonus.clear()
+
         scored: list[tuple[float, TemporalFact]] = []
         for f in self.facts:
             sc = 0.0
+            subj_toks = set(tokenize_semantic(f.subject, drop_stopwords=True))
+            rel_toks = set(tokenize_semantic(f.relation.replace(":", " ").replace("_", " "), drop_stopwords=True))
             if f.subject in q_entities or f.subject in q_toks or f.speaker.lower() in q_entities:
                 sc += 2.2
+            elif subj_toks and subj_toks <= q_toks:
+                sc += 2.2
+            elif subj_toks and (subj_toks & q_toks):
+                sc += 1.0 * len(subj_toks & q_toks) / len(subj_toks)
             base_rel = f.relation.split(":", 1)[0]
             if base_rel in target_rels:
                 sc += 2.0
@@ -550,18 +582,23 @@ class PathHDKnowledgeGraph:
                     slot_toks = set(f.relation.split(":", 1)[1].split("_"))
                     if slot_toks & q_toks:
                         sc += 2.4
+            elif rel_toks and (rel_toks & q_toks):
+                sc += min(1.8, 0.9 * len(rel_toks & q_toks))
             ev_toks = self._fact_tok_cache.get(f.fact_id)
             if ev_toks is None:
                 ev_toks = frozenset(tokenize_semantic(f.evidence_text, drop_stopwords=True))
                 self._fact_tok_cache[f.fact_id] = ev_toks
             overlap = len(q_toks & ev_toks)
             sc += min(3.0, overlap * 0.55)
-            # Non-commutative HDC similarity against cached evidence + object hypervector
-            ev_hv = self._fact_hv_cache.get(f.fact_id)
-            if ev_hv is None:
-                ev_hv = self.encoder.encode_text(f"{f.subject} {f.relation} {f.obj} {f.evidence_text}", use_context=True)
-                self._fact_hv_cache[f.fact_id] = ev_hv
-            sc += max(0.0, hv_similarity(q_hv, ev_hv)) * 2.5
+            # Non-commutative HDC similarity (C11 pre-screened when >=32 facts)
+            if c11_hv_bonus:
+                sc += c11_hv_bonus.get(f.fact_id, 0.0)
+            else:
+                ev_hv = self._fact_hv_cache.get(f.fact_id)
+                if ev_hv is None:
+                    ev_hv = self.encoder.encode_text(f"{f.subject} {f.relation} {f.obj} {f.evidence_text}", use_context=True)
+                    self._fact_hv_cache[f.fact_id] = ev_hv
+                sc += max(0.0, hv_similarity(q_hv, ev_hv)) * 2.5
 
             # Temporal supersession resolution
             if f.superseded_by is not None:
@@ -669,20 +706,144 @@ class PathHDKnowledgeGraph:
                 break
         return derived
 
+    def answer_query(self, question: str, *, min_score: float = 1.65) -> Optional[dict]:
+        """Answer a natural-language or structured STEM query from verified graph facts."""
+        hits = self.query_facts(question, top_k=3)
+        if not hits:
+            return None
+        top_sc, top_f = hits[0]
+        if top_sc < float(min_score):
+            return None
+        return {
+            "answer": top_f.obj,
+            "subject": top_f.subject,
+            "relation": top_f.relation,
+            "score": round(float(top_sc), 4),
+            "source_id": top_f.source_id,
+            "evidence": top_f.evidence_text,
+        }
 
-def ladderpath_ncd(text_a: str, text_b: str) -> float:
-    """Zero-parameter Ladderpath-inspired Normalized Compression Distance in [0.0, 1.0].
 
-    Fuses LZ77/zlib compression distance with hierarchical repeated-bigram/trigram
-    block overlap so short & medium texts retain sharp structural discrimination.
-    """
-    import zlib as _zlib
+_DEFAULT_STEM_KG_CACHE: Optional[PathHDKnowledgeGraph] = None
 
-    toks_a = tokenize_semantic(text_a, drop_stopwords=True)
-    toks_b = tokenize_semantic(text_b, drop_stopwords=True)
-    if not toks_a or not toks_b:
-        return 1.0
-    ba = " ".join(toks_a).encode("utf-8", "ignore")[:512]
+
+def get_default_stem_kg() -> PathHDKnowledgeGraph:
+    """Build (once per process) the zero-weight verified STEM/CS/Science Knowledge Graph."""
+    global _DEFAULT_STEM_KG_CACHE
+    if _DEFAULT_STEM_KG_CACHE is not None:
+        return _DEFAULT_STEM_KG_CACHE
+    kg = PathHDKnowledgeGraph()
+    axioms: tuple[tuple[str, str, str, str], ...] = (
+        # Physics & Constants
+        ("speed_of_light", "exact_value", "299792458 m/s", "SI 2019 exact speed of light in vacuum is 299792458 m/s"),
+        ("planck_constant", "exact_value", "6.62607015e-34 J*s", "SI 2019 exact Planck constant h is 6.62607015e-34 J*s"),
+        ("elementary_charge", "exact_value", "1.602176634e-19 C", "SI 2019 exact elementary charge e is 1.602176634e-19 C"),
+        ("boltzmann_constant", "exact_value", "1.380649e-23 J/K", "SI 2019 exact Boltzmann constant k_B is 1.380649e-23 J/K"),
+        ("avogadro_constant", "exact_value", "6.02214076e23 mol^-1", "SI 2019 exact Avogadro constant N_A is 6.02214076e23 mol^-1"),
+        ("ohms_law", "formula", "V = I * R", "Ohm's law relates voltage V, current I, and resistance R as V = I * R"),
+        ("kinetic_energy", "formula", "0.5 * m * v^2", "Classical translational kinetic energy is 0.5 * m * v^2"),
+        ("newton_second_law", "formula", "F = m * a", "Newton's second law states net force F equals mass m times acceleration a"),
+        ("de_broglie_wavelength", "formula", "h / p", "De Broglie wavelength lambda equals Planck constant h divided by momentum p"),
+        ("photon_energy", "formula", "h * f", "Photon energy E equals Planck constant h times frequency f"),
+        ("heisenberg_uncertainty", "inequality", "delta_x * delta_p >= hbar / 2", "Heisenberg position-momentum uncertainty principle: delta_x * delta_p >= hbar / 2"),
+        ("stefan_boltzmann_law", "formula", "sigma * T^4", "Blackbody radiant emittance j* equals sigma * T^4"),
+        ("carnot_efficiency", "formula", "1 - T_c / T_h", "Maximum Carnot heat engine efficiency is 1 - T_c / T_h"),
+        ("ideal_gas_law", "formula", "P * V = n * R * T", "Ideal gas law relates pressure, volume, moles, and temperature: P * V = n * R * T"),
+        ("schwarzschild_radius", "formula", "2 * G * M / c^2", "Schwarzschild radius of mass M is 2 * G * M / c^2"),
+        ("lorentz_factor", "formula", "1 / sqrt(1 - v^2 / c^2)", "Special relativity Lorentz factor gamma is 1 / sqrt(1 - v^2 / c^2)"),
+        ("coulomb_law", "formula", "k_e * q1 * q2 / r^2", "Electrostatic Coulomb force magnitude is k_e * q1 * q2 / r^2"),
+        ("snells_law", "formula", "n1 * sin(theta1) = n2 * sin(theta2)", "Refraction Snell's law: n1 * sin(theta1) = n2 * sin(theta2)"),
+        # Chemistry & Biology
+        ("water_molar_mass", "value", "18.015 g/mol", "Molar mass of water H2O is 18.015 g/mol"),
+        ("carbon_12", "atomic_number", "6", "Carbon atomic number Z is 6"),
+        ("oxygen", "atomic_number", "8", "Oxygen atomic number Z is 8"),
+        ("nitrogen", "atomic_number", "7", "Nitrogen atomic number Z is 7"),
+        ("iron", "atomic_number", "26", "Iron atomic number Z is 26"),
+        ("gold", "atomic_number", "79", "Gold atomic number Z is 79"),
+        ("gibbs_free_energy", "formula", "delta_H - T * delta_S", "Gibbs free energy change delta_G = delta_H - T * delta_S"),
+        ("henderson_hasselbalch", "formula", "pKa + log10([A-]/[HA])", "Henderson-Hasselbalch equation: pH = pKa + log10([A-]/[HA])"),
+        ("nernst_equation", "formula", "E0 - (R*T/(n*F)) * ln(Q)", "Nernst reduction potential equation E = E0 - (R*T/(n*F)) * ln(Q)"),
+        ("dna_base_pairing", "complement", "A-T and G-C", "Watson-Crick DNA base pairing rules pair adenine-thymine and guanine-cytosine"),
+        ("rna_base_pairing", "complement", "A-U and G-C", "RNA base pairing uses uracil instead of thymine: A-U and G-C"),
+        ("mitochondria", "primary_function", "ATP synthesis via oxidative phosphorylation", "Mitochondria generate cellular ATP via oxidative phosphorylation"),
+        ("atp_hydrolysis", "energy_yield", "-30.5 kJ/mol", "Standard Gibbs free energy of ATP hydrolysis to ADP + Pi is -30.5 kJ/mol"),
+        ("michaelis_menten", "formula", "Vmax * [S] / (Km + [S])", "Michaelis-Menten enzyme reaction velocity v = Vmax * [S] / (Km + [S])"),
+        # Algorithms, Complexity & Systems CS
+        ("binary_search", "worst_time_complexity", "O(log n)", "Binary search worst-case time complexity on sorted array of size n is O(log n)"),
+        ("mergesort", "worst_time_complexity", "O(n log n)", "Merge sort worst-case time complexity is O(n log n) with O(n) auxiliary space"),
+        ("quicksort", "average_time_complexity", "O(n log n)", "Quicksort expected/average time complexity is O(n log n), worst-case O(n^2)"),
+        ("heapsort", "worst_time_complexity", "O(n log n)", "Heapsort worst-case time complexity is O(n log n) in-place O(1) auxiliary space"),
+        ("dijkstra_algorithm", "time_complexity_binary_heap", "O((V + E) log V)", "Dijkstra shortest path with binary heap runs in O((V + E) log V) for non-negative weights"),
+        ("bellman_ford", "time_complexity", "O(V * E)", "Bellman-Ford handles negative edge weights and detects negative cycles in O(V * E)"),
+        ("floyd_warshall", "time_complexity", "O(V^3)", "Floyd-Warshall computes all-pairs shortest paths in O(V^3) time"),
+        ("bfs_graph", "time_complexity", "O(V + E)", "Breadth-first search traverses V vertices and E edges in O(V + E) time"),
+        ("dfs_graph", "time_complexity", "O(V + E)", "Depth-first search traverses V vertices and E edges in O(V + E) time"),
+        ("kruskal_mst", "time_complexity", "O(E log E)", "Kruskal minimum spanning tree using union-find runs in O(E log E)"),
+        ("tarjan_scc", "time_complexity", "O(V + E)", "Tarjan strongly connected components runs in linear O(V + E) time"),
+        ("kmp_string_search", "time_complexity", "O(n + m)", "Knuth-Morris-Pratt substring search runs in O(n + m) time"),
+        ("suffix_array_lcp", "space_complexity", "O(n)", "Suffix array and Kasai LCP array occupy O(n) words"),
+        ("fm_index", "query_time", "O(m)", "FM-index backward search locates pattern of length m via rank queries in O(m) steps"),
+        ("union_find", "amortized_time", "O(alpha(n))", "Disjoint-set union with path compression and union by rank runs in O(alpha(n)) amortized time"),
+        ("a_star_search", "optimality_condition", "admissible and consistent heuristic", "A* search is optimal when heuristic h(n) is admissible (and consistent for graph search)"),
+        ("cap_theorem", "tradeoff", "at most two of Consistency, Availability, Partition tolerance", "CAP theorem: under a network partition, a distributed store chooses Consistency or Availability"),
+        ("paxos_raft", "fault_tolerance", "f < n / 2 crash faults (2f + 1 nodes)", "Paxos/Raft consensus tolerates up to f crash failures out of 2f + 1 replicas"),
+        ("pbft_consensus", "fault_tolerance", "f < n / 3 Byzantine faults (3f + 1 nodes)", "PBFT tolerates up to f Byzantine faults with 3f + 1 replicas"),
+        ("tcp_three_way_handshake", "sequence", "SYN, SYN-ACK, ACK", "TCP connection establishment uses a 3-way handshake: SYN, SYN-ACK, ACK"),
+        ("amdahls_law", "formula", "1 / ((1 - p) + p / s)", "Amdahl's law parallel speedup S_latency(s) = 1 / ((1 - p) + p / s)"),
+        ("little_law", "formula", "L = lambda * W", "Little's queuing law: average items L equals arrival rate lambda times average wait W"),
+        ("shannon_entropy", "formula", "-sum(p_i * log2(p_i))", "Shannon discrete entropy H(X) = -sum(p_i * log2(p_i)) in bits"),
+        ("shannon_hartley", "formula", "B * log2(1 + S / N)", "AWGN channel capacity C = B * log2(1 + S / N) bits/sec"),
+        # Pure Mathematics & Information/Number Theory
+        ("euler_formula_polyhedra", "formula", "V - E + F = 2", "Euler planar polyhedron formula: vertices - edges + faces = 2"),
+        ("euler_identity", "formula", "e^(i * pi) + 1 = 0", "Euler identity: e^(i * pi) + 1 = 0"),
+        ("fermat_little_theorem", "statement", "a^(p-1) === 1 (mod p) for prime p not dividing a", "Fermat's little theorem: a^(p-1) congruent to 1 mod p when gcd(a, p) = 1"),
+        ("euler_totient_prime", "formula", "p - 1", "Euler totient phi(p) for prime p equals p - 1"),
+        ("chinese_remainder_theorem", "condition", "pairwise coprime moduli", "Chinese Remainder Theorem guarantees a unique solution modulo product when moduli are pairwise coprime"),
+        ("bayes_theorem", "formula", "P(A|B) = P(B|A) * P(A) / P(B)", "Bayes theorem relates conditional probabilities: P(A|B) = P(B|A) * P(A) / P(B)"),
+        ("cauchy_schwarz", "inequality", "|<u, v>|^2 <= <u, u> * <v, v>", "Cauchy-Schwarz inner product inequality: |<u, v>|^2 <= ||u||^2 * ||v||^2"),
+        ("jensen_inequality", "statement", "f(E[X]) <= E[f(X)] for convex f", "Jensen's inequality for convex functions: f(E[X]) <= E[f(X)]"),
+        ("stirling_approximation", "asymptotic", "sqrt(2 * pi * n) * (n / e)^n", "Stirling factorial asymptotic: n! ~ sqrt(2 * pi * n) * (n / e)^n"),
+        ("pythagorean_theorem", "formula", "a^2 + b^2 = c^2", "Euclidean right triangle leg-hypotenuse identity: a^2 + b^2 = c^2"),
+        ("quadratic_formula", "formula", "(-b +- sqrt(b^2 - 4*a*c)) / (2*a)", "Roots of ax^2 + bx + c = 0 are (-b +- sqrt(b^2 - 4*a*c)) / (2*a)"),
+        ("basel_problem", "exact_sum", "pi^2 / 6", "Sum of reciprocals of squares sum_{n>=1} 1/n^2 equals pi^2 / 6"),
+        ("p_vs_np_cook_levin", "complete_problem", "3SAT / Boolean Satisfiability", "Cook-Levin theorem proved Boolean Satisfiability (SAT / 3SAT) is NP-complete"),
+        ("rice_theorem", "statement", "all non-trivial semantic properties of programs are undecidable", "Rice's theorem: every non-trivial semantic property of partial computable functions is undecidable"),
+        ("halting_problem", "decidability", "undecidable", "Turing proved the general halting problem is undecidable"),
+        ("godel_incompleteness", "statement", "consistent formal system capable of arithmetic contains true unprovable statements", "Godel first incompleteness theorem: sufficiently expressive consistent systems are incomplete"),
+        # Multi-hop ontological composition chains (verified by deduce_composed_facts)
+        ("quicksort", "belongs_to_class", "comparison_sort", "Quicksort is a comparison-based sorting algorithm"),
+        ("comparison_sort", "lower_bound", "Omega(n log n)", "Any comparison-based sorting algorithm requires Omega(n log n) comparisons in the worst case"),
+        ("3sat", "belongs_to_class", "np_complete", "3SAT belongs to the NP-complete complexity class"),
+        ("np_complete", "assumed_class_inclusion", "NP (and P iff P = NP)", "NP-complete problems lie in NP and are solvable in polynomial time iff P = NP"),
+        # Extended Frontier Physics, Topology, Probability & Optimization Theorems
+        ("noether_theorem", "statement", "every differentiable symmetry of the action yields a conserved current", "Noether theorem connects continuous symmetries to conservation laws"),
+        ("maxwell_equations", "equations", "Gauss, Gauss-magnetism, Faraday, Ampere-Maxwell", "Maxwell classical electrodynamics equations unify electricity, magnetism, and light"),
+        ("navier_stokes", "domain", "incompressible viscous fluid momentum PDE", "Navier-Stokes equations govern viscous fluid velocity and pressure fields"),
+        ("fourier_plancherel", "identity", "||f||_2 = ||F(f)||_2 (unitary L2 norm preservation)", "Plancherel / Parseval theorem preserves L2 energy under Fourier transform"),
+        ("central_limit_theorem", "limit", "standardized sum of iid finite-variance variables converges to N(0, 1)", "Central Limit Theorem: sqrt(n)*(X_bar - mu)/sigma converges in distribution to standard normal"),
+        ("banach_fixed_point", "condition", "contraction mapping on complete metric space has unique fixed point", "Banach fixed-point theorem guarantees unique x* = T(x*) for q < 1 contractions"),
+        ("kkt_conditions", "role", "first-order necessary optimality conditions for constrained nonlinear programs", "Karush-Kuhn-Tucker (KKT) stationarity, primal/dual feasibility, and complementary slackness"),
+        ("master_theorem", "recurrence", "T(n) = a * T(n/b) + f(n)", "Master theorem solves divide-and-conquer recurrences by comparing f(n) against n^(log_b a)"),
+        ("max_flow_min_cut", "duality", "maximum s-t flow equals minimum s-t cut capacity", "Ford-Fulkerson max-flow min-cut theorem proves strong duality for network flows"),
+        ("gauss_bonnet", "formula", "integral(K dA) + integral(k_g ds) = 2 * pi * chi(M)", "Gauss-Bonnet theorem links Gaussian curvature integral to Euler characteristic chi(M)"),
+        ("stokes_theorem", "formula", "integral_M d(omega) = integral_dM omega", "Generalized Stokes theorem equates exterior derivative integral over M to boundary integral"),
+        ("lagrange_group_theorem", "statement", "order of any subgroup H divides order of finite group G", "Lagrange's theorem: |H| divides |G| for any subgroup H <= G"),
+        ("cantor_theorem", "statement", "|A| < |P(A)| for every set A", "Cantor theorem: power set cardinality strictly exceeds base set cardinality"),
+        ("church_turing_thesis", "statement", "effectively calculable functions coincide with Turing-computable functions", "Church-Turing thesis equates lambda-definable, mu-recursive, and Turing-computable functions"),
+        ("kleene_recursion_theorem", "statement", "for any computable F there exists program e with phi_e = phi_{F(e)}", "Kleene fixed-point recursion theorem enables self-referential programs"),
+        ("bell_inequality", "bound", "CHSH S <= 2 locally realistic vs 2*sqrt(2) Tsirelson quantum bound", "Bell CHSH inequality distinguishes local hidden variables (<=2) from quantum entanglement (2*sqrt(2))"),
+        ("shannon_source_coding", "bound", "expected code length >= H(X) bits per symbol", "Shannon source coding theorem sets entropy H(X) as lossless compression lower bound"),
+        ("kleene_recursion_theorem", "belongs_to_class", "fixed_point_theorem", "Kleene recursion theorem is a computability fixed-point theorem"),
+        ("banach_fixed_point", "belongs_to_class", "fixed_point_theorem", "Banach contraction principle is a metric fixed-point theorem"),
+    )
+    for i, (subj, rel, obj, ev) in enumerate(axioms):
+        kg.add_fact(subj, rel, obj, turn_idx=i, source_id="stem_kg_v1", evidence_text=ev)
+    kg.learn_composition_rule("belongs_to_class", "lower_bound", "lower_bound")
+    kg.learn_composition_rule("belongs_to_class", "assumed_class_inclusion", "assumed_class_inclusion")
+    kg.induce_composition_rules_from_graph()
+    kg.deduce_composed_facts(max_hops=2)
+    _DEFAULT_STEM_KG_CACHE = kg
+    return kg
     bb = " ".join(toks_b).encode("utf-8", "ignore")[:512]
     ca = len(_zlib.compress(ba, 1))
     cb = len(_zlib.compress(bb, 1))

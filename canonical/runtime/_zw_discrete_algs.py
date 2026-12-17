@@ -2563,31 +2563,32 @@ def solve_discrete_math_algorithms(text: str) -> Any:
                     for i in range(n)
                 }
 
-    # 4. Single-variable linear equation: e.g. "3*x + 7 = 22" (zero-regex)
-    _tl_eq = text.replace(" ", "")
-    if not any(kw in text.lower() for kw in ("d/d", "differentiate", "derivative", "integrate", "integral", "limit", "lim ")):
+    # 4. Single-variable linear equation: e.g. "3*x + 7 = 22" (zero-regex; never misparse ODEs/dx!)
+    _tl_low = text.lower()
+    if not any(k in _tl_low for k in ("dy/dx", "dy/dt", "d/dx", "y'", "y''", "ode", "differential")):
+        _tl_eq = text.replace(" ", "")
         for _xi_l in range(len(_tl_eq)):
-            if _tl_eq[_xi_l] == "x":
+            if _tl_eq[_xi_l] == "x" and (_xi_l == 0 or not _tl_eq[_xi_l - 1].isalpha()):
                 _eq_l = _tl_eq.find("=", _xi_l + 1)
                 if _eq_l > _xi_l:
                     _a1 = _xi_l - 1 if (_xi_l > 0 and _tl_eq[_xi_l - 1] == "*") else _xi_l
                     _a0 = _a1
-                    while _a0 > 0 and _tl_eq[_a0 - 1].isdigit():
+                    while _a0 > 0 and (_tl_eq[_a0 - 1].isdigit() or _tl_eq[_a0 - 1] == "."):
                         _a0 -= 1
                     if _a0 > 0 and _tl_eq[_a0 - 1] in "+-":
                         _a0 -= 1
+                    if _a0 > 0 and _tl_eq[_a0 - 1] in "*/(":
+                        continue
                     a_str = _tl_eq[_a0:_a1]
                     b_str = _tl_eq[_xi_l + 1 : _eq_l]
                     _c_r = _scan_int_at(_tl_eq, _eq_l + 1, signed=True)
                     _b_ok = (b_str == "") or (len(b_str) >= 2 and b_str[0] in "+-" and b_str[1:].isdigit())
-                    _rhs_tail = _tl_eq[_c_r[1] :].lower() if _c_r is not None else ""
-                    _rhs_clean = (_rhs_tail == "") or _rhs_tail.startswith(("for", "where", ".", ",", ";", ")"))
-                    if _b_ok and _c_r is not None and _rhs_clean:
-                        a = -1 if a_str == "-" else (1 if a_str in ("", "+") else int(a_str))
-                        b = int(b_str) if b_str else 0
-                        c = _c_r[0]
+                    if _b_ok and _c_r is not None:
+                        a = Fraction(-1) if a_str == "-" else (Fraction(1) if a_str in ("", "+") else Fraction(a_str))
+                        b = Fraction(int(b_str)) if b_str else Fraction(0)
+                        c = Fraction(_c_r[0])
                         if a != 0:
-                            sol = Fraction(c - b, a)
+                            sol = (c - b) / a
                             return int(sol) if sol.denominator == 1 else sol
 
     # 4b. Symbolic Calculus, CRT & Linear Recurrences (0 weights, exact Fraction/Rational CAS)
@@ -3037,44 +3038,96 @@ def compile_semantic_frame_and_solve(text: str) -> Dict[str, Any]:
       - `dimensional_rate`: typed physical quantity/unit chains (`distance = rate * time`, Ohm/work/energy)
       - `linear_constraint_system`: symbolic multi-entity word-problem equations solved via exact Fraction Gaussian elimination
       - `modular_recurrence`: periodic/remainder/cyclic modular arithmetic frame
-    Zero neural weights, zero per-task template matching; delegates first to exact CAS/discrete kernels and fills
+    Zero neural weights, zero regex, zero per-task template matching; delegates first to exact CAS/discrete kernels and fills
     compositional multi-step scientific/unit/stoichiometric frames cleanly.
     """
-    import re as _re
     from fractions import Fraction as _F
 
     raw = str(text or "").strip()
     if not raw:
         return {"solved": False, "frame": "empty", "answer": None, "weights": 0}
 
+    def _is_num_tok(s: str) -> bool:
+        if not s:
+            return False
+        t = s[1:] if s[0] == "-" else s
+        if not t:
+            return False
+        if "/" in t:
+            parts = t.split("/")
+            return len(parts) == 2 and all(p.isdigit() for p in parts)
+        if "." in t:
+            parts = t.split(".")
+            return len(parts) == 2 and all(p.isdigit() for p in parts)
+        return t.isdigit()
+
+    def _toks_plain(s: str) -> List[str]:
+        out_t: List[str] = []
+        cur: List[str] = []
+        for ch in s:
+            if ch.isalnum() or ch in ("_", ".", "/", "^", "-", "%"):
+                cur.append(ch)
+            else:
+                if cur:
+                    out_t.append("".join(cur).strip(".,;:?!()[]"))
+                    cur = []
+        if cur:
+            out_t.append("".join(cur).strip(".,;:?!()[]"))
+        return [t for t in out_t if t]
+
     # 1. Chemical reaction stoichiometry frame: e.g. "2 H2 + O2 -> 2 H2O; given 6 moles H2..."
-    rxn_m = _re.search(r"([A-Za-z0-9\s\+\*]+?)\s*(?:->|=>|→)\s*([A-Za-z0-9\s\+\*]+)", raw)
-    if rxn_m:
-        lhs_s, rhs_s = rxn_m.group(1), rxn_m.group(2)
+    arrow_op = next((ar for ar in ("->", "=>", "→") if ar in raw), None)
+    if arrow_op is not None:
+        _a_pos = raw.find(arrow_op)
+        _s_start = max((raw.rfind(sep, 0, _a_pos) + 1 for sep in (";", "\n", ".") if raw.rfind(sep, 0, _a_pos) != -1), default=0)
+        _s_end = min((raw.find(sep, _a_pos + len(arrow_op)) for sep in (";", "\n", ",", ".") if raw.find(sep, _a_pos + len(arrow_op)) != -1), default=len(raw))
+        lhs_s = raw[_s_start:_a_pos]
+        rhs_s = raw[_a_pos + len(arrow_op):_s_end]
         def _parse_terms(side: str) -> Dict[str, _F]:
             out: Dict[str, _F] = {}
             for tok in side.split("+"):
                 t = tok.strip()
-                m = _re.match(r"^(?:(\d+(?:/\d+)?)\s*\*?\s*)?([A-Za-z][A-Za-z0-9_]*)$", t)
-                if m:
-                    coeff = _F(m.group(1)) if m.group(1) else _F(1)
-                    out[m.group(2)] = out.get(m.group(2), _F(0)) + coeff
+                if not t:
+                    continue
+                t_parts = [p.strip() for p in t.replace("*", " ").split() if p.strip()]
+                if len(t_parts) == 2 and _is_num_tok(t_parts[0]) and t_parts[1][0].isalpha():
+                    out[t_parts[1]] = out.get(t_parts[1], _F(0)) + _F(t_parts[0])
+                elif len(t_parts) == 1:
+                    s0 = t_parts[0]
+                    i0 = 0
+                    while i0 < len(s0) and (s0[i0].isdigit() or s0[i0] == "/"):
+                        i0 += 1
+                    sp_nm = s0[i0:]
+                    if sp_nm and sp_nm[0].isalpha():
+                        coeff = _F(s0[:i0]) if i0 > 0 else _F(1)
+                        out[sp_nm] = out.get(sp_nm, _F(0)) + coeff
             return out
         lhs = _parse_terms(lhs_s)
         rhs = _parse_terms(rhs_s)
         all_species = {**lhs, **rhs}
         if lhs and rhs:
-            outside_rxn = raw[: rxn_m.start()] + " " + raw[rxn_m.end() :]
+            outside_rxn = raw[:_s_start] + " " + raw[_s_end:]
+            out_toks = _toks_plain(outside_rxn)
             given_vals: Dict[str, _F] = {}
-            for sp in all_species:
-                gm = _re.search(rf"(\d+(?:\.\d+|/\d+)?)\s*(?:mol(?:es?)?\s*(?:of\s+)?)?{_re.escape(sp)}\b", outside_rxn, _re.I)
-                if gm:
-                    given_vals[sp] = _F(gm.group(1))
-            # Check query target species
-            q_m = _re.search(r"(?:how\s+many\s+(?:mol(?:es?)?\s+(?:of\s+)?)?|moles\s+of\s+|find\s+)([A-Za-z][A-Za-z0-9_]*)", outside_rxn, _re.I)
-            target_sp = q_m.group(1) if q_m and q_m.group(1) in all_species else (next(iter(rhs)) if rhs else None)
+            for ti, tk in enumerate(out_toks):
+                if _is_num_tok(tk):
+                    for step in (1, 2, 3):
+                        if ti + step < len(out_toks):
+                            cand_sp = out_toks[ti + step]
+                            if cand_sp in all_species:
+                                given_vals[cand_sp] = _F(tk)
+                                break
+                            if cand_sp.lower() not in ("mol", "mole", "moles", "of"):
+                                break
+            target_sp = None
+            for ti, tk in enumerate(out_toks):
+                if tk in all_species and ti > 0 and out_toks[ti - 1].lower() in ("of", "find", "mol", "moles", "for"):
+                    if tk not in given_vals:
+                        target_sp = tk
+                        break
+            if target_sp is None:
+                target_sp = next(iter(rhs)) if rhs else None
             if target_sp and given_vals:
-                # Limiting reactant over LHS if >=1 reactant given
                 extents = [given_vals[sp] / lhs[sp] for sp in lhs if sp in given_vals and lhs[sp] > 0]
                 if extents:
                     xi = min(extents)
@@ -3093,7 +3146,6 @@ def compile_semantic_frame_and_solve(text: str) -> Dict[str, Any]:
 
     # 2. Dimensional quantity-unit cancellation & physical rate frame (SI + common units)
     _UNIT_DIM: Dict[str, Tuple[Tuple[int, int, int], _F]] = {
-        # (L, T, M), scale to SI (m, s, kg)
         "m": ((1, 0, 0), _F(1)), "meter": ((1, 0, 0), _F(1)), "meters": ((1, 0, 0), _F(1)),
         "km": ((1, 0, 0), _F(1000)), "cm": ((1, 0, 0), _F(1, 100)),
         "s": ((0, 1, 0), _F(1)), "sec": ((0, 1, 0), _F(1)), "second": ((0, 1, 0), _F(1)), "seconds": ((0, 1, 0), _F(1)),
@@ -3107,14 +3159,30 @@ def compile_semantic_frame_and_solve(text: str) -> Dict[str, Any]:
         "w": ((2, -3, 1), _F(1)), "watt": ((2, -3, 1), _F(1)), "watts": ((2, -3, 1), _F(1)),
     }
     qty_hits: List[Tuple[_F, Tuple[int, int, int], str]] = []
-    for qm in _re.finditer(r"(-?\d+(?:\.\d+|/\d+)?)\s*([A-Za-z]+(?:/[A-Za-z]+(?:\^2)?)?)", raw):
-        u_low = qm.group(2).lower()
-        if u_low in _UNIT_DIM:
+    raw_toks = _toks_plain(raw)
+    ti = 0
+    while ti < len(raw_toks):
+        tk = raw_toks[ti]
+        if _is_num_tok(tk) and ti + 1 < len(raw_toks) and raw_toks[ti + 1].lower() in _UNIT_DIM:
+            u_low = raw_toks[ti + 1].lower()
             dim, sc = _UNIT_DIM[u_low]
-            qty_hits.append((_F(qm.group(1)) * sc, dim, u_low))
+            qty_hits.append((_F(tk) * sc, dim, u_low))
+            ti += 2
+            continue
+        # Handle glued number+unit like "10m" or "5s"
+        j_num = 0
+        if tk and tk[0] == "-":
+            j_num = 1
+        while j_num < len(tk) and (tk[j_num].isdigit() or tk[j_num] in "./"):
+            j_num += 1
+        if j_num > 0 and j_num < len(tk):
+            num_p, unit_p = tk[:j_num], tk[j_num:].lower()
+            if _is_num_tok(num_p) and unit_p in _UNIT_DIM:
+                dim, sc = _UNIT_DIM[unit_p]
+                qty_hits.append((_F(num_p) * sc, dim, unit_p))
+        ti += 1
     if len(qty_hits) >= 2:
-        # Check target requested unit/dimension in the final non-empty clause/question
-        _clauses = [c.strip() for c in _re.split(r"[.?!\n]+", raw.lower()) if c.strip()]
+        _clauses = [c.strip() for c in raw.lower().replace("?", ".").replace("!", ".").replace("\n", ".").split(".") if c.strip()]
         q_tail = _clauses[-1] if _clauses else raw.lower()
         target_dim: Optional[Tuple[int, int, int]] = None
         target_scale = _F(1)
@@ -3150,9 +3218,7 @@ def compile_semantic_frame_and_solve(text: str) -> Dict[str, Any]:
                 ans_f = (v2 / v1) / target_scale
                 return {"solved": True, "frame": "dimensional_algebra", "answer": int(ans_f) if ans_f.denominator == 1 else ans_f, "weights": 0}
         elif target_dim is not None and len(qty_hits) >= 4 and len(qty_hits) % 2 == 0:
-            # Multi-segment dimensional conservation (e.g. piecewise (speed_i, time_i) -> total_dist / total_time)
             if target_dim == (1, -1, 0):
-                # Check pairs of ((1, -1, 0), (0, 1, 0)) or ((1, 0, 0), (0, 1, 0))
                 total_dist = _F(0)
                 total_time = _F(0)
                 first_speed_unit = next((u for _, d, u in qty_hits if d == (1, -1, 0)), None)
@@ -3180,31 +3246,29 @@ def compile_semantic_frame_and_solve(text: str) -> Dict[str, Any]:
 
     # 2b. Probabilistic / Bayesian Conditional Probability Semantic Frame (weights=0)
     if any(k in raw.lower() for k in ("sensitive", "sensitivity", "specificity", "prevalence", "false positive", "bayes", "prior")):
-        low_b = raw.lower()
-        def _extract_prob(pats: Tuple[str, ...]) -> Optional[_F]:
-            for pat in pats:
-                mp = _re.search(pat, low_b)
-                if mp:
-                    v = _F(mp.group(1).rstrip("%").strip())
-                    if "%" in mp.group(0) or v > 1:
-                        v /= 100
-                    return v
-            return None
-        sens = _extract_prob((
-            r"(\d+(?:\.\d+)?)\s*%\s*sensitiv",
-            r"sensitivity\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?\s*%?)",
-            r"true\s+positive\s+rate\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?\s*%?)",
-        ))
-        spec = _extract_prob((
-            r"(\d+(?:\.\d+)?)\s*%\s*specific",
-            r"specificity\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?\s*%?)",
-            r"true\s+negative\s+rate\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?\s*%?)",
-        ))
-        prev = _extract_prob((
-            r"prevalence\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?\s*%?)",
-            r"prior\s*(?:is|of|=|:)?\s*(\d+(?:\.\d+)?\s*%?)",
-            r"(\d+(?:\.\d+)?)\s*%\s*(?:prevalence|of\s+the\s+population)",
-        ))
+        btoks = [t.lower() for t in _toks_plain(raw)]
+        def _tok_prob(t: str) -> Optional[_F]:
+            has_pct = t.endswith("%")
+            num_s = t.rstrip("%")
+            if not _is_num_tok(num_s):
+                return None
+            v = _F(num_s)
+            if has_pct or v > 1:
+                v /= 100
+            return v
+        sens: Optional[_F] = None
+        spec: Optional[_F] = None
+        prev: Optional[_F] = None
+        for bi, bt in enumerate(btoks):
+            pv = _tok_prob(bt)
+            if pv is not None:
+                win = " ".join(btoks[max(0, bi - 4) : min(len(btoks), bi + 4)])
+                if sens is None and ("sensitiv" in win or "true positive" in win):
+                    sens = pv
+                elif spec is None and ("specific" in win or "true negative" in win):
+                    spec = pv
+                elif prev is None and ("prevalence" in win or "prior" in win or "population" in win):
+                    prev = pv
         if sens is not None and spec is not None and prev is not None:
             num = sens * prev
             den = num + (_F(1) - spec) * (_F(1) - prev)
@@ -3222,6 +3286,10 @@ def compile_semantic_frame_and_solve(text: str) -> Dict[str, Any]:
     if any(k in raw.lower() for k in ("committee", "committees", "how many", "choose", "select", "ways", "combinations", "permutations", "arrange")):
         import math as _math_comb
         low_c = raw.lower()
+        ctoks = [t.lower().replace("-", " ") for t in _toks_plain(low_c)]
+        flat_ctoks: List[str] = []
+        for t in ctoks:
+            flat_ctoks.extend(t.split())
         _NUM_WORDS = {
             "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
             "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -3239,65 +3307,72 @@ def compile_semantic_frame_and_solve(text: str) -> Dict[str, Any]:
                 return w[:-1]
             return w
 
-        # Parse typed population groups: e.g. "4 engineers and 5 designers" / "6 men, 4 women"
         _NON_GROUP = {
             "person", "people", "member", "members", "committee", "committees",
             "team", "teams", "group", "groups", "way", "ways", "total", "in", "of",
         }
         groups: Dict[str, int] = {}
-        for gm in _re.finditer(r"\b(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s+([a-z]{3,24})\b", low_c):
-            cnt = _to_int(gm.group(1))
-            raw_lbl = gm.group(2)
-            # Ignore constraint phrases like "at least 2 engineers" when extracting pool sizes
-            prefix_w = low_c[max(0, gm.start() - 16) : gm.start()]
-            if any(p in prefix_w for p in ("at least", "at most", "exactly", "more than", "fewer than", "less than", "contain", "have", "with", "choose", "select")):
-                continue
-            if cnt is not None and raw_lbl not in _NON_GROUP:
-                groups.setdefault(_norm_grp(raw_lbl), cnt)
+        for ci in range(len(flat_ctoks) - 1):
+            cnt = _to_int(flat_ctoks[ci])
+            raw_lbl = flat_ctoks[ci + 1]
+            if cnt is not None and raw_lbl.isalpha() and 3 <= len(raw_lbl) <= 24 and raw_lbl not in _NON_GROUP:
+                prev2 = " ".join(flat_ctoks[max(0, ci - 3) : ci])
+                if not any(p in prev2 for p in ("at least", "at most", "exactly", "more than", "fewer than", "less than", "no fewer", "no more", "contain", "have", "with", "choose", "select")):
+                    groups.setdefault(_norm_grp(raw_lbl), cnt)
 
-        # Parse target committee/selection size m
         m_size: Optional[int] = None
-        for spat in (
-            r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)[-\s]+person\b",
-            r"\b(?:committee|team|panel|group|subset|hand|delegation)\s+of\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b",
-            r"\b(?:choose|select|pick)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b",
-        ):
-            ms = _re.search(spat, low_c)
-            if ms:
-                m_size = _to_int(ms.group(1))
-                if m_size is not None:
-                    break
+        for ci in range(len(flat_ctoks)):
+            kv = _to_int(flat_ctoks[ci])
+            if kv is None:
+                continue
+            if ci + 1 < len(flat_ctoks) and flat_ctoks[ci + 1] == "person":
+                m_size = kv
+                break
+            if ci >= 2 and flat_ctoks[ci - 1] == "of" and flat_ctoks[ci - 2] in ("committee", "team", "panel", "group", "subset", "hand", "delegation"):
+                m_size = kv
+                break
+            if ci >= 1 and flat_ctoks[ci - 1] in ("choose", "select", "pick"):
+                m_size = kv
+                break
 
         if m_size is not None and len(groups) >= 2 and sum(groups.values()) >= m_size:
             bounds: Dict[str, Tuple[int, int]] = {g: (0, min(m_size, n)) for g, n in groups.items()}
             matched_constraint = False
-            for cpat, mode in (
-                (r"at\s+least\s+(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s+([a-z]{3,24})", "ge"),
-                (r"no\s+fewer\s+than\s+(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s+([a-z]{3,24})", "ge"),
-                (r"at\s+most\s+(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s+([a-z]{3,24})", "le"),
-                (r"no\s+more\s+than\s+(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s+([a-z]{3,24})", "le"),
-                (r"more\s+than\s+(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s+([a-z]{3,24})", "gt"),
-                (r"fewer\s+than\s+(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s+([a-z]{3,24})", "lt"),
-                (r"exactly\s+(\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\s+([a-z]{3,24})", "eq"),
-            ):
-                for cm in _re.finditer(cpat, low_c):
-                    kv = _to_int(cm.group(1))
-                    gn = _norm_grp(cm.group(2))
-                    if kv is not None and gn in bounds:
-                        lo, hi = bounds[gn]
-                        if mode == "ge":
-                            lo = max(lo, kv)
-                        elif mode == "gt":
-                            lo = max(lo, kv + 1)
-                        elif mode == "le":
-                            hi = min(hi, kv)
-                        elif mode == "lt":
-                            hi = min(hi, kv - 1)
-                        elif mode == "eq":
-                            lo = max(lo, kv)
-                            hi = min(hi, kv)
-                        bounds[gn] = (lo, hi)
-                        matched_constraint = True
+            for ci in range(len(flat_ctoks) - 1):
+                kv = _to_int(flat_ctoks[ci])
+                gn_raw = flat_ctoks[ci + 1]
+                if kv is None or not gn_raw.isalpha():
+                    continue
+                gn = _norm_grp(gn_raw)
+                if gn not in bounds:
+                    continue
+                prev3 = " ".join(flat_ctoks[max(0, ci - 3) : ci])
+                mode: Optional[str] = None
+                if "at least" in prev3 or "no fewer than" in prev3:
+                    mode = "ge"
+                elif "at most" in prev3 or "no more than" in prev3:
+                    mode = "le"
+                elif "more than" in prev3:
+                    mode = "gt"
+                elif "fewer than" in prev3 or "less than" in prev3:
+                    mode = "lt"
+                elif "exactly" in prev3:
+                    mode = "eq"
+                if mode is not None:
+                    lo, hi = bounds[gn]
+                    if mode == "ge":
+                        lo = max(lo, kv)
+                    elif mode == "gt":
+                        lo = max(lo, kv + 1)
+                    elif mode == "le":
+                        hi = min(hi, kv)
+                    elif mode == "lt":
+                        hi = min(hi, kv - 1)
+                    elif mode == "eq":
+                        lo = max(lo, kv)
+                        hi = min(hi, kv)
+                    bounds[gn] = (lo, hi)
+                    matched_constraint = True
             if matched_constraint or "committee" in low_c or "choose" in low_c or "select" in low_c:
                 grp_items = list(groups.items())
                 def _sum_ways(idx: int, rem: int) -> int:
@@ -3325,12 +3400,11 @@ def compile_semantic_frame_and_solve(text: str) -> Dict[str, Any]:
                     "weights": 0,
                 }
 
-        # Simple circular / linear permutation word problems
-        m_arr = _re.search(r"\barrange\s+(\d+)\s+distinct\b", low_c)
-        if m_arr:
-            nv = int(m_arr.group(1))
-            ans_p = _math_comb.factorial(max(0, nv - 1)) if ("circle" in low_c or "circular" in low_c or "round table" in low_c) else _math_comb.factorial(nv)
-            return {"solved": True, "frame": "combinatorics_permutation", "answer": ans_p, "weights": 0}
+        for ci in range(len(flat_ctoks) - 2):
+            if flat_ctoks[ci] == "arrange" and flat_ctoks[ci + 1].isdigit() and flat_ctoks[ci + 2] == "distinct":
+                nv = int(flat_ctoks[ci + 1])
+                ans_p = _math_comb.factorial(max(0, nv - 1)) if ("circle" in low_c or "circular" in low_c or "round table" in low_c) else _math_comb.factorial(nv)
+                return {"solved": True, "frame": "combinatorics_permutation", "answer": ans_p, "weights": 0}
 
     # 3. Delegate to exact discrete algorithm & symbolic math stack
     d_ans = solve_discrete_math_algorithms(raw)

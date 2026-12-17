@@ -403,6 +403,131 @@ def synthesize_python_function_body(
         if key not in {" ".join(b.split()) for b in admissible_bodies}:
             admissible_bodies.append(body)
 
+    def _eval_unary_raws(tmpl: str, raws1: Sequence[Any]) -> tuple[bool, tuple[Any, ...], list[Any]]:
+        sigs: list[Any] = []
+        raws: list[Any] = []
+        valid_count = 0
+        for v in raws1:
+            if v is _BOT:
+                sigs.append(("__BOT__", "BotPropagate"))
+                raws.append(_BOT)
+                continue
+            try:
+                if tmpl == "len({0})":
+                    out = len(v)
+                elif tmpl == "sum({0})":
+                    out = sum(v)
+                elif tmpl == "abs({0})":
+                    out = abs(v)
+                elif tmpl == "min({0})":
+                    out = min(v)
+                elif tmpl == "max({0})":
+                    out = max(v)
+                elif tmpl == "sorted({0})":
+                    out = sorted(v)
+                elif tmpl == "list(set({0}))":
+                    out = list(set(v))
+                elif tmpl == "-({0})":
+                    out = -v
+                elif tmpl == "not ({0})":
+                    out = not v
+                elif tmpl == "({0}).strip()":
+                    out = v.strip()
+                elif tmpl == "({0}).lower()":
+                    out = v.lower()
+                elif tmpl == "({0}).upper()":
+                    out = v.upper()
+                elif tmpl == "({0}).split()":
+                    out = v.split()
+                elif tmpl == "({0})[::-1]":
+                    out = v[::-1]
+                elif tmpl == "[x for x in {0} if x]":
+                    out = [x for x in v if x]
+                else:
+                    return False, (), []
+            except (ZeroDivisionError, IndexError, KeyError, ValueError) as exc:
+                sigs.append(("__BOT__", type(exc).__name__))
+                raws.append(_BOT)
+                continue
+            except Exception:
+                return False, (), []
+            sigs.append(_freeze_val(out))
+            raws.append(out)
+            valid_count += 1
+        if valid_count == 0:
+            return False, (), []
+        return True, tuple(sigs), raws
+
+    def _eval_binary_raws(op: str, raws1: Sequence[Any], raws2: Sequence[Any]) -> tuple[bool, tuple[Any, ...], list[Any]]:
+        sigs: list[Any] = []
+        raws: list[Any] = []
+        valid_count = 0
+        for a, b in zip(raws1, raws2):
+            if a is _BOT or b is _BOT:
+                sigs.append(("__BOT__", "BotPropagate"))
+                raws.append(_BOT)
+                continue
+            try:
+                if op == "+":
+                    out = a + b
+                elif op == "-":
+                    out = a - b
+                elif op == "*":
+                    out = a * b
+                elif op == "/":
+                    out = a / b
+                elif op == "//":
+                    out = a // b
+                elif op == "%":
+                    out = a % b
+                elif op == "==":
+                    out = a == b
+                elif op == "!=":
+                    out = a != b
+                elif op == "<":
+                    out = a < b
+                elif op == "<=":
+                    out = a <= b
+                elif op == ">":
+                    out = a > b
+                elif op == ">=":
+                    out = a >= b
+                elif op == "and":
+                    out = a and b
+                elif op == "or":
+                    out = a or b
+                elif op == "min":
+                    out = min(a, b)
+                elif op == "max":
+                    out = max(a, b)
+                elif op == "get":
+                    out = a.get(b)
+                else:
+                    return False, (), []
+            except (ZeroDivisionError, IndexError, KeyError, ValueError) as exc:
+                sigs.append(("__BOT__", type(exc).__name__))
+                raws.append(_BOT)
+                continue
+            except Exception:
+                return False, (), []
+            sigs.append(_freeze_val(out))
+            raws.append(out)
+            valid_count += 1
+        if valid_count == 0:
+            return False, (), []
+        return True, tuple(sigs), raws
+
+    def _try_register_precomputed(weight: int, expr_src: str, ok: bool, sig: tuple[Any, ...], raws: list[Any]) -> str | None:
+        if len(seen_sigs) >= max_bank_size or not ok:
+            return None
+        if sig == target_sig:
+            # Verify via exact compile+eval on match so edge-case short-circuiting or type semantics match 100%
+            return _try_register(weight, expr_src)
+        if sig not in seen_sigs:
+            seen_sigs[sig] = expr_src
+            by_weight[weight].append((expr_src, raws))
+        return None
+
     def _try_register(weight: int, expr_src: str) -> str | None:
         if len(seen_sigs) >= max_bank_size:
             return None
@@ -488,6 +613,15 @@ def synthesize_python_function_body(
         return True
 
     param_set = set(param_names)
+    extra_const_reprs = {repr(c) for c in extra_constants}
+
+    def _reads_any_param(expr_s: str) -> bool:
+        try:
+            et = ast.parse(expr_s, mode="eval")
+        except SyntaxError:
+            return False
+        return any(isinstance(nd, ast.Name) and nd.id in param_set for nd in ast.walk(et))
+
     for w in range(2, max_weight + 1):
         # Learned Concept Library G_t application at weight 2 (atomic concept calls over parameters/constants)
         if ordered_concepts and w == 2:
@@ -537,7 +671,8 @@ def synthesize_python_function_body(
                     continue
                 if tmpl.startswith(("abs(", "-(")) and (isinstance(v0, bool) or not isinstance(v0, (int, float))):
                     continue
-                hit = _try_register(w, tmpl.format(e1))
+                ok_u, sig_u, raws_u = _eval_unary_raws(tmpl, raws1)
+                hit = _try_register_precomputed(w, tmpl.format(e1), ok_u, sig_u, raws_u)
                 if hit is not None:
                     if collect_admissible:
                         _record(hit)
@@ -582,7 +717,11 @@ def synthesize_python_function_body(
                                 continue
                             if op in ("-", "*", "/", "//", "%") and not (isinstance(v1, (int, float)) and isinstance(v2, (int, float))):
                                 continue
-                        hit = _try_register(w, f"({e1} {op} {e2})")
+                        elif op in ("and", "or"):
+                            if isinstance(v1, (int, float)) and not isinstance(v1, bool):
+                                continue
+                        ok_b, sig_b, raws_b = _eval_binary_raws(op, raws1, raws2)
+                        hit = _try_register_precomputed(w, f"({e1} {op} {e2})", ok_b, sig_b, raws_b)
                         if hit is not None:
                             if collect_admissible:
                                 _record(hit)
@@ -590,14 +729,18 @@ def synthesize_python_function_body(
                             return _finish(f"return {hit}")
                     if isinstance(v1, (int, float)) and isinstance(v2, (int, float)) and not isinstance(v1, bool) and not isinstance(v2, bool):
                         for fn2 in ("min", "max"):
-                            hit = _try_register(w, f"{fn2}({e1}, {e2})")
+                            ok_m, sig_m, raws_m = _eval_binary_raws(fn2, raws1, raws2)
+                            hit = _try_register_precomputed(w, f"{fn2}({e1}, {e2})", ok_m, sig_m, raws_m)
                             if hit is not None:
                                 if collect_admissible:
                                     _record(hit)
                                     continue
                                 return _finish(f"return {hit}")
                     if isinstance(v1, dict):
-                        hit = _try_register(w, f"({e1}).get({e2})")
+                        if not collect_admissible and not _reads_any_param(e2) and e2 not in extra_const_reprs:
+                            continue
+                        ok_g, sig_g, raws_g = _eval_binary_raws("get", raws1, raws2)
+                        hit = _try_register_precomputed(w, f"({e1}).get({e2})", ok_g, sig_g, raws_g)
                         if hit is not None:
                             if collect_admissible:
                                 _record(hit)
@@ -612,13 +755,6 @@ def synthesize_python_function_body(
     # Anti-memorization Occam filter: reject constant expressions forged out of multi-op arithmetic
     # (e.g. `(1 + 2) * 2 == 6`) that read zero parameters and match only a single example.
     allowed_const_reprs = {repr(c) for c in (0, 0.0, 1, -1, 100, True, False, None, "", [], {}, *extra_constants)}
-
-    def _reads_any_param(expr_s: str) -> bool:
-        try:
-            et = ast.parse(expr_s, mode="eval")
-        except SyntaxError:
-            return False
-        return any(isinstance(nd, ast.Name) and nd.id in param_set for nd in ast.walk(et))
 
     n_ex = len(examples)
     all_terms: list[tuple[str, tuple[bool, ...], bool]] = []
@@ -748,8 +884,8 @@ def synthesize_python_function_body(
                 # record it is the same class of error as failing to see a second explanation.
                 _record(stun1)
                 continue
-            # Default path unchanged: only emit when a branch carries partial-domain evidence.
-            if rp_t or rp_e:
+            # Default path: require partial-domain evidence AND parameter coverage (MDL anti-overfit).
+            if (rp_t or rp_e) and _reads_all_params(stun1):
                 return _finish(stun1)
 
     # 2-level STUN: if P1: return E1 / elif P2: return E2 / return E3
@@ -779,7 +915,7 @@ def synthesize_python_function_body(
                     # never the artefact of a search heuristic that only emitted partial-domain arms.
                     _record(stun_body)
                     continue
-                if rp1 or rp2 or rp3:
+                if (rp1 or rp2 or rp3) and _reads_all_params(stun_body):
                     return _finish(stun_body)
 
     if collect_admissible:
@@ -1608,6 +1744,84 @@ def _build_higher_order_concept_instantiations(
     return ho_cands
 
 
+def _build_graph_algorithms(
+    param_names: Sequence[str],
+    inputs: Sequence[tuple[Any, ...]],
+    target_sig: tuple[Any, ...],
+) -> list[list[ast.stmt]]:
+    """Constructive Graph Traversal AST generators (BFS shortest path, 3-color Directed DFS Cycle,
+    Undirected DFS Cycle) executable via pure AST interpreter `eval_pure_ast_function`."""
+    candidates: list[list[ast.stmt]] = []
+    if not inputs or not all(isinstance(row[0], dict) for row in inputs):
+        return candidates
+    expected_sorts = {s[0] for s in target_sig}
+    arity = len(param_names)
+    pa = param_names[0]
+    if not pa.isidentifier():
+        return candidates
+
+    if arity == 3 and all(p.isidentifier() for p in param_names) and expected_sorts.issubset({"int", "float"}):
+        ps, pt = param_names[1], param_names[2]
+        bfs_src = (
+            f"if {ps} == {pt}:\n"
+            f"    return 0\n"
+            f"_vis = {{{ps}}}\n"
+            f"_q = [({ps}, 0)]\n"
+            f"_qi = 0\n"
+            f"while _qi < len(_q):\n"
+            f"    _u, _d = _q[_qi]\n"
+            f"    _qi += 1\n"
+            f"    for _v in {pa}.get(_u, ()):\n"
+            f"        if _v == {pt}:\n"
+            f"            return _d + 1\n"
+            f"        if _v not in _vis:\n"
+            f"            _vis.add(_v)\n"
+            f"            _q.append((_v, _d + 1))\n"
+            f"return -1\n"
+        )
+        candidates.append(ast.parse(bfs_src).body)
+    elif arity == 1 and expected_sorts == {"bool"}:
+        dfs_dir_src = (
+            f"_st = {{}}\n"
+            f"def _dfs(_u):\n"
+            f"    _c = _st.get(_u, 0)\n"
+            f"    if _c == 1:\n"
+            f"        return True\n"
+            f"    if _c == 2:\n"
+            f"        return False\n"
+            f"    _st[_u] = 1\n"
+            f"    for _v in {pa}.get(_u, ()):\n"
+            f"        if _dfs(_v):\n"
+            f"            return True\n"
+            f"    _st[_u] = 2\n"
+            f"    return False\n"
+            f"for _k in {pa}.keys():\n"
+            f"    if _st.get(_k, 0) == 0 and _dfs(_k):\n"
+            f"        return True\n"
+            f"return False\n"
+        )
+        dfs_undir_src = (
+            f"_vis = set()\n"
+            f"def _dfs(_u, _p):\n"
+            f"    _vis.add(_u)\n"
+            f"    for _v in {pa}.get(_u, ()):\n"
+            f"        if _v == _p:\n"
+            f"            continue\n"
+            f"        if _v in _vis:\n"
+            f"            return True\n"
+            f"        if _dfs(_v, _u):\n"
+            f"            return True\n"
+            f"    return False\n"
+            f"for _k in {pa}.keys():\n"
+            f"    if _k not in _vis and _dfs(_k, ()):\n"
+            f"        return True\n"
+            f"return False\n"
+        )
+        candidates.append(ast.parse(dfs_dir_src).body)
+        candidates.append(ast.parse(dfs_undir_src).body)
+    return candidates
+
+
 def _synthesize_hors_algorithmic_body(
     *,
     param_names: Sequence[str],
@@ -1689,6 +1903,10 @@ def _synthesize_hors_algorithmic_body(
         desc_len = float(sum(1 for s in stmts for _ in ast.walk(s)))
         scored_candidates.append((desc_len, stmts))
 
+    for stmts in _build_graph_algorithms(param_names, inputs, target_sig):
+        desc_len = float(sum(1 for s in stmts for _ in ast.walk(s)))
+        scored_candidates.append((desc_len, stmts))
+
     # Levin Universal Search ordering: prioritize compact description length + concept prior credit
     scored_candidates.sort(key=lambda item: item[0])
 
@@ -1702,7 +1920,7 @@ def _synthesize_hors_algorithmic_body(
         t0_ns = _time.perf_counter_ns()
         for idx_r in probe_order:
             try:
-                out = eval_pure_ast_function(fdef, inputs[idx_r], extra_callables=concept_callables, max_steps=25_000)
+                out = eval_pure_ast_function(fdef, inputs[idx_r], extra_callables=concept_callables, max_steps=50_000)
             except Exception:
                 matched_all = False
                 break

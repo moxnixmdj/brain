@@ -621,6 +621,13 @@ def run_engine_on_tree(
                                 }
                     except Exception:
                         pass
+                    _probe_edits4 = extract_engine_edits(result if isinstance(result, Mapping) else {})
+                    _probe_diff4 = diff_trees(before, snapshot_tree(tree))
+                    if not _probe_edits4 and _probe_diff4 == {"modified": [], "added": [], "removed": []}:
+                        _model_ep = open_model()
+                        _bounded_inputs = dict(inputs)
+                        _bounded_inputs["timeout_s"] = min(float(timeout_s), 20.0)
+                        result = _model_ep.solve(instruction[:40000], inputs=_bounded_inputs, mode="EPISTEMIC")
     except NetworkRefusedByHarness as exc:
         # A trial that died on the network still has to arrive as a complete row, carrying the
         # reason. Letting the exception escape would land it in the shard collector as a bare

@@ -138,12 +138,16 @@ def record_taught(db_path: str | Path, skill_id: str, *,
     if not can_write_memory():
         return {"skill_id": skill_id, "recorded": False, "reason": "MEMORY_POLICY_WRITE_DISABLED", "digest": _digest(fp)}
     import time
-    with _connect(db_path) as conn:
-        conn.execute(
-            f"INSERT OR REPLACE INTO {_TABLE} (skill_id, fingerprint_json, recorded_utc) "
-            "VALUES (?,?,?)",
-            (skill_id, json.dumps(fp, sort_keys=True), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
-        )
+    conn = _connect(db_path)
+    try:
+        with conn:
+            conn.execute(
+                f"INSERT OR REPLACE INTO {_TABLE} (skill_id, fingerprint_json, recorded_utc) "
+                "VALUES (?,?,?)",
+                (skill_id, json.dumps(fp, sort_keys=True), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
+            )
+    finally:
+        conn.close()
     return {"skill_id": skill_id, "recorded": True, "digest": _digest(fp)}
 
 
@@ -170,8 +174,11 @@ def _stored_skill_ids(db_path: str | Path) -> list[str]:
 
 def _recorded(db_path: str | Path) -> dict[str, dict[str, Any]]:
     try:
-        with _connect(db_path) as conn:
+        conn = _connect(db_path)
+        try:
             rows = conn.execute(f"SELECT skill_id, fingerprint_json FROM {_TABLE}").fetchall()
+        finally:
+            conn.close()
     except sqlite3.Error:
         return {}
     out: dict[str, dict[str, Any]] = {}

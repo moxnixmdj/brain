@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Callable, Mapping, Sequence
 
 SCHEMA = "brain.arc_gestalt_estitch_organ.v1"
@@ -32,6 +33,7 @@ def grid_dims(g: Grid) -> tuple[int, int]:
     return (len(g), len(g[0]) if g else 0)
 
 
+@lru_cache(maxsize=4096)
 def bg_color_of(g: Grid) -> int:
     flat = [v for row in g for v in row]
     if not flat:
@@ -75,11 +77,11 @@ class GridObject:
         return tuple(sorted((r - self.bbox[0], c - self.bbox[1]) for r, c in self.cells))
 
 
-def extract_objects(g: Grid, *, bg: int | None = None, conn8: bool = False, same_color: bool = True) -> list[GridObject]:
-    """Segment connected components with bounding boxes, color counts, and enclosed-hole counts."""
+@lru_cache(maxsize=4096)
+def _extract_objects_cached(g: Grid, bg: int | None, conn8: bool, same_color: bool) -> tuple[GridObject, ...]:
     h, w = grid_dims(g)
     if h == 0 or w == 0:
-        return []
+        return ()
     b = bg_color_of(g) if bg is None else bg
     visited = [[False] * w for _ in range(h)]
     nbrs = ((-1, 0), (1, 0), (0, -1), (0, 1)) if not conn8 else (
@@ -128,7 +130,12 @@ def extract_objects(g: Grid, *, bg: int | None = None, conn8: bool = False, same
                 n_holes=holes,
                 n_colors=len(colors),
             ))
-    return objs
+    return tuple(objs)
+
+
+def extract_objects(g: Grid, *, bg: int | None = None, conn8: bool = False, same_color: bool = True) -> list[GridObject]:
+    """Segment connected components with bounding boxes, color counts, and enclosed-hole counts."""
+    return list(_extract_objects_cached(g, bg, conn8, same_color))
 
 
 def extract_components(g: Grid, *, bg: int | None = None, connectivity: int = 4) -> list[GridObject]:
@@ -184,6 +191,7 @@ def count_enclosed_holes(g: Grid, bg: int) -> int:
     return cnt
 
 
+@lru_cache(maxsize=4096)
 def detect_divider_panels(g: Grid) -> tuple[int | None, list[list[Grid]]]:
     """Detect uniform full-row / full-column divider lines splitting grid into an R x C panel matrix."""
     h, w = grid_dims(g)
@@ -847,6 +855,143 @@ def induce_object_property_recolor(train_pairs: Sequence[tuple[Grid, Grid]]) -> 
 
                         if all(_apply_obj_rule(x) == y for x, y in train_pairs):
                             return _apply_obj_rule
+
+            # Also test binary threshold predicates on numeric properties: `area <= k`, `area >= k`, `n_holes >= k`
+            for num_pk in ("area", "n_holes", "area_rank"):
+                vals = sorted({int(f[num_pk]) for _, fs, _ in pair_obs for f in fs})
+                if len(vals) < 2:
+                    continue
+                for thr in vals[:-1][:6]:
+                    for op_le in (True, False):
+                        b_rule: dict[bool, Any] = {}
+                        b_ok = True
+                        for objs, feats, tcols in pair_obs:
+                            for o, f, tc in zip(objs, feats, tcols):
+                                cond = (int(f[num_pk]) <= thr) if op_le else (int(f[num_pk]) > thr)
+                                act = ("KEEP", None) if (o.color != -1 and tc == o.color) else ("SET", tc)
+                                if cond in b_rule and b_rule[cond] != act:
+                                    b_ok = False
+                                    break
+                                b_rule[cond] = act
+                            if not b_ok:
+                                break
+                        if b_ok and len(b_rule) == 2 and any(v[0] == "SET" for v in b_rule.values()):
+                            cap_c8, cap_sc, cap_npk, cap_thr, cap_le, cap_br = conn8, same_color, num_pk, thr, op_le, dict(b_rule)
+
+                            def _apply_thr_rule(
+                                g: Grid,
+                                _c8: bool = cap_c8,
+                                _sc: bool = cap_sc,
+                                _pk: str = cap_npk,
+                                _thr: int = cap_thr,
+                                _le: bool = cap_le,
+                                _br: dict[bool, Any] = cap_br,
+                            ) -> Grid:
+                                b = bg_color_of(g)
+                                objs_g = extract_objects(g, bg=b, conn8=_c8, same_color=_sc)
+                                feats_g = _object_features(g, objs_g, b)
+                                out = [list(row) for row in g]
+                                for o, f in zip(objs_g, feats_g):
+                                    cnd = (int(f[_pk]) <= _thr) if _le else (int(f[_pk]) > _thr)
+                                    act = _br.get(cnd)
+                                    if act is not None and act[0] == "SET":
+                                        nc = act[1]
+                                        for r, c in o.cells:
+                                            out[r][c] = nc
+                                return tuple(tuple(row) for row in out)
+
+                            if all(_apply_thr_rule(x) == y for x, y in train_pairs):
+                                return _apply_thr_rule
+    return None
+
+
+def induce_key_object_recolor(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """When a small key/indicator object K controls the target color of the primary object M (and optionally vanishes)."""
+    if len(train_pairs) < 2 or not all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+        return None
+    for erase_key in (True, False):
+        for key_feat in ("shape", "area", "color", "n_holes"):
+            mapping: dict[Any, int] = {}
+            ok = True
+            for x, y in train_pairs:
+                b = bg_color_of(x)
+                objs = extract_objects(x, bg=b, conn8=True, same_color=True)
+                if len(objs) < 2:
+                    ok = False
+                    break
+                objs_sorted = sorted(objs, key=lambda o: o.area, reverse=True)
+                main_obj = objs_sorted[0]
+                key_objs = objs_sorted[1:]
+                # Primary object must map to a uniform output color
+                my_cols = {y[r][c] for r, c in main_obj.cells}
+                if len(my_cols) != 1:
+                    ok = False
+                    break
+                target_c = next(iter(my_cols))
+                # Verify key objects match expected erase/preserve behavior and background stays unchanged
+                covered = {pt for o in objs for pt in o.cells}
+                if any(y[r][c] != x[r][c] for r in range(len(x)) for c in range(len(x[0])) if (r, c) not in covered):
+                    ok = False
+                    break
+                for ko in key_objs:
+                    if erase_key and any(y[r][c] != b for r, c in ko.cells):
+                        ok = False
+                        break
+                    if not erase_key and any(y[r][c] != x[r][c] for r, c in ko.cells):
+                        ok = False
+                        break
+                if not ok or len(key_objs) != 1:
+                    ok = False
+                    break
+                ko0 = key_objs[0]
+                if key_feat == "shape":
+                    r0_k, c0_k = ko0.bbox[0], ko0.bbox[1]
+                    kf: Any = tuple(sorted((r - r0_k, c - c0_k) for r, c in ko0.cells))
+                elif key_feat == "area":
+                    kf = ko0.area
+                elif key_feat == "color":
+                    kf = ko0.color
+                else:
+                    kf = ko0.n_holes
+                if kf in mapping and mapping[kf] != target_c:
+                    ok = False
+                    break
+                mapping[kf] = target_c
+            if ok and mapping:
+                def _apply_key_recolor(
+                    g: Grid,
+                    _ek: bool = erase_key,
+                    _kf: str = key_feat,
+                    _mp: dict[Any, int] = dict(mapping),
+                ) -> Grid:
+                    b = bg_color_of(g)
+                    objs = extract_objects(g, bg=b, conn8=True, same_color=True)
+                    if len(objs) != 2:
+                        return g
+                    objs_sorted = sorted(objs, key=lambda o: o.area, reverse=True)
+                    main_obj, ko0 = objs_sorted[0], objs_sorted[1]
+                    if _kf == "shape":
+                        r0_k, c0_k = ko0.bbox[0], ko0.bbox[1]
+                        kval: Any = tuple(sorted((r - r0_k, c - c0_k) for r, c in ko0.cells))
+                    elif _kf == "area":
+                        kval = ko0.area
+                    elif _kf == "color":
+                        kval = ko0.color
+                    else:
+                        kval = ko0.n_holes
+                    if kval not in _mp:
+                        return g
+                    nc = _mp[kval]
+                    out = [list(row) for row in g]
+                    for r, c in main_obj.cells:
+                        out[r][c] = nc
+                    if _ek:
+                        for r, c in ko0.cells:
+                            out[r][c] = b
+                    return tuple(tuple(row) for row in out)
+
+                if all(_apply_key_recolor(x) == y for x, y in train_pairs):
+                    return _apply_key_recolor
     return None
 
 
@@ -1118,6 +1263,805 @@ def induce_object_slide_physics(train_pairs: Sequence[tuple[Grid, Grid]]) -> Cal
 
             if all(_slide(x) == y for x, y in train_pairs):
                 return _slide
+    return None
+
+
+def _d4_canonical_mask(sub: Grid, bg: int) -> tuple[tuple[int, ...], ...]:
+    """Canonical D4-invariant binary mask of an object's subgrid (0/1)."""
+    bin_g = tuple(tuple(1 if v != bg else 0 for v in row) for row in sub)
+    cands: list[Grid] = []
+    cur = bin_g
+    for _ in range(4):
+        cands.append(cur)
+        cands.append(op_flip_h(cur))
+        cur = op_rot90(cur)
+    return min(cands)
+
+
+def induce_per_object_transform(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Universal object-graph invariant recoloring & frequency-sorted summary grid synthesizer (LOO-verified)."""
+    if not train_pairs:
+        return None
+
+    # Mode A: Same-dims object recoloring as a pure function of universal geometric/topological invariants
+    if all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+        feat_names = (
+            "n_holes",
+            "is_full_bbox",
+            "is_square_bbox",
+            "touches_border",
+            "is_largest",
+            "is_smallest",
+            "is_unique_area",
+            "is_unique_shape",
+            "area",
+            "area_rank_asc",
+            "area_rank_desc",
+        )
+
+        def _extract_obj_feats(g: Grid, conn8: bool) -> list[tuple[GridObject, dict[str, int]]]:
+            h, w = grid_dims(g)
+            b = bg_color_of(g)
+            objs = extract_objects(g, bg=b, conn8=conn8, same_color=True)
+            if not objs:
+                return []
+            areas = sorted({o.area for o in objs})
+            area_cnt = Counter(o.area for o in objs)
+            shapes = [_d4_canonical_mask(o.subgrid, b) for o in objs]
+            shape_cnt = Counter(shapes)
+            max_a, min_a = areas[-1], areas[0]
+            res: list[tuple[GridObject, dict[str, int]]] = []
+            for o, sh in zip(objs, shapes):
+                r0, c0, r1, c1 = o.bbox
+                bh, bw = r1 - r0 + 1, c1 - c0 + 1
+                feats = {
+                    "n_holes": min(o.n_holes, 4),
+                    "is_full_bbox": int(o.area == bh * bw),
+                    "is_square_bbox": int(bh == bw),
+                    "touches_border": int(r0 == 0 or c0 == 0 or r1 == h - 1 or c1 == w - 1),
+                    "is_largest": int(o.area == max_a),
+                    "is_smallest": int(o.area == min_a),
+                    "is_unique_area": int(area_cnt[o.area] == 1),
+                    "is_unique_shape": int(shape_cnt[sh] == 1),
+                    "area": o.area,
+                    "area_rank_asc": areas.index(o.area),
+                    "area_rank_desc": len(areas) - 1 - areas.index(o.area),
+                }
+                res.append((o, feats))
+            return res
+
+        for conn8 in (False, True):
+            for fname in feat_names:
+                table: dict[int, int] = {}
+                consistent = True
+                per_pair_records: list[list[tuple[int, int]]] = []
+                for x, y in train_pairs:
+                    b = bg_color_of(x)
+                    obj_feats = _extract_obj_feats(x, conn8)
+                    if not obj_feats:
+                        consistent = False
+                        break
+                    covered_cells: set[tuple[int, int]] = set()
+                    pair_recs: list[tuple[int, int]] = []
+                    for o, fdict in obj_feats:
+                        out_cols = {y[r][c] for r, c in o.cells}
+                        if len(out_cols) != 1:
+                            consistent = False
+                            break
+                        tc = next(iter(out_cols))
+                        fv = fdict[fname]
+                        if fv in table and table[fv] != tc:
+                            consistent = False
+                            break
+                        table[fv] = tc
+                        pair_recs.append((fv, tc))
+                        covered_cells.update(o.cells)
+                    if not consistent:
+                        break
+                    # Background cells outside objects must remain unchanged
+                    if any(
+                        x[r][c] != y[r][c]
+                        for r in range(len(x))
+                        for c in range(len(x[0]))
+                        if (r, c) not in covered_cells
+                    ):
+                        consistent = False
+                        break
+                    per_pair_records.append(pair_recs)
+                if consistent and len(table) >= 1 and any(y != x for x, y in train_pairs):
+                    # Strict LOO check when >= 2 training pairs
+                    loo_ok = True
+                    if len(train_pairs) >= 2:
+                        for hi in range(len(train_pairs)):
+                            sub_tb = {fv: tc for j, recs in enumerate(per_pair_records) if j != hi for fv, tc in recs}
+                            if not all(sub_tb.get(fv) == tc for fv, tc in per_pair_records[hi]):
+                                loo_ok = False
+                                break
+                    if not loo_ok:
+                        continue
+                    cap_c8, cap_fn, cap_tb = conn8, fname, dict(table)
+
+                    def _recolor_obj(g: Grid, _c8: bool = cap_c8, _fn: str = cap_fn, _tb: dict[int, int] = cap_tb) -> Grid:
+                        out = [list(row) for row in g]
+                        for o, fdict in _extract_obj_feats(g, _c8):
+                            nc = _tb.get(fdict[_fn])
+                            if nc is not None:
+                                for r, c in o.cells:
+                                    out[r][c] = nc
+                        return tuple(tuple(row) for row in out)
+
+                    if all(_recolor_obj(x) == y for x, y in train_pairs):
+                        return _recolor_obj
+
+    # Mode B: Color-frequency palette summary (1xK or Kx1 sorted by pixel count)
+    for horiz in (True, False):
+        for desc in (True, False):
+            def _palette_bar(g: Grid, _hz: bool = horiz, _ds: bool = desc) -> Grid:
+                b = bg_color_of(g)
+                cnt = Counter(v for row in g for v in row if v != b)
+                if not cnt:
+                    return g
+                ordered = [c for c, _ in sorted(cnt.items(), key=lambda kv: (-kv[1] if _ds else kv[1], kv[0]))]
+                return (tuple(ordered),) if _hz else tuple((c,) for c in ordered)
+
+            if all(_palette_bar(x) == y for x, y in train_pairs):
+                return _palette_bar
+    return None
+
+
+def induce_object_packing_or_align(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Universal object summary/packing: 1xK / Kx1 object-color strip or stacked object subgrids."""
+    if not train_pairs:
+        return None
+    for conn8 in (False, True):
+        for same_c in (True, False):
+            for sort_key_name in ("reading", "area_desc", "area_asc", "color"):
+                def _key_fn(o: GridObject, _sk: str = sort_key_name) -> Any:
+                    if _sk == "reading":
+                        return (o.bbox[0], o.bbox[1])
+                    if _sk == "area_desc":
+                        return (-o.area, o.bbox[0], o.bbox[1])
+                    if _sk == "area_asc":
+                        return (o.area, o.bbox[0], o.bbox[1])
+                    return (o.color, o.bbox[0], o.bbox[1])
+
+                # 1. 1xK or Kx1 strip of object colors (only for same-color objects)
+                if same_c:
+                    for horiz in (True, False):
+                        def _obj_strip(g: Grid, _c8: bool = conn8, _kf: Any = _key_fn, _hz: bool = horiz) -> Grid:
+                            objs = extract_objects(g, conn8=_c8, same_color=True)
+                            if not objs:
+                                return g
+                            cols = tuple(o.color for o in sorted(objs, key=_kf))
+                            return (cols,) if _hz else tuple((c,) for c in cols)
+
+                        if all(_obj_strip(x) == y for x, y in train_pairs):
+                            return _obj_strip
+
+                # 2. Horizontal or vertical concatenation of extracted object subgrids (padded with bg)
+                for horiz in (True, False):
+                    def _pack_subs(g: Grid, _c8: bool = conn8, _sc: bool = same_c, _kf: Any = _key_fn, _hz: bool = horiz) -> Grid:
+                        b = bg_color_of(g)
+                        objs = sorted(extract_objects(g, bg=b, conn8=_c8, same_color=_sc), key=_kf)
+                        if not objs or len(objs) > 16:
+                            return g
+                        if _hz:
+                            max_h = max(len(o.subgrid) for o in objs)
+                            rows = [[b] * sum(len(o.subgrid[0]) for o in objs) for _ in range(max_h)]
+                            col_off = 0
+                            for o in objs:
+                                sh, sw = grid_dims(o.subgrid)
+                                for r in range(sh):
+                                    for c in range(sw):
+                                        rows[r][col_off + c] = o.subgrid[r][c]
+                                col_off += sw
+                            return tuple(tuple(r) for r in rows)
+                        max_w = max(len(o.subgrid[0]) for o in objs)
+                        rows_v: list[tuple[int, ...]] = []
+                        for o in objs:
+                            sw = len(o.subgrid[0])
+                            pad = (b,) * (max_w - sw)
+                            for r in o.subgrid:
+                                rows_v.append(r + pad)
+                        return tuple(rows_v)
+
+                    if all(_pack_subs(x) == y for x, y in train_pairs):
+                        return _pack_subs
+
+                # 3. Same-grid diagonal corner-to-corner object chaining (e.g. `03560426`!)
+                if all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+                    for overlap in (True, False):
+                        for sort_col_first in (True, False):
+                            def _diag_chain(
+                                g: Grid,
+                                _c8: bool = conn8,
+                                _sc: bool = same_c,
+                                _ov: bool = overlap,
+                                _cf: bool = sort_col_first,
+                            ) -> Grid:
+                                b = bg_color_of(g)
+                                h, w = grid_dims(g)
+                                objs = extract_objects(g, bg=b, conn8=_c8, same_color=_sc)
+                                if not objs or len(objs) > 16:
+                                    return g
+                                objs_s = sorted(objs, key=(lambda o: (o.bbox[1], o.bbox[0])) if _cf else (lambda o: (o.bbox[0], o.bbox[1])))
+                                out = [[b] * w for _ in range(h)]
+                                cr, cc = 0, 0
+                                for o in objs_s:
+                                    r0, c0, r1, c1 = o.bbox
+                                    for pr, pc in o.cells:
+                                        nr, nc = cr + (pr - r0), cc + (pc - c0)
+                                        if 0 <= nr < h and 0 <= nc < w:
+                                            out[nr][nc] = g[pr][pc]
+                                    sh, sw = r1 - r0 + 1, c1 - c0 + 1
+                                    step = 1 if not _ov else 0
+                                    cr = cr + sh - 1 + step
+                                    cc = cc + sw - 1 + step
+                                return tuple(tuple(row) for row in out)
+
+                            if all(_diag_chain(x) == y for x, y in train_pairs):
+                                return _diag_chain
+    return None
+
+
+def induce_seeded_interior_flood(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Flood eroded interior components of foreground regions that contain a unique non-frame seed color."""
+    if not train_pairs or not all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+        return None
+    common = sorted(set.intersection(*[{v for row in x for v in row} for x, _ in train_pairs]))
+    for fc in common:
+        def _flood_int(g: Grid, _fc: int = fc) -> Grid:
+            b = bg_color_of(g)
+            if _fc == b:
+                return g
+            h, w = grid_dims(g)
+            # Interior cells: non-bg cells whose in-bounds 8 neighbors are all non-bg
+            is_int = [[False] * w for _ in range(h)]
+            for r in range(h):
+                for c in range(w):
+                    if g[r][c] != b and all(
+                        g[r + dr][c + dc] != b
+                        for dr in (-1, 0, 1)
+                        for dc in (-1, 0, 1)
+                        if 0 <= r + dr < h and 0 <= c + dc < w
+                    ):
+                        is_int[r][c] = True
+            seen = [[False] * w for _ in range(h)]
+            out = [list(row) for row in g]
+            for r in range(h):
+                for c in range(w):
+                    if is_int[r][c] and not seen[r][c]:
+                        q = [(r, c)]
+                        seen[r][c] = True
+                        comp: list[tuple[int, int]] = []
+                        seeds: set[int] = set()
+                        qi = 0
+                        while qi < len(q):
+                            cr, cc = q[qi]
+                            qi += 1
+                            comp.append((cr, cc))
+                            if g[cr][cc] != _fc:
+                                seeds.add(g[cr][cc])
+                            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                                nr, nc = cr + dr, cc + dc
+                                if 0 <= nr < h and 0 <= nc < w and is_int[nr][nc] and not seen[nr][nc]:
+                                    seen[nr][nc] = True
+                                    q.append((nr, nc))
+                        if len(seeds) == 1:
+                            mc = next(iter(seeds))
+                            for pr, pc in comp:
+                                out[pr][pc] = mc
+            return tuple(tuple(row) for row in out)
+
+        if all(_flood_int(x) == y for x, y in train_pairs) and any(_flood_int(x) != x for x, _ in train_pairs):
+            return _flood_int
+    return None
+
+
+def induce_diagonal_or_cross_extension(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Extend isolated 1px markers along (+ / x / *) rays or complete axis-aligned rectangles from corners."""
+    if not train_pairs or not all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+        return None
+    # Mode A: Cross / Diagonal / 8-way ray cast from 1px markers (self color or consistent target color)
+    added_colors = sorted({
+        y[r][c] for x, y in train_pairs for r in range(len(x)) for c in range(len(x[0]))
+        if x[r][c] == bg_color_of(x) and y[r][c] != x[r][c]
+    })
+    if added_colors and len(added_colors) <= 5:
+        dir_sets = (
+            ("ORTHO", ((-1, 0), (1, 0), (0, -1), (0, 1))),
+            ("DIAG", ((-1, -1), (-1, 1), (1, -1), (1, 1))),
+            ("STAR8", ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))),
+        )
+        for _dname, dirs in dir_sets:
+            for stop_at_wall in (True, False):
+                for fc in ([None] + added_colors[:3]):
+                    def _ray_cast(g: Grid, _ds: Any = dirs, _sw: bool = stop_at_wall, _fc: int | None = fc) -> Grid:
+                        h, w = grid_dims(g)
+                        b = bg_color_of(g)
+                        objs = extract_objects(g, bg=b, conn8=True, same_color=False)
+                        singles = [o for o in objs if o.area == 1]
+                        if not singles or len(singles) > 12:
+                            return g
+                        out = [list(row) for row in g]
+                        for s in singles:
+                            sr, sc = s.cells[0]
+                            col = s.color if _fc is None else _fc
+                            for dr, dc in _ds:
+                                r, c = sr + dr, sc + dc
+                                while 0 <= r < h and 0 <= c < w:
+                                    if _sw and g[r][c] != b:
+                                        break
+                                    if out[r][c] == b:
+                                        out[r][c] = col
+                                    r += dr
+                                    c += dc
+                        return tuple(tuple(row) for row in out)
+
+                    if all(_ray_cast(x) == y for x, y in train_pairs):
+                        return _ray_cast
+
+    # Mode B: Complete hollow or filled bounding rectangle of >=2 same-color isolated corner pixels
+    for fill_interior in (False, True):
+        def _rect_corners(g: Grid, _fill: bool = fill_interior) -> Grid:
+            h, w = grid_dims(g)
+            b = bg_color_of(g)
+            by_c: dict[int, list[tuple[int, int]]] = defaultdict(list)
+            for r in range(h):
+                for c in range(w):
+                    if g[r][c] != b:
+                        by_c[g[r][c]].append((r, c))
+            out = [list(row) for row in g]
+            for col, pts in by_c.items():
+                if 2 <= len(pts) <= 4:
+                    rs = [p[0] for p in pts]
+                    cs = [p[1] for p in pts]
+                    r0, r1 = min(rs), max(rs)
+                    c0, c1 = min(cs), max(cs)
+                    if r1 - r0 >= 2 and c1 - c0 >= 2 and all(r in (r0, r1) and c in (c0, c1) for r, c in pts):
+                        for r in range(r0, r1 + 1):
+                            for c in range(c0, c1 + 1):
+                                if _fill or r in (r0, r1) or c in (c0, c1):
+                                    if out[r][c] == b:
+                                        out[r][c] = col
+            return tuple(tuple(row) for row in out)
+
+        if all(_rect_corners(x) == y for x, y in train_pairs):
+            return _rect_corners
+    return None
+
+
+def induce_per_object_d4_or_move(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Transform every individual object independently inside its own bbox (D4 ops or hollow/fill)."""
+    if not train_pairs or not all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+        return None
+    sub_ops: list[tuple[str, Callable[[Grid], Grid]]] = [
+        ("rot90", op_rot90),
+        ("rot180", op_rot180),
+        ("rot270", op_rot270),
+        ("flip_h", op_flip_h),
+        ("flip_v", op_flip_v),
+        ("hollow", op_hollow_objects),
+        ("outline", op_outline_objects),
+    ]
+    for conn8 in (False, True):
+        for same_c in (True, False):
+            for _oname, ofn in sub_ops:
+                def _per_obj_op(g: Grid, _c8: bool = conn8, _sc: bool = same_c, _of: Callable[[Grid], Grid] = ofn) -> Grid:
+                    h, w = grid_dims(g)
+                    b = bg_color_of(g)
+                    objs = extract_objects(g, bg=b, conn8=_c8, same_color=_sc)
+                    if not objs or len(objs) > 20:
+                        return g
+                    out = [list(row) for row in g]
+                    for o in objs:
+                        r0, c0, r1, c1 = o.bbox
+                        sh, sw = r1 - r0 + 1, c1 - c0 + 1
+                        tsub = _of(o.subgrid)
+                        if grid_dims(tsub) != (sh, sw):
+                            continue
+                        for r, c in o.cells:
+                            out[r][c] = b
+                        for dr in range(sh):
+                            for dc in range(sw):
+                                if tsub[dr][dc] != b:
+                                    out[r0 + dr][c0 + dc] = tsub[dr][dc]
+                    return tuple(tuple(row) for row in out)
+
+                if all(_per_obj_op(x) == y for x, y in train_pairs):
+                    return _per_obj_op
+    return None
+
+
+def induce_object_attract_to_anchor(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Slide every `mover_c` pixel orthogonally toward row/col-aligned `anchor_c` pixel until adjacent."""
+    if not train_pairs or not all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+        return None
+    common = sorted(set.intersection(*[{v for row in x for v in row} for x, _ in train_pairs]))
+    if len(common) < 3:
+        return None
+    for mover_c in common:
+        for anchor_c in common:
+            if mover_c == anchor_c:
+                continue
+
+            def _attract(g: Grid, _mc: int = mover_c, _ac: int = anchor_c) -> Grid:
+                h, w = grid_dims(g)
+                b = bg_color_of(g)
+                if _mc == b or _ac == b:
+                    return g
+                anchors_r: dict[int, list[int]] = defaultdict(list)
+                anchors_c: dict[int, list[int]] = defaultdict(list)
+                movers: list[tuple[int, int]] = []
+                for r in range(h):
+                    for c in range(w):
+                        if g[r][c] == _ac:
+                            anchors_r[r].append(c)
+                            anchors_c[c].append(r)
+                        elif g[r][c] == _mc:
+                            movers.append((r, c))
+                if not movers or (not anchors_r and not anchors_c):
+                    return g
+                out = [list(row) for row in g]
+                for mr, mc in movers:
+                    best_pos = (mr, mc)
+                    best_d = 10**9
+                    for ac in anchors_r.get(mr, ()):
+                        dc = 1 if ac > mc else -1
+                        c = mc
+                        while 0 <= c + dc < w and out[mr][c + dc] == b:
+                            c += dc
+                        if 0 <= c + dc < w and g[mr][c + dc] == _ac:
+                            d = abs(c - mc)
+                            if d < best_d:
+                                best_d = d
+                                best_pos = (mr, c)
+                    for ar in anchors_c.get(mc, ()):
+                        dr = 1 if ar > mr else -1
+                        r = mr
+                        while 0 <= r + dr < h and out[r + dr][mc] == b:
+                            r += dr
+                        if 0 <= r + dr < h and g[r + dr][mc] == _ac:
+                            d = abs(r - mr)
+                            if d < best_d:
+                                best_d = d
+                                best_pos = (r, mc)
+                    if best_pos != (mr, mc):
+                        out[mr][mc] = b
+                        out[best_pos[0]][best_pos[1]] = _mc
+                return tuple(tuple(row) for row in out)
+
+            if all(_attract(x) == y for x, y in train_pairs):
+                return _attract
+    return None
+
+
+def induce_masked_periodic_tile(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Repair a 2D periodic wallpaper occluded by an arbitrary solid mask color `mask_c`."""
+    if not train_pairs or not all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+        return None
+    common = sorted(set.intersection(*[{v for row in x for v in row} for x, _ in train_pairs]))
+    for mask_c in common:
+        def _repair_tile(g: Grid, _mc: int = mask_c) -> Grid:
+            h, w = grid_dims(g)
+            for pr in range(1, min(10, h + 1)):
+                for pc in range(1, min(10, w + 1)):
+                    if pr == 1 and pc == 1:
+                        continue
+                    tile: list[list[int | None]] = [[None] * pc for _ in range(pr)]
+                    ok = True
+                    for r in range(h):
+                        for c in range(w):
+                            v = g[r][c]
+                            if v == _mc:
+                                continue
+                            tv = tile[r % pr][c % pc]
+                            if tv is None:
+                                tile[r % pr][c % pc] = v
+                            elif tv != v:
+                                ok = False
+                                break
+                        if not ok:
+                            break
+                    if ok and all(tile[r][c] is not None for r in range(pr) for c in range(pc)):
+                        return tuple(
+                            tuple(int(tile[r % pr][c % pc]) if g[r][c] == _mc else g[r][c] for c in range(w))
+                            for r in range(h)
+                        )
+            return g
+
+        if all(_repair_tile(x) == y for x, y in train_pairs) and any(_repair_tile(x) != x for x, _ in train_pairs):
+            return _repair_tile
+    return None
+
+
+def induce_frame_interior_crop(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Crop the interior of the bounding hollow frame of a marker/border color (even when interior is non-empty)."""
+    if not train_pairs:
+        return None
+    common = sorted(set.intersection(*[{v for row in x for v in row} for x, _ in train_pairs]))
+    for fc in common:
+        for include_border in (False, True):
+            def _crop_frame(g: Grid, _fc: int = fc, _ib: bool = include_border) -> Grid:
+                h, w = grid_dims(g)
+                b = bg_color_of(g)
+                if _fc == b:
+                    return g
+                pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] == _fc]
+                if len(pts) < 4:
+                    return g
+                r0, r1 = min(p[0] for p in pts), max(p[0] for p in pts)
+                c0, c1 = min(p[1] for p in pts), max(p[1] for p in pts)
+                if not _ib:
+                    r0, c0, r1, c1 = r0 + 1, c0 + 1, r1 - 1, c1 - 1
+                if r0 > r1 or c0 > c1:
+                    return g
+                return tuple(tuple(g[r][c0 : c1 + 1]) for r in range(r0, r1 + 1))
+
+            if all(_crop_frame(x) == y for x, y in train_pairs):
+                return _crop_frame
+    return None
+
+
+def induce_wallpaper_or_kronecker_upscale(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Universal group-theoretic 2D tiling (`tile` / alternating `flip_h`/`flip_v` wallpaper / bg-inverted Kronecker)."""
+    if not train_pairs:
+        return None
+    ratios: list[tuple[int, int]] = []
+    for x, y in train_pairs:
+        hx, wx = grid_dims(x)
+        hy, wy = grid_dims(y)
+        if hx == 0 or wx == 0 or hy < hx or wy < wx or hy % hx != 0 or wy % wx != 0:
+            return None
+        ratios.append((hy // hx, wy // wx))
+    if not ratios or all(r == (1, 1) for r in ratios):
+        return None
+    kr0, kc0 = ratios[0]
+    fixed_k = all(r == (kr0, kc0) for r in ratios)
+
+    # Mode 1: Direct/alternating dihedral wallpaper tiling (`(kr, kc)` copies with optional odd-row/odd-col flip)
+    if fixed_k and (kr0 > 1 or kc0 > 1):
+        def _flip_h(g: Grid) -> Grid:
+            return tuple(tuple(reversed(row)) for row in g)
+
+        def _flip_v(g: Grid) -> Grid:
+            return tuple(reversed(g))
+
+        for alt_r in (False, True):
+            for alt_c in (False, True):
+                def _tile_wp(g: Grid, _kr: int = kr0, _kc: int = kc0, _ar: bool = alt_r, _ac: bool = alt_c) -> Grid:
+                    h, w = grid_dims(g)
+                    rows: list[tuple[int, ...]] = []
+                    for br in range(_kr):
+                        g_r = _flip_v(g) if (_ar and br % 2 == 1) else g
+                        for r in range(h):
+                            row_cells: list[int] = []
+                            for bc in range(_kc):
+                                g_rc = _flip_h(g_r) if (_ac and bc % 2 == 1) else g_r
+                                row_cells.extend(g_rc[r])
+                            rows.append(tuple(row_cells))
+                    return tuple(rows)
+
+                if all(_tile_wp(x) == y for x, y in train_pairs):
+                    return _tile_wp
+
+    # Mode 2: Kronecker self-fractal where mask condition is `v != bg`, `v == bg`, or `v == max_color`
+    if all(r == grid_dims(x) for r, (x, _) in zip(ratios, train_pairs)):
+        for cond_mode in ("nonbg", "bg_fill", "nonbg_flip_h"):
+            def _kron_m(g: Grid, _cm: str = cond_mode) -> Grid:
+                h, w = grid_dims(g)
+                b = bg_color_of(g)
+                sub = tuple(tuple(reversed(row)) for row in g) if _cm == "nonbg_flip_h" else g
+                out = [[b] * (w * w) for _ in range(h * h)]
+                for br in range(h):
+                    for bc in range(w):
+                        use = (g[br][bc] == b) if _cm == "bg_fill" else (g[br][bc] != b)
+                        if use:
+                            for sr in range(h):
+                                for sc in range(w):
+                                    out[br * h + sr][bc * w + sc] = sub[sr][sc]
+                return tuple(tuple(row) for row in out)
+
+            if all(_kron_m(x) == y for x, y in train_pairs):
+                return _kron_m
+    return None
+
+
+def induce_repaired_mask_crop(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Inpaint a `mask_c`-occluded symmetric or periodic grid, then crop the repaired `mask_c` bounding box."""
+    if not train_pairs:
+        return None
+    common = sorted(set.intersection(*[{v for row in x for v in row} for x, _ in train_pairs]))
+    for mask_c in common:
+        # Pre-check that bounding box of `mask_c` matches output dims on every train pair
+        ok_dims = True
+        for x, y in train_pairs:
+            pts = [(r, c) for r in range(len(x)) for c in range(len(x[0])) if x[r][c] == mask_c]
+            if not pts:
+                ok_dims = False
+                break
+            r0, r1 = min(p[0] for p in pts), max(p[0] for p in pts)
+            c0, c1 = min(p[1] for p in pts), max(p[1] for p in pts)
+            if (r1 - r0 + 1, c1 - c0 + 1) != grid_dims(y):
+                ok_dims = False
+                break
+        if not ok_dims:
+            continue
+
+        # Try 4 symmetries (H, V, Rot180, Transpose) then 2D periodic tile
+        for sym_mode in ("H", "V", "ROT180", "TRANSPOSE", "PERIODIC"):
+            def _repair_and_crop(g: Grid, _mc: int = mask_c, _sm: str = sym_mode) -> Grid:
+                h, w = grid_dims(g)
+                pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] == _mc]
+                if not pts:
+                    return g
+                r0, r1 = min(p[0] for p in pts), max(p[0] for p in pts)
+                c0, c1 = min(p[1] for p in pts), max(p[1] for p in pts)
+                if _sm == "PERIODIC":
+                    for pr in range(1, min(10, h + 1)):
+                        for pc in range(1, min(10, w + 1)):
+                            if pr == 1 and pc == 1:
+                                continue
+                            tile: list[list[int | None]] = [[None] * pc for _ in range(pr)]
+                            ok = True
+                            for r in range(h):
+                                for c in range(w):
+                                    v = g[r][c]
+                                    if v == _mc:
+                                        continue
+                                    tv = tile[r % pr][c % pc]
+                                    if tv is None:
+                                        tile[r % pr][c % pc] = v
+                                    elif tv != v:
+                                        ok = False
+                                        break
+                                if not ok:
+                                    break
+                            if ok and all(tile[r][c] is not None for r in range(pr) for c in range(pc)):
+                                return tuple(
+                                    tuple(int(tile[r % pr][c % pc]) if g[r][c] == _mc else g[r][c] for c in range(c0, c1 + 1))
+                                    for r in range(r0, r1 + 1)
+                                )
+                    return g
+                out: list[tuple[int, ...]] = []
+                for r in range(r0, r1 + 1):
+                    row_o: list[int] = []
+                    for c in range(c0, c1 + 1):
+                        v = g[r][c]
+                        if v == _mc:
+                            cands_s = []
+                            if _sm == "H":
+                                cands_s = [(r, w - 1 - c)]
+                            elif _sm == "V":
+                                cands_s = [(h - 1 - r, c)]
+                            elif _sm == "ROT180":
+                                cands_s = [(h - 1 - r, w - 1 - c), (r, w - 1 - c), (h - 1 - r, c)]
+                            elif _sm == "TRANSPOSE" and h == w:
+                                cands_s = [(c, r), (w - 1 - c, h - 1 - r)]
+                            for sr, sc in cands_s:
+                                if 0 <= sr < h and 0 <= sc < w and g[sr][sc] != _mc:
+                                    v = g[sr][sc]
+                                    break
+                        row_o.append(v)
+                    out.append(tuple(row_o))
+                return tuple(out)
+
+            if all(_repair_and_crop(x) == y for x, y in train_pairs):
+                return _repair_and_crop
+    return None
+
+
+def induce_cavity_property_or_marker_fill(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Fill each enclosed `bg` cavity by a deterministic mapping from cavity `area` / `(h, w)` / border color."""
+    if not train_pairs or not all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+        return None
+    for feat_mode in ("area", "dims", "border_color"):
+        mapping: dict[Any, int] = {}
+        ok = True
+        any_filled = False
+        for x, y in train_pairs:
+            b = bg_color_of(x)
+            h, w = grid_dims(x)
+            # Find bg components NOT touching grid border
+            seen = [[False] * w for _ in range(h)]
+            for r in range(h):
+                for c in range(w):
+                    if x[r][c] == b and not seen[r][c]:
+                        q = [(r, c)]
+                        seen[r][c] = True
+                        comp: list[tuple[int, int]] = []
+                        touches_edge = False
+                        qi = 0
+                        while qi < len(q):
+                            cr, cc = q[qi]
+                            qi += 1
+                            comp.append((cr, cc))
+                            if cr == 0 or cr == h - 1 or cc == 0 or cc == w - 1:
+                                touches_edge = True
+                            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                                nr, nc = cr + dr, cc + dc
+                                if 0 <= nr < h and 0 <= nc < w and not seen[nr][nc] and x[nr][nc] == b:
+                                    seen[nr][nc] = True
+                                    q.append((nr, nc))
+                        if touches_edge:
+                            continue
+                        y_vals = {y[pr][pc] for pr, pc in comp}
+                        if len(y_vals) != 1:
+                            ok = False
+                            break
+                        fill_c = next(iter(y_vals))
+                        if fill_c != b:
+                            any_filled = True
+                        if feat_mode == "area":
+                            key: Any = len(comp)
+                        elif feat_mode == "dims":
+                            r0, r1 = min(p[0] for p in comp), max(p[0] for p in comp)
+                            c0, c1 = min(p[1] for p in comp), max(p[1] for p in comp)
+                            key = (r1 - r0 + 1, c1 - c0 + 1)
+                        else:
+                            b_cols = sorted({
+                                x[pr + dr][pc + dc]
+                                for pr, pc in comp
+                                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))
+                                if 0 <= pr + dr < h and 0 <= pc + dc < w and x[pr + dr][pc + dc] != b
+                            })
+                            key = tuple(b_cols)
+                        if key in mapping and mapping[key] != fill_c:
+                            ok = False
+                            break
+                        mapping[key] = fill_c
+                if not ok:
+                    break
+            if not ok:
+                break
+        if ok and any_filled and mapping:
+            def _fill_cav(g: Grid, _fm: str = feat_mode, _mp: dict[Any, int] = dict(mapping)) -> Grid:
+                b = bg_color_of(g)
+                h, w = grid_dims(g)
+                seen = [[False] * w for _ in range(h)]
+                out = [list(row) for row in g]
+                for r in range(h):
+                    for c in range(w):
+                        if g[r][c] == b and not seen[r][c]:
+                            q = [(r, c)]
+                            seen[r][c] = True
+                            comp: list[tuple[int, int]] = []
+                            touches_edge = False
+                            qi = 0
+                            while qi < len(q):
+                                cr, cc = q[qi]
+                                qi += 1
+                                comp.append((cr, cc))
+                                if cr == 0 or cr == h - 1 or cc == 0 or cc == w - 1:
+                                    touches_edge = True
+                                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                                    nr, nc = cr + dr, cc + dc
+                                    if 0 <= nr < h and 0 <= nc < w and not seen[nr][nc] and g[nr][nc] == b:
+                                        seen[nr][nc] = True
+                                        q.append((nr, nc))
+                            if touches_edge:
+                                continue
+                            if _fm == "area":
+                                key: Any = len(comp)
+                            elif _fm == "dims":
+                                r0, r1 = min(p[0] for p in comp), max(p[0] for p in comp)
+                                c0, c1 = min(p[1] for p in comp), max(p[1] for p in comp)
+                                key = (r1 - r0 + 1, c1 - c0 + 1)
+                            else:
+                                key = tuple(sorted({
+                                    g[pr + dr][pc + dc]
+                                    for pr, pc in comp
+                                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))
+                                    if 0 <= pr + dr < h and 0 <= pc + dc < w and g[pr + dr][pc + dc] != b
+                                }))
+                            if key in _mp:
+                                fc = _mp[key]
+                                for pr, pc in comp:
+                                    out[pr][pc] = fc
+                return tuple(tuple(row) for row in out)
+
+            if all(_fill_cav(x) == y for x, y in train_pairs):
+                return _fill_cav
     return None
 
 
@@ -1433,41 +2377,45 @@ def induce_object_translation(train_pairs: Sequence[tuple[Grid, Grid]]) -> Calla
 
 def induce_monotone_fixpoint_flood(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
     """Universal fixpoint flood-fill: flood background reachable from color `seed_c` stopping at walls."""
-    if not all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+    if not train_pairs or not all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
         return None
-    common = sorted(set.intersection(*[{v for row in x for v in row} for x, _ in train_pairs]))
-    for seed_c in common:
+    x0, y0 = train_pairs[0]
+    b0 = bg_color_of(x0)
+    bg_by_x = [bg_color_of(x) for x, _ in train_pairs]
+    fill_added = sorted({
+        y[r][c] for (x, y), bx in zip(train_pairs, bg_by_x) for r in range(len(x)) for c in range(len(x[0]))
+        if x[r][c] == bx and y[r][c] != x[r][c]
+    })
+    if not fill_added:
+        return None
+    common = [c for c in sorted(set.intersection(*[{v for row in x for v in row} for x, _ in train_pairs])) if c != b0]
+    for seed_c in common[:4]:
         for conn8 in (False, True):
-            for paint_same in (True, False):
-                # Infer fill color if paint_same=False
-                fill_cands = [seed_c] if paint_same else sorted({
-                    y[r][c] for x, y in train_pairs for r in range(len(x)) for c in range(len(x[0]))
-                    if x[r][c] == bg_color_of(x) and y[r][c] != x[r][c]
-                })[:3]
-                for fc in fill_cands:
-                    def _flood(g: Grid, _sc: int = seed_c, _c8: bool = conn8, _fc: int = fc) -> Grid:
-                        h, w = grid_dims(g)
-                        b = bg_color_of(g)
-                        if _sc == b:
-                            return g
-                        out = [list(row) for row in g]
-                        nbrs = ((-1, 0), (1, 0), (0, -1), (0, 1)) if not _c8 else (
-                            (-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)
-                        )
-                        q = deque([(r, c) for r in range(h) for c in range(w) if g[r][c] == _sc])
-                        seen = set(q)
-                        while q:
-                            cr, cc = q.popleft()
-                            for dr, dc in nbrs:
-                                nr, nc = cr + dr, cc + dc
-                                if 0 <= nr < h and 0 <= nc < w and (nr, nc) not in seen and out[nr][nc] == b:
-                                    seen.add((nr, nc))
-                                    out[nr][nc] = _fc
-                                    q.append((nr, nc))
-                        return tuple(tuple(row) for row in out)
+            fill_cands = ([seed_c] if seed_c in fill_added else []) + [c for c in fill_added[:2] if c != seed_c]
+            for fc in fill_cands:
+                def _flood(g: Grid, _sc: int = seed_c, _c8: bool = conn8, _fc: int = fc) -> Grid:
+                    h, w = grid_dims(g)
+                    b = bg_color_of(g)
+                    if _sc == b:
+                        return g
+                    out = [list(row) for row in g]
+                    nbrs = ((-1, 0), (1, 0), (0, -1), (0, 1)) if not _c8 else (
+                        (-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)
+                    )
+                    q = deque([(r, c) for r in range(h) for c in range(w) if g[r][c] == _sc])
+                    seen = set(q)
+                    while q:
+                        cr, cc = q.popleft()
+                        for dr, dc in nbrs:
+                            nr, nc = cr + dr, cc + dc
+                            if 0 <= nr < h and 0 <= nc < w and (nr, nc) not in seen and out[nr][nc] == b:
+                                seen.add((nr, nc))
+                                out[nr][nc] = _fc
+                                q.append((nr, nc))
+                    return tuple(tuple(row) for row in out)
 
-                    if all(_flood(x) == y for x, y in train_pairs):
-                        return _flood
+                if _flood(x0) == y0 and all(_flood(x) == y for x, y in train_pairs[1:]):
+                    return _flood
     return None
 
 
@@ -4347,6 +5295,7 @@ class ArcGestaltEStitchSolver:
         test_raw: Sequence[Mapping[str, Any]],
         *,
         learn_macros: bool = True,
+        _allow_crop_wrap: bool = True,
     ) -> dict[str, Any]:
         """Induce an exact verified grid program on `train_raw` and predict `test_raw`."""
         t0 = time.perf_counter()
@@ -4447,6 +5396,18 @@ class ArcGestaltEStitchSolver:
             ("ARC_TSL_TYPED_ANTI_UNIFY", induce_arc_tsl_typed_anti_unification),
             ("COMPDSL_OBJECT_CROP", induce_compdsl_object_crop),
             ("FAIRLY_SUBGRID_PANEL_SELECT", induce_subgrid_panel_select),
+            ("KEY_OBJECT_RECOLOR", induce_key_object_recolor),
+            ("PER_OBJECT_INVARIANT_TRANSFORM", induce_per_object_transform),
+            ("OBJECT_PACKING_OR_ALIGN", induce_object_packing_or_align),
+            ("SEEDED_INTERIOR_FLOOD", induce_seeded_interior_flood),
+            ("DIAGONAL_OR_CROSS_EXTENSION", induce_diagonal_or_cross_extension),
+            ("PER_OBJECT_D4_OR_MOVE", induce_per_object_d4_or_move),
+            ("OBJECT_ATTRACT_TO_ANCHOR", induce_object_attract_to_anchor),
+            ("MASKED_PERIODIC_TILE", induce_masked_periodic_tile),
+            ("FRAME_INTERIOR_CROP", induce_frame_interior_crop),
+            ("WALLPAPER_OR_KRONECKER", induce_wallpaper_or_kronecker_upscale),
+            ("REPAIRED_MASK_CROP", induce_repaired_mask_crop),
+            ("CAVITY_PROPERTY_FILL", induce_cavity_property_or_marker_fill),
             ("MARKER_TRANSFER_OR_STAMP", induce_marker_transfer_and_stamp),
             ("OBJECT_SLIDE_PHYSICS", induce_object_slide_physics),
             ("RELATIONAL_OBJECT_INTERACTION", induce_relational_object_interaction),
@@ -4529,6 +5490,65 @@ class ArcGestaltEStitchSolver:
                 return ("DELTA", dims, diffs)
             return ("FULL", dims, tuple(tuple(r) for r in g_out))
 
+        # 2B. Extended Relational / MDL Symmetry / NxM Sub-Panel / Ray-Visibility Synthesizers
+        try:
+            from canonical.runtime._zw_arc_relational_v1 import induce_relational_arc_program
+
+            rel_res = induce_relational_arc_program(train_pairs)
+            if rel_res is not None:
+                return _finish(rel_res[0], rel_res[1], None)
+        except Exception:
+            pass
+
+        # 2C. Crop-NonBG Composition: if crop_nonbg(x) matches y dims and shrinks at least one input,
+        #     run Stage 2/2B on cropped inputs so `crop_nonbg >> relational/CA/symmetry` composes automatically!
+        if _allow_crop_wrap and train_pairs:
+            try:
+                cropped_pairs = [(op_crop_nonbg(x), y) for x, y in train_pairs]
+                if all(grid_dims(cx) == grid_dims(y) for cx, y in cropped_pairs) and any(cx != x for (cx, _), (x, _) in zip(cropped_pairs, train_pairs)):
+                    sub_raw = [{"input": [list(r) for r in cx], "output": [list(r) for r in y]} for cx, y in cropped_pairs]
+                    sub_test = [{"input": [list(r) for r in op_crop_nonbg(ti)]} for ti in test_inputs]
+                    sub_res = self.solve_task(sub_raw, sub_test, learn_macros=False, _allow_crop_wrap=False)
+                    if sub_res.get("solved_train"):
+                        sub_res["program"] = f"crop_nonbg >> {sub_res.get('program')}"
+                        sub_res["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
+                        return sub_res
+            except Exception:
+                pass
+
+        # 2D. ARC Novelty Compiler (`canonical/runtime/arc_novelty_compiler_v1.py`)
+        try:
+            from canonical.runtime.arc_novelty_compiler_v1 import compile_hypotheses as _anc_compile, predict as _anc_predict
+
+            _anc_pairs = [{"input": [list(r) for r in x], "output": [list(r) for r in y]} for x, y in train_pairs]
+            _anc_res = _anc_compile(_anc_pairs)
+            _hyps = list(_anc_res.get("hypotheses") or [])
+            if _hyps:
+                _h0 = _hyps[0]
+                def _anc_fn(g: Grid, _hyp=_h0) -> Grid:
+                    pr = _anc_predict(_hyp, [list(r) for r in g])
+                    return tuple(tuple(int(v) for v in row) for row in (pr.get("grid") or g))
+
+                ok_anc, cmap_anc = self._check_program(_anc_fn, train_pairs)
+                if ok_anc:
+                    return _finish(f"ARC_NOVELTY_COMPILER[{_h0.get('kind', 'hyp')}]", _anc_fn, cmap_anc)
+        except Exception:
+            pass
+
+        # 3. Depth-2 Composition + Bidirectional Meet-in-the-Middle D4 Depth-3 (`d4(op2(op1(x)))`)
+        # Short-circuit on train_pairs[0] first + 16-byte Blake2b observational e-class deduplication!
+        import hashlib as _hl
+
+        def _obs_digest(grids: Sequence[Grid]) -> bytes:
+            h_obj = _hl.blake2b(digest_size=16)
+            for gg in grids:
+                h_obj.update(bytes((len(gg) & 0xFF, (len(gg[0]) if gg else 0) & 0xFF)))
+                for rw in gg:
+                    h_obj.update(bytes(v & 0xFF for v in rw))
+            return h_obj.digest()
+
+        x0, y0 = train_pairs[0]
+        seen_obs: set[bytes] = {_obs_digest([x for x, _ in train_pairs])}
         op1_cache: list[tuple[str, list[Grid]]] = []
         seen_op1_states: set[tuple[Any, ...]] = {
             tuple(_zbdd_sparse_delta_sig(x, x) for x, _ in train_pairs)
@@ -4537,7 +5557,14 @@ class ArcGestaltEStitchSolver:
             if n1 == "id":
                 continue
             try:
-                outs1 = [f1(x) for x, _ in train_pairs]
+                o0 = f1(x0)
+                if o0 == x0:
+                    continue
+                outs1 = [o0] + [f1(x) for x, _ in train_pairs[1:]]
+                dig = _obs_digest(outs1)
+                if dig in seen_obs:
+                    continue
+                seen_obs.add(dig)
             except Exception:
                 continue
             sig1 = tuple(_zbdd_sparse_delta_sig(x, o1) for (x, _), o1 in zip(train_pairs, outs1))
@@ -4546,16 +5573,55 @@ class ArcGestaltEStitchSolver:
             seen_op1_states.add(sig1)
             op1_cache.append((n1, outs1))
 
-        # Prune op2 candidates to fast dimension-compatible + pair-0 color-consistent subset
+        targets = [y for _, y in train_pairs]
+        y0_dims = grid_dims(y0)
+        _d4_inv_pairs: list[tuple[str, Callable[[Grid], Grid], Grid]] = []
+        for d4_name, d4_inv_fn, d4_fwd_fn in (
+            ("rot90", op_rot270, op_rot90),
+            ("rot180", op_rot180, op_rot180),
+            ("rot270", op_rot90, op_rot270),
+            ("flip_h", op_flip_h, op_flip_h),
+            ("flip_v", op_flip_v, op_flip_v),
+            ("transpose", op_transpose, op_transpose),
+            ("anti_transpose", op_anti_transpose, op_anti_transpose),
+        ):
+            try:
+                _d4_inv_pairs.append((d4_name, d4_fwd_fn, d4_inv_fn(y0)))
+            except Exception:
+                pass
+        _inv_y0_lookup: dict[Grid, tuple[str, Callable[[Grid], Grid]]] = {}
+        for d4_name, d4_fwd_fn, inv_g in _d4_inv_pairs:
+            if inv_g != y0 and inv_g not in _inv_y0_lookup:
+                _inv_y0_lookup[inv_g] = (d4_name, d4_fwd_fn)
+
         for n1, outs1 in op1_cache:
             if time.perf_counter() - t0 > 1.8:
                 break
+            o1_0 = outs1[0]
             for n2, f2 in ops.items():
                 if n2 == "id" or n2 == n1:
                     continue
-                preds2: list[Grid] = []
+                try:
+                    p2_0 = f2(o1_0)
+                except Exception:
+                    continue
+                if p2_0 in _inv_y0_lookup and n2 not in ("rot90", "rot180", "rot270", "flip_h", "flip_v", "transpose", "anti_transpose"):
+                    d4_name, d4_fwd_fn = _inv_y0_lookup[p2_0]
+                    try:
+                        if d4_fwd_fn(p2_0) == y0 and all(d4_fwd_fn(f2(o1)) == y for o1, (_, y) in zip(outs1[1:], train_pairs[1:])):
+                            return _finish(
+                                f"{n1} >> {n2} >> {d4_name}",
+                                lambda g, _f1=ops[n1], _f2=f2, _f3=d4_fwd_fn: _f3(_f2(_f1(g))),
+                                None,
+                                (n1, n2, d4_name),
+                            )
+                    except Exception:
+                        pass
+                if grid_dims(p2_0) != y0_dims:
+                    continue
+                preds2: list[Grid] = [p2_0]
                 dim_ok = True
-                for idx2, (o1, (_, y)) in enumerate(zip(outs1, train_pairs)):
+                for idx2, (o1, (_, y)) in enumerate(zip(outs1[1:], train_pairs[1:]), 1):
                     try:
                         p2 = f2(o1)
                     except Exception:
@@ -4570,12 +5636,129 @@ class ArcGestaltEStitchSolver:
                     preds2.append(p2)
                 if not dim_ok:
                     continue
-                targets = [y for _, y in train_pairs]
                 if all(p == t for p, t in zip(preds2, targets)):
                     return _finish(f"{n1} >> {n2}", lambda g, _f1=ops[n1], _f2=f2: _f2(_f1(g)), None, (n1, n2))
                 cmap = induce_color_map(preds2, targets)
                 if cmap is not None:
                     return _finish(f"{n1} >> {n2}", lambda g, _f1=ops[n1], _f2=f2: _f2(_f1(g)), cmap, (n1, n2))
+
+        # 3A-bis. Observational E-Graph Composition: `pre_op >> Relational/Symmetry/Object/CA Inducer`
+        _d4_names = {"rot90", "rot180", "rot270", "flip_h", "flip_v", "transpose", "anti_transpose"}
+        try:
+            from canonical.runtime._zw_arc_relational_v1 import (
+                induce_mdl_symmetry_and_lattice,
+                induce_ray_visibility_and_parity_ca,
+                induce_universal_frontier_relational,
+            )
+            _rel_inducers: tuple[tuple[str, Callable[[Sequence[tuple[Grid, Grid]]], Callable[[Grid], Grid] | None]], ...] = (
+                ("MDL_SYMMETRY_LATTICE", induce_mdl_symmetry_and_lattice),
+                ("UNIVERSAL_FRONTIER_RELATIONAL", induce_universal_frontier_relational),
+                ("OBJECT_PROPERTY_RECOLOR", induce_object_property_recolor),
+                ("CAVITY_PROPERTY_FILL", induce_cavity_property_or_marker_fill),
+                ("SEEDED_INTERIOR_FLOOD", induce_seeded_interior_flood),
+                ("MONOTONE_FIXPOINT_FLOOD", induce_monotone_fixpoint_flood),
+                ("LOCAL_3x3_CA_LOO", induce_local_3x3_ca),
+                ("RAY_VISIBILITY_PARITY_CA", induce_ray_visibility_and_parity_ca),
+            )
+        except Exception:
+            _rel_inducers = ()
+        for n1, outs1 in op1_cache:
+            if n1 in _d4_names or n1.startswith(("mirror_", "rotate_colors")):
+                continue
+            if not all(grid_dims(o1) == grid_dims(y) for o1, y in zip(outs1, targets)):
+                continue
+            sub_pairs = list(zip(outs1, targets))
+            f1 = ops[n1]
+            big_grid = any((len(o1) * (len(o1[0]) if o1 else 0)) > 400 for o1 in outs1)
+            for ind_name, ind_fn in _rel_inducers:
+                if big_grid and ind_name == "LOCAL_3x3_CA_LOO":
+                    continue
+                try:
+                    ind_prog = ind_fn(sub_pairs)
+                except Exception:
+                    ind_prog = None
+                if ind_prog is not None:
+                    return _finish(
+                        f"{n1} >> {ind_name}",
+                        lambda g, _f1=f1, _f2=ind_prog: _f2(_f1(g)),
+                        None,
+                    )
+
+        # 3B-loop. Looped Residual Composition (Looped mdlARC-style, up to 4 passes):
+        # pick best same-dim ops strictly reducing cell-Hamming distance at each step
+        if all(grid_dims(x) == grid_dims(y) for x, y in train_pairs):
+            def _cell_diff(a: Grid, b: Grid) -> int:
+                return sum(va != vb for ra, rb in zip(a, b) for va, vb in zip(ra, rb))
+
+            base_err = sum(_cell_diff(x, y) for x, y in train_pairs)
+            improved_ops: list[tuple[int, str, list[Grid], Callable[[Grid], Grid]]] = []
+            for n1, outs1 in op1_cache:
+                if n1 in _d4_names or not all(grid_dims(o1) == grid_dims(y) for o1, y in zip(outs1, targets)):
+                    continue
+                err1 = sum(_cell_diff(o1, y) for o1, y in zip(outs1, targets))
+                if 0 < err1 < base_err:
+                    improved_ops.append((err1, n1, outs1, ops[n1]))
+            improved_ops.sort(key=lambda t: t[0])
+            for _err1, n1, outs1, f1 in improved_ops[:6]:
+                # Up to 4-pass fixed-point / greedy residual chain
+                cur_outs = outs1
+                cur_err = _err1
+                chain_names = [n1]
+                chain_fns: list[Callable[[Grid], Grid]] = [f1]
+                for _pass in range(3):
+                    # Try repeating f1 first
+                    next_same = [f1(g) for g in cur_outs]
+                    if all(p == t for p, t in zip(next_same, targets)):
+                        chain_names.append(n1)
+                        chain_fns.append(f1)
+                        def _compose_chain(g: Grid, _fns: tuple[Callable[[Grid], Grid], ...] = tuple(chain_fns)) -> Grid:
+                            res_g = g
+                            for fn_step in _fns:
+                                res_g = fn_step(res_g)
+                            return res_g
+                        return _finish(" >> ".join(chain_names) + f" (loop{len(chain_fns)})", _compose_chain, None)
+                    # Try best single op f2 strictly reducing residual error
+                    best_next: tuple[int, str, list[Grid], Callable[[Grid], Grid]] | None = None
+                    sub_pairs_k = list(zip(cur_outs, targets))
+                    for n2, f2 in ops.items():
+                        if n2 == "id":
+                            continue
+                        try:
+                            outs2 = [f2(o1) for o1, _ in sub_pairs_k]
+                        except Exception:
+                            continue
+                        if not all(grid_dims(o2) == grid_dims(y) for o2, y in zip(outs2, targets)):
+                            continue
+                        err2 = sum(_cell_diff(o2, y) for o2, y in zip(outs2, targets))
+                        if err2 == 0:
+                            chain_names.append(n2)
+                            chain_fns.append(f2)
+                            def _compose_win(g: Grid, _fns: tuple[Callable[[Grid], Grid], ...] = tuple(chain_fns)) -> Grid:
+                                res_g = g
+                                for fn_step in _fns:
+                                    res_g = fn_step(res_g)
+                                return res_g
+                            return _finish(" >> ".join(chain_names) + f" (loop{len(chain_fns)})", _compose_win, None)
+                        if err2 < cur_err and (best_next is None or err2 < best_next[0]):
+                            best_next = (err2, n2, outs2, f2)
+                    if best_next is None:
+                        break
+                    cur_err, bn_name, cur_outs, bn_fn = best_next
+                    chain_names.append(bn_name)
+                    chain_fns.append(bn_fn)
+
+        # 3C. SyMetric Observational-Similarity Local Residual Repair
+        try:
+            from canonical.runtime._zw_arc_relational_v1 import induce_symetric_near_miss_repair
+
+            sym_cands = [("id", ops["id"], [x for x, _ in train_pairs])] + [
+                (n1, ops[n1], outs1) for n1, outs1 in op1_cache
+            ]
+            sym_res = induce_symetric_near_miss_repair(train_pairs, sym_cands)
+            if sym_res is not None:
+                return _finish(sym_res[0], sym_res[1], None)
+        except Exception:
+            pass
 
         # 3B. E-Stitch Depth-3/4+ Macro Expansion (`macro >> op` and `op >> macro`)
         # Reuses previously discovered E-Stitch macros as single primitives to reach depth >= 3 in O(|M|*|Ops|)!

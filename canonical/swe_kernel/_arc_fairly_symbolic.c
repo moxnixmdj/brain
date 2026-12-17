@@ -7591,10 +7591,77 @@ static int apply_base_op(const Grid *in, Grid *out, int oid) {
             for (int k = 0; k < n; k++) if (vis[k]) out->c[k] = in->c[k];
             return 1;
         }
+        case 96: {
+            /* ARC-2 topological object-relation: keep ONLY strictly interior 4-connected fg objects (not touching any grid border) */
+            int n = in->h * in->w;
+            uint8_t vis[MAX_CELLS] = {0};
+            int q[MAX_CELLS], qh = 0, qt = 0;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    if (r != 0 && r != in->h - 1 && c != 0 && c != in->w - 1) continue;
+                    int k = r * in->w + c;
+                    if (!vis[k] && in->c[k] != bg) { vis[k] = 1; q[qt++] = k; }
+                }
+            while (qh < qt) {
+                int cur = q[qh++], r = cur / in->w, c = cur % in->w;
+                static const int dr4[4] = {-1, 1, 0, 0}, dc4[4] = {0, 0, -1, 1};
+                for (int d = 0; d < 4; d++) {
+                    int nr = r + dr4[d], nc = c + dc4[d];
+                    if (nr >= 0 && nr < in->h && nc >= 0 && nc < in->w) {
+                        int nk = nr * in->w + nc;
+                        if (!vis[nk] && in->c[nk] != bg) { vis[nk] = 1; q[qt++] = nk; }
+                    }
+                }
+            }
+            int kept = 0;
+            g_fill(out, in->h, in->w, bg);
+            for (int k = 0; k < n; k++) {
+                if (!vis[k] && in->c[k] != bg) { out->c[k] = in->c[k]; kept++; }
+            }
+            return kept > 0;
+        }
+        case 97: {
+            /* ARC-2 symmetry completion: horizontal mirror union (fg(r,c) | fg(r,W-1-c)) */
+            *out = *in;
+            int changed = 0;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    uint8_t v = g_at(in, r, c);
+                    uint8_t mv = g_at(in, r, in->w - 1 - c);
+                    if (v == bg && mv != bg) { g_set(out, r, c, mv); changed = 1; }
+                }
+            return changed;
+        }
+        case 98: {
+            /* ARC-2 symmetry completion: vertical mirror union (fg(r,c) | fg(H-1-r,c)) */
+            *out = *in;
+            int changed = 0;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    uint8_t v = g_at(in, r, c);
+                    uint8_t mv = g_at(in, in->h - 1 - r, c);
+                    if (v == bg && mv != bg) { g_set(out, r, c, mv); changed = 1; }
+                }
+            return changed;
+        }
+        case 99: {
+            /* ARC-2 symmetry completion: 4-way dihedral mirror union (H + V + 180) */
+            *out = *in;
+            int changed = 0;
+            for (int r = 0; r < in->h; r++)
+                for (int c = 0; c < in->w; c++) {
+                    if (g_at(in, r, c) != bg) continue;
+                    uint8_t cand = g_at(in, r, in->w - 1 - c);
+                    if (cand == bg) cand = g_at(in, in->h - 1 - r, c);
+                    if (cand == bg) cand = g_at(in, in->h - 1 - r, in->w - 1 - c);
+                    if (cand != bg) { g_set(out, r, c, cand); changed = 1; }
+                }
+            return changed;
+        }
         default: return 0;
     }
 }
-#define NUM_BASE_OPS 96
+#define NUM_BASE_OPS 100
 
 /* Optional train-only online discrete bigram transition prior (0 neural floats) */
 static uint16_t g_arc_bigram_prior[NUM_BASE_OPS][NUM_BASE_OPS];
@@ -7705,9 +7772,9 @@ static void compute_graphtm_op_order(const Task *T, int prev_op, int out_order[N
         if (grow && (op >= 62 && op <= 65)) s += 45;
         if (T->all_same_dim && (op >= 8 && op <= 16)) s -= 6;
         if (T->all_same_dim && (op >= 62 && op <= 65)) s -= 8;
-        if (fg_grew && ((op >= 33 && op <= 61) || (op >= 81 && op <= 84) || op == 87 || op == 88)) s += 26;
-        if (fg_shrank && (op == 75 || op == 76 || op == 78 || op == 79 || op == 80 || op == 95 || (op >= 41 && op <= 45))) s += 28;
-        if (fewer_cols && (op == 78 || op == 79 || op == 80 || op == 95)) s += 16;
+        if (fg_grew && ((op >= 33 && op <= 61) || (op >= 81 && op <= 84) || op == 87 || op == 88 || op == 98 || op == 99)) s += 26;
+        if (fg_shrank && (op == 75 || op == 76 || op == 78 || op == 79 || op == 80 || op == 95 || op == 96 || op == 97 || (op >= 41 && op <= 45))) s += 28;
+        if (fewer_cols && (op == 78 || op == 79 || op == 80 || op == 95 || op == 96 || op == 97)) s += 16;
         if (sym_h && (op == 59 || op == 81 || op == 85 || op == 62)) s += 30;
         if (sym_v && (op == 60 || op == 82 || op == 86 || op == 63)) s += 30;
         if (sym_180 && (op == 61 || op == 83)) s += 26;
@@ -10973,6 +11040,78 @@ static void w8_try_floating_panel_algebra(Task *T, const GridSet *base, double d
     }
 }
 
+static int w8_obj_matches_pred(const ObjList *ol, int oi, int h, int w, int pred, int min_a, int max_a) {
+    const Obj *o = &ol->o[oi];
+    (void)h;
+    (void)w;
+    if (pred == 0) return o->area == min_a && min_a < max_a;
+    if (pred == 1) return o->area == max_a && min_a < max_a;
+    if (pred == 2) return o->is_square && o->bh >= 2;
+    if (pred == 3) return !o->is_square;
+    if (pred == 4) return o->touches_border;
+    if (pred == 5) return !o->touches_border;
+    return o->n_holes > 0;
+}
+
+static void w8_try_bidirectional_obj_relation_cegis(Task *T, const GridSet *base, double dl) {
+    if (!T->all_same_dim || T->n_tr < 2 || now_ms() >= dl) return;
+    /* Bidirectional CEGIS check: infer target color directly from training diffs where input != output */
+    int cand_tgt[10] = {0};
+    for (int i = 0; i < T->n_tr; i++) {
+        const Grid *gi = &base->tr[i];
+        const Grid *go = &T->tr_out[i];
+        for (int k = 0; k < gi->h * gi->w; k++) {
+            if (gi->c[k] != go->c[k]) cand_tgt[go->c[k]] = 1;
+        }
+    }
+    for (int pm = 1; pm <= 2 && T->n_sols == 0 && now_ms() < dl; pm++) {
+        for (int pred = 0; pred < 7 && T->n_sols == 0; pred++) {
+            for (int tc = 0; tc < 10 && T->n_sols == 0; tc++) {
+                if (!cand_tgt[tc]) continue;
+                GridSet gs;
+                gs.valid = 1;
+                int ok_all = 1;
+                int any_changed = 0;
+                for (int pass = 0; pass < 2 && ok_all; pass++) {
+                    int lim = (pass == 0) ? T->n_tr : T->n_te;
+                    for (int pi = 0; pi < lim && ok_all; pi++) {
+                        const Grid *gi = (pass == 0) ? &base->tr[pi] : &base->te[pi];
+                        Grid *go = (pass == 0) ? &gs.tr[pi] : &gs.te[pi];
+                        uint8_t bg = g_bg(gi, 0);
+                        ObjList ol;
+                        extract_objects(gi, bg, pm, &ol);
+                        if (ol.n < 2) { ok_all = 0; break; }
+                        int min_a = 1 << 30, max_a = -1;
+                        for (int oi = 0; oi < ol.n; oi++) {
+                            if (ol.o[oi].area < min_a) min_a = ol.o[oi].area;
+                            if (ol.o[oi].area > max_a) max_a = ol.o[oi].area;
+                        }
+                        *go = *gi;
+                        int matched_here = 0;
+                        for (int oi = 0; oi < ol.n; oi++) {
+                            if (!w8_obj_matches_pred(&ol, oi, gi->h, gi->w, pred, min_a, max_a)) continue;
+                            matched_here++;
+                            const Obj *o = &ol.o[oi];
+                            for (int cj = 0; cj < o->cell_len; cj++) {
+                                int k = ol.cells[o->cell_off + cj];
+                                if (go->c[k] != (uint8_t)tc) any_changed = 1;
+                                go->c[k] = (uint8_t)tc;
+                            }
+                        }
+                        if (matched_here == 0) { ok_all = 0; break; }
+                        if (pass == 0 && !g_eq(go, &T->tr_out[pi])) { ok_all = 0; break; }
+                    }
+                }
+                if (ok_all && any_changed) {
+                    char nm[NAME_STRIDE];
+                    snprintf(nm, NAME_STRIDE, "w8n_objrel_cegis(pm%d,p%d,c%d)", pm, pred, tc);
+                    check_and_record(T, &gs, 11, nm, 1, 0);
+                }
+            }
+        }
+    }
+}
+
 #ifdef __GNUC__
 __attribute__((noinline))
 #endif
@@ -10984,6 +11123,7 @@ static void try_wave8_island_multigraph_ea(Task *T, const GridSet *base, double 
     w8_run_exact_multigraph_solvers(T, base, 0, "", dl);
     if (T->n_sols == 0 && now_ms() < dl) w8_try_relational_cellular_rules(T, base, dl);
     if (T->n_sols == 0 && now_ms() < dl) w8_try_floating_panel_algebra(T, base, dl);
+    if (T->n_sols == 0 && now_ms() < dl) w8_try_bidirectional_obj_relation_cegis(T, base, dl);
     if (T->n_sols > 0 || now_ms() >= dl) return;
 
     /* Build task-grounded W8Atom catalog combining object-multigraph ops + top GraphTM unary/binary ops */

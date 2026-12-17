@@ -73,6 +73,42 @@ def parse_cst_symbols(lang: str, source: str) -> dict[str, Any]:
     parser = get_tree_sitter_parser(lang)
     src_b = source.encode("utf-8", errors="ignore")
     if parser is None:
+        if lang.lower().strip() in ("py", "python"):
+            try:
+                tree_py = ast.parse(source)
+                py_fns: list[dict[str, Any]] = []
+                py_calls: list[str] = []
+                py_imports: list[str] = []
+                for nd in ast.walk(tree_py):
+                    if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        args_s = ", ".join(a.arg for a in nd.args.args)
+                        py_fns.append({
+                            "name": nd.name,
+                            "params": f"({args_s})",
+                            "start_line": nd.lineno,
+                            "end_line": getattr(nd, "end_lineno", nd.lineno),
+                            "node_type": type(nd).__name__,
+                        })
+                    elif isinstance(nd, ast.Call):
+                        if isinstance(nd.func, ast.Name):
+                            py_calls.append(nd.func.id)
+                        elif isinstance(nd.func, ast.Attribute):
+                            py_calls.append(nd.func.attr)
+                    elif isinstance(nd, ast.Import):
+                        py_imports.append("import " + ", ".join(a.name for a in nd.names))
+                    elif isinstance(nd, ast.ImportFrom):
+                        py_imports.append(f"from {nd.module or ''} import " + ", ".join(a.name for a in nd.names))
+                return {
+                    "lang": lang,
+                    "tree_sitter": False,
+                    "ast_fallback": True,
+                    "has_syntax_error": False,
+                    "functions": py_fns,
+                    "calls": py_calls,
+                    "imports": py_imports,
+                }
+            except SyntaxError:
+                return {"lang": lang, "tree_sitter": False, "ast_fallback": True, "has_syntax_error": True, "functions": [], "calls": [], "imports": []}
         return {"lang": lang, "tree_sitter": False, "has_syntax_error": False, "functions": [], "calls": [], "imports": []}
     tree = parser.parse(src_b)
     root = tree.root_node

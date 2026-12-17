@@ -128,7 +128,7 @@ def lemmatize_verb(word: str) -> str:
         stem = w[:-2]
         if len(stem) >= 2 and stem[-1] == stem[-2] and stem[-1] not in "lsz":
             return stem[:-1]
-        if stem.endswith(("at", "iz", "ut", "iv", "ag", "ur", "or", "ud", "ad", "id", "od", "et", "ov", "os", "as", "nc", "rc", "rg", "pl", "bl", "tl", "dl", "kl", "gl", "av", "ev", "lv", "rv", "us", "dg", "ng", "rs")):
+        if stem.endswith(("at", "iz", "ut", "iv", "ag", "ur", "or", "ud", "ad", "id", "od", "et", "ov", "os", "as", "nc", "rc", "rg", "pl", "bl", "tl", "dl", "kl", "gl", "av", "ev", "lv", "rv", "us", "dg", "ng", "rs", "ac", "uc", "ak", "am", "om", "op", "ir")):
             return stem + "e"
         return stem
     if w.endswith("ing") and len(w) > 5:
@@ -203,6 +203,15 @@ def _canonical_pred(v_lemma: str) -> str:
     return v_lemma
 
 
+_NON_ENTITY_TOKENS = frozenset({
+    "down", "up", "off", "out", "in", "on", "away", "back", "over", "under",
+    "last_week", "next_week", "today", "yesterday", "tomorrow", "event", "_intrans",
+})
+_INANIMATE_SUFFIXES = (
+    "_team", "_group", "_cluster", "_system", "_service", "_department", "_project", "_lab", "_org",
+)
+
+
 class _DRSEntityStack:
     """Salience-ordered discourse entity tracker with alias resolution & former/latter."""
 
@@ -213,6 +222,17 @@ class _DRSEntityStack:
         self.last_inanimate: Optional[str] = None  # discourse patient / non-agent referent for "it"
         self.last_plural: List[str] = []        # Phase K3: coordinated entities for plural "they"/"them"
         self.aliases: Dict[str, str] = {}       # short alias -> canonical entity id
+
+    def _gender_score(self, ent: str, own_set: frozenset[str], opp_set: frozenset[str]) -> int:
+        """+1 if `ent` or any proper-name part is in `own_set`, -1 if in `opp_set` or inanimate, else 0."""
+        if not ent or ent in _NON_ENTITY_TOKENS or ent == self.last_inanimate or ent.endswith(_INANIMATE_SUFFIXES):
+            return -1
+        parts = _strip_titles_np(ent).split("_")
+        if ent in own_set or any(p in own_set for p in parts):
+            return 1
+        if ent in opp_set or any(p in opp_set for p in parts):
+            return -1
+        return 0
 
     def register(self, raw_np: str, *, is_subject: bool = False, is_patient: bool = False) -> str:
         low_clean = " ".join(raw_np.strip().lower().strip(".,;:?!").split())
@@ -226,6 +246,8 @@ class _DRSEntityStack:
         eid = norm_np(raw_np)
         if not eid:
             return ""
+        if eid in _NON_ENTITY_TOKENS:
+            return eid
         # Resolve through existing alias if known
         if eid in self.aliases:
             eid = self.aliases[eid]
@@ -251,7 +273,7 @@ class _DRSEntityStack:
             self.pair_recent = [x for x in self.pair_recent if x != eid] + [eid]
         if is_subject:
             self.last_subject = eid
-        if is_patient or raw_np.strip().lower().startswith(("the ", "a ", "an ", "this ", "that ")):
+        if is_patient or raw_np.strip().lower().startswith(("the ", "a ", "an ", "this ", "that ")) or eid.endswith(_INANIMATE_SUFFIXES):
             self.last_inanimate = eid
         return eid
 
@@ -269,22 +291,26 @@ class _DRSEntityStack:
             if self.entities:
                 return self.entities[-1]
         if low_clean in ("he", "him"):
+            if self.last_subject and self._gender_score(self.last_subject, _MASC_REFS, _FEM_REFS) >= 0:
+                return self.last_subject
             for ent in reversed(self.entities):
-                if ent in _MASC_REFS:
+                if self._gender_score(ent, _MASC_REFS, _FEM_REFS) > 0:
                     return ent
             for ent in reversed(self.entities):
-                if ent not in _FEM_REFS and ent != self.last_inanimate:
+                if self._gender_score(ent, _MASC_REFS, _FEM_REFS) >= 0:
                     return ent
             if self.last_subject:
                 return self.last_subject
             if self.entities:
                 return self.entities[-1]
         if low_clean in ("she", "her"):
+            if self.last_subject and self._gender_score(self.last_subject, _FEM_REFS, _MASC_REFS) >= 0:
+                return self.last_subject
             for ent in reversed(self.entities):
-                if ent in _FEM_REFS:
+                if self._gender_score(ent, _FEM_REFS, _MASC_REFS) > 0:
                     return ent
             for ent in reversed(self.entities):
-                if ent not in _MASC_REFS and ent != self.last_inanimate:
+                if self._gender_score(ent, _FEM_REFS, _MASC_REFS) >= 0:
                     return ent
             if self.last_subject:
                 return self.last_subject
@@ -1559,9 +1585,33 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                     memory.assert_fact(sig, f"{_CONJ_RULE_PREFIX}{pred}", obj_id)
                 return {"status": "rule_asserted", "conds": conds, "pred": pred, "obj": obj_id}
 
-    # B. Universal negative ("No X in Y has Z" / "No X can V Y" / "No X is Y")
-    if s_first_w == "no":
+    # B. Universal negative ("No X in Y has Z" / "No X can V Y" / "Nobody in/on/of Y V Z" / "No one ...")
+    if s_first_w in ("no", "nobody"):
         no_toks = s.split()
+        if s_first_w == "nobody" or (len(no_toks) >= 2 and no_toks[0].lower() == "no" and no_toks[1].lower() == "one"):
+            _nb_off = 1 if s_first_w == "nobody" else 2
+            if _nb_off + 2 < len(no_toks) and no_toks[_nb_off].lower() in ("in", "on", "of", "at"):
+                _vi_nb = next(
+                    (i for i in range(_nb_off + 2, len(no_toks))
+                     if no_toks[i].lower() in ("is", "are", "has", "have", "can", "may", "must")
+                     or (no_toks[i].isalpha() and no_toks[i].lower().endswith("s") and len(no_toks[i]) >= 4)),
+                    -1,
+                )
+                if _vi_nb > _nb_off + 1:
+                    grp = norm_np(" ".join(no_toks[_nb_off + 1 : _vi_nb]))
+                    vt = no_toks[_vi_nb].lower()
+                    rest = " ".join(no_toks[_vi_nb + 1 :]).strip()
+                    if vt in _MODALS and rest:
+                        _mmp = rest.split(None, 1)
+                        pred = f"{vt}_{lemmatize_verb(_mmp[0])}" if len(_mmp) == 2 and _mmp[0].isalpha() else vt
+                        obj_id = norm_np(_mmp[1]) if len(_mmp) == 2 and _mmp[0].isalpha() else norm_np(rest)
+                    else:
+                        pred = _canonical_pred(lemmatize_verb(vt))
+                        obj_id = norm_np(rest) if rest else "_intrans"
+                    removed = memory.retract_for_group(grp, pred, obj_id)
+                    memory.assert_fact(grp, f"forall_not:{pred}", obj_id)
+                    return {"status": "retracted_for_group", "group": grp, "pred": pred, "obj": obj_id, "removed": removed}
+        m_idx = next((mi for mi in range(2, len(no_toks) - 2) if no_toks[mi].lower() in _MODALS), -1)
         m_idx = next((mi for mi in range(2, len(no_toks) - 1) if no_toks[mi].lower() in _MODALS), -1)
         if m_idx >= 2 and no_toks[m_idx + 1].isalpha():
             cls_n = lemmatize_noun(norm_np(" ".join(no_toks[1:m_idx])))
@@ -1659,6 +1709,17 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
     _pp_main = _parse_passive_clause(s)
     if _pp_main is not None and _pp_main[3]:
         raw_obj, _p_neg_m, raw_vpp, raw_subj = _pp_main
+        # Split trailing subordinate temporal/causal clause from passive agent (`by the engineer after it crashed`)
+        _sub_tail = ""
+        _rsl = raw_subj.lower()
+        _best_sub = -1
+        for _sw in (" after ", " before ", " when ", " while ", " because ", " since ", " although ", " though "):
+            _sp = _rsl.find(_sw)
+            if _sp > 0 and (_best_sub == -1 or _sp < _best_sub):
+                _best_sub = _sp
+        if _best_sub > 0:
+            _sub_tail = raw_subj[_best_sub + 1 :].strip()
+            raw_subj = raw_subj[:_best_sub].strip().rstrip(",")
         _rs_toks = raw_subj.split()
         _DAYS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
         if len(_rs_toks) >= 2 and _rs_toks[-1].lower() in ("yesterday", "today"):
@@ -1887,7 +1948,7 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
             rhs = " ".join(_rhs_g).strip()
             rhs_l = rhs.lower()
             mem_rest: Optional[str] = None
-            for mpfx in ("a member of ", "member of ", "part of ", "in ", "on "):
+            for mpfx in ("a member of ", "member of ", "member_of ", "part of ", "in ", "on "):
                 if rhs_l.startswith(mpfx):
                     mem_rest = rhs[len(mpfx) :].strip()
                     break
@@ -2893,6 +2954,23 @@ def answer_question_drs(question: str, memory: Any, *, open_world: bool = False)
             s_id = norm_np(" ".join(rest_words[:vi]))
             v_p = _canonical_pred(lemmatize_verb(rest_words[vi]))
             o_id = norm_np(" ".join(rest_words[vi + 1 :]))
+            if any(
+                _match_entity(s_id, fs, aliases) and fp == f"not:{v_p}" and _match_obj(o_id, fo, aliases)
+                for fs, fp, fo in facts
+            ):
+                return False
+            sub_grps = {
+                fo for fs, fp, fo in facts
+                if fp in ("is", "member_of", "lives_in", "works_in") and _match_entity(s_id, fs, aliases)
+            }
+            if any(
+                any(_match_obj(sg, fs, aliases) for sg in sub_grps)
+                and fp.startswith("forall_not:")
+                and _match_pred(v_p, fp[len("forall_not:") :])
+                and _match_obj(o_id, fo, aliases)
+                for fs, fp, fo in memory.facts
+            ):
+                return False
             _prep_pairs = [(v_p, o_id)]
             if rest_words[vi + 1] in ("with", "to", "for", "from", "at", "on", "in") and vi + 2 < len(rest_words):
                 _prep_pairs.append((f"{v_p}_{rest_words[vi + 1]}", norm_np(" ".join(rest_words[vi + 2 :]))))

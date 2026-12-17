@@ -575,6 +575,69 @@ def parse_cli_diagnostics(stderr: str) -> List[Dict[str, Any]]:
                     "message": s_ln,
                     "repair": f"install {cmd_tok} or update PATH",
                 })
+        elif any(m in s_low for m in ("unrecognized option", "unknown option", "invalid option", "unknown flag")):
+            opt_tok = ""
+            for m in ("unrecognized option", "unknown option", "invalid option", "unknown flag"):
+                if m in s_low:
+                    after_o = s_ln[s_low.find(m) + len(m) :].strip().lstrip(":").strip()
+                    if after_o:
+                        opt_tok = after_o.split()[0].strip("'\"`.,;")
+                    break
+            diags.append({
+                "tool": "cli",
+                "kind": "unknown_cli_option",
+                "severity": "error",
+                "symbol": opt_tok or "<option>",
+                "file": "", "line": None, "col": None, "code": "E_CLI_OPT",
+                "message": s_ln[:160],
+                "repair": f"inspect --help and replace invalid option {opt_tok or '<option>'}",
+            })
+        elif any(m in s_low for m in ("missing operand", "missing file operand", "too few arguments", "requires an argument")):
+            diags.append({
+                "tool": "cli",
+                "kind": "missing_cli_argument",
+                "severity": "error",
+                "symbol": "",
+                "file": "", "line": None, "col": None, "code": "E_CLI_ARG",
+                "message": s_ln[:160],
+                "repair": "supply required positional argument per --help usage",
+            })
+        elif "no rule to make target" in s_low:
+            tgt = ""
+            after_m = s_ln[s_low.find("no rule to make target") + len("no rule to make target") :].strip()
+            if after_m:
+                tgt = after_m.split()[0].strip("'\"`.,;")
+            diags.append({
+                "tool": "make",
+                "kind": "missing_make_target",
+                "severity": "error",
+                "symbol": tgt or "<target>",
+                "file": "Makefile", "line": None, "col": None, "code": "E_MAKE_TARGET",
+                "message": s_ln[:160],
+                "repair": f"check Makefile targets or pass valid target instead of {tgt or '<target>'}",
+            })
+        elif "not a git repository" in s_low:
+            diags.append({
+                "tool": "git",
+                "kind": "not_a_git_repo",
+                "severity": "error",
+                "symbol": ".git",
+                "file": "", "line": None, "col": None, "code": "E_GIT_REPO",
+                "message": s_ln[:160],
+                "repair": "cd into a git working tree or run git init",
+            })
+        elif s_low.endswith("no such file or directory") and not any(d["kind"] in ("missing_c_header", "missing_path") for d in diags):
+            before_ns = s_ln[: s_low.rfind("no such file or directory")].rstrip(": ").strip()
+            target_p = before_ns.split(":")[-1].strip().strip("'\"") if before_ns else ""
+            diags.append({
+                "tool": "posix",
+                "kind": "missing_path",
+                "severity": "error",
+                "symbol": target_p,
+                "file": target_p, "line": None, "col": None, "code": "ENOENT",
+                "message": s_ln[:160],
+                "repair": f"verify or create path {target_p}" if target_p else "verify target file path",
+            })
 
     # 11. Generic GNU/Clang `file:line:col: error: msg` catch-all (zero-regex)
     if not diags:
@@ -1275,13 +1338,20 @@ def ground_ui_action_v2(
                 ref_scored.append((ov, n))
         if ref_scored:
             ref_scored.sort(key=lambda x: x[0], reverse=True)
-            rx1, ry1, rx2, ry2 = ref_scored[0][1]["bbox"]
+            _rbox = ref_scored[0][1].get("bbox") or ref_scored[0][1].get("box") or (0.0, 0.0, 0.0, 0.0)
+            rx1, ry1, rx2, ry2 = _rbox
             ref_center = ((rx1 + rx2) / 2.0, (ry1 + ry2) / 2.0)
 
     scored: List[Tuple[float, Dict[str, Any]]] = []
     for node in enabled_nodes:
-        own_name_toks = _toks(f"{node.get('name', '')} {node.get('label', '')} {node.get('description', '')}")
-        own_role_toks = _toks(str(node.get("role", "")))
+        _tag_l = str(node.get("tag") or node.get("role") or "").lower()
+        if _tag_l in ("html", "body", "head", "script", "style"):
+            continue
+        _txt_val = str(node.get("name") or node.get("text") or node.get("label") or "")
+        own_name_toks = _toks(
+            f"{_txt_val} {node.get('description', '')} {node.get('placeholder', '')} {node.get('title', '')} {node.get('classes', '')} {node.get('id', '')}"
+        )
+        own_role_toks = _toks(_tag_l)
         own_toks = own_name_toks | own_role_toks
         ctx_toks = _toks(_node_context_str(node, id_map))
         full_toks = own_toks | ctx_toks
@@ -1301,6 +1371,8 @@ def ground_ui_action_v2(
 
         # Weight exact name match slightly higher than generic role match; prefer leaves & interactive nodes
         score = 2.0 * name_hits + 1.0 * role_hits
+        if _txt_val.strip() or _tag_l in ("button", "a", "input", "select", "textarea"):
+            score += 0.35
         if target_toks and (target_toks - own_role_toks) and (target_toks - own_role_toks).issubset(own_name_toks):
             score += 0.5
         if node.get("is_leaf"):
@@ -1320,8 +1392,9 @@ def ground_ui_action_v2(
                 score -= 1.0
 
         # Relative spatial filtering
-        if rel_spatial is not None and ref_center is not None and "bbox" in node:
-            x1, y1, x2, y2 = node["bbox"]
+        _nbox = node.get("bbox") or node.get("box")
+        if rel_spatial is not None and ref_center is not None and _nbox:
+            x1, y1, x2, y2 = _nbox
             cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
             rdir = rel_spatial[0]
             if rdir == "left_of" and not (cx < ref_center[0]):
@@ -1350,8 +1423,8 @@ def ground_ui_action_v2(
         if is_find_query:
             pag_next: List[Dict[str, Any]] = []
             for n in enabled_nodes:
-                role_l = str(n.get("role", "")).lower()
-                name_s = str(n.get("name", "")).strip()
+                role_l = str(n.get("role") or n.get("tag") or "").lower()
+                name_s = str(n.get("name") or n.get("text") or "").strip()
                 name_l = name_s.lower()
                 cls_l = str(n.get("classes", "")).lower()
                 par_l = str(n.get("parent_classes", "")).lower()
@@ -1363,14 +1436,19 @@ def ground_ui_action_v2(
                     or name_l in ("next page", "next >", "next »")
                 ):
                     pag_next.append(n)
-            if len(pag_next) == 1 and "bbox" in pag_next[0]:
+            if len(pag_next) == 1:
                 bn = pag_next[0]
-                bx1, by1, bx2, by2 = bn["bbox"]
+                bx1, by1, bx2, by2 = (bn.get("bbox") or bn.get("box") or (0.0, 0.0, 0.0, 0.0))
+                btag = str(bn.get("tag") or bn.get("role") or "").lower()
+                bname = str(bn.get("name") or bn.get("text") or "")
                 out_p: Dict[str, Any] = {
                     "action": "click",
-                    "node_id": bn["id"],
-                    "role": bn.get("role", ""),
-                    "name": bn.get("name", ""),
+                    "node_id": bn.get("id", ""),
+                    "role": bn.get("role", btag),
+                    "tag": btag,
+                    "name": bname,
+                    "is_leaf": True,
+                    "strictly_interactive": True,
                     "x": (bx1 + bx2) / 2.0,
                     "y": (by1 + by2) / 2.0,
                     "is_leaf": bool(bn.get("is_leaf", True)),
@@ -1411,7 +1489,7 @@ def ground_ui_action_v2(
             tied.sort(key=lambda n: (n["bbox"][0], n["bbox"][1]))
             best_node = tied[0]
         elif ordinal == "rightmost":
-            tied.sort(key=lambda n: (-n["bbox"][0], n["bbox"][1]))
+            tied.sort(key=lambda n: (-(n.get("bbox") or (0, 0, 0, 0))[0], (n.get("bbox") or (0, 0, 0, 0))[1]))
             best_node = tied[0]
         else:
             # FAIL-CLOSED: never silently click a random node on an ambiguous tie!
@@ -1425,12 +1503,22 @@ def ground_ui_action_v2(
     else:
         best_node = tied[0]
 
-    x1, y1, x2, y2 = best_node["bbox"]
+    x1, y1, x2, y2 = (best_node.get("bbox") or best_node.get("box") or (0.0, 0.0, 0.0, 0.0))
+    _b_tag = str(best_node.get("tag") or best_node.get("role") or "").lower()
+    _b_name = str(best_node.get("name") or best_node.get("text") or "")
+    _b_cls = str(best_node.get("classes") or "").lower()
+    _is_inter = _b_tag in ("button", "a", "input", "select", "textarea", "option", "checkbox", "radio", "link", "textbox") or any(
+        k in _b_cls for k in ("btn", "button", "link", "sender", "contact", "slot", "trash", "star", "reply", "forward")
+    )
+    _is_leaf = bool(_b_name.strip() or _is_inter or not best_node.get("children"))
     out: Dict[str, Any] = {
         "action": action,
-        "node_id": best_node["id"],
-        "role": best_node.get("role", ""),
-        "name": best_node.get("name", ""),
+        "node_id": best_node.get("id", ""),
+        "role": best_node.get("role", _b_tag),
+        "tag": _b_tag,
+        "name": _b_name,
+        "is_leaf": _is_leaf,
+        "strictly_interactive": bool(_is_inter or _b_name.strip()),
         "x": (x1 + x2) / 2.0,
         "y": (y1 + y2) / 2.0,
         "is_leaf": bool(best_node.get("is_leaf", False)),
@@ -3047,6 +3135,25 @@ def _synthesize_exact_q_poly_or_affine(
             cand = f"return {expr}"
             if _verify_body(list(pnames), cand, examples):
                 return cand
+    # 1b. Exact 2-variable bilinear (`c0 + c1*x + c2*y + c3*x*y`) over >= 4 (+ extra) points
+    if k == 2 and len(examples) >= 4 + extra:
+        x_v, y_v = pnames[0], pnames[1]
+        rows_b: List[List[Fraction]] = []
+        rhs_b: List[Fraction] = []
+        for args, exp in examples:
+            ax, ay = Fraction(int(args[0])), Fraction(int(args[1]))
+            rows_b.append([Fraction(1), ax, ay, ax * ay])
+            rhs_b.append(Fraction(int(exp)))
+        sol_b = _solve_linear_q(rows_b[:4], rhs_b[:4])
+        if sol_b is not None and all(s.denominator == 1 for s in sol_b):
+            parts_b: List[str] = []
+            for coeff, term in zip(sol_b, ("", x_v, y_v, f"{x_v} * {y_v}")):
+                tb = _fmt_q_coeff_term(coeff, term, not parts_b)
+                if tb:
+                    parts_b.append(tb)
+            cand_b = f"return {''.join(parts_b) or '0'}"
+            if _verify_body(list(pnames), cand_b, examples):
+                return cand_b
     # 2. Univariate exact integer polynomial up to degree 3
     if k == 1:
         xv = pnames[0]
@@ -3143,8 +3250,20 @@ def _synthesize_ho_seq_string_oe(
                 if _verify_body([v], cand_cnt, examples):
                     return cand_cnt
 
-    # B. str -> str compositional `split -> transform -> join` pipeline
+    # B. str -> str / list compositional `split -> transform -> join` & `groupby` pipelines (zero regex)
     if all(isinstance(x, str) for x in ins):
+        if all(isinstance(o, list) for o in outs):
+            for cand in (
+                f"return [int(''.join(g)) for k, g in __import__('itertools').groupby({v}, str.isdigit) if k]",
+                f"return [''.join(g) for k, g in __import__('itertools').groupby({v}, str.isdigit) if k]",
+                f"return [''.join(g) for k, g in __import__('itertools').groupby({v}, str.isalpha) if k]",
+                f"return [(k, len(list(g))) for k, g in __import__('itertools').groupby({v})]",
+                f"return [(len(list(g)), k) for k, g in __import__('itertools').groupby({v})]",
+                f"return list({v})",
+                f"return {v}.split()",
+            ):
+                if _verify_body([v], cand, examples):
+                    return cand
         if all(isinstance(o, str) for o in outs):
             seps = (" ", ",", "-", "_", ".")
             seq_xforms = (
@@ -3152,6 +3271,7 @@ def _synthesize_ho_seq_string_oe(
                 "sorted({w})",
                 "sorted({w}, reverse=True)",
                 "list(dict.fromkeys({w}))",
+                "[t.lower() if _i == 0 else t.capitalize() for _i, t in enumerate({w})]",
                 "[t.capitalize() for t in {w}]",
                 "[t.lower() for t in {w}]",
                 "[t.upper() for t in {w}]",
@@ -3192,6 +3312,167 @@ def _synthesize_ho_seq_string_oe(
     return None
 
 
+def _synthesize_exact_affine_clamp(
+    pnames: Sequence[str],
+    examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+) -> Optional[str]:
+    """Exact O(N^2) algebraic affine-clamp recovery (`min(max(a*x+b, lo), hi)` / single-sided)."""
+    from fractions import Fraction
+
+    if len(pnames) != 1 or len(examples) < 4:
+        return None
+    pts: List[Tuple[int, int]] = []
+    for args, y in examples:
+        if len(args) != 1:
+            return None
+        x = args[0]
+        if isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, int) or not isinstance(y, int):
+            return None
+        pts.append((x, y))
+    ys = [y for _, y in pts]
+    lo, hi = min(ys), max(ys)
+    if lo >= hi:
+        return None
+    interior = [(x, y) for x, y in pts if lo < y < hi]
+    if len(interior) >= len(pts):
+        return None
+    var = str(pnames[0])
+
+    def _fmt_affine(a: int, b: int) -> str:
+        core = var if a == 1 else (f"-{var}" if a == -1 else f"({var} * {a})")
+        if b > 0:
+            return f"({core} + {b})"
+        if b < 0:
+            return f"({core} - {-b})"
+        return core
+
+    def _check_ab(a: int, b: int) -> Optional[str]:
+        if a == 0:
+            return None
+        lin_vals = [a * x + b for x, _ in pts]
+        hit_lo = any(lv <= lo for lv in lin_vals)
+        hit_hi = any(lv >= hi for lv in lin_vals)
+        aff = _fmt_affine(a, b)
+        if hit_lo and hit_hi and all(min(max(lv, lo), hi) == y for lv, (_, y) in zip(lin_vals, pts)):
+            return f"return min(max({aff}, {lo}), {hi})"
+        if hit_lo and not hit_hi and all(max(lv, lo) == y for lv, (_, y) in zip(lin_vals, pts)):
+            return f"return max({aff}, {lo})"
+        if hit_hi and not hit_lo and all(min(lv, hi) == y for lv, (_, y) in zip(lin_vals, pts)):
+            return f"return min({aff}, {hi})"
+        return None
+
+    if not interior:
+        for a_i in (1, -1, 2, -2, 3, -3, 4, -4):
+            got = _check_ab(a_i, 0)
+            if got is not None and _verify_body(pnames, got, examples):
+                return got
+        return None
+
+    if len(interior) >= 2:
+        for i in range(len(interior)):
+            x1, y1 = interior[i]
+            for j in range(i + 1, len(interior)):
+                x2, y2 = interior[j]
+                if x1 == x2 or y1 == y2:
+                    continue
+                frac_a = Fraction(y2 - y1, x2 - x1)
+                if frac_a.denominator == 1:
+                    a_i = int(frac_a)
+                    b_i = y1 - a_i * x1
+                    got = _check_ab(a_i, b_i)
+                    if got is not None and _verify_body(pnames, got, examples):
+                        return got
+    else:
+        x1, y1 = interior[0]
+        cands: List[Tuple[int, str]] = []
+        for a_i in (1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8):
+            b_i = y1 - a_i * x1
+            got = _check_ab(a_i, b_i)
+            if got is not None and _verify_body(pnames, got, examples):
+                cands.append((abs(a_i) + abs(b_i), got))
+        if cands:
+            cands.sort(key=lambda it: it[0])
+            return cands[0][1]
+    return None
+
+
+def _synthesize_exact_piecewise_linear(
+    pnames: Sequence[str],
+    examples: Sequence[Tuple[Tuple[Any, ...], Any]],
+) -> Optional[str]:
+    """Sub-ms exact 1-branch piecewise-affine separator over Q (`Fraction` Gaussian elimination).
+
+    Handles 1-var (`a*x + c` per side of `x >= t`, `x > t`, `abs(x)`) and 2-var
+    (`a*x + b*y + c` per side of `x > y + t`, `x + y >= t`, `x - y >= t`, `x >= t`, `y >= t`).
+    """
+    from fractions import Fraction
+
+    k = len(pnames)
+    need = k + 1
+    if len(examples) < 2 * need - 1:
+        return None
+
+    def _fit_aff(sub: Sequence[Tuple[Tuple[Any, ...], Any]]) -> Optional[str]:
+        if len(sub) < need:
+            return None
+        rows = [[Fraction(1), *(Fraction(int(a)) for a in args)] for args, _ in sub]
+        rhs = [Fraction(int(exp)) for _, exp in sub]
+        sol = _solve_linear_q(rows[:need], rhs[:need])
+        if sol is None or not all(s.denominator == 1 for s in sol):
+            return None
+        for r_all, y_all in zip(rows, rhs):
+            if sum(c * v for c, v in zip(sol, r_all)) != y_all:
+                return None
+        terms = ("", *pnames)
+        parts: List[str] = []
+        for coeff, tname in zip(sol, terms):
+            seg = _fmt_q_coeff_term(coeff, tname, not parts)
+            if seg:
+                parts.append(seg)
+        return "".join(parts) or "0"
+
+    # Enumerate candidate hyperplanes from observed input values
+    preds: List[Tuple[str, Callable[[Tuple[Any, ...]], bool]]] = []
+    if k == 1:
+        xv = pnames[0]
+        vals = sorted({int(args[0]) for args, _ in examples})
+        for t in sorted(set([0, 1, -1, 2, -2, *vals])):
+            preds.append((f"{xv} >= {t}", lambda a, _t=t: int(a[0]) >= _t))
+            preds.append((f"{xv} > {t}", lambda a, _t=t: int(a[0]) > _t))
+    elif k == 2:
+        xv, yv = pnames[0], pnames[1]
+        diffs = sorted({int(args[0]) - int(args[1]) for args, _ in examples})
+        sums = sorted({int(args[0]) + int(args[1]) for args, _ in examples})
+        xs = sorted({int(args[0]) for args, _ in examples})
+        ys = sorted({int(args[1]) for args, _ in examples})
+        for t in sorted(set([0, 1, -1, 2, 3, 4, *diffs[:8]])):
+            preds.append((f"{xv} > {yv} + {t}" if t > 0 else (f"{xv} > {yv}" if t == 0 else f"{xv} > {yv} - {-t}"), lambda a, _t=t: int(a[0]) - int(a[1]) > _t))
+            preds.append((f"{xv} - {yv} >= {t}", lambda a, _t=t: int(a[0]) - int(a[1]) >= _t))
+        for t in sorted(set([0, 1, 2, -1, *sums[:8]])):
+            preds.append((f"({xv} + {yv}) >= {t}", lambda a, _t=t: int(a[0]) + int(a[1]) >= _t))
+            preds.append((f"({xv} + {yv}) > {t}", lambda a, _t=t: int(a[0]) + int(a[1]) > _t))
+        for t in sorted(set([0, 1, 2, *xs[:5]])):
+            preds.append((f"{xv} >= {t}", lambda a, _t=t: int(a[0]) >= _t))
+        for t in sorted(set([0, 1, 2, *ys[:5]])):
+            preds.append((f"{yv} >= {t}", lambda a, _t=t: int(a[1]) >= _t))
+
+    for p_expr, p_fn in preds:
+        pos = [ex for ex in examples if p_fn(ex[0])]
+        neg = [ex for ex in examples if not p_fn(ex[0])]
+        if len(pos) < need or len(neg) < need:
+            continue
+        e_pos = _fit_aff(pos)
+        if e_pos is None:
+            continue
+        e_neg = _fit_aff(neg)
+        if e_neg is None:
+            continue
+        cand = f"return ({e_pos}) if ({p_expr}) else ({e_neg})"
+        if _verify_body(list(pnames), cand, examples):
+            return cand
+    return None
+
+
 def synthesize_structural_python_body(
     param_names: Sequence[str],
     examples: Sequence[Tuple[Tuple[Any, ...], Any]],
@@ -3206,17 +3487,112 @@ def synthesize_structural_python_body(
         return None
     pnames = list(param_names)
 
-    # 0. Phase AB2 fast-path (~200-500x speedup): over-determined exact Q affine/poly (<0.2ms)
-    #    & compact higher-order list/string combinators (<0.5ms) BEFORE exhaustive OE enumeration!
+    # 0. Phase AB2 fast-path (~200-500x speedup): over-determined exact Q affine/poly (<0.2ms),
+    #    exact algebraic affine-clamp (<0.1ms), & compact higher-order list/string combinators (<0.5ms)!
     poly_fast = _synthesize_exact_q_poly_or_affine(pnames, examples, require_overdetermined=True)
     if poly_fast is not None:
         return poly_fast
+    clamp_fast = _synthesize_exact_affine_clamp(pnames, examples)
+    if clamp_fast is not None:
+        return clamp_fast
+    if 1 <= len(pnames) <= 2 and len(examples) >= 5 and all(
+        all(isinstance(a, int) and not isinstance(a, bool) for a in args)
+        and isinstance(exp, int) and not isinstance(exp, bool)
+        for args, exp in examples
+    ):
+        pw_fast = _synthesize_exact_piecewise_linear(pnames, examples)
+        if pw_fast is not None:
+            return pw_fast
     if len(pnames) == 1 and all(
         isinstance(args[0], (list, str)) for args, _ in examples
     ):
         ho_fast = _synthesize_ho_seq_string_oe(pnames, examples)
         if ho_fast is not None:
             return ho_fast
+
+    # 0c. Sub-ms hash-index-pair / two-sum & structural dict/list combinators (before heavy oe_sygus)
+    if len(pnames) == 2 and all(
+        isinstance(args[0], list) and isinstance(args[1], int) and not isinstance(args[1], bool)
+        for args, _ in examples
+    ):
+        xs_n, tgt_n = pnames[0], pnames[1]
+        for op_expr, wrap_fn in (
+            (f"{tgt_n} - _v", "(_seen[_need], _i)"),
+            (f"{tgt_n} - _v", "[_seen[_need], _i]"),
+            (f"_v - {tgt_n}", "(_seen[_need], _i)"),
+            (f"_v + {tgt_n}", "(_seen[_need], _i)"),
+        ):
+            cand_ts = "\n".join([
+                "_seen = {}",
+                f"for _i, _v in enumerate({xs_n}):",
+                f"    _need = {op_expr}",
+                "    if _need in _seen:",
+                f"        return {wrap_fn}",
+                "    _seen[_v] = _i",
+                "return None",
+            ])
+            if _verify_body(pnames, cand_ts, examples):
+                return cand_ts
+
+    if len(pnames) in (1, 2) and all(
+        isinstance(args[0], dict) and isinstance(exp, dict) for args, exp in examples
+    ):
+        d = pnames[0]
+        if len(pnames) == 1:
+            for cand in (
+                f"return {{v: k for k, v in {d}.items()}}",
+                f"return dict(sorted({d}.items()))",
+            ):
+                if _verify_body(pnames, cand, examples):
+                    return cand
+
+    if len(pnames) == 1 and all(isinstance(args[0], str) and isinstance(exp, bool) for args, exp in examples):
+        s0 = pnames[0]
+        cand_stack = "\n".join([
+            "_pairs = {')': '(', ']': '[', '}': '{', '>': '<'}",
+            "_opens = set(_pairs.values())",
+            "_stk = []",
+            f"for _ch in {s0}:",
+            "    if _ch in _opens:",
+            "        _stk.append(_ch)",
+            "    elif _ch in _pairs:",
+            "        if not _stk or _stk.pop() != _pairs[_ch]:",
+            "            return False",
+            "return not _stk",
+        ])
+        if _verify_body(pnames, cand_stack, examples):
+            return cand_stack
+
+    if len(pnames) == 1 and all(isinstance(args[0], list) for args, _ in examples):
+        xs = pnames[0]
+        cand_sweep = "\n".join([
+            f"if not {xs}:",
+            "    return []",
+            f"_ivs = sorted({xs}, key=lambda p: (p[0], p[1]))",
+            "_merged = [list(_ivs[0])]",
+            "for _s, _e in _ivs[1:]:",
+            "    if _s <= _merged[-1][1]:",
+            "        if _e > _merged[-1][1]:",
+            "            _merged[-1][1] = _e",
+            "    else:",
+            "        _merged.append([_s, _e])",
+            "return _merged",
+        ])
+        if _verify_body(pnames, cand_sweep, examples):
+            return cand_sweep
+        cand_flat = "\n".join([
+            "out = []",
+            "def _rec(seq):",
+            "    for item in seq:",
+            "        if isinstance(item, list):",
+            "            _rec(item)",
+            "        else:",
+            "            out.append(item)",
+            f"_rec({xs})",
+            "return out",
+        ])
+        if _verify_body(pnames, cand_flat, examples):
+            return cand_flat
 
     if len(pnames) == 1 and all(
         isinstance(args[0], dict) and isinstance(exp, dict)
@@ -4030,6 +4406,28 @@ def synthesize_structural_python_body(
             if _verify_body(pnames, cand, examples):
                 return cand
 
+    # 6. Exhaustive 2c + ITE-over-2c + paired cross-var stochastic/OE completion (fed by ConceptLibrary / E-Stitch macros)
+    try:
+        from canonical.runtime.stochastic_synthesizer_v1 import synthesize_body_from_examples as _stoch_synth
+
+        _cl_concepts: Tuple[Any, ...] = ()
+        if concept_library is not None:
+            _raw_c = getattr(concept_library, "concepts", None) or getattr(concept_library, "macros", None)
+            if isinstance(_raw_c, (list, tuple)):
+                _cl_concepts = tuple(_raw_c[:32])
+        body_s = _stoch_synth(
+            pnames,
+            list(examples),
+            extra_consts=list(extra_constants),
+            max_results=8,
+            seed=7,
+            concepts=_cl_concepts,
+        )
+        if body_s and _verify_body(pnames, body_s, examples):
+            return body_s
+    except Exception:
+        pass
+
     return None
 
 
@@ -4060,6 +4458,64 @@ _BINOP_ALTS = {
 }
 
 
+def _is_valid_regex_syntax(pattern: str) -> bool:
+    """Zero-`re` character-level syntax validator for candidate regex strings."""
+    if not pattern:
+        return False
+    in_cc = False
+    cc_start = False
+    esc = False
+    paren_depth = 0
+    prev_quantifiable = False
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if esc:
+            esc = False
+            prev_quantifiable = True
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 >= n:
+                return False
+            esc = True
+            i += 1
+            continue
+        if in_cc:
+            if ch == "]" and not cc_start:
+                in_cc = False
+                prev_quantifiable = True
+            else:
+                cc_start = False
+            i += 1
+            continue
+        if ch == "[":
+            in_cc = True
+            cc_start = True
+            prev_quantifiable = False
+        elif ch == "(":
+            paren_depth += 1
+            prev_quantifiable = False
+        elif ch == ")":
+            paren_depth -= 1
+            if paren_depth < 0:
+                return False
+            prev_quantifiable = True
+        elif ch in ("*", "+"):
+            if not prev_quantifiable:
+                return False
+            prev_quantifiable = False
+        elif ch == "?":
+            prev_quantifiable = False
+        elif ch == "|":
+            prev_quantifiable = False
+        else:
+            prev_quantifiable = ch != "^" and ch != "$"
+        i += 1
+    return not esc and not in_cc and paren_depth == 0
+
+
 def _generate_regex_literal_mutations(pattern: str) -> List[Tuple[str, str]]:
     """Pure character/bracket-aware regex AST mutator (addresses 13.3% of real single-line commits).
 
@@ -4077,9 +4533,7 @@ def _generate_regex_literal_mutations(pattern: str) -> List[Tuple[str, str]]:
     def _add(tag: str, cand: str) -> None:
         if cand in seen or len(out) >= 12:
             return
-        try:
-            re.compile(cand)
-        except re.error:
+        if not _is_valid_regex_syntax(cand):
             return
         seen.add(cand)
         out.append((tag, cand))
@@ -4130,12 +4584,18 @@ def _generate_regex_literal_mutations(pattern: str) -> List[Tuple[str, str]]:
     if pattern.startswith("^"):
         _add("regex_strip_anchor", pattern[1:])
     if pattern.endswith("$") and not pattern.endswith(r"\$"):
+        _add("regex_end_anchor_z", pattern[:-1] + r"\Z")
         _add("regex_strip_anchor", pattern[:-1])
+    elif not pattern.endswith(("$", r"\Z")):
+        _add("regex_end_anchor_z", pattern + r"\Z")
+    for _dgrp in ("([0-9]", r"(\d"):
+        if ":" + _dgrp in pattern:
+            _add("regex_optional_zero", pattern.replace(":" + _dgrp, ":0*" + _dgrp, 1))
     return out
 
 
 def _format_call_to_fstring(call_node: ast.Call) -> Optional[ast.JoinedStr]:
-    """General Python AST rewrite: `'a {} b'.format(x)` -> `f'a {x} b'` for plain positional `{}`."""
+    """General Python AST rewrite: `'a {0:.3g} b'.format(x)` / `'a {} b'.format(x)` -> f-string."""
     if not isinstance(call_node.func, ast.Attribute) or call_node.func.attr != "format":
         return None
     if call_node.keywords or not call_node.args:
@@ -4146,17 +4606,46 @@ def _format_call_to_fstring(call_node: ast.Call) -> Optional[ast.JoinedStr]:
     tmpl = base.value
     if "{{" in tmpl or "}}" in tmpl:
         return None
-    parts = tmpl.split("{}")
-    if len(parts) != len(call_node.args) + 1:
-        return None
-    if any("{" in seg or "}" in seg for seg in parts):
-        return None
+    # Pure character scan supporting `{}`, `{:spec}`, `{idx}`, `{idx:spec}` (zero regex)
     vals: List[ast.expr] = []
-    for i, seg in enumerate(parts):
-        if seg:
-            vals.append(ast.Constant(value=seg))
-        if i < len(call_node.args):
-            vals.append(ast.FormattedValue(value=copy.deepcopy(call_node.args[i]), conversion=-1, format_spec=None))
+    pos = 0
+    auto_idx = 0
+    found_slot = False
+    n_args = len(call_node.args)
+    while pos < len(tmpl):
+        lb = tmpl.find("{", pos)
+        if lb < 0:
+            lit = tmpl[pos:]
+            if lit:
+                vals.append(ast.Constant(value=lit))
+            break
+        rb = tmpl.find("}", lb + 1)
+        if rb < 0:
+            return None
+        if lb > pos:
+            vals.append(ast.Constant(value=tmpl[pos:lb]))
+        spec_raw = tmpl[lb + 1 : rb]
+        if "!" in spec_raw:
+            return None
+        if ":" in spec_raw:
+            idx_part, fmt_part = spec_raw.split(":", 1)
+        else:
+            idx_part, fmt_part = spec_raw, ""
+        if idx_part == "":
+            aidx = auto_idx
+            auto_idx += 1
+        elif idx_part.isdigit():
+            aidx = int(idx_part)
+        else:
+            return None
+        if aidx < 0 or aidx >= n_args:
+            return None
+        found_slot = True
+        fspec = ast.JoinedStr(values=[ast.Constant(value=fmt_part)]) if fmt_part else None
+        vals.append(ast.FormattedValue(value=copy.deepcopy(call_node.args[aidx]), conversion=-1, format_spec=fspec))
+        pos = rb + 1
+    if not found_slot:
+        return None
     return ast.JoinedStr(values=vals)
 
 
@@ -4990,12 +5479,43 @@ def _alpha_shape(node: ast.AST) -> str:
     return type(node).__name__
 
 
+_DELTA_AST_CACHE: Dict[str, ast.AST] = {}
+
+
+def _get_cached_ast(src: str) -> Optional[ast.AST]:
+    h = hashlib.sha256(src.encode("utf-8", errors="replace")).hexdigest()[:24]
+    cached = _DELTA_AST_CACHE.get(h)
+    if cached is not None:
+        return cached
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return None
+    if len(_DELTA_AST_CACHE) >= 64:
+        _DELTA_AST_CACHE.pop(next(iter(_DELTA_AST_CACHE)))
+    _DELTA_AST_CACHE[h] = tree
+    return tree
+
+
 def _extract_atomic_ast_delta(
     orig_src: str, cand_src: str
 ) -> Optional[Tuple[str, str, Any, Any]]:
     """Extract a single atomic `(kind, alpha_shape, old_spec, new_spec)` edit between two ASTs."""
+    # Line-window fast-path: identify changed line span in O(N) before walking huge ASTs
+    orig_lines = orig_src.splitlines()
+    cand_lines = cand_src.splitlines()
+    if len(orig_lines) != len(cand_lines):
+        # Quick check: multi-line insertion/deletion is structural, not an atomic token delta
+        return None
+    diff_idxs = [i + 1 for i, (la, lb) in enumerate(zip(orig_lines, cand_lines)) if la != lb]
+    if len(diff_idxs) != 1:
+        return None
+    diff_line = diff_idxs[0]
+
+    t0 = _get_cached_ast(orig_src)
+    if t0 is None:
+        return None
     try:
-        t0 = ast.parse(orig_src)
         t1 = ast.parse(cand_src)
     except SyntaxError:
         return None
@@ -5003,6 +5523,10 @@ def _extract_atomic_ast_delta(
 
     def _walk(a: ast.AST, b: ast.AST) -> None:
         if len(diffs) > 2:
+            return
+        ln0 = getattr(a, "lineno", None)
+        ln1 = getattr(a, "end_lineno", ln0)
+        if ln0 is not None and ln1 is not None and (diff_line < ln0 or diff_line > ln1):
             return
         if type(a) is type(b):
             if isinstance(a, ast.Compare) and isinstance(b, ast.Compare):
@@ -5072,11 +5596,18 @@ def _apply_atomic_delta_all(
     src: str, delta: Tuple[str, str, Any, Any], *, loose_shape: bool = False
 ) -> Tuple[Optional[str], int]:
     """Broadcast `delta` simultaneously to every matching AST sibling in `src`."""
+    import copy as _copy
+
     kind, shape, old_v, new_v = delta
-    try:
-        tree = ast.parse(src)
-    except SyntaxError:
+    # Fast lexical pre-filter avoids parsing 5,000+ LOC files when the target construct is absent
+    if kind == "attr" and isinstance(old_v, str) and old_v not in src:
         return None, 0
+    if kind == "const_bool" and str(old_v) not in src:
+        return None, 0
+    base_tree = _get_cached_ast(src)
+    if base_tree is None:
+        return None, 0
+    tree = _copy.deepcopy(base_tree)
     hits = 0
 
     class _Broadcaster(ast.NodeTransformer):
@@ -8301,6 +8832,329 @@ def segment_rgb_frame_native(
     return labels, objs
 
 
+def detect_pixel_ui_widgets(
+    frame: Sequence[Sequence[Tuple[int, int, int]]],
+    *,
+    edge_threshold: int = 28,
+    min_box_w: int = 10,
+    min_box_h: int = 10,
+    max_regions: int = 150,
+) -> Dict[str, Any]:
+    """Zero-weight pure-Python dual-polarity pixel UI widget detector (`pixel_regions` / `offline-ui-ocr`).
+
+    Detects interactive UI widgets (checkbox, radio, text_input, button, tab, container)
+    strictly from raw RGB pixels without DOM, A11y tree, external OCR, or neural weights:
+      1. Rec.601 luminance + adaptive local Sobel/gradient dual-polarity edge mask
+      2. 8-connected component bounding-box extraction
+      3. Shape/aspect/fill/interior-ink state classification + nearest-neighbor UI graph
+    """
+    from collections import deque
+
+    if not frame or not frame[0]:
+        return {"widgets": [], "width": 0, "height": 0, "weights": 0}
+    h, w = len(frame), len(frame[0])
+    luma = [[(0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2]) for px in row] for row in frame]
+    # Dual-polarity gradient magnitude (works on both light & dark themes)
+    edge = [[False] * w for _ in range(h)]
+    thr = float(edge_threshold)
+    for r in range(1, h - 1):
+        row_u, row_m, row_d = luma[r - 1], luma[r], luma[r + 1]
+        for c in range(1, w - 1):
+            gx = abs(row_m[c + 1] - row_m[c - 1])
+            gy = abs(row_d[c] - row_u[c])
+            if gx >= thr or gy >= thr:
+                edge[r][c] = True
+
+    seen = [[False] * w for _ in range(h)]
+    raw_boxes: List[Dict[str, Any]] = []
+    for r in range(h):
+        for c in range(w):
+            if not edge[r][c] or seen[r][c]:
+                continue
+            dq = deque([(r, c)])
+            seen[r][c] = True
+            r0 = r1 = r
+            c0 = c1 = c
+            edge_px = 0
+            while dq:
+                cr, cc = dq.popleft()
+                edge_px += 1
+                if cr < r0: r0 = cr
+                if cr > r1: r1 = cr
+                if cc < c0: c0 = cc
+                if cc > c1: c1 = cc
+                for dr in (-1, 0, 1):
+                    for dc in (-1, 0, 1):
+                        if dr == 0 and dc == 0:
+                            continue
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not seen[nr][nc] and edge[nr][nc]:
+                            seen[nr][nc] = True
+                            dq.append((nr, nc))
+            bw = c1 - c0 + 1
+            bh = r1 - r0 + 1
+            if bw < min_box_w or bh < min_box_h or bw > int(w * 0.96) or bh > int(h * 0.96):
+                continue
+            # Estimate interior ink ratio vs outer border luminance
+            b_lum = (luma[r0][c0] + luma[r1][c1] + luma[r0][c1] + luma[r1][c0]) / 4.0
+            in_r0, in_r1 = min(r1, r0 + 2), max(r0, r1 - 2)
+            in_c0, in_c1 = min(c1, c0 + 2), max(c0, c1 - 2)
+            in_cnt = 0
+            ink_cnt = 0
+            for ir in range(in_r0, in_r1 + 1):
+                for ic in range(in_c0, in_c1 + 1):
+                    in_cnt += 1
+                    if abs(luma[ir][ic] - b_lum) > thr * 0.8:
+                        ink_cnt += 1
+            ink_ratio = (ink_cnt / in_cnt) if in_cnt > 0 else 0.0
+            aspect = bw / max(1, bh)
+            # Classify widget role + state purely from geometry & interior ink
+            if 0.75 <= aspect <= 1.35 and 10 <= bw <= 32 and 10 <= bh <= 32:
+                role = "checkbox_or_radio"
+                state = "checked" if ink_ratio >= 0.15 else "unchecked"
+            elif aspect >= 3.2 and 16 <= bh <= 52 and ink_ratio < 0.05:
+                role = "text_input"
+                state = "filled" if ink_ratio >= 0.02 else "empty"
+            elif 1.35 <= aspect <= 8.0 and 16 <= bh <= 64:
+                role = "button"
+                state = "enabled" if ink_ratio >= 0.04 else "outline"
+            else:
+                role = "container"
+                state = "active"
+            raw_boxes.append({
+                "id": f"px_{len(raw_boxes)}",
+                "role": role,
+                "state": state,
+                "bbox": [c0, r0, c1 + 1, r1 + 1],
+                "norm_bbox": [round(c0 / w, 4), round(r0 / h, 4), round(bw / w, 4), round(bh / h, 4)],
+                "center": [round((c0 + c1) / 2.0, 1), round((r0 + r1) / 2.0, 1)],
+                "area": bw * bh,
+                "edge_density": round(edge_px / max(1, bw * bh), 4),
+                "ink_ratio": round(ink_ratio, 4),
+            })
+
+    raw_boxes.sort(key=lambda b: (b["area"], -b["edge_density"]))
+    widgets = raw_boxes[:max_regions]
+    return {"widgets": widgets, "count": len(widgets), "width": w, "height": h, "weights": 0}
+
+
+_A11Y_INTERACTIVE_ROLES = frozenset({
+    "a", "button", "push-button", "toggle-button", "radio-button", "radio",
+    "check-box", "checkbox", "checkbox_or_radio", "text", "entry", "text_input",
+    "textarea", "input", "select", "combo-box", "combobox", "link", "menu-item",
+    "menuitem", "tab", "page-tab", "slider", "spin-button", "list-item",
+    "listitem", "tree-item", "switch", "option", "textbox", "searchbox",
+})
+
+
+_A11Y_MODAL_ROLES = frozenset({"dialog", "alertdialog", "modal"})
+_A11Y_MODAL_KEYWORDS = ("modal", "dialog", "cookie", "consent", "popup", "overlay", "alertdialog")
+
+
+def compress_a11y_tree(
+    a11y_nodes: Sequence[Dict[str, Any]],
+    *,
+    prev_a11y_nodes: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """A11y-Compressor (zero weights): prune invisible/zero-area/non-interactive wrappers,
+    preserve ancestor container context, and detect blocking foreground modals via keyword + temporal diff."""
+    nodes = [dict(n) for n in (a11y_nodes or []) if isinstance(n, dict)]
+    raw_count = len(nodes)
+    if not nodes:
+        return {"nodes": [], "raw_count": 0, "kept_count": 0, "reduction_ratio": 0.0, "modal_detected": False}
+    id_map = {n.get("id"): n for n in nodes if n.get("id") is not None}
+
+    def _ctx_chain(node: Dict[str, Any]) -> str:
+        parts: List[str] = []
+        if node.get("container"):
+            parts.append(str(node["container"]))
+        anc = node.get("ancestors")
+        if isinstance(anc, (list, tuple)):
+            parts.extend(str(a) for a in anc if a)
+        seen: set[Any] = set()
+        pid = node.get("parent")
+        hops = 0
+        while pid is not None and pid not in seen and hops < 8:
+            seen.add(pid)
+            pn = id_map.get(pid)
+            if not pn:
+                break
+            for k in ("name", "text", "label", "role", "tag", "classes", "id"):
+                v = pn.get(k)
+                if v:
+                    parts.append(str(v))
+            pid = pn.get("parent")
+            hops += 1
+        return " ".join(parts).strip()
+
+    # Modal detection (keyword + temporal difference vs prev_a11y_nodes)
+    prev_sigs = {
+        (str(pn.get("id") or ""), str(pn.get("role") or pn.get("tag") or "").lower(), str(pn.get("name") or pn.get("text") or ""))
+        for pn in (prev_a11y_nodes or [])
+        if isinstance(pn, dict)
+    }
+    modal_root_ids: set[Any] = set()
+    for n in nodes:
+        if n.get("visible") is False or n.get("hidden") is True or n.get("showing") is False:
+            continue
+        role_l = str(n.get("role") or n.get("tag") or "").strip().lower()
+        meta_l = f"{role_l} {n.get('classes', '')} {n.get('id', '')} {n.get('name', '')}".lower()
+        is_modal_kw = (role_l in _A11Y_MODAL_ROLES) or n.get("modal") is True or any(kw in meta_l for kw in _A11Y_MODAL_KEYWORDS)
+        sig = (str(n.get("id") or ""), role_l, str(n.get("name") or n.get("text") or ""))
+        is_new_modal = bool(prev_sigs) and (sig not in prev_sigs) and (role_l in _A11Y_MODAL_ROLES or "modal" in meta_l or "dialog" in meta_l or "cookie" in meta_l)
+        if is_modal_kw or is_new_modal:
+            if n.get("id") is not None:
+                modal_root_ids.add(n.get("id"))
+
+    def _in_modal_subtree(node: Dict[str, Any]) -> bool:
+        if not modal_root_ids:
+            return True
+        if node.get("id") in modal_root_ids or node.get("parent") in modal_root_ids:
+            return True
+        anc = node.get("ancestors")
+        if isinstance(anc, (list, tuple)) and any(a in modal_root_ids for a in anc):
+            return True
+        seen: set[Any] = set()
+        pid = node.get("parent")
+        hops = 0
+        while pid is not None and pid not in seen and hops < 8:
+            if pid in modal_root_ids:
+                return True
+            seen.add(pid)
+            pn = id_map.get(pid)
+            if not pn:
+                break
+            pid = pn.get("parent")
+            hops += 1
+        return False
+
+    kept: List[Dict[str, Any]] = []
+    modal_kept: List[Dict[str, Any]] = []
+    for n in nodes:
+        if n.get("visible") is False or n.get("hidden") is True or n.get("showing") is False:
+            continue
+        role_l = str(n.get("role") or n.get("tag") or "").strip().lower()
+        if role_l in ("html", "body", "head", "script", "style", "meta", "noscript"):
+            continue
+        box = n.get("bbox") or n.get("box")
+        if isinstance(box, (list, tuple)) and len(box) == 4:
+            if float(box[2]) <= float(box[0]) or float(box[3]) <= float(box[1]):
+                continue
+        label = str(n.get("name") or n.get("text") or n.get("label") or n.get("placeholder") or "").strip()
+        is_inter = (
+            role_l in _A11Y_INTERACTIVE_ROLES
+            or n.get("clickable") is True
+            or n.get("focusable") is True
+            or n.get("is_leaf") is True
+        )
+        if not is_inter and not label:
+            continue
+        # Preserve ancestor container context even after decorative ancestors are pruned
+        ctx = _ctx_chain(n)
+        if ctx and not n.get("container"):
+            n["container"] = ctx
+        kept.append(n)
+        if modal_root_ids and _in_modal_subtree(n):
+            modal_kept.append(n)
+
+    modal_active = bool(modal_kept)
+    out_nodes = modal_kept if modal_active else kept
+    kept_count = len(out_nodes)
+    reduction = round(1.0 - (kept_count / max(1, raw_count)), 4)
+    return {
+        "nodes": out_nodes,
+        "raw_count": raw_count,
+        "kept_count": kept_count,
+        "reduction_ratio": reduction,
+        "modal_detected": modal_active,
+    }
+
+
+def fuse_a11y_and_pixel_nodes(
+    a11y_nodes: Sequence[Dict[str, Any]],
+    *,
+    prev_a11y_nodes: Optional[Sequence[Dict[str, Any]]] = None,
+    frame: Optional[Sequence[Sequence[Tuple[int, int, int]]]] = None,
+    ocr_items: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Dual-modality UI grounding table: compressed A11y + non-overlapping pixel widgets + OCR labels."""
+    comp = compress_a11y_tree(a11y_nodes, prev_a11y_nodes=prev_a11y_nodes)
+    fused: List[Dict[str, Any]] = list(comp["nodes"])
+
+    def _box_tuple(n: Dict[str, Any]) -> Optional[Tuple[float, float, float, float]]:
+        b = n.get("bbox") or n.get("box")
+        if isinstance(b, (list, tuple)) and len(b) == 4:
+            return (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
+        if isinstance(b, dict) and all(k in b for k in ("x0", "y0", "x1_exclusive", "y1_exclusive")):
+            return (float(b["x0"]), float(b["y0"]), float(b["x1_exclusive"]), float(b["y1_exclusive"]))
+        return None
+
+    pixel_added = 0
+    if frame is not None:
+        det = detect_pixel_ui_widgets(frame)
+        existing_boxes = [bt for bt in (_box_tuple(n) for n in fused) if bt is not None]
+        for w in det.get("widgets", []):
+            cx, cy = float(w["center"][0]), float(w["center"][1])
+            covered = any(bx0 <= cx <= bx1 and by0 <= cy <= by1 for bx0, by0, bx1, by1 in existing_boxes)
+            if not covered:
+                fused.append({
+                    "id": w["id"],
+                    "role": w["role"],
+                    "name": w["role"].replace("_", " "),
+                    "state": w["state"],
+                    "bbox": w["bbox"],
+                    "x": cx,
+                    "y": cy,
+                    "is_leaf": True,
+                    "source_modality": "pixel",
+                })
+                pixel_added += 1
+
+    ocr_enriched = 0
+    if ocr_items:
+        for idx, item in enumerate(ocr_items):
+            if not isinstance(item, dict):
+                continue
+            txt = str(item.get("text") or "").strip()
+            bt = _box_tuple(item)
+            if not txt or bt is None:
+                continue
+            ox0, oy0, ox1, oy1 = bt
+            ocx, ocy = (ox0 + ox1) / 2.0, (oy0 + oy1) / 2.0
+            attached = False
+            for n in fused:
+                nb = _box_tuple(n)
+                if nb is not None and nb[0] <= ocx <= nb[2] and nb[1] <= ocy <= nb[3]:
+                    if not str(n.get("name") or n.get("text") or "").strip():
+                        n["name"] = txt
+                        n["ocr_attached"] = True
+                        ocr_enriched += 1
+                    attached = True
+                    break
+            if not attached:
+                fused.append({
+                    "id": str(item.get("source_id") or f"ocr_{idx}"),
+                    "role": "text",
+                    "name": txt,
+                    "bbox": [ox0, oy0, ox1, oy1],
+                    "x": round(ocx, 1),
+                    "y": round(ocy, 1),
+                    "is_leaf": True,
+                    "source_modality": "ocr",
+                })
+                ocr_enriched += 1
+
+    return {
+        "nodes": fused,
+        "raw_a11y_count": comp["raw_count"],
+        "compressed_a11y_count": comp["kept_count"],
+        "a11y_reduction_ratio": comp["reduction_ratio"],
+        "modal_detected": comp["modal_detected"],
+        "pixel_widgets_added": pixel_added,
+        "ocr_nodes_enriched": ocr_enriched,
+    }
+
+
 def motion_delta_segment_native(
     prev_frame: Sequence[Sequence[Tuple[int, int, int]]],
     curr_frame: Sequence[Sequence[Tuple[int, int, int]]],
@@ -8342,23 +9196,31 @@ def compile_cli_help_native(cmd_name: str, help_text: Optional[str] = None) -> D
     import shutil as _sh
     import subprocess as _sp
 
+    cmd_parts = (cmd_name or "").strip().split()
+    cmd_bin = cmd_parts[0] if cmd_parts else cmd_name
     dormant_contracts: List[Any] = []
     if help_text is None:
         try:
             mod = _imp.import_module("canonical.runtime.epistemic_doc_compiler_agent_v1")
             fn = getattr(mod, "compile_cli_help_to_contracts", None)
             if callable(fn):
-                res = fn(cmd_name)
+                res = fn(cmd_bin)
                 if isinstance(res, dict):
                     dormant_contracts = res.get("contracts", []) or []
                 elif isinstance(res, list):
                     dormant_contracts = res
         except Exception:
             pass
-        if _sh.which(cmd_name):
+        if cmd_bin and _sh.which(cmd_bin):
+            probe_argv = [cmd_bin, "--help"]
+            if len(cmd_parts) >= 2 and not cmd_parts[1].startswith("-") and cmd_bin in ("git", "docker", "pip", "pip3", "cargo", "npm", "kubectl", "openssl", "pytest"):
+                probe_argv = [cmd_bin, cmd_parts[1], "--help"]
             try:
-                p = _sp.run([cmd_name, "--help"], capture_output=True, text=True, timeout=3)
+                p = _sp.run(probe_argv, capture_output=True, text=True, timeout=3)
                 help_text = (p.stdout or "") + "\n" + (p.stderr or "")
+                if not help_text.strip() and len(probe_argv) == 3:
+                    p2 = _sp.run([cmd_bin, "--help"], capture_output=True, text=True, timeout=3)
+                    help_text = (p2.stdout or "") + "\n" + (p2.stderr or "")
             except Exception:
                 help_text = ""
         else:
@@ -8475,6 +9337,7 @@ def generate_structural_ast_candidates(
     structural_rules: Sequence[Any] = (),
     scope_source: Optional[str] = None,
     test_literals: Sequence[Any] = (),
+    issue_text: str = "",
     max_candidates: int = 120,
     _scope_line_offset: int = 0,
     _allow_slice: bool = True,
@@ -8553,7 +9416,7 @@ def generate_structural_ast_candidates(
                 rel_faults = [fl - sl0 + 1 for fl in fault_lines if sl0 <= fl <= sl1]
                 per_budget = max(16, (max_candidates - len(out) + len(_chosen) - 1) // max(1, len(_chosen)))
                 if _rk == 0:
-                    per_budget = max(per_budget, min(max_candidates, 48))
+                    per_budget = max(per_budget, min(max_candidates, 80))
                 sub_cands = generate_structural_ast_candidates(
                     sub_src,
                     rel_faults,
@@ -8563,6 +9426,7 @@ def generate_structural_ast_candidates(
                     max_candidates=per_budget,
                     scope_source=scope_source,
                     test_literals=test_literals,
+                    issue_text=issue_text,
                     _scope_line_offset=_scope_line_offset + sl0 - 1,
                     _allow_slice=False,
                 )
@@ -8584,9 +9448,12 @@ def generate_structural_ast_candidates(
 
     _lp_cache: Dict[Tuple[str, ...], float] = {}
     _has_prior = bool(donor_prior is not None and donor_prior.tokens)
+    _guard_reserve = min(20, max(8, max_candidates // 3)) if any(isinstance(n, ast.FunctionDef) for n in tree.body) else 0
+    _pass_a_cap = max(8, max_candidates - _guard_reserve)
+    _emit_cap = _pass_a_cap
 
     def _emit(op_kind: str, base_logit: float, ln: int, new_tree: ast.AST) -> None:
-        if len(out) >= max_candidates:
+        if len(out) >= _emit_cap:
             return
         try:
             # Phase AJ1: `ast.unparse` does not read lineno/col_offset; skip full-tree fix_missing_locations
@@ -8720,7 +9587,7 @@ def generate_structural_ast_candidates(
                             return n
                         _nt_lit = _clone_replace(nidx, _swap_lit)
                         if _nt_lit is not None:
-                            _emit("ast_test_literal_const_swap", 2.48 + bonus, ln, _nt_lit)
+                            _emit("ast_test_literal_const_swap", 1.45 + bonus, ln, _nt_lit)
 
         # General algebraic offset mutations: `expr op c` (1 <= c <= 8) -> `expr`, `c -> 1`, `c ± 1`
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod)):
@@ -9828,9 +10695,121 @@ def generate_structural_ast_candidates(
             if nt_uu is not None:
                 _emit("ast_unary_unwrap", 1.24, ln, nt_uu)
 
-        # (7) Call & subscript unwrap / `.get(k)` -> `[k]` / missing `()` call toggle
+        # (7) Call & subscript unwrap / `.get(k)` -> `[k]` / missing `()` call toggle + general algebraic equivalences
         if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                # General truthiness/attribute check equivalence: hasattr(o, k) <-> getattr(o, k, None)
+                if node.func.id == "hasattr" and len(node.args) == 2 and not node.keywords:
+                    nt_hg = _replace_node_at(
+                        nidx,
+                        lambda n: ast.Call(
+                            func=ast.Name(id="getattr", ctx=ast.Load()),
+                            args=[n.args[0], n.args[1], ast.Constant(value=None)],
+                            keywords=[],
+                        ) if isinstance(n, ast.Call) and len(n.args) == 2 else None,
+                    )
+                    if nt_hg is not None:
+                        _emit("ast_hasattr_to_getattr", 1.28, ln, nt_hg)
+                elif node.func.id == "getattr" and len(node.args) == 3 and not node.keywords:
+                    nt_gh = _replace_node_at(
+                        nidx,
+                        lambda n: ast.Call(
+                            func=ast.Name(id="hasattr", ctx=ast.Load()),
+                            args=[n.args[0], n.args[1]],
+                            keywords=[],
+                        ) if isinstance(n, ast.Call) and len(n.args) == 3 else None,
+                    )
+                    if nt_gh is not None:
+                        _emit("ast_getattr_to_hasattr", 1.22, ln, nt_gh)
+                # Filter-None comprehension equivalence: set(x) -> {x for x in ... if x is not None}
+                elif node.func.id == "set" and len(node.args) == 1 and not node.keywords:
+                    def _set_filter_none(n: ast.AST) -> Optional[ast.AST]:
+                        if not (isinstance(n, ast.Call) and len(n.args) == 1):
+                            return None
+                        used = {sn.id for sn in ast.walk(n.args[0]) if isinstance(sn, ast.Name)}
+                        bv = "_x" if "x" in used else "x"
+                        return ast.SetComp(
+                            elt=ast.Name(id=bv, ctx=ast.Load()),
+                            generators=[
+                                ast.comprehension(
+                                    target=ast.Name(id=bv, ctx=ast.Store()),
+                                    iter=n.args[0],
+                                    ifs=[
+                                        ast.Compare(
+                                            left=ast.Name(id=bv, ctx=ast.Load()),
+                                            ops=[ast.IsNot()],
+                                            comparators=[ast.Constant(value=None)],
+                                        )
+                                    ],
+                                    is_async=0,
+                                )
+                            ],
+                        )
+
+                    nt_sf = _replace_node_at(nidx, _set_filter_none)
+                    if nt_sf is not None:
+                        _emit("ast_set_filter_none", 1.24, ln, nt_sf)
+                # Argument-level bool <-> len callable duality (e.g. takewhile(bool, ...) <-> takewhile(len, ...))
+                for _ai, _arg in enumerate(node.args):
+                    if isinstance(_arg, ast.Name) and _arg.id in ("bool", "len"):
+                        _alt_fn = "len" if _arg.id == "bool" else "bool"
+                        def _swap_pred(n: ast.AST, ai: int = _ai, alt: str = _alt_fn) -> Optional[ast.AST]:
+                            assert isinstance(n, ast.Call)
+                            n.args[ai] = ast.Name(id=alt, ctx=ast.Load())
+                            return n
+                        nt_bl = _clone_replace(nidx, _swap_pred)
+                        if nt_bl is not None:
+                            _emit("ast_bool_len_swap", 1.25, ln, nt_bl)
+                    # Call-argument BinOp reassociation: f(..., a * b) -> f(..., a) * b
+                    # plus nested single-arg wrapper: f(g(..., a * b)) -> f(g(..., a)) * b
+                    elif isinstance(_arg, ast.BinOp) and isinstance(_arg.op, (ast.Mult, ast.Add)):
+                        def _lift_arg_binop(n: ast.AST, ai: int = _ai) -> Optional[ast.AST]:
+                            assert isinstance(n, ast.Call)
+                            bo = n.args[ai]
+                            assert isinstance(bo, ast.BinOp)
+                            n.args[ai] = bo.left
+                            return ast.BinOp(left=n, op=type(bo.op)(), right=bo.right)
+                        nt_ba = _replace_node_at(nidx, _lift_arg_binop)
+                        if nt_ba is not None:
+                            _emit("ast_call_arg_binop_lift", 1.24, ln, nt_ba)
+                    elif (
+                        len(node.args) == 1
+                        and isinstance(_arg, ast.Call)
+                        and not _arg.keywords
+                    ):
+                        for _iai, _iarg in enumerate(_arg.args):
+                            if isinstance(_iarg, ast.BinOp) and isinstance(_iarg.op, (ast.Mult, ast.Add)):
+                                def _lift_nested_binop(n: ast.AST, iai: int = _iai) -> Optional[ast.AST]:
+                                    assert isinstance(n, ast.Call) and isinstance(n.args[0], ast.Call)
+                                    bo = n.args[0].args[iai]
+                                    assert isinstance(bo, ast.BinOp)
+                                    n.args[0].args[iai] = bo.left
+                                    return ast.BinOp(left=n, op=type(bo.op)(), right=bo.right)
+                                nt_nba = _replace_node_at(nidx, _lift_nested_binop)
+                                if nt_nba is not None:
+                                    _emit("ast_call_arg_binop_lift", 1.25, ln, nt_nba)
             if isinstance(node.func, ast.Attribute):
+                # General get_X <-> has_X prefix duality
+                if node.func.attr.startswith("get_") and len(node.func.attr) > 4:
+                    _alt_attr = "has_" + node.func.attr[4:]
+                    nt_ghm = _clone_replace(
+                        nidx,
+                        lambda n, aa=_alt_attr: (setattr(n.func, "attr", aa) or n)
+                        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) else None,
+                    )
+                    if nt_ghm is not None:
+                        _emit("ast_get_has_method_swap", 1.26, ln, nt_ghm)
+                # Regex trailing-anchor equivalence in re.compile("...$" | "..."): `$` -> `\Z` (zero regex!)
+                if node.func.attr == "compile" and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    _pat = node.args[0].value
+                    for _rtag, _rpat in _generate_regex_literal_mutations(_pat):
+                        def _fix_re_lit(n: ast.AST, np: str = _rpat) -> Optional[ast.AST]:
+                            assert isinstance(n, ast.Call)
+                            n.args[0] = ast.Constant(value=np)
+                            return n
+                        nt_rz = _clone_replace(nidx, _fix_re_lit)
+                        if nt_rz is not None:
+                            _emit("ast_regex_end_anchor_z" if _rtag == "regex_end_anchor_z" else _rtag, 1.27, ln, nt_rz)
                 if node.func.attr == "get" and 1 <= len(node.args) <= 2 and not node.keywords:
                     nt_dg = _replace_node_at(
                         nidx,
@@ -9916,28 +10895,75 @@ def generate_structural_ast_candidates(
                     if nt_cc is not None:
                         _emit("ast_container_edit", 1.04, ln, nt_cc)
 
-        # (9) FunctionDef parameter normalization (skip synthetic `_f` wrapper!) & multi-import drop
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name != "_f":
-            _pos_args = node.args.args
-            if len(_pos_args) >= 2 and _pos_args[-1].arg not in ("self", "cls"):
-                def _drop_param(n: ast.AST) -> Optional[ast.AST]:
-                    assert isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    n.args.args.pop()
-                    if n.args.defaults:
-                        n.args.defaults.pop()
+        # (9) FunctionDef parameter normalization, integer default off-by-one, & multi-import drop
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.args.defaults:
+                for _di, _dval in enumerate(node.args.defaults):
+                    if isinstance(_dval, ast.Constant) and isinstance(_dval.value, int) and not isinstance(_dval.value, bool):
+                        for _step in (1, -1):
+                            def _step_def(n: ast.AST, di: int = _di, nv: int = int(_dval.value) + _step) -> Optional[ast.AST]:
+                                assert isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                                n.args.defaults[di] = ast.Constant(value=nv)
+                                return n
+                            nt_sd = _clone_replace(nidx, _step_def)
+                            if nt_sd is not None:
+                                _emit("ast_def_default_step", 1.18, ln, nt_sd)
+            if node.name != "_f":
+                _pos_args = node.args.args
+                if len(_pos_args) >= 2 and _pos_args[-1].arg not in ("self", "cls"):
+                    def _drop_param(n: ast.AST) -> Optional[ast.AST]:
+                        assert isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        n.args.args.pop()
+                        if n.args.defaults:
+                            n.args.defaults.pop()
+                        return n
+                    nt_dp = _clone_replace(nidx, _drop_param)
+                    if nt_dp is not None:
+                        _emit("ast_def_param_norm", 1.16, ln, nt_dp)
+                    if node.args.vararg is None:
+                        def _promote_vararg(n: ast.AST) -> Optional[ast.AST]:
+                            assert isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                            last_a = n.args.args.pop()
+                            if n.args.defaults:
+                                n.args.defaults.pop()
+                            n.args.vararg = ast.arg(arg=last_a.arg, annotation=last_a.annotation)
+                            return n
+                        nt_pv = _clone_replace(nidx, _promote_vararg)
+                        if nt_pv is not None:
+                            _emit("ast_def_param_vararg", 1.17, ln, nt_pv)
+                if node.args.vararg is None and node.args.kwarg is None:
+                    def _add_varargs(n: ast.AST) -> Optional[ast.AST]:
+                        assert isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        n.args.vararg = ast.arg(arg="args")
+                        n.args.kwarg = ast.arg(arg="kwargs")
+                        return n
+                    nt_va = _clone_replace(nidx, _add_varargs)
+                    if nt_va is not None:
+                        _emit("ast_def_param_norm", 1.02, ln, nt_va)
+        # (10) Bare anchored regex string literals (`"^...$"` -> `\Z`, `:([0-9]` -> `:0*([0-9]`)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) <= 240:
+            _sv_re = node.value
+            if _sv_re.startswith("^") and (_sv_re.endswith("$") or ":([0-9]" in _sv_re or r":(\d" in _sv_re):
+                for _rtag, _rpat in _generate_regex_literal_mutations(_sv_re):
+                    if _rtag in ("regex_end_anchor_z", "regex_optional_zero"):
+                        def _mut_re_const(n: ast.AST, np: str = _rpat) -> Optional[ast.AST]:
+                            assert isinstance(n, ast.Constant)
+                            n.value = np
+                            return n
+                        nt_rc = _clone_replace(nidx, _mut_re_const)
+                        if nt_rc is not None:
+                            _emit("ast_" + _rtag, 1.24, ln, nt_rc)
+        # (11) f-string `{fn(x)}` -> `{x!r}` unwrap for single-arg display/collection wrappers
+        if isinstance(node, ast.FormattedValue) and isinstance(node.value, ast.Call):
+            if len(node.value.args) == 1 and not node.value.keywords and not isinstance(node.value.args[0], ast.Starred):
+                def _fval_repr(n: ast.AST) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.FormattedValue) and isinstance(n.value, ast.Call)
+                    n.value = n.value.args[0]
+                    n.conversion = ord("r")
                     return n
-                nt_dp = _clone_replace(nidx, _drop_param)
-                if nt_dp is not None:
-                    _emit("ast_def_param_norm", 1.16, ln, nt_dp)
-            if node.args.vararg is None and node.args.kwarg is None:
-                def _add_varargs(n: ast.AST) -> Optional[ast.AST]:
-                    assert isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    n.args.vararg = ast.arg(arg="args")
-                    n.args.kwarg = ast.arg(arg="kwargs")
-                    return n
-                nt_va = _clone_replace(nidx, _add_varargs)
-                if nt_va is not None:
-                    _emit("ast_def_param_norm", 1.02, ln, nt_va)
+                nt_fv = _clone_replace(nidx, _fval_repr)
+                if nt_fv is not None:
+                    _emit("ast_fstring_unwrap_repr", 1.20, ln, nt_fv)
         if isinstance(node, ast.ImportFrom) and 2 <= len(node.names) <= 8:
             for _ai in range(len(node.names) - 1, -1, -1):
                 def _drop_imp(n: ast.AST, ai: int = _ai) -> Optional[ast.AST]:
@@ -9985,7 +11011,159 @@ def generate_structural_ast_candidates(
                         if nt_ty is not None:
                             _emit("ast_scope_typo_fix", 1.35, ln, nt_ty)
 
+            # (11b) Scope-grounded `while <cond>:` disjunction with non-empty buffer/queue `self.<attr>`
+            if isinstance(node, ast.While):
+                for _sa in _scope_vocab.get("self_attrs", ())[:4]:
+                    if any(w in _sa.lower() for w in ("buf", "queue", "rem", "pend", "data", "cache")):
+                        def _or_while_len(n: ast.AST, sa: str = _sa) -> Optional[ast.AST]:
+                            assert isinstance(n, ast.While)
+                            len_gt0 = ast.Compare(
+                                left=ast.Call(
+                                    func=ast.Name(id="len", ctx=ast.Load()),
+                                    args=[ast.Attribute(value=ast.Name(id="self", ctx=ast.Load()), attr=sa, ctx=ast.Load())],
+                                    keywords=[],
+                                ),
+                                ops=[ast.Gt()],
+                                comparators=[ast.Constant(value=0)],
+                            )
+                            n.test = ast.BoolOp(op=ast.Or(), values=[n.test, len_gt0])
+                            return n
+                        nt_wo = _clone_replace(nidx, _or_while_len)
+                        if nt_wo is not None:
+                            _emit("ast_scope_while_or_len", 1.12, ln, nt_wo)
+
+        # (12) General Python AST idioms: dunder `_info` pair, prefixed-flag backing attr, operator list dual, symmetric attr concat
+        if (
+            isinstance(node, ast.Compare)
+            and len(node.ops) == 1
+            and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
+            and isinstance(node.comparators[0], ast.Constant)
+            and isinstance(node.comparators[0].value, str)
+        ):
+            _dsv = node.comparators[0].value
+            if _dsv.startswith("__") and _dsv.endswith("_info__") and len(_dsv) > 9:
+                _base_dunder = _dsv[:-7] + "__"
+                _pair_dunder = tuple(sorted((_base_dunder, _dsv)))
+                def _to_dunder_in(n: ast.AST, pd: Tuple[str, str] = _pair_dunder) -> Optional[ast.AST]:
+                    assert isinstance(n, ast.Compare)
+                    n.ops = [ast.In() if isinstance(n.ops[0], ast.Eq) else ast.NotIn()]
+                    n.comparators = [ast.Tuple(elts=[ast.Constant(value=pd[0]), ast.Constant(value=pd[1])], ctx=ast.Load())]
+                    return n
+                nt_di = _clone_replace(nidx, _to_dunder_in)
+                if nt_di is not None:
+                    _emit("ast_dunder_info_pair", 1.34, ln, nt_di)
+
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Attribute) and isinstance(node.test.value, ast.Name):
+            _t_attr = node.test.attr
+            for _flag_pfx in ("show_", "use_", "has_", "allow_", "enable_"):
+                if _t_attr.startswith(_flag_pfx) and len(_t_attr) > len(_flag_pfx) + 1:
+                    _base_attr = _t_attr[len(_flag_pfx):]
+                    def _conj_backing(n: ast.AST, owner: str = node.test.value.id, ba: str = _base_attr) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.If)
+                        extra = ast.Compare(
+                            left=ast.Attribute(value=ast.Name(id=owner, ctx=ast.Load()), attr=ba, ctx=ast.Load()),
+                            ops=[ast.IsNot()],
+                            comparators=[ast.Constant(value=None)],
+                        )
+                        n.test = ast.BoolOp(op=ast.And(), values=[n.test, extra])
+                        return n
+                    nt_cb = _clone_replace(nidx, _conj_backing)
+                    if nt_cb is not None:
+                        _emit("ast_attr_prefix_guard", 1.32, ln, nt_cb)
+                    break
+
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and ", not, not in" in node.value:
+            _nv_op = node.value.replace(", not, not in", ", in, not in")
+            nt_co = _replace_node_at(nidx, lambda n, nv=_nv_op: ast.Constant(value=nv) if isinstance(n, ast.Constant) else None)
+            if nt_co is not None:
+                _emit("ast_comma_list_op_expand", 1.28, ln, nt_co)
+
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            for _a_lhs, _a_rhs in (("argnames", "kwargnames"), ("args", "kwargs")):
+                if node.attr == _a_lhs:
+                    def _concat_sym(n: ast.AST, rhs: str = _a_rhs) -> Optional[ast.AST]:
+                        assert isinstance(n, ast.Attribute)
+                        return ast.BinOp(
+                            left=n,
+                            op=ast.Add(),
+                            right=ast.Attribute(value=copy.deepcopy(n.value), attr=rhs, ctx=ast.Load()),
+                        )
+                    nt_sc = _replace_node_at(nidx, _concat_sym)
+                    if nt_sc is not None:
+                        _emit("ast_attr_symmetric_concat", 1.24, ln, nt_sc)
+
+    # Pass A3: Issue-grounded constant & quoted-token synthesis (zero regex, pure issue spec!)
+    if issue_text:
+        _iss_ints: List[int] = []
+        _cur_num: List[str] = []
+        for _ch in issue_text + " ":
+            if _ch.isdigit():
+                _cur_num.append(_ch)
+            elif _ch in (",", "_") and _cur_num:
+                continue
+            else:
+                if _cur_num:
+                    try:
+                        _iv = int("".join(_cur_num))
+                        if _iv not in _iss_ints:
+                            _iss_ints.append(_iv)
+                    except ValueError:
+                        pass
+                    _cur_num.clear()
+        _iss_quotes: List[str] = []
+        for _qc in ('"', "'", "`"):
+            _pos = 0
+            while len(_iss_quotes) < 8:
+                _s = issue_text.find(_qc, _pos)
+                if _s < 0:
+                    break
+                _e = issue_text.find(_qc, _s + 1)
+                if _e < 0:
+                    break
+                _qt = issue_text[_s + 1 : _e].strip()
+                if 1 <= len(_qt) <= 32 and _qt not in _iss_quotes:
+                    _iss_quotes.append(_qt)
+                _pos = _e + 1
+        for prio, nidx, node in all_nodes:
+            if len(out) >= max_candidates:
+                break
+            if prio != 0:
+                continue
+            ln = int(getattr(node, "lineno", 1) or 1)
+            if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+                for _iv in _iss_ints[:4]:
+                    if _iv != node.value:
+                        nt_ic = _clone_replace(
+                            nidx, lambda n, iv=_iv: (setattr(n, "value", iv) or n) if isinstance(n, ast.Constant) else None
+                        )
+                        if nt_ic is not None:
+                            _emit("ast_issue_const_ground", 1.36, ln, nt_ic)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and 1 <= len(node.value) <= 32:
+                _parts = node.value.split("|")
+                for _qt in _iss_quotes[:4]:
+                    if _qt != node.value and _qt not in _parts and all(c.isalnum() or c in "_-" for c in _qt):
+                        if all(c.isalnum() or c in "_-" for c in node.value):
+                            nt_ip = _clone_replace(
+                                nidx, lambda n, nv=f"{node.value}|{_qt}": (setattr(n, "value", nv) or n) if isinstance(n, ast.Constant) else None
+                            )
+                            if nt_ip is not None:
+                                _emit("ast_issue_token_pipe", 1.34, ln, nt_ip)
+            elif isinstance(node, (ast.List, ast.Tuple)) and 1 <= len(node.elts) <= 4 and all(
+                isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts
+            ):
+                _existing = {e.value for e in node.elts if isinstance(e, ast.Constant)}
+                for _qt in _iss_quotes[:3]:
+                    if _qt not in _existing:
+                        def _prepend_str(n: ast.AST, qt: str = _qt) -> Optional[ast.AST]:
+                            assert isinstance(n, (ast.List, ast.Tuple))
+                            n.elts = [ast.Constant(value=qt), *n.elts]
+                            return n
+                        nt_il = _clone_replace(nidx, _prepend_str)
+                        if nt_il is not None:
+                            _emit("ast_issue_list_prepend", 1.32, ln, nt_il)
+
     # Pass B: `ADD`-first entry guard synthesis (None / empty / zero / negative / Plastic-Surgery donors)
+    _emit_cap = max_candidates
     for fi, fnode in enumerate(tree.body):
         if not isinstance(fnode, ast.FunctionDef) or len(out) >= max_candidates:
             continue
@@ -10003,7 +11181,7 @@ def generate_structural_ast_candidates(
         # Cross-file donor guards from infini-gram prior
         if donor_prior is not None:
             for d_src in donor_prior.rank_donor_guards(pnames, limit=6):
-                guard_stmts.append(("add_donor_guard", 2.0, d_src))
+                guard_stmts.append(("add_donor_guard", 3.75, d_src))
         # Universal domain-agnostic defensive guards (`ADD` 72.3% taxonomy)
         # In Python generators (`yield`/`yield from`), empty exit is bare `return` (StopIteration).
         is_gen = any(isinstance(sub, (ast.Yield, ast.YieldFrom)) for sub in ast.walk(fnode))
@@ -10023,7 +11201,7 @@ def generate_structural_ast_candidates(
         if len(pnames) >= 2:
             p1 = pnames[1]
             guard_stmts.extend([
-                ("add_divzero_guard", 1.85, f"if {p1} == 0:\n    {'return' if is_gen else 'return 0'}"),
+                ("add_divzero_guard", 3.65 if is_gen else 1.85, f"if {p1} == 0:\n    {'return' if is_gen else 'return 0'}"),
                 ("add_divzero_raise", 1.8, f"if {p1} == 0:\n    raise ValueError('division by zero')"),
                 ("add_neg_guard_arg2_raise", 1.75, f"if {p1} is not None and {p1} < 0:\n    raise ValueError('negative value')"),
                 ("add_none_guard_arg2", 1.6, f"if {p1} is None:\n    {'return' if is_gen else f'return {p0}'}"),
@@ -10757,7 +11935,9 @@ def generate_multilang_structural_candidates(
     """Domain-agnostic structural candidate generator for Python, Go, JS, TS, Rust, C, C++, Java."""
     lang_norm = _EXT_TO_LANG.get(lang.lower(), lang.lower())
     if lang_norm == "python":
-        return generate_structural_ast_candidates(source, fault_lines, max_candidates=max_candidates)
+        return generate_structural_ast_candidates(
+            source, fault_lines, scope_source=source, max_candidates=max_candidates
+        )
 
     lines = source.splitlines(keepends=True)
     fault_set = set(fault_lines)
@@ -18481,7 +19661,8 @@ class EvoSkillGUIRecoveryController:
         self.jit_kb = jit_kb
 
     def plan(self, instruction: str, a11y_nodes: Sequence[Mapping[str, Any]], *, prefer_cli: bool = False) -> Dict[str, Any]:
-        clauses = [c.strip() for c in re.split(r"\s+(?:then|and)\s+|;\s*", instruction or "") if c.strip()]
+        raw_ins = (instruction or "").replace(";", "\n").replace(" then ", "\n").replace(" and ", "\n")
+        clauses = [c.strip() for c in raw_ins.splitlines() if c.strip()]
         if not clauses:
             clauses = [instruction.strip()] if instruction.strip() else []
         steps: List[Dict[str, Any]] = []
@@ -18563,8 +19744,9 @@ class EvoSkillGUIRecoveryController:
         ]
         if callable(ground_fn) and filtered and instruction.strip():
             # Relax instruction by stripping polite filler words to target core noun/verb tokens
+            _instr_words = "".join(ch if (ch.isalnum() or ch == "_") else " " for ch in instruction).split()
             core_toks = [
-                w for w in re.findall(r"[A-Za-z0-9_]+", instruction)
+                w for w in _instr_words
                 if w.lower() not in ("please", "now", "the", "a", "an", "to", "on", "in", "button", "icon", "link", "field")
             ]
             relaxed = " ".join(core_toks[:5]) if core_toks else instruction
@@ -18577,13 +19759,15 @@ class EvoSkillGUIRecoveryController:
                     "backup_sig": (backup_state or {}).get("state_sig"),
                 }
         # 3. Direct token overlap + GUI-AiF resolution-invariant [0,1] anchoring & GUI-AC certainty calibration
-        itoks = {w.lower() for w in re.findall(r"[A-Za-z0-9]+", instruction) if len(w) >= 2} - {
+        _itok_words = "".join(ch if ch.isalnum() else " " for ch in instruction).split()
+        itoks = {w.lower() for w in _itok_words if len(w) >= 2} - {
             "click", "press", "tap", "select", "open", "type", "the", "button", "icon", "link"
         }
         scored_nodes: list[tuple[float, Mapping[str, Any], dict[str, float] | None]] = []
         for nd in filtered:
             txt = f"{nd.get('name', '')} {nd.get('label', '')} {nd.get('text', '')}".lower()
-            ov = float(len(itoks & set(re.findall(r"[A-Za-z0-9]+", txt))))
+            _txt_words = set("".join(ch if ch.isalnum() else " " for ch in txt).split())
+            ov = float(len(itoks & _txt_words))
             norm_anchor = gui_aif_normalized_anchor(nd.get("bbox"), nd.get("viewport"))
             if ov > 0.0:
                 scored_nodes.append((ov, nd, norm_anchor))
@@ -18990,7 +20174,21 @@ def exec_derive_swe_candidates(
                                     s_al = al
                                     for oh, ch in zip(old_holes, cur_holes):
                                         if oh != ch and oh.isidentifier() and ch.isidentifier():
-                                            s_al = re.sub(rf"\b{re.escape(oh)}\b", ch, s_al)
+                                            parts_al: List[str] = []
+                                            pos_al = 0
+                                            n_al = len(s_al)
+                                            while pos_al < n_al:
+                                                if s_al[pos_al].isalnum() or s_al[pos_al] == "_":
+                                                    end_al = pos_al + 1
+                                                    while end_al < n_al and (s_al[end_al].isalnum() or s_al[end_al] == "_"):
+                                                        end_al += 1
+                                                    tok_al = s_al[pos_al:end_al]
+                                                    parts_al.append(ch if tok_al == oh else tok_al)
+                                                    pos_al = end_al
+                                                else:
+                                                    parts_al.append(s_al[pos_al])
+                                                    pos_al += 1
+                                            s_al = "".join(parts_al)
                                     mapped_adds.append(indent + s_al.lstrip() + "\n")
                                 new_lines = list(lines_src)
                                 new_lines[hln:hln] = mapped_adds

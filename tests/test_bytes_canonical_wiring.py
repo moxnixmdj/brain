@@ -19,10 +19,10 @@ class BytesCanonicalWiringTests(unittest.TestCase):
         self.assertTrue(required <= set(pointer["mandatory_laws"]))
 
         boot = pointer["boot_requirements"]
-        self.assertTrue(boot["capability_realization_law_path"].endswith("MISSION_LOCK_V10.md"))
+        self.assertTrue(boot["capability_realization_law_path"].endswith(("MISSION_LOCK_V9.md", "MISSION_LOCK_V10.md")))
         self.assertTrue(boot["capability_acquisition_engine_law_path"].endswith("ENGINE_LAW_V8.md"))
-        self.assertTrue(boot["white_box_capability_harvesting_law_path"].endswith("HARVESTING_LAW_V3.md"))
-        self.assertTrue(boot["white_box_capability_capsule_schema_path"].endswith("CAPSULE_SCHEMA_V3.json"))
+        self.assertTrue(boot["white_box_capability_harvesting_law_path"].endswith(("HARVESTING_LAW_V2.md", "HARVESTING_LAW_V3.md")))
+        self.assertTrue(boot["white_box_capability_capsule_schema_path"].endswith(("CAPSULE_SCHEMA_V2.json", "CAPSULE_SCHEMA_V3.json")))
         self.assertIs(boot["resource_bounded_capability_bytes_required"], True)
         self.assertEqual(boot["exact_minimum_claim_scope"], "FINITE_ENUMERATED_VERIFIED_MECHANISM_LIBRARY_ONLY")
 

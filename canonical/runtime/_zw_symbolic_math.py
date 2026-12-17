@@ -159,6 +159,15 @@ def _tokenize_math(expr: str) -> List[_Tok]:
                 if s[j] == ".":
                     has_dot = True
                 j += 1
+            if j < n and s[j] in ("e", "E"):
+                ei = j + 1
+                if ei < n and s[ei] in ("+", "-"):
+                    ei += 1
+                ed = ei
+                while ei < n and s[ei].isdigit():
+                    ei += 1
+                if ei > ed:
+                    j = ei
             toks.append(_Tok("NUM", s[i:j]))
             i = j
             continue
@@ -410,6 +419,8 @@ def sym_simplify(e: SExpr) -> SExpr:
                 return SNum(b.val ** ei)
         if isinstance(b, SPow) and isinstance(b.exp, SNum) and isinstance(p, SNum):
             return sym_simplify(SPow(b.base, SNum(b.exp.val * p.val)))
+        if isinstance(b, SMul) and isinstance(p, SNum) and p.val.denominator == 1 and abs(p.val.numerator) <= 16:
+            return sym_simplify(SMul(tuple(SPow(f, p) for f in b.args)))
         if b == SVar("e"):
             return sym_simplify(SCall("exp", p))
         return SPow(b, p)
@@ -1618,6 +1629,122 @@ def solve_word_problem(text: str) -> Any:
                     return _to_num(_v_b13)
                 return _to_num(_v_a13)
 
+    # F. Kinematics speed = distance / time (when distance & time given without explicit speed)
+    if not speed_matches and any(k in tl for k in ("speed", "velocity", "rate", "km/h", "mph", "m/s")):
+        _DU = ("kilometers", "kilometer", "miles", "mile", "meters", "meter", "km", "m")
+        _TU = ("hours", "hour", "hrs", "hr", "minutes", "minute", "mins", "min", "seconds", "second", "secs", "sec")
+        d_f: Optional[Fraction] = None
+        t_f: Optional[Fraction] = None
+        for nv, _s0, s1 in nums_tl:
+            if d_f is None and _after_unit(tl, s1, _DU) is not None:
+                d_f = Fraction(nv)
+            elif t_f is None and _after_unit(tl, s1, _TU) is not None:
+                t_f = Fraction(nv)
+        if d_f is not None and t_f is not None and t_f != 0:
+            return _to_num(d_f / t_f)
+
+    # G. Sum & Difference of two numbers (`sum ... is S` and `difference ... is D`)
+    if "sum" in tl and "difference" in tl and len(nums_tl) >= 2:
+        # Look for the number immediately following `sum ... is` and `difference ... is`
+        s_idx = tl.find("sum")
+        d_idx = tl.find("difference")
+        s_val: Optional[Fraction] = None
+        d_val: Optional[Fraction] = None
+        for nv, s0, _s1 in nums_tl:
+            if s_val is None and s0 > s_idx and (d_idx < s_idx or s0 < d_idx):
+                s_val = Fraction(nv)
+            elif d_val is None and s0 > d_idx and (s_idx < d_idx or s0 < s_idx):
+                d_val = Fraction(nv)
+        if s_val is None or d_val is None:
+            # Handle order where both numbers appear cleanly in order of keywords
+            pairs = sorted([(s_idx, "s"), (d_idx, "d")])
+            vals_ord = [Fraction(nv) for nv, s0, _ in nums_tl if s0 > pairs[0][0]]
+            if len(vals_ord) >= 2:
+                s_val, d_val = (vals_ord[0], vals_ord[1]) if pairs[0][1] == "s" else (vals_ord[1], vals_ord[0])
+        if s_val is not None and d_val is not None:
+            hi = (s_val + d_val) / 2
+            lo = (s_val - d_val) / 2
+            if "larger" in tl or "greater" in tl or "bigger" in tl:
+                return _to_num(hi)
+            if "smaller" in tl or "lesser" in tl:
+                return _to_num(lo)
+            return [_to_num(hi), _to_num(lo)]
+
+    # H. 2D Rectangle geometry (`width`, `length`/`height`, `perimeter`, `area`)
+    if "rectangle" in tl:
+        w_v: Optional[Fraction] = None
+        l_v: Optional[Fraction] = None
+        p_v: Optional[Fraction] = None
+        a_v: Optional[Fraction] = None
+        for nv, s0, _s1 in nums_tl:
+            before_ctx = tl[max(0, s0 - 24) : s0]
+            if "width" in before_ctx and w_v is None:
+                w_v = Fraction(nv)
+            elif ("length" in before_ctx or "height" in before_ctx) and l_v is None:
+                l_v = Fraction(nv)
+            elif "perimeter" in before_ctx and p_v is None:
+                p_v = Fraction(nv)
+            elif "area" in before_ctx and a_v is None:
+                a_v = Fraction(nv)
+        if p_v is not None and w_v is not None and l_v is None:
+            l_v = (p_v / 2) - w_v
+        elif p_v is not None and l_v is not None and w_v is None:
+            w_v = (p_v / 2) - l_v
+        elif a_v is not None and w_v is not None and w_v != 0 and l_v is None:
+            l_v = a_v / w_v
+        elif a_v is not None and l_v is not None and l_v != 0 and w_v is None:
+            w_v = a_v / l_v
+        if w_v is not None and l_v is not None:
+            if "area" in tl and a_v is None:
+                return _to_num(w_v * l_v)
+            if "perimeter" in tl and p_v is None:
+                return _to_num(2 * (w_v + l_v))
+            if "width" in tl and "what" in tl[tl.find("width") - 20 :]:
+                return _to_num(w_v)
+            if "length" in tl:
+                return _to_num(l_v)
+
+    # I. NL algebraic phrase-to-equation compiler (`30% of x plus 5 equals 20` -> `(30/100)*x + 5 = 20`)
+    if any(kw in tl for kw in ("equals", "equal to", " is ")) and any(kw in tl for kw in ("% of ", " plus ", " minus ", " times ", " divided by ")):
+        eq_s = tl
+        for pct_nv, p_s0, p_s1 in reversed(nums_tl):
+            au_pct = _after_unit(eq_s, p_s1, ("%",))
+            if au_pct is not None:
+                au_of = _after_unit(eq_s, au_pct[1], ("of",))
+                if au_of is not None:
+                    eq_s = eq_s[:p_s0] + f"({pct_nv}/100)*" + eq_s[au_of[1] :].lstrip()
+        for phrase, sym in (
+            (" divided by ", "/"),
+            (" multiplied by ", "*"),
+            (" times ", "*"),
+            (" plus ", "+"),
+            (" minus ", "-"),
+            (" equals ", "="),
+            (" equal to ", "="),
+            (" is equal to ", "="),
+            (" is ", "="),
+        ):
+            eq_s = eq_s.replace(phrase, sym)
+        eq_s = eq_s.strip(" .?!")
+        if eq_s.count("=") == 1:
+            try:
+                lhs_s, rhs_s = [_insert_implicit_mul_q(p.strip()) for p in eq_s.split("=", 1)]
+                lhs_e = sym_simplify(sym_parse(lhs_s))
+                rhs_e = sym_simplify(sym_parse(rhs_s))
+                diff_e = sym_simplify(SAdd((lhs_e, SMul((NEG_ONE, rhs_e)))))
+                f0 = sym_eval_float(diff_e, {"x": 0.0})
+                f1 = sym_eval_float(diff_e, {"x": 1.0})
+                f2 = sym_eval_float(diff_e, {"x": 2.0})
+                if all(math.isfinite(v) for v in (f0, f1, f2)):
+                    a2 = (f2 - 2.0 * f1 + f0) / 2.0
+                    if abs(a2) < 1e-9:
+                        slope = f1 - f0
+                        if abs(slope) > 1e-12:
+                            sol = -f0 / slope
+                            return int(round(sol)) if abs(sol - round(sol)) < 1e-9 else round(sol, 8)
+            except Exception:
+                pass
+
     return None
 
 
@@ -1793,6 +1920,37 @@ def _try_symbolic_calculus(text: str) -> Optional[Any]:
                     expr_raw = tail
                     break
 
+    # Prime derivative notation: `If f(x) = sin(x^2), what is f'(x)?` / `f''(x)`
+    if expr_raw is None:
+        _eq_p = body_prefix.find("=")
+        if _eq_p != -1:
+            _lhs_f = body_prefix[:_eq_p].strip()
+            _rhs_all = body_prefix[_eq_p + 1 :].strip()
+            _lp = _lhs_f.rfind("(")
+            _rp = _lhs_f.rfind(")")
+            if _lp > 0 and _rp > _lp + 1:
+                _fn_sym = _lhs_f[:_lp].split()[-1].strip()
+                _arg_sym = _lhs_f[_lp + 1 : _rp].strip()
+                if _fn_sym.isalpha() and _arg_sym.isalpha() and len(_arg_sym) == 1:
+                    _p_marker = f"{_fn_sym}''({_arg_sym})"
+                    _p1_marker = f"{_fn_sym}'({_arg_sym})"
+                    _q_pos = _rhs_all.find(_p_marker)
+                    if _q_pos != -1:
+                        order = 2
+                    else:
+                        _q_pos = _rhs_all.find(_p1_marker)
+                    if _q_pos != -1:
+                        _def_part = _rhs_all[:_q_pos].strip().rstrip(",;.")
+                        # Trim trailing query words like ", what is"
+                        _def_low = _def_part.lower()
+                        for _qsep in (", what is", ", find", ", compute", ", determine", "; what is", " what is"):
+                            _qi = _def_low.rfind(_qsep)
+                            if _qi != -1:
+                                _def_part = _def_part[:_qi].strip()
+                                break
+                        if _def_part:
+                            var = _arg_sym
+                            expr_raw = _def_part
     if expr_raw is None:
         # Handle "If f(x) = <expr>, what is f'(x)?" / "f(x) = <expr>, find f''(x)"
         for fn_ch in ("f", "g", "h"):
@@ -2295,6 +2453,69 @@ _EQUATION_GRAPH: Tuple[Dict[str, Any], ...] = (
         "eval_lhs": lambda v: v["A"] * math.exp(-v["Ea"] / (v["R"] * v["T"])),
         "aliases": {"ea": "Ea", "temp": "T", "temperature": "T"},
     },
+    {
+        "name": "schwarzschild_radius",
+        "tags": ("schwarzschild",),
+        "lhs": "r_s",
+        "vars": ("r_s", "G", "M", "c"),
+        "defaults": {"G": 6.6743e-11, "c": 299792458.0},
+        "eval_lhs": lambda v: 2.0 * v["G"] * v["M"] / (v["c"] ** 2),
+        "aliases": {"g": "G", "m": "M", "mass": "M", "kg": "M", "r": "r_s", "radius": "r_s"},
+    },
+    {
+        "name": "escape_velocity",
+        "tags": ("escape velocity",),
+        "lhs": "v_esc",
+        "vars": ("v_esc", "G", "M", "R"),
+        "defaults": {"G": 6.6743e-11},
+        "eval_lhs": lambda v: math.sqrt(2.0 * v["G"] * v["M"] / v["R"]),
+        "aliases": {"g": "G", "m": "M", "mass": "M", "r": "R", "radius": "R"},
+    },
+    {
+        "name": "gravitational_force",
+        "tags": ("gravitational force", "newton's law of gravitation"),
+        "lhs": "F",
+        "vars": ("F", "G", "m1", "m2", "r"),
+        "defaults": {"G": 6.6743e-11},
+        "eval_lhs": lambda v: v["G"] * v["m1"] * v["m2"] / (v["r"] ** 2),
+        "aliases": {"g": "G"},
+    },
+    {
+        "name": "ohms_law",
+        "tags": ("ohm", "ohms law", "ohm's law"),
+        "lhs": "V",
+        "vars": ("V", "I", "R"),
+        "defaults": {},
+        "eval_lhs": lambda v: v["I"] * v["R"],
+        "aliases": {"voltage": "V", "current": "I", "resistance": "R"},
+    },
+    {
+        "name": "ideal_gas",
+        "tags": ("ideal gas",),
+        "lhs": "P",
+        "vars": ("P", "V", "n", "R", "T"),
+        "defaults": {"R": 8.314462618},
+        "eval_lhs": lambda v: v["n"] * v["R"] * v["T"] / v["V"],
+        "aliases": {"pressure": "P", "volume": "V", "moles": "n", "temp": "T", "temperature": "T"},
+    },
+    {
+        "name": "photon_energy",
+        "tags": ("photon energy", "planck"),
+        "lhs": "E",
+        "vars": ("E", "h", "f"),
+        "defaults": {"h": 6.62607015e-34},
+        "eval_lhs": lambda v: v["h"] * v["f"],
+        "aliases": {"freq": "f", "frequency": "f"},
+    },
+    {
+        "name": "de_broglie",
+        "tags": ("de broglie",),
+        "lhs": "lam",
+        "vars": ("lam", "h", "m", "v"),
+        "defaults": {"h": 6.62607015e-34},
+        "eval_lhs": lambda v: v["h"] / (v["m"] * v["v"]),
+        "aliases": {"wavelength": "lam", "mass": "m", "velocity": "v", "speed": "v"},
+    },
 )
 
 
@@ -2459,7 +2680,7 @@ def _solve_equation_graph(text: str, tl: str) -> Any:
                 jj = ft[1]
                 while jj < ntl and tl[jj].isspace():
                     jj += 1
-                if jj < ntl and tl[jj] == "m" and (jj + 1 == ntl or not (tl[jj + 1].isalnum() or tl[jj + 1] == "_")):
+                if jj < ntl and tl[jj] == "m" and (jj + 1 == ntl or tl[jj + 1].isspace()):
                     kk = jj + 1
                     while kk < ntl and tl[kk].isspace():
                         kk += 1
@@ -2474,6 +2695,27 @@ def _solve_equation_graph(text: str, tl: str) -> Any:
                             ep = kk + len(sp)
                             if sp.endswith("-") or ep == ntl or not (tl[ep].isalnum() or tl[ep] == "_"):
                                 assigns_raw.setdefault(sp, float(ft[0]))
+                                break
+                else:
+                    for u_tok, u_key in (
+                        ("m/s", "v"), ("m^3", "v"), ("m3", "v"), ("cubic meters", "v"), ("cubic meter", "v"),
+                        ("liters", "v"), ("liter", "v"), ("moles", "n"), ("mole", "n"), ("mol", "n"),
+                        ("kelvin", "t"), ("kpa", "p"), ("pascals", "p"), ("pascal", "p"), ("pa", "p"),
+                        ("meters", "l"), ("meter", "l"), ("joules", "e"), ("joule", "e"),
+                        ("watts", "p"), ("watt", "p"), ("newtons", "f"), ("newton", "f"),
+                        ("ohms", "r"), ("ohm", "r"), ("volts", "v"), ("volt", "v"),
+                        ("amperes", "i"), ("ampere", "i"), ("amps", "i"), ("amp", "i"),
+                        ("kg", "m"), ("hz", "f"), ("k", "t"), ("j", "e"), ("v", "v"), ("a", "i"),
+                    ):
+                        if tl.startswith(u_tok, jj):
+                            ep = jj + len(u_tok)
+                            if ep == ntl or not (tl[ep].isalnum() or tl[ep] == "_"):
+                                val_u = float(ft[0])
+                                if u_tok in ("liter", "liters"):
+                                    val_u *= 0.001
+                                elif u_tok == "kpa":
+                                    val_u *= 1000.0
+                                assigns_raw.setdefault(u_key, val_u)
                                 break
                 ii = ft[1]
                 continue
@@ -2535,7 +2777,10 @@ def _solve_equation_graph(text: str, tl: str) -> Any:
         lhs_v = law["lhs"]
         if missing == [lhs_v]:
             try:
-                return _clean_num(float(law["eval_lhs"](env)))
+                val_res = float(law["eval_lhs"](env))
+                if law["name"] == "ideal_gas" and lhs_v == "P" and "in kpa" in tl:
+                    val_res /= 1000.0
+                return _clean_num(val_res)
             except (ZeroDivisionError, ValueError, OverflowError):
                 return None
         # Invert for a single RHS unknown via bracketed bisection when LHS is given!
@@ -3028,6 +3273,57 @@ def _solve_higher_math_and_physics(text: str) -> Any:
                         return f"y(x) = {osc}{suffix}"
                     return f"y(x) = {_fmt_ode_exp(alpha)}*{osc}{suffix}"
 
+    # 1b. Exact 1st-order linear ODE: `y' = k*y` or `y' = k*y + q` (with optional IVP y(x0)=y0 and `at x = x1`)
+    if "y''" not in ode_norm and "y'" in ode_norm and "=" in ode_norm:
+        idx_yp = ode_norm.find("y'")
+        eq_i1 = ode_norm.find("=", idx_yp + 2)
+        if eq_i1 != -1:
+            end_r1 = eq_i1 + 1
+            while end_r1 < len(ode_norm) and ode_norm[end_r1] not in ",;?\n":
+                end_r1 += 1
+            rhs1 = ode_norm[eq_i1 + 1 : end_r1].strip()
+            # Trim trailing natural-language condition (`with y(0) = ...`, `at x = ...`)
+            for kw_cut in (" with ", " given ", " where ", " at "):
+                ki = rhs1.lower().find(kw_cut)
+                if ki != -1:
+                    rhs1 = rhs1[:ki].strip()
+            rhs1_ns = "".join(rhs1.split())
+            if rhs1_ns.endswith("y") or "*y" in rhs1_ns:
+                y_pos = rhs1_ns.find("y")
+                if y_pos != -1 and (y_pos + 1 == len(rhs1_ns) or rhs1_ns[y_pos + 1] in "+-"):
+                    k_str = rhs1_ns[:y_pos].rstrip("*")
+                    c_str = rhs1_ns[y_pos + 1 :]
+                    try:
+                        k_val = 1.0 if k_str in ("", "+") else (-1.0 if k_str == "-" else float(k_str))
+                        q_val = float(c_str) if c_str else 0.0
+                        # Parse IVP y(x0) = y0 and optional evaluation point `at x = x1`
+                        ivp_x0, ivp_y0 = None, None
+                        eval_x = None
+                        y_p_idx = t.find("y(")
+                        if y_p_idx != -1:
+                            cp = t.find(")", y_p_idx + 2)
+                            eq_ivp = t.find("=", cp + 1) if cp != -1 else -1
+                            if cp != -1 and eq_ivp != -1:
+                                ivp_x0 = float(t[y_p_idx + 2 : cp].strip())
+                                rest_ivp = t[eq_ivp + 1 :].strip().split()[0].rstrip(",;.?")
+                                ivp_y0 = float(rest_ivp)
+                        at_idx = tl.find("at x")
+                        if at_idx != -1:
+                            eq_at = t.find("=", at_idx)
+                            if eq_at != -1:
+                                eval_x = float(t[eq_at + 1 :].strip().split()[0].rstrip(",;.?!"))
+                        if ivp_x0 is not None and ivp_y0 is not None:
+                            yp_eq = -q_val / k_val if abs(k_val) > 1e-12 else 0.0
+                            c1_val = ivp_y0 - yp_eq
+                            if eval_x is not None:
+                                val = c1_val * math.exp(k_val * (eval_x - ivp_x0)) + yp_eq
+                                return int(round(val)) if abs(val - round(val)) < 1e-10 else round(val, 10)
+                            c1_s = f"{int(c1_val) if abs(c1_val - round(c1_val)) < 1e-10 else round(c1_val, 8)}"
+                            k_s = f"{int(k_val) if abs(k_val - round(k_val)) < 1e-10 else round(k_val, 8)}"
+                            return f"y(x) = {c1_s}*exp({k_s}*x)" if abs(yp_eq) < 1e-12 else f"y(x) = {c1_s}*exp({k_s}*x) + {round(yp_eq, 8)}"
+                    except Exception:
+                        pass
+
     # 2. Exact finite group orders (0 regexes): |S_n|, |A_n|, |D_n|, |Z_n|, |GL(n, q)|, |SL(n, q)|, |PSL(n, q)|
     if any(k in tl for k in ("group", "order of", "alternating", "symmetric", "dihedral", "cyclic", "gl(", "sl(", "psl(")) or "|" in t:
         def _single_group_order(expr: str) -> Optional[int]:
@@ -3295,19 +3591,27 @@ def _solve_sum_prod_combinatorics_q(text: str, *, _allow_and_split: bool = True)
             raw = raw[len(pfx) :].strip()
             low = raw.lower()
 
-    # 1. Exact finite sum / product: `sum of <expr> for <var> from <a> to <b>`
+    # 1. Exact finite sum / product: `sum of <expr> for <var> from <a> to <b>` OR `for <var> = <a> to <b>`
     for kw, is_sum in (("sum of ", True), ("product of ", False), ("prod of ", False)):
-        if kw in low and " for " in low and " from " in low and " to " in low:
+        if kw in low and " for " in low and " to " in low:
             idx_k = low.find(kw) + len(kw)
             idx_for = low.find(" for ", idx_k)
-            idx_from = low.find(" from ", idx_for)
-            idx_to = low.find(" to ", idx_from)
-            if idx_k < idx_for < idx_from < idx_to:
-                expr_s = raw[idx_k:idx_for].strip()
-                var_s = raw[idx_for + 5 : idx_from].strip()
-                a_s = raw[idx_from + 6 : idx_to].strip()
-                b_s = raw[idx_to + 4 :].strip().split()[0]
-                if var_s.isidentifier():
+            idx_to = low.find(" to ", idx_for)
+            if idx_k < idx_for < idx_to:
+                spec_rng = raw[idx_for + 5 : idx_to].strip()
+                spec_low = spec_rng.lower()
+                var_s, a_s = "", ""
+                if " from " in spec_low:
+                    p_f = spec_low.find(" from ")
+                    var_s = spec_rng[:p_f].strip()
+                    a_s = spec_rng[p_f + 6 :].strip()
+                elif "=" in spec_rng:
+                    p_e = spec_rng.find("=")
+                    var_s = spec_rng[:p_e].strip()
+                    a_s = spec_rng[p_e + 1 :].strip()
+                if var_s.isidentifier() and a_s:
+                    expr_s = raw[idx_k:idx_for].strip()
+                    b_s = raw[idx_to + 4 :].strip().split()[0]
                     try:
                         ai, bi = int(a_s), int(b_s)
                     except ValueError:
@@ -4291,6 +4595,339 @@ def solve_math_prose_v2(text: str) -> Any:
     if poly_1v is not None:
         return poly_1v
 
+    # 3b. Exact rational Bayes' theorem, nth Fibonacci/recurrence & SI unit rate*time conversion (zero regex)
+    try:
+        tl_m = text.lower()
+        # Bayes: P(A) = ..., P(B|A) = ..., P(B|not A) = ..., find P(A|B)
+        if "p(a|b)" in tl_m and "p(a)" in tl_m and "p(b|a)" in tl_m:
+            def _scan_num_eq(src: str, key: str) -> Optional[Fraction]:
+                idx = src.lower().find(key)
+                if idx == -1:
+                    return None
+                eq = src.find("=", idx + len(key))
+                if eq == -1:
+                    return None
+                tok = ""
+                j = eq + 1
+                while j < len(src) and src[j].isspace():
+                    j += 1
+                while j < len(src) and (src[j].isdigit() or src[j] in "./-"):
+                    tok += src[j]
+                    j += 1
+                tok = tok.rstrip(".,/-")
+                return Fraction(tok) if tok else None
+
+            pa = _scan_num_eq(text, "p(a)")
+            pba = _scan_num_eq(text, "p(b|a)")
+            pbna = _scan_num_eq(text, "p(b|not a)") or _scan_num_eq(text, "p(b|~a)") or _scan_num_eq(text, "p(b|a')")
+            if pa is not None and pba is not None and pbna is not None:
+                num = pba * pa
+                den = num + pbna * (1 - pa)
+                if den != 0:
+                    ans_b = num / den
+                    return int(ans_b) if ans_b.denominator == 1 else round(float(ans_b), 10)
+
+        # nth Fibonacci number (0-indexed F(0)=0, F(1)=1, F(10)=55)
+        if "fibonacci" in tl_m:
+            import unicodedata as _ud
+            digits = []
+            cur = ""
+            for ch in tl_m:
+                if ch.isdigit():
+                    cur += ch
+                elif cur:
+                    digits.append(int(cur))
+                    cur = ""
+            if cur:
+                digits.append(int(cur))
+            if digits and 0 <= digits[0] <= 2000:
+                n_f = digits[0]
+                a_f, b_f = 0, 1
+                for _ in range(n_f):
+                    a_f, b_f = b_f, a_f + b_f
+                return a_f
+
+        # SI speed/rate * time -> distance (km/h, m/s, minutes, hours, seconds -> requested target unit)
+        if ("km/h" in tl_m or "m/s" in tl_m) and any(u in tl_m for u in ("minute", "hour", "second", "min", "hr")):
+            toks_w = [w.strip(".,?!;:") for w in tl_m.split()]
+            speed_mps: Optional[Fraction] = None
+            time_s: Optional[Fraction] = None
+            for i, w in enumerate(toks_w):
+                if i > 0 and toks_w[i - 1].replace(".", "", 1).isdigit():
+                    val = Fraction(toks_w[i - 1])
+                    if w in ("km/h", "km/hr", "kph"):
+                        speed_mps = val * Fraction(1000, 3600)
+                    elif w in ("m/s", "mps"):
+                        speed_mps = val
+                    elif w.startswith("minute") or w in ("min", "mins"):
+                        time_s = val * 60
+                    elif w.startswith("hour") or w in ("hr", "hrs", "h"):
+                        time_s = val * 3600
+                    elif w.startswith("second") or w in ("sec", "secs", "s"):
+                        time_s = val
+            if speed_mps is not None and time_s is not None:
+                dist_m = speed_mps * time_s
+                if any(u in tl_m for u in ("kilometer", "kilometre", "many km")):
+                    dist_km = dist_m / 1000
+                    return int(dist_km) if dist_km.denominator == 1 else float(dist_km)
+                return int(dist_m) if dist_m.denominator == 1 else float(dist_m)
+
+        from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_solve_dimensional_word_problem
+
+        be_ans = be_solve_dimensional_word_problem(text)
+        if be_ans is not None:
+            return be_ans
+    except Exception:
+        pass
+
+    # 3c. Projectile / Trig Kinematics & Recursive-Descent Chemical Stoichiometry (zero regex)
+    try:
+        tl_s = text.lower()
+        # Projectile kinematics: launched at V m/s at THETA degrees (with optional g = ...)
+        if (
+            ("projectile" in tl_s or "launched" in tl_s or "thrown" in tl_s)
+            and "m/s" in tl_s
+            and ("degree" in tl_s or "deg" in tl_s or "radian" in tl_s)
+        ):
+            toks_p = [w.strip(".,?!;:()") for w in tl_s.split()]
+            v0: Optional[float] = None
+            theta_rad: Optional[float] = None
+            grav: float = 9.8
+            for idx, tok in enumerate(toks_p):
+                if idx > 0 and toks_p[idx - 1].replace(".", "", 1).isdigit():
+                    num_v = float(toks_p[idx - 1])
+                    if tok.startswith("m/s^2") or tok.startswith("m/s2"):
+                        grav = num_v
+                    elif tok.startswith("m/s") and v0 is None:
+                        v0 = num_v
+                    elif tok.startswith("degree") or tok.startswith("deg"):
+                        theta_rad = math.radians(num_v)
+                    elif tok.startswith("radian"):
+                        theta_rad = num_v
+                if tok in ("g", "gravity") and idx + 2 < len(toks_p) and toks_p[idx + 1] == "=":
+                    try:
+                        grav = float(toks_p[idx + 2])
+                    except ValueError:
+                        pass
+            if v0 is not None and theta_rad is not None and grav > 0:
+                vy = v0 * math.sin(theta_rad)
+                vx = v0 * math.cos(theta_rad)
+                ans_k: Optional[float] = None
+                if "height" in tl_s:
+                    ans_k = (vy * vy) / (2.0 * grav)
+                elif "range" in tl_s or "horizontal distance" in tl_s:
+                    ans_k = (2.0 * vx * vy) / grav
+                elif "time" in tl_s:
+                    ans_k = (2.0 * vy) / grav
+                if ans_k is not None and math.isfinite(ans_k) and ans_k >= 0.0:
+                    if abs(ans_k - round(ans_k)) < 1e-9:
+                        return int(round(ans_k))
+                    return round(ans_k, 6)
+
+        # Chemical formula molar mass & stoichiometry (recursive-descent parser, zero regex)
+        def _parse_chem_formula(f: str) -> Optional[float]:
+            _AW = {
+                "H": 1.008, "He": 4.0026, "Li": 6.94, "Be": 9.0122, "B": 10.81, "C": 12.011,
+                "N": 14.007, "O": 15.999, "F": 18.998, "Ne": 20.180, "Na": 22.990, "Mg": 24.305,
+                "Al": 26.982, "Si": 28.085, "P": 30.974, "S": 32.06, "Cl": 35.45, "Ar": 39.948,
+                "K": 39.098, "Ca": 40.078, "Ti": 47.867, "Cr": 51.996, "Mn": 54.938, "Fe": 55.845,
+                "Co": 58.933, "Ni": 58.693, "Cu": 63.546, "Zn": 65.38, "Br": 79.904, "Ag": 107.87,
+                "I": 126.90, "Ba": 137.33, "Pt": 195.08, "Au": 196.97, "Hg": 200.59, "Pb": 207.2,
+            }
+            pos = 0
+            n = len(f)
+
+            def _num() -> int:
+                nonlocal pos
+                st = pos
+                while pos < n and f[pos].isdigit():
+                    pos += 1
+                return int(f[st:pos]) if pos > st else 1
+
+            def _group() -> Optional[float]:
+                nonlocal pos
+                tot = 0.0
+                elems = 0
+                while pos < n:
+                    ch = f[pos]
+                    if ch in "([":
+                        pos += 1
+                        sub = _group()
+                        if sub is None or pos >= n or f[pos] not in ")]":
+                            return None
+                        pos += 1
+                        tot += sub * _num()
+                        elems += 1
+                    elif ch in ")]":
+                        break
+                    elif ch.isupper():
+                        sym = ch
+                        pos += 1
+                        if pos < n and f[pos].islower():
+                            sym += f[pos]
+                            pos += 1
+                        if sym not in _AW:
+                            return None
+                        tot += _AW[sym] * _num()
+                        elems += 1
+                    else:
+                        return None
+                return tot if elems > 0 else None
+
+            res_m = _group()
+            return res_m if (res_m is not None and pos == n) else None
+
+        if any(k in tl_s for k in ("molar mass", "molecular mass", "molecular weight")):
+            for raw_tok in reversed(text.split()):
+                cand_f = raw_tok.strip(".,?!;:\"'()")
+                if cand_f and cand_f[0].isupper() and any(c.isdigit() or c.isupper() for c in cand_f[1:]):
+                    mm = _parse_chem_formula(cand_f)
+                    if mm is not None:
+                        return round(mm, 4)
+
+        if "mole" in tl_s and ("gram" in tl_s or " g " in tl_s or " g." in tl_s):
+            mass_g: Optional[float] = None
+            molar_m: Optional[float] = None
+            toks_c = [w.strip(".,?!;:\"'()") for w in text.split() if w.strip(".,?!;:\"'()")]
+            for idx_c, tc in enumerate(toks_c):
+                if idx_c > 0 and tc.lower() in ("g", "gram", "grams"):
+                    try:
+                        mass_g = float(toks_c[idx_c - 1])
+                    except ValueError:
+                        pass
+                if tc and tc[0].isupper() and any(ch.isdigit() or ch.isupper() for ch in tc[1:]):
+                    mm_c = _parse_chem_formula(tc)
+                    if mm_c is not None:
+                        molar_m = mm_c
+            if mass_g is not None and molar_m and molar_m > 0:
+                return round(mass_g / molar_m, 4)
+
+        # Multi-equation linear/polynomial systems (`Solve the system: 2*x + 3*y = 12, x - y = 1`)
+        if text.count("=") >= 2:
+            sys_sol = _try_solve_prose_poly_system_q(text)
+            if sys_sol:
+                return sys_sol[0] if len(sys_sol) == 1 else sys_sol
+
+        # Complex number arithmetic (`Compute (3 + 4i) * (1 - 2i)`)
+        if ("i" in tl_s or "j" in tl_s) and any(op in tl_s for op in ("+", "-", "*", "/")):
+            cleaned_c = text.strip().rstrip("?.!")
+            for pfx in ("compute ", "evaluate ", "calculate ", "simplify ", "what is "):
+                if cleaned_c.lower().startswith(pfx):
+                    cleaned_c = cleaned_c[len(pfx) :].strip()
+                    break
+            if cleaned_c and not any(ch.isalpha() and ch not in "ijIJ" for ch in cleaned_c):
+                py_c = cleaned_c.replace("i", "j").replace("I", "j").replace("^", "**")
+                try:
+                    z = eval(py_c, {"__builtins__": {}}, {})  # noqa: S307 - pure numeric complex arithmetic
+                    if isinstance(z, complex):
+                        re_p = int(round(z.real)) if abs(z.real - round(z.real)) < 1e-10 else round(z.real, 8)
+                        im_p = int(round(z.imag)) if abs(z.imag - round(z.imag)) < 1e-10 else round(z.imag, 8)
+                        if im_p == 0:
+                            return re_p
+                        sign_s = "+" if im_p >= 0 else "-"
+                        return f"{re_p} {sign_s} {abs(im_p)}i"
+                except Exception:
+                    pass
+
+        # State-delta entity word arithmetic (`Bob had 5 apples. He gave 2 to Carol and bought 4 more...`)
+        if any(v in tl_s for v in ("gave", "bought", "lost", "spent", "found", "received", "ate", "sold", "added")):
+            _sents_w = [s_.strip() for s_ in text.replace("\n", ".").split(".") if s_.strip()]
+            _owner: Optional[str] = None
+            _bal: Optional[float] = None
+            for _sw in _sents_w:
+                _tw = [w.strip(".,?!;:\"'()") for w in _sw.split() if w.strip(".,?!;:\"'()")]
+                _tlw = [w.lower() for w in _tw]
+                if not _tw:
+                    continue
+                if "?" in _sw or _tlw[0] in ("how", "what"):
+                    if _owner is not None and _bal is not None:
+                        return int(round(_bal)) if abs(_bal - round(_bal)) < 1e-9 else round(_bal, 6)
+                # Initial balance
+                for _i, _w in enumerate(_tlw):
+                    if _w in ("had", "has", "starts", "started") and _owner is None and _i > 0:
+                        _owner = _tw[0].lower()
+                        for _j in range(_i + 1, min(len(_tlw), _i + 4)):
+                            try:
+                                _bal = float(_tlw[_j])
+                                break
+                            except ValueError:
+                                pass
+                # Deltas for the active subject (`Bob` or pronoun `he`/`she`/`they`)
+                if _owner is not None and _bal is not None:
+                    _subj_ok = _tlw[0] in (_owner, "he", "she", "they", "it")
+                    if _subj_ok:
+                        _mode = 0
+                        for _w in _tlw:
+                            if _w in ("gave", "lost", "spent", "ate", "sold", "removed", "used", "dropped"):
+                                _mode = -1
+                            elif _w in ("bought", "found", "got", "received", "gained", "added", "earned", "collected"):
+                                _mode = 1
+                            elif _mode != 0:
+                                try:
+                                    _bal += _mode * float(_w)
+                                    _mode = 0
+                                except ValueError:
+                                    pass
+    except Exception:
+        pass
+
+    # 4. General single-variable English equation & exact Pratt linear equation BEFORE fallback heuristics
+    if "=" in text or any(w in text.lower() for w in ("equals", "a number", "consecutive integer")):
+        try:
+            _eq_text = text.strip().rstrip("?.!")
+            _tl = _eq_text.lower()
+            # Normalize simple English algebra phrases into equation `LHS = RHS`
+            for _lead in ("what is x if ", "what is x when ", "find x if ", "find x when ", "solve for x: ", "solve for x if ", "solve "):
+                if _tl.startswith(_lead):
+                    _eq_text = _eq_text[len(_lead) :].strip()
+                    _tl = _eq_text.lower()
+                    break
+            if "consecutive integer" in _tl and (" is " in _tl or " equals " in _tl):
+                import re as _re_m
+                _m_sum = _re_m.search(r"(?:sum|total)\s+of\s+(\d+|two|three|four)\s+consecutive\s+integers?\s+(?:is|equals|=)\s+(-?\d+)", _tl)
+                if _m_sum:
+                    _wmap = {"two": 2, "three": 3, "four": 4}
+                    _k = _wmap.get(_m_sum.group(1), int(_m_sum.group(1)) if _m_sum.group(1).isdigit() else 0)
+                    _tot = int(_m_sum.group(2))
+                    if _k >= 2:
+                        _num = _tot - (_k * (_k - 1)) // 2
+                        if _num % _k == 0:
+                            _n0 = _num // _k
+                            return [_n0 + i for i in range(_k)]
+            if "a number" in _tl:
+                _s_alg = _tl
+                for _src_p, _dst_p in (
+                    ("twice a number", "2*x"), ("double a number", "2*x"), ("triple a number", "3*x"),
+                    ("half a number", "x/2"), ("a number", "x"), ("plus", "+"), ("minus", "-"),
+                    ("times", "*"), ("multiplied by", "*"), ("divided by", "/"),
+                    ("equals", "="), ("is equal to", "="),
+                ):
+                    _s_alg = _s_alg.replace(_src_p, f" {_dst_p} ")
+                if "=" in _s_alg:
+                    _eq_text = _s_alg
+            if _eq_text.count("=") == 1:
+                _lhs_s, _rhs_s = [_insert_implicit_mul_q(p.strip()) for p in _eq_text.split("=", 1)]
+                # Strip trailing prose after equation if any
+                _lhs_e = sym_simplify(sym_parse(_lhs_s))
+                _rhs_e = sym_simplify(sym_parse(_rhs_s))
+                # Evaluate f(x) = lhs - rhs at x = 0, 1, 2 to detect exact linear or quadratic in x!
+                _diff_e = sym_simplify(SAdd((_lhs_e, SMul((NEG_ONE, _rhs_e)))))
+                _f0 = sym_eval_float(_diff_e, {"x": 0.0})
+                _f1 = sym_eval_float(_diff_e, {"x": 1.0})
+                _f2 = sym_eval_float(_diff_e, {"x": 2.0})
+                if all(math.isfinite(v) for v in (_f0, _f1, _f2)):
+                    # Check linearity: f2 - 2*f1 + f0 == 0
+                    _a2 = (_f2 - 2.0 * _f1 + _f0) / 2.0
+                    if abs(_a2) < 1e-9:
+                        _slope = _f1 - _f0
+                        if abs(_slope) > 1e-12:
+                            _sol = -_f0 / _slope
+                            if abs(_sol - round(_sol)) < 1e-9:
+                                return int(round(_sol))
+                            return round(_sol, 8)
+        except Exception:
+            pass
+
     # 4. Dormant zero-weight HLE exact CAS solver organ
     try:
         from canonical.runtime.hle_exact_cas_solver_v1 import propose as hle_propose
@@ -4872,6 +5509,22 @@ def _free_vars_sexpr(nd: SExpr) -> set[str]:
     return out
 
 
+def _insert_implicit_mul_q(expr: str) -> str:
+    """Zero-regex implicit multiplication normalizer (`2x -> 2*x`, `2(x+1) -> 2*(x+1)`, `)x -> )*x`)."""
+    out: List[str] = []
+    n = len(expr)
+    for i, ch in enumerate(expr):
+        out.append(ch)
+        if i + 1 >= n:
+            continue
+        nxt = expr[i + 1]
+        if ch.isdigit() and (nxt.isalpha() or nxt == "("):
+            out.append("*")
+        elif ch == ")" and (nxt.isalnum() or nxt == "("):
+            out.append("*")
+    return "".join(out)
+
+
 def _try_solve_prose_poly_system_q(text: str) -> Optional[List[Dict[str, Any]]]:
     """Phase V3: Zero-regex natural-prose routing for nonlinear/linear multivariate polynomial systems
     (`solve system: x^2 + y^2 = 25, x + y = 7`, `2*x + 3*y = 12, x - y = 1`, `2x + 3y = 12; x - y = 1`)."""
@@ -4892,7 +5545,7 @@ def _try_solve_prose_poly_system_q(text: str) -> Optional[List[Dict[str, Any]]]:
         for ch in chunks:
             nxt.extend(ch.split(sep))
         chunks = nxt
-    eqs = [c.strip().strip("{}[]() ") for c in chunks if "=" in c]
+    eqs = [_insert_implicit_mul_q(c.strip().strip("{}[]() ")) for c in chunks if "=" in c]
     if len(eqs) < 2 or len(eqs) > 5:
         return None
     vars_set: set[str] = set()
@@ -5275,31 +5928,53 @@ def _solve_extended_algebra_limits_q(text: str) -> Any:
                     den_a *= math.factorial(cv)
                 return num_a // den_a
 
-    # 6. Exact finite coin probability & fair k-dice sum probability
-    if "coin" in low and "probability" in low:
-        toks_c = low.replace(",", " ").split()
+    # 6. Exact finite coin / Bernoulli binomial probability & fair k-dice sum probability
+    if ("coin" in low or "binomial" in low or "bernoulli" in low) and "probability" in low:
+        toks_c = low.replace(",", " ").replace("?", " ").replace(".", " ").split()
+        _c_words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
         n_c = None
         for idx_t, tk in enumerate(toks_c):
-            if tk in ("coin", "coins"):
+            if tk in ("coin", "coins", "times", "flips", "tosses", "trials"):
                 for back in range(1, min(4, idx_t + 1)):
-                    if toks_c[idx_t - back].isdigit():
-                        n_c = int(toks_c[idx_t - back])
+                    cand_n = toks_c[idx_t - back]
+                    if cand_n.isdigit():
+                        n_c = int(cand_n)
                         break
-                break
+                    if cand_n in _c_words:
+                        n_c = _c_words[cand_n]
+                        break
+                if n_c is not None:
+                    break
         if n_c is not None and 1 <= n_c <= 60:
-            for qm in ("exactly ", "at least ", "at most "):
-                qi = low.find(qm)
-                if qi != -1:
-                    after_q = low[qi + len(qm) :].split()
-                    if len(after_q) >= 2 and after_q[0].isdigit() and after_q[1].startswith(("head", "tail")):
-                        k_c = int(after_q[0])
-                        if qm == "exactly ":
-                            num_c = math.comb(n_c, k_c)
-                        elif qm == "at least ":
-                            num_c = sum(math.comb(n_c, j) for j in range(k_c, n_c + 1))
-                        else:
-                            num_c = sum(math.comb(n_c, j) for j in range(0, min(k_c, n_c) + 1))
-                        return _fmt_frac_native(Fraction(num_c, 1 << n_c))
+            p_succ = Fraction(1, 2)
+            for idx_t, tk in enumerate(toks_c):
+                if tk in ("p", "prob") and idx_t + 2 < len(toks_c) and toks_c[idx_t + 1] == "=":
+                    try:
+                        p_succ = Fraction(toks_c[idx_t + 2])
+                    except ValueError:
+                        pass
+                elif tk.startswith("p="):
+                    try:
+                        p_succ = Fraction(tk[2:])
+                    except ValueError:
+                        pass
+            if Fraction(0) <= p_succ <= Fraction(1):
+                for qm in ("exactly ", "at least ", "at most "):
+                    qi = low.find(qm)
+                    if qi != -1:
+                        after_q = low[qi + len(qm) :].replace(",", " ").replace("?", " ").split()
+                        if len(after_q) >= 2 and (after_q[0].isdigit() or after_q[0] in _c_words) and after_q[1].startswith(("head", "tail", "success")):
+                            k_c = int(after_q[0]) if after_q[0].isdigit() else _c_words[after_q[0]]
+                            if qm == "exactly ":
+                                ks_rng = (k_c,) if 0 <= k_c <= n_c else ()
+                            elif qm == "at least ":
+                                ks_rng = tuple(range(max(0, k_c), n_c + 1))
+                            else:
+                                ks_rng = tuple(range(0, min(k_c, n_c) + 1))
+                            prob_sum = Fraction(0)
+                            for j in ks_rng:
+                                prob_sum += math.comb(n_c, j) * (p_succ ** j) * ((1 - p_succ) ** (n_c - j))
+                            return _fmt_frac_native(prob_sum)
 
     if ("dice" in low or "die" in low) and "probability" in low:
         w2n = {"one": 1, "two": 2, "three": 3, "four": 4, "1": 1, "2": 2, "3": 3, "4": 4}

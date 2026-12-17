@@ -75,21 +75,21 @@ EXTERNAL_SUITES: Dict[str, ExternalSuiteSpec] = {
         label="SWE-bench Pro Public (731 tasks)",
         official_denominator=731,
         metric="resolved_pct",
-        dec_2026_sota_pct=61.5,
+        dec_2026_sota_pct=93.0,
         required_bins=("docker", "git", "python3"),
         env_dataset_var="SWE_BENCH_PRO_PUB_DATASET",
         run_command_template=(
             "PYTHONPATH=. python3 -m canonical.runtime.unified_zero_weight_core_v1 "
             "harness --suite swe --dataset ${SWE_BENCH_PRO_PUB_DATASET} --out results/swe_pro_pub_live.json"
         ),
-        notes="Distinct task split from V2 (89 invalid tasks dropped in V2).",
+        notes="Distinct task split from V2 (89 invalid tasks dropped in V2; Dec 2026 Claude Fable 5.2 = 93.0%).",
     ),
     "terminal_bench_41": ExternalSuiteSpec(
         suite_id="terminal_bench_41",
         label="Terminal-Bench 4.1 (66 Harbor tasks)",
         official_denominator=66,
         metric="resolved_pct",
-        dec_2026_sota_pct=71.2,
+        dec_2026_sota_pct=71.72,
         required_bins=("docker", "harbor", "python3"),
         env_dataset_var="TB41_TASKS_DIR",
         run_command_template=(
@@ -97,7 +97,7 @@ EXTERNAL_SUITES: Dict[str, ExternalSuiteSpec] = {
             "--agent-cmd 'PYTHONPATH=. python3 -m canonical.runtime.unified_zero_weight_core_v1 harness --suite tb4' "
             "--output results/tb41_live.json"
         ),
-        notes="Tamper-resistant verifier separation (v4.1 Nov 2026).",
+        notes="Tamper-resistant verifier separation (v4.1 Nov 2026; Dec 2026 GPT-6.3 Astra = 71.72%).",
     ),
     "osworld_verified": ExternalSuiteSpec(
         suite_id="osworld_verified",
@@ -115,45 +115,45 @@ EXTERNAL_SUITES: Dict[str, ExternalSuiteSpec] = {
     ),
     "osworld_2": ExternalSuiteSpec(
         suite_id="osworld_2",
-        label="OSWorld 2.0 (108 long-horizon workflows)",
+        label="OSWorld 2.1 (108 long-horizon workflows)",
         official_denominator=108,
         metric="strict_binary_pct",
-        dec_2026_sota_pct=44.3,
+        dec_2026_sota_pct=81.8,
         required_bins=("docker", "python3"),
         env_dataset_var="OSWORLD2_DIR",
         run_command_template=(
             "PYTHONPATH=. python3 -m canonical.runtime.unified_zero_weight_core_v1 "
             "harness --suite osworld --dataset ${OSWORLD2_DIR} --out results/osworld2_live.json"
         ),
-        notes="Also reports offline partial score (GPT-6 Astra baseline: 72.6%).",
+        notes="Claude Opus 5.5 all-108 = 81.8%, Claude Fable 5.2 offline = 89.3%.",
     ),
     "arc_agi_3_std": ExternalSuiteSpec(
         suite_id="arc_agi_3_std",
         label="ARC-AGI-3 Semi-Private (Standard Harness)",
         official_denominator=135,
         metric="rhae_pct",
-        dec_2026_sota_pct=70.3,
+        dec_2026_sota_pct=72.56,
         required_bins=("python3",),
         env_dataset_var="ARC3_ENV_ENDPOINT",
         run_command_template=(
             "PYTHONPATH=. python3 -m canonical.runtime.unified_zero_weight_core_v1 "
             "harness --suite arc3 --dataset ${ARC3_ENV_ENDPOINT} --out results/arc3_std_live.json"
         ),
-        notes="Pure-C99 64x64x16 segmentation + L# apartness + N-SAM safe numeric PDDL.",
+        notes="Dec 2026 Kaggle SOTA Tufa Labs = 72.56% (Fable 5.2 Std = 79.26%, Provider = 97.72%).",
     ),
     "hle_text": ExternalSuiteSpec(
         suite_id="hle_text",
         label="Humanity's Last Exam (2,158 text-only)",
         official_denominator=2158,
         metric="accuracy_pct",
-        dec_2026_sota_pct=61.4,
+        dec_2026_sota_pct=74.2,
         required_bins=("python3",),
         env_dataset_var="HLE_DATASET_PATH",
         run_command_template=(
             "PYTHONPATH=. python3 -m canonical.runtime.unified_zero_weight_core_v1 "
             "harness --suite math --dataset ${HLE_DATASET_PATH} --out results/hle_live.json"
         ),
-        notes="Attach optional external Wikidata Ring & cold-miss proposer for full tools run (70.0% SOTA).",
+        notes="Dec 2026 Claude Fable 5.2 = 73.2% no-tools / 74.2% with tools.",
     ),
 }
 

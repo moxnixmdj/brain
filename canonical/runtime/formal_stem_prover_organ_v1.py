@@ -61,13 +61,73 @@ def _parse_sympy(expr_str: str) -> tuple[Any, dict[str, Any]]:
     return expr, local_d
 
 
+def _zero_dep_fallback_query(query: str, t0: float) -> dict[str, Any]:
+    """Exact zero-dependency symbolic fallback when SymPy is not installed."""
+    import math
+    from fractions import Fraction
+
+    q = query.strip()
+    m_tot = re.search(r"(?:euler(?:'s)?\s+totient|phi)\s*\(\s*(\d+)\s*\)|totient\s+of\s+(\d+)", q, re.I)
+    if m_tot:
+        n = int(m_tot.group(1) or m_tot.group(2))
+        if n >= 1:
+            res, x, p = n, n, 2
+            while p * p <= x:
+                if x % p == 0:
+                    while x % p == 0:
+                        x //= p
+                    res -= res // p
+                p += 1
+            if x > 1:
+                res -= res // x
+            return {
+                "schema": SCHEMA, "status": "SOLVED", "lane": "EXACT_NUMBER_THEORY",
+                "answer": str(res), "proof": f"phi({n}) = {res}",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+            }
+    m_modinv = re.search(r"modular\s+inverse\s+of\s+(-?\d+)\s+(?:mod|modulo)\s+(\d+)", q, re.I)
+    if m_modinv:
+        a, m = int(m_modinv.group(1)), int(m_modinv.group(2))
+        if m > 1 and math.gcd(a, m) == 1:
+            ans = pow(a, -1, m)
+            assert (a * ans) % m == 1
+            return {
+                "schema": SCHEMA, "status": "SOLVED", "lane": "EXACT_MOD_INVERSE",
+                "answer": str(ans), "proof": f"{a} * {ans} == 1 (mod {m})",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+            }
+    try:
+        from canonical.runtime import hle_exact_cas_solver_v1 as cas
+        c_res = cas.propose(q)
+        if isinstance(c_res, Mapping) and (c_res.get("status") == "SOLVED" or c_res.get("answer") is not None):
+            return {
+                "schema": SCHEMA, "status": "SOLVED", "lane": "EXACT_CAS_FALLBACK",
+                **dict(c_res),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+            }
+    except Exception:
+        pass
+    try:
+        from canonical.runtime._zw_symbolic_math import solve_math_prose
+        m_res = solve_math_prose(q)
+        if isinstance(m_res, Mapping) and m_res.get("solved"):
+            return {
+                "schema": SCHEMA, "status": "SOLVED", "lane": f"ZW_CAS_{m_res.get('kind', 'EXACT')}",
+                "answer": str(m_res.get("answer")),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+            }
+    except Exception:
+        pass
+    return {"schema": SCHEMA, "status": "FAIL_CLOSED", "reason": "SYMPY_UNAVAILABLE_AND_CAS_OUT_OF_SCOPE", "model_calls": 0}
+
+
 def solve_sympy_query(query: str) -> dict[str, Any]:
-    """Compile and solve exact symbolic math queries using SymPy (strictly fail-closed)."""
+    """Compile and solve exact symbolic math queries using SymPy (with zero-dep CAS fallback)."""
     t0 = time.perf_counter()
     try:
         import sympy as sp
-    except Exception as exc:
-        return {"schema": SCHEMA, "status": "FAIL_CLOSED", "reason": f"SYMPY_UNAVAILABLE:{exc}", "model_calls": 0}
+    except Exception:
+        return _zero_dep_fallback_query(query, t0)
 
     q = query.strip()
     q_lo = q.lower()
@@ -387,6 +447,53 @@ def numeric_to_symbolic_conjecture(values: Sequence[float | int]) -> dict[str, A
             }
     except Exception:
         pass
+    # Pure-Python exact fallback: constant basis match + Newton forward-difference with holdout check
+    import math
+    from fractions import Fraction
+    if len(values) == 1:
+        v0 = float(values[0])
+        basis = [
+            ("pi", math.pi), ("pi/2", math.pi / 2), ("pi/4", math.pi / 4), ("2*pi", 2 * math.pi),
+            ("e", math.e), ("sqrt(2)", math.sqrt(2.0)), ("sqrt(3)", math.sqrt(3.0)), ("sqrt(5)", math.sqrt(5.0)),
+        ]
+        for bname, bval in basis:
+            if abs(v0 - bval) < 1e-9:
+                return {
+                    "schema": SCHEMA, "status": "SOLVED", "lane": "EXACT_CONSTANT_MATCH",
+                    "answer": bname, "verified_error": abs(v0 - bval),
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+                }
+        fr = Fraction(v0).limit_denominator(10_000)
+        if abs(float(fr) - v0) < 1e-10:
+            return {
+                "schema": SCHEMA, "status": "SOLVED", "lane": "EXACT_RATIONAL",
+                "answer": str(fr), "verified_error": abs(float(fr) - v0),
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+            }
+    elif len(values) >= 3 and all(isinstance(v, (int, float)) for v in values):
+        # Holdout Newton forward-difference polynomial interpolation on exact Rationals
+        seq = [Fraction(v).limit_denominator(10_000) for v in values]
+        train_seq, holdout = seq[:-1], seq[-1]
+        diffs = [list(train_seq)]
+        while len(diffs[-1]) > 1 and any(x != 0 for x in diffs[-1]):
+            prev = diffs[-1]
+            diffs.append([prev[i + 1] - prev[i] for i in range(len(prev) - 1)])
+        if diffs[-1] and all(x == 0 for x in diffs[-1]):
+            # Predict holdout from trailing difference column
+            pred_hold = sum(d[-1] for d in diffs[:-1])
+            if pred_hold == holdout:
+                # Advance one more step for next_term
+                cur_col = [d[-1] for d in diffs[:-1]]
+                for i in range(len(cur_col) - 2, -1, -1):
+                    cur_col[i] = cur_col[i] + cur_col[i + 1]
+                pred_next = sum(cur_col)
+                deg = len(diffs) - 2
+                return {
+                    "schema": SCHEMA, "status": "SOLVED", "lane": "NEWTON_FINITE_DIFF_INDUCTION",
+                    "degree": deg, "next_term": str(pred_next), "answer": str(pred_next),
+                    "holdout_verified": True,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+                }
     return {"schema": SCHEMA, "status": "FAIL_CLOSED", "reason": "NO_VERIFIED_CLOSED_FORM", "model_calls": 0}
 
 
