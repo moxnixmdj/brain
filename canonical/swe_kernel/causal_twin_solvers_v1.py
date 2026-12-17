@@ -18,7 +18,10 @@ import math
 from collections import Counter, deque
 from typing import Any, Callable, Sequence
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    from canonical.runtime import _pure_py_ndarray_v1 as np
 
 
 def _make_click_spec(x: int, y: int, frame: np.ndarray) -> dict[str, Any]:

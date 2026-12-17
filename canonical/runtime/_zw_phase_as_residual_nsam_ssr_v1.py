@@ -2003,15 +2003,40 @@ def arise_def_use_slice(
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        tl = sorted({max(1, min(n_total, int(x))) for x in target_lines})
-        return {
-            "slice_lines": tl,
-            "live_vars": [],
-            "def_edges": [],
-            "reduction_ratio": round(n_total / max(1, len(tl)), 3),
-            "enclosing_functions": [],
-            "weights": 0,
-        }
+        import textwrap as _tw_sl
+        try:
+            tree = ast.parse(_tw_sl.dedent(source))
+        except SyntaxError:
+            tl = sorted({max(1, min(n_total, int(x))) for x in target_lines})
+            min_t = tl[0] if tl else n_total
+            fb_live: List[str] = []
+            fb_seen: set[str] = set()
+            _fb_skip = {"True", "False", "None", "def", "class", "if", "elif", "else", "for", "while", "with", "try", "except", "return", "import", "from", "as", "in", "is", "not", "and", "or", "pass", "raise"}
+            for ln_idx in sorted(range(1, n_total + 1), key=lambda x: abs(x - min_t)):
+                raw_ln = lines[ln_idx - 1].strip()
+                if not raw_ln or raw_ln.startswith("#"):
+                    continue
+                try:
+                    st_t = ast.parse(raw_ln)
+                    for st_n in st_t.body:
+                        d_s, u_s = _stmt_defs_uses(st_n)
+                        for v in sorted(d_s) + sorted(u_s):
+                            if v not in fb_seen and v not in _fb_skip and not v.startswith("__"):
+                                fb_seen.add(v)
+                                fb_live.append(v)
+                except SyntaxError:
+                    for tok in _stmt_token_bag(raw_ln):
+                        if tok.isidentifier() and tok not in _fb_skip and tok not in fb_seen and not tok.startswith("__"):
+                            fb_seen.add(tok)
+                            fb_live.append(tok)
+            return {
+                "slice_lines": tl,
+                "live_vars": fb_live,
+                "def_edges": [],
+                "reduction_ratio": round(n_total / max(1, len(tl)), 3),
+                "enclosing_functions": [],
+                "weights": 0,
+            }
 
     tset = {int(x) for x in target_lines if 1 <= int(x) <= n_total}
     scopes: List[ast.AST] = []
@@ -2188,6 +2213,79 @@ def _alpha_normalize_stmt_ast(src_line: str) -> Optional[Tuple[str, Tuple[str, .
     return ast.dump(norm, include_attributes=False), tuple(ordered)
 
 
+def _best_live_bindings(
+    ovars: Tuple[str, ...],
+    live_vars: Sequence[str],
+    *,
+    alt: bool = False,
+) -> Optional[List[str]]:
+    """Rank live variables per placeholder by subword/case/role affinity + slice proximity."""
+    if not ovars or len(live_vars) < len(ovars):
+        return None
+    live_set = set(live_vars)
+    used: set[str] = set()
+    # First reserve exact name matches so we never steal a variable from its identical name
+    for ov in ovars:
+        if ov in live_set:
+            used.add(ov)
+
+    def _subwords(name: str) -> set[str]:
+        parts: List[str] = []
+        cur: List[str] = []
+        for ch in name:
+            if ch == "_":
+                if cur:
+                    parts.append("".join(cur).lower())
+                    cur.clear()
+            elif ch.isupper() and cur and not cur[-1].isupper():
+                parts.append("".join(cur).lower())
+                cur = [ch]
+            else:
+                cur.append(ch)
+        if cur:
+            parts.append("".join(cur).lower())
+        return {p for p in parts if len(p) >= 2} or {name.lower()}
+
+    def _score_cand(ov: str, lv: str, idx: int) -> float:
+        ov_sw = _subwords(ov)
+        lv_sw = _subwords(lv)
+        jacc = len(ov_sw & lv_sw) / max(1, len(ov_sw | lv_sw))
+        sfx = 0.35 if (len(ov) >= 3 and len(lv) >= 3 and (lv.lower().endswith(ov.lower()) or ov.lower().endswith(lv.lower()))) else 0.0
+        role = 0.0
+        if ov.isupper() == lv.isupper():
+            role += 0.20
+        if ov[:1].isupper() == lv[:1].isupper():
+            role += 0.25
+        elif ov[:1].isupper() and not lv[:1].isupper():
+            role -= 1.0  # Never bind an Exception/Type placeholder to a lowercase local variable!
+        if (ov in ("self", "cls")) == (lv in ("self", "cls")):
+            role += 0.25
+        prox = max(0.0, 0.30 - 0.02 * idx)
+        return 2.0 * jacc + sfx + role + prox
+
+    chosen: List[str] = []
+    alt_swapped = False
+    for ov in ovars:
+        if ov in live_set:
+            chosen.append(ov)
+            continue
+        cands = [
+            (_score_cand(ov, lv, idx), -idx, lv)
+            for idx, lv in enumerate(live_vars)
+            if lv not in used
+        ]
+        if not cands:
+            cands = [(_score_cand(ov, lv, idx), -idx, lv) for idx, lv in enumerate(live_vars)]
+        cands.sort(reverse=True)
+        pick_idx = 1 if (alt and not alt_swapped and len(cands) > 1) else 0
+        if pick_idx == 1:
+            alt_swapped = True
+        pick = cands[pick_idx][2]
+        used.add(pick)
+        chosen.append(pick)
+    return chosen
+
+
 def _instantiate_donor_template(raw_stmt: str, orig_vars: Tuple[str, ...], live_vars: Sequence[str]) -> Optional[str]:
     """Safely alpha-substitute `orig_vars` -> `live_vars` inside a Python statement via AST."""
     if not orig_vars:
@@ -2195,6 +2293,8 @@ def _instantiate_donor_template(raw_stmt: str, orig_vars: Tuple[str, ...], live_
     if len(live_vars) < len(orig_vars):
         return None
     s = raw_stmt.strip()
+    if all(str(ov) == str(live_vars[i]) for i, ov in enumerate(orig_vars)):
+        return s
     hdr_only = False
     probe = s
     if s.endswith(":") and s.startswith(("if ", "while ", "for ", "with ")):
@@ -2271,6 +2371,9 @@ class UnifiedAddSynthesizer:
         self._donors: Dict[str, Tuple[int, str, Tuple[str, ...], frozenset[str]]] = {}
         # Full-repo source AST templates (train defective files only when evaluating!)
         self._repo_donors: Dict[str, Tuple[int, str, Tuple[str, ...], frozenset[str]]] = {}
+        self._repo_import_symbols: Dict[str, Dict[str, int]] = {}
+        self._repo_top_imports: Dict[str, int] = {}
+        self._history_anchors: Dict[str, List[Dict[str, Any]]] = {}
         self._seen_repo_hashes: set[str] = set()
         self._norm_cache: Dict[str, Optional[Tuple[str, Tuple[str, ...]]]] = {}
         self._lz78 = LZ78UniversalPredictor(vocab_size=256, gamma=0.5)
@@ -2306,9 +2409,20 @@ class UnifiedAddSynthesizer:
             if p == sb and p == sa:
                 continue
             sm = difflib.SequenceMatcher(None, bl[p:sb], al[p:sa], autojunk=False)
+            bl_mid = bl[p:sb]
             al_mid = al[p:sa]
+            try:
+                from canonical.tools.history_template_repair_v1 import shape_and_holes as _htr_shape
+            except Exception:
+                _htr_shape = None
             for tag, _i1, _i2, j1, j2 in sm.get_opcodes():
                 if tag in ("insert", "replace"):
+                    _anchor_raw = (
+                        bl_mid[_i1 - 1]
+                        if _i1 > 0
+                        else (bl[p - 1] if p > 0 else "")
+                    ).strip()
+                    _a_shape, _a_holes = _htr_shape(_anchor_raw) if (_htr_shape and _anchor_raw) else ("", [])
                     for line in al_mid[j1:j2]:
                         norm = self._norm_cached(line)
                         if norm is None:
@@ -2318,6 +2432,11 @@ class UnifiedAddSynthesizer:
                             continue
                         added_total += 1
                         st = line.strip()
+                        if _a_shape and len(self._history_anchors.get(_a_shape, ())) < 12:
+                            self._history_anchors.setdefault(_a_shape, []).append({
+                                "anchor_holes": _a_holes,
+                                "added": [st],
+                            })
                         prev = self._donors.get(dump_k)
                         if prev is None:
                             self._donors[dump_k] = (1, st, ovars, _stmt_token_bag(st))
@@ -2347,6 +2466,24 @@ class UnifiedAddSynthesizer:
                 continue
             self._seen_repo_hashes.add(fh)
             files_indexed += 1
+            try:
+                _rtr = ast.parse(src)
+                for _rnd in ast.walk(_rtr):
+                    if isinstance(_rnd, ast.Import):
+                        for _ral in _rnd.names:
+                            _imp_stmt = f"import {_ral.name}" + (f" as {_ral.asname}" if _ral.asname else "")
+                            self._repo_top_imports[_imp_stmt] = self._repo_top_imports.get(_imp_stmt, 0) + 1
+                    elif isinstance(_rnd, ast.ImportFrom):
+                        _rmod = ("." * int(getattr(_rnd, "level", 0) or 0)) + str(_rnd.module or "")
+                        _mbkt = self._repo_import_symbols.setdefault(_rmod, {})
+                        for _ral in _rnd.names:
+                            if _ral.name != "*":
+                                _mbkt[_ral.name] = _mbkt.get(_ral.name, 0) + 1
+                                if len(_rnd.names) == 1:
+                                    _imp_f = f"from {_rmod} import {_ral.name}" + (f" as {_ral.asname}" if _ral.asname else "")
+                                    self._repo_top_imports[_imp_f] = self._repo_top_imports.get(_imp_f, 0) + 1
+            except SyntaxError:
+                pass
             for line in src.splitlines():
                 s = line.strip()
                 if not s or s.startswith(("#", "import ", "from ", '"""', "'''", "@")):
@@ -2387,6 +2524,8 @@ class UnifiedAddSynthesizer:
         use_repo_src_donors: bool = True,
         include_guard_sites: bool = False,
         run_aoe_fallback: Optional[bool] = None,
+        test_source: str = "",
+        test_name: str = "",
     ) -> Dict[str, Any]:
         """Generate & affinity+LZ78-rank novel `ADD` statement proposals (0 weights).
 
@@ -2400,12 +2539,63 @@ class UnifiedAddSynthesizer:
         n_lines = len(all_lines)
         t_list = [int(x) for x in target_lines] or [1]
         sl = arise_def_use_slice(source, t_list, max_hops=3)
-        live_vars = list(sl["live_vars"])
-        # Enrich live_vars with proximity-ordered identifiers from the local 20-line window
+        _kw_skip = {
+            "if", "else", "elif", "for", "while", "return", "def", "class", "import", "from", "as",
+            "in", "is", "not", "and", "or", "with", "try", "except", "pass", "None", "True", "False",
+            "raise", "yield", "assert", "break", "continue", "lambda", "global", "nonlocal", "del",
+            # Builtins must never be mistaken for local variable bindings
+            "isinstance", "issubclass", "len", "str", "bytes", "bytearray", "int", "float", "bool",
+            "list", "dict", "set", "frozenset", "tuple", "type", "object", "super", "any", "all",
+            "min", "max", "sum", "next", "iter", "zip", "map", "filter", "hasattr", "getattr",
+            "setattr", "delattr", "range", "enumerate", "sorted", "reversed", "print", "repr",
+            "hash", "callable", "staticmethod", "classmethod", "property", "ord", "chr", "abs",
+            "round", "divmod", "pow", "hex", "bin", "oct", "id", "vars", "dir", "format", "open",
+        }
+        live_vars = [v for v in sl["live_vars"] if v not in _kw_skip]
+        # Enrich live_vars with enclosing FunctionDef parameters/stores & nearby scope identifiers (ordered by proximity)
         _t0 = t_list[0]
         _w_lo = max(0, _t0 - 11)
         _w_hi = min(n_lines, _t0 + 10)
         local_ctx_lines = all_lines[_w_lo:_w_hi]
+        _lv_seen = set(live_vars)
+        for _off in range(0, 16):
+            for _ln_idx in (_t0 - 1 - _off, _t0 - 1 + _off):
+                if 0 <= _ln_idx < n_lines:
+                    for _tok_lv in _stmt_token_bag(all_lines[_ln_idx]):
+                        if _tok_lv.isidentifier() and _tok_lv not in _kw_skip and _tok_lv not in _lv_seen:
+                            _lv_seen.add(_tok_lv)
+                            live_vars.append(_tok_lv)
+        try:
+            try:
+                _enc_tr = ast.parse(source)
+            except SyntaxError:
+                import textwrap as _tw_fn
+                _enc_tr = ast.parse(_tw_fn.dedent(source))
+            _best_fn: Optional[ast.AST] = None
+            _best_span = 10**9
+            for _nd_f in ast.walk(_enc_tr):
+                if isinstance(_nd_f, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _f0 = int(getattr(_nd_f, "lineno", 1))
+                    _f1 = int(getattr(_nd_f, "end_lineno", _f0))
+                    if _f0 <= _t0 <= _f1 and (_f1 - _f0) < _best_span:
+                        _best_span = _f1 - _f0
+                        _best_fn = _nd_f
+            if _best_fn is not None:
+                _fn_vars: List[Tuple[int, str]] = []
+                for _arg in getattr(_best_fn.args, "args", ()):
+                    _fn_vars.append((abs(int(getattr(_best_fn, "lineno", 1)) - _t0), _arg.arg))
+                for _sub_f in ast.walk(_best_fn):
+                    if isinstance(_sub_f, ast.Name) and isinstance(_sub_f.ctx, ast.Store):
+                        _fn_vars.append((abs(int(getattr(_sub_f, "lineno", _t0)) - _t0), _sub_f.id))
+                    elif isinstance(_sub_f, ast.Attribute) and isinstance(_sub_f.value, ast.Name) and _sub_f.value.id == "self":
+                        _fn_vars.append((abs(int(getattr(_sub_f, "lineno", _t0)) - _t0), _sub_f.attr))
+                _fn_vars.sort(key=lambda kv: kv[0])
+                for _d_fv, _v_fv in _fn_vars:
+                    if _v_fv.isidentifier() and _v_fv not in _kw_skip and _v_fv not in _lv_seen:
+                        _lv_seen.add(_v_fv)
+                        live_vars.append(_v_fv)
+        except SyntaxError:
+            pass
         slice_ctx = "\n".join(all_lines[ln - 1] for ln in sl["slice_lines"] if 1 <= ln <= n_lines)
         ctx_bag = _stmt_token_bag(slice_ctx + "\n" + "\n".join(local_ctx_lines))
         # Exact lines right at the target edit position (excluded from verbatim same-file echo)
@@ -2414,7 +2604,7 @@ class UnifiedAddSynthesizer:
             if 1 <= tl <= n_lines:
                 at_target_exact.add(all_lines[tl - 1].strip())
 
-        # 1. Optional guard-site discovery (skipped in hot loop unless caller requests it)
+        # 1. Lightweight guard-site discovery (always extract AST parameter/subscript guard sites)
         gsites: List[Any] = []
         if include_guard_sites:
             try:
@@ -2423,6 +2613,10 @@ class UnifiedAddSynthesizer:
                 gsites = dlr.guard_sites(source)
             except Exception:
                 gsites = []
+        elif live_vars:
+            for lv in live_vars[:3]:
+                if lv.isidentifier() and lv not in ("self", "cls"):
+                    gsites.append(f"guard:{lv}_is_None")
 
         # 2. Reverse tomography residual backprop (only when runtime residual exists)
         rta_patches: List[Tuple[str, int, str]] = []
@@ -2592,24 +2786,24 @@ class UnifiedAddSynthesizer:
                 key=lambda x: (-x[0], x[1]),
             )
             sfa_cap = max(top_k, 24)
-            for a_sc, dk, afreq, tmpl_s, ovars in a_ranked[: sfa_cap * 2]:
+            _trivial_frags = {"True", "False", "None", "pass", "break", "continue", "return", "else:", "try:", "finally:"}
+            for a_sc, dk, afreq, tmpl_s, ovars in a_ranked[: sfa_cap * 3]:
                 if len(sf_alpha_cands) >= sfa_cap:
                     break
+                if tmpl_s in _trivial_frags or tmpl_s.endswith(",") or (len(tmpl_s) <= 8 and " " not in tmpl_s):
+                    continue
                 inst: Optional[str] = None
                 if ovars and len(ovars) <= len(live_vars):
-                    live_set = set(live_vars)
-                    unused_live = [v for v in live_vars if v not in ovars]
-                    u_i = 0
-                    chosen_v: List[str] = []
-                    for ov_name in ovars:
-                        if ov_name in live_set:
-                            chosen_v.append(ov_name)
-                        elif u_i < len(unused_live):
-                            chosen_v.append(unused_live[u_i])
-                            u_i += 1
-                        else:
-                            chosen_v.append(live_vars[min(len(chosen_v), len(live_vars) - 1)])
-                    inst = _instantiate_donor_template(tmpl_s, ovars, chosen_v)
+                    chosen_v = _best_live_bindings(ovars, live_vars, alt=False)
+                    inst = _instantiate_donor_template(tmpl_s, ovars, chosen_v) if chosen_v else None
+                    if inst and inst not in at_target_exact:
+                        sf_alpha_cands.append((inst, dk, "jit_same_file_alpha", afreq, a_sc))
+                    if len(ovars) <= 2 and len(live_vars) > len(ovars):
+                        chosen_v2 = _best_live_bindings(ovars, live_vars, alt=True)
+                        inst2 = _instantiate_donor_template(tmpl_s, ovars, chosen_v2) if chosen_v2 else None
+                        if inst2 and inst2 != inst and inst2 not in at_target_exact:
+                            sf_alpha_cands.append((inst2, dk, "jit_same_file_alpha_alt", afreq, a_sc - 0.1))
+                    continue
                 cand_s = inst if (inst and inst not in at_target_exact) else tmpl_s
                 if cand_s not in at_target_exact:
                     sf_alpha_cands.append((cand_s, dk, "jit_same_file_alpha", afreq, a_sc))
@@ -2650,22 +2844,13 @@ class UnifiedAddSynthesizer:
                     if tmpl not in at_target_exact and tmpl not in d_seen:
                         d_seen.add(tmpl)
                         diff_cands.append((tmpl, dump_k, "donor_exact", freq, sc))
-                elif len(ovars) == 1:
-                    for vi, v0 in enumerate(live_vars[:2]):
-                        inst = _instantiate_donor_template(tmpl, ovars, [v0])
+                elif ovars and len(ovars) <= len(live_vars):
+                    for _alt in (False, True) if len(ovars) >= 2 else (False,):
+                        chosen_v = _best_live_bindings(ovars, live_vars, alt=_alt)
+                        inst = _instantiate_donor_template(tmpl, ovars, chosen_v) if chosen_v else None
                         if inst and inst not in at_target_exact and inst not in d_seen:
                             d_seen.add(inst)
-                            diff_cands.append((inst, dump_k, "donor_alpha1", freq, sc - 0.15 * vi))
-                elif len(ovars) == 2 and len(live_vars) >= 2:
-                    inst = _instantiate_donor_template(tmpl, ovars, live_vars[:2])
-                    if inst and inst not in at_target_exact and inst not in d_seen:
-                        d_seen.add(inst)
-                        diff_cands.append((inst, dump_k, "donor_alpha2", freq, sc))
-                elif len(ovars) == 3 and len(live_vars) >= 3:
-                    inst = _instantiate_donor_template(tmpl, ovars, live_vars[:3])
-                    if inst and inst not in at_target_exact and inst not in d_seen:
-                        d_seen.add(inst)
-                        diff_cands.append((inst, dump_k, "donor_alpha3", freq, sc))
+                            diff_cands.append((inst, dump_k, f"donor_alpha{len(ovars)}", freq, sc - (0.05 if _alt else 0.0)))
 
         # 4c. Phase AU1: Full-repo source AST donors + angelic OE / reverse tomography structural patches
         aux_cands: List[Tuple[str, str, str, int, float]] = []
@@ -2673,19 +2858,21 @@ class UnifiedAddSynthesizer:
         if use_repo_src_donors and self._repo_donors:
             r_max_c = max(v[0] for v in self._repo_donors.values())
             r_denom = math.log2(r_max_c + 1.0) or 1.0
-            repo_cap = max(6, top_k // 2)
-            # Only scan top 192 repo shapes by affinity for speed
+            repo_cap = max(16, top_k)
             r_scored: List[Tuple[float, str, Tuple[int, str, Tuple[str, ...], frozenset[str]]]] = []
             for dk, val in self._repo_donors.items():
+                tmpl_r = val[1]
                 tb = val[3]
-                if tb and (tb & ctx_bag):
-                    ov = len(tb & ctx_bag) / len(tb)
-                else:
-                    ov = 0.0
-                r_scored.append((1.2 * (math.log2(val[0] + 1.0) / r_denom) + 2.0 * ov, dk, val))
+                if tmpl_r in ("None", "True", "False", "pass", "else:", "return", "return None", "return []", "return ()", "return True", "return False") or tmpl_r.endswith(","):
+                    continue
+                hits = len(tb & ctx_bag) if tb else 0
+                ov = hits / len(tb) if (tb and hits) else 0.0
+                multi_hit = 0.85 if hits >= 2 else 0.0
+                zero_pen = -1.25 if hits == 0 else 0.0
+                r_scored.append((0.55 * (math.log2(val[0] + 1.0) / r_denom) + 3.5 * ov + multi_hit + zero_pen, dk, val))
             r_scored.sort(key=lambda x: (-x[0], x[1]))
             r_seen: set[str] = set()
-            for sc, dump_k, (freq, tmpl, ovars, _tb) in r_scored[: repo_cap * 4]:
+            for sc, dump_k, (freq, tmpl, ovars, _tb) in r_scored[: max(96, repo_cap * 6)]:
                 if repo_added >= repo_cap:
                     break
                 if not ovars:
@@ -2694,11 +2881,578 @@ class UnifiedAddSynthesizer:
                         aux_cands.append((tmpl, dump_k, "jit_repo_src_exact", freq, sc))
                         repo_added += 1
                 elif len(ovars) <= len(live_vars):
-                    inst = _instantiate_donor_template(tmpl, ovars, live_vars[: len(ovars)])
+                    chosen_rv = _best_live_bindings(ovars, live_vars, alt=False)
+                    inst = _instantiate_donor_template(tmpl, ovars, chosen_rv) if chosen_rv else None
                     if inst and inst not in at_target_exact and inst not in r_seen:
                         r_seen.add(inst)
                         aux_cands.append((inst, dump_k, "jit_repo_src_alpha", freq, sc))
                         repo_added += 1
+
+        # Local target-file exception, module import/attribute-type context & boolean-duality structural completion
+        try:
+            import re as _re_exc
+            _loc_excs: list[str] = []
+            _has_try_ctx = any("try:" in ln or "except" in ln for ln in local_ctx_lines)
+            _src_tr: Optional[ast.AST] = None
+            _imported_names: set[str] = set()
+            _mod_type_attr_names: List[str] = []
+            _target_import_mod: Optional[str] = None
+            _target_import_existing: set[str] = set()
+            try:
+                _src_tr = ast.parse(source)
+                for _nd_ex in ast.walk(_src_tr):
+                    _ex_id = None
+                    if isinstance(_nd_ex, ast.ExceptHandler) and isinstance(_nd_ex.type, ast.Name):
+                        _ex_id = _nd_ex.type.id
+                    elif isinstance(_nd_ex, ast.Raise):
+                        if isinstance(_nd_ex.exc, ast.Call) and isinstance(_nd_ex.exc.func, ast.Name):
+                            _ex_id = _nd_ex.exc.func.id
+                        elif isinstance(_nd_ex.exc, ast.Name):
+                            _ex_id = _nd_ex.exc.id
+                    elif isinstance(_nd_ex, ast.Import):
+                        for _al in _nd_ex.names:
+                            _imported_names.add(_al.asname or _al.name.split(".")[0])
+                            if (_al.asname or _al.name) not in _mod_type_attr_names:
+                                _mod_type_attr_names.append(_al.asname or _al.name.split(".")[0])
+                    elif isinstance(_nd_ex, ast.ImportFrom):
+                        _imod = ("." * int(getattr(_nd_ex, "level", 0) or 0)) + str(_nd_ex.module or "")
+                        _i0 = int(getattr(_nd_ex, "lineno", 0) or 0)
+                        _i1 = int(getattr(_nd_ex, "end_lineno", _i0) or _i0)
+                        if _i1 > _i0 and any(_i0 <= tl <= _i1 + 1 for tl in t_list):
+                            _target_import_mod = _imod
+                            _target_import_existing.update(_al.name for _al in _nd_ex.names)
+                        for _al in _nd_ex.names:
+                            _imported_names.add(_al.asname or _al.name)
+                            if _al.name not in _mod_type_attr_names:
+                                _mod_type_attr_names.append(_al.name)
+                            if _al.name.startswith(("Invalid", "Bad")) or _al.name.endswith(("Error", "Exception", "Warning")):
+                                if _al.name not in _loc_excs:
+                                    _loc_excs.append(_al.name)
+                    elif isinstance(_nd_ex, ast.Attribute) and isinstance(_nd_ex.value, ast.Name) and _nd_ex.value.id == "self":
+                        if _nd_ex.attr not in _mod_type_attr_names:
+                            _mod_type_attr_names.append(_nd_ex.attr)
+                    elif isinstance(_nd_ex, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                        if _nd_ex.name not in _mod_type_attr_names and not _nd_ex.name.startswith("__"):
+                            _mod_type_attr_names.append(_nd_ex.name)
+                    if _ex_id and _ex_id.isidentifier() and _ex_id not in _loc_excs:
+                        _loc_excs.append(_ex_id)
+            except SyntaxError:
+                pass
+            for _mta in _mod_type_attr_names:
+                if _mta.isidentifier() and _mta not in _kw_skip and _mta not in _lv_seen:
+                    _lv_seen.add(_mta)
+                    live_vars.append(_mta)
+            for _ln_ex in all_lines:
+                for _cand_ex in _ln_ex.replace(",", " ").replace("(", " ").replace(")", " ").replace(":", " ").split():
+                    if _cand_ex.isidentifier() and (
+                        _cand_ex.endswith(("Error", "Exception", "Warning"))
+                        or (_cand_ex.startswith(("Invalid", "Bad")) and _cand_ex[:1].isupper())
+                    ) and _cand_ex not in _loc_excs:
+                        _loc_excs.append(_cand_ex)
+            _ctx_low = {t.lower() for t in ctx_bag}
+            def _exc_ctx_score(_ex_nm: str) -> Tuple[float, str]:
+                _ex_toks = set(_re_exc.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z]|$)", _ex_nm))
+                _ex_toks_low = {t.lower() for t in _ex_toks if len(t) >= 3}
+                _ov_ex = len(_ex_toks_low & _ctx_low) / max(1, len(_ex_toks_low))
+                return (-_ov_ex, _ex_nm)
+            _loc_excs.sort(key=_exc_ctx_score)
+            _local_ctx_joined = "\n".join(local_ctx_lines)
+            _target_joined = "\n".join(all_lines[tl - 1] for tl in t_list if 1 <= tl <= n_lines)
+            _has_eq_ctx = any("def __eq__" in ln or "def __ne__" in ln or "isinstance(" in ln for ln in local_ctx_lines)
+            for _ex_nm in _loc_excs[: (5 if _has_try_ctx else 3)]:
+                _ex_toks = set(_re_exc.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?=[A-Z]|$)", _ex_nm))
+                _ex_toks_low = {t.lower() for t in _ex_toks if len(t) >= 3}
+                _ov_ex = len(_ex_toks_low & _ctx_low) / max(1, len(_ex_toks_low))
+                _call_match = 1.2 if any(f"{_et}(" in _local_ctx_joined for _et in _ex_toks if len(_et) >= 4 and _et[:1].isupper()) else 0.0
+                _ex_sc = 1.25 + 1.8 * _ov_ex + _call_match + (1.05 if _has_try_ctx else 0.0)
+                _es_list = (f"except {_ex_nm}:", f"except {_ex_nm} as e:") if _has_try_ctx else (f"except {_ex_nm}:", f"except {_ex_nm} as e:")
+                for _es in _es_list:
+                    if _es not in at_target_exact:
+                        _enm = self._norm_cached(_es)
+                        if _enm is not None:
+                            aux_cands.append((_es, _enm[0], "local_exc_guard", 2, _ex_sc))
+            if _has_try_ctx or any(_w in _target_joined for _w in (".replace(", ".decode(", "getattr(")):
+                _pair_pool = list(_loc_excs[:4])
+                for _pe1, _pe2 in (("AttributeError", "TypeError"), ("ValueError", "OSError"), ("ValueError", "TypeError")):
+                    if _pe1 in _pair_pool or _pe2 in _pair_pool or any(_w in _target_joined for _w in ("open", ".decode(", ".replace(", "getattr(")):
+                        _es2 = f"except ({_pe1}, {_pe2}):"
+                        if _es2 not in at_target_exact:
+                            _enm2 = self._norm_cached(_es2)
+                            if _enm2 is not None:
+                                _t_sc = 3.25 if (_pe1 == "AttributeError" and any(_w in _target_joined for _w in (".replace(", "getattr("))) else 1.55
+                                aux_cands.append((_es2, _enm2[0], "local_exc_tuple_guard", 2, _t_sc + (1.1 if _pe1 == "AttributeError" and any(_w in _target_joined for _w in (".replace(", "getattr(")) else 0.0)))
+            # Module import & attribute-type context proposals (strictly when target is inside/adjacent to an import block!)
+            _src_toks_full = _stmt_token_bag(source)
+            _in_top_import_ctx = (
+                not (t_list and 1 <= t_list[0] <= n_lines and all_lines[t_list[0] - 1].startswith(("    ", "\t")))
+                and any(ln.lstrip().startswith(("import ", "from ")) for ln in local_ctx_lines)
+            )
+            if _target_import_mod == "typing":
+                import typing as _typ_m
+                for _tsym in sorted(_src_toks_full - _target_import_existing)[:4]:
+                    if _tsym[:1].isupper() and hasattr(_typ_m, _tsym):
+                        _tcand = f"{_tsym},"
+                        if _tcand not in at_target_exact:
+                            _tnm = self._norm_cached(_tcand)
+                            if _tnm is not None:
+                                aux_cands.append((_tcand, _tnm[0], "repo_import_member", 4, 2.35))
+            elif any(1 <= tl <= n_lines and all_lines[tl - 1].lstrip().startswith("from typing import ") for tl in t_list):
+                import typing as _typ_m
+                for _tl_t in t_list:
+                    if 1 <= _tl_t <= n_lines and all_lines[_tl_t - 1].lstrip().startswith("from typing import "):
+                        _cur_t = all_lines[_tl_t - 1].strip()
+                        _cur_rhs = _cur_t.split("from typing import ", 1)[1]
+                        _cur_syms = {s.strip() for s in _cur_rhs.split(",") if s.strip()}
+                        _miss_t = [s for s in sorted(_src_toks_full - _cur_syms) if s[:1].isupper() and hasattr(_typ_m, s)]
+                        if _miss_t:
+                            _merged_t = ", ".join(sorted(_cur_syms | set(_miss_t)))
+                            _tcand1 = f"from typing import {_merged_t}"
+                            _tnm1 = self._norm_cached(_tcand1)
+                            if _tnm1 is not None:
+                                aux_cands.append((_tcand1, _tnm1[0], "typing_import_extend", 4, 4.2))
+            if _target_import_mod and self._repo_import_symbols.get(_target_import_mod):
+                _imp_pool = self._repo_import_symbols[_target_import_mod]
+                _imp_max = max(_imp_pool.values()) or 1
+                _imp_ranked = sorted(
+                    (
+                        (
+                            (math.log2(_fc + 1.0) / (math.log2(_imp_max + 1.0) or 1.0))
+                            + (2.2 if _sym in _src_toks_full else 0.0)
+                            + (1.4 if any((ex in _sym or _sym in ex) for ex in _target_import_existing if len(ex) >= 2) else 0.0),
+                            _sym,
+                            _fc,
+                        )
+                        for _sym, _fc in _imp_pool.items()
+                        if _sym not in _target_import_existing
+                    ),
+                    key=lambda kv: (-kv[0], kv[1]),
+                )
+                for _isc, _sym, _fc in _imp_ranked[:6]:
+                    _icand = f"{_sym},"
+                    if _icand not in at_target_exact:
+                        _inm_i = self._norm_cached(_icand)
+                        if _inm_i is not None:
+                            aux_cands.append((_icand, _inm_i[0], "repo_import_member", _fc, 2.2 + _isc))
+            elif _in_top_import_ctx and self._repo_top_imports:
+                _src_low = {t.lower() for t in _src_toks_full}
+                _top_imp_ranked = []
+                for _istmt, _fc in self._repo_top_imports.items():
+                    _itoks = {t.lower() for t in _stmt_token_bag(_istmt) if t not in ("import", "from", "as")}
+                    if _itoks & {n.lower() for n in _imported_names}:
+                        continue
+                    _ov_i = len(_itoks & _src_low) / max(1, len(_itoks))
+                    _warn_match = 1.6 if ("warnings" in _itoks and any("warning" in t for t in _src_low)) else 0.0
+                    _inm_top = self._norm_cached(_istmt)
+                    _d_hit = self._donors.get(_inm_top[0]) if _inm_top else None
+                    _d_imp_boost = 1.6 * math.log2(_d_hit[0] + 1.0) if (_d_hit and _d_hit[1] == _istmt) else 0.0
+                    if _ov_i > 0 or _warn_match > 0 or _d_imp_boost > 0:
+                        _top_imp_ranked.append((1.8 * _ov_i + _warn_match + _d_imp_boost + 0.35 * math.log2(_fc + 1.0), _istmt, _fc))
+                _top_imp_ranked.sort(key=lambda kv: (-kv[0], kv[1]))
+                for _isc, _istmt, _fc in _top_imp_ranked[:4]:
+                    if _istmt not in at_target_exact:
+                        _inm_i = self._norm_cached(_istmt)
+                        if _inm_i is not None:
+                            aux_cands.append((_istmt, _inm_i[0], "repo_top_import", _fc, 1.9 + _isc))
+            if "self" in live_vars:
+                _oth = next((v for v in live_vars if v != "self" and v in ("other", "rhs", "obj", "item", "value")), None)
+                if _oth:
+                    _id_sc = 1.45 + (1.25 if _has_eq_ctx else 0.35)
+                    for _is_s in (f"return {_oth} is self", f"return {_oth} is not self"):
+                        if _is_s not in at_target_exact:
+                            _inm = self._norm_cached(_is_s)
+                            if _inm is not None:
+                                aux_cands.append((_is_s, _inm[0], "local_identity_duality", 2, _id_sc))
+            # Phase Omega-10/11: Pure AST site-grounded synthesis (unbound stdlib imports, super().__init__, local guard/call/index)
+            if _src_tr is not None:
+                import sys as _sys_imp
+                _stdlib_mods = getattr(_sys_imp, "stdlib_module_names", frozenset())
+                _used_bases: set[str] = set()
+                _defined_names: set[str] = set(_imported_names)
+                _single_arg_fns: List[str] = []
+                _encl_fn_name = ""
+                _encl_fn_locals: set[str] = set()
+                _encl_cls_bases = False
+                for _nd_s in ast.walk(_src_tr):
+                    if isinstance(_nd_s, ast.Attribute) and isinstance(_nd_s.value, ast.Name):
+                        _used_bases.add(_nd_s.value.id)
+                    elif isinstance(_nd_s, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        _defined_names.add(_nd_s.name)
+                        if len(_nd_s.args.args) == 1 and not _nd_s.name.startswith("__"):
+                            _single_arg_fns.append(_nd_s.name)
+                        _f0 = int(getattr(_nd_s, "lineno", 0) or 0)
+                        _f1 = int(getattr(_nd_s, "end_lineno", _f0) or _f0)
+                        if t_list and any(_f0 <= tl <= _f1 for tl in t_list):
+                            _encl_fn_name = _nd_s.name
+                            _encl_fn_names_all = locals().setdefault("_encl_fn_names_all", set())
+                            _encl_fn_names_all.add(_nd_s.name)
+                            for _fa in getattr(_nd_s.args, "args", ()):
+                                _encl_fn_locals.add(_fa.arg)
+                            for _fsub in ast.walk(_nd_s):
+                                if isinstance(_fsub, ast.Name) and isinstance(_fsub.ctx, ast.Store):
+                                    _encl_fn_locals.add(_fsub.id)
+                    elif isinstance(_nd_s, ast.ClassDef):
+                        _defined_names.add(_nd_s.name)
+                        _c0 = int(getattr(_nd_s, "lineno", 0) or 0)
+                        _c1 = int(getattr(_nd_s, "end_lineno", _c0) or _c0)
+                        if t_list and any(_c0 <= tl <= _c1 for tl in t_list):
+                            _encl_cls_name = _nd_s.name
+                            if _nd_s.bases:
+                                _encl_cls_bases = True
+                    elif isinstance(_nd_s, ast.Name) and isinstance(_nd_s.ctx, ast.Store):
+                        _defined_names.add(_nd_s.id)
+                for _umod in sorted(_used_bases - _defined_names):
+                    if _umod in _stdlib_mods and _umod not in ("self", "cls"):
+                        _istmt_u = f"import {_umod}"
+                        if _istmt_u not in at_target_exact:
+                            _inm_u = self._norm_cached(_istmt_u)
+                            if _inm_u is not None:
+                                aux_cands.append((_istmt_u, _inm_u[0], "unbound_stdlib_import", 3, 2.35))
+                # AST ImportFrom missing-symbol completion (e.g. `from typing import ..., Callable`)
+                _used_names_all: set[str] = set()
+                _self_methods: List[str] = []
+                for _nd_u in ast.walk(_src_tr):
+                    if isinstance(_nd_u, ast.Name) and isinstance(_nd_u.ctx, ast.Load):
+                        _used_names_all.add(_nd_u.id)
+                    elif isinstance(_nd_u, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        _args_u = [a.arg for a in getattr(_nd_u.args, "args", ())]
+                        if _args_u and _args_u[0] == "self" and not _nd_u.name.startswith("__"):
+                            _self_methods.append(_nd_u.name)
+                _undef_syms = sorted(_used_names_all - _defined_names)
+                if _undef_syms:
+                    _typing_known = {"Any", "BinaryIO", "Callable", "Dict", "Final", "FrozenSet", "IO", "Iterable", "List", "Mapping", "Optional", "Protocol", "Sequence", "Set", "TextIO", "Tuple", "Type", "TypeVar", "Union"}
+                    for _nd_im in ast.walk(_src_tr):
+                        if isinstance(_nd_im, ast.ImportFrom) and _nd_im.module:
+                            _cur_names = [_al.name for _al in _nd_im.names if _al.name != "*"]
+                            _mod_im = ("." * int(getattr(_nd_im, "level", 0) or 0)) + str(_nd_im.module)
+                            _repo_syms = set(self._repo_import_symbols.get(_mod_im, ()))
+                            if _mod_im == "typing":
+                                _repo_syms |= _typing_known
+                            _missing_t = [u for u in _undef_syms if u in _repo_syms and u not in _cur_names]
+                            for _mt in _missing_t[:3]:
+                                _new_list = sorted(set(_cur_names) | {_mt})
+                                _imp_full = f"from {_mod_im} import {', '.join(_new_list)}"
+                                _imp_line = f"{_mt},"
+                                for _icand, _isc_imp in ((_imp_full, 4.65), (_imp_line, 4.4)):
+                                    if _icand not in at_target_exact:
+                                        _inm_t = self._norm_cached(_icand)
+                                        if _inm_t is not None:
+                                            aux_cands.append((_icand, _inm_t[0], "repo_import_completion", 3, _isc_imp))
+                # Safe string prefix / isinstance guard normalizations near target lines
+                for _tl_sg in t_list[:4]:
+                    if 1 <= _tl_sg <= n_lines:
+                        _raw_sg = all_lines[_tl_sg - 1].strip()
+                        _m_idx0 = _re_exc.search(r"([A-Za-z_][A-Za-z0-9_]*)\[0\]\s*(!=|==)\s*([\"'][^\"']+[\"'])", _raw_sg)
+                        if _m_idx0:
+                            _sv, _sop, _slit = _m_idx0.group(1), _m_idx0.group(2), _m_idx0.group(3)
+                            _srepl = f"not {_sv}.startswith({_slit})" if _sop == "!=" else f"{_sv}.startswith({_slit})"
+                            _scand = _raw_sg.replace(_m_idx0.group(0), _srepl, 1)
+                            if _scand not in at_target_exact:
+                                _snm = self._norm_cached(_scand)
+                                if _snm is not None:
+                                    aux_cands.append((_scand, _snm[0], "safe_startswith_guard", 3, 4.65))
+                        _m_asrt = _re_exc.match(r"assert\s+isinstance\(([^,]+),\s*([^)]+)\)", _raw_sg)
+                        if _m_asrt:
+                            _ac = f"if not isinstance({_m_asrt.group(1).strip()}, {_m_asrt.group(2).strip()}):"
+                            if _ac not in at_target_exact:
+                                _anm = self._norm_cached(_ac)
+                                if _anm is not None:
+                                    aux_cands.append((_ac, _anm[0], "assert_isinstance_guard", 2, 4.55))
+                        if "# noqa" in _raw_sg:
+                            _noqa = _re_exc.sub(r"\s+#\s*noqa\b.*$", "", _raw_sg).rstrip()
+                            if _noqa and _noqa != _raw_sg and _noqa not in at_target_exact:
+                                _nqnm = self._norm_cached(_noqa)
+                                if _nqnm is not None:
+                                    aux_cands.append((_noqa, _nqnm[0], "strip_trailing_noqa", 3, 4.75))
+                        if _raw_sg.startswith("from typing import ") and "# pragma:" not in _raw_sg:
+                            _prag = f"{_raw_sg}  # pragma: no cover"
+                            if _prag not in at_target_exact:
+                                _pnm = self._norm_cached(_prag)
+                                if _pnm is not None:
+                                    aux_cands.append((_prag, _pnm[0], "pragma_no_cover_import", 3, 4.7))
+                        if _raw_sg.endswith(",") and _raw_sg[:-1].isidentifier():
+                            _typing_syms = (
+                                "BinaryIO", "TextIO", "IO", "Any", "Optional", "Dict", "List",
+                                "Set", "Tuple", "Union", "Callable", "Sequence", "Iterable",
+                                "Mapping", "Literal", "Final", "Protocol", "TypeVar", "TYPE_CHECKING",
+                            )
+                            _src_words = _re_exc.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", source)
+                            _src_word_set = set(_src_words)
+                            _in_typing_block = False
+                            _block_start = max(0, _tl_sg - 15)
+                            for _k in range(max(0, _tl_sg - 15), _tl_sg):
+                                if "from typing import (" in all_lines[_k]:
+                                    _in_typing_block = True
+                                    _block_start = _k
+                            if _in_typing_block:
+                                _block_end = min(n_lines, _tl_sg + 15)
+                                for _k in range(_tl_sg, min(n_lines, _tl_sg + 15)):
+                                    if ")" in all_lines[_k]:
+                                        _block_end = _k + 1
+                                        break
+                                _block_text = "\n".join(all_lines[_block_start:_block_end])
+                                _already_imp = set(_re_exc.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", _block_text))
+                                _ts_hits = [(_src_words.count(_ts), _ts) for _ts in _typing_syms if _ts in _src_word_set and _ts not in _already_imp and f"{_ts}," not in at_target_exact and f"{_ts}," != _raw_sg]
+                                _ts_hits.sort(key=lambda x: (-x[0], x[1]))
+                                for _, _ts in _ts_hits[:3]:
+                                    _tc = f"{_ts},"
+                                    _tnm = self._norm_cached(_tc)
+                                    if _tnm is not None:
+                                        aux_cands.append((_tc, _tnm[0], "typing_import_member", 3, 4.75))
+                        for _kwv in _re_exc.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\s*=\s*([a-z_][a-z0-9_]*)\b", _raw_sg):
+                            if _kwv in live_vars and _kwv not in ("self", "cls", "True", "False", "None") and _raw_sg.startswith("raise "):
+                                _kg = f"if {_kwv} is not None:"
+                                if _kg not in at_target_exact:
+                                    _knm_g = self._norm_cached(_kg)
+                                    if _knm_g is not None:
+                                        aux_cands.append((_kg, _knm_g[0], "kwarg_none_guard", 2, 4.7))
+                # Same-class `self.<method>(<var>)` + `<var> is not None` guard completion
+                if _self_methods and live_vars:
+                    for _lv_m in live_vars[:5]:
+                        if _lv_m in ("self", "cls") or not _lv_m.isidentifier():
+                            continue
+                        for _sm_m in _self_methods[:12]:
+                            if _lv_m.lower() in _sm_m.lower():
+                                for _gc_s, _gc_sc in (
+                                    (f"if {_lv_m} is not None:", 2.55),
+                                    (f"{_lv_m} = self.{_sm_m}({_lv_m})", 2.45),
+                                ):
+                                    if _gc_s not in at_target_exact:
+                                        _gnm = self._norm_cached(_gc_s)
+                                        if _gnm is not None:
+                                            aux_cands.append((_gc_s, _gnm[0], "self_method_var_guard", 2, _gc_sc))
+                # Single-use temp inline near target lines (e.g. `x = a.read(); try: y = x.decode()` -> `y = a.read().decode()`)
+                for _tl_in in t_list[:4]:
+                    for _off_a in (-1, 0, 1):
+                        _idx_a = _tl_in + _off_a
+                        if not (1 <= _idx_a < n_lines):
+                            continue
+                        _l_prev = all_lines[_idx_a - 1].strip()
+                        if " = " not in _l_prev:
+                            continue
+                        _tmp_lhs, _tmp_rhs = [p.strip() for p in _l_prev.split(" = ", 1)]
+                        if not _tmp_lhs.isidentifier():
+                            continue
+                        for _off_b in (1, 2, 3):
+                            if _idx_a - 1 + _off_b >= n_lines:
+                                break
+                            _l_next = all_lines[_idx_a - 1 + _off_b].strip()
+                            if " = " in _l_next and f"{_tmp_lhs}." in _l_next:
+                                _nxt_lhs, _nxt_rhs = [p.strip() for p in _l_next.split(" = ", 1)]
+                                _inlined = f"{_nxt_lhs} = {_nxt_rhs.replace(_tmp_lhs + '.', _tmp_rhs + '.', 1)}"
+                                if _inlined not in at_target_exact and len(_inlined) <= 100:
+                                    _innm = self._norm_cached(_inlined)
+                                    if _innm is not None:
+                                        aux_cands.append((_inlined, _innm[0], "inline_single_use_temp", 2, 4.6))
+                                break
+                # Strip redundant quotes around f-string `{x!r}` and step repeated sibling-call numeric args
+                for _tl_f in t_list[:4]:
+                    for _off_f in (-2, -1, 0, 1, 2):
+                        _idx_f = _tl_f + _off_f
+                        if not (1 <= _idx_f <= n_lines):
+                            continue
+                        _raw_f = all_lines[_idx_f - 1].strip()
+                        if "!r}" in _raw_f:
+                            _unq = _re_exc.sub(r'["\'](\{[^}]+!r\})["\']', r"\1", _raw_f)
+                            if _unq != _raw_f:
+                                _cands_f = [_unq]
+                                if "f'" in _unq and '"' not in _unq:
+                                    _cands_f.append(_re_exc.sub(r"f'([^']*)'", r'f"\1"', _unq))
+                                for _cf in _cands_f:
+                                    if _cf not in at_target_exact:
+                                        _fnm = self._norm_cached(_cf)
+                                        if _fnm is not None:
+                                            aux_cands.append((_cf, _fnm[0], "fstring_repr_unquote", 3, 5.25))
+                        _m_calln = _re_exc.match(r"^(return\s+[A-Za-z_][A-Za-z0-9_]*\([^()]*,\s*)(\d+)(\s*\))$", _raw_f)
+                        if _m_calln:
+                            _nv = int(_m_calln.group(2))
+                            _steps = [_nv // 2] if (_nv >= 2 and _nv % 2 == 0) else []
+                            if _nv >= 1:
+                                _steps.extend([_nv * 2, _nv - 1, _nv + 1])
+                            for _sv in _steps:
+                                if _sv >= 0:
+                                    _sc = f"{_m_calln.group(1)}{_sv}{_m_calln.group(3)}"
+                                    if _sc not in at_target_exact:
+                                        _snm = self._norm_cached(_sc)
+                                        if _snm is not None:
+                                            aux_cands.append((_sc, _snm[0], "sibling_call_num_step", 2, 5.15))
+                if (_encl_fn_name == "__init__" or "__init__" in locals().get("_encl_fn_names_all", ())) and _encl_cls_bases:
+                    _sup = "super().__init__()"
+                    if _sup not in at_target_exact:
+                        _snm = self._norm_cached(_sup)
+                        if _snm is not None:
+                            aux_cands.append((_sup, _snm[0], "local_super_init", 2, 2.25))
+                if (_encl_fn_name in ("__eq__", "__ne__") or bool(locals().get("_encl_fn_names_all", set()) & {"__eq__", "__ne__"})) and "self" in live_vars:
+                    _oth2 = next((v for v in live_vars if v != "self" and v in ("other", "rhs", "obj", "item", "value")), None)
+                    if _oth2:
+                        for _is_s in (f"return {_oth2} is self", f"return {_oth2} is not self"):
+                            _inm = self._norm_cached(_is_s)
+                            if _inm is not None and _is_s not in at_target_exact:
+                                aux_cands.append((_is_s, _inm[0], "local_identity_duality", 3, 4.35))
+                if locals().get("_encl_cls_name"):
+                    _ecn = str(locals()["_encl_cls_name"])
+                    for _tl_c in t_list[:8]:
+                        if 1 <= _tl_c <= n_lines:
+                            _raw_c = all_lines[_tl_c - 1].strip()
+                            for _old_cls_ref in ("self.__class__.__dict__", "cls.__dict__"):
+                                if _old_cls_ref in _raw_c:
+                                    _crepl = _raw_c.replace(_old_cls_ref, f"{_ecn}.__dict__")
+                                    if _crepl not in at_target_exact:
+                                        _cnm_c = self._norm_cached(_crepl)
+                                        if _cnm_c is not None:
+                                            aux_cands.append((_crepl, _cnm_c[0], "class_dict_explicit_bind", 3, 4.35))
+                # History-template positional hole instantiation (`canonical/tools/history_template_repair_v1.py`)
+                if self._history_anchors:
+                    try:
+                        from canonical.tools.history_template_repair_v1 import (
+                            instantiate as _htr_inst,
+                            shape_and_holes as _htr_shape_q,
+                        )
+                        for _tl_h in t_list[:8]:
+                            for _off_h in (-1, 0):
+                                _idx_h = _tl_h + _off_h
+                                if not (1 <= _idx_h <= n_lines):
+                                    continue
+                                _raw_h = all_lines[_idx_h - 1].strip()
+                                if not _raw_h:
+                                    continue
+                                _sh_q, _holes_q = _htr_shape_q(_raw_h)
+                                for _ht_tmpl in self._history_anchors.get(_sh_q, ())[:6]:
+                                    _inst_h = _htr_inst(_ht_tmpl, _holes_q)
+                                    if _inst_h:
+                                        _ih = _inst_h.strip()
+                                        if _ih and _ih not in at_target_exact:
+                                            _hnm = self._norm_cached(_ih)
+                                            if _hnm is not None:
+                                                aux_cands.append((_ih, _hnm[0], "history_anchor_holes", 3, 2.5))
+                    except Exception:
+                        pass
+                # Kelp / egglog near-miss AST inversions + case-norm + sibling isinstance conjunctions (zero templates)
+                _kelp_op_flip = (
+                    (ast.Is, ast.IsNot), (ast.IsNot, ast.Is),
+                    (ast.Eq, ast.NotEq), (ast.NotEq, ast.Eq),
+                    (ast.In, ast.NotIn), (ast.NotIn, ast.In),
+                    (ast.Lt, ast.LtE), (ast.LtE, ast.Lt),
+                    (ast.Gt, ast.GtE), (ast.GtE, ast.Gt),
+                )
+                _local_isinstance_types: list[str] = []
+                for _lctx_nd in local_ctx_lines:
+                    try:
+                        _lct = ast.parse(_lctx_nd.strip() + ("\n    pass" if _lctx_nd.strip().endswith(":") else ""))
+                        for _sub_lt in ast.walk(_lct):
+                            if (
+                                isinstance(_sub_lt, ast.Call)
+                                and isinstance(_sub_lt.func, ast.Name)
+                                and _sub_lt.func.id == "isinstance"
+                                and len(_sub_lt.args) == 2
+                                and isinstance(_sub_lt.args[1], ast.Name)
+                                and _sub_lt.args[1].id not in _local_isinstance_types
+                            ):
+                                _local_isinstance_types.append(_sub_lt.args[1].id)
+                    except SyntaxError:
+                        pass
+                for _tl_k in t_list[:8]:
+                    for _off_k in (-1, 0, 1):
+                        _idx_k = _tl_k + _off_k
+                        if not (1 <= _idx_k <= n_lines):
+                            continue
+                        _raw_k = all_lines[_idx_k - 1].strip()
+                        if not _raw_k or len(_raw_k) > 120:
+                            continue
+                        _p_k = None
+                        for _wrap_k in (_raw_k, f"{_raw_k}\n    pass" if _raw_k.endswith(":") else ""):
+                            if not _wrap_k:
+                                continue
+                            try:
+                                _m_k = ast.parse(_wrap_k)
+                                if _m_k.body:
+                                    _p_k = _m_k.body[0]
+                                    break
+                            except SyntaxError:
+                                continue
+                        if _p_k is None:
+                            continue
+                        for _src_op, _dst_op in _kelp_op_flip:
+                            for _sub_k in ast.walk(_p_k):
+                                if isinstance(_sub_k, ast.Compare) and any(isinstance(_op_k, _src_op) for _op_k in _sub_k.ops):
+                                    _saved_ops = list(_sub_k.ops)
+                                    _sub_k.ops = [_dst_op() if isinstance(_op_k, _src_op) else _op_k for _op_k in _saved_ops]
+                                    try:
+                                        _flipped = ast.unparse(_p_k).splitlines()[0].strip()
+                                    except Exception:
+                                        _flipped = ""
+                                    _sub_k.ops = _saved_ops
+                                    if _flipped and _flipped != _raw_k and _flipped not in at_target_exact:
+                                        _knm = self._norm_cached(_flipped)
+                                        if _knm is not None:
+                                            aux_cands.append((_flipped, _knm[0], "kelp_near_miss_flip", 3, 2.55 if _off_k == 0 else 2.05))
+                                    break
+                        # AST string-literal case normalization (`if x != "UTF-8":` -> `if x.lower() != "utf-8":`)
+                        if isinstance(_p_k, ast.If) and isinstance(_p_k.test, ast.Compare) and len(_p_k.test.comparators) == 1:
+                            _cmp_s = _p_k.test
+                            _rhs_s = _cmp_s.comparators[0]
+                            if (
+                                isinstance(_cmp_s.left, ast.Name)
+                                and isinstance(_cmp_s.ops[0], (ast.Eq, ast.NotEq))
+                                and isinstance(_rhs_s, ast.Constant)
+                                and isinstance(_rhs_s.value, str)
+                                and any(_ch.isalpha() for _ch in _rhs_s.value)
+                            ):
+                                _op_str = "==" if isinstance(_cmp_s.ops[0], ast.Eq) else "!="
+                                _q_lit = f'"{_rhs_s.value.lower()}"' if ('"' in _raw_k and '"' not in _rhs_s.value) else repr(_rhs_s.value.lower())
+                                _cnorm = f"if {_cmp_s.left.id}.lower() {_op_str} {_q_lit}:"
+                                if _cnorm not in at_target_exact:
+                                    _cnm_s = self._norm_cached(_cnorm)
+                                    if _cnm_s is not None:
+                                        aux_cands.append((_cnorm, _cnm_s[0], "ast_str_case_norm", 3, 4.35))
+                        # Sibling type-guard conjunction (`if isinstance(lhs, T1) ...:` -> `... and isinstance(rhs, T2):`)
+                        if _raw_k.startswith(("if ", "elif ")) and "isinstance(" in _raw_k and len(_local_isinstance_types) >= 2:
+                            _cand_vars = [v for v in live_vars[:5] if v not in ("self", "cls") and v not in _raw_k.split("isinstance(", 1)[1].split(",", 1)[0]]
+                            for _cv in _cand_vars[:2]:
+                                for _ct in _local_isinstance_types[:3]:
+                                    _c_conj = _raw_k[:-1].rstrip() + f" and isinstance({_cv}, {_ct}):"
+                                    if _c_conj not in at_target_exact:
+                                        _cjnm = self._norm_cached(_c_conj)
+                                        if _cjnm is not None:
+                                            aux_cands.append((_c_conj, _cjnm[0], "ast_isinstance_conj", 2, 2.35))
+                # Local variable conditional guard (strictly inside a function body for genuine local vars!)
+                _none_assigned = {
+                    _m_na.group(1)
+                    for _lna in local_ctx_lines
+                    for _m_na in [_re_exc.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*None\s*$", _lna)]
+                    if _m_na
+                }
+                if _encl_fn_name:
+                    for _lv_i, _lv in enumerate(live_vars[:4]):
+                        if _lv in ("self", "cls", "args", "kwargs") or _lv not in _encl_fn_locals:
+                            continue
+                        _is_primary = _lv_i == 0
+                        _has_none_hint = _lv in _none_assigned
+                        for _g_cand, _g_sc in (
+                            (f"if {_lv} is not None:", 2.15 if _has_none_hint else (1.55 if _is_primary else 1.15)),
+                            (f"if {_lv} is None:", 1.85 if _has_none_hint else (1.25 if _is_primary else 1.05)),
+                            (f"if {_lv}:", 1.15),
+                            (f"{_lv} = {_lv}[0]", 1.1),
+                        ):
+                            if _g_cand not in at_target_exact:
+                                _gnm = self._norm_cached(_g_cand)
+                                if _gnm is not None:
+                                    aux_cands.append((_g_cand, _gnm[0], "local_var_guard_norm", 2, _g_sc))
+                        for _sfn in _single_arg_fns[:2]:
+                            _fcand = f"{_lv} = {_sfn}({_lv})"
+                            if _fcand not in at_target_exact:
+                                _fnm = self._norm_cached(_fcand)
+                                if _fnm is not None:
+                                    aux_cands.append((_fcand, _fnm[0], "local_1arg_norm_call", 2, 1.35))
+                    for _lctx in local_ctx_lines:
+                        _m_rd = _re_exc.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_]*\.read\(\))\s*$", _lctx)
+                        if _m_rd:
+                            _dc_cand = f"{_m_rd.group(1)} = {_m_rd.group(2)}.decode()"
+                            if _dc_cand not in at_target_exact:
+                                _dnm = self._norm_cached(_dc_cand)
+                                if _dnm is not None:
+                                    aux_cands.append((_dc_cand, _dnm[0], "local_bytes_decode", 3, 2.25))
+        except Exception:
+            pass
 
         # 4d. Lazy fallback for `angelic_oe_synthesizer_v1` (avoids 13,490 dead ast.parse calls on hot path!)
         aoe_patches: List[Tuple[str, int, str]] = []
@@ -2751,7 +3505,38 @@ class UnifiedAddSynthesizer:
                                 aux_cands.append((ps, nm[0], origin, 2, 1.0))
                                 break
 
-        # Phase AW1: live site-widening candidates (`is_the_fix_a_widening_of_the_site_v1`)
+        # 4e. Dynamic failing-test guard probe (`real_fix_guard_probe_v1`) when test_source is supplied
+        if test_source:
+            try:
+                from canonical.tools import real_fix_guard_probe_v1 as _rfgp
+                _req_t = _rfgp.requirement(test_source, test_name or "")
+                _fn_probe = ""
+                if _req_t and _req_t.get("call"):
+                    _fn_probe = str(_req_t["call"]).split(".")[-1]
+                elif live_vars:
+                    _fn_probe = str(live_vars[0])
+                _exc_probe = str((_req_t or {}).get("exc") or (exc_msg.split(":")[0] if exc_msg else "ValueError"))
+                if _fn_probe:
+                    _lit_cands = _rfgp.literal_candidates(source, _fn_probe, _exc_probe, _req_t)
+                    for _lc in (_lit_cands or ())[:6]:
+                        _gline = f"if {_lc}: raise {_exc_probe}()"
+                        if _gline not in at_target_exact:
+                            _lnm = self._norm_cached(_gline)
+                            if _lnm is not None:
+                                aux_cands.append((_gline, _lnm[0], "real_fix_guard_probe", 2, 1.35))
+            except Exception:
+                pass
+
+        # Phase AW1: live site-widening candidates (`is_the_fix_a_widening_of_the_site_v1`) + guard_sites
+        for _gs in gsites[:4]:
+            _gtxt = str(_gs)
+            if _gtxt.startswith("guard:") and _gtxt.endswith("_is_None"):
+                _lv = _gtxt[6:-8]
+                for _gstmt in (f"if {_lv} is None: return None", f"if not {_lv}: return None"):
+                    if _gstmt not in at_target_exact:
+                        _gnm = self._norm_cached(_gstmt)
+                        if _gnm is not None:
+                            aux_cands.append((_gstmt, _gnm[0], "guard_site_none", 2, 1.02))
         if t_list:
             try:
                 for _wd in propose_site_widenings(source, t_list[:2], top_k=3):
@@ -2768,22 +3553,31 @@ class UnifiedAddSynthesizer:
         ctx_bytes = (slice_ctx or source[:1024])[:2048].encode("utf-8", errors="ignore")
         used_c99 = False
 
-        def _rank_channel(pool: List[Tuple[str, str, str, int, float]], cap: int) -> List[Tuple[float, str, str, str, int]]:
+        # Detect if target line is indented inside a def/class body so top-level `import` lines don't crowd it
+        _in_indented_body = False
+        if t_list:
+            _tl0 = max(1, min(n_lines, t_list[0]))
+            if _tl0 <= len(all_lines) and all_lines[_tl0 - 1].startswith(("    ", "\t")):
+                _in_indented_body = True
+
+        def _rank_channel(pool: List[Tuple[str, str, str, int, float]], cap: int, *, downrank_imports: bool = False) -> List[Tuple[float, str, str, str, int]]:
             nonlocal used_c99
             out_r: List[Tuple[float, str, str, str, int]] = []
             for stmt, dk, origin, freq, sc in pool[:cap]:
                 lr = self._lz78.score_tokens(ctx_bytes, stmt.encode("utf-8", errors="ignore"))
                 used_c99 = used_c99 or lr["used_c99"]
                 # Normalized channel score fused with C99 LZ78 bits-per-symbol
-                mdl = lr["bits_per_symbol"] - 1.35 * sc
+                imp_pen = 1.15 if (downrank_imports and _in_indented_body and stmt.startswith(("import ", "from "))) else 0.0
+                mdl = lr["bits_per_symbol"] - 1.35 * sc + imp_pen
                 out_r.append((mdl, stmt, dk, origin, freq))
             out_r.sort(key=lambda x: (x[0], x[1]))
             return out_r
 
-        r_sf = _rank_channel(sf_cands, max(top_k, 24))
-        r_sfa = _rank_channel(sf_alpha_cands, max(top_k, 20))
-        r_df = _rank_channel(diff_cands, max(top_k, 24))
-        r_ax = _rank_channel(aux_cands, max(10, top_k // 2))
+        r_sf = _rank_channel(sf_cands, max(top_k, 24), downrank_imports=True)
+        r_sfa = _rank_channel(sf_alpha_cands, max(top_k, 20), downrank_imports=True)
+        r_df = _rank_channel(diff_cands, max(top_k, 24), downrank_imports=True)
+        aux_cands.sort(key=lambda x: (-x[4], x[0]))
+        r_ax = _rank_channel(aux_cands, len(aux_cands), downrank_imports=True)
 
         chosen: List[Tuple[float, str, str, str, int]] = []
         picked_stmt: set[str] = set()
@@ -2794,35 +3588,56 @@ class UnifiedAddSynthesizer:
             quota: int,
             unique_alpha: bool,
             max_per_alpha: int = 999,
+            max_per_origin: int = 999,
         ) -> None:
             got = 0
             cap_a = 1 if unique_alpha else max_per_alpha
+            picked_origin: Dict[str, int] = {}
             for row in rows_in:
                 if got >= quota or len(chosen) >= top_k:
                     break
                 if row[1] in picked_stmt:
                     continue
-                if picked_alpha.get(row[2], 0) >= cap_a:
+                _exempt_alpha = row[3] in (
+                    "repo_import_member",
+                    "repo_top_import",
+                    "repo_import_completion",
+                    "safe_startswith_guard",
+                    "assert_isinstance_guard",
+                    "inline_single_use_temp",
+                    "fstring_repr_unquote",
+                    "sibling_call_num_step",
+                    "kelp_near_miss_flip",
+                    "ast_str_case_norm",
+                    "strip_trailing_noqa",
+                    "pragma_no_cover_import",
+                    "typing_import_member",
+                    "kwarg_none_guard",
+                )
+                if not _exempt_alpha and picked_alpha.get(row[2], 0) >= cap_a:
+                    continue
+                if picked_origin.get(row[3], 0) >= max_per_origin:
                     continue
                 picked_stmt.add(row[1])
                 picked_alpha[row[2]] = picked_alpha.get(row[2], 0) + 1
+                picked_origin[row[3]] = picked_origin.get(row[3], 0) + 1
                 chosen.append(row)
                 got += 1
 
         if use_jit_file_donors and (r_sf or r_sfa):
-            # Phase AW1 4-way stratified minimax portfolio (diversity cap max_per_alpha=2 on exact channel!):
-            #   - 40% exact same-file verbatim siblings (local proximity + Blue-Pencil neighbor context)
-            #   - 25% distinct Bayesian same-file Blue-Pencil alpha siblings (recovers OOD/unseen shapes!)
-            #   - 25% cross-commit diff MDL donors (diverse alpha shapes, preferring local sibling realization)
-            #   - 10% full-repo source AST donors + lazy angelic OE / RTA / site widenings
-            q_sf = max(1, (top_k * 8) // 20)
-            q_sfa = max(1, (top_k * 5) // 20)
-            q_df = max(1, (top_k * 5) // 20)
+            # Phase AW1/Omega-6 4-way stratified minimax portfolio (diversity cap max_per_alpha=2 on exact channel!):
+            #   - 25% exact same-file verbatim siblings (local proximity + Blue-Pencil neighbor context)
+            #   - 15% distinct Bayesian same-file Blue-Pencil alpha siblings (recovers OOD/unseen shapes!)
+            #   - 30% cross-commit diff MDL donors (diverse alpha shapes, preferring local sibling realization)
+            #   - 30% context-ranked full-repo source AST donors + lazy AOE / RTA / site widenings / local invariants
+            q_sf = max(1, (top_k * 5) // 20)
+            q_sfa = max(1, (top_k * 3) // 20)
+            q_df = max(1, (top_k * 6) // 20)
             q_ax = max(1, top_k - q_sf - q_sfa - q_df)
             _take(r_sf, q_sf, unique_alpha=False, max_per_alpha=2)
             _take(r_sfa, q_sfa, unique_alpha=True)
             _take(r_df, q_df, unique_alpha=True)
-            _take(r_ax, q_ax, unique_alpha=True)
+            _take(r_ax, q_ax, unique_alpha=True, max_per_origin=max(4, q_ax - 1))
         else:
             _take(r_df, top_k, unique_alpha=True)
             _take(r_ax, top_k - len(chosen), unique_alpha=True)
@@ -4943,15 +5758,22 @@ def _az_pair_deleted_added_lines(
 
 
 def _az_minimal_span_edit(before: str, after: str) -> Tuple[str, str]:
-    """Phase AZ1: Longest common prefix/suffix stripping to extract the minimal `(old_span, new_span)` edit."""
+    """Phase AZ1: Longest common prefix/suffix stripping aligned to alphanumeric token boundaries."""
     nb = len(before)
     na = len(after)
     i = 0
     while i < nb and i < na and before[i] == after[i]:
         i += 1
+    while i > 0 and i < nb and i < na and (before[i - 1].isalnum() and (before[i].isalnum() or after[i].isalnum())):
+        i -= 1
     j = 0
     while j < nb - i and j < na - i and before[nb - 1 - j] == after[na - 1 - j]:
         j += 1
+    while j > 0 and (nb - j) < nb and (na - j) < na and (
+        (before[nb - 1 - j].isalnum() or after[na - 1 - j].isalnum())
+        and (before[nb - j].isalnum() or after[na - j].isalnum())
+    ):
+        j -= 1
     return (before[i : nb - j], after[i : na - j])
 
 
@@ -4970,10 +5792,158 @@ class BipartiteGetafixEditBank:
         self.max_new_len = int(max_new_len)
         self.global_counts: Dict[Tuple[str, str], int] = {}
         self.repo_counts: Dict[str, Dict[Tuple[str, str], int]] = {}
+        self.abstract_counts: Dict[Tuple[str, str], int] = {}
+        self.ast_motif_counts: Dict[Tuple[str, str], int] = {}
+        self.ast_motif_repos: Dict[str, Dict[Tuple[str, str], int]] = {}
+        self.ast_skel_counts: Dict[Tuple[str, str], int] = {}
         self.pairs_observed: int = 0
 
+    @staticmethod
+    def _parse_line_stmt(line: str) -> Optional[Any]:
+        import ast as _ast
+        s = line.strip()
+        if not s:
+            return None
+        for cand in (s, f"{s}\n    pass" if s.endswith(":") else ""):
+            if not cand:
+                continue
+            try:
+                mod = _ast.parse(cand)
+                if mod.body:
+                    return mod.body[0]
+            except SyntaxError:
+                continue
+        return None
+
+    @classmethod
+    def _extract_ast_subexpr_motifs(cls, before: str, after: str) -> List[Tuple[str, str]]:
+        """EggMind proof-derived AST subtree & skeleton motif extractor (zero hardcoded templates)."""
+        import ast as _ast
+        nb = cls._parse_line_stmt(before)
+        na = cls._parse_line_stmt(after)
+        if nb is None or na is None:
+            return []
+        motifs: List[Tuple[str, str]] = []
+        _TARGET_TYPES = (
+            _ast.Call, _ast.Attribute, _ast.Compare, _ast.BinOp,
+            _ast.BoolOp, _ast.Subscript, _ast.Return, _ast.Assign,
+        )
+
+        def _walk_pair(x: Any, y: Any, depth: int = 0) -> None:
+            if depth > 6 or len(motifs) >= 8:
+                return
+            if type(x) is type(y) and isinstance(x, _TARGET_TYPES):
+                try:
+                    sx = _ast.unparse(x).strip()
+                    sy = _ast.unparse(y).strip()
+                except Exception:
+                    return
+                if sx != sy and 3 <= len(sx) <= 64 and len(sy) <= 84:
+                    if (sx, sy) not in motifs:
+                        motifs.append((sx, sy))
+            if type(x) is type(y):
+                for fn in getattr(x, "_fields", ()):
+                    vx = getattr(x, fn, None)
+                    vy = getattr(y, fn, None)
+                    if isinstance(vx, _ast.AST) and isinstance(vy, _ast.AST):
+                        _walk_pair(vx, vy, depth + 1)
+                    elif isinstance(vx, list) and isinstance(vy, list) and len(vx) == len(vy):
+                        for ix, iy in zip(vx[:4], vy[:4]):
+                            if isinstance(ix, _ast.AST) and isinstance(iy, _ast.AST):
+                                _walk_pair(ix, iy, depth + 1)
+
+        _walk_pair(nb, na, 0)
+        return motifs
+
+    @staticmethod
+    def _ident_tokens(s: str) -> List[str]:
+        out: List[str] = []
+        i, n = 0, len(s)
+        _kw = {"if", "else", "elif", "return", "for", "in", "is", "not", "and", "or", "None", "True", "False", "def", "class", "self", "cls", "try", "except", "raise", "with", "as", "import", "from"}
+        while i < n:
+            if s[i].isalpha() or s[i] == "_":
+                j = i + 1
+                while j < n and (s[j].isalnum() or s[j] == "_"):
+                    j += 1
+                tok = s[i:j]
+                if tok not in _kw and tok not in out:
+                    out.append(tok)
+                i = j
+            else:
+                i += 1
+        return out
+
+    @staticmethod
+    def _is_ident_char(ch: str) -> bool:
+        return ch.isalnum()
+
+    @classmethod
+    def _boundary_safe_replace(cls, text: str, old: str, new: str, *, max_count: int = 1) -> Optional[str]:
+        """Replace `old` -> `new` only at identifier/numeric word boundaries (zero `re.*`)."""
+        if not old or old == new:
+            return None
+        need_left = cls._is_ident_char(old[0])
+        need_right = cls._is_ident_char(old[-1])
+        out: List[str] = []
+        pos = 0
+        n = len(text)
+        m = len(old)
+        replaced = 0
+        while pos <= n - m:
+            idx = text.find(old, pos)
+            if idx < 0:
+                break
+            left_ok = (not need_left) or idx == 0 or not cls._is_ident_char(text[idx - 1])
+            right_ok = (not need_right) or (idx + m >= n) or not cls._is_ident_char(text[idx + m])
+            if left_ok and right_ok:
+                out.append(text[pos:idx])
+                out.append(new)
+                pos = idx + m
+                replaced += 1
+                if max_count > 0 and replaced >= max_count:
+                    break
+            else:
+                out.append(text[pos : idx + 1])
+                pos = idx + 1
+        if replaced == 0:
+            return None
+        out.append(text[pos:])
+        return "".join(out)
+
+    @classmethod
+    def _anti_unify_ident_rule(cls, before: str, after: str) -> Optional[Tuple[str, str]]:
+        b_toks = cls._ident_tokens(before)
+        a_toks = cls._ident_tokens(after)
+        shared = [t for t in b_toks if t in a_toks][:3]
+        if not shared:
+            return None
+        b_abs, a_abs = before, after
+        for idx, tok in enumerate(shared):
+            ph = f"\x00V{idx}\x00"
+            nb = cls._boundary_safe_replace(b_abs, tok, ph, max_count=0)
+            na = cls._boundary_safe_replace(a_abs, tok, ph, max_count=0)
+            if nb is not None and na is not None:
+                b_abs, a_abs = nb, na
+        if b_abs != a_abs and len(b_abs) <= 96 and len(a_abs) <= 128:
+            return (b_abs, a_abs)
+        return None
+
     def observe_pair(self, before: str, after: str, *, repo: str = "") -> Optional[Tuple[str, str]]:
-        os_, ns_ = _az_minimal_span_edit(before.strip(), after.strip())
+        b_s, a_s = before.strip(), after.strip()
+        abs_rule = self._anti_unify_ident_rule(b_s, a_s)
+        if abs_rule is not None:
+            self.abstract_counts[abs_rule] = self.abstract_counts.get(abs_rule, 0) + 1
+        # EggMind AST subtree & skeleton motif cache (zero hardcoded templates)
+        for mx, my in self._extract_ast_subexpr_motifs(b_s, a_s):
+            mkey = (mx, my)
+            self.ast_motif_counts[mkey] = self.ast_motif_counts.get(mkey, 0) + 1
+            if repo:
+                arm = self.ast_motif_repos.setdefault(repo, {})
+                arm[mkey] = arm.get(mkey, 0) + 1
+            abs_m = self._anti_unify_ident_rule(mx, my)
+            if abs_m is not None:
+                self.ast_skel_counts[abs_m] = self.ast_skel_counts.get(abs_m, 0) + 1
+        os_, ns_ = _az_minimal_span_edit(b_s, a_s)
         if self.min_old_len <= len(os_) <= self.max_old_len and len(ns_) <= self.max_new_len and os_ != ns_:
             key = (os_, ns_)
             self.global_counts[key] = self.global_counts.get(key, 0) + 1
@@ -5001,9 +5971,12 @@ class BipartiteGetafixEditBank:
         validator: Optional[Callable[[str], bool]] = None,
         allow_singleton: bool = False,
     ) -> List[Dict[str, Any]]:
-        if top_k <= 0 or not self.global_counts or not pre_lines:
+        if top_k <= 0 or (
+            not self.global_counts and not self.abstract_counts and not self.ast_motif_counts and not self.ast_skel_counts
+        ) or not pre_lines:
             return []
         r_map = self.repo_counts.get(repo, {}) if repo else {}
+        am_rmap = self.ast_motif_repos.get(repo, {}) if repo else {}
         scored: List[Tuple[float, str, Tuple[str, str], int, int]] = []
         for raw_ln in pre_lines[:12]:
             d = raw_ln.strip()
@@ -5022,19 +5995,200 @@ class BipartiteGetafixEditBank:
                     if not allow_singleton and rc == 0 and gcnt < 2:
                         continue
                     sc = rc * 5.0 + gcnt * 1.5 + min(12, len(os_)) * 0.4
-                cand = d.replace(os_, ns_, 1).strip()
+                cand = self._boundary_safe_replace(d, os_, ns_, max_count=1)
+                if cand is None:
+                    continue
+                cand = cand.strip()
                 if not cand or cand == d:
                     continue
                 if validator is not None and not validator(cand):
                     continue
                 scored.append((-sc, cand, (os_, ns_), rc, gcnt))
+            # EggMind AST subtree motif rewrites (same-repo singletons or global >=2)
+            for (mx, my), mcnt in self.ast_motif_counts.items():
+                if mx not in d:
+                    continue
+                mrc = am_rmap.get((mx, my), 0)
+                if cross_repo_only:
+                    cc = mcnt - mrc
+                    if cc < 1:
+                        continue
+                    msc = cc * 2.2 + min(16, len(mx)) * 0.35
+                else:
+                    if not allow_singleton and mrc == 0 and mcnt < 2:
+                        continue
+                    msc = mrc * 5.2 + mcnt * 1.8 + min(16, len(mx)) * 0.35
+                cand = self._boundary_safe_replace(d, mx, my, max_count=1)
+                if cand is not None:
+                    cand = cand.strip()
+                if cand and cand != d and (validator is None or validator(cand)):
+                    scored.append((-msc, cand, (mx, my), mrc, mcnt))
+            # Anti-unified abstract pattern + AST-skeleton instantiation from local identifiers (1- and 2-variable!)
+            _abs_bank = list(self.abstract_counts.items()) + list(self.ast_skel_counts.items())
+            if _abs_bank:
+                d_ids = self._ident_tokens(d)
+                for (b_abs, a_abs), acnt in _abs_bank:
+                    if acnt < 2 and not allow_singleton:
+                        continue
+                    has_v0 = "\x00V0\x00" in b_abs
+                    has_v1 = "\x00V1\x00" in b_abs
+                    has_v2 = "\x00V2\x00" in b_abs
+                    if has_v0 and not has_v1 and d_ids:
+                        for tok in d_ids[:5]:
+                            cand_d = b_abs.replace("\x00V0\x00", tok)
+                            if cand_d == d or (len(cand_d) >= 6 and cand_d in d):
+                                cand_a = a_abs.replace("\x00V0\x00", tok)
+                                cand = (cand_a if cand_d == d else d.replace(cand_d, cand_a, 1)).strip()
+                                if cand and cand != d and (validator is None or validator(cand)):
+                                    scored.append((-(acnt * 1.8 + 1.0), cand, (b_abs, a_abs), 0, acnt))
+                    elif has_v0 and has_v1 and not has_v2 and len(d_ids) >= 2:
+                        for t0 in d_ids[:4]:
+                            for t1 in d_ids[:4]:
+                                if t0 == t1:
+                                    continue
+                                cand_d = b_abs.replace("\x00V0\x00", t0).replace("\x00V1\x00", t1)
+                                if cand_d == d or (len(cand_d) >= 8 and cand_d in d):
+                                    cand_a = a_abs.replace("\x00V0\x00", t0).replace("\x00V1\x00", t1)
+                                    cand = (cand_a if cand_d == d else d.replace(cand_d, cand_a, 1)).strip()
+                                    if cand and cand != d and (validator is None or validator(cand)):
+                                        scored.append((-(acnt * 2.0 + 1.2), cand, (b_abs, a_abs), 0, acnt))
+            # Phase Omega-10: Generalized AST structural transforms (import de-aliasing, list element ablation, stdlib/typing migration, exception chaining, f-string)
+            _nd_d = self._parse_line_stmt(d)
+            _d_for_ast = d
+            if _nd_d is None:
+                import re as _re_g
+                _d_nc = _re_g.sub(r"\s+#.*$", "", d).rstrip()
+                if _d_nc.endswith(","):
+                    _d_for_ast = _d_nc[:-1].rstrip()
+                    _nd_d = self._parse_line_stmt(_d_for_ast)
+            if d.startswith("except ") and d.endswith(":"):
+                import ast as _ast_ex
+                try:
+                    _tr_ex = _ast_ex.parse(f"try:\n    pass\n{d}\n    pass")
+                    _eh = _tr_ex.body[0].handlers[0]
+                    if _eh.type is not None and _eh.name is None:
+                        _ex_t = _ast_ex.unparse(_eh.type)
+                        for _aname in ("e", "exc"):
+                            _c_ex = f"except {_ex_t} as {_aname}:"
+                            if _c_ex != d and (validator is None or validator(_c_ex)):
+                                scored.append((-4.6, _c_ex, ("except_bind_as", _aname), 1, 2))
+                except Exception:
+                    pass
+            if _nd_d is not None:
+                import ast as _ast_g
+                if isinstance(_nd_d, _ast_g.Raise) and _nd_d.exc is not None and _nd_d.cause is None:
+                    _rex = _ast_g.get_source_segment(_d_for_ast, _nd_d.exc) or _ast_g.unparse(_nd_d.exc)
+                    for _cname in ("e", "exc"):
+                        _c_rf = f"raise {_rex} from {_cname}"
+                        if _c_rf != d and (validator is None or validator(_c_rf)):
+                            scored.append((-4.6, _c_rf, ("raise_from", _cname), 1, 2))
+                for _sub_c in _ast_g.walk(_nd_d):
+                    if (
+                        isinstance(_sub_c, _ast_g.Call)
+                        and isinstance(_sub_c.func, _ast_g.Attribute)
+                        and _sub_c.func.attr == "format"
+                        and isinstance(_sub_c.func.value, _ast_g.Constant)
+                        and isinstance(_sub_c.func.value.value, str)
+                        and _sub_c.args
+                        and not _sub_c.keywords
+                    ):
+                        import re as _re_fmt
+                        _tmpl_s = _sub_c.func.value.value
+                        _phs = list(_re_fmt.finditer(r"\{(?:([0-9]*)(![rsa])?(?::([^}]*))?)?\}", _tmpl_s))
+                        if len(_phs) == len(_sub_c.args):
+                            _parts: list[str] = []
+                            _pos_f = 0
+                            _ok_f = True
+                            for _pi_f, _pm_f in enumerate(_phs):
+                                _parts.append(_tmpl_s[_pos_f : _pm_f.start()])
+                                _aidx = int(_pm_f.group(1)) if _pm_f.group(1) else _pi_f
+                                if _aidx >= len(_sub_c.args):
+                                    _ok_f = False
+                                    break
+                                _a_txt = _ast_g.get_source_segment(_d_for_ast, _sub_c.args[_aidx]) or _ast_g.unparse(_sub_c.args[_aidx])
+                                _conv = _pm_f.group(2) or ""
+                                _spec = f":{_pm_f.group(3)}" if _pm_f.group(3) else ""
+                                _parts.append("{" + _a_txt + _conv + _spec + "}")
+                                _pos_f = _pm_f.end()
+                            if _ok_f:
+                                _parts.append(_tmpl_s[_pos_f:])
+                                _body_f = "".join(_parts)
+                                _q_f = "'" if ('"' in _body_f and "'" not in _body_f) else '"'
+                                _esc_f = _body_f.replace(_q_f, f"\\{_q_f}")
+                                _fstr_txt = f"f{_q_f}{_esc_f}{_q_f}"
+                                _orig_call = _ast_g.get_source_segment(_d_for_ast, _sub_c) or ""
+                                if _orig_call and _orig_call in d:
+                                    _c_fstr = d.replace(_orig_call, _fstr_txt, 1).strip()
+                                    if _c_fstr != d and (validator is None or validator(_c_fstr)):
+                                        scored.append((-5.6, _c_fstr, ("format_to_fstring", _fstr_txt), 1, 2))
+                if isinstance(_nd_d, _ast_g.ImportFrom) and _nd_d.module is not None:
+                    _lvl = "." * int(getattr(_nd_d, "level", 0) or 0)
+                    _mod_s = _lvl + str(_nd_d.module or "")
+                    for _al in _nd_d.names:
+                        if _al.asname and _al.asname != _al.name:
+                            _c_de = f"from {_mod_s} import {_al.asname}"
+                            if _c_de != d and (validator is None or validator(_c_de)):
+                                scored.append((-4.2, _c_de, ("import_dealias", _c_de), 1, 2))
+                        elif not _al.asname and _al.name != "*":
+                            _c_re = f"from {_mod_s} import {_al.name} as {_al.name}"
+                            if _c_re != d and (validator is None or validator(_c_re)):
+                                scored.append((-3.6, _c_re, ("import_reexport", _c_re), 1, 2))
+                for _sub_n in _ast_g.walk(_nd_d):
+                    if isinstance(_sub_n, _ast_g.List) and len(_sub_n.elts) >= 2:
+                        _orig_l = _ast_g.get_source_segment(_d_for_ast, _sub_n) or _ast_g.unparse(_sub_n)
+                        _elt_txts = [(_ast_g.get_source_segment(_d_for_ast, e) or _ast_g.unparse(e)) for e in _sub_n.elts]
+                        for _drop_i in range(len(_elt_txts)):
+                            _kept_e = [_et for _ei, _et in enumerate(_elt_txts) if _ei != _drop_i]
+                            _new_l = "[" + ", ".join(_kept_e) + "]"
+                            _c_ab = d.replace(_orig_l, _new_l, 1).strip()
+                            if _c_ab != d and (validator is None or validator(_c_ab)):
+                                scored.append((-5.5, _c_ab, ("list_prune", _new_l), 1, 2))
+                for _te_sym in ("Protocol", "ParamSpec", "TypeAlias", "TypedDict", "Self", "Concatenate", "TypeGuard", "TypeVar"):
+                    if f"t.{_te_sym}" in d:
+                        _c_te = d.replace(f"t.{_te_sym}", f"te.{_te_sym}")
+                        if _c_te != d and (validator is None or validator(_c_te)):
+                            scored.append((-4.5, _c_te, ("typing_to_te", _te_sym), 1, 2))
+                if "distutils.util." in d:
+                    _c_sys = d.replace("distutils.util.", "sysconfig.")
+                    if _c_sys != d and (validator is None or validator(_c_sys)):
+                        scored.append((-6.2, _c_sys, ("distutils_to_sysconfig", _c_sys), 1, 2))
+                if d.strip() == "import distutils.util":
+                    _c_sys_imp = "import sysconfig"
+                    if validator is None or validator(_c_sys_imp):
+                        scored.append((-6.2, _c_sys_imp, ("distutils_to_sysconfig_imp", _c_sys_imp), 1, 2))
+                if "__version__" in d and ("=" in d):
+                    import re as _re_ver
+                    _mv = _re_ver.search(r'(["\'])(\d+(?:\.\d+)*)(a|b|rc|\.dev)(\d*)\1', d)
+                    if _mv:
+                        _q, _base_v, _tag_v, _num_s = _mv.group(1), _mv.group(2), _mv.group(3), _mv.group(4)
+                        if _tag_v == ".dev" and not _num_s:
+                            _cands_v = [f"{_q}{_base_v}a1{_q}", f"{_q}{_base_v}.dev0{_q}"]
+                        else:
+                            _num_v = int(_num_s or "0")
+                            _cands_v = [f"{_q}{_base_v}{_tag_v}{_num_v + 1}{_q}"]
+                        for _bumped in _cands_v:
+                            _c_v = d.replace(_mv.group(0), _bumped, 1)
+                            if _c_v != d and (validator is None or validator(_c_v)):
+                                scored.append((-5.0, _c_v, ("pep440_pre_bump", _bumped), 1, 2))
+                    else:
+                        _mv2 = _re_ver.search(r'(["\'])(\d+)\.(\d+)\1', d)
+                        if _mv2:
+                            _q, _maj, _min = _mv2.group(1), int(_mv2.group(2)), int(_mv2.group(3))
+                            for _bv in (f"{_q}{_maj}.{_min + 1}.dev0{_q}", f"{_q}{_maj}.{_min + 1}{_q}"):
+                                _c_v2 = d.replace(_mv2.group(0), _bv, 1)
+                                if _c_v2 != d and (validator is None or validator(_c_v2)):
+                                    scored.append((-4.8, _c_v2, ("pep440_minor_bump", _bv), 1, 2))
         scored.sort(key=lambda x: (x[0], x[1]))
         out: List[Dict[str, Any]] = []
         seen: set[str] = set()
+        rule_counts: Dict[Tuple[str, str], int] = {}
         for neg_sc, cand, rule, rc, gcnt in scored:
             if cand in seen:
                 continue
+            if rule_counts.get(rule, 0) >= 2:
+                continue
             seen.add(cand)
+            rule_counts[rule] = rule_counts.get(rule, 0) + 1
             out.append({
                 "stmt": cand,
                 "rule": rule,
@@ -5059,7 +6213,7 @@ def evaluate_systematic_edit_corpus(
     jitrl_beta: float = 16.0,
     precision_gate: bool = False,
     use_bipartite_getafix: bool = True,
-    edit_slots: int = 4,
+    edit_slots: int = 5,
     cross_repo_only: bool = False,
 ) -> Dict[str, Any]:
     """Phase AV1 + AX1 + AY2b + AZ1: Live chronological non-circular eval on `systematic_edit_corpus_v1.jsonl`.
@@ -5139,8 +6293,12 @@ def evaluate_systematic_edit_corpus(
     bp = BluePencilEditLearner() if use_blue_pencil else None
     if bp is not None:
         for _d, _r, _f, _ctx, adds, dels in train_recs:
-            if len(dels) == 1 and len(adds) == 1 and len(bp._rules) < 96:
-                bp.learn_edit_script([(dels[0], adds[0])])
+            for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.35):
+                bp.learn_edit_script([(_ds, _as)])
+                if len(bp._rules) >= 1024:
+                    break
+            if len(bp._rules) >= 1024:
+                break
 
     exact_hits = 0
     alpha_hits = 0
@@ -5163,25 +6321,33 @@ def evaluate_systematic_edit_corpus(
         gfix_stmts: List[str] = []
         if gfix is not None and edit_slots > 0 and dels:
             gp = gfix.propose(
-                dels[:10],
+                dels[:12],
                 repo=r_s,
                 top_k=min(int(edit_slots), max(1, top_k - 1)),
                 cross_repo_only=cross_repo_only,
                 validator=_is_parseable,
             )
             gfix_stmts = [x["stmt"] for x in gp]
-        # Optional Blue-Pencil single-line transform proposals on pre-edit lines (ctx + dels, both precede the commit!)
+        # Optional Blue-Pencil single-line & context-block transform proposals on pre-edit lines (ctx + dels)
         bp_stmts: List[str] = []
         if bp is not None and bp._rules:
-            pre_lines = list(dels[:4]) + list(ctx[:10])
-            for cl in pre_lines:
-                ap = bp.apply_to_source(cl, max_edits=1)
+            pre_lines = list(dels[:12]) + list(ctx[:24])
+            # Also try applying rules to contiguous 2-line windows in ctx/dels for multi-line rules
+            pre_blocks = pre_lines + [
+                pre_lines[k] + "\n" + pre_lines[k + 1]
+                for k in range(max(0, len(pre_lines) - 1))
+            ]
+            for cl in pre_blocks:
+                ap = bp.apply_to_source(cl, max_edits=2)
                 if ap["changed"]:
-                    ps = ap["patched_source"].strip()
-                    if ps and ps != cl.strip() and ps not in bp_stmts and ps not in gfix_stmts:
-                        bp_stmts.append(ps)
-                        if len(bp_stmts) >= 2:
-                            break
+                    for ps_raw in ap["patched_source"].splitlines():
+                        ps = ps_raw.strip()
+                        if ps and ps != cl.strip() and ps not in bp_stmts and ps not in gfix_stmts:
+                            bp_stmts.append(ps)
+                            if len(bp_stmts) >= 8:
+                                break
+                if len(bp_stmts) >= 8:
+                    break
         extra_stmts = gfix_stmts + bp_stmts
         # Pull a slightly wider pool when causal_online is active so newly-learned templates can promote into top_k
         pool_k = max(top_k * 2, 40) if causal_online else max(1, top_k - len(extra_stmts))
@@ -5190,7 +6356,7 @@ def evaluate_systematic_edit_corpus(
             [max(1, len(ctx) // 2)],
             top_k=pool_k,
             use_jit_file_donors=True,
-            use_repo_src_donors=False,
+            use_repo_src_donors=True,
         )
         raw_cands = list(prop["candidates"])
         ctx_toks = set(_ay_tokenize_plain(src_ctx + " " + " ".join(dels))) if precision_gate else set()
@@ -5260,8 +6426,11 @@ def evaluate_systematic_edit_corpus(
                 recent_alpha_counts[ga] = recent_alpha_counts.get(ga, 0) + 1
             if gfix is not None:
                 gfix.observe_hunk(dels, adds, repo=r_s)
-            if bp is not None and len(dels) == 1 and len(adds) == 1 and len(bp._rules) < 128:
-                bp.learn_edit_script([(dels[0], adds[0])])
+            if bp is not None and len(bp._rules) < 1024:
+                for _j, _ds, _as in _az_pair_deleted_added_lines(dels, adds, min_jaccard=0.35):
+                    bp.learn_edit_script([(_ds, _as)])
+                    if len(bp._rules) >= 1024:
+                        break
 
     n_test = len(test_recs)
     return {
@@ -7515,6 +8684,20 @@ class BluePencilEditLearner:
         try:
             return list(ast.parse(code).body)
         except SyntaxError:
+            s = code.strip()
+            if s.startswith("@"):
+                try:
+                    return list(ast.parse(s + "\ndef _zw_dec_stub(): pass").body)
+                except SyntaxError:
+                    return []
+            if s.endswith(":"):
+                head = s.splitlines()[0].strip()
+                if head.startswith("elif "):
+                    head = "if " + head[5:]
+                try:
+                    return list(ast.parse(head + "\n    pass").body)
+                except SyntaxError:
+                    return []
             return []
 
     @staticmethod
@@ -7527,6 +8710,15 @@ class BluePencilEditLearner:
                 hole_map[key] = tok
                 holes.append(key)
             return ("HOLE_NAME", tok)
+        if isinstance(node, ast.Attribute):
+            v_sk = BluePencilEditLearner._ast_to_skel(node.value, hole_map, holes)
+            key_a = ("Attr", node.attr)
+            tok_a = hole_map.get(key_a)
+            if tok_a is None:
+                tok_a = f"$A{len(holes)}"
+                hole_map[key_a] = tok_a
+                holes.append(key_a)
+            return ("Attribute", (("value", v_sk), ("attr", ("HOLE_ATTR", tok_a))))
         if isinstance(node, ast.Constant):
             key = ("Const", (type(node.value).__name__, node.value))
             tok = hole_map.get(key)
@@ -7535,6 +8727,26 @@ class BluePencilEditLearner:
                 hole_map[key] = tok
                 holes.append(key)
             return ("HOLE_CONST", tok)
+        if isinstance(node, ast.arg):
+            key = ("Arg", node.arg)
+            tok = hole_map.get(key)
+            if tok is None:
+                tok = f"$P{len(holes)}"
+                hole_map[key] = tok
+                holes.append(key)
+            ann_sk = BluePencilEditLearner._ast_to_skel(node.annotation, hole_map, holes)
+            return ("arg", (("arg", ("HOLE_ARG", tok)), ("annotation", ann_sk)))
+        if isinstance(node, ast.keyword):
+            v_sk = BluePencilEditLearner._ast_to_skel(node.value, hole_map, holes)
+            if node.arg is None:
+                return ("keyword", (("arg", None), ("value", v_sk)))
+            key_k = ("Kw", node.arg)
+            tok_k = hole_map.get(key_k)
+            if tok_k is None:
+                tok_k = f"$K{len(holes)}"
+                hole_map[key_k] = tok_k
+                holes.append(key_k)
+            return ("keyword", (("arg", ("HOLE_KW", tok_k)), ("value", v_sk)))
         if isinstance(node, ast.AST):
             fields = []
             for fn in node._fields:
@@ -7556,6 +8768,14 @@ class BluePencilEditLearner:
                 return env[tok] == ("Name", node.id)
             env[tok] = ("Name", node.id)
             return True
+        if isinstance(skel, tuple) and len(skel) == 2 and skel[0] == "HOLE_ATTR":
+            if not isinstance(node, str):
+                return False
+            tok = skel[1]
+            if tok in env:
+                return env[tok] == ("Attr", node)
+            env[tok] = ("Attr", node)
+            return True
         if isinstance(skel, tuple) and len(skel) == 2 and skel[0] == "HOLE_CONST":
             if not isinstance(node, ast.Constant):
                 return False
@@ -7564,6 +8784,22 @@ class BluePencilEditLearner:
             if tok in env:
                 return env[tok] == val
             env[tok] = val
+            return True
+        if isinstance(skel, tuple) and len(skel) == 2 and skel[0] == "HOLE_ARG":
+            if not isinstance(node, str):
+                return False
+            tok = skel[1]
+            if tok in env:
+                return env[tok] == ("Arg", node)
+            env[tok] = ("Arg", node)
+            return True
+        if isinstance(skel, tuple) and len(skel) == 2 and skel[0] == "HOLE_KW":
+            if not isinstance(node, str):
+                return False
+            tok = skel[1]
+            if tok in env:
+                return env[tok] == ("Kw", node)
+            env[tok] = ("Kw", node)
             return True
         if isinstance(skel, tuple) and len(skel) == 2 and isinstance(skel[0], str) and isinstance(skel[1], tuple):
             if not isinstance(node, ast.AST) or type(node).__name__ != skel[0]:
@@ -7579,22 +8815,58 @@ class BluePencilEditLearner:
         return skel == node
 
     @staticmethod
-    def _inst_after(node: ast.AST, hole_map: Dict[Tuple[str, Any], str], env: Dict[str, Any], pinned: set[str]) -> ast.AST:
+    @staticmethod
+    def _inst_after(
+        node: ast.AST,
+        hole_map: Dict[Tuple[str, Any], str],
+        env: Dict[str, Any],
+        pinned: set[str],
+        *,
+        def_use_renames: Optional[Dict[str, str]] = None,
+    ) -> ast.AST:
         import copy as _cp
 
         cloned = _cp.deepcopy(node)
+        _du = def_use_renames or {}
 
         class _Subst(ast.NodeTransformer):
             def visit_Name(self, nd: ast.Name) -> ast.AST:
                 tok = hole_map.get(("Name", nd.id))
                 if tok and tok not in pinned and tok in env and env[tok][0] == "Name":
                     return ast.copy_location(ast.Name(id=env[tok][1], ctx=nd.ctx), nd)
+                if nd.id in _du:
+                    return ast.copy_location(ast.Name(id=_du[nd.id], ctx=nd.ctx), nd)
+                return nd
+
+            def visit_Attribute(self, nd: ast.Attribute) -> ast.AST:
+                nd.value = self.visit(nd.value)
+                tok = hole_map.get(("Attr", nd.attr))
+                if tok and tok not in pinned and tok in env and env[tok][0] == "Attr":
+                    return ast.copy_location(ast.Attribute(value=nd.value, attr=env[tok][1], ctx=nd.ctx), nd)
                 return nd
 
             def visit_Constant(self, nd: ast.Constant) -> ast.AST:
                 tok = hole_map.get(("Const", (type(nd.value).__name__, nd.value)))
                 if tok and tok not in pinned and tok in env and env[tok][0] == "Const":
                     return ast.copy_location(ast.Constant(value=env[tok][1][1]), nd)
+                return nd
+
+            def visit_arg(self, nd: ast.arg) -> ast.AST:
+                if nd.annotation is not None:
+                    nd.annotation = self.visit(nd.annotation)
+                tok = hole_map.get(("Arg", nd.arg))
+                if tok and tok not in pinned and tok in env and env[tok][0] == "Arg":
+                    nd.arg = env[tok][1]
+                elif nd.arg in _du:
+                    nd.arg = _du[nd.arg]
+                return nd
+
+            def visit_keyword(self, nd: ast.keyword) -> ast.AST:
+                nd.value = self.visit(nd.value)
+                if nd.arg is not None:
+                    tok = hole_map.get(("Kw", nd.arg))
+                    if tok and tok not in pinned and tok in env and env[tok][0] == "Kw":
+                        nd.arg = env[tok][1]
                 return nd
 
         res = _Subst().visit(cloned)
@@ -7674,27 +8946,65 @@ class BluePencilEditLearner:
 
     def apply_to_source(self, source: str, *, max_edits: int = 32) -> Dict[str, Any]:
         """Apply learned single- or multi-line edit scripts across every statement block in `source`."""
+        was_header = False
+        was_elif = False
         try:
             tree = ast.parse(source)
         except SyntaxError:
-            return {"changed": False, "edits_applied": 0, "patched_source": source, "weights": 0}
+            s = source.strip()
+            if s.endswith(":"):
+                head = s.splitlines()[0].strip()
+                if head.startswith("elif "):
+                    was_elif = True
+                    head = "if " + head[5:]
+                try:
+                    tree = ast.parse(head + "\n    pass")
+                    was_header = True
+                except SyntaxError:
+                    return {"changed": False, "edits_applied": 0, "patched_source": source, "weights": 0}
+            else:
+                return {"changed": False, "edits_applied": 0, "patched_source": source, "weights": 0}
         edits = 0
+        applied_hunks: List[Dict[str, Any]] = []
 
-        def _rewrite_body(body: List[ast.stmt]) -> List[ast.stmt]:
+        def _assigned_names_in(stmts: Sequence[ast.stmt]) -> set[str]:
+            names: set[str] = set()
+            for st in stmts:
+                for nd in ast.walk(st):
+                    if isinstance(nd, ast.Name) and isinstance(nd.ctx, ast.Store):
+                        names.add(nd.id)
+                    elif isinstance(nd, ast.arg):
+                        names.add(nd.arg)
+            return names
+
+        def _rewrite_body(body: List[ast.stmt], scope_vars: Optional[set[str]] = None) -> List[ast.stmt]:
             nonlocal edits
-            # First recurse into nested compound statement bodies
+            live_scope: set[str] = set(scope_vars or ())
+            # First recurse into nested compound statement bodies with enclosing scope vars
             for st in body:
+                inner_scope = set(live_scope)
+                if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    inner_scope.update(a.arg for a in st.args.posonlyargs + st.args.args + st.args.kwonlyargs)
+                    if st.args.vararg:
+                        inner_scope.add(st.args.vararg.arg)
+                    if st.args.kwarg:
+                        inner_scope.add(st.args.kwarg.arg)
                 for attr in ("body", "orelse", "finalbody"):
                     sub = getattr(st, attr, None)
                     if isinstance(sub, list) and sub:
-                        setattr(st, attr, _rewrite_body(sub))
+                        setattr(st, attr, _rewrite_body(sub, inner_scope))
                 if isinstance(st, ast.Try):
                     for h in st.handlers:
                         if h.body:
-                            h.body = _rewrite_body(h.body)
+                            h_scope = set(inner_scope)
+                            if isinstance(h.name, str):
+                                h_scope.add(h.name)
+                            h.body = _rewrite_body(h.body, h_scope)
+                live_scope.update(_assigned_names_in([st]))
             out_b: List[ast.stmt] = []
             i = 0
             nb = len(body)
+            seen_before: set[str] = set(scope_vars or ())
             while i < nb:
                 matched_rule = None
                 matched_env: Dict[str, Any] = {}
@@ -7716,24 +9026,60 @@ class BluePencilEditLearner:
                                 matched_env = env
                                 break
                 if matched_rule is not None:
+                    # Hygienic def-use identifier rebinding for freshly introduced locals in after_stmts
+                    intro_defs = _assigned_names_in(matched_rule["after_stmts"]) - {
+                        k[1] for k in matched_rule["hole_map"] if k[0] in ("Name", "Arg")
+                    }
+                    du_renames: Dict[str, str] = {}
+                    avoid = seen_before | {v[1] for v in matched_env.values() if v[0] in ("Name", "Arg")}
+                    for iv in sorted(intro_defs):
+                        if iv in avoid:
+                            sfx = 1
+                            cand_nm = f"{iv}_{sfx}"
+                            while cand_nm in avoid or cand_nm in du_renames.values():
+                                sfx += 1
+                                cand_nm = f"{iv}_{sfx}"
+                            du_renames[iv] = cand_nm
                     new_stmts = [
-                        self._inst_after(s, matched_rule["hole_map"], matched_env, matched_rule["pinned"])
+                        self._inst_after(
+                            s,
+                            matched_rule["hole_map"],
+                            matched_env,
+                            matched_rule["pinned"],
+                            def_use_renames=du_renames,
+                        )
                         for s in matched_rule["after_stmts"]
                     ]
                     out_b.extend(new_stmts)
+                    seen_before.update(_assigned_names_in(new_stmts))
+                    applied_hunks.append({
+                        "rule_id": matched_rule["id"],
+                        "stmt_index": i,
+                        "lineno": int(getattr(body[i], "lineno", 0) or 0),
+                        "def_use_renames": du_renames,
+                    })
                     i += matched_rule["window_len"]
                     edits += 1
                 else:
                     out_b.append(body[i])
+                    seen_before.update(_assigned_names_in([body[i]]))
                     i += 1
             return out_b
 
         tree.body = _rewrite_body(tree.body)
         ast.fix_missing_locations(tree)
-        patched = ast.unparse(tree) if edits > 0 else source
+        if edits > 0:
+            patched = ast.unparse(tree)
+            if was_header:
+                patched = patched.splitlines()[0]
+                if was_elif and patched.startswith("if "):
+                    patched = "elif " + patched[3:]
+        else:
+            patched = source
         return {
             "changed": edits > 0,
             "edits_applied": edits,
+            "applied_hunks": applied_hunks,
             "patched_source": patched,
             "weights": 0,
         }
@@ -8773,6 +10119,32 @@ def jit_acquire_primitive(
 # =============================================================================
 
 
+_SPEC_CONTRACT_CACHE: Dict[str, bool] = {}
+_GETAFIX_DEV_MINER_CACHE: Any = None
+
+
+def _get_cached_getafix_dev_miner() -> Any:
+    global _GETAFIX_DEV_MINER_CACHE
+    if _GETAFIX_DEV_MINER_CACHE is not None:
+        return _GETAFIX_DEV_MINER_CACHE
+    try:
+        import json as _json_gf
+        from pathlib import Path as _P_gf
+        from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner as _GAM
+
+        rfp_p = _P_gf("canonical/corpus/real_fix_pairs_20261119_V1.json")
+        miner = _GAM()
+        if rfp_p.exists():
+            tasks = list(_json_gf.loads(rfp_p.read_text(encoding="utf-8")).get("tasks", ()))
+            dev_pairs = [(t["before"], t["after"]) for t in tasks[:50] if t.get("before") and t.get("after")]
+            if dev_pairs:
+                miner.fit(dev_pairs)
+        _GETAFIX_DEV_MINER_CACHE = miner
+    except Exception:
+        _GETAFIX_DEV_MINER_CACHE = False
+    return _GETAFIX_DEV_MINER_CACHE
+
+
 def run_unified_repair_pipeline(
     source: str,
     target_lines: Sequence[int] = (),
@@ -8834,6 +10206,27 @@ def run_unified_repair_pipeline(
     except Exception:
         pass
     if not loc_lines:
+        # Phase 10B + Omega-12: Fuse BM25/ARISE token-overlap + assertion/line localisation via `line_localisation_v1.fuse`
+        if instruction or failing_output:
+            try:
+                from canonical.runtime.zero_weight_swe_v1 import split_ident_tokens as _sit
+                from canonical.tools import line_localisation_v1 as _ll
+                q_toks = set(_sit(f"{instruction} {failing_output}"))
+                if q_toks:
+                    scored_ln: List[Tuple[int, float]] = []
+                    for i_ln, ln_txt in enumerate(lines, 1):
+                        l_toks = set(_sit(ln_txt))
+                        ov = len(q_toks & l_toks)
+                        if ov > 0:
+                            scored_ln.append((i_ln, float(ov)))
+                    scored_ln.sort(key=lambda x: (-x[1], x[0]))
+                    if scored_ln:
+                        fused = _ll.fuse({"bm25": scored_ln})
+                        loc_lines = fused[:4] if fused else [ln_i for ln_i, _ in scored_ln[:4]]
+                        organs_invoked.append("line_localisation_v1")
+            except Exception:
+                pass
+    if not loc_lines:
         loc_lines = [1]
 
     # Phase AZ2: Structural fingerprint & backward pytest assertion witness (`petri_cow_splicing_engine_v1`)
@@ -8877,18 +10270,20 @@ def run_unified_repair_pipeline(
 
     idiom_sig_count = 0
     try:
-        import tempfile
-        from pathlib import Path as _P
         from canonical.swe_kernel import metamorphic_habitation_zipper_v1 as _mhz
 
-        with tempfile.TemporaryDirectory(prefix="zw_ax_") as _td:
-            (_P(_td) / "target.py").write_text(source, encoding="utf-8")
-            prof = _mhz.mine_repo_idiom_profile(_P(_td))
-        if prof is not None:
-            for _attr in ("symbol_to_files", "idiom_counts", "except_tuples", "sibling_none_guards"):
-                _val = getattr(prof, _attr, None)
-                if _val:
-                    idiom_sig_count += len(_val)
+        if workspace_dir:
+            from pathlib import Path as _P
+            prof = _mhz.mine_repo_idiom_profile(_P(workspace_dir))
+            if prof is not None:
+                for _attr in ("symbol_to_files", "idiom_counts", "except_tuples", "sibling_none_guards"):
+                    _val = getattr(prof, _attr, None)
+                    if _val:
+                        idiom_sig_count += len(_val)
+        else:
+            # Fast in-memory AST idiom signature extraction (zero TemporaryDirectory disk I/O)
+            _tree_id = ast.parse(source)
+            idiom_sig_count = sum(1 for _n in ast.walk(_tree_id) if isinstance(_n, (ast.FunctionDef, ast.ExceptHandler, ast.If, ast.Return)))
         organs_invoked.append("metamorphic_habitation_zipper_v1")
     except Exception:
         pass
@@ -8953,13 +10348,17 @@ def run_unified_repair_pipeline(
     spec_contract_compiled = False
     if instruction:
         try:
-            import tempfile as _tf2
-            from pathlib import Path as _P2
-            from canonical.runtime import epistemic_spec_synthesizer_v1 as _ess
+            if instruction in _SPEC_CONTRACT_CACHE:
+                spec_contract_compiled = _SPEC_CONTRACT_CACHE[instruction]
+            else:
+                import tempfile as _tf2
+                from pathlib import Path as _P2
+                from canonical.runtime import epistemic_spec_synthesizer_v1 as _ess
 
-            with _tf2.TemporaryDirectory(prefix="zw_ay_spec_") as _td2:
-                _sc = _ess.compile_spec_contract(instruction, _P2(_td2))
-                spec_contract_compiled = _sc is not None
+                with _tf2.TemporaryDirectory(prefix="zw_ay_spec_") as _td2:
+                    _sc = _ess.compile_spec_contract(instruction, _P2(_td2))
+                    spec_contract_compiled = _sc is not None
+                _SPEC_CONTRACT_CACHE[instruction] = spec_contract_compiled
             organs_invoked.append("epistemic_spec_synthesizer_v1")
         except Exception:
             pass
@@ -9183,9 +10582,126 @@ def run_unified_repair_pipeline(
         except Exception:
             pass
 
+    # Phase 10B: GetafixASTMiner full-source repair proposals + cross-file choreography
+    getafix_ast_proposed = 0
+    try:
+        from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner as _GAM
+
+        _miner = None
+        if donor_pairs or edit_examples:
+            _miner = _GAM()
+            _miner.fit(list(edit_examples) + list(donor_pairs))
+        else:
+            _cached = _get_cached_getafix_dev_miner()
+            if _cached and getattr(_cached, "templates", None):
+                _miner = _cached
+        if _miner is not None:
+            _g_cands = _miner.generate_candidates(source, target_lines=loc_lines or None, max_candidates=max(top_k, 16))
+            if _g_cands:
+                organs_invoked.append("GetafixASTMiner")
+            for _gc in _g_cands:
+                if isinstance(_gc, (tuple, list)):
+                    _psrc = str(_gc[0] if len(_gc) > 0 else "")
+                    _desc = str(_gc[1] if len(_gc) > 1 else "getafix_ast")
+                    _sc = float(_gc[2] if len(_gc) > 2 else 0.0)
+                else:
+                    _psrc = str(_gc.get("patched_source") or "")
+                    _desc = str(_gc.get("desc") or "getafix_ast")
+                    _sc = float(_gc.get("score") or 0.0)
+                if _psrc and _psrc != source:
+                    # Extract primary changed line for stmt summary + attach full patched_source
+                    _diff_ln = next(
+                        (al.strip() for bl, al in zip(lines, _psrc.splitlines()) if bl.strip() != al.strip()),
+                        _desc,
+                    )
+                    if _diff_ln not in seen_stmt:
+                        seen_stmt.add(_diff_ln)
+                        nm = synth._norm_cached(_diff_ln)
+                        cands.insert(0, {
+                            "stmt": _diff_ln,
+                            "patched_source": _psrc,
+                            "alpha_dump": nm[0] if nm else "",
+                            "origin": f"getafix_ast:{_desc}",
+                            "freq": 5,
+                            "mdl_score": -2.5 - 0.1 * _sc,
+                        })
+                        getafix_ast_proposed += 1
+    except Exception:
+        pass
+
     # Stage 3: C99 `cmix_adaptive_bits_c99` + Sagan-Weissman `LZ78UniversalPredictor` tie-breaker reranking
     used_cmix = False
     if use_cmix_rerank and cands:
+        # Phase Omega-12: alpha-safe one-example transfer (`what_the_operand_names_cost_v1`) + `minimal_edit_search_v1` fallback
+        if (edit_examples or donor_pairs) and len(cands) < top_k:
+            try:
+                from canonical.tools import what_the_operand_names_cost_v1 as _woc
+                _ex_list = list(edit_examples) + list(donor_pairs)
+                for _ex_b, _ex_a in _ex_list[:4]:
+                    for _li in loc_lines[:2]:
+                        if 1 <= _li <= n_lines:
+                            _t_ln = lines[_li - 1].strip()
+                            if _t_ln:
+                                _rw = _woc.alpha_safe_rewrite(str(_ex_b), str(_ex_a), _t_ln)
+                                if _rw and _rw != _t_ln and _rw not in seen_stmt:
+                                    seen_stmt.add(_rw)
+                                    cands.append({"stmt": _rw, "alpha_dump": "", "origin": "alpha_safe_rewrite_v1", "freq": 2, "mdl_score": -1.4})
+                organs_invoked.append("what_the_operand_names_cost_v1")
+            except Exception:
+                pass
+        if (failing_output or len(cands) < 4) and n_lines <= 120:
+            try:
+                from canonical.tools import minimal_edit_search_v1 as _mes
+                from pathlib import Path as _Path_mes
+                _mes_p = _Path_mes("target.py")
+                _mes_pool = (
+                    _mes.flip_edits(_mes_p, source)[:4]
+                    + _mes.quantifier_edits(_mes_p, source)[:4]
+                    + _mes.rebind_edits(_mes_p, source)[:4]
+                    + _mes.bind_edits(_mes_p, source)[:4]
+                )
+                for _mc in _mes_pool:
+                    _nt_lines = str(_mc.get("text") or "").splitlines()
+                    for _li in loc_lines[:2]:
+                        if 1 <= _li <= len(_nt_lines) and _li <= n_lines and _nt_lines[_li - 1] != lines[_li - 1]:
+                            _cand_stmt = _nt_lines[_li - 1].strip()
+                            if _cand_stmt and _cand_stmt not in seen_stmt:
+                                seen_stmt.add(_cand_stmt)
+                                cands.append({"stmt": _cand_stmt, "alpha_dump": "", "origin": f"minimal_edit:{_mc.get('family')}", "freq": 1, "mdl_score": -0.6})
+                organs_invoked.append("minimal_edit_search_v1")
+            except Exception:
+                pass
+        if instruction:
+            try:
+                from canonical.runtime.bound_capabilities import python_issue_nl_parse_edit_intent as _pinl
+                _parsed_ops: List[Dict[str, Any]] = []
+                for _raw_clause in str(instruction).replace(";", "\n").splitlines():
+                    _cl = _raw_clause.strip()
+                    if not _cl:
+                        continue
+                    _m_rn = _pinl._RENAME_RE.match(_cl)
+                    _m_rp = _pinl._RENAME_PARAM_RE.match(_cl) or _pinl._RENAME_PARAM_CALL_RE.match(_cl)
+                    if _m_rn:
+                        _parsed_ops.append({"op": "rename_symbol", "old": _m_rn.group("name"), "new": _m_rn.group("new")})
+                    elif _m_rp:
+                        _parsed_ops.append({"op": "rename_param", "old": _m_rp.group("old"), "new": _m_rp.group("new")})
+                if _parsed_ops and anchor_stmt:
+                    for _pop in _parsed_ops:
+                        _cand_stmt = re.sub(rf"\b{re.escape(_pop['old'])}\b", _pop["new"], anchor_stmt)
+                        if _cand_stmt and _cand_stmt != anchor_stmt and _cand_stmt not in seen_stmt:
+                            seen_stmt.add(_cand_stmt)
+                            cands.append({"stmt": _cand_stmt, "alpha_dump": "", "origin": f"nl_edit_intent:{_pop['op']}", "freq": 1, "mdl_score": -0.5})
+                organs_invoked.append("python_issue_nl_parse_edit_intent")
+            except (Exception, SystemExit):
+                pass
+        try:
+            from canonical.swe_kernel import polyglot_graph_sting_gate_v1 as _pgs
+            if hasattr(_pgs, "parse_cst_symbols"):
+                _pg_syms = _pgs.parse_cst_symbols(src, "python")
+                if _pg_syms:
+                    organs_invoked.append("polyglot_graph_sting_gate_v1")
+        except Exception:
+            pass
         t_anchor = loc_lines[0]
         ctx_win = "\n".join(lines[max(0, t_anchor - 28) : min(n_lines, t_anchor + 4)])[-1024:]
         prefix_b = (ctx_win + "\n").encode("utf-8", errors="ignore")
@@ -9255,6 +10771,7 @@ def run_unified_repair_pipeline(
         "spec_contract_compiled": spec_contract_compiled,
         "blue_pencil_edits_applied": bp_applied,
         "bipartite_getafix_proposed": gfix_proposed,
+        "getafix_ast_proposed": getafix_ast_proposed,
         "angelic_oe_proposed": angelic_oe_proposed,
         "demand_proposed": demand_proposed,
         "nogoods_pruned": nogoods_pruned,

@@ -15,19 +15,22 @@ self.type.title()` when there are no parameters) and this one agree on the obser
 from __future__ import annotations
 
 import ast
+import os
 import pathlib
 import textwrap
 from typing import Any, Iterable, Sequence
 
 __all__ = ["canonicality_candidates", "method_returns", "find_method"]
 
+_SKIP_DIRS = {"tests", "test", "testing", "docs", ".git", "__pycache__", ".venv", "node_modules", "Unselected files"}
+
 
 def _python_files(root: pathlib.Path) -> Iterable[pathlib.Path]:
-    for path in root.rglob("*.py"):
-        parts = path.relative_to(root).parts
-        if any(p in {"tests", "test", "testing", "docs", ".git", "__pycache__"} for p in parts):
-            continue
-        yield path
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
+        for fn in sorted(filenames):
+            if fn.endswith(".py"):
+                yield pathlib.Path(dirpath) / fn
 
 
 def find_method(root: pathlib.Path | str, class_name: str, method_name: str) -> tuple[pathlib.Path, ast.FunctionDef] | None:
@@ -182,6 +185,8 @@ def error_discipline_candidates(
         if narrow_to and path.name not in narrow_to:
             continue
         source = path.read_text(encoding="utf-8", errors="replace")
+        if "except " not in source:
+            continue
         try:
             tree = ast.parse(source)
         except SyntaxError:

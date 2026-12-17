@@ -1258,10 +1258,21 @@ class PriorRepairEngine:
                     emit(work, "monotonic_clamp", ln, delta=2)
                 node.value = old_v
 
-            # 6b. Return constant lifting (`return True/False`, `return []` -> `[[]]`/`[v]`, `return [..ListComp..]` -> `v + [...]`)
+            # 6b. Return constant lifting (`return None` -> `[]`/`{}`/`""`/`0`/`False`, `return True/False`, `return []` -> `[[]]`/`[v]`, `return [..ListComp..]` -> `v + [...]`)
             elif isinstance(node, ast.Return) and node.value is not None:
                 old_r = node.value
-                if isinstance(old_r, ast.Constant) and isinstance(old_r.value, bool):
+                if isinstance(old_r, ast.Constant) and old_r.value is None:
+                    for repl_ast in (
+                        ast.List(elts=[], ctx=ast.Load()),
+                        ast.Dict(keys=[], values=[]),
+                        ast.Constant(value=""),
+                        ast.Constant(value=0),
+                        ast.Constant(value=False),
+                    ):
+                        node.value = repl_ast
+                        emit(work, "none_to_empty", ln, delta=1)
+                    node.value = old_r
+                elif isinstance(old_r, ast.Constant) and isinstance(old_r.value, bool):
                     for v in in_scope_vars[:5]:
                         node.value = ast.Compare(left=ast.Name(id=v, ctx=ast.Load()), ops=[ast.Eq()], comparators=[ast.Constant(0)])
                         emit(work, "truth_lift", ln, delta=2)

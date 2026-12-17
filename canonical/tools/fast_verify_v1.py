@@ -14,6 +14,10 @@ import tempfile
 import time
 import unittest
 
+_REPO_ROOT = str(pathlib.Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 TOP_MODS = (
     "canonical.tests.test_unified_zero_weight_core_v1",
     "canonical.tests.test_zero_weight_upgrades_p56_v1",
@@ -126,17 +130,126 @@ def _run_module_in_worker(mod_name: str) -> tuple[str, int, int, float, list[str
     return mod_name, ok, len(errs), time.perf_counter() - t0, errs, qt
 
 
+def _run_test_method_in_worker(spec: tuple[str, str, str]) -> tuple[str, int, int, float, list[str], bool]:
+    mod_name, cls_name, meth_name = spec
+    t0 = time.perf_counter()
+    try:
+        mod = importlib.import_module(mod_name)
+        cls = getattr(mod, cls_name)
+        res = unittest.TestResult()
+        cls(meth_name).run(res)
+        errs = [f"{t}: {tb.splitlines()[-1] if tb else ''}" for t, tb in list(res.failures) + list(res.errors)]
+        ok = res.testsRun - len(errs)
+    except Exception as exc:
+        return f"{cls_name}.{meth_name}", 0, 1, time.perf_counter() - t0, [f"LOAD: {exc}"], False
+    qt = "canonical.swe_kernel.causal_twin_solvers_v1" in sys.modules
+    return meth_name, ok, len(errs), time.perf_counter() - t0, errs, qt
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     in_proc = "--in-process" in args
     all_phase = "--all-phase" in args
+    all_waves = "--all-waves" in args
+    wave74_parallel = "--wave74" in args
+    smoke = "--smoke" in args
+    incremental = "--incremental" in args
     t0 = time.perf_counter()
     chk, issues, d_ms = dirty_syntax_and_quarantine_check()
     print(f"dirty-check: {chk} .py files, {len(issues)} issues ({d_ms}ms)")
     for iss in issues:
         print("  ISSUE:", iss)
+    if smoke:
+        importlib.import_module("canonical.runtime.unified_zero_weight_core_v1")
+        smoke_specs: list[tuple[str, str, str]] = [
+            ("canonical.tests.test_unified_zero_weight_core_v1", mn_c, mn_t)
+            for mn_c, mn_t in [
+                (cname, mname)
+                for mod in [importlib.import_module("canonical.tests.test_unified_zero_weight_core_v1")]
+                for cname, cobj in vars(mod).items()
+                if isinstance(cobj, type) and issubclass(cobj, unittest.TestCase)
+                for mname in sorted(unittest.defaultTestLoader.getTestCaseNames(cobj))[:4]
+            ]
+        ]
+        w74 = importlib.import_module("canonical.tests.test_wave74_iter21_iteration_b_v1")
+        for cname, cobj in vars(w74).items():
+            if isinstance(cobj, type) and issubclass(cobj, unittest.TestCase):
+                for mname in sorted(unittest.defaultTestLoader.getTestCaseNames(cobj))[-6:]:
+                    smoke_specs.append(("canonical.tests.test_wave74_iter21_iteration_b_v1", cname, mname))
+        tot_ok = tot_fail = 0
+        qt_any = False
+        all_errs: list[str] = []
+        with concurrent.futures.ProcessPoolExecutor(max_workers=max(2, min(4, os.cpu_count() or 2))) as ex:
+            for nm, ok, fail, dt, errs, qt in ex.map(_run_test_method_in_worker, smoke_specs):
+                tot_ok += ok; tot_fail += fail; qt_any = qt_any or qt
+                all_errs.extend(f"{nm}.{e}" for e in errs)
+        print(f"\nSMOKE ({len(smoke_specs)} tests): {tot_ok}/{tot_ok+tot_fail} PASS, {tot_fail} FAIL ({time.perf_counter()-t0:.2f}s) | QUARANTINE={qt_any}")
+        for e in all_errs:
+            print("  FAIL:", e[:180])
+        return 0 if (tot_fail == 0 and not issues and not qt_any) else 1
+    if incremental:
+        # Run only test files whose source or imported module stems match current `git diff --name-only HEAD`
+        diff_out = subprocess.run(["git", "diff", "--name-only", "HEAD"], cwd=_REPO_ROOT, capture_output=True, text=True)
+        changed = {pathlib.Path(ln.strip()).stem for ln in diff_out.stdout.splitlines() if ln.strip().endswith(".py")}
+        if not changed:
+            print("INCREMENTAL: no modified .py files vs HEAD (0 tests needed)")
+            return 0 if not issues else 1
+        cand_tests = sorted(
+            [
+                pathlib.Path(_REPO_ROOT, m.replace(".", "/") + ".py")
+                for m in (*TOP_MODS, *UNIT_MODS)
+            ]
+            + list(pathlib.Path(_REPO_ROOT, "canonical/tests").glob("test_wave*.py"))
+        )
+        selected = []
+        for tp in cand_tests:
+            if not tp.exists():
+                continue
+            txt = tp.read_text(encoding="utf-8", errors="ignore")
+            if tp.stem in changed or any(st in txt for st in changed):
+                selected.append(f"canonical.tests.{tp.stem}")
+        selected = selected or list(TOP_MODS)
+        tot_ok = tot_fail = 0
+        with concurrent.futures.ProcessPoolExecutor(max_workers=max(2, min(4, os.cpu_count() or 2))) as ex:
+            for mn, ok, fail, dt, errs, qt in ex.map(_run_module_in_worker, selected):
+                tot_ok += ok; tot_fail += fail
+                print(f"  {mn.split('.')[-1]:<40s}: {ok}/{ok+fail} ({dt:.2f}s)")
+                for e in errs:
+                    print("    FAIL:", e[:180])
+        print(f"\nINCREMENTAL-CLOSURE ({len(selected)} modules, {len(changed)} changed): {tot_ok}/{tot_ok+tot_fail} PASS ({time.perf_counter()-t0:.2f}s)")
+        return 0 if (tot_fail == 0 and not issues) else 1
     workers = max(2, min(4, os.cpu_count() or 2))
-    if all_phase:
+    if wave74_parallel:
+        importlib.import_module("canonical.runtime.unified_zero_weight_core_v1")
+        specs: list[tuple[str, str, str]] = []
+        for mn in (
+            "canonical.tests.test_wave74_iter21_iteration_b_v1",
+            "canonical.tests.test_wave61_iter8_unification_v1",
+        ):
+            mod = importlib.import_module(mn)
+            for cname, cobj in vars(mod).items():
+                if isinstance(cobj, type) and issubclass(cobj, unittest.TestCase):
+                    for mname in sorted(unittest.defaultTestLoader.getTestCaseNames(cobj)):
+                        specs.append((mn, cname, mname))
+        tot_ok = tot_fail = 0
+        qt_any = False
+        all_errs: list[str] = []
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as ex:
+            for nm, ok, fail, dt, errs, qt in ex.map(_run_test_method_in_worker, specs):
+                tot_ok += ok; tot_fail += fail; qt_any = qt_any or qt
+                all_errs.extend(f"{nm}.{e}" for e in errs)
+        print(f"\nWAVE74-PARALLEL-{workers}W TOTAL ({len(specs)} tests): {tot_ok}/{tot_ok+tot_fail} PASS, {tot_fail} FAIL ({time.perf_counter()-t0:.2f}s) | QUARANTINE={qt_any}")
+        for e in all_errs:
+            print("  FAIL:", e[:180])
+        return 0 if (tot_fail == 0 and not issues and not qt_any) else 1
+    if all_waves:
+        tdir = pathlib.Path("canonical/tests")
+        mods = sorted(
+            f"canonical.tests.{p.stem}"
+            for p in tdir.glob("test_wave*.py")
+            if p.is_file()
+        )
+    elif all_phase:
         tdir = pathlib.Path("canonical/tests")
         mods = sorted(
             f"canonical.tests.{p.stem}"

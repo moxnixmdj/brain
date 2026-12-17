@@ -1114,6 +1114,11 @@ class BroadEnglishDRSParser:
             memory.facts |= new_pos
             memory.negated_facts |= new_neg
             added += len(new_pos) + len(new_neg)
+        try:
+            from canonical.runtime._zw_nl_drs import deduce_fol_extended
+            added += deduce_fol_extended(memory, max_rounds=max_rounds)
+        except Exception:
+            pass
         return added
 
     @staticmethod

@@ -50,6 +50,7 @@ import argparse
 import ast
 import builtins
 import json
+import os
 import pathlib
 import sys
 from typing import Any, Mapping, Sequence
@@ -170,13 +171,24 @@ def _scope_of(function: ast.AST) -> dict[str, ast.AST]:
     return {name: value for name, value in seen.items() if name not in duplicated}
 
 
+_SKIP_SCAN_DIRS = {".git", "__pycache__", ".venv", "node_modules", "Unselected files"}
+
+
 def mined_vectors(tree: pathlib.Path, wanted: set[str]) -> dict[str, dict[str, Any]]:
     """Every call site of a wanted callable, encoded, deduplicated, bounded. Refusals are named."""
     vectors: dict[str, list[list[str]]] = {}
     counters: dict[str, dict[str, int]] = {}
-    for path in sorted(tree.rglob("*.py")):
+    py_paths: list[pathlib.Path] = []
+    for dirpath, dirnames, filenames in os.walk(tree):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_SCAN_DIRS)
+        for fn in sorted(filenames):
+            if fn.endswith(".py"):
+                py_paths.append(pathlib.Path(dirpath) / fn)
+    for path in py_paths:
         try:
             source = path.read_text(encoding="utf-8", errors="replace")
+            if wanted and not any(w in source for w in wanted):
+                continue
             module = ast.parse(source)
         except (SyntaxError, OSError):
             continue

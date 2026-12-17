@@ -177,7 +177,10 @@ def invent(
     max_equivalent_programs_per_semantics: int = 8,
     max_grid_cells: int = 10000,
     top_k: int = 16,
+    time_budget_s: float = 1.2,
 ) -> dict[str, Any]:
+    import time as _time_fv
+    _t0_fv = _time_fv.perf_counter()
     try:
         primitive_map = _validate_primitives(primitives)
         inputs, targets = _normalize_examples(examples)
@@ -224,8 +227,15 @@ def invent(
     frontier: dict[tuple[Grid, ...], list[Program]] = {_semantic_key(inputs): [identity]}
 
     ordered_primitives = sorted(primitive_map.values(), key=lambda p: (float(p.cost), p.primitive_id))
+    _target_dims = tuple((len(t), len(t[0])) for t in targets)
+    _same_dims = tuple((len(x), len(x[0])) for x in inputs) == _target_dims
+    _max_target_cells = max((r * c for r, c in _target_dims), default=1)
+    _cell_cap = min(max_grid_cells, max(400, _max_target_cells * 4)) if _same_dims else max_grid_cells
 
     for depth in range(1, max_depth + 1):
+        if _time_fv.perf_counter() - _t0_fv > time_budget_s:
+            bound_hit = True
+            break
         next_frontier: dict[tuple[Grid, ...], list[Program]] = {}
         frontier_rows = sorted(
             (
@@ -236,10 +246,15 @@ def invent(
             key=lambda item: _objective(item[1]),
         )
         for previous_outputs, previous_program in frontier_rows:
+            if _time_fv.perf_counter() - _t0_fv > time_budget_s:
+                bound_hit = True
+                break
             if previous_program.depth != depth - 1:
                 continue
             for primitive in ordered_primitives:
                 if primitive.input_type != "GRID" or primitive.output_type != "GRID":
+                    continue
+                if _same_dims and "kronecker" in primitive.primitive_id.lower():
                     continue
                 generated_programs += 1
                 program = Program(
@@ -260,11 +275,13 @@ def invent(
                     if not isinstance(out, tuple) or not out or not isinstance(out[0], tuple):
                         valid = False
                         break
-                    if len(out) * len(out[0]) > max_grid_cells:
+                    if len(out) * len(out[0]) > _cell_cap:
                         valid = False
                         break
                     outputs.append(out)
                 if not valid:
+                    continue
+                if depth == max_depth and tuple((len(o), len(o[0])) for o in outputs) != _target_dims:
                     continue
 
                 key = _semantic_key(outputs)

@@ -1619,6 +1619,14 @@ _DEVOPS_OP_CATALOG: Tuple[Dict[str, Any], ...] = (
      "produces": ("data_transformed",), "req": ("data_extracted",),
      "cmd": lambda ctx: f"awk '{{print}}' {ctx['stage_in'] or ctx['pdir']} > {ctx['stage_out'] or '/tmp/transformed.txt'}",
      "verify": lambda ctx: f"test -s {ctx['stage_out'] or '/tmp/transformed.txt'}"},
+    {"op": "unix_freq_pipeline", "tool": "sort", "keys": ("unique", "frequency", "uniq", "sorted", "top ", "ip ", "ips", ".log", ".csv", ".tsv"), "verbs": ("count", "find", "list", "rank", "group", "aggregate", "top", "sort"),
+     "produces": ("data_transformed",), "req": (),
+     "cmd": lambda ctx: (
+         ("awk '{print $1}' " + ctx["src_file"] + " | sort | uniq -c | sort -rn")
+         if (ctx["src_file"] and any(w in ctx["cll"] for w in ("ip ", "ips", "field", "column", "first")))
+         else (f"sort {ctx['src_file']} | uniq -c | sort -rn" if ctx["src_file"] else "sort | uniq -c | sort -rn")
+     ),
+     "verify": lambda ctx: f"test -s {ctx['src_file']}" if ctx["src_file"] else "true"},
     # Compression / archiving stages
     {"op": "zstd_compress", "tool": "zstd", "keys": ("zstd", ".zst"), "verbs": ("compress", "pack", "archive", "zip", "zstd"),
      "produces": ("artifact_compressed",), "req": ("data_transformed", "data_extracted", "binary_built"),
@@ -1809,10 +1817,17 @@ def compile_devops_goal_to_plan(
                 if ct.endswith((".zst", ".gz", ".tar.gz")):
                     archive_out = ct
                     break
+        src_file = ""
+        for tok in cl.split() + raw.split():
+            ct = tok.strip(".,;:()[]'\"`")
+            if ct.endswith((".log", ".txt", ".csv", ".tsv", ".jsonl", ".ndjson")):
+                src_file = ct
+                break
         ctx = {
             "cl": cl,
             "cll": cll,
             "src_dir": src_dir,
+            "src_file": src_file,
             "pdir": c_paths[0] if c_paths else src_dir,
             "dst": c_paths[-1] if c_paths else "/usr/local/bin",
             "db_path": next((p for p in c_paths if p.endswith((".db", ".sqlite", ".sqlite3"))), db_path),

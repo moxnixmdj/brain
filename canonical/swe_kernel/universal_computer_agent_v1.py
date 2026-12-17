@@ -1483,7 +1483,152 @@ class RealWebDOMEnv:
 
 
 # ---------------------------------------------------------------------------
-# 6. The Unified Perfect-Algorithm Computer-Use Agent
+# 6. Mixture-of-Grounding (OmniParser / OCR / AXDOM) & Darwinian UI Memory
+# ---------------------------------------------------------------------------
+
+
+class MixtureOfGroundingRouter:
+    """Agent-S2 style 3-channel UI grounding (`structural`, `textual_ocr`, `visual_omniparser`).
+
+    Unifies Accessibility/UNO trees, OCR phrase spans, and OmniParser-compatible
+    `{bbox, caption, interactable, confidence}` detections without neural bloat.
+    """
+
+    @staticmethod
+    def _tokens(text: str) -> set[str]:
+        return {t for t in re.split(r"[^a-z0-9_]+", str(text or "").lower()) if len(t) >= 2}
+
+    @staticmethod
+    def _bbox_center(bbox: Any) -> tuple[float, float] | None:
+        if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+            try:
+                x1, y1, x2, y2 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+                return (round((x1 + x2) / 2.0, 2), round((y1 + y2) / 2.0, 2))
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    def ground(
+        self,
+        instruction: str,
+        observation: Mapping[str, Any],
+        *,
+        visual_parser_fn: Any = None,
+    ) -> dict[str, Any]:
+        q_toks = self._tokens(instruction)
+        candidates: list[dict[str, Any]] = []
+
+        # 1. Structural AXDOM / UNO channel
+        for nd in (observation.get("a11y_nodes") or observation.get("a11y_tree") or ()):
+            if not isinstance(nd, Mapping):
+                continue
+            label = " ".join(str(nd.get(k) or "") for k in ("name", "text", "label", "role", "id"))
+            ntoks = self._tokens(label)
+            if not ntoks:
+                continue
+            ov = len(q_toks & ntoks) / max(1.0, float(len(q_toks | ntoks)))
+            interact_bonus = 0.15 if nd.get("interactable", True) else 0.0
+            center = self._bbox_center(nd.get("bbox") or nd.get("rect"))
+            candidates.append({
+                "channel": "structural_axdom",
+                "target": str(nd.get("id") or nd.get("name") or ""),
+                "label": label.strip()[:120],
+                "center": center,
+                "score": round(ov + interact_bonus, 4),
+            })
+
+        # 2. Textual OCR / phrase span channel
+        for sp in (observation.get("ocr_spans") or ()):
+            if not isinstance(sp, Mapping):
+                continue
+            txt = str(sp.get("text") or "")
+            stoks = self._tokens(txt)
+            if not stoks:
+                continue
+            ov = len(q_toks & stoks) / max(1.0, float(len(q_toks | stoks)))
+            center = self._bbox_center(sp.get("bbox"))
+            candidates.append({
+                "channel": "textual_ocr",
+                "target": txt[:80],
+                "label": txt[:120],
+                "center": center,
+                "score": round(ov + 0.05 * float(sp.get("confidence", 1.0)), 4),
+            })
+
+        # 3. Visual OmniParser icon/region channel (pre-parsed or via optional visual_parser_fn)
+        vp_elems = list(observation.get("omniparser_elements") or observation.get("visual_elements") or ())
+        if not vp_elems and callable(visual_parser_fn) and observation.get("screenshot") is not None:
+            try:
+                vp_elems = list(visual_parser_fn(observation["screenshot"]) or ())
+            except Exception:
+                vp_elems = []
+        for idx, el in enumerate(vp_elems):
+            if not isinstance(el, Mapping):
+                continue
+            cap = str(el.get("caption") or el.get("content") or el.get("label") or "")
+            ctoks = self._tokens(cap)
+            ov = len(q_toks & ctoks) / max(1.0, float(len(q_toks | ctoks))) if (q_toks and ctoks) else 0.0
+            if not el.get("interactable", True):
+                ov *= 0.4
+            center = self._bbox_center(el.get("bbox"))
+            candidates.append({
+                "channel": "visual_omniparser",
+                "target": str(el.get("id") or f"vp_{idx}"),
+                "label": cap[:120],
+                "center": center,
+                "score": round(ov + 0.1 * float(el.get("confidence", 0.8)), 4),
+            })
+
+        candidates.sort(key=lambda c: (-c["score"], c["channel"], c["target"]))
+        best = candidates[0] if candidates else None
+        return {
+            "grounded": best is not None and best["score"] > 0.0,
+            "best": best,
+            "candidates": candidates[:8],
+            "channels_seen": sorted({c["channel"] for c in candidates}),
+            "weights": 0,
+        }
+
+
+class DarwinianUIProcedureMemory:
+    """Training-free self-regulating GUI procedure memory (wins/fails survival & decay)."""
+
+    def __init__(self, prune_threshold: float = 0.25) -> None:
+        self.prune_threshold = float(prune_threshold)
+        self._records: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _intent_key(app: str, instruction: str) -> str:
+        toks = sorted({t for t in re.split(r"[^a-z0-9_]+", str(instruction or "").lower()) if len(t) >= 2})[:10]
+        return f"{str(app or 'desktop').lower()}:{' '.join(toks)}"
+
+    def record(self, app: str, instruction: str, steps: Sequence[Mapping[str, Any]], *, verified: bool) -> dict[str, Any]:
+        key = self._intent_key(app, instruction)
+        rec = self._records.get(key)
+        if rec is None:
+            rec = {"key": key, "steps": [dict(s) for s in steps], "wins": 0, "fails": 0, "fitness": 0.5}
+            self._records[key] = rec
+        if verified:
+            rec["wins"] += 1
+            rec["steps"] = [dict(s) for s in steps]
+        else:
+            rec["fails"] += 1
+        rec["fitness"] = round((rec["wins"] + 0.5) / float(rec["wins"] + rec["fails"] + 1.0), 4)
+        if rec["fails"] >= 2 and rec["fitness"] < self.prune_threshold:
+            del self._records[key]
+            return {"key": key, "pruned": True, "fitness": rec["fitness"]}
+        return {"key": key, "pruned": False, "fitness": rec["fitness"], "wins": rec["wins"], "fails": rec["fails"]}
+
+    def recall(self, app: str, instruction: str, *, min_fitness: float = 0.5) -> dict[str, Any] | None:
+        key = self._intent_key(app, instruction)
+        rec = self._records.get(key)
+        if rec and rec["fitness"] >= min_fitness:
+            return dict(rec)
+        return None
+
+
+# ---------------------------------------------------------------------------
+# 7. The Unified Perfect-Algorithm Computer-Use Agent
 # ---------------------------------------------------------------------------
 
 
@@ -1494,6 +1639,23 @@ class UniversalComputerAgent:
     def __init__(self, law_store_path: str | pathlib.Path | None = None) -> None:
         self.store = ExternalCausalLawStore(law_store_path)
         self._law_store_path = pathlib.Path(law_store_path) if law_store_path is not None else None
+        self.grounding_router = MixtureOfGroundingRouter()
+        self.darwinian_memory = DarwinianUIProcedureMemory()
+
+    def ground_ui_mixture(
+        self,
+        instruction: str,
+        observation: Mapping[str, Any],
+        *,
+        app: str = "desktop",
+        visual_parser_fn: Any = None,
+    ) -> dict[str, Any]:
+        recalled = self.darwinian_memory.recall(app, instruction)
+        grounded = self.grounding_router.ground(instruction, observation, visual_parser_fn=visual_parser_fn)
+        return {
+            **grounded,
+            "darwinian_recalled": recalled,
+        }
 
     def compile_and_solve_stateful_app(
         self,

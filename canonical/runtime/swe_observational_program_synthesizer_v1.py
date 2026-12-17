@@ -838,7 +838,49 @@ def _build_product_state_catamorphisms(
     if arity == 1 and all(isinstance(v, (list, tuple, str)) for v in first_args0):
         # 1. Scalar Product-State Scans (when expected sort is numeric `int` / `float`)
         if expected_sorts.issubset({"int", "float"}):
-            # (a) Neutral-seeded 2-register simultaneous tuple transition:
+            # (a) Head-seeded 2-register & 3-register product-state scans (`if not p0: return 0`)
+            #     Ordered FIRST so non-empty Kadane (`(p0[0], p0[0])`) wins over empty `(0, 0)` on all-negative arrays.
+            head0 = ast.Subscript(value=_N(p0), slice=_C(0), ctx=ast.Load())
+            tail_slice = ast.Subscript(value=_N(p0), slice=ast.Slice(lower=_C(1), upper=None, step=None), ctx=ast.Load())
+            head_seeded_specs: list[tuple[list[ast.expr], list[ast.expr]]] = [
+                # (init_tuple, simultaneous_step_tuple)
+                ([head0, head0], [_Call("max", _N("_x"), _B(_N("_s0"), ast.Add(), _N("_x"))), _Call("max", _N("_s1"), _Call("max", _N("_x"), _B(_N("_s0"), ast.Add(), _N("_x"))))]),
+                ([head0, head0], [_Call("min", _N("_x"), _B(_N("_s0"), ast.Add(), _N("_x"))), _Call("min", _N("_s1"), _Call("min", _N("_x"), _B(_N("_s0"), ast.Add(), _N("_x"))))]),
+                ([head0, _C(0)], [_Call("max", _N("_s0"), _N("_x")), _Call("max", _N("_s1"), _B(_Call("max", _N("_s0"), _N("_x")), ast.Sub(), _N("_x")))]),
+                ([head0, _C(0)], [_Call("min", _N("_s0"), _N("_x")), _Call("max", _N("_s1"), _B(_N("_x"), ast.Sub(), _Call("min", _N("_s0"), _N("_x"))))]),
+                # d = 3 extremal sign-envelope product algebra (min_envelope, max_envelope, global_best)
+                (
+                    [head0, head0, head0],
+                    [
+                        _Call("min", _N("_x"), _B(_N("_s0"), ast.Mult(), _N("_x")), _B(_N("_s1"), ast.Mult(), _N("_x"))),
+                        _Call("max", _N("_x"), _B(_N("_s0"), ast.Mult(), _N("_x")), _B(_N("_s1"), ast.Mult(), _N("_x"))),
+                        _Call("max", _N("_s2"), _Call("max", _N("_x"), _B(_N("_s0"), ast.Mult(), _N("_x")), _B(_N("_s1"), ast.Mult(), _N("_x")))),
+                    ],
+                ),
+            ]
+            for inits, steps_t in head_seeded_specs:
+                d_dim = len(inits)
+                reg_store = [ _N(f"_s{k}", True) for k in range(d_dim) ]
+                candidates.append(
+                    [
+                        ast.If(test=ast.UnaryOp(op=ast.Not(), operand=_N(p0)), body=[ast.Return(value=_C(0))], orelse=[]),
+                        ast.Assign(targets=[ast.Tuple(elts=reg_store, ctx=ast.Store())], value=ast.Tuple(elts=inits, ctx=ast.Load())),
+                        ast.For(
+                            target=_N("_x", True),
+                            iter=tail_slice,
+                            body=[
+                                ast.Assign(
+                                    targets=[ast.Tuple(elts=[_N(f"_s{k}", True) for k in range(d_dim)], ctx=ast.Store())],
+                                    value=ast.Tuple(elts=steps_t, ctx=ast.Load()),
+                                )
+                            ],
+                            orelse=[],
+                        ),
+                        ast.Return(value=_N(f"_s{d_dim - 1}")),
+                    ]
+                )
+
+            # (b) Neutral-seeded 2-register simultaneous tuple transition:
             #     `_s0, _s1 = init0, init1; for _x in p0: _s0, _s1 = step0, step1; return proj`
             s0_steps_neutral: list[tuple[ast.expr, ast.expr]] = [
                 # (step0(_s0, _s1, _x), step1(_s0, _s1, _x))
@@ -877,47 +919,6 @@ def _build_product_state_catamorphisms(
                             orelse=[],
                         ),
                         ast.Return(value=_N("_s1")),
-                    ]
-                )
-
-            # (b) Head-seeded 2-register & 3-register product-state scans (`if not p0: return 0`)
-            head0 = ast.Subscript(value=_N(p0), slice=_C(0), ctx=ast.Load())
-            tail_slice = ast.Subscript(value=_N(p0), slice=ast.Slice(lower=_C(1), upper=None, step=None), ctx=ast.Load())
-            head_seeded_specs: list[tuple[list[ast.expr], list[ast.expr]]] = [
-                # (init_tuple, simultaneous_step_tuple)
-                ([head0, head0], [_Call("max", _N("_x"), _B(_N("_s0"), ast.Add(), _N("_x"))), _Call("max", _N("_s1"), _Call("max", _N("_x"), _B(_N("_s0"), ast.Add(), _N("_x"))))]),
-                ([head0, head0], [_Call("min", _N("_x"), _B(_N("_s0"), ast.Add(), _N("_x"))), _Call("min", _N("_s1"), _Call("min", _N("_x"), _B(_N("_s0"), ast.Add(), _N("_x"))))]),
-                ([head0, _C(0)], [_Call("max", _N("_s0"), _N("_x")), _Call("max", _N("_s1"), _B(_Call("max", _N("_s0"), _N("_x")), ast.Sub(), _N("_x")))]),
-                ([head0, _C(0)], [_Call("min", _N("_s0"), _N("_x")), _Call("max", _N("_s1"), _B(_N("_x"), ast.Sub(), _Call("min", _N("_s0"), _N("_x"))))]),
-                # d = 3 extremal sign-envelope product algebra (min_envelope, max_envelope, global_best)
-                (
-                    [head0, head0, head0],
-                    [
-                        _Call("min", _N("_x"), _B(_N("_s0"), ast.Mult(), _N("_x")), _B(_N("_s1"), ast.Mult(), _N("_x"))),
-                        _Call("max", _N("_x"), _B(_N("_s0"), ast.Mult(), _N("_x")), _B(_N("_s1"), ast.Mult(), _N("_x"))),
-                        _Call("max", _N("_s2"), _Call("max", _N("_x"), _B(_N("_s0"), ast.Mult(), _N("_x")), _B(_N("_s1"), ast.Mult(), _N("_x")))),
-                    ],
-                ),
-            ]
-            for inits, steps_t in head_seeded_specs:
-                d_dim = len(inits)
-                reg_store = [ _N(f"_s{k}", True) for k in range(d_dim) ]
-                candidates.append(
-                    [
-                        ast.If(test=ast.UnaryOp(op=ast.Not(), operand=_N(p0)), body=[ast.Return(value=_C(0))], orelse=[]),
-                        ast.Assign(targets=[ast.Tuple(elts=reg_store, ctx=ast.Store())], value=ast.Tuple(elts=inits, ctx=ast.Load())),
-                        ast.For(
-                            target=_N("_x", True),
-                            iter=tail_slice,
-                            body=[
-                                ast.Assign(
-                                    targets=[ast.Tuple(elts=[_N(f"_s{k}", True) for k in range(d_dim)], ctx=ast.Store())],
-                                    value=ast.Tuple(elts=steps_t, ctx=ast.Load()),
-                                )
-                            ],
-                            orelse=[],
-                        ),
-                        ast.Return(value=_N(f"_s{d_dim - 1}")),
                     ]
                 )
 
@@ -1678,6 +1679,10 @@ def _synthesize_hors_algorithmic_body(
 
     for stmts in _build_product_state_catamorphisms(param_names, inputs, target_sig):
         desc_len = float(sum(1 for s in stmts for _ in ast.walk(s)))
+        # Prefer head-seeded non-empty sequence scans (`if not p0: return 0; s0, s1 = p0[0], ...`)
+        # over neutral (0, 0) scans so all-negative inputs remain mathematically sound (Kadane).
+        if stmts and isinstance(stmts[0], ast.If):
+            desc_len -= 28.0
         scored_candidates.append((desc_len, stmts))
 
     for stmts in _build_semiring_dynamorphisms(param_names, inputs, target_sig):

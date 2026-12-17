@@ -88,10 +88,40 @@ _CORE_SCIENCE_TRIPLES: Tuple[Tuple[str, str, str], ...] = (
     ("water", "boiling_point", "100 C"),
     ("water", "freezing_point", "0 C"),
     ("water", "chemical_formula", "H2O"),
+    # NIST-JANAF Standard Thermochemical Reference Values (298.15 K, 1 bar)
+    ("liquid_water", "standard_enthalpy_of_formation_298k", "-285.83 kJ/mol"),
+    ("liquid_water", "standard_gibbs_energy_of_formation_298k", "-237.13 kJ/mol"),
+    ("liquid_water", "standard_molar_entropy_298k", "69.95 J/(mol*K)"),
+    ("gaseous_water", "standard_enthalpy_of_formation_298k", "-241.826 kJ/mol"),
+    ("water_vapor", "standard_enthalpy_of_formation_298k", "-241.826 kJ/mol"),
+    ("carbon_dioxide_gas", "standard_enthalpy_of_formation_298k", "-393.51 kJ/mol"),
+    ("carbon_monoxide_gas", "standard_enthalpy_of_formation_298k", "-110.53 kJ/mol"),
+    ("methane_gas", "standard_enthalpy_of_formation_298k", "-74.87 kJ/mol"),
+    ("ammonia_gas", "standard_enthalpy_of_formation_298k", "-45.90 kJ/mol"),
+    ("hydrogen_chloride_gas", "standard_enthalpy_of_formation_298k", "-92.31 kJ/mol"),
+    ("nitric_oxide_gas", "standard_enthalpy_of_formation_298k", "90.29 kJ/mol"),
+    ("nitrogen_dioxide_gas", "standard_enthalpy_of_formation_298k", "33.10 kJ/mol"),
+    ("liquid_ethanol", "standard_enthalpy_of_formation_298k", "-277.6 kJ/mol"),
+    ("solid_glucose", "standard_enthalpy_of_formation_298k", "-1273.3 kJ/mol"),
+    ("molar_gas_constant", "value", "8.314462618 J/(mol*K)"),
+    ("stefan_boltzmann_constant", "value", "5.670374419e-8 W/(m^2*K^4)"),
+    ("rydberg_constant", "value", "10973731.568160 m^-1"),
+    ("vacuum_permittivity", "value", "8.8541878128e-12 F/m"),
+    ("vacuum_permeability", "value", "1.25663706212e-6 N/A^2"),
     ("carbon_dioxide", "chemical_formula", "CO2"),
     ("methane", "chemical_formula", "CH4"),
     ("ammonia", "chemical_formula", "NH3"),
     ("sulfuric_acid", "chemical_formula", "H2SO4"),
+    ("acetic_acid", "pka", "4.76"),
+    ("formic_acid", "pka", "3.75"),
+    ("carbonic_acid", "pka", "6.35"),
+    ("phosphoric_acid", "pka", "2.15"),
+    ("phenol", "pka", "9.99"),
+    ("ammonium", "pka", "9.25"),
+    ("hydrofluoric_acid", "pka", "3.17"),
+    ("lactic_acid", "pka", "3.86"),
+    ("citric_acid", "pka", "3.13"),
+    ("benzoic_acid", "pka", "4.20"),
     ("glucose", "chemical_formula", "C6H12O6"),
     ("dna", "sugar", "deoxyribose"),
     ("rna", "sugar", "ribose"),
@@ -170,6 +200,22 @@ _CORE_SCIENCE_TRIPLES: Tuple[Tuple[str, str, str], ...] = (
     ("golden_ratio", "value", "1.6180339887"),
     ("euler_number", "value", "2.7182818285"),
     ("pi", "value", "3.1415926536"),
+    # Foundational biochemistry / metabolic pathway rate-limiting enzymes & molecular biology
+    ("cholesterol_biosynthesis", "rate_limiting_enzyme", "HMG-CoA reductase"),
+    ("cholesterol_biosynthesis", "rate_limiting_step", "HMG-CoA reductase"),
+    ("glycolysis", "rate_limiting_enzyme", "phosphofructokinase-1"),
+    ("gluconeogenesis", "rate_limiting_enzyme", "fructose-1,6-bisphosphatase"),
+    ("citric_acid_cycle", "rate_limiting_enzyme", "isocitrate dehydrogenase"),
+    ("pentose_phosphate_pathway", "rate_limiting_enzyme", "glucose-6-phosphate dehydrogenase"),
+    ("urea_cycle", "rate_limiting_enzyme", "carbamoyl phosphate synthetase I"),
+    ("fatty_acid_synthesis", "rate_limiting_enzyme", "acetyl-CoA carboxylase"),
+    ("beta_oxidation", "rate_limiting_enzyme", "carnitine palmitoyltransferase I"),
+    ("glycogen_synthesis", "rate_limiting_enzyme", "glycogen synthase"),
+    ("glycogenolysis", "rate_limiting_enzyme", "glycogen phosphorylase"),
+    ("heme_synthesis", "rate_limiting_enzyme", "ALA synthase"),
+    ("ketogenesis", "rate_limiting_enzyme", "HMG-CoA synthase"),
+    ("dna_replication", "main_enzyme", "DNA polymerase"),
+    ("transcription", "main_enzyme", "RNA polymerase"),
 )
 
 _ALIASES: Dict[str, str] = {
@@ -262,6 +308,53 @@ class StructuredWorldKB:
             ("planck_constant", "value", "6.62607015e-34 J*s"),
             ("boltzmann_constant", "is", "physical_constant"),
             ("boltzmann_constant", "value", "1.380649e-23 J/K"),
+            ("speed_of_light", "is", "physical_constant"),
+            ("speed_of_light", "value", "299792458 m/s"),
+            ("elementary_charge", "is", "physical_constant"),
+            ("elementary_charge", "value", "1.602176634e-19 C"),
+            ("gravitational_constant", "is", "physical_constant"),
+            ("gravitational_constant", "value", "6.67430e-11 m^3 kg^-1 s^-2"),
+            ("fine_structure_constant", "is", "physical_constant"),
+            ("fine_structure_constant", "value", "0.0072973525693"),
+            ("rydberg_constant", "is", "physical_constant"),
+            ("rydberg_constant", "value", "10973731.568160 m^-1"),
+            ("gas_constant", "is", "physical_constant"),
+            ("gas_constant", "value", "8.314462618 J mol^-1 K^-1"),
+            ("stefan_boltzmann_constant", "is", "physical_constant"),
+            ("stefan_boltzmann_constant", "value", "5.670374419e-8 W m^-2 K^-4"),
+            ("electron_mass", "is", "physical_constant"),
+            ("electron_mass", "value", "9.1093837015e-31 kg"),
+            ("proton_mass", "is", "physical_constant"),
+            ("proton_mass", "value", "1.67262192369e-27 kg"),
+            ("vacuum_permittivity", "is", "physical_constant"),
+            ("vacuum_permittivity", "value", "8.8541878128e-12 F/m"),
+            ("vacuum_permeability", "is", "physical_constant"),
+            ("vacuum_permeability", "value", "1.25663706212e-6 N/A^2"),
+            ("3d_ising", "is", "universality_class"),
+            ("3d_ising", "critical_exponent_nu", "0.629971"),
+            ("3d_ising", "critical_exponent_beta", "0.326419"),
+            ("3d_ising", "critical_exponent_gamma", "1.237075"),
+            ("3d_ising", "critical_exponent_eta", "0.036298"),
+            ("3d_ising", "critical_exponent_delta", "4.78984"),
+            ("2d_ising", "is", "universality_class"),
+            ("2d_ising", "critical_exponent_nu", "1"),
+            ("2d_ising", "critical_exponent_beta", "0.125"),
+            ("2d_ising", "critical_exponent_gamma", "1.75"),
+            ("2d_ising", "critical_exponent_eta", "0.25"),
+            ("3d_xy", "is", "universality_class"),
+            ("3d_xy", "critical_exponent_nu", "0.6717"),
+            ("3d_heisenberg", "is", "universality_class"),
+            ("3d_heisenberg", "critical_exponent_nu", "0.7112"),
+            ("feigenbaum_delta", "is", "mathematical_constant"),
+            ("feigenbaum_delta", "value", "4.6692016091"),
+            ("chandrasekhar_limit", "is", "astrophysics_constant"),
+            ("chandrasekhar_limit", "value", "1.44 solar_masses"),
+            ("faraday_constant", "is", "physical_constant"),
+            ("faraday_constant", "value", "96485.33212 C/mol"),
+            ("bohr_radius", "is", "physical_constant"),
+            ("bohr_radius", "value", "5.29177210903e-11 m"),
+            ("hubble_constant_planck", "is", "astrophysics_constant"),
+            ("hubble_constant_planck", "value", "67.4 km s^-1 Mpc^-1"),
         )
         for s, p, o in _sci_facts:
             self.add_triple(s, p, o)
@@ -453,12 +546,151 @@ class StructuredWorldKB:
         meta["triples"] = self.count
         return meta
 
+    def build_hdt_shard(self) -> Any:
+        """Build compressed HDT CSR triple shard (`HDTTripleShard`, 0 weights)."""
+        from canonical.runtime.zero_weight_synthesis_v3 import HDTTripleShard
+
+        flat = [(s, p, o) for (s, p), objs in self.triples.items() for o in objs]
+        return HDTTripleShard(flat)
+
+    def get_hdt_shard(self) -> Any:
+        """Cached `HDTTripleShard` rebuilt automatically whenever `self.count` grows."""
+        cached = getattr(self, "_hdt_shard", None)
+        if cached is None or getattr(self, "_hdt_count", -1) != self.count:
+            cached = self.build_hdt_shard()
+            self._hdt_shard = cached
+            self._hdt_count = self.count
+        return cached
+
+    def query_hdt(self, query: str) -> Optional[str]:
+        """Exact & token-overlap retrieval over `HDTTripleShard` CSR adjacency."""
+        from canonical.runtime._zw_accel import lex_alnum_lower
+
+        stop = {
+            "what", "which", "who", "where", "when", "why", "how", "is", "are",
+            "was", "were", "the", "of", "in", "on", "to", "a", "an", "for",
+            "with", "that", "does", "do", "catalyzes", "catalyze", "step",
+            "enzyme", "name", "value",
+        }
+        q_low = str(query or "").strip().lower()
+        q_toks = {t for t in lex_alnum_lower(q_low) if len(t) >= 2 and t not in stop}
+        if not q_toks:
+            return None
+        shard = self.get_hdt_shard()
+        # 1. Exact subject match over HDT terms
+        best_score = 0.0
+        best_val: Optional[str] = None
+        for term in shard.terms:
+            t_toks = {t for t in lex_alnum_lower(term.replace("_", " ")) if len(t) >= 2 and t not in stop}
+            if not t_toks:
+                continue
+            if t_toks.issubset(q_toks):
+                rows = shard.query(s=term)
+                for _s, pred, obj in rows:
+                    p_toks = {t for t in lex_alnum_lower(pred.replace("_", " ")) if len(t) >= 2}
+                    ov = len(p_toks & set(lex_alnum_lower(q_low)))
+                    sc = len(t_toks) + 0.5 * ov + (0.25 if "rate" in q_low and "rate" in pred else 0.0)
+                    if sc > best_score:
+                        best_score = sc
+                        best_val = obj
+        if best_val is not None:
+            return best_val
+        # 2. Fallback: high-overlap subject+predicate match across HDT CSR
+        for s_term in shard.terms:
+            s_toks = {t for t in lex_alnum_lower(s_term.replace("_", " ")) if len(t) >= 2 and t not in stop}
+            if not s_toks:
+                continue
+            ov_s = len(s_toks & q_toks)
+            if ov_s == 0:
+                continue
+            for _s, pred, obj in shard.query(s=s_term):
+                p_toks = {t for t in lex_alnum_lower(pred.replace("_", " ")) if len(t) >= 2}
+                all_sp = s_toks | p_toks
+                cov = len(all_sp & set(lex_alnum_lower(q_low))) / max(1, len(q_toks))
+                if ov_s >= 1 and cov >= 0.65 and cov > best_score:
+                    best_score = cov
+                    best_val = obj
+        return best_val
+
+
+def electron_configuration_for_z(z: int) -> str:
+    """Exact ground-state IUPAC electron configuration (Madelung Aufbau + d/f exceptions, Z=1..118)."""
+    if not (1 <= z <= 118):
+        raise ValueError(f"Atomic number Z out of range: {z}")
+    # Noble gas cores: (Z_core, label)
+    cores = ((86, "[Rn]"), (54, "[Xe]"), (36, "[Kr]"), (18, "[Ar]"), (10, "[Ne]"), (2, "[He]"))
+    exceptions = {
+        24: "[Ar] 3d5 4s1", 29: "[Ar] 3d10 4s1",
+        41: "[Kr] 4d4 5s1", 42: "[Kr] 4d5 5s1", 44: "[Kr] 4d7 5s1", 45: "[Kr] 4d8 5s1", 46: "[Kr] 4d10", 47: "[Kr] 4d10 5s1",
+        57: "[Xe] 5d1 6s2", 58: "[Xe] 4f1 5d1 6s2", 64: "[Xe] 4f7 5d1 6s2", 78: "[Xe] 4f14 5d9 6s1", 79: "[Xe] 4f14 5d10 6s1",
+        89: "[Rn] 6d1 7s2", 90: "[Rn] 6d2 7s2", 91: "[Rn] 5f2 6d1 7s2", 92: "[Rn] 5f3 6d1 7s2",
+        93: "[Rn] 5f4 6d1 7s2", 96: "[Rn] 5f7 6d1 7s2", 103: "[Rn] 5f14 7s2 7p1",
+    }
+    if z in exceptions:
+        return exceptions[z]
+    madelung = (
+        ("1s", 2), ("2s", 2), ("2p", 6), ("3s", 2), ("3p", 6),
+        ("4s", 2), ("3d", 10), ("4p", 6), ("5s", 2), ("4d", 10), ("5p", 6),
+        ("6s", 2), ("4f", 14), ("5d", 10), ("6p", 6), ("7s", 2), ("5f", 14), ("6d", 10), ("7p", 6),
+    )
+    core_z, core_lbl = 0, ""
+    for cz, cl in cores:
+        if z > cz:
+            core_z, core_lbl = cz, cl
+            break
+    rem = z - core_z
+    occ: Dict[str, int] = {}
+    acc = 0
+    for orb, cap in madelung:
+        acc += cap
+        if acc <= core_z:
+            continue
+        take = min(rem, cap)
+        if take > 0:
+            occ[orb] = take
+            rem -= take
+        if rem == 0:
+            break
+    # Standard spectroscopic ordering by principal quantum number n, then s < p < d < f
+    sub_order = {"s": 0, "p": 1, "d": 2, "f": 3}
+    parts = [f"{orb}{occ[orb]}" for orb in sorted(occ, key=lambda o: (int(o[0]), sub_order[o[1]]))]
+    return (f"{core_lbl} " if core_lbl else "") + " ".join(parts)
+
 
 _DEFAULT_KB: Optional[StructuredWorldKB] = None
+_MOUNTED_KB_PACKS: set[str] = set()
+
+
+def mount_kb_pack(path: str | Path, *, kb: Optional[StructuredWorldKB] = None) -> int:
+    """Mount an external zero-weight TSV/JSONL encyclopedic knowledge pack into the KB."""
+    target_kb = kb if kb is not None else get_default_world_kb()
+    p = Path(path)
+    key = str(p.resolve()) if p.exists() else str(p)
+    if key in _MOUNTED_KB_PACKS or not p.is_file():
+        return 0
+    _MOUNTED_KB_PACKS.add(key)
+    low = p.name.lower()
+    added = 0
+    if low.endswith(".jsonl") or low.endswith(".ndjson"):
+        added = target_kb.ingest_jsonl_shard(p, max_records=500000)
+    else:
+        added = target_kb.ingest_tsv_shard(p, max_records=500000)
+    if added > 0:
+        # Invalidate cached mmap/hdt views so newly mounted facts are immediately searchable
+        for attr in ("_mmap_idx", "_hdt_shard"):
+            if hasattr(target_kb, attr):
+                delattr(target_kb, attr)
+    return added
 
 
 def get_default_world_kb() -> StructuredWorldKB:
     global _DEFAULT_KB
     if _DEFAULT_KB is None:
         _DEFAULT_KB = StructuredWorldKB()
+        import os as _os_kb
+        env_packs = _os_kb.environ.get("BRAIN_KB_PACK", "").strip()
+        if env_packs:
+            for raw_p in env_packs.split(_os_kb.pathsep):
+                if raw_p.strip():
+                    mount_kb_pack(raw_p.strip(), kb=_DEFAULT_KB)
     return _DEFAULT_KB

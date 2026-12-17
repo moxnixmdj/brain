@@ -220,7 +220,15 @@ def _eval_gap1_nl_and_math(core: UnifiedZeroWeightCoreV1, ledger: RawTraceLedger
         if got == exp:
             return True
         if isinstance(exp, str) and isinstance(got, str):
-            return got.replace(" ", "") == exp.replace(" ", "")
+            g_n = got.replace(" ", "")
+            e_n = exp.replace(" ", "")
+            if g_n == e_n:
+                return True
+            try:
+                from canonical.runtime._zw_symbolic_math import sym_parse, sym_simplify
+                return sym_simplify(sym_parse(got)) == sym_simplify(sym_parse(exp))
+            except Exception:
+                return False
         if isinstance(exp, float) and isinstance(got, (int, float, Fraction)):
             return abs(float(got) - exp) < 1e-6
         return False

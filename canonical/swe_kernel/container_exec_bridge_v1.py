@@ -102,12 +102,12 @@ class ContainerExecBridge:
         with self._lock:
             self.calls += 1
             if not safe_overlays:
-                full_cmd = f"cd {shlex.quote(self.workdir)} && {cmd_shell}"
+                full_cmd = f"cd {shlex.quote(self.workdir)} && export PYTHONDONTWRITEBYTECODE=1 && {cmd_shell}"
                 return self.exec_fn(full_cmd, timeout_s)
 
             tok = uuid.uuid4().hex[:10]
             bak_dir = f"/tmp/.brain_ce_{tok}"
-            setup_lines: list[str] = [f"set -e", f"mkdir -p {shlex.quote(bak_dir)}", f"cd {shlex.quote(self.workdir)}"]
+            setup_lines: list[str] = [f"set -e", f"export PYTHONDONTWRITEBYTECODE=1", f"mkdir -p {shlex.quote(bak_dir)}", f"cd {shlex.quote(self.workdir)}"]
             restore_lines: list[str] = [f"cd {shlex.quote(self.workdir)}"]
 
             for idx, (rel, content) in enumerate(safe_overlays.items()):
@@ -164,6 +164,10 @@ class ContainerExecBridge:
                     else:
                         b64 = base64.b64encode(raw_bytes).decode("ascii")
                         setup_lines.append(f"printf %s {shlex.quote(b64)} | base64 -d > {qrel}")
+                if rel.endswith(".py"):
+                    _p_rel = pathlib.PurePosixPath(rel)
+                    _pyc_dir = "__pycache__" if str(_p_rel.parent) in ("", ".") else f"{_p_rel.parent}/__pycache__"
+                    setup_lines.append(f"rm -f {shlex.quote(_pyc_dir)}/{shlex.quote(_p_rel.stem)}.*.pyc 2>/dev/null || true")
                 restore_lines.append(
                     f"if [ -f {qex} ]; then cp -p {qbak} {qrel}; else rm -f {qrel}; fi"
                 )
