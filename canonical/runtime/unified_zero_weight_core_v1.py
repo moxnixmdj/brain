@@ -23359,6 +23359,14 @@ def _attach_jit_domain_compiler_v1() -> None:
         from canonical.runtime.jit_domain_compiler_v1 import jit_wake_sleep_compound_repos
         return jit_wake_sleep_compound_repos(repo_dirs, max_functions_per_repo=max_functions_per_repo, rounds=rounds)
 
+    def _jit_synthesize_from_examples(self, examples: Sequence[Tuple[Any, Any]], *, max_depth: int = 2):
+        from canonical.runtime.jit_domain_compiler_v1 import jit_synthesize_from_examples
+        return jit_synthesize_from_examples(examples, max_depth=max_depth)
+
+    def _jit_verify_candidates_cow(self, candidates: Sequence[Any], verifier_fn: Any):
+        from canonical.runtime.jit_domain_compiler_v1 import jit_verify_candidates_cow
+        return jit_verify_candidates_cow(candidates, verifier_fn)
+
     def _jit_expand_repair_context(self, repo_dir: Union[str, Path], error_or_demand: str, *, max_files: int = 200, top_k: int = 6):
         from canonical.runtime.jit_domain_compiler_v1 import jit_expand_repair_context
         return jit_expand_repair_context(Path(repo_dir), error_or_demand, max_files=max_files, top_k=top_k)
@@ -23391,6 +23399,8 @@ def _attach_jit_domain_compiler_v1() -> None:
     UnifiedZeroWeightCoreV1.jit_compile_and_compress_repo = _jit_compile_and_compress_repo
     UnifiedZeroWeightCoreV1.new_jit_first_order_agm_memory = _new_jit_first_order_agm_memory
     UnifiedZeroWeightCoreV1.jit_wake_sleep_compound_repos = _jit_wake_sleep_compound_repos
+    UnifiedZeroWeightCoreV1.jit_synthesize_from_examples = _jit_synthesize_from_examples
+    UnifiedZeroWeightCoreV1.jit_verify_candidates_cow = _jit_verify_candidates_cow
     UnifiedZeroWeightCoreV1.jit_expand_repair_context = _jit_expand_repair_context
     UnifiedZeroWeightCoreV1.jit_compile_a11y_tree = _jit_compile_a11y_tree
     UnifiedZeroWeightCoreV1.jit_resolve_ui_action = _jit_resolve_ui_action
