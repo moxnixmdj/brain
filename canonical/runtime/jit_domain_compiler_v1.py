@@ -1415,9 +1415,12 @@ class DatalogProvenanceKB:
         return hits[:top_k]
 
     def index_ast_graph(self, files: Mapping[str, str]) -> Dict[str, Any]:
-        """Graphify-style deterministic Python AST -> Datalog Knowledge Graph + god nodes."""
+        """Graphify-style deterministic Python AST -> Datalog Knowledge Graph with EXTRACTED/INFERRED provenance."""
         deg: Dict[str, int] = {}
         edges = 0
+        extracted_edges = 0
+        inferred_edges = 0
+        def_files: Dict[str, List[str]] = {}
         for fpath, src in files.items():
             mod = str(fpath)
             try:
@@ -1428,33 +1431,83 @@ class DatalogProvenanceKB:
                 if isinstance(node, ast.Import):
                     for al in node.names:
                         self.add_fact("imports", mod, al.name)
+                        self.add_fact("graph_edge", mod, "imports", al.name, "EXTRACTED")
                         deg[mod] = deg.get(mod, 0) + 1
                         edges += 1
+                        extracted_edges += 1
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     self.add_fact("imports", mod, node.module)
+                    self.add_fact("graph_edge", mod, "imports", node.module, "EXTRACTED")
                     deg[mod] = deg.get(mod, 0) + 1
                     edges += 1
+                    extracted_edges += 1
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     qfn = f"{mod}:{node.name}"
                     self.add_fact("defines", mod, node.name)
+                    def_files.setdefault(node.name, []).append(mod)
                     deg[qfn] = deg.get(qfn, 0) + 1
                     for sub in ast.walk(node):
                         if isinstance(sub, ast.Call):
                             callee = sub.func.id if isinstance(sub.func, ast.Name) else (sub.func.attr if isinstance(sub.func, ast.Attribute) else None)
                             if callee:
                                 self.add_fact("calls", qfn, callee)
+                                tag = "EXTRACTED" if isinstance(sub.func, ast.Name) else "INFERRED"
+                                self.add_fact("graph_edge", qfn, "calls", callee, tag)
                                 deg[qfn] = deg.get(qfn, 0) + 1
                                 deg[callee] = deg.get(callee, 0) + 1
                                 edges += 1
+                                if tag == "EXTRACTED":
+                                    extracted_edges += 1
+                                else:
+                                    inferred_edges += 1
                 elif isinstance(node, ast.ClassDef):
                     self.add_fact("defines", mod, node.name)
+                    def_files.setdefault(node.name, []).append(mod)
                     for b in node.bases:
                         if isinstance(b, ast.Name):
                             self.add_fact("inherits", node.name, b.id)
+                            self.add_fact("graph_edge", node.name, "inherits", b.id, "EXTRACTED")
                             deg[b.id] = deg.get(b.id, 0) + 1
                             edges += 1
+                            extracted_edges += 1
         god_nodes = [k for k, _ in sorted(deg.items(), key=lambda kv: -kv[1])[:8]]
-        return {"files_indexed": len(files), "edges": edges, "god_nodes": god_nodes}
+        return {
+            "files_indexed": len(files),
+            "edges": edges,
+            "extracted_edges": extracted_edges,
+            "inferred_edges": inferred_edges,
+            "god_nodes": god_nodes,
+        }
+
+    def slice_neighbor_tests(self, target_symbols_or_files: Sequence[str], repo_files: Mapping[str, str]) -> List[str]:
+        """Return impacted test files from `repo_files` referencing any modified file/symbol."""
+        if not repo_files:
+            return []
+        self.index_ast_graph(repo_files)
+        t_toks = {str(s).rsplit("/", 1)[-1].removesuffix(".py").lower() for s in target_symbols_or_files if s}
+        impacted: List[str] = []
+        for fpath, src in sorted(repo_files.items()):
+            fn_l = str(fpath).lower()
+            if "test" not in fn_l:
+                continue
+            low_src = str(src).lower()
+            if any(tok and tok in low_src for tok in t_toks):
+                impacted.append(str(fpath))
+        return impacted
+
+    def compile_cli_manual_kb(self, command: str, help_text: str) -> Dict[str, Any]:
+        """ZCode-style deterministic CLI manual -> permission & capability KB compiler."""
+        cmd = str(command or "").strip()
+        dom = compile_cli_help_jit(cmd, help_text)
+        self.index_document_tree(f"cli_manual:{cmd}", f"# {cmd}\n{help_text}")
+        destructive_verbs = ("delete", "remove", "drop", "purge", "force", "reset", "kill", "overwrite", "destroy")
+        flags_added = 0
+        for opt in dom.cli_options:
+            perm = "DESTRUCTIVE" if any(v in opt.description.lower() for v in destructive_verbs) else "READ_OR_SAFE"
+            for fl in opt.flags:
+                self.add_fact("cli_flag", cmd, fl, "ARG" if opt.takes_value else "BOOL", perm)
+                flags_added += 1
+        return {"command": cmd, "flags_compiled": flags_added, "compile_ms": round(dom.compile_ms, 3), "weights": 0}
 
     def retrieve_sections(self, query: str, *, top_k: int = 4) -> List[Dict[str, Any]]:
         q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2}

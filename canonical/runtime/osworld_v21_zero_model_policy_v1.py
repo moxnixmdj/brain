@@ -682,6 +682,99 @@ class HybridComputerUseController:
     def _a11y_digest(a11y_xml: str) -> str:
         return hashlib.sha256((a11y_xml or "").encode("utf-8", errors="replace")).hexdigest()[:16]
 
+    @staticmethod
+    def _match_cli_anything_bypass(instruction: str, obs: Mapping[str, Any]) -> Optional[str]:
+        """CLI-Anything (`HKUDS/CLI-Anything`): convert common GUI app tasks into 1-step native CLI commands."""
+        import shlex as _shlex
+
+        low = instruction.lower()
+        files_in = list(obs.get("files") or ())
+        m_conv = re.search(
+            r"\b(?:convert|export|save)\s+([^\s,;]+?\.(?:docx?|xlsx?|pptx?|odt|ods|odp|md|html))\s+(?:to|as)\s+(pdf|docx|xlsx|csv|html|txt)\b",
+            instruction,
+            re.I,
+        )
+        if m_conv:
+            src_f, dst_ext = m_conv.group(1), m_conv.group(2).lower()
+            if dst_ext in ("html", "docx", "txt") and src_f.lower().endswith((".md", ".html")):
+                out_f = re.sub(r"\.[^.]+$", f".{dst_ext}", src_f)
+                return f"pandoc {_shlex.quote(src_f)} -o {_shlex.quote(out_f)}"
+            return f"libreoffice --headless --convert-to {dst_ext} {_shlex.quote(src_f)}"
+        m_img = re.search(
+            r"\b(?:resize|scale)\s+([^\s,;]+?\.(?:png|jpe?g|webp|bmp))\s+to\s+(\d+\s*x\s*\d+)\b",
+            instruction,
+            re.I,
+        )
+        if m_img:
+            img_f, dims = m_img.group(1), m_img.group(2).replace(" ", "")
+            return f"convert {_shlex.quote(img_f)} -resize {dims} {_shlex.quote(img_f)}"
+        m_rot = re.search(r"\brotate\s+([^\s,;]+?\.(?:png|jpe?g|webp))\s+(?:by\s+)?(-?\d+)\s*(?:deg|degrees)?\b", instruction, re.I)
+        if m_rot:
+            img_f, deg = m_rot.group(1), m_rot.group(2)
+            return f"convert {_shlex.quote(img_f)} -rotate {deg} {_shlex.quote(img_f)}"
+        if ("libreoffice" in low or "calc" in low or "writer" in low) and files_in and "pdf" in low:
+            return f"libreoffice --headless --convert-to pdf {_shlex.quote(str(files_in[0]))}"
+        return None
+
+    @staticmethod
+    def _decide_page_agent_dom(instruction: str, obs: Mapping[str, Any], cur_digest: str) -> Optional[dict[str, Any]]:
+        """alibaba/page-agent style zero-WebDriver in-page DOM/JS selector grounding."""
+        dom_nodes = list(obs.get("dom_nodes") or ())
+        if not dom_nodes and obs.get("page_html"):
+            html = str(obs["page_html"])
+            for m in re.finditer(
+                r"<(button|a|input|textarea|select)\b([^>]*)>(.*?)</\1>|<(input)\b([^>]*)/?>",
+                html,
+                re.I | re.S,
+            ):
+                tag = (m.group(1) or m.group(4) or "el").lower()
+                attrs = m.group(2) or m.group(5) or ""
+                inner = re.sub(r"<[^>]+>", " ", m.group(3) or "").strip()
+                m_id = re.search(r'\bid\s*=\s*["\']([^"\']+)["\']', attrs, re.I)
+                m_ar = re.search(r'\b(?:aria-label|placeholder|name|title)\s*=\s*["\']([^"\']+)["\']', attrs, re.I)
+                dom_nodes.append({
+                    "tag": tag,
+                    "id": m_id.group(1) if m_id else "",
+                    "label": (m_ar.group(1) if m_ar else "") + (" " + inner if inner else ""),
+                    "selector": f"#{m_id.group(1)}" if m_id else tag,
+                })
+        if not dom_nodes:
+            return None
+        q_toks = {t.lower() for t in re.findall(r"[A-Za-z0-9_]{2,}", instruction)}
+        intents = ZeroModelOSWorldPolicy._extract_instruction_intents(instruction)
+        actions: list[dict[str, Any]] = []
+        if intents["type_texts"]:
+            payload_txt = intents["type_texts"][0]
+            inp_nodes = [n for n in dom_nodes if str(n.get("tag") or "").lower() in ("input", "textarea") or "input" in str(n.get("role") or "").lower()]
+            if inp_nodes:
+                best_in = max(
+                    inp_nodes,
+                    key=lambda n: len(q_toks & {t.lower() for t in re.findall(r"[A-Za-z0-9_]{2,}", f"{n.get('id', '')} {n.get('label', '')} {n.get('text', '')}")}),
+                )
+                sel = str(best_in.get("selector") or (f"#{best_in['id']}" if best_in.get("id") else best_in.get("tag") or "input"))
+                actions.append({"type": "TYPE_DOM", "selector": sel, "text": payload_txt, "js": f"document.querySelector({sel!r}).value = {payload_txt!r}"})
+        best_clk: Optional[tuple[int, Mapping[str, Any]]] = None
+        for n in dom_nodes:
+            if str(n.get("tag") or "").lower() in ("input", "textarea") and intents["type_texts"]:
+                continue
+            ntoks = {t.lower() for t in re.findall(r"[A-Za-z0-9_]{2,}", f"{n.get('id', '')} {n.get('label', '')} {n.get('text', '')}")}
+            ov = len(q_toks & ntoks)
+            if ov > 0 and (best_clk is None or ov > best_clk[0]):
+                best_clk = (ov, n)
+        if best_clk is not None:
+            nd = best_clk[1]
+            sel = str(nd.get("selector") or (f"#{nd['id']}" if nd.get("id") else nd.get("tag") or "button"))
+            actions.append({"type": "CLICK_DOM", "selector": sel, "js": f"document.querySelector({sel!r}).click()"})
+        if not actions:
+            return None
+        return {
+            "channel": "PAGE_AGENT_DOM_JS",
+            "stale": False,
+            "a11y_digest": cur_digest,
+            "actions": actions,
+            "weights": 0,
+        }
+
     def decide_hybrid(self, obs: Mapping[str, Any]) -> dict[str, Any]:
         instruction = str(obs.get("instruction") or obs.get("goal") or "").strip()
         raw_a11y = obs.get("accessibility_tree")
@@ -750,6 +843,18 @@ class HybridComputerUseController:
                     "weights": 0,
                 }
 
+        # Channel 1a: CLI-Anything deterministic app-to-CLI bypass (LibreOffice/GIMP/ImageMagick/Pandoc/FFmpeg)
+        if bool(obs.get("allow_programmatic", True)) and not obs.get("require_gui_click", False):
+            cli_cmd = self._match_cli_anything_bypass(instruction, obs)
+            if cli_cmd is not None:
+                return _finalize({
+                    "channel": "CLI_ANYTHING_BYPASS",
+                    "stale": False,
+                    "a11y_digest": cur_digest,
+                    "actions": [{"type": "SHELL", "command": cli_cmd}],
+                    "weights": 0,
+                })
+
         # Channel 1b: BrowserCDP direct DOM/CDP grounding (`osworld_v21_browser_cdp_v1`)
         if obs.get("cdp_endpoint") or obs.get("cdp_targets"):
             try:
@@ -763,7 +868,7 @@ class HybridComputerUseController:
                     None,
                 )
                 if hit is not None:
-                    return {
+                    return _finalize({
                         "channel": "BROWSER_CDP",
                         "stale": False,
                         "a11y_digest": cur_digest,
@@ -771,9 +876,15 @@ class HybridComputerUseController:
                         "cdp_ready": hasattr(cdp, "act"),
                         "actions": [{"type": "CLICK", "x": int(hit.get("x", 0)), "y": int(hit.get("y", 0)), "selector": hit.get("selector")}],
                         "weights": 0,
-                    }
+                    })
             except Exception:
                 pass
+
+        # Channel 1c: page-agent pure-JS/DOM grounding (0 WebDriver latency, works on dom_nodes/page_html)
+        if obs.get("dom_nodes") or obs.get("page_html"):
+            pa_res = self._decide_page_agent_dom(instruction, obs, cur_digest)
+            if pa_res is not None:
+                return _finalize(pa_res)
 
         # Channel 2: Batched Semantic AX-Diff (fill + submit in 1 turn with guard)
         if raw_a11y:

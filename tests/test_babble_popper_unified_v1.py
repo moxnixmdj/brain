@@ -392,6 +392,106 @@ def test_97_organs_front_doors_bisimulation_and_d4_color_mitm() -> None:
                 os.environ["BRAIN_TRANSFER_LEARNING_STATE"] = old_ep
 
 
+def test_ac_egraph_bdr_pro_page_agent_graphify_and_hidden_gems() -> None:
+    import ast
+    from canonical.runtime.babble_popper_kernel_v1 import BabbleEGraphLibrary, canonicalize_ac_term
+    from canonical.runtime.nary_estitch_v1 import compress_terms_hierarchical, python_ast_to_nary_term
+    from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
+    from canonical.runtime.ucb_osv_unified_loop_v1 import OnlineWorldEmulator
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 105
+    for k in (
+        "formal_stem_prover",
+        "instruction_contract_code",
+        "tb_science_kernel",
+        "procedure_memory",
+        "instant_cu_store",
+        "hle_total_solver",
+        "software_patch_cegis",
+        "composition_capsule",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. Semi-persistent AC/ACI E-graph canonization + A-Evolve holdout rollback
+    t_a = ast.parse("(a + b) + 0 + c").body[0].value
+    t_b = ast.parse("c + (b + a)").body[0].value
+    from canonical.runtime.babble_popper_kernel_v1 import ast_to_term
+    assert canonicalize_ac_term(ast_to_term(t_a)) == canonicalize_ac_term(ast_to_term(t_b))
+
+    lib = BabbleEGraphLibrary()
+    rej = lib.compress_python_sources(
+        ["def f(a, b, c): return (a + b) + c", "def g(a, b, c): return (c + b) + a"],
+        holdout_fn=lambda _res, _entries: False,
+    )
+    assert rej["holdout_admitted"] is False and len(lib.entries) == 0 and len(lib.rejected_skills) >= 1
+    cmp_res = loop.run_unified_task(
+        "compress",
+        {
+            "sources": [
+                "def f(a, b, c):\n    return (a + b) + c\n",
+                "def g(a, b, c):\n    return c + (b + a)\n",
+            ],
+            "ac_canon": True,
+        },
+    )
+    assert cmp_res["lossless_verified"] is True and cmp_res["babble_mdl_ratio"] >= 1.0
+
+    # 2. BDR-Pro volatility masking + contextual (r, c, color) dead-click bans + Tycho animation bursts
+    emu = OnlineWorldEmulator()
+    for step in range(9):
+        g0 = [[step % 4, 0, 0], [0, 2, 0], [0, 0, 5]]
+        g1 = [[(step + 1) % 4, 0, 0], [0, 2, 0], [0, 0, 5]]
+        emu.observe(g0, "click_2_2", g1)
+    assert (0, 0) in emu.volatile_cells
+    assert (2, 2, 5) in emu.dead_click_banned
+    assert emu.is_contextual_dead_click([[9, 0, 0], [0, 2, 0], [0, 0, 5]], "click_2_2") is True
+
+    # 3. CLI-Anything bypass + page-agent DOM/JS grounding
+    ctrl = HybridComputerUseController()
+    cli_res = ctrl.decide_hybrid({"instruction": "Convert report.docx to pdf"})
+    assert cli_res["channel"] == "CLI_ANYTHING_BYPASS" and "libreoffice --headless --convert-to pdf" in cli_res["actions"][0]["command"]
+    dom_res = ctrl.decide_hybrid({
+        "instruction": "Type 'hello' and click Submit",
+        "page_html": '<input id="msg" placeholder="message"/><button id="go">Submit</button>',
+    })
+    assert dom_res["channel"] == "PAGE_AGENT_DOM_JS"
+    assert [a["type"] for a in dom_res["actions"]] == ["TYPE_DOM", "CLICK_DOM"]
+
+    # 4. Graphify EXTRACTED/INFERRED edges + neighbor-test slicing + ZCode CLI manual KB
+    loop._ensure_memory()
+    kg = loop._kb.index_ast_graph({
+        "mod_a.py": "def helper(x):\n    return x + 1\ndef run(x):\n    return helper(x)\n",
+        "test_mod_a.py": "from mod_a import run\ndef test_ok():\n    assert run(1) == 2\n",
+    })
+    assert kg["extracted_edges"] >= 2
+    assert "test_mod_a.py" in loop._kb.slice_neighbor_tests(["mod_a.py"], {
+        "mod_a.py": "def run(x): return x",
+        "test_mod_a.py": "from mod_a import run\nassert run(1) == 1",
+    })
+    zcode_res = loop.run_unified_task("cli", {
+        "argv": ["python3", "-c", "print('ok')"],
+        "command": "mytool",
+        "help_text": "  -f, --force       Force delete target\n  -n, --dry-run     Show actions without modifying\n",
+    })
+    assert zcode_res["cli_manual_kb"]["flags_compiled"] >= 2
+
+    # 5. Formal STEM prover + instruction_contract_for_code + SWE neighbor-test surfacing
+    stem_z3 = loop.run_unified_task("math", {"z3_constraints": ["x + y == 10", "x - y == 4"]})
+    assert stem_z3["solved"] is True and stem_z3["solution"]["x"] == 7 and stem_z3["solution"]["y"] == 3
+    stem_seq = loop.run_unified_task("math", {"sequence": [1, 4, 9, 16, 25]})
+    assert stem_seq["solved"] is True and stem_seq["next_term"] == "36" and stem_seq["holdout_verified"] is True
+    swe_c = loop.solve_swe_unified_loop(
+        "SUPPORTED = ('x86_64',)\ndef add(x, y):\n    return x - y\n",
+        ["assert add(2, 3) == 5"],
+        issue_text="Add riscv64 as a supported architecture and fix add",
+        repo_files={"mod.py": "def add(x, y): return x - y\n", "test_mod.py": "from mod import add\nassert add(2, 3) == 5"},
+    )
+    assert swe_c["status"] == "REPAIRED" and "test_mod.py" in swe_c["neighbor_test_files"]
+
+
+
 
 
 
