@@ -107,12 +107,20 @@ class OnlineWorldEmulator:
         self.action_deltas: Dict[str, Tuple[int, int]] = {}
         self.solid_colors: set[int] = set()
         self.passable_colors: set[int] = set()
+        self.pushable_colors: set[int] = set()
         self.collectible_colors: set[int] = set()
         self.bg_color: Optional[int] = None
         self.avatar_color: Optional[int] = None
         self.contradictions: int = 0
         self.observations: int = 0
         self.trace_history: List[Tuple[str, int]] = []
+        self._opine = None
+        try:
+            from canonical.runtime.arc_gestalt_estitch_organ_v1 import OPINEWorldRuleSynthesizer
+
+            self._opine = OPINEWorldRuleSynthesizer()
+        except Exception:
+            pass
 
     @staticmethod
     def _changed_cells(g0: Sequence[Sequence[int]], g1: Sequence[Sequence[int]]) -> List[Tuple[int, int, int, int]]:
@@ -153,6 +161,28 @@ class OnlineWorldEmulator:
                 self.action_deltas[act] = (dst_r - src_r, dst_c - src_c)
                 self.passable_colors.add(old_dst)
                 self.solid_colors.discard(old_dst)
+        elif len(diffs) == 3:
+            # Multi-object push transition (Sokoban): src(av->bg), mid(box->av), dst(bg->box)
+            src_cell = next(((r, c, a, b) for r, c, a, b in diffs if any(b == b2 and a == a2 for _, _, a2, b2 in [] ) or any(a == nb and b != a for _, _, _, nb in diffs)), None)
+            # Identify avatar color as a value that appears as `a` in one cell and `b` in another cell, not equal
+            a_vals = [a for _, _, a, _ in diffs]
+            b_vals = [b for _, _, _, b in diffs]
+            for cand_av in set(a_vals) & set(b_vals):
+                s_c = [d for d in diffs if d[2] == cand_av and d[3] != cand_av]
+                m_c = [d for d in diffs if d[3] == cand_av and d[2] != cand_av]
+                if len(s_c) == 1 and len(m_c) == 1:
+                    sr, sc, _, new_bg = s_c[0]
+                    mr, mc, box_col, _ = m_c[0]
+                    rem = [d for d in diffs if d not in (s_c[0], m_c[0])]
+                    if len(rem) == 1 and rem[0][3] == box_col and rem[0][2] == new_bg:
+                        dr, dc = mr - sr, mc - sc
+                        if rem[0][0] == mr + dr and rem[0][1] == mc + dc:
+                            self.bg_color = new_bg
+                            self.avatar_color = cand_av
+                            self.action_deltas[act] = (dr, dc)
+                            self.pushable_colors.add(box_col)
+                            self.solid_colors.discard(box_col)
+                            break
         elif not diffs and act in self.action_deltas and self.avatar_color is not None:
             # Move was blocked! Identify adjacent cell in action direction as solid wall
             dr, dc = self.action_deltas[act]
@@ -165,11 +195,21 @@ class OnlineWorldEmulator:
                             if blocked_c != self.bg_color:
                                 self.solid_colors.add(blocked_c)
                                 self.passable_colors.discard(blocked_c)
+        if self._opine is not None:
+            try:
+                self._opine.observe(
+                    act,
+                    {"avatar_color": self.avatar_color, "diffs": len(diffs)},
+                    {"avatar_color": self.avatar_color, "pushable": sorted(self.pushable_colors), "solid": sorted(self.solid_colors)},
+                )
+            except Exception:
+                pass
         return {
             "observations": self.observations,
             "contradiction_revised": contradiction,
             "avatar_color": self.avatar_color,
             "action_deltas": dict(self.action_deltas),
+            "pushable_colors": sorted(self.pushable_colors),
             "solid_colors": sorted(self.solid_colors),
             "weights": 0,
         }
@@ -184,9 +224,17 @@ class OnlineWorldEmulator:
         if av_pos is None:
             return out
         nr, nc = av_pos[0] + dr, av_pos[1] + dc
+        bg_val = 0 if self.bg_color is None else self.bg_color
         if 0 <= nr < h and 0 <= nc < w and out[nr][nc] not in self.solid_colors:
-            out[av_pos[0]][av_pos[1]] = 0 if self.bg_color is None else self.bg_color
-            out[nr][nc] = self.avatar_color
+            if out[nr][nc] in self.pushable_colors:
+                br, bc = nr + dr, nc + dc
+                if 0 <= br < h and 0 <= bc < w and out[br][bc] == bg_val:
+                    out[br][bc] = out[nr][nc]
+                    out[nr][nc] = self.avatar_color
+                    out[av_pos[0]][av_pos[1]] = bg_val
+            else:
+                out[av_pos[0]][av_pos[1]] = bg_val
+                out[nr][nc] = self.avatar_color
         return out
 
     def plan_rollout(
@@ -295,6 +343,17 @@ class UnifiedComputedBasisClosedLoop:
             "causal_angelic_swe": ("canonical.runtime.causal_angelic_swe_engine_v1", "angelic_probe"),
             "w47_48_crystallizer": ("canonical.runtime.wave47_48_futamura_tomography_egraph_crystallizer_v1", "FutamuraSkillCompilerGrammarKernel"),
             "cross_doc_semantic_lattice": ("canonical.runtime.cross_document_effect_semantic_lattice_v8", "evaluate"),
+            "egraph_synthesizer": ("canonical.swe_kernel.egraph_and_deductive_synthesizer_v1", "propose_egraph_algebraic_rewrites"),
+            "first_principles_cegis": ("canonical.swe_kernel.first_principles_mental_cegis_v1", "AngelicCEGISSynthesizer"),
+            "metamorphic_zipper": ("canonical.swe_kernel.metamorphic_habitation_zipper_v1", "generate_type_habitation_candidates"),
+            "concept_library": ("canonical.swe_kernel.concept_library_v1", "higher_order_plotkin_lgg"),
+            "observable_precondition": ("canonical.swe_kernel.observable_precondition_index_v1", "solve_by_observable_precondition"),
+            "interrogation": ("canonical.runtime.interrogation_v1", "choose_witness"),
+            "hold_a_constraint": ("canonical.runtime.hold_a_constraint_v1", "run_constrained"),
+            "wave48_leapfrog": ("canonical.runtime.wave48_frontier_leapfrog_unifier_v1", "Wave48FrontierLeapfrogUnifier"),
+            "browser_cdp": ("canonical.runtime.osworld_v21_browser_cdp_v1", "BrowserCDP"),
+            "hle_research": ("canonical.runtime.hle_native_open_domain_research_v5", "propose"),
+            "live_admission": ("canonical.runtime.live_brain_route_admission_v1", "composer_route"),
         }
         import importlib
 
@@ -629,6 +688,7 @@ class UnifiedComputedBasisClosedLoop:
 
         try:
             from canonical.runtime.futamura_leapfrog_kernel_v1 import ZeroOverheadCoWZygoteRepairEngine
+            from canonical.swe_kernel.egraph_and_deductive_synthesizer_v1 import propose_egraph_algebraic_rewrites
 
             _z_eng = ZeroOverheadCoWZygoteRepairEngine()
             for z_cand in _z_eng.synthesize_candidates(source, target_lines=loc_lines[:8]) or ():
@@ -636,6 +696,11 @@ class UnifiedComputedBasisClosedLoop:
                     _push(z_cand, "futamura_cow_zygote", 2.95)
                 elif isinstance(z_cand, Mapping) and z_cand.get("source"):
                     _push(str(z_cand["source"]), str(z_cand.get("desc") or "futamura_cow_zygote"), 2.95)
+            for eg_cand in propose_egraph_algebraic_rewrites(source) or ():
+                if isinstance(eg_cand, str):
+                    _push(eg_cand, "egraph_algebraic_rewrite", 2.85)
+                elif isinstance(eg_cand, Mapping) and eg_cand.get("source"):
+                    _push(str(eg_cand["source"]), str(eg_cand.get("desc") or "egraph_algebraic_rewrite"), 2.85)
         except Exception:
             pass
 
@@ -792,7 +857,10 @@ class UnifiedComputedBasisClosedLoop:
             wid = str(payload.get("world_id") or "default")
             emu = self._emulators.setdefault(wid, OnlineWorldEmulator())
             obs_reports = []
-            for tr in payload.get("transitions") or ():
+            transitions = list(payload.get("transitions") or ())
+            if not transitions and payload.get("grid") is not None and payload.get("action") is not None and payload.get("next_grid") is not None:
+                transitions = [(payload["grid"], payload["action"], payload["next_grid"])]
+            for tr in transitions:
                 if isinstance(tr, Mapping):
                     obs_reports.append(emu.observe(tr["before"], tr["action"], tr["after"]))
                 elif isinstance(tr, (list, tuple)) and len(tr) == 3:
@@ -808,6 +876,7 @@ class UnifiedComputedBasisClosedLoop:
                 "observations": obs_reports,
                 "avatar_color": emu.avatar_color,
                 "action_deltas": dict(emu.action_deltas),
+                "pushable_colors": sorted(emu.pushable_colors),
                 "solid_colors": sorted(emu.solid_colors),
                 "contradictions": emu.contradictions,
                 "plan": plan,
@@ -818,10 +887,18 @@ class UnifiedComputedBasisClosedLoop:
             from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
 
             return HybridComputerUseController().decide_hybrid(payload)
-        if dom in ("knowledge", "datalog", "semantic"):
+        if dom in ("math", "algebra", "cas"):
+            from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
+
+            q_text = str(payload.get("prompt") or payload.get("query") or payload.get("expression") or "")
+            return ExactConstraintReasoner.solve_math_prose(q_text)
+        if dom in ("knowledge", "datalog", "semantic", "hle"):
             self._ensure_memory()
             for doc_id, text in (payload.get("documents") or {}).items():
                 self._kb.index_document_tree(str(doc_id), str(text))
+            ast_kg_stats = None
+            if payload.get("repo_files"):
+                ast_kg_stats = self._kb.index_ast_graph(payload["repo_files"])
             for f in payload.get("facts") or ():
                 self._kb.add_fact(*f)
             for rule in payload.get("rules") or ():
@@ -832,7 +909,9 @@ class UnifiedComputedBasisClosedLoop:
                     self._kb.add_rule(head, body)
             added = self._kb.saturate()
             raw_q = payload.get("query")
-            sections = self._kb.retrieve_sections(str(raw_q), top_k=int(payload.get("top_k", 4))) if isinstance(raw_q, str) and raw_q else []
+            sections = self._kb.retrieve_viking_l0_l1_l2(str(raw_q), top_k=int(payload.get("top_k", 4))) if isinstance(raw_q, str) and raw_q else []
+            if not sections and isinstance(raw_q, str) and raw_q:
+                sections = self._kb.retrieve_sections(str(raw_q), top_k=int(payload.get("top_k", 4)))
             q_rel = payload.get("query_rel")
             q_pat = tuple(payload.get("query_pattern") or ())
             if not q_rel and isinstance(raw_q, (list, tuple)) and len(raw_q) >= 1:
@@ -852,7 +931,32 @@ class UnifiedComputedBasisClosedLoop:
                     fm_hits = list(fmi.search_docs(raw_q, top_k=int(payload.get("top_k", 4))) or ())
                 except Exception:
                     pass
-            return {"derived_added": added, "sections": sections, "fm_hits": fm_hits, "derived": derived, "weights": 0}
+            math_sol = None
+            hle_res = None
+            if isinstance(raw_q, str) and raw_q:
+                if dom == "hle" or any(ch in raw_q for ch in ("=", "≡", "^", "!")):
+                    from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
+
+                    ms = ExactConstraintReasoner.solve_math_prose(raw_q)
+                    if ms.get("solved"):
+                        math_sol = ms
+                if dom == "hle" and not sections and not derived and math_sol is None:
+                    try:
+                        from canonical.runtime.hle_native_open_domain_research_v5 import propose as _hle_propose
+
+                        hle_res = _hle_propose(task_id=str(payload.get("task_id") or "hle_live"), question=raw_q)
+                    except Exception:
+                        pass
+            return {
+                "derived_added": added,
+                "sections": sections,
+                "fm_hits": fm_hits,
+                "derived": derived,
+                "ast_kg": ast_kg_stats,
+                "math_solution": math_sol,
+                "hle_proposal": hle_res,
+                "weights": 0,
+            }
         if dom in ("csp", "linear", "reasoner"):
             from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
 

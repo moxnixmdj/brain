@@ -1171,6 +1171,8 @@ class DatalogProvenanceKB:
         self.rules: List[Tuple[Tuple[str, ...], List[Tuple[str, ...]]]] = []
         self.provenance: Dict[Tuple[str, ...], Tuple[str, Tuple[Tuple[str, ...], ...]]] = {}
         self.pages: Dict[str, List[Tuple[str, str]]] = {}  # doc_id -> [(section_path, text)]
+        self.viking_l0: Dict[str, str] = {}  # doc_id -> <=256 char abstract
+        self.viking_l1: Dict[str, str] = {}  # doc_id -> <=4000 char structured overview
 
     def add_fact(self, rel: str, *args: str) -> bool:
         tup = (str(rel), *(str(a) for a in args))
@@ -1210,7 +1212,83 @@ class DatalogProvenanceKB:
         self.pages[str(doc_id)] = sections
         for idx, (sp, body) in enumerate(sections):
             self.add_fact("page_section", str(doc_id), f"sec_{idx}", sp)
+        # OpenViking L0/L1 tiered context summaries (zero embeddings)
+        flat = " ".join(body.strip() for _, body in sections if body.strip())
+        self.viking_l0[str(doc_id)] = flat[:256]
+        l1_parts = [f"[{sp}] {body[:320]}" for sp, body in sections[:12]]
+        self.viking_l1[str(doc_id)] = "\n".join(l1_parts)[:4000]
         return len(sections)
+
+    def retrieve_viking_l0_l1_l2(self, query: str, *, top_k: int = 4) -> List[Dict[str, Any]]:
+        """Hierarchical L0 -> L1 -> L2 OpenViking-style zero-vector retrieval."""
+        q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2}
+        if not q_toks:
+            return []
+        doc_scores: List[Tuple[float, str]] = []
+        for doc_id in self.pages:
+            l0_toks = set(re.findall(r"[A-Za-z0-9_]+", self.viking_l0.get(doc_id, "").lower()))
+            l1_toks = set(re.findall(r"[A-Za-z0-9_]+", self.viking_l1.get(doc_id, "").lower()))
+            sc = 2.0 * len(q_toks & l0_toks) + 1.2 * len(q_toks & l1_toks)
+            if sc > 0:
+                doc_scores.append((sc / len(q_toks), doc_id))
+        doc_scores.sort(key=lambda x: -x[0])
+        hits: List[Dict[str, Any]] = []
+        for d_sc, doc_id in doc_scores[: max(2, top_k)]:
+            for sp, body in self.pages.get(doc_id, ()):
+                b_toks = set(re.findall(r"[A-Za-z0-9_]+", (sp + " " + body).lower()))
+                s_sc = (2.0 * len(q_toks & set(re.findall(r"[A-Za-z0-9_]+", sp.lower()))) + len(q_toks & b_toks)) / len(q_toks)
+                if s_sc > 0:
+                    hits.append({
+                        "doc_id": doc_id,
+                        "section_path": sp,
+                        "l0_abstract": self.viking_l0.get(doc_id, ""),
+                        "score": round(0.5 * d_sc + s_sc, 4),
+                        "snippet": body[:320],
+                    })
+        hits.sort(key=lambda r: -r["score"])
+        return hits[:top_k]
+
+    def index_ast_graph(self, files: Mapping[str, str]) -> Dict[str, Any]:
+        """Graphify-style deterministic Python AST -> Datalog Knowledge Graph + god nodes."""
+        deg: Dict[str, int] = {}
+        edges = 0
+        for fpath, src in files.items():
+            mod = str(fpath)
+            try:
+                tree = ast.parse(str(src))
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for al in node.names:
+                        self.add_fact("imports", mod, al.name)
+                        deg[mod] = deg.get(mod, 0) + 1
+                        edges += 1
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    self.add_fact("imports", mod, node.module)
+                    deg[mod] = deg.get(mod, 0) + 1
+                    edges += 1
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    qfn = f"{mod}:{node.name}"
+                    self.add_fact("defines", mod, node.name)
+                    deg[qfn] = deg.get(qfn, 0) + 1
+                    for sub in ast.walk(node):
+                        if isinstance(sub, ast.Call):
+                            callee = sub.func.id if isinstance(sub.func, ast.Name) else (sub.func.attr if isinstance(sub.func, ast.Attribute) else None)
+                            if callee:
+                                self.add_fact("calls", qfn, callee)
+                                deg[qfn] = deg.get(qfn, 0) + 1
+                                deg[callee] = deg.get(callee, 0) + 1
+                                edges += 1
+                elif isinstance(node, ast.ClassDef):
+                    self.add_fact("defines", mod, node.name)
+                    for b in node.bases:
+                        if isinstance(b, ast.Name):
+                            self.add_fact("inherits", node.name, b.id)
+                            deg[b.id] = deg.get(b.id, 0) + 1
+                            edges += 1
+        god_nodes = [k for k, _ in sorted(deg.items(), key=lambda kv: -kv[1])[:8]]
+        return {"files_indexed": len(files), "edges": edges, "god_nodes": god_nodes}
 
     def retrieve_sections(self, query: str, *, top_k: int = 4) -> List[Dict[str, Any]]:
         q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2}
@@ -1382,6 +1460,212 @@ class ExactConstraintReasoner:
 
         ok = _bt(0)
         return {"solved": ok, "solution": dict(assign) if ok else None, "checks": checks, "weights": 0}
+
+    @staticmethod
+    def solve_math_prose(prompt: str) -> Dict[str, Any]:
+        """Zero-weight recursive-descent math prose parser -> exact CRT / Q-Linear / Quadratic / CAS."""
+        import math
+        from fractions import Fraction
+
+        raw = str(prompt or "").strip()
+        if not raw:
+            return {"solved": False, "reason": "empty_prompt", "weights": 0}
+
+        # Normalize unicode operators & implicit multiplication (`2x` -> `2*x`, `)(` -> `)*(`)
+        s = (
+            raw.replace("−", "-")
+            .replace("–", "-")
+            .replace("×", "*")
+            .replace("÷", "/")
+            .replace("≡", "==")
+            .replace("^", "**")
+        )
+
+        # 1. Modular congruence systems (Chinese Remainder Theorem): `x == r (mod m)` or `x = r mod m`
+        crt_matches = re.findall(
+            r"([A-Za-z]\w*)\s*(?:==|=)\s*(-?\d+)\s*\(?\s*mod\s+(\d+)\s*\)?",
+            s,
+            flags=re.I,
+        )
+        if crt_matches:
+            var_name = crt_matches[0][0]
+            rem_acc, mod_acc = 0, 1
+            for _, r_str, m_str in crt_matches:
+                r_i, m_i = int(r_str) % int(m_str), int(m_str)
+                if m_i <= 0:
+                    return {"solved": False, "reason": "nonpositive_modulus", "weights": 0}
+                g = math.gcd(mod_acc, m_i)
+                if (r_i - rem_acc) % g != 0:
+                    return {"solved": False, "reason": "inconsistent_crt", "weights": 0}
+                lcm_m = (mod_acc // g) * m_i
+                inv = pow(mod_acc // g, -1, m_i // g)
+                k_step = (((r_i - rem_acc) // g) * inv) % (m_i // g)
+                rem_acc = (rem_acc + mod_acc * k_step) % lcm_m
+                mod_acc = lcm_m
+            return {
+                "solved": True,
+                "kind": "crt",
+                "solution": {var_name: rem_acc, "modulus": mod_acc},
+                "value": rem_acc,
+                "weights": 0,
+            }
+
+        # Strip common English lead-ins & split into candidate equations
+        cleaned = re.sub(
+            r"\b(?:solve|find|compute|evaluate|what\s+is|for|where|given|such\s+that|satisfies|if)\b",
+            " ",
+            s,
+            flags=re.I,
+        )
+        cleaned = re.sub(r"\band\b", ",", cleaned, flags=re.I)
+        eq_parts = [p.strip() for p in re.split(r"[,;\n]+", cleaned) if "=" in p]
+
+        def _insert_implicit_mul(expr: str) -> str:
+            expr = re.sub(r"(\d)\s*([A-Za-z(])", r"\1*\2", expr)
+            expr = re.sub(r"(\))\s*(\d|[A-Za-z(])", r"\1*\2", expr)
+            return expr
+
+        # 2. Linear or Quadratic system via exact AST polynomial extraction
+        if eq_parts:
+            lin_eqs: List[Tuple[Dict[str, Fraction], Fraction]] = []
+            all_vars: set[str] = set()
+            quad_eq: Optional[Tuple[str, Fraction, Fraction, Fraction]] = None
+            parse_ok = True
+
+            def _eval_linear_ast(node: ast.AST) -> Optional[Tuple[Dict[str, Fraction], Fraction]]:
+                if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+                    return ({}, Fraction(str(node.value)))
+                if isinstance(node, ast.Name):
+                    return ({node.id: Fraction(1)}, Fraction(0))
+                if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+                    sub = _eval_linear_ast(node.operand)
+                    if sub is None:
+                        return None
+                    if isinstance(node.op, ast.UAdd):
+                        return sub
+                    return ({k: -v for k, v in sub[0].items()}, -sub[1])
+                if isinstance(node, ast.BinOp):
+                    lv = _eval_linear_ast(node.left)
+                    rv = _eval_linear_ast(node.right)
+                    if lv is None or rv is None:
+                        return None
+                    lc, lk = lv
+                    rc, rk = rv
+                    if isinstance(node.op, ast.Add):
+                        out = dict(lc)
+                        for k, v in rc.items():
+                            out[k] = out.get(k, Fraction(0)) + v
+                        return (out, lk + rk)
+                    if isinstance(node.op, ast.Sub):
+                        out = dict(lc)
+                        for k, v in rc.items():
+                            out[k] = out.get(k, Fraction(0)) - v
+                        return (out, lk - rk)
+                    if isinstance(node.op, ast.Mult):
+                        if not lc:
+                            return ({k: lk * v for k, v in rc.items()}, lk * rk)
+                        if not rc:
+                            return ({k: rk * v for k, v in lc.items()}, lk * rk)
+                        return None
+                    if isinstance(node.op, ast.Div) and not rc and rk != 0:
+                        return ({k: v / rk for k, v in lc.items()}, lk / rk)
+                return None
+
+            for eq_s in eq_parts:
+                if "==" in eq_s:
+                    lhs_s, rhs_s = eq_s.split("==", 1)
+                else:
+                    lhs_s, rhs_s = eq_s.split("=", 1)
+                lhs_s = _insert_implicit_mul(lhs_s.strip())
+                rhs_s = _insert_implicit_mul(rhs_s.strip())
+                try:
+                    lt = ast.parse(lhs_s, mode="eval").body
+                    rt = ast.parse(rhs_s, mode="eval").body
+                except SyntaxError:
+                    parse_ok = False
+                    break
+                lv = _eval_linear_ast(lt)
+                rv = _eval_linear_ast(rt)
+                if lv is not None and rv is not None:
+                    coeffs: Dict[str, Fraction] = {}
+                    for k, v in lv[0].items():
+                        coeffs[k] = coeffs.get(k, Fraction(0)) + v
+                    for k, v in rv[0].items():
+                        coeffs[k] = coeffs.get(k, Fraction(0)) - v
+                    coeffs = {k: v for k, v in coeffs.items() if v != 0}
+                    rhs_val = rv[1] - lv[1]
+                    all_vars.update(coeffs.keys())
+                    lin_eqs.append((coeffs, rhs_val))
+                elif len(eq_parts) == 1:
+                    # Try univariate polynomial up to degree 2: a*x**2 + b*x + c = 0
+                    vars_in = sorted({n.id for n in ast.walk(ast.parse(f"({lhs_s})-({rhs_s})", mode="eval")) if isinstance(n, ast.Name)})
+                    if len(vars_in) == 1:
+                        vn = vars_in[0]
+                        try:
+                            f_expr = compile(f"({lhs_s})-({rhs_s})", "<quad>", "eval")
+                            f0 = Fraction(str(eval(f_expr, {"__builtins__": {}}, {vn: 0})))
+                            f1 = Fraction(str(eval(f_expr, {"__builtins__": {}}, {vn: 1})))
+                            fm1 = Fraction(str(eval(f_expr, {"__builtins__": {}}, {vn: -1})))
+                            a_c = (f1 + fm1 - 2 * f0) / 2
+                            b_c = (f1 - fm1) / 2
+                            c_c = f0
+                            # Verify quadratic matches x=2
+                            f2 = Fraction(str(eval(f_expr, {"__builtins__": {}}, {vn: 2})))
+                            if a_c * 4 + b_c * 2 + c_c == f2 and a_c != 0:
+                                quad_eq = (vn, a_c, b_c, c_c)
+                                break
+                        except Exception:
+                            pass
+                    parse_ok = False
+                    break
+                else:
+                    parse_ok = False
+                    break
+
+            if quad_eq is not None:
+                vn, a_c, b_c, c_c = quad_eq
+                disc = float(b_c * b_c - 4 * a_c * c_c)
+                if disc >= 0:
+                    sd = math.sqrt(disc)
+                    r1 = (-float(b_c) + sd) / (2.0 * float(a_c))
+                    r2 = (-float(b_c) - sd) / (2.0 * float(a_c))
+                    roots = sorted({int(r) if abs(r - round(r)) < 1e-9 else round(r, 6) for r in (r1, r2)})
+                    return {"solved": True, "kind": "quadratic", "solution": {vn: roots}, "roots": roots, "weights": 0}
+            if parse_ok and lin_eqs and all_vars:
+                res = ExactConstraintReasoner.solve_linear_system(lin_eqs)
+                if res.get("solved"):
+                    return {**res, "kind": "linear_system"}
+
+        # 3. Direct safe arithmetic / combinatorics expression evaluation
+        expr_clean = re.sub(r"([A-Za-z0-9_]+)\s*!", r"factorial(\1)", _insert_implicit_mul(cleaned.strip(" ?.")))
+        expr_clean = re.sub(r"\bC\s*\(", "comb(", expr_clean)
+        expr_clean = re.sub(r"\bP\s*\(", "perm(", expr_clean)
+        try:
+            tree = ast.parse(expr_clean, mode="eval")
+            allowed_funcs = {
+                "comb": math.comb,
+                "perm": math.perm,
+                "factorial": math.factorial,
+                "gcd": math.gcd,
+                "lcm": math.lcm,
+                "sqrt": math.sqrt,
+                "abs": abs,
+                "sum": sum,
+                "pow": pow,
+            }
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Name) and n.id not in allowed_funcs:
+                    raise ValueError("unknown_symbol")
+                if not isinstance(n, (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Call, ast.Constant, ast.Name,
+                                      ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod, ast.Pow,
+                                      ast.UAdd, ast.USub, ast.Load)):
+                    raise ValueError("disallowed_ast")
+            val = eval(compile(tree, "<cas>", "eval"), {"__builtins__": {}}, allowed_funcs)
+            if isinstance(val, float) and abs(val - round(val)) < 1e-9:
+                val = int(round(val))
+            return {"solved": True, "kind": "cas_eval", "value": val, "solution": {"result": val}, "weights": 0}
+        except Exception:
+            return {"solved": False, "reason": "unparsed_math_prose", "weights": 0}
 
 
 class EvoLibConsolidator:

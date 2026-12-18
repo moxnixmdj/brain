@@ -660,7 +660,7 @@ def _induce_lattice_operators(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optio
         if all(_dims(y) == (ph, pw) for _, y in train_pairs):
             out_bg = _bg_color(train_pairs[0][1])
             cand_cols = sorted({v for _, y in train_pairs for row in y for v in row if v != out_bg})
-            for bool_op in ("xor", "and", "or", "nor", "xnor"):
+            for bool_op in ("xor", "and", "or", "nor", "xnor", "majority", "unique"):
                 for out_c in cand_cols[:4]:
                     def _apply_panel_bool(g: Grid, _op: str = bool_op, _oc: int = out_c, _obg: int = out_bg) -> Grid:
                         ps = _split_divider_panels(g)
@@ -682,6 +682,10 @@ def _induce_lattice_operators(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optio
                                     on = (hits % 2 == 1)
                                 elif _op == "nor":
                                     on = (hits == 0)
+                                elif _op == "majority":
+                                    on = (hits * 2 > n)
+                                elif _op == "unique":
+                                    on = (hits == 1)
                                 else:  # xnor / all-equal
                                     on = (hits == 0 or hits == n)
                                 row.append(_oc if on else _obg)
@@ -689,6 +693,30 @@ def _induce_lattice_operators(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optio
                         return tuple(out)
                     if all(_apply_panel_bool(x) == y for x, y in train_pairs):
                         return f"PANEL_BOOL({bool_op},c={out_c})", _apply_panel_bool
+
+            for preserve_op in ("consensus_fg", "first_fg", "last_fg"):
+                def _apply_panel_preserve(g: Grid, _op: str = preserve_op, _obg: int = out_bg) -> Grid:
+                    ps = _split_divider_panels(g)
+                    if not ps:
+                        return g
+                    bh, bw = _dims(ps[0])
+                    bg = _bg_color(g)
+                    out: List[Tuple[int, ...]] = []
+                    for r in range(bh):
+                        row: List[int] = []
+                        for c in range(bw):
+                            vals = [p[r][c] for p in ps]
+                            fg_vals = [v for v in vals if v != bg]
+                            if _op == "consensus_fg":
+                                row.append(vals[0] if fg_vals and all(v == vals[0] for v in vals) else _obg)
+                            elif _op == "first_fg":
+                                row.append(fg_vals[0] if fg_vals else _obg)
+                            else:
+                                row.append(fg_vals[-1] if fg_vals else _obg)
+                        out.append(tuple(row))
+                    return tuple(out)
+                if all(_apply_panel_preserve(x) == y for x, y in train_pairs):
+                    return f"PANEL_BOOL({preserve_op})", _apply_panel_preserve
 
     return None
 
@@ -1148,6 +1176,57 @@ def _induce_structural_domain_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> O
 
     if same_dim and all(_arithmetic_lattice_ray_fill(x) == y for x, y in train_pairs):
         return "ARITHMETIC_LATTICE_RAY_FILL", _arithmetic_lattice_ray_fill
+
+    # 4J. Cross-dim Integer Block Unscale (H,W)->(H//k,W//k) & Extremum Object Crop
+    if not same_dim:
+        ratios = {(_dims(x)[0] // max(1, _dims(y)[0]), _dims(x)[1] // max(1, _dims(y)[1])) for x, y in train_pairs}
+        if len(ratios) == 1:
+            kr, kc = next(iter(ratios))
+            if kr >= 2 and kc >= 2 and all(_dims(x)[0] == _dims(y)[0] * kr and _dims(x)[1] == _dims(y)[1] * kc for x, y in train_pairs):
+                for u_mode in ("mode", "nonbg_mode"):
+                    def _block_unscale(g: Grid, _kr: int = kr, _kc: int = kc, _um: str = u_mode) -> Grid:
+                        h, w = _dims(g)
+                        bg = _bg_color(g)
+                        oh, ow = max(1, h // _kr), max(1, w // _kc)
+                        out: List[Tuple[int, ...]] = []
+                        for r in range(oh):
+                            row: List[int] = []
+                            for c in range(ow):
+                                blk = [g[r * _kr + dr][c * _kc + dc] for dr in range(_kr) for dc in range(_kc) if r * _kr + dr < h and c * _kc + dc < w]
+                                if _um == "nonbg_mode":
+                                    fg = [v for v in blk if v != bg]
+                                    row.append(Counter(fg).most_common(1)[0][0] if fg else bg)
+                                else:
+                                    row.append(Counter(blk).most_common(1)[0][0] if blk else bg)
+                            out.append(tuple(row))
+                        return tuple(out)
+                    if all(_block_unscale(x) == y for x, y in train_pairs):
+                        return f"BLOCK_UNSCALE({kr}x{kc},{u_mode})", _block_unscale
+
+        # Extremum single-object bounding-box crop (smallest/largest/most_holes/unique_color)
+        for ex_mode in ("max_area", "min_area", "max_holes", "unique_color"):
+            def _crop_extremum_obj(g: Grid, _em: str = ex_mode) -> Grid:
+                bg = _bg_color(g)
+                objs = _extract_components(g, bg=bg, diag=False, same_color=False)
+                if len(objs) < 2:
+                    objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+                if not objs:
+                    return g
+                if _em == "max_area":
+                    pick = max(objs, key=lambda o: (o["area"], -o["bbox"][0], -o["bbox"][1]))
+                elif _em == "min_area":
+                    pick = min(objs, key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+                elif _em == "max_holes":
+                    pick = max(objs, key=lambda o: (o["holes"], o["area"], -o["bbox"][0]))
+                else:
+                    ccnt = Counter(o["color"] for o in objs if o["color"] >= 0)
+                    uniqs = [o for o in objs if ccnt.get(o["color"], 0) == 1]
+                    pick = uniqs[0] if uniqs else objs[0]
+                r0, c0, r1, c1 = pick["bbox"]
+                pts = {(r, c) for r, c, _ in pick["cells"]}
+                return tuple(tuple(g[r][c] if (r, c) in pts else bg for c in range(c0, c1 + 1)) for r in range(r0, r1 + 1))
+            if all(_crop_extremum_obj(x) == y for x, y in train_pairs):
+                return f"OBJECT_EXTREMUM_CROP({ex_mode})", _crop_extremum_obj
 
     return None
 

@@ -712,6 +712,31 @@ class HybridComputerUseController:
                     "weights": 0,
                 }
 
+        # Channel 1b: BrowserCDP direct DOM/CDP grounding (`osworld_v21_browser_cdp_v1`)
+        if obs.get("cdp_endpoint") or obs.get("cdp_targets"):
+            try:
+                from canonical.runtime.osworld_v21_browser_cdp_v1 import BrowserCDP
+
+                cdp = BrowserCDP()
+                targets = list(obs.get("cdp_targets") or ())
+                low_i = instruction.lower()
+                hit = next(
+                    (t for t in targets if str(t.get("label") or t.get("text") or "").strip().lower() in low_i),
+                    None,
+                )
+                if hit is not None:
+                    return {
+                        "channel": "BROWSER_CDP",
+                        "stale": False,
+                        "a11y_digest": cur_digest,
+                        "petri_guarded": self._petri is not None,
+                        "cdp_ready": hasattr(cdp, "act"),
+                        "actions": [{"type": "CLICK", "x": int(hit.get("x", 0)), "y": int(hit.get("y", 0)), "selector": hit.get("selector")}],
+                        "weights": 0,
+                    }
+            except Exception:
+                pass
+
         # Channel 2: Batched Semantic AX-Diff (fill + submit in 1 turn with guard)
         if a11y_xml:
             from canonical.runtime.osworld_v21_generic_policy_v1 import parse_a11y
@@ -788,6 +813,73 @@ class HybridComputerUseController:
                         }
             except Exception:
                 pass
+
+        # Channel 3a: Zero-weight Color/Shape Canvas Blob Grounding (`rgb_grid` / `screen_grid` / `canvas_blobs`)
+        rgb_src = obs.get("rgb_grid") or obs.get("screen_grid")
+        blobs = list(obs.get("canvas_blobs") or ())
+        if not blobs and isinstance(rgb_src, list) and rgb_src and isinstance(rgb_src[0], list):
+            # Extract connected non-background color regions from RGB or palette grid
+            h_g, w_g = len(rgb_src), len(rgb_src[0])
+            bg_px = rgb_src[0][0]
+            seen_px: set[tuple[int, int]] = set()
+            for rr in range(h_g):
+                for cc in range(w_g):
+                    px = rgb_src[rr][cc]
+                    if (rr, cc) in seen_px or px == bg_px:
+                        continue
+                    q_px = [(rr, cc)]
+                    seen_px.add((rr, cc))
+                    cells: list[tuple[int, int]] = []
+                    while q_px:
+                        cr, c0 = q_px.pop()
+                        cells.append((cr, c0))
+                        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            nr, nc = cr + dr, c0 + dc
+                            if 0 <= nr < h_g and 0 <= nc < w_g and (nr, nc) not in seen_px and rgb_src[nr][nc] == px:
+                                seen_px.add((nr, nc))
+                                q_px.append((nr, nc))
+                    if len(cells) >= 2:
+                        cx_b = int(round(sum(c for _, c in cells) / len(cells)))
+                        cy_b = int(round(sum(r for r, _ in cells) / len(cells)))
+                        cname = ""
+                        if isinstance(px, (list, tuple)) and len(px) >= 3:
+                            r_v, g_v, b_v = int(px[0]), int(px[1]), int(px[2])
+                            if r_v > 160 and g_v < 90 and b_v < 90:
+                                cname = "red"
+                            elif g_v > 160 and r_v < 100 and b_v < 100:
+                                cname = "green"
+                            elif b_v > 160 and r_v < 100 and g_v < 100:
+                                cname = "blue"
+                            elif r_v > 180 and g_v > 180 and b_v < 100:
+                                cname = "yellow"
+                        blobs.append({"cx": cx_b, "cy": cy_b, "area": len(cells), "color": cname, "label": str(px)})
+        if blobs:
+            low_i = instruction.lower()
+            best_b = None
+            best_sc = -1.0
+            for b in blobs:
+                sc = 0.0
+                col_s = str(b.get("color") or "").lower()
+                lbl_s = str(b.get("label") or "").lower()
+                shp_s = str(b.get("shape") or "").lower()
+                if col_s and col_s in low_i:
+                    sc += 2.0
+                if shp_s and shp_s in low_i:
+                    sc += 2.0
+                if lbl_s and any(tok in low_i for tok in lbl_s.split() if len(tok) >= 3):
+                    sc += 1.5
+                if sc > best_sc:
+                    best_sc = sc
+                    best_b = b
+            if best_b is not None and best_sc > 0:
+                return {
+                    "channel": "CANVAS_VISUAL_BLOB",
+                    "stale": False,
+                    "a11y_digest": cur_digest,
+                    "petri_guarded": self._petri is not None,
+                    "actions": [{"type": "CLICK", "x": int(best_b["cx"]), "y": int(best_b["cy"])}],
+                    "weights": 0,
+                }
 
         # Channel 3: Pure-Canvas Visual / OCR / Sobel Icon / A11y Fallback (always used when AX tree is thin <8)
         vis = dict(self.visual_policy(obs))
