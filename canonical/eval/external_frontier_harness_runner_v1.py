@@ -61,28 +61,28 @@ EXTERNAL_SUITES: Dict[str, ExternalSuiteSpec] = {
         label="SWE-bench Pro V2 (642 clean containers)",
         official_denominator=642,
         metric="resolved_pct",
-        dec_2026_sota_pct=99.4,
+        dec_2026_sota_pct=61.50,
         required_bins=("docker", "git", "python3"),
         env_dataset_var="SWE_BENCH_PRO_V2_DATASET",
         run_command_template=(
             "PYTHONPATH=. python3 -m canonical.runtime.unified_zero_weight_core_v1 "
             "harness --suite swe --dataset ${SWE_BENCH_PRO_V2_DATASET} --out results/swe_pro_v2_live.json"
         ),
-        notes="Network restricted inside grading container; requires Docker daemon.",
+        notes="Network restricted inside grading container; requires Docker daemon (SEAL public SOTA 61.50%, vendor scaffold up to 80.0%).",
     ),
     "swe_pro_pub": ExternalSuiteSpec(
         suite_id="swe_pro_pub",
         label="SWE-bench Pro Public (731 tasks)",
         official_denominator=731,
         metric="resolved_pct",
-        dec_2026_sota_pct=93.0,
+        dec_2026_sota_pct=80.0,
         required_bins=("docker", "git", "python3"),
         env_dataset_var="SWE_BENCH_PRO_PUB_DATASET",
         run_command_template=(
             "PYTHONPATH=. python3 -m canonical.runtime.unified_zero_weight_core_v1 "
             "harness --suite swe --dataset ${SWE_BENCH_PRO_PUB_DATASET} --out results/swe_pro_pub_live.json"
         ),
-        notes="Distinct task split from V2 (89 invalid tasks dropped in V2; Dec 2026 Claude Fable 5.2 = 93.0%).",
+        notes="Distinct task split from V2 (SEAL Muse Spark 1.1 = 61.50%, vendor scaffold Claude Fable 5 = 80.0%).",
     ),
     "terminal_bench_41": ExternalSuiteSpec(
         suite_id="terminal_bench_41",

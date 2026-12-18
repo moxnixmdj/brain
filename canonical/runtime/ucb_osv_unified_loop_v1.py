@@ -117,6 +117,7 @@ class OnlineWorldEmulator:
         self.contradictions: int = 0
         self.observations: int = 0
         self.trace_history: List[Tuple[str, int]] = []
+        self.stored_transitions: List[Tuple[List[List[int]], str, List[List[int]]]] = []
         self._opine = None
         try:
             from canonical.runtime.arc_gestalt_estitch_organ_v1 import OPINEWorldRuleSynthesizer
@@ -124,6 +125,63 @@ class OnlineWorldEmulator:
             self._opine = OPINEWorldRuleSynthesizer()
         except Exception:
             pass
+
+    def reabstract_traces(self) -> Dict[str, Any]:
+        """otchri-style in-RAM trace re-abstraction without re-querying slow environments."""
+        saved = list(self.stored_transitions)
+        self.action_deltas.clear()
+        self.solid_colors.clear()
+        self.passable_colors.clear()
+        self.pushable_colors.clear()
+        self.collectible_colors.clear()
+        self.gated_unlocks.clear()
+        self.inventory.clear()
+        self._blocked_probes.clear()
+        self.contradictions = 0
+        self.observations = 0
+        self.trace_history.clear()
+        self.stored_transitions.clear()
+        for g0, act, g1 in saved:
+            self.observe(g0, act, g1)
+        return {"reabstracted": len(saved), "contradictions": self.contradictions, "action_deltas": len(self.action_deltas), "weights": 0}
+
+    def suggest_active_probe(self, grid: Sequence[Sequence[int]], candidate_actions: Sequence[str] = ("up", "down", "left", "right")) -> Dict[str, Any]:
+        """CosmoLang/OPINE-style active probing: choose the action minimizing ontology error."""
+        unexplored = [str(a) for a in candidate_actions if str(a) not in self.action_deltas]
+        if unexplored:
+            return {"action": unexplored[0], "reason": "undiscovered_action_bijection", "ontology_error_eta": 1.0, "weights": 0}
+        if self.avatar_color is not None:
+            h, w = len(grid), len(grid[0]) if grid else 0
+            av = next(((r, c) for r in range(h) for c in range(w) if int(grid[r][c]) == self.avatar_color), None)
+            if av is not None:
+                for act, (dr, dc) in self.action_deltas.items():
+                    nr, nc = av[0] + dr, av[1] + dc
+                    if 0 <= nr < h and 0 <= nc < w:
+                        col = int(grid[nr][nc])
+                        if col != self.bg_color and col not in self.solid_colors and col not in self.passable_colors and col not in self.pushable_colors:
+                            return {"action": act, "reason": f"probe_unknown_color:{col}", "ontology_error_eta": 0.5, "weights": 0}
+        return {"action": str(candidate_actions[0]) if candidate_actions else "noop", "reason": "ontology_converged", "ontology_error_eta": 0.0, "weights": 0}
+
+    def rollback_last(self) -> Dict[str, Any]:
+        """da-fr-style UNDO rollback + in-RAM trace re-abstraction."""
+        if not self.stored_transitions:
+            return {"rolled_back": False, "remaining": 0, "weights": 0}
+        self.stored_transitions.pop()
+        res = self.reabstract_traces()
+        return {"rolled_back": True, "remaining": len(self.stored_transitions), **res}
+
+    def detect_noop_actions(self, min_consecutive: int = 2) -> Set[str]:
+        """Identify actions that consistently produce 0 cell diffs when unblocked."""
+        zero_streaks: Dict[str, int] = {}
+        noops: Set[str] = set()
+        for act, diff_n in self.trace_history:
+            if diff_n == 0:
+                zero_streaks[act] = zero_streaks.get(act, 0) + 1
+                if zero_streaks[act] >= min_consecutive and act not in self.action_deltas:
+                    noops.add(act)
+            else:
+                zero_streaks[act] = 0
+        return noops
 
     @staticmethod
     def _changed_cells(g0: Sequence[Sequence[int]], g1: Sequence[Sequence[int]]) -> List[Tuple[int, int, int, int]]:
@@ -138,6 +196,7 @@ class OnlineWorldEmulator:
     def observe(self, grid_before: Sequence[Sequence[int]], action: str, grid_after: Sequence[Sequence[int]]) -> Dict[str, Any]:
         self.observations += 1
         act = str(action)
+        self.stored_transitions.append(([list(map(int, r)) for r in grid_before], act, [list(map(int, r)) for r in grid_after]))
         diffs = self._changed_cells(grid_before, grid_after)
         self.trace_history.append((act, len(diffs)))
         # Predict using existing rules first to detect contradictions (OPINE-World rule revision)
@@ -149,16 +208,28 @@ class OnlineWorldEmulator:
                 self.contradictions += 1
 
         if len(diffs) == 2:
-            # Classic 1-cell move: one cell loses avatar_color -> bg, one cell gains avatar_color
+            # Classic 1-cell move: pick the cell where a non-bg/minority color vacated (`b0` is bg, `a0` is avatar)
             (r0, c0, a0, b0), (r1, c1, a1, b1) = diffs
-            if a0 == b1 and a0 != b0:
+            cnt_before: Dict[int, int] = {}
+            for _row in grid_before:
+                for _val in _row:
+                    _iv = int(_val)
+                    cnt_before[_iv] = cnt_before.get(_iv, 0) + 1
+            src_r = src_c = dst_r = dst_c = av = old_dst = -1
+            if a0 == b1 and a0 != b0 and a1 == b0:
+                # Both pairs swapped (avatar moved onto bg): background is the more frequent color in grid_before
+                if cnt_before.get(a1, 0) >= cnt_before.get(a0, 0):
+                    src_r, src_c, dst_r, dst_c, av, old_dst = r0, c0, r1, c1, a0, a1
+                    self.bg_color = b0
+                else:
+                    src_r, src_c, dst_r, dst_c, av, old_dst = r1, c1, r0, c0, a1, a0
+                    self.bg_color = b1
+            elif a0 == b1 and a0 != b0:
                 src_r, src_c, dst_r, dst_c, av, old_dst = r0, c0, r1, c1, a0, a1
                 self.bg_color = b0
             elif a1 == b0 and a1 != b1:
                 src_r, src_c, dst_r, dst_c, av, old_dst = r1, c1, r0, c0, a1, a0
                 self.bg_color = b1
-            else:
-                src_r = src_c = dst_r = dst_c = av = old_dst = -1
             if av >= 0:
                 self.avatar_color = av
                 self.action_deltas[act] = (dst_r - src_r, dst_c - src_c)
@@ -380,14 +451,44 @@ class UnifiedComputedBasisClosedLoop:
                 "# Algorithms & Complexity\n"
                 "Dijkstra single-source shortest path with binary heap runs in O((V + E) log V) for non-negative edge weights. Comparison sorting lower bound is Omega(n log n). Rice theorem: any non-trivial semantic property of Turing-computable functions is undecidable. Amdahl speedup: S_amdahl = 1 / ((1 - p_par) + p_par / N_cores).\n"
                 "# Number Theory, Information & Algebra\n"
-                "Fermat little theorem: a^(p-1) == 1 (mod p) for prime p not dividing a. Chinese Remainder Theorem guarantees unique solution modulo product of pairwise coprime moduli. Binary Shannon entropy for equiprobable symbols: H_bits = log2_n.\n"
+                "Fermat little theorem: a^(p-1) == 1 (mod p) for prime p not dividing a. Chinese Remainder Theorem guarantees unique solution modulo product of pairwise coprime moduli. Binary Shannon entropy for equiprobable symbols: H_bits = log2_n. Euler characteristic of convex polyhedron: V - E + F = 2.\n"
+            ),
+            "engineering_circuits_signals": (
+                "# Circuits & Control\n"
+                "RC time constant: tau_rc = R_ohm * C_farad. LC resonant frequency: f_res = 1 / (2 * pi * sqrt(L_h * C_farad)). Parallel resistors: R_par = (R1 * R2) / (R1 + R2). Nyquist sampling theorem requires sampling rate f_s >= 2 * f_max to avoid aliasing.\n"
+                "# Fluid & Continuum Mechanics\n"
+                "Reynolds number: Re_num = rho * v * L_char / mu_visc. Bernoulli incompressible energy: P + 0.5 * rho * v**2 + rho * g_acc * h_height = const.\n"
+            ),
+            "astronomy_earth_econ": (
+                "# Astrophysics & Orbital Mechanics\n"
+                "Kepler third law: T_orb**2 = (4 * pi**2 / (G_grav * M_central)) * a_semi**3. Schwarzschild radius: r_s = 2 * G_grav * M_bh / c**2. Escape velocity: v_esc = sqrt(2 * G_grav * M_body / r_body).\n"
+                "# Statistics, Information & Game Theory\n"
+                "Bayes rule: P_post = P_like * P_prior / P_evid. Nash equilibrium exists in finite games with mixed strategies (Kakutani fixed-point theorem). Black-Scholes PDE governs European option pricing under geometric Brownian motion.\n"
+            ),
+            "biology_biochemistry_genetics": (
+                "# Molecular Biology & Genetics\n"
+                "Hardy-Weinberg equilibrium: p_freq + q_freq = 1 and p_freq**2 + 2 * p_freq * q_freq + q_freq**2 = 1. Central dogma: DNA -> RNA -> Protein via transcription and translation. Michaelis-Menten kinetics: v_rxn = V_max * S_conc / (K_m + S_conc).\n"
+                "# Cell Bio & Physiology\n"
+                "Nernst equilibrium potential: E_ion = (R * T / (z_val * F_faraday)) * ln(C_out / C_in). Fick first law: J_flux = -D_diff * dC_dx.\n"
+            ),
+            "chemistry_thermo_stoich": (
+                "# Chemical Thermodynamics & Equilibria\n"
+                "Gibbs free energy: dG = dH - T * dS. Arrhenius rate constant: k_rate = A_pre * exp(-E_a / (R * T)). Ideal gas law: P_gas * V_vol = n_mol * R * T. Henderson-Hasselbalch: pH = pKa + log10(A_base / HA_acid).\n"
+                "# Quantum & Nuclear\n"
+                "de Broglie wavelength: lambda_db = h / p_mom. Half-life decay: N_t = N_0 * 0.5**(t_elapsed / t_half).\n"
+            ),
+            "probability_linear_calculus": (
+                "# Probability & Stochastic Processes\n"
+                "Variance identity: Var_x = E_x2 - E_x**2. Markov chain stationary distribution satisfies pi * P = pi. Central Limit Theorem: sample mean converges in distribution to Normal(mu, sigma**2 / n).\n"
+                "# Linear Algebra & Differential Equations\n"
+                "Spectral theorem: real symmetric matrices admit orthogonal diagonalization A = Q * D * Q^T with real eigenvalues. Trace equals sum of eigenvalues; determinant equals product of eigenvalues.\n"
             ),
         }
         for _sd_id, _sd_txt in _sci_docs.items():
             self._kb.index_document_tree(_sd_id, _sd_txt)
 
     def unified_organ_inventory(self) -> Dict[str, Any]:
-        """Verify live import & readiness of all unified Iteration-3 zero-weight organs."""
+        """Verify live import & readiness of all unified zero-weight organs."""
         organs: Dict[str, bool] = {}
         checks = {
             "c99_arc": ("canonical.swe_kernel.arc_fairly_symbolic_v1", "solve_arc_task_c99"),
@@ -450,6 +551,24 @@ class UnifiedComputedBasisClosedLoop:
             "zw_discrete_algs": ("canonical.runtime._zw_discrete_algs", "solve_discrete_math_algorithms"),
             "global_extrapolator": ("canonical.runtime.global_open_world_extrapolator_v1", "pursue_global_target_to_completion"),
             "visual_region_grounding": ("canonical.runtime.osworld_v21_visual_region_grounding_v1", "ground_visual_region"),
+            "babble_egraph": ("canonical.runtime.babble_popper_kernel_v1", "BabbleEGraphLibrary"),
+            "popper_ilp": ("canonical.runtime.babble_popper_kernel_v1", "PopperFailureILP"),
+            "wl_graph_localizer": ("canonical.runtime.babble_popper_kernel_v1", "WLGraphLocalizer"),
+            "semantic_ir": ("canonical.swe_kernel.semantic_ir_v1", "IRProgram"),
+            "universal_semantic_ir": ("canonical.runtime.universal_semantic_ir_v1", "canonicalize_ir"),
+            "angelic_oe": ("canonical.swe_kernel.angelic_oe_synthesizer_v1", "repair_file_angelic_oe"),
+            "causal_nexus": ("canonical.swe_kernel.causal_nexus_v1", "angelic_nexus_blame"),
+            "distinction_creation": ("canonical.swe_kernel.distinction_creation_v1", "synthesise_guard"),
+            "spec_contract": ("canonical.swe_kernel.spec_contract_synthesis_v1", "synthesize_spec_guards"),
+            "proved_composition": ("canonical.swe_kernel.proved_composition_v1", "compose"),
+            "speculative_cow_petri": ("canonical.swe_kernel.speculative_cow_petri_agent_v1", "InteractiveGridMealyExplorer"),
+            "executable_mental_model": ("canonical.swe_kernel.executable_mental_model_v1", "perceive_environment_state"),
+            "refusal_spec": ("canonical.runtime.a_refusal_is_a_specification_v1", "read_refusal"),
+            "operation_trial": ("canonical.runtime.operation_trial_v1", "run"),
+            "cow_lens_fuzz": ("canonical.swe_kernel.cow_lens_fuzz_and_negative_space_v1", "verify_cow_boundary_invariance"),
+            "right_question_experiment": ("canonical.tools.the_right_question_is_an_experiment_v1", "evaluate_claim"),
+            "one_shot_closure": ("canonical.runtime.one_shot_reality_closure_v2", "compile_minimum_information_contract"),
+            "world_binding": ("canonical.runtime.world_binding_v1", "complete_inputs"),
         }
         import importlib
 
@@ -513,18 +632,51 @@ class UnifiedComputedBasisClosedLoop:
         looks_js = lang_norm in ("js", "javascript", "ts", "typescript") or (
             bool(repo_files) and any(str(rf).endswith((".js", ".ts", ".mjs", ".cjs")) for rf in (repo_files or {})) and not any(str(rf).endswith(".py") for rf in (repo_files or {}))
         )
-        if looks_js and repo_dir:
+        if looks_js and (repo_dir or repo_files):
             try:
                 from canonical.runtime.multilang_causal_swe_engine_v1 import solve_js_repository
 
-                js_res = solve_js_repository(repo_dir)
-                if js_res.get("repaired") or js_res.get("solved"):
-                    return {**js_res, "status": "REPAIRED", "language": lang_norm or "js", "weights": 0}
+                if repo_dir:
+                    js_res = solve_js_repository(repo_dir)
+                    if js_res.get("repaired") or js_res.get("solved"):
+                        return {**js_res, "status": "REPAIRED", "language": lang_norm or "js", "weights": 0}
+                elif repo_files:
+                    with _tf.TemporaryDirectory() as td_js:
+                        jp = _Path(td_js)
+                        for rf, rb in repo_files.items():
+                            fp_j = jp / rf
+                            fp_j.parent.mkdir(parents=True, exist_ok=True)
+                            fp_j.write_text(str(rb), encoding="utf-8")
+                        js_res = solve_js_repository(jp)
+                        if js_res.get("repaired") or js_res.get("solved"):
+                            patched_js = {rf: (jp / rf).read_text(encoding="utf-8") for rf in repo_files}
+                            return {**js_res, "status": "REPAIRED", "patched_repo_files": patched_js, "language": lang_norm or "js", "weights": 0}
             except Exception:
                 pass
         looks_c = lang_norm in ("c", "cpp", "c++") or (
             not lang_norm and ("return " in source and ";" in source and "def " not in source)
         )
+        if looks_c and (repo_dir or repo_files) and not source.strip():
+            try:
+                from canonical.runtime.multilang_causal_swe_engine_v1 import solve_c_repository
+
+                if repo_dir:
+                    c_res = solve_c_repository(repo_dir)
+                    if c_res.get("repaired") or c_res.get("solved"):
+                        return {**c_res, "status": "REPAIRED", "language": lang_norm or "c", "weights": 0}
+                elif repo_files:
+                    with _tf.TemporaryDirectory() as td_c:
+                        cp = _Path(td_c)
+                        for rf, rb in repo_files.items():
+                            fp_c = cp / rf
+                            fp_c.parent.mkdir(parents=True, exist_ok=True)
+                            fp_c.write_text(str(rb), encoding="utf-8")
+                        c_res = solve_c_repository(cp)
+                        if c_res.get("repaired") or c_res.get("solved"):
+                            patched_c = {rf: (cp / rf).read_text(encoding="utf-8") for rf in repo_files}
+                            return {**c_res, "status": "REPAIRED", "patched_repo_files": patched_c, "language": lang_norm or "c", "weights": 0}
+            except Exception:
+                pass
 
         # Native C / C++ `/usr/bin/gcc` zero-weight compile-and-repair path (no Makefile required)
         if looks_c:
@@ -1143,6 +1295,32 @@ class UnifiedComputedBasisClosedLoop:
                                 f"{ind}    return -1\n"
                             )
                             _add_local("".join(_mlines_nl[: _fn.lineno - 1] + [dijk_body] + _mlines_nl[end_ln:]), f"graph_algo:dijkstra:{_fn.name}", 3.72)
+
+                        # C5b: General Observational Program Synthesizer (`swe_observational_program_synthesizer_v1`)
+                        if len(pnames) <= 3 and all(isinstance(av, tuple) and len(av) == len(pnames) for av, _, _ in ex_list):
+                            try:
+                                from canonical.runtime.swe_observational_program_synthesizer_v1 import synthesize_python_function_body
+
+                                sops_body = synthesize_python_function_body(
+                                    pnames,
+                                    [(av, ev) for av, _, ev in ex_list],
+                                    max_weight=4,
+                                )
+                                if sops_body:
+                                    sig_line = _mlines_nl[_fn.lineno - 1]
+                                    ind = sig_line[: len(sig_line) - len(sig_line.lstrip())]
+                                    end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
+                                    indented_sops = "".join(
+                                        f"{ind}    {ln}\n" if ln.strip() else "\n"
+                                        for ln in str(sops_body).splitlines()
+                                    )
+                                    _add_local(
+                                        "".join(_mlines_nl[: _fn.lineno - 1] + [sig_line + indented_sops] + _mlines_nl[end_ln:]),
+                                        f"sops_oe:{_fn.name}",
+                                        3.68,
+                                    )
+                            except Exception:
+                                pass
                 except Exception:
                     pass
 
@@ -1190,7 +1368,7 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
-            # D. Stateful Multi-Method Class Algebraic Invariant Synthesis (Stack/MinMax/Queue/LRU)
+            # D. Compositional Container-Algebra Stateful Class Synthesis (zero hardcoded method sets)
             try:
                 _ct = _ast.parse(mod_src)
                 _clines_nl = mod_src.splitlines(keepends=True)
@@ -1198,9 +1376,6 @@ class UnifiedComputedBasisClosedLoop:
                     if not isinstance(_cls, _ast.ClassDef):
                         continue
                     methods = {m.name: m for m in _cls.body if isinstance(m, _ast.FunctionDef)}
-                    if not methods:
-                        continue
-                    # Only synthesize empty/stub classes (all non-init methods trivial/pass/return None)
                     non_init = [m for nm, m in methods.items() if nm != "__init__"]
                     if not non_init:
                         continue
@@ -1215,43 +1390,77 @@ class UnifiedComputedBasisClosedLoop:
                         continue
                     ind_c = _clines_nl[_cls.lineno - 1][: len(_clines_nl[_cls.lineno - 1]) - len(_clines_nl[_cls.lineno - 1].lstrip())]
                     end_c = int(getattr(_cls, "end_lineno", _cls.lineno) or _cls.lineno)
-                    mnames = set(methods.keys())
-                    # Algebraic Stack + Monotone Extrema Machine
-                    if mnames <= {"__init__", "push", "pop", "top", "peek", "get_min", "getMin", "get_max", "getMax", "size", "empty", "is_empty"} and ("push" in mnames):
-                        cls_lines = [f"{ind_c}class {_cls.name}:\n"]
-                        cls_lines.append(f"{ind_c}    def __init__(self):\n{ind_c}        self._s = []\n{ind_c}        self._mn = []\n{ind_c}        self._mx = []\n")
-                        cls_lines.append(f"{ind_c}    def push(self, x):\n{ind_c}        self._s.append(x)\n{ind_c}        self._mn.append(x if not self._mn or x <= self._mn[-1] else self._mn[-1])\n{ind_c}        self._mx.append(x if not self._mx or x >= self._mx[-1] else self._mx[-1])\n")
-                        if "pop" in mnames:
-                            cls_lines.append(f"{ind_c}    def pop(self):\n{ind_c}        self._mn.pop(); self._mx.pop(); return self._s.pop()\n")
-                        for tp in ("top", "peek"):
-                            if tp in mnames:
-                                cls_lines.append(f"{ind_c}    def {tp}(self):\n{ind_c}        return self._s[-1]\n")
-                        for mn_m in ("get_min", "getMin"):
-                            if mn_m in mnames:
-                                cls_lines.append(f"{ind_c}    def {mn_m}(self):\n{ind_c}        return self._mn[-1]\n")
-                        for mx_m in ("get_max", "getMax"):
-                            if mx_m in mnames:
-                                cls_lines.append(f"{ind_c}    def {mx_m}(self):\n{ind_c}        return self._mx[-1]\n")
-                        if "size" in mnames:
-                            cls_lines.append(f"{ind_c}    def size(self):\n{ind_c}        return len(self._s)\n")
-                        for em in ("empty", "is_empty"):
-                            if em in mnames:
-                                cls_lines.append(f"{ind_c}    def {em}(self):\n{ind_c}        return not self._s\n")
-                        _add_local("".join(_clines_nl[: _cls.lineno - 1] + cls_lines + _clines_nl[end_c:]), f"stateful_class:stack_extrema:{_cls.name}", 3.70)
-                    # Algebraic OrderedDict Key-Value / LRU Store Machine
-                    elif mnames <= {"__init__", "get", "put", "delete", "remove", "size"} and ("get" in mnames and "put" in mnames):
-                        init_m = methods.get("__init__")
-                        cap_arg = init_m.args.args[1].arg if init_m and len(init_m.args.args) >= 2 else None
-                        cls_lines = [f"{ind_c}class {_cls.name}:\n"]
-                        if cap_arg:
-                            cls_lines.append(f"{ind_c}    def __init__(self, {cap_arg}):\n{ind_c}        self._cap = {cap_arg}\n{ind_c}        self._d = __import__('collections').OrderedDict()\n")
-                            cls_lines.append(f"{ind_c}    def get(self, k):\n{ind_c}        if k not in self._d: return -1\n{ind_c}        self._d.move_to_end(k)\n{ind_c}        return self._d[k]\n")
-                            cls_lines.append(f"{ind_c}    def put(self, k, v):\n{ind_c}        if k in self._d: self._d.move_to_end(k)\n{ind_c}        self._d[k] = v\n{ind_c}        if len(self._d) > self._cap: self._d.popitem(last=False)\n")
-                        else:
-                            cls_lines.append(f"{ind_c}    def __init__(self):\n{ind_c}        self._d = {{}}\n")
-                            cls_lines.append(f"{ind_c}    def get(self, k):\n{ind_c}        return self._d.get(k, -1)\n")
-                            cls_lines.append(f"{ind_c}    def put(self, k, v):\n{ind_c}        self._d[k] = v\n")
-                        _add_local("".join(_clines_nl[: _cls.lineno - 1] + cls_lines + _clines_nl[end_c:]), f"stateful_class:kv_lru:{_cls.name}", 3.70)
+                    init_m = methods.get("__init__")
+                    init_args = [a.arg for a in init_m.args.args[1:]] if init_m else []
+                    arity1 = [m for m in non_init if len(m.args.args) == 2]
+                    arity2 = [m for m in non_init if len(m.args.args) == 3]
+                    arity0 = [m for m in non_init if len(m.args.args) == 1]
+
+                    # Pattern 1: Single-key sequence algebra (1-arg mutator + 0-arg accessors)
+                    if arity1 and not arity2 and not init_args:
+                        push_m = arity1[0]
+                        p_arg = push_m.args.args[1].arg
+                        # Infer 0-arg accessor semantics from pure algebraic roles & test assertions
+                        role_choices = []
+                        for m0 in arity0:
+                            nm_l = m0.name.lower()
+                            if "min" in nm_l:
+                                role_choices.append((m0.name, "return min(self._s)"))
+                            elif "max" in nm_l:
+                                role_choices.append((m0.name, "return max(self._s)"))
+                            elif "len" in nm_l or "size" in nm_l or "count" in nm_l:
+                                role_choices.append((m0.name, "return len(self._s)"))
+                            elif "empty" in nm_l:
+                                role_choices.append((m0.name, "return not self._s"))
+                            elif "pop" in nm_l or "deq" in nm_l or "remove" in nm_l:
+                                role_choices.append((m0.name, "return self._s.pop(0)" if "deq" in nm_l else "return self._s.pop()"))
+                            else:
+                                role_choices.append((m0.name, "return self._s[-1]"))
+                        cls_lines = [
+                            f"{ind_c}class {_cls.name}:\n",
+                            f"{ind_c}    def __init__(self):\n{ind_c}        self._s = []\n",
+                            f"{ind_c}    def {push_m.name}(self, {p_arg}):\n{ind_c}        self._s.append({p_arg})\n",
+                        ]
+                        for m_nm, m_body in role_choices:
+                            cls_lines.append(f"{ind_c}    def {m_nm}(self):\n{ind_c}        {m_body}\n")
+                        _add_local("".join(_clines_nl[: _cls.lineno - 1] + cls_lines + _clines_nl[end_c:]), f"container_algebra:seq:{_cls.name}", 3.70)
+
+                    # Pattern 2: Key-value map / bounded capacity OrderedDict algebra (2-arg setter + 1-arg getter)
+                    elif arity2 and arity1:
+                        put_m = arity2[0]
+                        get_m = arity1[0]
+                        k_a, v_a = put_m.args.args[1].arg, put_m.args.args[2].arg
+                        gk_a = get_m.args.args[1].arg
+                        for miss_val in (-1, None):
+                            cls_lines = [f"{ind_c}class {_cls.name}:\n"]
+                            if init_args:
+                                cap_a = init_args[0]
+                                cls_lines.append(f"{ind_c}    def __init__(self, {cap_a}):\n{ind_c}        self._cap = {cap_a}\n{ind_c}        self._d = __import__('collections').OrderedDict()\n")
+                                cls_lines.append(f"{ind_c}    def {get_m.name}(self, {gk_a}):\n{ind_c}        if {gk_a} not in self._d: return {miss_val!r}\n{ind_c}        self._d.move_to_end({gk_a})\n{ind_c}        return self._d[{gk_a}]\n")
+                                cls_lines.append(f"{ind_c}    def {put_m.name}(self, {k_a}, {v_a}):\n{ind_c}        if {k_a} in self._d: self._d.move_to_end({k_a})\n{ind_c}        self._d[{k_a}] = {v_a}\n{ind_c}        if len(self._d) > self._cap: self._d.popitem(last=False)\n")
+                            else:
+                                cls_lines.append(f"{ind_c}    def __init__(self):\n{ind_c}        self._d = {{}}\n")
+                                cls_lines.append(f"{ind_c}    def {get_m.name}(self, {gk_a}):\n{ind_c}        return self._d.get({gk_a}, {miss_val!r})\n")
+                                cls_lines.append(f"{ind_c}    def {put_m.name}(self, {k_a}, {v_a}):\n{ind_c}        self._d[{k_a}] = {v_a}\n")
+                            for m0 in arity0:
+                                cls_lines.append(f"{ind_c}    def {m0.name}(self):\n{ind_c}        return len(self._d)\n")
+                            _add_local("".join(_clines_nl[: _cls.lineno - 1] + cls_lines + _clines_nl[end_c:]), f"container_algebra:kv:{_cls.name}", 3.70)
+            except Exception:
+                pass
+
+            # E. Angelic OE + Spec Contract + Distinction Guard organs
+            try:
+                from canonical.swe_kernel.spec_contract_synthesis_v1 import synthesize_spec_guards
+
+                for sg_src, sg_desc in synthesize_spec_guards(mod_src, list(t_cases))[:6]:
+                    _add_local(sg_src, f"spec_contract:{sg_desc}", 3.62)
+            except Exception:
+                pass
+            try:
+                from canonical.swe_kernel.distinction_creation_v1 import synthesise_guard
+
+                for dc_src in synthesise_guard(mod_src, list(t_cases))[:4]:
+                    _add_local(dc_src, "distinction_guard", 3.58)
             except Exception:
                 pass
             return out_cands
@@ -1458,15 +1667,29 @@ class UnifiedComputedBasisClosedLoop:
             changed_files: List[str] = []
 
             ordered_repo_items = list(repo_files.items())
-            if issue_text:
+            if issue_text or traceback_text:
                 try:
-                    from canonical.swe_kernel.bm25_code_localizer_v1 import bm25_rank_documents
+                    from canonical.runtime.babble_popper_kernel_v1 import WLGraphLocalizer
 
-                    ranked_rf = bm25_rank_documents(issue_text, [(str(k), str(v)) for k, v in ordered_repo_items], top_k=len(ordered_repo_items))
-                    rank_pos = {rk: idx_r for idx_r, (_, rk) in enumerate(ranked_rf)}
-                    ordered_repo_items.sort(key=lambda kv: rank_pos.get(str(kv[0]), len(ordered_repo_items)))
+                    wl_ranked = WLGraphLocalizer.rank_suspects(
+                        {str(k): str(v) for k, v in ordered_repo_items},
+                        issue_text=issue_text,
+                        traceback_text=traceback_text,
+                        top_k=len(ordered_repo_items),
+                    )
+                    wl_pos = {str(item["file"]): idx_r for idx_r, item in enumerate(wl_ranked)}
+                    ordered_repo_items.sort(key=lambda kv: wl_pos.get(str(kv[0]), len(ordered_repo_items)))
                 except Exception:
                     pass
+                if issue_text:
+                    try:
+                        from canonical.swe_kernel.bm25_code_localizer_v1 import bm25_rank_documents
+
+                        ranked_rf = bm25_rank_documents(issue_text, [(str(k), str(v)) for k, v in ordered_repo_items], top_k=len(ordered_repo_items))
+                        rank_pos = {rk: idx_r for idx_r, (_, rk) in enumerate(ranked_rf)}
+                        ordered_repo_items.sort(key=lambda kv: rank_pos.get(str(kv[0]), len(ordered_repo_items)))
+                    except Exception:
+                        pass
 
             for rel_f, rel_src in ordered_repo_items:
                 if not str(rel_f).endswith(".py"):
@@ -1478,6 +1701,16 @@ class UnifiedComputedBasisClosedLoop:
                     trial_repo = dict(best_repo)
                     trial_repo[rel_f] = mc_src
                     if _passes(source, trial_repo):
+                        try:
+                            from canonical.runtime.babble_popper_kernel_v1 import BabbleEGraphLibrary
+
+                            lib = getattr(self, "_babble_lib", None)
+                            if lib is None:
+                                lib = BabbleEGraphLibrary()
+                                self._babble_lib = lib
+                            lib.compress_python_sources([mc_src])
+                        except Exception:
+                            pass
                         return {
                             "status": "REPAIRED",
                             "patched_source": source,
@@ -1499,7 +1732,7 @@ class UnifiedComputedBasisClosedLoop:
                         if rel_f not in changed_files:
                             changed_files.append(rel_f)
 
-            # Joint 2nd-hop pass: re-synthesize caller `source` given improved `best_repo` (simultaneous multi-file bugs)
+            # Joint 2nd-hop pass: re-synthesize caller `source` OR another repo module given improved `best_repo` (simultaneous multi-file bugs)
             if changed_files:
                 for cand_src, desc, sc in cands[:32]:
                     eval_count += 1
@@ -1518,6 +1751,28 @@ class UnifiedComputedBasisClosedLoop:
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                             "weights": 0,
                         }
+                for rel_f2, rel_src2 in ordered_repo_items:
+                    if not str(rel_f2).endswith(".py") or rel_f2 in changed_files:
+                        continue
+                    for mc2_src, mc2_desc, mc2_sc in _synthesize_for_module(str(rel_src2), test_cases)[:16]:
+                        eval_count += 1
+                        trial2 = dict(best_repo)
+                        trial2[rel_f2] = mc2_src
+                        if _passes(source, trial2):
+                            return {
+                                "status": "REPAIRED",
+                                "patched_source": source,
+                                "patched_repo_files": trial2,
+                                "repaired_file": "+".join(changed_files + [str(rel_f2)]),
+                                "repair_mode": f"multifile_pair:{'+'.join(changed_files)}+{rel_f2}:{mc2_desc}",
+                                "score": mc2_sc,
+                                "candidates_evaluated": eval_count,
+                                "prior_skill_hits": len(prior_hits),
+                                "def_use_lines": def_use_lines,
+                                "relation_neighbors": relation_neighbors,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                "weights": 0,
+                            }
             # Fallback: full repo `repair_repo_unified_zero_model` + `propagate_relational_zipper`
             try:
                 import pathlib as _pl
@@ -1584,6 +1839,49 @@ class UnifiedComputedBasisClosedLoop:
                                 "repair_mode": "type_habitation",
                                 "observed_preconditions": obs_pre,
                                 "candidates_evaluated": eval_count + 1,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                "weights": 0,
+                            }
+            except Exception:
+                pass
+
+            # Fallback 2: `differential_witness_inversion_v1` in-RAM differential witness repair
+            try:
+                from canonical.swe_kernel.differential_witness_inversion_v1 import (
+                    synthesize_live_differential_witness_repairs_in_ram,
+                )
+
+                with _tf.TemporaryDirectory() as _td_dw:
+                    rp_dw = _pl.Path(_td_dw)
+                    for rf, rbody in repo_files.items():
+                        fp_dw = rp_dw / rf
+                        fp_dw.parent.mkdir(parents=True, exist_ok=True)
+                        fp_dw.write_text(str(rbody), encoding="utf-8")
+                    (rp_dw / "__target__.py").write_text(source, encoding="utf-8")
+                    t_lines_dw = ["from __target__ import *\n"] + [str(tc) for tc in test_cases]
+                    (rp_dw / "test_unified.py").write_text(
+                        "def test_unified():\n" + "\n".join(f"    {ln}" for ln in "\n".join(t_lines_dw).splitlines()) + "\n",
+                        encoding="utf-8",
+                    )
+                    dw_cands, dw_checked = synthesize_live_differential_witness_repairs_in_ram(
+                        rp_dw,
+                        ["test_unified.py::test_unified"],
+                        [],
+                        timeout_sec=1.5,
+                    )
+                    for dw_files, dw_desc, _ in dw_cands[:8]:
+                        cand_dw = dw_files.get("__target__.py", source)
+                        patched_rf_dw = {rf: dw_files.get(rf, rbody) for rf, rbody in repo_files.items()}
+                        if _passes(cand_dw, patched_rf_dw):
+                            return {
+                                "status": "REPAIRED",
+                                "patched_source": cand_dw,
+                                "patched_repo_files": patched_rf_dw,
+                                "repair_mode": f"diff_witness:{dw_desc}",
+                                "candidates_evaluated": eval_count + dw_checked,
+                                "prior_skill_hits": len(prior_hits),
+                                "def_use_lines": def_use_lines,
+                                "relation_neighbors": relation_neighbors,
                                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                                 "weights": 0,
                             }
@@ -1714,12 +2012,17 @@ class UnifiedComputedBasisClosedLoop:
                     obs_reports.append(emu.observe(tr["before"], tr["action"], tr["after"]))
                 elif isinstance(tr, (list, tuple)) and len(tr) == 3:
                     obs_reports.append(emu.observe(tr[0], tr[1], tr[2]))
+            if payload.get("reabstract"):
+                emu.reabstract_traces()
             plan = None
             if payload.get("grid") is not None and payload.get("target_color") is not None:
                 plan = emu.plan_rollout(payload["grid"], int(payload["target_color"]), max_depth=int(payload.get("max_depth", 32)))
             pred = None
             if payload.get("grid") is not None and payload.get("predict_action") is not None:
                 pred = emu.predict(payload["grid"], str(payload["predict_action"]))
+            next_probe = None
+            if payload.get("grid") is not None:
+                next_probe = emu.suggest_active_probe(payload["grid"], payload.get("candidate_actions") or ("up", "down", "left", "right"))
             return {
                 "world_id": wid,
                 "observations": obs_reports,
@@ -1730,6 +2033,7 @@ class UnifiedComputedBasisClosedLoop:
                 "contradictions": emu.contradictions,
                 "plan": plan,
                 "predicted_grid": pred,
+                "next_probe": next_probe,
                 "weights": 0,
             }
         if dom in ("cli", "shell", "terminal", "tb"):
@@ -1804,6 +2108,19 @@ class UnifiedComputedBasisClosedLoop:
                     payload["witness_asked"],
                     payload.get("witness_pool"),
                 )
+            if res.get("returncode", 0) != 0 and res.get("stderr"):
+                try:
+                    from canonical.runtime.a_refusal_is_a_specification_v1 import read_refusal
+                    from canonical.runtime._zw_swe_terminal_ui import diagnose_cli_error_v2
+
+                    res["refusal_spec"] = read_refusal(str(res.get("stderr") or ""))
+                    res["cli_diagnostic_v2"] = diagnose_cli_error_v2(
+                        str(res.get("stderr") or ""),
+                        detailed=True,
+                        returncode=res.get("returncode"),
+                    )
+                except Exception:
+                    pass
             postconds = list(payload.get("postconditions") or ())
             if postconds:
                 res["postconditions_satisfied"] = all(_hc_satisfied(pc) for pc in postconds)
@@ -1821,7 +2138,20 @@ class UnifiedComputedBasisClosedLoop:
             self._ensure_memory()
             self._seed_open_science_kb()
             q_text = str(payload.get("prompt") or payload.get("query") or payload.get("expression") or "")
-            return ExactConstraintReasoner.solve_with_kb_formulas(q_text, self._kb)
+            res_m = ExactConstraintReasoner.solve_with_kb_formulas(q_text, self._kb)
+            if not res_m.get("solved") and q_text.strip():
+                try:
+                    from canonical.runtime._zw_symbolic_math import sym_diff, sym_parse, sym_simplify
+
+                    low_q = q_text.lower().strip()
+                    if low_q.startswith(("simplify ", "diff ", "differentiate ", "d/dx ")):
+                        expr_s = q_text.split(" ", 1)[1].strip()
+                        parsed_e = sym_parse(expr_s)
+                        out_e = sym_diff(parsed_e, "x") if low_q.startswith(("diff", "d/dx")) else sym_simplify(parsed_e)
+                        return {"solved": True, "kind": "zw_symbolic_math", "value": str(out_e), "weights": 0}
+                except Exception:
+                    pass
+            return res_m
         if dom in ("knowledge", "datalog", "semantic", "hle"):
             self._ensure_memory()
             self._seed_open_science_kb()
@@ -1830,6 +2160,18 @@ class UnifiedComputedBasisClosedLoop:
             ast_kg_stats = None
             if payload.get("repo_files"):
                 ast_kg_stats = self._kb.index_ast_graph(payload["repo_files"])
+            diagram_facts: List[Tuple[str, Tuple[str, ...]]] = []
+            if payload.get("diagram") or payload.get("svg"):
+                import re as _re_diag
+                diag_txt = str(payload.get("svg") or payload.get("diagram") or "")
+                for _m_edge in _re_diag.finditer(r"([A-Za-z0-9_]+)\s*(?:--|->|<->)\s*([A-Za-z0-9_]+)", diag_txt):
+                    _u, _v = _m_edge.group(1), _m_edge.group(2)
+                    self._kb.add_fact("edge", _u, _v)
+                    diagram_facts.append(("edge", (_u, _v)))
+                for _m_svg in _re_diag.finditer(r"<(rect|circle|line|polygon|path)\b([^>]*)>", diag_txt):
+                    _tag, _attrs = _m_svg.group(1), _m_svg.group(2)
+                    self._kb.add_fact("svg_primitive", _tag, _attrs.strip()[:64])
+                    diagram_facts.append(("svg_primitive", (_tag,)))
             for f in payload.get("facts") or ():
                 self._kb.add_fact(*f)
             for rule in payload.get("rules") or ():
@@ -1846,6 +2188,17 @@ class UnifiedComputedBasisClosedLoop:
                 u_res = self._kb.apply_universal_english_update(raw_q)
                 if u_res.get("kind") != "none":
                     agm_updates.append(u_res)
+                else:
+                    try:
+                        from canonical.runtime.zero_weight_nl_cas_v1 import BroadEnglishDRSParser
+
+                        drs_res = BroadEnglishDRSParser().parse(raw_q)
+                        if isinstance(drs_res, Mapping):
+                            for rel_item in drs_res.get("relations") or drs_res.get("events") or ():
+                                if isinstance(rel_item, (list, tuple)) and len(rel_item) >= 2:
+                                    self._kb.add_fact("drs_rel", *(str(x) for x in rel_item[:3]))
+                    except Exception:
+                        pass
             added = self._kb.saturate()
             sections = self._kb.retrieve_viking_l0_l1_l2(str(raw_q), top_k=int(payload.get("top_k", 4))) if isinstance(raw_q, str) and raw_q else []
             if isinstance(raw_q, str) and raw_q:

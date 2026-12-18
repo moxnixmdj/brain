@@ -23818,9 +23818,17 @@ def _attach_dark_matter_organs_iter2_v1() -> None:
             return None
 
         if isinstance(repo_or_files, _Mapping):
+            # Support both direct `{rel_path: src}` maps and wrapped `{"files": {rel_path: src}, "test_command": ...}` payloads
+            _raw_map = repo_or_files.get("files") if (
+                isinstance(repo_or_files.get("files"), _Mapping)
+                and not any(str(k).endswith((".py", ".c", ".h", ".js", ".ts", ".go", ".rs")) for k in repo_or_files)
+            ) else repo_or_files
+            if test_command is None and repo_or_files is not _raw_map and repo_or_files.get("test_command"):
+                _tc = repo_or_files.get("test_command")
+                test_command = [_tc] if isinstance(_tc, str) else list(_tc)
             with _tf.TemporaryDirectory() as td:
                 root_p = Path(td)
-                for rel, content in repo_or_files.items():
+                for rel, content in _raw_map.items():
                     fp = root_p / str(rel)
                     fp.parent.mkdir(parents=True, exist_ok=True)
                     fp.write_text(str(content), encoding="utf-8")
@@ -23837,9 +23845,26 @@ def _attach_dark_matter_organs_iter2_v1() -> None:
                         return bc
                 if not res.get("repaired"):
                     try:
-                        mem_rep = self.repair_multifile_in_memory({str(k): str(v) for k, v in repo_or_files.items()}, instruction)
+                        mem_rep = self.repair_multifile_in_memory({str(k): str(v) for k, v in _raw_map.items()}, instruction)
                         if isinstance(mem_rep, dict) and mem_rep.get("repaired"):
                             return {**mem_rep, "engine": "repair_multifile_in_memory"}
+                    except Exception:
+                        pass
+                if not res.get("repaired"):
+                    try:
+                        from canonical.runtime.ucb_osv_unified_loop_v1 import get_ucb_osv_loop
+
+                        _py_srcs = [(k, v) for k, v in _raw_map.items() if str(k).endswith(".py") and "test" not in str(k).lower()]
+                        _py_tests = [str(v) for k, v in _raw_map.items() if "test" in str(k).lower() and str(k).endswith(".py")]
+                        if _py_srcs and _py_tests:
+                            _ucb_res = get_ucb_osv_loop().solve_swe_unified_loop(
+                                str(_py_srcs[0][1]),
+                                _py_tests,
+                                repo_files={str(k): str(v) for k, v in _raw_map.items()},
+                                issue_text=instruction,
+                            )
+                            if _ucb_res.get("status") == "REPAIRED":
+                                return {"repaired": True, "engine": "ucb_osv_unified_loop", "file": str(_py_srcs[0][0]), **_ucb_res}
                     except Exception:
                         pass
                 if not res.get("repaired"):

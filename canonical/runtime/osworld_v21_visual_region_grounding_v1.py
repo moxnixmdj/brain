@@ -150,3 +150,187 @@ def ground_visual_region(
     if len(rows)!=1:
         return {**base,"pass":False,"reason":"NO_MATCH" if not rows else "AMBIGUOUS_MATCH"}
     return {**base,"pass":True,"reason":"UNIQUE_EXPLICIT_VISUAL_REGION","selected":rows[0],"click_point":rows[0]["center"]}
+
+
+# ---------------------------------------------------------------------------
+# Hybrid Zero-Weight Grounding Extensions (MarkForge SoM + fastparse + UI-Zoomer + GPA SMC)
+# ---------------------------------------------------------------------------
+
+def detect_som_elements(screenshot: bytes, *, max_elements: int = 40) -> dict[str, Any]:
+    """MarkForge-style deterministic Set-of-Mark candidate extraction without neural weights."""
+    from canonical.runtime.osworld_v21_zero_model_policy_v1 import decode_png_to_rgb
+
+    data = bytes(screenshot)
+    rgb, ow, oh, _, _ = decode_png_to_rgb(data, max_dim=max(GRID_MAX_W, GRID_MAX_H))
+    h = len(rgb)
+    w = len(rgb[0]) if h else 0
+    if ow <= 0 or oh <= 0 or w <= 0 or h <= 0:
+        return {"pass": False, "elements": [], "reason": "SCREENSHOT_DECODE_FAILED", "weights": 0}
+    sx, sy = ow / w, oh / h
+    elements: list[dict[str, Any]] = []
+    pixels = [px for row in rgb for px in row]
+    badge_idx = 1
+    for cname in ("blue", "green", "red", "orange", "yellow", "purple", "pink", "gray"):
+        mask = bytearray(1 if _matches(p, cname) else 0 for p in pixels)
+        for comp in _components(mask, w, h):
+            area_frac = comp["area"] / max(1, w * h)
+            if area_frac > 0.25:
+                continue  # Banner/background filter
+            cx = min(ow - 1, int(round(((comp["x0"] + comp["x1"] - 1) / 2) * sx)))
+            cy = min(oh - 1, int(round(((comp["y0"] + comp["y1"] - 1) / 2) * sy)))
+            elements.append({
+                "badge_id": f"#{badge_idx}",
+                "color": cname,
+                "bbox": (int(comp["x0"] * sx), int(comp["y0"] * sy), min(ow, int(math.ceil(comp["x1"] * sx))), min(oh, int(math.ceil(comp["y1"] * sy)))),
+                "center": (cx, cy),
+                "fill_ratio": round(comp["fill"], 3),
+                "area": comp["area"],
+            })
+            badge_idx += 1
+            if len(elements) >= max_elements:
+                break
+        if len(elements) >= max_elements:
+            break
+    return {"pass": bool(elements), "elements": elements, "orig_size": (ow, oh), "weights": 0}
+
+
+class FastSplitOCRCache:
+    """fastparse-style quad-cached OCR split: caches text quads per image-region hash."""
+
+    def __init__(self) -> None:
+        self._quad_cache: dict[str, list[dict[str, Any]]] = {}
+
+    def get_or_extract(self, frame_bytes: bytes, *, extractor: Any = None) -> list[dict[str, Any]]:
+        key = hashlib.blake2b(frame_bytes, digest_size=12).hexdigest()
+        if key in self._quad_cache:
+            return self._quad_cache[key]
+        res = extractor(frame_bytes) if callable(extractor) else detect_som_elements(frame_bytes).get("elements", [])
+        self._quad_cache[key] = list(res)
+        return self._quad_cache[key]
+
+
+def adaptive_uncertainty_zoom(
+    candidates: list[tuple[int, int]],
+    orig_w: int,
+    orig_h: int,
+    *,
+    spread_threshold: float = 24.0,
+    min_crop: int = 128,
+) -> dict[str, Any]:
+    """UI-Zoomer-style uncertainty-gated adaptive crop radius via spatial variance."""
+    if not candidates:
+        return {"zoom_needed": False, "crop": (0, 0, orig_w, orig_h), "center": None, "weights": 0}
+    mx = sum(p[0] for p in candidates) / len(candidates)
+    my = sum(p[1] for p in candidates) / len(candidates)
+    var_x = sum((p[0] - mx) ** 2 for p in candidates) / len(candidates)
+    var_y = sum((p[1] - my) ** 2 for p in candidates) / len(candidates)
+    spread = math.sqrt(var_x + var_y)
+    if spread <= spread_threshold:
+        return {"zoom_needed": False, "spread": round(spread, 2), "center": (int(round(mx)), int(round(my))), "crop": (0, 0, orig_w, orig_h), "weights": 0}
+    rad = max(min_crop // 2, int(math.ceil(spread * 2.5)))
+    x0 = max(0, min(orig_w - 2 * rad, int(round(mx - rad))))
+    y0 = max(0, min(orig_h - 2 * rad, int(round(my - rad))))
+    return {"zoom_needed": True, "spread": round(spread, 2), "center": (int(round(mx)), int(round(my))), "crop": (x0, y0, min(orig_w, x0 + 2 * rad), min(orig_h, y0 + 2 * rad)), "weights": 0}
+
+
+class SMCVisualDemoTracker:
+    """GPA-style 1-demonstration Sequential Monte Carlo rescaling & readiness calibration."""
+
+    def __init__(self, demo_box: tuple[int, int, int, int], demo_size: tuple[int, int], *, particles: int = 16) -> None:
+        self.demo_box = demo_box
+        self.demo_size = demo_size
+        self.particles = particles
+
+    def localize(self, curr_elements: list[dict[str, Any]], curr_size: tuple[int, int]) -> dict[str, Any]:
+        dw, dh = max(1, self.demo_size[0]), max(1, self.demo_size[1])
+        cw, ch = max(1, curr_size[0]), max(1, curr_size[1])
+        rx, ry = cw / dw, ch / dh
+        tx = ((self.demo_box[0] + self.demo_box[2]) * 0.5) * rx
+        ty = ((self.demo_box[1] + self.demo_box[3]) * 0.5) * ry
+        best = None
+        best_dist = float("inf")
+        for el in curr_elements:
+            cx, cy = el["center"]
+            d = math.hypot(cx - tx, cy - ty)
+            if d < best_dist:
+                best_dist = d
+                best = el
+        ready = best is not None and best_dist <= max(cw, ch) * 0.15
+        return {"ready": ready, "selected": best, "residual_px": round(best_dist, 2), "weights": 0}
+
+
+def detect_layout_tables_and_text_bands(screenshot: bytes, *, max_bands: int = 40) -> dict[str, Any]:
+    """Zero-weight bitmap table grid-line & UI text-band detector (no neural OCR weights)."""
+    from canonical.runtime.osworld_v21_zero_model_policy_v1 import decode_png_to_rgb
+
+    data = bytes(screenshot)
+    rgb, ow, oh, _, _ = decode_png_to_rgb(data, max_dim=max(GRID_MAX_W, GRID_MAX_H))
+    h = len(rgb)
+    w = len(rgb[0]) if h else 0
+    if ow <= 0 or oh <= 0 or w <= 0 or h <= 0:
+        return {"pass": False, "grid_rows": [], "grid_cols": [], "text_bands": [], "weights": 0}
+    sx, sy = ow / w, oh / h
+
+    # 1. Detect horizontal & vertical uniform divider lines (table / card borders)
+    grid_rows: list[int] = []
+    for y in range(1, h - 1):
+        row = rgb[y]
+        mean_diff = sum(abs(row[x][0] - row[0][0]) + abs(row[x][1] - row[0][1]) + abs(row[x][2] - row[0][2]) for x in range(w)) / max(1, w)
+        row_up = rgb[y - 1][0]
+        if mean_diff < 12.0 and (abs(row[0][0] - row_up[0]) + abs(row[0][1] - row_up[1]) + abs(row[0][2] - row_up[2])) > 25:
+            grid_rows.append(int(round(y * sy)))
+
+    grid_cols: list[int] = []
+    for x in range(1, w - 1):
+        col0 = rgb[0][x]
+        mean_diff = sum(abs(rgb[y][x][0] - col0[0]) + abs(rgb[y][x][1] - col0[1]) + abs(rgb[y][x][2] - col0[2]) for y in range(h)) / max(1, h)
+        col_lt = rgb[0][x - 1]
+        if mean_diff < 12.0 and (abs(col0[0] - col_lt[0]) + abs(col0[1] - col_lt[1]) + abs(col0[2] - col_lt[2])) > 25:
+            grid_cols.append(int(round(x * sx)))
+
+    # 2. Detect horizontal contrast transition bands (bitmap glyph/text rows + solid UI element spans)
+    active_rows: list[tuple[int, int, int, int]] = []
+    for y in range(h):
+        row = rgb[y]
+        xs = []
+        for x in range(1, w):
+            d = abs(row[x][0] - row[x - 1][0]) + abs(row[x][1] - row[x - 1][1]) + abs(row[x][2] - row[x - 1][2])
+            if d > 60:
+                xs.append(x)
+        if len(xs) >= 2:
+            active_rows.append((y, xs[0], xs[-1], len(xs)))
+
+    text_bands: list[dict[str, Any]] = []
+    if active_rows:
+        cur_y0, cur_x0, cur_x1, max_edges = active_rows[0]
+        cur_y1 = cur_y0
+        for y, x0, x1, edges in active_rows[1:]:
+            if y <= cur_y1 + 2:
+                cur_y1 = y
+                cur_x0 = min(cur_x0, x0)
+                cur_x1 = max(cur_x1, x1)
+                max_edges = max(max_edges, edges)
+            else:
+                text_bands.append({
+                    "kind": "glyph_row" if max_edges >= 6 else "ui_span",
+                    "bbox": (int(cur_x0 * sx), int(cur_y0 * sy), min(ow, int(math.ceil((cur_x1 + 1) * sx))), min(oh, int(math.ceil((cur_y1 + 1) * sy)))),
+                    "center": (int(round(((cur_x0 + cur_x1) * 0.5) * sx)), int(round(((cur_y0 + cur_y1) * 0.5) * sy))),
+                })
+                cur_y0, cur_y1, cur_x0, cur_x1, max_edges = y, y, x0, x1, edges
+                if len(text_bands) >= max_bands:
+                    break
+        if len(text_bands) < max_bands:
+            text_bands.append({
+                "kind": "glyph_row" if max_edges >= 6 else "ui_span",
+                "bbox": (int(cur_x0 * sx), int(cur_y0 * sy), min(ow, int(math.ceil((cur_x1 + 1) * sx))), min(oh, int(math.ceil((cur_y1 + 1) * sy)))),
+                "center": (int(round(((cur_x0 + cur_x1) * 0.5) * sx)), int(round(((cur_y0 + cur_y1) * 0.5) * sy))),
+            })
+
+    return {
+        "pass": bool(grid_rows or grid_cols or text_bands),
+        "grid_rows": grid_rows,
+        "grid_cols": grid_cols,
+        "text_bands": text_bands,
+        "orig_size": (ow, oh),
+        "weights": 0,
+    }

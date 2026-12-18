@@ -3360,11 +3360,444 @@ def induce_universal_frontier_relational(train_pairs: Sequence[tuple[Grid, Grid]
     return None
 
 
+# ---------------------------------------------------------------------------
+# 14. Cell-Tree Local Neighborhood & Enclosure Rule Learner (MDL-guarded)
+# ---------------------------------------------------------------------------
+
+def induce_cell_tree_local_rules(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Induce compact local neighborhood/enclosure cellular automata rules via MDL."""
+    if not train_pairs or not all(_dims(x) == _dims(y) for x, y in train_pairs):
+        return None
+    # Skip tasks where >70% of cells change (unlikely purely local cell rule) or 0 cells change
+    total_cells = sum(len(x) * len(x[0]) for x, _ in train_pairs)
+    changed_cells = sum(
+        1 for x, y in train_pairs for rx, ry in zip(x, y) for vx, vy in zip(rx, ry) if vx != vy
+    )
+    if changed_cells == 0 or total_cells == 0 or changed_cells > 0.65 * total_cells:
+        return None
+
+    def _enclosed_mask(g: Grid, bg: int) -> set[tuple[int, int]]:
+        h, w = _dims(g)
+        open_bg: set[tuple[int, int]] = set()
+        q: deque[tuple[int, int]] = deque()
+        for r in range(h):
+            for c in (0, w - 1):
+                if g[r][c] == bg and (r, c) not in open_bg:
+                    open_bg.add((r, c))
+                    q.append((r, c))
+        for c in range(w):
+            for r in (0, h - 1):
+                if g[r][c] == bg and (r, c) not in open_bg:
+                    open_bg.add((r, c))
+                    q.append((r, c))
+        while q:
+            cr, cc = q.popleft()
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = cr + dr, cc + dc
+                if 0 <= nr < h and 0 <= nc < w and (nr, nc) not in open_bg and g[nr][nc] == bg:
+                    open_bg.add((nr, nc))
+                    q.append((nr, nc))
+        return {(r, c) for r in range(h) for c in range(w) if g[r][c] == bg and (r, c) not in open_bg}
+
+    def _extract_cell_features(g: Grid, bg: int, enc: set[tuple[int, int]]) -> list[list[tuple[Any, ...]]]:
+        h, w = _dims(g)
+        row_nb = [sum(1 for v in row if v != bg) for row in g]
+        col_nb = [sum(1 for r in range(h) if g[r][c] != bg) for c in range(w)]
+        feats: list[list[tuple[Any, ...]]] = []
+        for r in range(h):
+            frow: list[tuple[Any, ...]] = []
+            for c in range(w):
+                v = g[r][c]
+                n4 = [g[r + dr][c + dc] for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)) if 0 <= r + dr < h and 0 <= c + dc < w]
+                n8 = [
+                    g[r + dr][c + dc]
+                    for dr in (-1, 0, 1)
+                    for dc in (-1, 0, 1)
+                    if (dr or dc) and 0 <= r + dr < h and 0 <= c + dc < w
+                ]
+                nb4_cnt = sum(1 for x in n4 if x != bg)
+                nb8_cnt = sum(1 for x in n8 if x != bg)
+                same4 = sum(1 for x in n4 if x == v)
+                dom4 = max((x for x in n4 if x != bg), key=lambda x: n4.count(x), default=bg)
+                is_enc = (r, c) in enc
+                cross_fg = (row_nb[r] >= 2 and col_nb[c] >= 2)
+                frow.append((v == bg, v, nb4_cnt, nb8_cnt, same4, dom4, is_enc, cross_fg))
+            feats.append(frow)
+        return feats
+
+    # Try minimal 1- and 2-feature deterministic maps over the discrete cell feature tuple
+    feat_subsets: list[tuple[int, ...]] = [
+        (0, 6),          # (is_bg, is_enclosed)
+        (1, 2),          # (color, nb4_cnt)
+        (1, 3),          # (color, nb8_cnt)
+        (1, 4),          # (color, same4_cnt)
+        (0, 2, 5),       # (is_bg, nb4_cnt, dominant_nbr_color)
+        (0, 6, 5),       # (is_bg, is_enclosed, dominant_nbr_color)
+        (1, 2, 7),       # (color, nb4_cnt, cross_fg)
+        (0, 3, 6),       # (is_bg, nb8_cnt, is_enclosed)
+    ]
+
+    pair_feats = []
+    for x, y in train_pairs:
+        bg = _bg(x)
+        enc = _enclosed_mask(x, bg)
+        pair_feats.append((x, y, bg, _extract_cell_features(x, bg, enc)))
+
+    for cols in feat_subsets:
+        mapping: dict[tuple[Any, ...], int] = {}
+        consistent = True
+        changed_keys: set[tuple[Any, ...]] = set()
+        for x, y, _bg_c, fgrid in pair_feats:
+            for r in range(len(x)):
+                for c in range(len(x[0])):
+                    key = tuple(fgrid[r][c][idx] for idx in cols)
+                    tgt = y[r][c]
+                    prev = mapping.get(key)
+                    if prev is None:
+                        mapping[key] = tgt
+                    elif prev != tgt:
+                        consistent = False
+                        break
+                    if x[r][c] != tgt:
+                        changed_keys.add(key)
+                if not consistent:
+                    break
+            if not consistent:
+                break
+        if consistent and 1 <= len(changed_keys) <= 6:
+            # Verify rule reproduces all train pairs identically (fallback = keep input cell)
+            def _apply_cell_tree(g: Grid, _cols: tuple[int, ...] = cols, _mp: dict[tuple[Any, ...], int] = dict(mapping)) -> Grid:
+                bg_l = _bg(g)
+                enc_l = _enclosed_mask(g, bg_l)
+                fg_l = _extract_cell_features(g, bg_l, enc_l)
+                return tuple(
+                    tuple(_mp.get(tuple(fg_l[r][c][idx] for idx in _cols), g[r][c]) for c in range(len(g[0])))
+                    for r in range(len(g))
+                )
+
+            if all(_apply_cell_tree(x) == y for x, y in train_pairs):
+                return _apply_cell_tree
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 15. Sub-Panel Split & Boolean/Priority Overlay Shrink Synthesizer
+# ---------------------------------------------------------------------------
+
+def induce_panel_boolean_overlay(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Detect divider-line or equal-ratio k-panel splits and synthesize exact boolean/priority overlay."""
+    if not train_pairs:
+        return None
+    if not all(len(y) <= len(x) and len(y[0]) <= len(x[0]) and (len(y) < len(x) or len(y[0]) < len(x[0])) for x, y in train_pairs):
+        return None
+
+    def _split_panels(g: Grid, th: int, tw: int) -> Optional[list[Grid]]:
+        h, w = _dims(g)
+        if th <= 0 or tw <= 0:
+            return None
+        # Case 1: Vertical split into panels of shape (th, tw) with optional 1-col divider
+        if h == th and w >= 2 * tw:
+            for step in (tw, tw + 1):
+                if (w - tw) % step == 0:
+                    k = (w - tw) // step + 1
+                    return [tuple(row[i * step : i * step + tw] for row in g) for i in range(k)]
+        # Case 2: Horizontal split into panels of shape (th, tw) with optional 1-row divider
+        if w == tw and h >= 2 * th:
+            for step in (th, th + 1):
+                if (h - th) % step == 0:
+                    k = (h - th) // step + 1
+                    return [g[i * step : i * step + th] for i in range(k)]
+        return None
+
+    # Check if every train pair splits cleanly into >=2 subpanels matching output dimensions
+    first_panels = _split_panels(train_pairs[0][0], len(train_pairs[0][1]), len(train_pairs[0][1][0]))
+    if not first_panels or len(first_panels) < 2:
+        return None
+
+    # Infer candidate fill color when boolean mode produces a uniform constant color
+    out_fg = Counter(v for _, y in train_pairs for r in y for v in r if v != _bg(y))
+    const_cands = [c for c, _ in out_fg.most_common(3)] or [1]
+
+    for mode in ("OR_FIRST", "OR_LAST", "AND_FIRST", "XOR_CONST", "AND_CONST", "NOR_CONST"):
+        c_list = const_cands if mode.endswith("_CONST") else [0]
+        for fc in c_list:
+            def _overlay(g: Grid, _mode: str = mode, _fc: int = fc) -> Grid:
+                h, w = _dims(g)
+                # Detect divider line or half split dynamically
+                bg = _bg(g)
+                div_cols = [c for c in range(w) if len({g[r][c] for r in range(h)}) == 1 and g[0][c] != bg]
+                div_rows = [r for r in range(h) if len(set(g[r])) == 1 and g[r][0] != bg]
+                panels: list[Grid] = []
+                if len(div_cols) == 1 and 0 < div_cols[0] < w - 1:
+                    dc = div_cols[0]
+                    if dc == w - dc - 1:
+                        panels = [tuple(r[:dc] for r in g), tuple(r[dc + 1 :] for r in g)]
+                elif len(div_rows) == 1 and 0 < div_rows[0] < h - 1:
+                    dr = div_rows[0]
+                    if dr == h - dr - 1:
+                        panels = [g[:dr], g[dr + 1 :]]
+                elif w % 2 == 0 and h % 2 != 0:
+                    panels = [tuple(r[: w // 2] for r in g), tuple(r[w // 2 :] for r in g)]
+                elif h % 2 == 0 and w % 2 != 0:
+                    panels = [g[: h // 2], g[h // 2 :]]
+                elif w >= 2 * h and w % h == 0:
+                    k = w // h
+                    panels = [tuple(r[i * h : (i + 1) * h] for r in g) for i in range(k)]
+                elif w % 2 == 0:
+                    panels = [tuple(r[: w // 2] for r in g), tuple(r[w // 2 :] for r in g)]
+                elif h % 2 == 0:
+                    panels = [g[: h // 2], g[h // 2 :]]
+                if len(panels) < 2:
+                    return g
+                ph, pw = _dims(panels[0])
+                out: list[tuple[int, ...]] = []
+                for r in range(ph):
+                    row_out: list[int] = []
+                    for c in range(pw):
+                        vals = [p[r][c] for p in panels]
+                        non_bg = [v for v in vals if v != bg]
+                        if _mode == "OR_FIRST":
+                            row_out.append(non_bg[0] if non_bg else bg)
+                        elif _mode == "OR_LAST":
+                            row_out.append(non_bg[-1] if non_bg else bg)
+                        elif _mode == "AND_FIRST":
+                            row_out.append(vals[0] if len(non_bg) == len(vals) else bg)
+                        elif _mode == "XOR_CONST":
+                            row_out.append(_fc if len(non_bg) == 1 else bg)
+                        elif _mode == "AND_CONST":
+                            row_out.append(_fc if len(non_bg) == len(vals) else bg)
+                        elif _mode == "NOR_CONST":
+                            row_out.append(_fc if len(non_bg) == 0 else bg)
+                        else:
+                            row_out.append(bg)
+                    out.append(tuple(row_out))
+                return tuple(out)
+
+            if all(_overlay(x) == y for x, y in train_pairs):
+                return _overlay
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 16. Object-to-Anchor Docking & Ray-Bounce Reflection
+# ---------------------------------------------------------------------------
+
+def induce_object_docking_and_ray_bounce(train_pairs: Sequence[tuple[Grid, Grid]]) -> Callable[[Grid], Grid] | None:
+    """Slide small foreground objects to dock against stationary anchors or trace 90-deg ray reflections."""
+    if not train_pairs or not all(_dims(x) == _dims(y) for x, y in train_pairs):
+        return None
+
+    def _comp_cells(g: Grid, bg: int) -> list[list[tuple[int, int]]]:
+        h, w = _dims(g)
+        vis = [[False] * w for _ in range(h)]
+        comps: list[list[tuple[int, int]]] = []
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] == bg or vis[r][c]:
+                    continue
+                v0 = g[r][c]
+                vis[r][c] = True
+                q = [(r, c)]
+                qi = 0
+                while qi < len(q):
+                    cr, cc = q[qi]
+                    qi += 1
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == v0:
+                            vis[nr][nc] = True
+                            q.append((nr, nc))
+                comps.append(q)
+        return comps
+
+    # Mode A: Slide non-anchor objects toward stationary anchor color along cardinal axis
+    shared_fg = set.intersection(*[{v for row in x for v in row if v != _bg(x)} for x, _ in train_pairs])
+    for anchor_c in sorted(shared_fg):
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            def _dock(g: Grid, _ac: int = anchor_c, _dr: int = dr, _dc: int = dc) -> Grid:
+                h, w = _dims(g)
+                bg = _bg(g)
+                out = [[bg] * w for _ in range(h)]
+                movers: list[list[tuple[int, int, int]]] = []
+                for cells in _comp_cells(g, bg):
+                    col = g[cells[0][0]][cells[0][1]]
+                    if col == _ac:
+                        for r, c in cells:
+                            out[r][c] = col
+                    else:
+                        movers.append([(r, c, col) for r, c in cells])
+                movers.sort(key=lambda pts: -sum(r * _dr + c * _dc for r, c, _ in pts))
+                for m in movers:
+                    sr, sc = 0, 0
+                    while True:
+                        nr_pts = [(r + sr + _dr, c + sc + _dc) for r, c, _ in m]
+                        if all(0 <= nr < h and 0 <= nc < w and out[nr][nc] == bg for nr, nc in nr_pts):
+                            sr += _dr
+                            sc += _dc
+                        else:
+                            break
+                    for r, c, col in m:
+                        out[r + sr][c + sc] = col
+                return tuple(tuple(row) for row in out)
+
+            if all(_dock(x) == y for x, y in train_pairs):
+                return _dock
+
+    # Mode B: Re-anchor non-anchor objects onto nearest/matching anchor via bounding-box docking
+    for anchor_c in sorted(shared_fg):
+        for align_mode in ("touch_nearest_cardinal", "move_to_anchor_center"):
+            def _dock_anchor(g: Grid, _ac: int = anchor_c, _am: str = align_mode) -> Grid:
+                h, w = _dims(g)
+                bg = _bg(g)
+                out = [[bg] * w for _ in range(h)]
+                anchors: list[list[tuple[int, int]]] = []
+                movers: list[list[tuple[int, int, int]]] = []
+                for cells in _comp_cells(g, bg):
+                    col = g[cells[0][0]][cells[0][1]]
+                    if col == _ac:
+                        anchors.append(cells)
+                        for r, c in cells:
+                            out[r][c] = col
+                    else:
+                        movers.append([(r, c, col) for r, c in cells])
+                if not anchors:
+                    return g
+                ar0 = min(r for a in anchors for r, _ in a)
+                ar1 = max(r for a in anchors for r, _ in a)
+                ac0 = min(c for a in anchors for _, c in a)
+                ac1 = max(c for a in anchors for _, c in a)
+                for m in movers:
+                    mr0 = min(r for r, _, _ in m)
+                    mr1 = max(r for r, _, _ in m)
+                    mc0 = min(c for _, c, _ in m)
+                    mc1 = max(c for _, c, _ in m)
+                    # Determine shortest cardinal shift to dock flush against anchor bbox
+                    cands_sh = [
+                        (ar0 - 1 - mr1, 0),
+                        (ar1 + 1 - mr0, 0),
+                        (0, ac0 - 1 - mc1),
+                        (0, ac1 + 1 - mc0),
+                    ]
+                    best_sh = min(cands_sh, key=lambda sc_t: abs(sc_t[0]) + abs(sc_t[1]))
+                    sr, sc = best_sh if _am == "touch_nearest_cardinal" else (
+                        ((ar0 + ar1) // 2) - ((mr0 + mr1) // 2),
+                        ((ac0 + ac1) // 2) - ((mc0 + mc1) // 2),
+                    )
+                    for r, c, col in m:
+                        nr, nc = r + sr, c + sc
+                        if 0 <= nr < h and 0 <= nc < w and out[nr][nc] == bg:
+                            out[nr][nc] = col
+                return tuple(tuple(row) for row in out)
+
+            if all(_dock_anchor(x) == y for x, y in train_pairs):
+                return _dock_anchor
+
+    # Mode C: Volume-preserving hydrostatic liquid pour into concave basins
+    for liq_c in sorted(shared_fg):
+        def _hydro_pour(g: Grid, _lc: int = liq_c) -> Grid:
+            h, w = _dims(g)
+            bg = _bg(g)
+            vol = sum(1 for r in range(h) for c in range(w) if g[r][c] == _lc)
+            if vol == 0:
+                return g
+            # Clear liquid cells, keep solid walls
+            out = [[bg if g[r][c] == _lc else g[r][c] for c in range(w)] for r in range(h)]
+            # Find enclosed basin cells row-by-row from bottom up (cells bounded left and right by solid walls)
+            basin_cells: list[tuple[int, int]] = []
+            for r in range(h - 1, -1, -1):
+                walls = [c for c in range(w) if out[r][c] != bg]
+                if len(walls) >= 2:
+                    # Any contiguous bg run strictly between two walls on row r (and supported below)
+                    for c in range(walls[0] + 1, walls[-1]):
+                        if out[r][c] == bg:
+                            has_l = any(out[r][lc] != bg for lc in range(c))
+                            has_r = any(out[r][rc] != bg for rc in range(c + 1, w))
+                            supported = (r == h - 1) or (out[r + 1][c] != bg) or ((r + 1, c) in basin_cells)
+                            if has_l and has_r and supported:
+                                basin_cells.append((r, c))
+            if not basin_cells:
+                return g
+            # Fill basins bottom-to-top up to conserved volume `vol`, placing overflow directly above filled basins
+            placed = 0
+            for r, c in basin_cells:
+                if placed >= vol:
+                    break
+                out[r][c] = _lc
+                placed += 1
+            # Remaining liquid settles on top of solid/filled liquid cells in original liquid columns
+            if placed < vol:
+                liq_cols = sorted({c for r in range(h) for c in range(w) if g[r][c] == _lc})
+                for r in range(h - 1, -1, -1):
+                    for c in liq_cols:
+                        if placed >= vol:
+                            break
+                        if out[r][c] == bg and (r == h - 1 or out[r + 1][c] != bg):
+                            out[r][c] = _lc
+                            placed += 1
+                    if placed >= vol:
+                        break
+            return tuple(tuple(row) for row in out)
+
+        if all(_hydro_pour(x) == y for x, y in train_pairs):
+            return _hydro_pour
+
+    # Mode D: 3-cell L-triomino diagonal ray emitter & specular reflection off obstacles/reflectors
+    def _l_triomino_ray(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg(g)
+        out = [list(row) for row in g]
+        comps = _comp_cells(g, bg)
+        emitters = []
+        for cells in comps:
+            if len(cells) == 3:
+                rs = [r for r, _ in cells]
+                cs = [c for _, c in cells]
+                r0, r1, c0, c1 = min(rs), max(rs), min(cs), max(cs)
+                if r1 - r0 == 1 and c1 - c0 == 1:
+                    missing = {(r, c) for r in (r0, r1) for c in (c0, c1)} - set(cells)
+                    if len(missing) == 1:
+                        mr, mc = next(iter(missing))
+                        # Corner opposite missing cell points toward missing cell: dr = +1 if mr==r1 else -1
+                        dr = 1 if mr == r1 else -1
+                        dc = 1 if mc == c1 else -1
+                        col = g[cells[0][0]][cells[0][1]]
+                        emitters.append((mr, mc, dr, dc, col))
+        if not emitters:
+            return g
+        for sr, sc, dr, dc, col in emitters:
+            r, c = sr, sc
+            for _ in range(h * w):
+                if not (0 <= r < h and 0 <= c < w):
+                    break
+                if g[r][c] == bg:
+                    out[r][c] = col
+                elif g[r][c] != col:
+                    # Specular reflection off single-cell reflector: bounce perpendicular back
+                    r -= dr
+                    c -= dc
+                    # Flip whichever axis hits obstacle next
+                    if 0 <= r + dr < h and g[r + dr][c] != bg:
+                        dr = -dr
+                    else:
+                        dc = -dc
+                r += dr
+                c += dc
+        return tuple(tuple(row) for row in out)
+
+    if all(_l_triomino_ray(x) == y for x, y in train_pairs):
+        return _l_triomino_ray
+
+    return None
+
+
 def induce_relational_arc_program(train_pairs: Sequence[tuple[Grid, Grid]]) -> Optional[tuple[str, Callable[[Grid], Grid]]]:
-    """Run all compositional relational/MDL/ray/subpanel ARC synthesizers."""
+    """Run all compositional relational/MDL/ray/subpanel/cell-tree ARC synthesizers."""
     for name, fn in (
         ("MDL_SYMMETRY_LATTICE", induce_mdl_symmetry_and_lattice),
         ("SUBPANEL_OR_COLOR_CROP", induce_subpanel_and_crop_rules),
+        ("PANEL_BOOLEAN_OVERLAY", induce_panel_boolean_overlay),
+        ("CELL_TREE_LOCAL_RULE", induce_cell_tree_local_rules),
+        ("OBJECT_DOCKING_RAY", induce_object_docking_and_ray_bounce),
         ("COLOR_SORT_OR_HISTOGRAM", induce_color_sort_or_histogram),
         ("KRONECKER_OR_D4_TILING", induce_kronecker_and_tiling_rules),
         ("BLOCK_DOWNSAMPLE_OR_INPAINT", induce_block_downsample_and_symmetry_inpaint),
