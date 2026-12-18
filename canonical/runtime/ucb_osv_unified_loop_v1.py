@@ -118,6 +118,9 @@ class OnlineWorldEmulator:
         self.observations: int = 0
         self.trace_history: List[Tuple[str, int]] = []
         self.stored_transitions: List[Tuple[List[List[int]], str, List[List[int]]]] = []
+        self.state_graph: Dict[str, Dict[str, str]] = {}
+        self.dead_signatures: set[Tuple[str, str]] = set()
+        self.prolong_records: List[Dict[str, Any]] = []
         self._opine = None
         try:
             from canonical.runtime.arc_gestalt_estitch_organ_v1 import OPINEWorldRuleSynthesizer
@@ -132,6 +135,56 @@ class OnlineWorldEmulator:
             self._hjepa = SymbolicHJEPAPredictor()
         except Exception:
             pass
+
+    @staticmethod
+    def _frame_sig(grid: Sequence[Sequence[int]]) -> str:
+        """3px border-masked canonical inner hash for HUD-invariant state matching (exact for <10x10)."""
+        if not grid or not grid[0]:
+            return "empty"
+        h, w = len(grid), len(grid[0])
+        if h >= 10 and w >= 10:
+            sub = tuple(tuple(int(grid[r][c]) for c in range(3, w - 3)) for r in range(3, h - 3))
+        else:
+            sub = tuple(tuple(int(v) for v in row) for row in grid)
+        return hashlib.sha256(repr(sub).encode("utf-8")).hexdigest()[:16]
+
+    def query_trace_history(self, *, action: Optional[str] = None, min_diff: int = 0) -> List[Dict[str, Any]]:
+        """PRO-LONG-style searchable lossless episode trace."""
+        return [
+            rec
+            for rec in self.prolong_records
+            if (action is None or rec["action"] == str(action)) and rec["diff_count"] >= min_diff
+        ]
+
+    def plan_frontier_explore(
+        self,
+        grid: Sequence[Sequence[int]],
+        candidate_actions: Sequence[str] = ("up", "down", "left", "right"),
+    ) -> Dict[str, Any]:
+        """Goal-free BFS frontier exploration over learned state_graph (skips deadsig inert actions)."""
+        from collections import deque
+
+        cur_sig = self._frame_sig(grid)
+        actions = [str(a) for a in candidate_actions]
+        q = deque([(cur_sig, [])])
+        seen: set[str] = {cur_sig}
+        while q:
+            sig, path = q.popleft()
+            tried = self.state_graph.get(sig, {})
+            for act in actions:
+                if act not in tried and (sig, act) not in self.dead_signatures:
+                    return {
+                        "planned": True,
+                        "actions": path + [act],
+                        "frontier_state": sig,
+                        "steps": len(path) + 1,
+                        "weights": 0,
+                    }
+            for act, nxt_sig in tried.items():
+                if nxt_sig not in seen:
+                    seen.add(nxt_sig)
+                    q.append((nxt_sig, path + [act]))
+        return {"planned": False, "actions": [], "states_seen": len(seen), "weights": 0}
 
     def reabstract_traces(self) -> Dict[str, Any]:
         """otchri-style in-RAM trace re-abstraction without re-querying slow environments."""
@@ -148,6 +201,9 @@ class OnlineWorldEmulator:
         self.observations = 0
         self.trace_history.clear()
         self.stored_transitions.clear()
+        self.state_graph.clear()
+        self.dead_signatures.clear()
+        self.prolong_records.clear()
         if self._hjepa is not None:
             from canonical.runtime.symbolic_hjepa_v1 import SymbolicHJEPAPredictor
 
@@ -157,8 +213,10 @@ class OnlineWorldEmulator:
         return {"reabstracted": len(saved), "contradictions": self.contradictions, "action_deltas": len(self.action_deltas), "weights": 0}
 
     def suggest_active_probe(self, grid: Sequence[Sequence[int]], candidate_actions: Sequence[str] = ("up", "down", "left", "right")) -> Dict[str, Any]:
-        """CosmoLang/OPINE + Symbolic H-JEPA active probing: minimize ontology & latent prediction error."""
-        unexplored = [str(a) for a in candidate_actions if str(a) not in self.action_deltas]
+        """CosmoLang/OPINE + H-JEPA + deadsig active probing: minimize ontology & latent prediction error."""
+        cur_sig = self._frame_sig(grid)
+        live_cands = [str(a) for a in candidate_actions if (cur_sig, str(a)) not in self.dead_signatures] or [str(a) for a in candidate_actions]
+        unexplored = [a for a in live_cands if a not in self.action_deltas]
         if unexplored:
             if self._hjepa is not None:
                 ranked = self._hjepa.rank_epistemic_probes(grid, unexplored)
@@ -170,16 +228,21 @@ class OnlineWorldEmulator:
             av = next(((r, c) for r in range(h) for c in range(w) if int(grid[r][c]) == self.avatar_color), None)
             if av is not None:
                 for act, (dr, dc) in self.action_deltas.items():
+                    if (cur_sig, act) in self.dead_signatures:
+                        continue
                     nr, nc = av[0] + dr, av[1] + dc
                     if 0 <= nr < h and 0 <= nc < w:
                         col = int(grid[nr][nc])
                         if col != self.bg_color and col not in self.solid_colors and col not in self.passable_colors and col not in self.pushable_colors:
                             return {"action": act, "reason": f"probe_unknown_color:{col}", "ontology_error_eta": 0.5, "weights": 0}
-        if self._hjepa is not None and candidate_actions:
-            ranked_all = self._hjepa.rank_epistemic_probes(grid, candidate_actions)
+        if self._hjepa is not None and live_cands:
+            ranked_all = self._hjepa.rank_epistemic_probes(grid, live_cands)
             if ranked_all and ranked_all[0][1] > 0.25:
                 return {"action": ranked_all[0][0], "reason": "hjepa_epistemic_idm_uncertainty", "ontology_error_eta": float(ranked_all[0][1]), "weights": 0}
-        return {"action": str(candidate_actions[0]) if candidate_actions else "noop", "reason": "ontology_converged", "ontology_error_eta": 0.0, "weights": 0}
+        fr = self.plan_frontier_explore(grid, live_cands)
+        if fr.get("planned") and fr.get("actions"):
+            return {"action": fr["actions"][0], "reason": "prolong_frontier_explore", "ontology_error_eta": 0.1, "weights": 0}
+        return {"action": live_cands[0] if live_cands else "noop", "reason": "ontology_converged", "ontology_error_eta": 0.0, "weights": 0}
 
     def rollback_last(self) -> Dict[str, Any]:
         """da-fr-style UNDO rollback + in-RAM trace re-abstraction."""
@@ -340,6 +403,21 @@ class OnlineWorldEmulator:
                 )
             except Exception:
                 hjepa_res = {}
+        sig0 = self._frame_sig(grid_before)
+        sig1 = self._frame_sig(grid_after)
+        self.state_graph.setdefault(sig0, {})[act] = sig1
+        if sig0 == sig1 and not diffs:
+            self.dead_signatures.add((sig0, act))
+        self.prolong_records.append(
+            {
+                "step": self.observations,
+                "state_sig": sig0,
+                "action": act,
+                "next_sig": sig1,
+                "diff_count": len(diffs),
+                "hjepa_dz": hjepa_res.get("dz"),
+            }
+        )
         return {
             "observations": self.observations,
             "contradiction_revised": contradiction,
@@ -349,6 +427,8 @@ class OnlineWorldEmulator:
             "solid_colors": sorted(self.solid_colors),
             "hjepa_dz": hjepa_res.get("dz"),
             "hjepa_idm_splits": int(hjepa_res.get("latent_splits", 0) or 0),
+            "prolong_trace_len": len(self.prolong_records),
+            "dead_signatures": len(self.dead_signatures),
             "weights": 0,
         }
 
@@ -618,6 +698,12 @@ class UnifiedComputedBasisClosedLoop:
             "one_shot_closure": ("canonical.runtime.one_shot_reality_closure_v2", "compile_minimum_information_contract"),
             "world_binding": ("canonical.runtime.world_binding_v1", "complete_inputs"),
             "symbolic_hjepa": ("canonical.runtime.symbolic_hjepa_v1", "SymbolicHJEPAPredictor"),
+            "reverse_tomography": ("canonical.swe_kernel.reverse_tomography_algebra_v1", "backpropagate_ast_repairs"),
+            "causal_cegis": ("canonical.swe_kernel.causal_cegis_inventor_v1", "synthesize_obsegraph_branch_repairs"),
+            "verified_skill_crystallizer": ("canonical.swe_kernel.verified_skill_crystallizer_v1", "anti_unify_code_rule"),
+            "causal_trace_compiler": ("canonical.swe_kernel.causal_trace_to_skill_compiler_v1", "anti_unify_workflow"),
+            "epistemic_spec_synth": ("canonical.runtime.epistemic_spec_synthesizer_v1", "synthesize_and_verify_spec"),
+            "causal_twin_solvers": ("canonical.swe_kernel.causal_twin_solvers_v1", "try_mirror_shape_alignment_twin_solve"),
         }
         import importlib
 
@@ -1514,6 +1600,28 @@ class UnifiedComputedBasisClosedLoop:
                 pass
             return out_cands
 
+        # F. Replay crystallized rules from `verified_skill_crystallizer_v1` + `reverse_tomography_algebra_v1`
+        crystallized_rules = getattr(self, "_crystallized_code_rules", None)
+        if crystallized_rules:
+            try:
+                from canonical.swe_kernel.verified_skill_crystallizer_v1 import iter_crystallized_code_rule_candidates
+
+                for cr_rule in list(crystallized_rules)[-12:]:
+                    for cr_src in iter_crystallized_code_rule_candidates(source, cr_rule)[:4]:
+                        _push(cr_src, f"crystallized_rule:{cr_rule.get('error_class', 'GENERIC')}", 3.76)
+            except Exception:
+                pass
+        if expected_values and env_snapshots:
+            try:
+                from canonical.swe_kernel.reverse_tomography_algebra_v1 import OutputResidual, backpropagate_ast_repairs
+
+                res_rt = OutputResidual(expected=expected_values[0], actual=None, kind="value_mismatch", note=traceback_text[:120])
+                ranked_rt = [{"line": ln, "score": 1.0} for ln in loc_lines[:8]]
+                for rt_src, rt_ln, rt_desc in backpropagate_ast_repairs(source, ranked_rt, res_rt, max_patches=10):
+                    _push(rt_src, f"rev_tomo:{rt_desc}@L{rt_ln}", 3.55)
+            except Exception:
+                pass
+
         for mc_src, mc_desc, mc_sc in _synthesize_for_module(source, test_cases, mod_lines=loc_lines):
             _push(mc_src, mc_desc, mc_sc)
 
@@ -1641,6 +1749,7 @@ class UnifiedComputedBasisClosedLoop:
                 try:
                     from canonical.runtime.nary_estitch_v1 import NaryDag, python_ast_to_nary_term
                     from canonical.runtime.instant_swe_skill_store_v1 import induce_skill_from_verified_fix, new_store
+                    from canonical.swe_kernel.verified_skill_crystallizer_v1 import anti_unify_code_rule
 
                     _dag = NaryDag()
                     _dag.intern(python_ast_to_nary_term(_ast.parse(cand_src)))
@@ -1654,6 +1763,10 @@ class UnifiedComputedBasisClosedLoop:
                         after_source=cand_src,
                         failure_context={"traceback": traceback_text, "repair_mode": desc},
                     )
+                    cr_new = anti_unify_code_rule(source, cand_src, language=lang_norm or "python", error_class=desc.split(":", 1)[0])
+                    if cr_new:
+                        self._crystallized_code_rules = getattr(self, "_crystallized_code_rules", [])
+                        self._crystallized_code_rules.append(cr_new)
                     nary_term_saved = True
                 except Exception:
                     pass
@@ -2079,14 +2192,18 @@ class UnifiedComputedBasisClosedLoop:
             if payload.get("reabstract"):
                 emu.reabstract_traces()
             plan = None
+            frontier_plan = None
+            cand_acts = payload.get("candidate_actions") or ("up", "down", "left", "right")
             if payload.get("grid") is not None and payload.get("target_color") is not None:
                 plan = emu.plan_rollout(payload["grid"], int(payload["target_color"]), max_depth=int(payload.get("max_depth", 32)))
+            elif payload.get("grid") is not None:
+                frontier_plan = emu.plan_frontier_explore(payload["grid"], cand_acts)
             pred = None
             if payload.get("grid") is not None and payload.get("predict_action") is not None:
                 pred = emu.predict(payload["grid"], str(payload["predict_action"]))
             next_probe = None
             if payload.get("grid") is not None:
-                next_probe = emu.suggest_active_probe(payload["grid"], payload.get("candidate_actions") or ("up", "down", "left", "right"))
+                next_probe = emu.suggest_active_probe(payload["grid"], cand_acts)
             return {
                 "world_id": wid,
                 "observations": obs_reports,
@@ -2095,7 +2212,10 @@ class UnifiedComputedBasisClosedLoop:
                 "pushable_colors": sorted(emu.pushable_colors),
                 "solid_colors": sorted(emu.solid_colors),
                 "contradictions": emu.contradictions,
+                "prolong_trace_len": len(emu.prolong_records),
+                "dead_signatures": len(emu.dead_signatures),
                 "plan": plan,
+                "frontier_plan": frontier_plan,
                 "predicted_grid": pred,
                 "next_probe": next_probe,
                 "weights": 0,

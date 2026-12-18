@@ -1515,6 +1515,83 @@ def expand_nary_term(t: Term, macro_defs: Dict[str, Term]) -> Term:
     return (head, *children)
 
 
+def compress_terms_hierarchical(
+    terms: Sequence[Term],
+    *,
+    rounds: int = 3,
+    max_macros: int = 32,
+    min_occurrences: int = 2,
+) -> NaryCompressionResult:
+    """Multi-round Wake-Sleep hierarchical N-ary E-Stitch (macro-over-macro depth collapse)."""
+    t0 = time.perf_counter()
+    cur_terms = list(terms)
+    all_macros: List[NaryMacro] = []
+    all_defs: Dict[str, Term] = {}
+    orig_nodes = 0
+    orig_depth = 0.0
+    total_exp = 0
+    for rnd in range(max(1, rounds)):
+        res = compress_terms(
+            cur_terms,
+            max_macros=max_macros,
+            min_occurrences=min_occurrences,
+            materialize_terms=True,
+            verify_lossless=True,
+        )
+        if rnd == 0:
+            orig_nodes = res.total_nodes_before
+            orig_depth = res.mean_depth_before
+        total_exp += res.expansions_used
+        if not res.macros:
+            break
+        # Prefix round macro names cleanly so nested macro definitions never collide
+        rnd_map = {m.name: f"@R{rnd}_{m.name.lstrip('@')}" for m in res.macros}
+        def _rename(t: Term) -> Term:
+            if not isinstance(t, tuple) or not t:
+                return t
+            h = rnd_map.get(t[0], t[0]) if isinstance(t[0], str) else t[0]
+            return (h, *(_rename(c) for c in t[1:]))
+        for old_nm, new_nm in rnd_map.items():
+            all_defs[new_nm] = _rename(res.macro_defs[old_nm])
+        for m in res.macros:
+            new_nm = rnd_map[m.name]
+            all_macros.append(
+                NaryMacro(
+                    name=new_nm,
+                    pattern=all_defs[new_nm],
+                    arity=m.arity,
+                    occurrences=m.occurrences,
+                    pattern_nodes=m.pattern_nodes,
+                    net_nodes_saved=m.net_nodes_saved,
+                    digest=m.digest,
+                    head_key=("macro", new_nm),
+                )
+            )
+        cur_terms = [_rename(ct) for ct in res.compressed_terms]
+    dag_fin = NaryDag()
+    fin_roots = [dag_fin.intern(t) for t in cur_terms]
+    nodes_after = sum(dag_fin.sizes[r] for r in fin_roots)
+    depth_after = sum(dag_fin.depths[r] for r in fin_roots) / max(1, len(cur_terms))
+    lossless = all(expand_nary_term(ct, all_defs) == ot for ct, ot in zip(cur_terms, terms))
+    if not lossless:
+        raise AssertionError("Hierarchical N-ary E-Stitch lossless round-trip failed")
+    return NaryCompressionResult(
+        compressed_terms=cur_terms,
+        corpus_size=len(terms),
+        total_nodes_before=orig_nodes,
+        total_nodes_after=nodes_after,
+        mean_depth_before=round(orig_depth, 3),
+        mean_depth_after=round(depth_after, 3),
+        depth_collapse_k=round(orig_depth / depth_after, 3) if depth_after > 0 else 1.0,
+        node_compression_ratio=round(orig_nodes / nodes_after, 3) if nodes_after > 0 else 1.0,
+        macros=all_macros,
+        macro_defs=all_defs,
+        elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+        lossless_verified=lossless,
+        expansions_used=total_exp,
+    )
+
+
 _PURE_MACRO_BUILTINS = frozenset({
     "abs", "all", "any", "bool", "dict", "divmod", "enumerate", "float", "frozenset",
     "getattr", "hasattr", "int", "isinstance", "len", "list", "max", "min", "pow",

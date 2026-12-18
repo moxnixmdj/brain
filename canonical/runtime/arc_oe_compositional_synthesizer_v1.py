@@ -2031,6 +2031,34 @@ def synthesize_arc_oe_program(
                     out[r][c] = bg
         return tuple(tuple(row) for row in out)
 
+    def _outline_fg(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        out = [[bg] * w for _ in range(h)]
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] != bg:
+                    continue
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < h and 0 <= nc < w and g[nr][nc] != bg:
+                        out[r][c] = g[nr][nc]
+                        break
+        return tuple(tuple(row) for row in out)
+
+    def _fill_bbox_fg(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        out = [list(row) for row in g]
+        for o in _extract_components(g, bg=bg, diag=False, same_color=True):
+            r0, c0, r1, c1 = o["bbox"]
+            col = o["color"]
+            for rr in range(r0, r1 + 1):
+                for cc in range(c0, c1 + 1):
+                    if out[rr][cc] == bg:
+                        out[rr][cc] = col
+        return tuple(tuple(row) for row in out)
+
     base_ops: Dict[str, GridOp] = {
         "crop_nonbg": _crop_nonbg,
         "drop_bg_rows": _drop_bg_rows,
@@ -2039,6 +2067,8 @@ def synthesize_arc_oe_program(
         "dedup_cols": _dedup_cols,
         "fill_holes": _fill_enclosed_holes,
         "hollow": _hollow_interior,
+        "outline_fg": _outline_fg,
+        "fill_bbox_fg": _fill_bbox_fg,
         "keep_largest": lambda g: _keep_obj_by(g, "largest"),
         "keep_smallest": lambda g: _keep_obj_by(g, "smallest"),
         "keep_most_holes": lambda g: _keep_obj_by(g, "most_holes"),

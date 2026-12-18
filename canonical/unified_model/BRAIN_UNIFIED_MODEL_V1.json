@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "6b641794270d0e59851f03c4eb945bde217f94df08d9bb6a4a25ffb6ef62eb07"
+  "value": "c15d71b86a7768954a0e24edf4a2c050bb90c3666b49f9c35f1d105334d9037e"
  },
  "engines": [
   {
@@ -41250,7 +41250,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "compress_ast_nodes",
     "source_path": "canonical/runtime/nary_estitch_v1.py",
-    "source_sha256": "c60468d3c0b99dc1ba493f347dbf4efcbdf709d97db065e25be3d9bfe8733900"
+    "source_sha256": "0f92d061182b9d07409f0a946de6d7ae6d06afdfb6591c427f66f03df9ec3395"
    },
    "summary": "N-ary integer hash-consed Term DAG and top-down branch-and-bound E-Stitch library learning compressor.",
    "triggers": [
@@ -43501,7 +43501,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "2416d3c163986d6c5ab6342ff06cdddb3613f53241c4b2f92147b1fd309859bf"
+    "source_sha256": "2fc5d5166701a3f1c1e66e47674842589dd303f7afb013e7c6e9b393dffe6744"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -180404,7 +180404,7 @@
   "included_source_count": 2871,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "7364f96c19c3f8b295a6edd0fff32503591469ce8676ac7073bc66c86b74f8cc"
+  "source_tree_digest": "a54a1da7721a103b90a69379e1ef73da78fc95694a6e74af1720c0d349e92b69"
  },
  "research_index": [
   {
@@ -365483,7 +365483,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "3d7689d0c0da5ac7063d0c624a0913ab06511c16d6825dbcece39c77ccb8e066",
+   "sha256": "4c487c50489c21905ec691668363fe6ccf1412458b69b3600b37e1c9f231476e",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
    "symbol_count": 24,
    "symbols": [
@@ -415706,9 +415706,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/nary_estitch_v1.py",
-   "sha256": "c60468d3c0b99dc1ba493f347dbf4efcbdf709d97db065e25be3d9bfe8733900",
+   "sha256": "0f92d061182b9d07409f0a946de6d7ae6d06afdfb6591c427f66f03df9ec3395",
    "summary": "N-ary Hash-Consed Term DAG + Top-Down Branch-and-Bound E-Stitch (zero weights).",
-   "symbol_count": 27,
+   "symbol_count": 28,
    "symbols": [
     "NaryCompressionResult",
     "NaryDag",
@@ -415729,11 +415729,11 @@
     "ast_leaf",
     "compress_ast_nodes",
     "compress_terms",
+    "compress_terms_hierarchical",
     "expand_nary_term",
     "expression_macro_to_template",
     "iter_subterms",
-    "python_ast_from_nary_term",
-    "python_ast_to_nary_term"
+    "python_ast_from_nary_term"
    ],
    "terms": {
     "ast_leaf": 1,
@@ -454215,7 +454215,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "2416d3c163986d6c5ab6342ff06cdddb3613f53241c4b2f92147b1fd309859bf",
+   "sha256": "2fc5d5166701a3f1c1e66e47674842589dd303f7afb013e7c6e9b393dffe6744",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [

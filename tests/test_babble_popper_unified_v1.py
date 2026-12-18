@@ -245,4 +245,54 @@ def test_symbolic_hjepa_multidomain_integration() -> None:
     assert inv["organs"]["symbolic_hjepa"] is True
 
 
+def test_prolong_deadsig_hierarchical_estitch_and_85_organs() -> None:
+    import ast
+    from pathlib import Path
+    from canonical.runtime.nary_estitch_v1 import compress_terms_hierarchical, python_ast_to_nary_term
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 85
+    for key in (
+        "reverse_tomography",
+        "causal_cegis",
+        "verified_skill_crystallizer",
+        "causal_trace_compiler",
+        "epistemic_spec_synth",
+        "causal_twin_solvers",
+    ):
+        assert inv["organs"][key] is True
+
+    # PRO-LONG trace query + deadsig pruning + goal-free BFS frontier plan
+    g0 = [[0, 0, 0], [0, 2, 0], [0, 0, 0]]
+    g1 = [[0, 2, 0], [0, 0, 0], [0, 0, 0]]
+    r3 = loop.run_unified_task(
+        "arc3",
+        {
+            "world_id": "prolong_w",
+            "transitions": [(g0, "up", g1), (g1, "up", g1)],
+            "grid": g1,
+            "candidate_actions": ("up", "down", "left", "right"),
+        },
+    )
+    assert r3["prolong_trace_len"] == 2
+    assert r3["dead_signatures"] == 1
+    assert r3["frontier_plan"]["planned"] is True
+    assert r3["frontier_plan"]["actions"][0] != "up"
+    emu = loop._emulators["prolong_w"]
+    assert len(emu.query_trace_history(min_diff=1)) == 1
+
+    # Hierarchical multi-round NaryEStitch compression + lossless verification
+    terms = []
+    for fp in ("canonical/runtime/symbolic_hjepa_v1.py", "canonical/runtime/babble_popper_kernel_v1.py"):
+        for nd in ast.parse(Path(fp).read_text()).body:
+            if isinstance(nd, ast.FunctionDef):
+                terms.append(python_ast_to_nary_term(nd, cons_seq=True))
+    hres = compress_terms_hierarchical(terms, rounds=3, max_macros=24)
+    assert hres.lossless_verified is True
+    assert hres.node_compression_ratio > 1.15
+    assert hres.depth_collapse_k >= 1.05
+
+
+
 
