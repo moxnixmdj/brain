@@ -20,7 +20,12 @@ class TestWave23FrontierUpgrades(unittest.TestCase):
         )
 
         audit = audit_federated_contracts()
-        self.assertEqual(audit["total_engines"], 311)
+        self.assertGreaterEqual(audit["total_engines"], 311)
+        self.assertEqual(
+            audit["strict_fail_closed_on_empty"] + audit["zero_required_input_engines"],
+            audit["total_engines"],
+        )
+        self.assertGreaterEqual(audit["zero_required_passed"], 1)
         # Engine missing required input must fail closed cleanly (never raise NameError)
         res = run_federated_engine("nonexistent_or_empty", {})
         self.assertIsInstance(res, dict)

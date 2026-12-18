@@ -11535,35 +11535,42 @@ class UnifiedZeroWeightCoreV1(metaclass=_UnifiedCoreMeta):
         learn_macros: bool = True,
     ) -> Dict[str, Any]:
         """Phase X4: Full excavated zero-LLM `ArcGestaltEStitchSolver` (`1,829L, re=0, net=0`)
-        with persistent E-Stitch continual macro compilation across tasks."""
+        with C99 fast-first + OE compositional synthesis + persistent E-Stitch continual macro compilation."""
         from canonical.runtime.arc_gestalt_estitch_organ_v1 import ArcGestaltEStitchSolver
 
         if not hasattr(self, "_arc_gestalt_solver") or self._arc_gestalt_solver is None:
             self._arc_gestalt_solver = ArcGestaltEStitchSolver()
-        res = self._arc_gestalt_solver.solve_task(train_pairs, test_pairs, learn_macros=learn_macros)
-        out = {
-            **dict(res),
+        out: Dict[str, Any] = {
+            "solved_train": False,
+            "predictions": [],
             "learned_macro_count": len(self._arc_gestalt_solver.learned_macros),
             "weights": 0,
         }
-        if not out.get("solved_train"):
-            try:
-                from canonical.swe_kernel.arc_fairly_symbolic_v1 import solve_arc_task_c99
+        # Fast-first C99 FairlySymbolic pass (~90ms/task, 0 neural weights)
+        try:
+            from canonical.swe_kernel.arc_fairly_symbolic_v1 import solve_arc_task_c99
 
-                c99 = solve_arc_task_c99(
-                    list(train_pairs),
-                    [{"input": tp["input"]} for tp in test_pairs],
-                    budget_ms=150,
-                )
-                sols = list(c99.get("solutions") or [])
-                if c99.get("solved_train") and sols and sols[0].get("predictions"):
-                    out["solved_train"] = True
-                    out["predictions"] = list(sols[0]["predictions"])
-                    out["pass2_candidates"] = [list(s.get("predictions") or []) for s in sols[:2]]
-                    out["program"] = f"c99:{sols[0].get('program', 'fairly_symbolic')}"
-                    out["backend"] = c99.get("backend", "c99")
-            except Exception:
-                pass
+            c99 = solve_arc_task_c99(
+                list(train_pairs),
+                [{"input": tp["input"]} for tp in test_pairs],
+                budget_ms=140,
+            )
+            sols = list(c99.get("solutions") or [])
+            if c99.get("solved_train") and sols and sols[0].get("predictions"):
+                out["solved_train"] = True
+                out["predictions"] = list(sols[0]["predictions"])
+                out["pass2_candidates"] = [list(s.get("predictions") or []) for s in sols[:2]]
+                out["program"] = f"c99:{sols[0].get('program', 'fairly_symbolic')}"
+                out["backend"] = c99.get("backend", "c99")
+        except Exception:
+            pass
+        if not out.get("solved_train"):
+            res = self._arc_gestalt_solver.solve_task(train_pairs, test_pairs, learn_macros=learn_macros)
+            out = {
+                **dict(res),
+                "learned_macro_count": len(self._arc_gestalt_solver.learned_macros),
+                "weights": 0,
+            }
         if learn_macros and out.get("solved_train") and hasattr(self, "instant_promote_verified_solve"):
             try:
                 prog_desc = str(out.get("program") or out.get("rule") or out.get("mode") or "arc_gestalt")
@@ -23150,7 +23157,46 @@ def _attach_iteration3_mega_organs() -> None:
             except Exception:
                 pass
 
+            # Fast computed-basis + OE compositional synthesis (<45ms budget on fast path)
+            try:
+                from canonical.runtime.arc_oe_compositional_synthesizer_v1 import (
+                    synthesize_arc_oe_program as _oe_comp_syn,
+                    _to_grid as _oe_to_grid,
+                    _to_list as _oe_to_list,
+                )
+                _oe_res = _oe_comp_syn(train_pairs, budget_ms=45.0)
+                if _oe_res is not None:
+                    _oe_nm, _oe_fn, _ = _oe_res
+                    return {
+                        "solved": True,
+                        "program": f"oe_comp:{_oe_nm}",
+                        "prediction": _oe_to_list(_oe_fn(_oe_to_grid(test_input))),
+                        "elapsed_ms": round((_tm.perf_counter() - t0) * 1000.0, 3),
+                        "weights": 0,
+                    }
+            except Exception:
+                pass
+
             if use_gestalt:
+                try:
+                    from canonical.swe_kernel.arc_fairly_symbolic_v1 import solve_arc_task_c99 as _arc_c99_solve
+
+                    _c99_r = _arc_c99_solve(
+                        [{"input": gi, "output": go} for gi, go in train_pairs],
+                        [{"input": test_input}],
+                        budget_ms=140,
+                    )
+                    _c99_sols = list(_c99_r.get("solutions") or [])
+                    if _c99_r.get("solved_train") and _c99_sols and _c99_sols[0].get("predictions"):
+                        return {
+                            "solved": True,
+                            "program": f"c99:{_c99_sols[0].get('program', 'fairly_symbolic')}",
+                            "prediction": _c99_sols[0]["predictions"][0],
+                            "elapsed_ms": round((_tm.perf_counter() - t0) * 1000.0, 3),
+                            "weights": 0,
+                        }
+                except Exception:
+                    pass
                 try:
                     _ge_res = self.solve_arc_gestalt(
                         [{"input": gi, "output": go} for gi, go in train_pairs],
@@ -27594,6 +27640,16 @@ def _attach_phase9b_breakthrough_organs_v1() -> None:
         res = run_federated_engine(mode, payload, goal=goal)
         return {"mode": mode, "bound_keys": sorted(payload.keys()), **res}
 
+    def run_ucb_osv_loop(
+        self: Any,
+        domain: str,
+        payload: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Execute Iteration-3 `UCB-OSV` unified zero-weight closed loop across ARC, SWE, Basis, and NL."""
+        from canonical.runtime.ucb_osv_unified_loop_v1 import get_ucb_osv_loop
+
+        return get_ucb_osv_loop().run_unified_task(domain, dict(payload or {}))
+
     def verify_repo_goal_closure(
         self: Any,
         root: str | Path,
@@ -29052,6 +29108,7 @@ def _attach_phase9b_breakthrough_organs_v1() -> None:
     UnifiedZeroWeightCoreV1.check_and_compose_capability = check_and_compose_capability
     UnifiedZeroWeightCoreV1.solve_with_mystery_dynamics = solve_with_mystery_dynamics
     UnifiedZeroWeightCoreV1.auto_bind_and_run_federated = auto_bind_and_run_federated
+    UnifiedZeroWeightCoreV1.run_ucb_osv_loop = run_ucb_osv_loop
     UnifiedZeroWeightCoreV1.verify_repo_goal_closure = verify_repo_goal_closure
     UnifiedZeroWeightCoreV1.bind_and_run_forged_macro = bind_and_run_forged_macro
     UnifiedZeroWeightCoreV1.emit_repair_from_failure = emit_repair_from_failure

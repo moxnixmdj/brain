@@ -1016,6 +1016,10 @@ class GetafixASTMiner:
                         self.helper_defs += 1
                         self._record("helper_def", "", "def __HELPER__(...):")
                         mined += 1
+                    elif ln.startswith(("or ", "and ")):
+                        self.boolop_extends += 1
+                        self._record("weaken_cond" if ln.startswith("or ") else "strengthen_cond", "if __C__:", f"if __C__ {ln}:")
+                        mined += 1
                     elif ln.startswith(("import ", "from ")):
                         self.import_additions += 1
                         self._record("import_add", "", "import __MOD__")
@@ -2113,8 +2117,12 @@ class GetafixASTMiner:
 
         # 15. Observation-first compositional R1_TERM / R2_SCOPE / R3_NEW_NAME AST synthesis
         try:
-            from canonical.runtime._zw_obs_swe_synthesizer_v1 import generate_compositional_ast_candidates
+            from canonical.runtime._zw_obs_swe_synthesizer_v1 import (
+                generate_compositional_ast_candidates,
+                thread_missing_imports,
+            )
 
+            _repo_files = getattr(repo, "files", None) if repo is not None else None
             comp_cands = generate_compositional_ast_candidates(
                 before_src,
                 target_lines=sorted(line_set),
@@ -2122,12 +2130,73 @@ class GetafixASTMiner:
                 max_candidates=max_candidates,
             )
             for c_src, c_desc, c_sc in comp_cands:
-                if c_src not in seen:
-                    seen.add(c_src)
-                    adj = c_sc + self.advantage.advantage("swe_patch", f"comp:{c_desc}")
-                    valid_out.append((c_src, f"comp:{c_desc}", adj))
+                c_threaded = thread_missing_imports(c_src, repo_files=_repo_files)
+                for _emit_s, _suf in ((c_src, ""), (c_threaded, "+imp")):
+                    if _emit_s and _emit_s not in seen:
+                        seen.add(_emit_s)
+                        adj = c_sc + self.advantage.advantage("swe_patch", f"comp:{c_desc}{_suf}")
+                        valid_out.append((_emit_s, f"comp:{c_desc}{_suf}", adj))
         except Exception:
             pass
+
+        # 15b. Apply mined E-Graph expression rewrite rules (`self.egraph_rules`) on target lines
+        if self.egraph_rules:
+            def _ir_match_bind(pat: Any, nd: ast.AST, env: Dict[str, ast.AST]) -> bool:
+                op, kids = pat[0], pat[1]
+                if op.startswith("var:"):
+                    if op in env:
+                        return ast.dump(env[op]) == ast.dump(nd)
+                    env[op] = nd
+                    return True
+                if op.startswith("lit:"):
+                    return isinstance(nd, ast.Constant) and repr(nd.value) == op[4:]
+                if op.startswith("bin:") and isinstance(nd, ast.BinOp) and type(nd.op).__name__.lower() == op[4:]:
+                    return len(kids) == 2 and _ir_match_bind(kids[0], nd.left, env) and _ir_match_bind(kids[1], nd.right, env)
+                if op.startswith("cmp:") and isinstance(nd, ast.Compare) and len(nd.ops) == 1 and len(nd.comparators) == 1 and type(nd.ops[0]).__name__.lower() == op[4:]:
+                    return len(kids) == 2 and _ir_match_bind(kids[0], nd.left, env) and _ir_match_bind(kids[1], nd.comparators[0], env)
+                if op.startswith("mcall:") and isinstance(nd, ast.Call) and isinstance(nd.func, ast.Attribute) and nd.func.attr == op[6:]:
+                    return len(kids) == 1 + len(nd.args) and _ir_match_bind(kids[0], nd.func.value, env) and all(_ir_match_bind(k, a, env) for k, a in zip(kids[1:], nd.args))
+                return False
+
+            def _ir_subst(pat: Any, env: Dict[str, ast.AST]) -> Optional[str]:
+                op, kids = pat[0], pat[1]
+                if op.startswith("var:"):
+                    b_nd = env.get(op)
+                    return ast.unparse(b_nd) if b_nd is not None else None
+                if op.startswith("lit:"):
+                    return op[4:]
+                if op.startswith("bin:") and len(kids) == 2:
+                    ls, rs = _ir_subst(kids[0], env), _ir_subst(kids[1], env)
+                    _bmap = {"add": "+", "sub": "-", "mult": "*", "div": "/", "floordiv": "//", "mod": "%"}
+                    sym_o = _bmap.get(op[4:])
+                    return f"({ls} {sym_o} {rs})" if (ls and rs and sym_o) else None
+                if op.startswith("cmp:") and len(kids) == 2:
+                    ls, rs = _ir_subst(kids[0], env), _ir_subst(kids[1], env)
+                    _cmap = {"eq": "==", "noteq": "!=", "lt": "<", "lte": "<=", "gt": ">", "gte": ">="}
+                    sym_o = _cmap.get(op[4:])
+                    return f"({ls} {sym_o} {rs})" if (ls and rs and sym_o) else None
+                if op.startswith("mcall:") and len(kids) >= 1:
+                    rv = _ir_subst(kids[0], env)
+                    args_s = [_ir_subst(k, env) for k in kids[1:]]
+                    if rv and all(a is not None for a in args_s):
+                        return f"{rv}.{op[6:]}({', '.join(a for a in args_s if a is not None)})"
+                return None
+
+            for ln in sorted(line_set):
+                if 1 <= ln <= len(lines):
+                    st_ln = lines[ln - 1].strip()
+                    if st_ln.startswith("return "):
+                        try:
+                            expr_nd = ast.parse(st_ln[7:], mode="eval").body
+                            for lhs_ir, rhs_ir, sup in self.egraph_rules[:12]:
+                                env_eg: Dict[str, ast.AST] = {}
+                                if _ir_match_bind(lhs_ir, expr_nd, env_eg):
+                                    rewritten = _ir_subst(rhs_ir, env_eg)
+                                    if rewritten:
+                                        ind_ln = lines[ln - 1][: len(lines[ln - 1]) - len(lines[ln - 1].lstrip())]
+                                        _try_emit("".join(lines[: ln - 1] + [f"{ind_ln}return {rewritten}\n"] + lines[ln:]), f"egraph_rule@L{ln}", 2.25 + 0.1 * min(5, sup))
+                        except SyntaxError:
+                            pass
 
         # 16. History-induced AST-context edit basis (`induced_edit_basis_v1` + `history_induced_edit_grammar_v1`)
         if self.basis_templates:

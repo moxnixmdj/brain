@@ -3405,6 +3405,15 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "required_inputs": [],
         "declared_dependencies": [],
     },
+    "UCB_OSV_UNIFIED_LOOP_V1": {
+        "domain": "UNIFIED_COMPOSITIONAL_SYNTHESIS",
+        "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
+        "entrypoint": "get_ucb_osv_loop",
+        "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
+        "triggers": ["ucb osv", "unified closed loop", "computed basis synthesis", "syren trace oe"],
+        "required_inputs": [],
+        "declared_dependencies": [],
+    },
 }
 
 
@@ -8845,6 +8854,17 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
         from canonical.runtime import r3_independent_learning_verifier_v1 as r3v
 
         return _ok(mode, "R3_VERIFIER_READY", {"verifier_id": r3v.INDEPENDENT_VERIFIER_ID, "schema": r3v.SCHEMA})
+
+    if mode == "UCB_OSV_UNIFIED_LOOP_V1":
+        from canonical.runtime.ucb_osv_unified_loop_v1 import get_ucb_osv_loop
+
+        loop = get_ucb_osv_loop()
+        dom = str(inputs.get("domain") or "")
+        if dom:
+            res = loop.run_unified_task(dom, dict(inputs.get("payload") or inputs))
+            return _ok(mode, "UCB_OSV_TASK_EXECUTED", res)
+        inv = loop.unified_organ_inventory()
+        return _ok(mode, "UCB_OSV_UNIFIED_READY", inv)
 
     return _fail(mode, f"UNKNOWN_FEDERATED_ENGINE_MODE:{mode}")
 

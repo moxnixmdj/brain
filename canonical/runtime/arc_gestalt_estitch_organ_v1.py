@@ -5863,9 +5863,11 @@ class ArcGestaltEStitchSolver:
         *,
         learn_macros: bool = True,
         _allow_crop_wrap: bool = True,
+        time_budget_s: float = 0.90,
     ) -> dict[str, Any]:
         """Induce an exact verified grid program on `train_raw` and predict `test_raw`."""
         t0 = time.perf_counter()
+        _ts = max(0.20, min(1.50, float(time_budget_s) / 2.2))
         train_pairs = [(to_grid(p["input"]), to_grid(p["output"])) for p in train_raw]
         test_inputs = [to_grid(t["input"]) for t in test_raw]
         ops = dict(self.base_ops)
@@ -5991,13 +5993,13 @@ class ArcGestaltEStitchSolver:
         _stage2_primary: tuple[str, Callable[[Grid], Grid]] | None = None
         _stage2_alt: tuple[str, Callable[[Grid], Grid]] | None = None
         for synth_name, synth_fn in stage2_synths:
-            if time.perf_counter() - t0 > 1.35:
+            if time.perf_counter() - t0 > 1.35 * _ts:
                 break
             induced = synth_fn(train_pairs)
             if induced is not None:
                 if _stage2_primary is None:
                     _stage2_primary = (synth_name, induced)
-                    if time.perf_counter() - t0 > 0.45:
+                    if time.perf_counter() - t0 > 0.45 * _ts:
                         break
                 else:
                     _stage2_alt = (synth_name, induced)
@@ -6014,7 +6016,7 @@ class ArcGestaltEStitchSolver:
         # 2C-bis: Dihedral Symmetry Group D4 conjugation (`Stage 2 >> D4_post`)
         _d4_post_names = ("rot90", "rot180", "rot270", "flip_h", "flip_v", "transpose")
         for d_name in _d4_post_names:
-            if time.perf_counter() - t0 > 1.65:
+            if time.perf_counter() - t0 > 1.65 * _ts:
                 break
             d_fn = ops.get(d_name)
             if d_fn is None:
@@ -6075,7 +6077,7 @@ class ArcGestaltEStitchSolver:
                 if all(grid_dims(cx) == grid_dims(y) for cx, y in cropped_pairs) and any(cx != x for (cx, _), (x, _) in zip(cropped_pairs, train_pairs)):
                     sub_raw = [{"input": [list(r) for r in cx], "output": [list(r) for r in y]} for cx, y in cropped_pairs]
                     sub_test = [{"input": [list(r) for r in op_crop_nonbg(ti)]} for ti in test_inputs]
-                    sub_res = self.solve_task(sub_raw, sub_test, learn_macros=False, _allow_crop_wrap=False)
+                    sub_res = self.solve_task(sub_raw, sub_test, learn_macros=False, _allow_crop_wrap=False, time_budget_s=min(0.35, float(time_budget_s) * 0.45))
                     if sub_res.get("solved_train"):
                         sub_res["program"] = f"crop_nonbg >> {sub_res.get('program')}"
                         sub_res["elapsed_ms"] = round((time.perf_counter() - t0) * 1000.0, 3)
@@ -6114,6 +6116,16 @@ class ArcGestaltEStitchSolver:
         _ctree_fast = induce_cell_decision_tree(train_pairs)
         if _ctree_fast is not None:
             return _finish(_ctree_fast[0], _ctree_fast[1], None)
+
+        # 2F. Bottom-Up Observational Equivalence (OE) + Computed-Basis Compositional Synthesizer
+        try:
+            from canonical.runtime.arc_oe_compositional_synthesizer_v1 import synthesize_arc_oe_program
+
+            _oe_res = synthesize_arc_oe_program(train_pairs, budget_ms=220.0, extra_ops=ops)
+            if _oe_res is not None:
+                return _finish(_oe_res[0], _oe_res[1], _oe_res[2])
+        except Exception:
+            pass
 
         # 3. Depth-2 Composition + Bidirectional Meet-in-the-Middle D4 Depth-3 (`d4(op2(op1(x)))`)
         # Short-circuit on train_pairs[0] first + 16-byte Blake2b observational e-class deduplication!
@@ -6175,7 +6187,7 @@ class ArcGestaltEStitchSolver:
                 _inv_y0_lookup[inv_g] = (d4_name, d4_fwd_fn)
 
         for n1, outs1 in op1_cache:
-            if time.perf_counter() - t0 > 1.8:
+            if time.perf_counter() - t0 > 1.8 * _ts:
                 break
             o1_0 = outs1[0]
             for n2, f2 in ops.items():
@@ -6243,6 +6255,8 @@ class ArcGestaltEStitchSolver:
         except Exception:
             _rel_inducers = ()
         for n1, outs1 in op1_cache:
+            if time.perf_counter() - t0 > 1.85 * _ts:
+                break
             if n1 in _d4_names or n1.startswith(("mirror_", "rotate_colors")):
                 continue
             if not all(grid_dims(o1) == grid_dims(y) for o1, y in zip(outs1, targets)):
@@ -6251,6 +6265,8 @@ class ArcGestaltEStitchSolver:
             f1 = ops[n1]
             big_grid = any((len(o1) * (len(o1[0]) if o1 else 0)) > 400 for o1 in outs1)
             for ind_name, ind_fn in _rel_inducers:
+                if time.perf_counter() - t0 > 1.85 * _ts:
+                    break
                 if big_grid and ind_name == "LOCAL_3x3_CA_LOO":
                     continue
                 try:
@@ -6365,7 +6381,7 @@ class ArcGestaltEStitchSolver:
         # 3C. Pre-operator conjugation (`op_pre >> stage2_synth`) over canonical geometry/crop/gravity transforms
         _pre_names = ("crop_nonbg", "crop_largest_obj", "rot90", "rot180", "rot270", "flip_h", "flip_v", "grav_S", "grav_N", "grav_W", "grav_E")
         for p_name in _pre_names:
-            if time.perf_counter() - t0 > 1.9:
+            if time.perf_counter() - t0 > 1.9 * _ts:
                 break
             p_fn = ops.get(p_name)
             if p_fn is None:
@@ -6645,7 +6661,7 @@ class ArcGestaltEStitchSolver:
             # Forward depth-2 table intersected with bwd_table (yields depth 3 & depth 4 exact programs!)
             fwd_hits: list[tuple[tuple[str, ...], Callable[[Grid], Grid]]] = []
             for n1, outs1 in op1_cache:
-                if time.perf_counter() - t0 > 2.1:
+                if time.perf_counter() - t0 > 2.1 * _ts:
                     break
                 for n2, f2 in ops.items():
                     if n2 == "id" or n2 == n1:
@@ -6943,7 +6959,7 @@ class ArcGestaltEStitchSolver:
 
             exact_hits_evo: list[tuple[str, Callable[[Grid], Grid], float]] = []
             for _gen in range(10):
-                if time.perf_counter() - t0 > 2.2:
+                if time.perf_counter() - t0 > 2.2 * _ts:
                     break
                 scored_pop: list[tuple[float, tuple[str, ...], bool, Callable[[Grid], Grid] | None]] = []
                 for ch, ov in pop:
