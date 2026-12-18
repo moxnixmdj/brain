@@ -991,6 +991,13 @@ class GetafixASTMiner:
                     self.import_additions += 1
                     self._record("import_add", "", "import __MOD__")
                     mined += 1
+                elif b0.startswith("assert ") and any(ln.startswith("raise ") for ln in a_lines[j1:j2]):
+                    self.guard_templates["assert_to_raise"] += 1
+                    self._record("assert_to_raise", "assert __C__", "if not __C__: raise __E__")
+                    mined += 1
+                elif "[" in b0 and any("]" in ln for ln in a_lines[j1:j2]):
+                    self._record("collection_extend", "__LIST__", "__LIST__ + [__C__]")
+                    mined += 1
                 else:
                     mined += self._mine_token_call_diff(b0, a0)
             elif tag == "insert":
@@ -1523,8 +1530,10 @@ class GetafixASTMiner:
         seen: Set[str] = {before_src}
         emit_cap = max(int(max_candidates) * 4, 256)
 
-        # Collect all identifiers & bound symbols in file for scope-aware def-use unwrap/substitution
+        # Collect all identifiers, receiver->attrs (SWELSP), and in-scope Exception names
         file_bound_idents: Set[str] = set()
+        swelsp_recv_attrs: Dict[str, List[str]] = defaultdict(list)
+        swelsp_exceptions: List[str] = []
         try:
             _ftree = ast.parse(before_src)
             for _fn_n in ast.walk(_ftree):
@@ -1535,6 +1544,22 @@ class GetafixASTMiner:
                     file_bound_idents.add(_fn_n.id)
                 elif isinstance(_fn_n, ast.comprehension) and isinstance(_fn_n.target, ast.Name):
                     file_bound_idents.add(_fn_n.target.id)
+                elif isinstance(_fn_n, ast.Attribute):
+                    _rv = ast.unparse(_fn_n.value) if hasattr(ast, "unparse") else ""
+                    if _rv and _fn_n.attr not in swelsp_recv_attrs[_rv]:
+                        swelsp_recv_attrs[_rv].append(_fn_n.attr)
+                    if isinstance(_fn_n.value, ast.Call):
+                        _cnm = ast.unparse(_fn_n.value.func) if hasattr(ast, "unparse") else ""
+                        if _cnm and _fn_n.attr not in swelsp_recv_attrs[_cnm]:
+                            swelsp_recv_attrs[_cnm].append(_fn_n.attr)
+                elif isinstance(_fn_n, ast.ClassDef) and any(
+                    ("Error" in (ast.unparse(b) if hasattr(ast, "unparse") else "") or "Exception" in (ast.unparse(b) if hasattr(ast, "unparse") else ""))
+                    for b in _fn_n.bases
+                ):
+                    swelsp_exceptions.append(_fn_n.name)
+                elif isinstance(_fn_n, ast.Raise) and isinstance(_fn_n.exc, ast.Call) and isinstance(_fn_n.exc.func, ast.Name):
+                    if _fn_n.exc.func.id not in swelsp_exceptions:
+                        swelsp_exceptions.append(_fn_n.exc.func.id)
         except SyntaxError:
             pass
 
@@ -1773,11 +1798,20 @@ class GetafixASTMiner:
                         _nls_ex[_j] = lines[_j].rstrip("\r\n") + " from e\n"
                 _try_emit("".join(_nls_ex), f"pep3134_exc_chain@L{idx}", 2.15)
 
-            # 9f. Universal PEP 484 explicit re-export (`from M import S` -> `from M import S as S`)
-            _m_reexp = re.match(r"^(from\s+\S+\s+import\s+)([A-Za-z_][A-Za-z0-9_]*)$", stripped)
-            if _m_reexp:
-                _cand_re = f"{indent}{_m_reexp.group(1)}{_m_reexp.group(2)} as {_m_reexp.group(2)}\n"
-                _try_emit("".join(lines[: idx - 1] + [_cand_re] + lines[idx:]), f"pep484_reexport@L{idx}", 2.05)
+            # 9f. Universal PEP 484 explicit re-export (`from M import S` / `from M import A, B, C`)
+            _m_reexp = re.match(r"^(from\s+\S+\s+import\s+)([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)$", stripped)
+            if _m_reexp and " as " not in stripped:
+                _syms_re = [s.strip() for s in _m_reexp.group(2).split(",") if s.strip()]
+                _cand_re = f"{indent}{_m_reexp.group(1)}" + ", ".join(f"{s} as {s}" for s in _syms_re) + "\n"
+                _try_emit("".join(lines[: idx - 1] + [_cand_re] + lines[idx:]), f"pep484_reexport@L{idx}", 2.15)
+
+            # 9g. Safe dict subscript -> `.get(...)` (`d[k]` -> `d.get(k)`) & SWELSP in-scope symbol binding
+            if "[" in orig_ln and "=" not in orig_ln.split("[", 1)[0]:
+                _m_sub = re.search(r"\b([a-z_][a-z0-9_]*)\[([^\[\]\n:]+)\]", orig_ln)
+                if _m_sub:
+                    _d_nm, _k_nm = _m_sub.group(1), _m_sub.group(2)
+                    _cand_get = orig_ln[: _m_sub.start()] + f"{_d_nm}.get({_k_nm})" + orig_ln[_m_sub.end() :]
+                    _try_emit("".join(lines[: idx - 1] + [_cand_get] + lines[idx:]), f"swelsp_dict_get:{_d_nm}@L{idx}", 1.95)
 
             # 10. Case-folding string comparison (`x != "UTF-8"` -> `x.lower() != "utf-8"`)
             if self.casefold_rewrites > 0 or re.search(r'[!=]=\s*["\'][A-Z][A-Za-z0-9_-]*["\']', orig_ln):
@@ -1803,6 +1837,50 @@ class GetafixASTMiner:
                             _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"boolop_drop:{drop_i}@L{idx}", 2.30)
                 except SyntaxError:
                     pass
+
+            # 11b. SWELSP Assert-to-Guard-Raise (`assert cond` -> `if not (cond): raise ValueError(...)`)
+            if stripped.startswith("assert "):
+                _acond = stripped[7:].split(",", 1)[0].strip()
+                _a_exc = "TypeError" if "isinstance(" in _acond else "ValueError"
+                _neg_c = _acond[4:].strip() if _acond.startswith("not ") else f"not {_acond}"
+                for _ex_c in dict.fromkeys([_a_exc, "ValueError", *swelsp_exceptions[:2]]):
+                    _blk = [f"{indent}if {_neg_c}:\n", f'{indent}    raise {_ex_c}("assertion failed")\n']
+                    _try_emit("".join(lines[: idx - 1] + _blk + lines[idx:]), f"assert_to_raise:{_ex_c}@L{idx}", 2.15)
+
+            # 11c. SWELSP BoolOp Sibling Receiver-Attribute Extension (`or X.a()` -> `or X.a()\n or X.b`)
+            _oa_idx = idx - 1 if (stripped in ("):", ")", "),") and idx >= 2) else idx
+            _oa_ln = lines[_oa_idx - 1]
+            _m_or_attr = re.match(r"^(\s*)(or|and)\s+([A-Za-z_][A-Za-z0-9_.]*\([^()\n]*\)|[A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)(\(\))?\s*$", _oa_ln)
+            if _m_or_attr:
+                _ind_oa, _op_oa, _recv_oa, _attr_oa, _call_oa = _m_or_attr.groups()
+                _callee_key = _recv_oa.split("(", 1)[0]
+                _cand_attrs = list(dict.fromkeys(swelsp_recv_attrs.get(_recv_oa, []) + swelsp_recv_attrs.get(_callee_key, [])))
+                if "." in _callee_key and len(_cand_attrs) < 4:
+                    _mod_nm, _cls_nm = _callee_key.split(".", 1)
+                    if _mod_nm in ("pathlib", "os", "re", "collections", "urllib", "email"):
+                        try:
+                            import importlib as _il_lsp
+                            _obj_lsp = getattr(_il_lsp.import_module(_mod_nm), _cls_nm, None)
+                            if isinstance(_obj_lsp, type):
+                                for _pa in ("drive", "anchor", "root", "name", "suffix", "stem"):
+                                    if hasattr(_obj_lsp, _pa) and _pa not in _cand_attrs:
+                                        _cand_attrs.append(_pa)
+                        except Exception:
+                            pass
+                for _ca in _cand_attrs[:6]:
+                    if _ca != _attr_oa:
+                        _ins_oa = f"{_ind_oa}{_op_oa} {_recv_oa}.{_ca}\n"
+                        _try_emit("".join(lines[:_oa_idx] + [_ins_oa] + lines[_oa_idx:]), f"swelsp_boolop_attr:{_ca}@L{_oa_idx}", 2.25)
+
+            # 11d. SWELSP Set/Tuple Membership Literal Extension (`not in {"or", "and"}` -> add same-line short literal)
+            _m_set_in = re.search(r'\b(?:not\s+)?in\s+\{([^}\n]+)\}', orig_ln)
+            if _m_set_in:
+                _existing_lits = set(re.findall(r'["\']([^"\']+)["\']', _m_set_in.group(1)))
+                _line_lits = [s for s in re.findall(r'["\']([^"\']{1,3})["\']', orig_ln) if s not in _existing_lits]
+                for _ll_s in _line_lits[:3]:
+                    _new_set = _m_set_in.group(1).rstrip() + f', "{_ll_s}"'
+                    _cand_set_ln = orig_ln[: _m_set_in.start(1)] + _new_set + orig_ln[_m_set_in.end(1) :]
+                    _try_emit("".join(lines[: idx - 1] + [_cand_set_ln] + lines[idx:]), f"set_lit_extend:{_ll_s}@L{idx}", 2.20)
 
             # 12. Universal Python boolean/membership/None/dict.get micro-repairs
             for old_kw, new_kw, sc_kw in (

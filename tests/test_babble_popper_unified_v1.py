@@ -666,6 +666,67 @@ def test_evograph_scoping_syscity_ladder_arcgraph_move_and_115_organs() -> None:
     assert swe_scoped["status"] == "REPAIRED" and swe_scoped["evolib"]["scope"] == "demo_pkg"
 
 
+def test_swelsp_memgovern_rsi_raycast_and_119_organs() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 119
+    for k in ("residual_nsam_pipeline", "ochiai_sbfl_c99", "ppr_graph_rank_c99", "nsam_world_learner"):
+        assert inv["organs"][k] is True
+
+    # 1. SWELSP multi-alias PEP 484 + safe dict.get AST repair
+    from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+    miner = GetafixASTMiner()
+    src_pep = "from pkg._impl import Alpha, Beta\n"
+    cands_pep = miner.generate_candidates(src_pep, target_lines=[1], max_candidates=40)
+    assert any("Alpha as Alpha, Beta as Beta" in cs for cs, _, _ in cands_pep)
+
+    src_dict = "def read_cfg(cfg):\n    return cfg['timeout']\n"
+    cands_dict = miner.generate_candidates(src_dict, target_lines=[2], max_candidates=40)
+    assert any("cfg.get('timeout')" in cs for cs, _, _ in cands_dict)
+
+    # 2. MemGovern governed experience card + scope isolation
+    loop._ensure_memory()
+    loop._evolib.govern_experience_card(
+        "card_pkg_a",
+        scope="repo:pkg_a",
+        root_cause="keyerror_missing_default",
+        edit_schema="dict_get",
+        validation_cue="assert read_cfg({}) is None",
+        symbols=["read_cfg", "timeout"],
+        verified_fail_to_pass=True,
+    )
+    hits_a = loop._evolib.retrieve_experience_cards("read_cfg timeout", scope="repo:pkg_a")
+    hits_b = loop._evolib.retrieve_experience_cards("read_cfg timeout", scope="repo:pkg_b")
+    assert len(hits_a) == 1 and hits_a[0]["card_id"] == "card_pkg_a" and not hits_b
+
+    # 3. ARC-AGI-2 topology-changing raycast + ortho halo generalization
+    arc_ray = loop.run_unified_task("arc", {
+        "train": [
+            (
+                [[0, 0, 0, 0], [0, 2, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+                [[0, 2, 0, 0], [2, 2, 2, 2], [0, 2, 0, 0], [0, 2, 0, 0]],
+            ),
+            (
+                [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 3, 0, 5], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]],
+                [[0, 0, 3, 0, 5], [0, 0, 3, 0, 5], [3, 3, 3, 3, 5], [0, 0, 3, 0, 5], [0, 0, 3, 0, 5]],
+            ),
+        ],
+        "test": [
+            [[0, 0, 0, 0], [0, 0, 0, 0], [0, 4, 0, 0], [0, 0, 0, 0]],
+        ],
+    })
+    assert arc_ray["solved_train"] is True
+    assert arc_ray["predictions"][0] == [[0, 4, 0, 0], [0, 4, 0, 0], [4, 4, 4, 4], [0, 4, 0, 0]]
+
+    # 4. RSIAgent broad-then-deep warmup_world_curriculum
+    g0 = [[0, 0, 0], [0, 2, 0], [0, 0, 0]]
+    g1 = [[0, 2, 0], [0, 0, 0], [0, 0, 0]]
+    w_res = loop.warmup_world_curriculum("rsi_w", [(g0, "up", g1)])
+    assert w_res["card_admitted"] is True and "up" in w_res["verified_actions"]
+
+
+
 
 
 

@@ -832,6 +832,10 @@ class UnifiedComputedBasisClosedLoop:
             "mealy_compiler_pcs": ("canonical.swe_kernel.petri_cow_splicing_engine_v1", "MealyStateCompiler"),
             "trigram_impact_fsm": ("canonical.runtime.frontier_seven_moves_runtime_v1", "TrigramImpactIndex"),
             "unified_fast_spine": ("canonical.swe_kernel.unified_fast_spine_v1", "UnifiedFastSpine"),
+            "residual_nsam_pipeline": ("canonical.runtime._zw_phase_as_residual_nsam_ssr_v1", "run_unified_repair_pipeline"),
+            "ochiai_sbfl_c99": ("canonical.runtime._zw_phase_as_residual_nsam_ssr_v1", "ochiai_sbfl_c99"),
+            "ppr_graph_rank_c99": ("canonical.runtime._zw_phase_as_residual_nsam_ssr_v1", "ppr_graph_rank_c99"),
+            "nsam_world_learner": ("canonical.runtime._zw_phase_as_residual_nsam_ssr_v1", "SafeNumericActionModelLearner"),
         }
         import importlib
 
@@ -1785,6 +1789,27 @@ class UnifiedComputedBasisClosedLoop:
         for mc_src, mc_desc, mc_sc in _synthesize_for_module(source, test_cases, mod_lines=loc_lines):
             _push(mc_src, mc_desc, mc_sc)
 
+        # G. Zero-weight `run_unified_repair_pipeline` (BipartiteGetafix + BluePencil + ISL + cmix)
+        if len(cands) < max_candidates:
+            try:
+                from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import run_unified_repair_pipeline
+
+                nsam_res = run_unified_repair_pipeline(
+                    source,
+                    target_lines=loc_lines[:6],
+                    instruction=issue_text,
+                    failing_output=traceback_text,
+                    top_k=12,
+                    use_cmix_rerank=True,
+                    verify_isl_witnesses=False,
+                )
+                for row_ns in list(nsam_res.get("candidates") or ())[:10]:
+                    cand_ns = row_ns.get("source") or row_ns.get("patched_source") if isinstance(row_ns, Mapping) else None
+                    if isinstance(cand_ns, str) and cand_ns:
+                        _push(cand_ns, f"nsam_pipeline:{row_ns.get('origin', row_ns.get('strategy', 'ast'))}", float(row_ns.get("score", 3.35)))
+            except Exception:
+                pass
+
         # Code-JEPA structural AST effect re-ranking before execution
         try:
             from canonical.runtime.symbolic_hjepa_v1 import score_code_edit_jepa
@@ -1908,6 +1933,15 @@ class UnifiedComputedBasisClosedLoop:
                     verified_fail_to_pass=True,
                     insight=f"repair={desc} lines={loc_lines[:4]}",
                     cost_saved=1.0,
+                )
+                self._evolib.govern_experience_card(
+                    skill_id,
+                    scope=swe_scope,
+                    root_cause=desc,
+                    edit_schema=desc.split(":", 1)[0],
+                    validation_cue="; ".join(str(t)[:60] for t in test_cases[:2]),
+                    symbols=[f"L{ln}" for ln in def_use_lines[:4]] if isinstance(def_use_lines, list) else (),
+                    verified_fail_to_pass=True,
                 )
                 try:
                     from canonical.swe_kernel.semantic_causal_engine_v1 import anti_unify_uir_pair, lower_to_uir
@@ -2896,6 +2930,35 @@ class UnifiedComputedBasisClosedLoop:
         if dom in ("inventory", "status"):
             return self.unified_organ_inventory()
         return {"status": "UNSUPPORTED_DOMAIN", "domain": dom, "weights": 0}
+
+    def warmup_world_curriculum(
+        self,
+        world_id: str,
+        transitions: Sequence[Tuple[Sequence[Sequence[int]], str, Sequence[Sequence[int]]]],
+    ) -> Dict[str, Any]:
+        """RSIAgent broad-then-deep training-free exploration -> verified EvoGraph scoped world skill."""
+        self._ensure_memory()
+        emu = self._emulators.setdefault(world_id, OnlineWorldEmulator())
+        for g0, act, g1 in transitions:
+            emu.observe(g0, act, g1)
+        verified_actions = sorted(emu.action_deltas.keys())
+        skill_id = f"world_dyn:{world_id}"
+        card = self._evolib.govern_experience_card(
+            skill_id,
+            scope=f"world:{world_id}",
+            root_cause=f"avatar={emu.avatar_color}",
+            edit_schema=",".join(verified_actions),
+            validation_cue=f"contradictions={emu.contradictions}",
+            symbols=verified_actions,
+            verified_fail_to_pass=bool(verified_actions) and emu.contradictions == 0,
+        )
+        return {
+            "world_id": world_id,
+            "verified_actions": verified_actions,
+            "contradictions": emu.contradictions,
+            "card_admitted": bool(card.get("admitted")),
+            "weights": 0,
+        }
 
 
 _SINGLETON_LOOP: Optional[UnifiedComputedBasisClosedLoop] = None
