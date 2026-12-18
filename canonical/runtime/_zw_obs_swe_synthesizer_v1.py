@@ -377,6 +377,81 @@ def generate_compositional_ast_candidates(
                     if (n_toks & _ident_subtokens(rp)) or sim_n >= 0.45 or len(r1_cands) <= 5:
                         _emit(_replace_ast_span_with_expr(lines, node, rp), f"r1_name:{node.id}->{rp}@L{ln}", 2.0 + 0.4 * sim_n, prevalidated=True)
 
+        # 3d-bis. Enclosing-parameter forwarding (`callee(x)` -> `callee(x, param=param)`)
+        if inv["r1_params"]:
+            _fn_sigs: Dict[str, List[str]] = {}
+            for _nd_sig in ast.walk(tree):
+                if isinstance(_nd_sig, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _fn_sigs[_nd_sig.name] = [
+                        _a.arg for _a in (*getattr(_nd_sig.args, "posonlyargs", ()), *_nd_sig.args.args, *_nd_sig.args.kwonlyargs)
+                        if _a.arg not in ("self", "cls")
+                    ]
+            for node in ln_nodes:
+                if isinstance(node, ast.Call):
+                    callee_nm = ""
+                    if isinstance(node.func, ast.Name):
+                        callee_nm = node.func.id
+                    elif isinstance(node.func, ast.Attribute):
+                        callee_nm = node.func.attr
+                    callee_params = _fn_sigs.get(callee_nm) or []
+                    existing_kw = {kw.arg for kw in node.keywords if kw.arg}
+                    for p_idx, ep in enumerate(inv["r1_params"]):
+                        if ep in callee_params and ep not in existing_kw:
+                            # Skip if parameter already supplied in positional slot 0 or via Name
+                            pos_names = {a.id for a in node.args if isinstance(a, ast.Name)}
+                            if p_idx < len(node.args) and ep in (_unparse_safe(node.args[p_idx]) or ""):
+                                continue
+                            if ep not in pos_names:
+                                new_call = copy.deepcopy(node)
+                                new_call.keywords.append(ast.keyword(arg=ep, value=ast.Name(id=ep, ctx=ast.Load())))
+                                cs = _unparse_safe(new_call)
+                                if cs:
+                                    _emit(_replace_ast_span_with_expr(lines, node, cs), f"kwarg_fwd:{callee_nm}+={ep}@L{ln}", 2.55, prevalidated=True)
+
+        # 3d-ter. Scoped `try / except` exception-translation & `assert` -> `if not ...: raise ...`
+        _local_raise_excs: List[str] = []
+        _catch_excs: List[str] = []
+        for _nd_ex in ast.walk(tree):
+            if isinstance(_nd_ex, ast.ClassDef) and any(
+                ("Error" in _unparse_safe(b) or "Exception" in _unparse_safe(b) or "Invalid" in _nd_ex.name or "Undefined" in _nd_ex.name)
+                for b in _nd_ex.bases
+            ):
+                if _nd_ex.name not in _local_raise_excs:
+                    _local_raise_excs.append(_nd_ex.name)
+            elif isinstance(_nd_ex, ast.Raise) and isinstance(_nd_ex.exc, ast.Call) and isinstance(_nd_ex.exc.func, ast.Name):
+                if _nd_ex.exc.func.id not in _local_raise_excs:
+                    _local_raise_excs.append(_nd_ex.exc.func.id)
+        for _im_sym in sorted(inv["imports"]):
+            if any(tag in _im_sym for tag in ("Error", "Exception", "Invalid", "Undefined")) and _im_sym not in _catch_excs:
+                _catch_excs.append(_im_sym)
+        if "ValueError" not in _catch_excs:
+            _catch_excs.append("ValueError")
+        if indent and not stripped.startswith(("def ", "class ", "if ", "elif ", "else:", "try:", "except ", "finally:", "for ", "while ", "with ", "@", "#")):
+            # Only wrap statement lines with calls or subscripts
+            if "(" in stripped and _local_raise_excs:
+                _rexc = _local_raise_excs[0]
+                for _cexc in _catch_excs[:3]:
+                    if _cexc != _rexc:
+                        _try_blk = [
+                            f"{indent}try:\n",
+                            f"    {orig_ln}",
+                            f"{indent}except {_cexc} as e:\n",
+                            f"{indent}    raise {_rexc}(str(e)) from e\n",
+                        ]
+                        _emit("".join(lines[: ln - 1] + _try_blk + lines[ln:]), f"try_wrap:{_cexc}->{_rexc}@L{ln}", 2.2)
+            for _nd_as in ln_nodes:
+                if isinstance(_nd_as, ast.Assert):
+                    _acond = _unparse_safe(_nd_as.test)
+                    _amsg = _unparse_safe(_nd_as.msg) if _nd_as.msg is not None else repr("invalid value")
+                    if _acond:
+                        _aexc = _local_raise_excs[0] if _local_raise_excs else "ValueError"
+                        _as_blk = [
+                            f"{indent}if not ({_acond}):\n",
+                            f"{indent}    raise {_aexc}({_amsg})\n",
+                        ]
+                        _emit("".join(lines[: ln - 1] + _as_blk + lines[ln:]), f"assert_to_raise:{_aexc}@L{ln}", 2.25)
+                    break
+
         # 3e. Regex end-anchor `$` -> `\\Z` (or unanchored `re.compile(r"...")` -> `\Z`) and f-string `!r` simplifications
         if '$"' in orig_ln or "$'" in orig_ln:
             for qch in ('"', "'"):
@@ -483,6 +558,20 @@ def generate_compositional_ast_candidates(
             for i in t_sorted:
                 nls[i - 1] = re.sub(r'"(\{[^}]+!r\})"', r'\1', nls[i - 1])
             _emit("".join(nls), "multihunk_fstr_unquote_repr", 2.4)
+        # 7d. Coordinated `assert cond` -> `if not cond: raise Exc(...)` across multiple target lines
+        _assert_lines = [i for i in t_sorted if any(isinstance(nd, ast.Assert) for nd in nodes_on_lines.get(i, ()))]
+        if len(_assert_lines) >= 2:
+            for _aexc_mh in ("ValueError", "TypeError"):
+                nls = list(lines)
+                for i in _assert_lines:
+                    _ind_a = lines[i - 1][: len(lines[i - 1]) - len(lines[i - 1].lstrip())]
+                    _and_node = next((nd for nd in nodes_on_lines.get(i, ()) if isinstance(nd, ast.Assert)), None)
+                    if _and_node is not None:
+                        _ac = _unparse_safe(_and_node.test)
+                        _am = _unparse_safe(_and_node.msg) if _and_node.msg is not None else repr("invalid value")
+                        if _ac:
+                            nls[i - 1] = f"{_ind_a}if not ({_ac}):\n{_ind_a}    raise {_aexc_mh}({_am})\n"
+                _emit("".join(nls), f"multihunk_assert_to_raise:{_aexc_mh}", 2.45)
 
     out.sort(key=lambda x: x[2], reverse=True)
     return out[:max_candidates]

@@ -9552,7 +9552,8 @@ def run_federated_engine(
             req_inputs["goal"] = goal
     else:
         req_inputs = _hydrate_federated_inputs(norm_mode, norm_in, spec, goal)
-    # Universal schema-alias normalization across all 276 federated descriptors
+    # Universal schema-alias normalization across all 311 federated descriptors
+    req_list = spec.get("required_inputs") or []
     _ALIAS_GROUPS = (
         ("operation", "op", "action"),
         ("source", "code", "src", "source_code", "before_src"),
@@ -9572,7 +9573,6 @@ def run_federated_engine(
                 if _rk in _grp and (_rk not in req_inputs or req_inputs[_rk] is None):
                     req_inputs[_rk] = _present_val
     missing_err = _require_keys(norm_mode, req_inputs, req_list)
-    missing_err = _require_keys(norm_mode, req_inputs, spec.get("required_inputs") or [])
     if missing_err is not None:
         missing_err["source_path"] = spec["source_path"]
         missing_err["domain"] = spec["domain"]

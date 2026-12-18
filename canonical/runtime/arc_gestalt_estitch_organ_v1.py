@@ -4285,6 +4285,512 @@ def induce_periodic_band_or_frame(train_pairs: Sequence[tuple[Grid, Grid]]) -> O
     return None
 
 
+def induce_subgrid_periodic_repair_and_pulse(
+    train_pairs: Sequence[tuple[Grid, Grid]],
+) -> Optional[tuple[str, Callable[[Grid], Grid]]]:
+    """Universal 0-weight inducers for:
+      1. Arbitrary uniform divider-line panel decomposition & Boolean/overlay/selection algebra
+      2. Subgrid / framed-box 2D periodic modal self-repair (`ARC-AGI-2` periodic boxes)
+      3. Same-row/same-col periodic dot-spacing extrapolation & divider-run pulse projection
+    """
+    if not train_pairs:
+        return None
+
+    # --- 1. Arbitrary Uniform Divider-Line Panel Algebra (`smaller_out` or congruent panel output) ---
+    def _split_panels_by_dividers(g: Grid) -> list[Grid]:
+        h, w = grid_dims(g)
+        r_splits = {r for r in range(h) if len(set(g[r])) == 1}
+        c_splits = {c for c in range(w) if len({g[r][c] for r in range(h)}) == 1}
+        def _segs(n: int, sp: set[int]) -> list[tuple[int, int]]:
+            res: list[tuple[int, int]] = []
+            cur_s: int | None = None
+            for i in range(n):
+                if i in sp:
+                    if cur_s is not None:
+                        res.append((cur_s, i))
+                        cur_s = None
+                elif cur_s is None:
+                    cur_s = i
+            if cur_s is not None:
+                res.append((cur_s, n))
+            return res
+        rs = _segs(h, r_splits)
+        cs = _segs(w, c_splits)
+        if len(rs) * len(cs) < 2:
+            return []
+        panels: list[Grid] = []
+        for r0, r1 in rs:
+            for c0, c1 in cs:
+                panels.append(tuple(tuple(g[r][c] for c in range(c0, c1)) for r in range(r0, r1)))
+        return panels
+
+    y0_dims = grid_dims(train_pairs[0][1])
+    if all(grid_dims(y) == grid_dims(train_pairs[0][1]) or True for _, y in train_pairs):
+        panels0 = _split_panels_by_dividers(train_pairs[0][0])
+        congruent0 = [p for p in panels0 if grid_dims(p) == y0_dims]
+        if len(congruent0) >= 2 and all(
+            len([p for p in _split_panels_by_dividers(x) if grid_dims(p) == grid_dims(y)]) >= 2
+            for x, y in train_pairs
+        ):
+            def _combine_panels(mode: str) -> Callable[[Grid], Grid]:
+                def _fn(g: Grid) -> Grid:
+                    bg = bg_color_of(g)
+                    ps = _split_panels_by_dividers(g)
+                    if not ps:
+                        return g
+                    # Keep congruent majority-dimension panels
+                    dim_cnt = Counter(grid_dims(p) for p in ps)
+                    target_d = dim_cnt.most_common(1)[0][0]
+                    cps = [p for p in ps if grid_dims(p) == target_d]
+                    if len(cps) < 2:
+                        return ps[0]
+                    ph, pw = target_d
+                    if mode == "SELECT_MOST_DENSE":
+                        return max(cps, key=lambda p: sum(v != bg for row in p for v in row))
+                    if mode == "SELECT_LEAST_DENSE":
+                        return min(cps, key=lambda p: sum(v != bg for row in p for v in row))
+                    if mode == "UNIQUE_PANEL":
+                        cnt_p = Counter(cps)
+                        uniq = [p for p in cps if cnt_p[p] == 1]
+                        return uniq[0] if uniq else cps[0]
+                    out = [[bg] * pw for _ in range(ph)]
+                    for r in range(ph):
+                        for c in range(pw):
+                            vals = [p[r][c] for p in cps]
+                            nz = [v for v in vals if v != bg]
+                            if mode == "AND":
+                                out[r][c] = nz[0] if len(nz) == len(cps) else bg
+                            elif mode == "OR":
+                                out[r][c] = nz[0] if nz else bg
+                            elif mode == "XOR":
+                                out[r][c] = nz[0] if len(nz) % 2 == 1 else bg
+                            elif mode == "NOR":
+                                out[r][c] = 1 if not nz else bg
+                            elif mode == "OVERLAY":
+                                out[r][c] = nz[-1] if nz else bg
+                            elif mode == "OVERLAY_REV":
+                                out[r][c] = nz[0] if nz else bg
+                            elif mode == "MAJORITY":
+                                out[r][c] = Counter(vals).most_common(1)[0][0]
+                            elif mode == "DIFF_AB":
+                                out[r][c] = cps[0][r][c] if cps[0][r][c] != bg and cps[1][r][c] == bg else bg
+                            elif mode == "DIFF_BA":
+                                out[r][c] = cps[1][r][c] if cps[1][r][c] != bg and cps[0][r][c] == bg else bg
+                    return tuple(tuple(row) for row in out)
+                return _fn
+
+            for pmode in (
+                "AND", "OR", "XOR", "NOR", "OVERLAY", "OVERLAY_REV",
+                "MAJORITY", "DIFF_AB", "DIFF_BA", "UNIQUE_PANEL",
+                "SELECT_MOST_DENSE", "SELECT_LEAST_DENSE",
+            ):
+                pfn = _combine_panels(pmode)
+                if all(pfn(x) == y for x, y in train_pairs):
+                    return (f"DIV_PANEL({pmode})", pfn)
+                cmap_p = induce_color_map([pfn(x) for x, _ in train_pairs], [y for _, y in train_pairs])
+                if cmap_p is not None:
+                    return (
+                        f"DIV_PANEL({pmode})+cmap",
+                        lambda g, _f=pfn, _cm=cmap_p: apply_color_map(_f(g), _cm),
+                    )
+
+    if not all(grid_dims(x) == grid_dims(y) and min(grid_dims(x)) >= 4 for x, y in train_pairs):
+        return None
+
+    # --- 2. Subgrid / Framed-Box / Divider-Panel 2D Periodic Modal Self-Repair ---
+    def _peel_frame_box(g: Grid, min_r: int, max_r: int, min_c: int, max_c: int) -> tuple[int, int, int, int]:
+        bg_p = bg_color_of(g)
+        ir0, ir1, ic0, ic1 = min_r, max_r + 1, min_c, max_c + 1
+        while ir1 - ir0 >= 3 and ic1 - ic0 >= 3:
+            border_vals = (
+                set(g[ir0][ic0:ic1])
+                | set(g[ir1 - 1][ic0:ic1])
+                | {g[rr][ic0] for rr in range(ir0, ir1)}
+                | {g[rr][ic1 - 1] for rr in range(ir0, ir1)}
+            )
+            if len(border_vals) == 1 and next(iter(border_vals)) != bg_p:
+                ir0 += 1; ir1 -= 1; ic0 += 1; ic1 -= 1
+            else:
+                break
+        if ir1 - ir0 == 1 and ic1 - ic0 >= 4:
+            fc_row = g[ir0 - 1][ic0] if ir0 > 0 else (g[ir0 + 1][ic0] if ir0 + 1 < len(g) else None)
+            while ic1 - ic0 >= 4 and fc_row is not None and fc_row != bg_p and g[ir0][ic0] == fc_row and g[ir0][ic1 - 1] == fc_row:
+                ic0 += 1; ic1 -= 1
+        return (ir0, ir1, ic0, ic1)
+
+    def _repair_framed_boxes(g: Grid) -> Grid:
+        h, w = grid_dims(g)
+        bg = bg_color_of(g)
+        out = [list(row) for row in g]
+        boxes: list[tuple[int, int, int, int]] = []
+        # 2a. First check divider-row / divider-col partitioned subpanels
+        r_divs = {r for r in range(h) if len(set(g[r])) == 1}
+        c_divs = {c for c in range(w) if len({g[r][c] for r in range(h)}) == 1}
+        def _segs_d(n: int, sp: set[int]) -> list[tuple[int, int]]:
+            res_s: list[tuple[int, int]] = []
+            cs0: int | None = None
+            for i in range(n):
+                if i in sp:
+                    if cs0 is not None:
+                        res_s.append((cs0, i))
+                        cs0 = None
+                elif cs0 is None:
+                    cs0 = i
+            if cs0 is not None:
+                res_s.append((cs0, n))
+            return res_s
+        rs_d = _segs_d(h, r_divs)
+        cs_d = _segs_d(w, c_divs)
+        strip_groups: list[list[tuple[int, int, int, int]]] = []
+        if len(rs_d) * len(cs_d) >= 1 and (len(r_divs) >= 2 or len(c_divs) >= 2):
+            panel_grid: dict[tuple[int, int], tuple[int, int, int, int]] = {}
+            for ri, (r0, r1) in enumerate(rs_d):
+                for ci, (c0, c1) in enumerate(cs_d):
+                    # Sub-split by local uniform divider rows/cols inside this strip (handles nested frame grids)
+                    loc_r_divs = {r for r in range(r0, r1) if len(set(g[r][c0:c1])) == 1}
+                    loc_c_divs = {c for c in range(c0, c1) if len({g[r][c] for r in range(r0, r1)}) == 1}
+                    sub_rs = [seg for seg in _segs_d(r1, loc_r_divs | set(range(0, r0))) if seg[0] >= r0]
+                    if not sub_rs:
+                        sub_rs = [(r0, r1)]
+                    for sri, (sr0, sr1) in enumerate(sub_rs):
+                        frame_cs = {g[lr][c0] for lr in loc_r_divs}
+                        sub_c_divs = (
+                            {c for c in range(c0, c1) if len({g[r][c] for r in range(sr0, sr1)}) == 1 and g[sr0][c] in frame_cs}
+                            if frame_cs
+                            else set()
+                        )
+                        sub_cs = [seg for seg in _segs_d(c1, sub_c_divs | set(range(0, c0))) if seg[0] >= c0]
+                        if not sub_cs:
+                            sub_cs = [(c0, c1)]
+                        for sci, (sc0, sc1) in enumerate(sub_cs):
+                            ir0, ir1, ic0, ic1 = _peel_frame_box(g, sr0, sr1 - 1, sc0, sc1 - 1)
+                            if ir1 - ir0 >= 1 and ic1 - ic0 >= 3:
+                                box_t = (ir0, ir1, ic0, ic1)
+                                boxes.append(box_t)
+                                panel_grid[(ri * 100 + sri, ci * 100 + sci)] = box_t
+            by_col_2a: dict[tuple[int, int], list[tuple[int, int, int, int]]] = defaultdict(list)
+            by_row_2a: dict[tuple[int, int], list[tuple[int, int, int, int]]] = defaultdict(list)
+            for b_t in boxes:
+                by_col_2a[(b_t[2], b_t[3])].append(b_t)
+                by_row_2a[(b_t[0], b_t[1])].append(b_t)
+            for grp_c in by_col_2a.values():
+                if len(grp_c) >= 2:
+                    strip_groups.append(grp_c)
+            for grp_r in by_row_2a.values():
+                if len(grp_r) >= 2:
+                    strip_groups.append(grp_r)
+        # 2b. Connected non-bg rectangular blocks (with nested uniform frames)
+        # Run whenever 2a did not already split cleanly into >= 2 boxes!
+        if len(boxes) < 2:
+            b_2b: list[tuple[int, int, int, int]] = []
+            vis = [[False] * w for _ in range(h)]
+            for r0 in range(h):
+                for c0 in range(w):
+                    if vis[r0][c0] or g[r0][c0] == bg:
+                        continue
+                    q = deque([(r0, c0)])
+                    vis[r0][c0] = True
+                    cells = []
+                    min_r = max_r = r0
+                    min_c = max_c = c0
+                    while q:
+                        cr, cc = q.popleft()
+                        cells.append((cr, cc))
+                        if cr < min_r: min_r = cr
+                        if cr > max_r: max_r = cr
+                        if cc < min_c: min_c = cc
+                        if cc > max_c: max_c = cc
+                        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                            nr, nc = cr + dr, cc + dc
+                            if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] != bg:
+                                vis[nr][nc] = True
+                                q.append((nr, nc))
+                    bh, bw = max_r - min_r + 1, max_c - min_c + 1
+                    if bh >= 3 and bw >= 5:
+                        outer_vals = (
+                            set(g[min_r][min_c : max_c + 1])
+                            | set(g[max_r][min_c : max_c + 1])
+                            | {g[rr][min_c] for rr in range(min_r, max_r + 1)}
+                            | {g[rr][max_c] for rr in range(min_r, max_r + 1)}
+                        )
+                        if len(outer_vals) == 1 or len(cells) >= bh * bw * 0.7:
+                            ir0, ir1, ic0, ic1 = _peel_frame_box(g, min_r, max_r, min_c, max_c)
+                            if ir1 - ir0 >= 1 and ic1 - ic0 >= 3:
+                                b_2b.append((ir0, ir1, ic0, ic1))
+            if len(b_2b) > len(boxes) or not boxes:
+                boxes = b_2b
+                strip_groups = []
+        if not boxes and h >= 5 and w >= 5:
+            boxes.append((1, h - 1, 1, w - 1))
+        if not strip_groups and len(boxes) >= 2:
+            by_col: dict[tuple[int, int], list[tuple[int, int, int, int]]] = defaultdict(list)
+            by_row: dict[tuple[int, int], list[tuple[int, int, int, int]]] = defaultdict(list)
+            for b_t in boxes:
+                by_col[(b_t[2], b_t[3])].append(b_t)
+                by_row[(b_t[0], b_t[1])].append(b_t)
+            for grp_c in by_col.values():
+                if len(grp_c) >= 2:
+                    strip_groups.append(grp_c)
+            for grp_r in by_row.values():
+                if len(grp_r) >= 2:
+                    strip_groups.append(grp_r)
+
+        def _fit_periodic_region(coords: list[tuple[int, int]], *, max_pr: int, max_pc: int, rel_r0: int = 0, rel_c0: int = 0) -> tuple[int, int, float, dict[tuple[int, int], int], float] | None:
+            n_tot = len(coords)
+            if n_tot < 4:
+                return None
+            best_p: tuple[int, int, float, dict[tuple[int, int], int], float] | None = None
+            for pr in range(1, max_pr + 1):
+                for pc in range(1, max_pc + 1):
+                    if pr == 1 and pc == 1:
+                        continue
+                    if pr * pc >= n_tot:
+                        continue
+                    buckets: dict[tuple[int, int], Counter[int]] = defaultdict(Counter)
+                    for r, c in coords:
+                        buckets[((r - rel_r0) % pr, (c - rel_c0) % pc)][g[r][c]] += 1
+                    if min(sum(cnt.values()) for cnt in buckets.values()) < 2:
+                        continue
+                    mode_map = {k: cnt.most_common(1)[0][0] for k, cnt in buckets.items()}
+                    agree = sum(1 for r, c in coords if g[r][c] == mode_map[((r - rel_r0) % pr, (c - rel_c0) % pc)])
+                    frac = agree / float(n_tot)
+                    mdl_sc = agree - 0.5 * (pr * pc)
+                    if 0.72 <= frac < 1.0:
+                        if best_p is None or (mdl_sc > best_p[2] + 1e-6) or (abs(mdl_sc - best_p[2]) < 1e-6 and pr * pc < best_p[0] * best_p[1]):
+                            best_p = (pr, pc, mdl_sc, mode_map, frac)
+            return best_p
+
+        # Fit strip_groups first (higher statistical support across congruent panels) when >= 0.85,
+        # then fit remaining individual boxes!
+        repaired_boxes: set[tuple[int, int, int, int]] = set()
+        for grp in strip_groups:
+            coords_g = [(r, c) for (r0, r1, c0, c1) in grp for r in range(r0, r1) for c in range(c0, c1)]
+            min_bw = min((c1 - c0) for _, _, c0, c1 in grp)
+            min_bh = min((r1 - r0) for r0, r1, _, _ in grp)
+            same_col_strip = len({(c0, c1) for _, _, c0, c1 in grp}) == 1
+            bp_g = _fit_periodic_region(
+                coords_g,
+                max_pr=8 if same_col_strip else min(6, min_bh),
+                max_pc=min(6, min_bw) if same_col_strip else 8,
+                rel_r0=0,
+                rel_c0=0,
+            )
+            if bp_g is not None and bp_g[4] >= 0.85:
+                pr, pc, _, mode_map, _ = bp_g
+                for b_box in grp:
+                    repaired_boxes.add(b_box)
+                for r, c in coords_g:
+                    out[r][c] = mode_map[(r % pr, c % pc)]
+        for b_box in boxes:
+            if b_box in repaired_boxes:
+                continue
+            r0, r1, c0, c1 = b_box
+            sh, sw = r1 - r0, c1 - c0
+            coords = [(r, c) for r in range(r0, r1) for c in range(c0, c1)]
+            bp = _fit_periodic_region(coords, max_pr=min(6, sh), max_pc=min(6, sw), rel_r0=r0, rel_c0=c0)
+            if bp is not None and (len(coords) >= 24 or bp[4] >= 0.85):
+                pr, pc, _, mode_map, _ = bp
+                repaired_boxes.add(b_box)
+                for r, c in coords:
+                    out[r][c] = mode_map[((r - r0) % pr, (c - c0) % pc)]
+        return tuple(tuple(row) for row in out)
+
+    if all(_repair_framed_boxes(x) == y for x, y in train_pairs):
+        return ("SUBGRID_PERIODIC_REPAIR", _repair_framed_boxes)
+
+    # --- 3. Same-Row / Same-Col Per-Color Periodic Dot-Spacing & Divider-Run-Count Pulse ---
+    def _periodic_dot_extrap(recolor_to_last: bool) -> Callable[[Grid], Grid]:
+        def _fn(g: Grid) -> Grid:
+            h, w = grid_dims(g)
+            bg = bg_color_of(g)
+            out = [list(row) for row in g]
+            for r in range(h):
+                pts = [(c, g[r][c]) for c in range(w) if g[r][c] != bg]
+                if len(pts) >= 2:
+                    cols = [c for c, _ in pts]
+                    diffs = [cols[i + 1] - cols[i] for i in range(len(cols) - 1)]
+                    step = min(diffs)
+                    if step >= 1 and all((c - cols[0]) % step == 0 for c in cols):
+                        if not recolor_to_last and all(v == pts[0][1] for _, v in pts):
+                            for cc in range(cols[0] % step, w, step):
+                                out[r][cc] = pts[0][1]
+                        elif recolor_to_last and len({v for _, v in pts}) >= 2:
+                            tgt_c = pts[-1][1]
+                            for cc in range(cols[0], cols[-1] + 1, step):
+                                out[r][cc] = tgt_c
+            for c in range(w):
+                pts = [(r, g[r][c]) for r in range(h) if g[r][c] != bg]
+                if len(pts) >= 2:
+                    rows = [r for r, _ in pts]
+                    diffs = [rows[i + 1] - rows[i] for i in range(len(rows) - 1)]
+                    step = min(diffs)
+                    if step >= 1 and all((r - rows[0]) % step == 0 for r in rows):
+                        if not recolor_to_last and all(v == pts[0][1] for _, v in pts):
+                            for rr in range(rows[0] % step, h, step):
+                                out[rr][c] = pts[0][1]
+                        elif recolor_to_last and len({v for _, v in pts}) >= 2:
+                            tgt_c = pts[-1][1]
+                            for rr in range(rows[0], rows[-1] + 1, step):
+                                out[rr][c] = tgt_c
+            return tuple(tuple(row) for row in out)
+        return _fn
+
+    for rflag in (False, True):
+        pdot_fn = _periodic_dot_extrap(rflag)
+        if all(pdot_fn(x) == y for x, y in train_pairs):
+            return (f"PERIODIC_LINE_PULSE(recolor={int(rflag)})", pdot_fn)
+
+    def _per_color_line_pulse_fn(g: Grid) -> Grid:
+        h, w = grid_dims(g)
+        bg = bg_color_of(g)
+        out = [list(row) for row in g]
+        # Pass 1: Bounded recolor rays (same-color arithmetic dots + 1 marker color on the lattice)
+        # Running bounded recolor rays before unbounded extension avoids spurious extension from absorbed anchors.
+        for r in range(h):
+            pts = [(c, out[r][c]) for c in range(w) if out[r][c] != bg]
+            by_col_c: dict[int, list[int]] = defaultdict(list)
+            for c, v in pts:
+                by_col_c[v].append(c)
+            for v, cs in by_col_c.items():
+                if len(cs) < 2:
+                    continue
+                step = cs[1] - cs[0]
+                if step >= 1 and all(cs[i + 1] - cs[i] == step for i in range(len(cs) - 1)):
+                    markers = [(mc, mv) for mc, mv in pts if mv != v and (mc - cs[0]) % step == 0]
+                    if len(markers) == 1:
+                        mc, mv = markers[0]
+                        lo_c, hi_c = min(cs[0], mc), max(cs[-1], mc)
+                        for cc in range(lo_c, hi_c + 1, step):
+                            out[r][cc] = mv
+        for c in range(w):
+            pts = [(r, out[r][c]) for r in range(h) if out[r][c] != bg]
+            by_row_c: dict[int, list[int]] = defaultdict(list)
+            for r, v in pts:
+                by_row_c[v].append(r)
+            for v, rs in by_row_c.items():
+                if len(rs) < 2:
+                    continue
+                step = rs[1] - rs[0]
+                if step >= 1 and all(rs[i + 1] - rs[i] == step for i in range(len(rs) - 1)):
+                    markers = [(mr, mv) for mr, mv in pts if mv != v and (mr - rs[0]) % step == 0]
+                    if len(markers) == 1:
+                        mr, mv = markers[0]
+                        lo_r, hi_r = min(rs[0], mr), max(rs[-1], mr)
+                        for rr in range(lo_r, hi_r + 1, step):
+                            out[rr][c] = mv
+        # Pass 2: Unbounded uniform-step extension from remaining multi-dot lattices
+        snap = [row[:] for row in out]
+        for r in range(h):
+            pts = [(c, snap[r][c]) for c in range(w) if snap[r][c] != bg]
+            by_col_c = defaultdict(list)
+            for c, v in pts:
+                by_col_c[v].append(c)
+            for v, cs in by_col_c.items():
+                if len(cs) < 2:
+                    continue
+                step = cs[1] - cs[0]
+                if step >= 1 and all(cs[i + 1] - cs[i] == step for i in range(len(cs) - 1)):
+                    if not any(mv != v and (mc - cs[0]) % step == 0 for mc, mv in pts):
+                        for cc in range(cs[0] % step, w, step):
+                            if out[r][cc] == bg:
+                                out[r][cc] = v
+        for c in range(w):
+            pts = [(r, snap[r][c]) for r in range(h) if snap[r][c] != bg]
+            by_row_c = defaultdict(list)
+            for r, v in pts:
+                by_row_c[v].append(r)
+            for v, rs in by_row_c.items():
+                if len(rs) < 2:
+                    continue
+                step = rs[1] - rs[0]
+                if step >= 1 and all(rs[i + 1] - rs[i] == step for i in range(len(rs) - 1)):
+                    if not any(mv != v and (mr - rs[0]) % step == 0 for mr, mv in pts):
+                        for rr in range(rs[0] % step, h, step):
+                            if out[rr][c] == bg:
+                                out[rr][c] = v
+        return tuple(tuple(row) for row in out)
+
+    if all(_per_color_line_pulse_fn(x) == y for x, y in train_pairs):
+        return ("PER_COLOR_LINE_PULSE", _per_color_line_pulse_fn)
+
+    def _divider_count_pulse_fn(g: Grid) -> Grid:
+        h, w = grid_dims(g)
+        bg = bg_color_of(g)
+        out = [list(row) for row in g]
+        # Vertical divider column (full or partial bar of a single non-bg color) splitting seed side vs all-bg side
+        v_cand: list[tuple[int, int, int, str]] = []
+        for dc in range(1, w - 1):
+            col_nz = [g[r][dc] for r in range(h) if g[r][dc] != bg]
+            if len(col_nz) >= max(3, h // 2) and len(set(col_nz)) == 1:
+                left_nz = sum(1 for r in range(h) for c in range(0, dc) if g[r][c] != bg)
+                right_nz = sum(1 for r in range(h) for c in range(dc + 1, w) if g[r][c] != bg)
+                if left_nz > 0 and right_nz == 0:
+                    v_cand.append((len(col_nz), dc, col_nz[0], "R"))
+                elif right_nz > 0 and left_nz == 0:
+                    v_cand.append((len(col_nz), dc, col_nz[0], "L"))
+        if v_cand:
+            # Prefer full-height divider, else leftmost/rightmost cleanest boundary
+            v_cand.sort(key=lambda x: (-x[0], x[1]))
+            _, dc, bar_c, side = v_cand[0]
+            for r in range(h):
+                if g[r][dc] != bar_c:
+                    continue
+                seen_order: list[int] = []
+                counts: Counter[int] = Counter()
+                c_rng = range(dc - 1, -1, -1) if side == "R" else range(dc + 1, w)
+                for c in c_rng:
+                    v = g[r][c]
+                    if v != bg:
+                        counts[v] += 1
+                        if v not in seen_order:
+                            seen_order.append(v)
+                span = (w - (dc + 1)) if side == "R" else dc
+                for k_c in reversed(seen_order):
+                    per = counts[k_c]
+                    for off in range(0, span, per):
+                        tc = (dc + 1 + off) if side == "R" else (dc - 1 - off)
+                        out[r][tc] = k_c
+            return tuple(tuple(row) for row in out)
+        # Horizontal divider row splitting seed side vs all-bg side
+        h_cand: list[tuple[int, int, int, str]] = []
+        for dr in range(1, h - 1):
+            row_nz = [g[dr][c] for c in range(w) if g[dr][c] != bg]
+            if len(row_nz) >= max(3, w // 2) and len(set(row_nz)) == 1:
+                top_nz = sum(1 for r in range(0, dr) for c in range(w) if g[r][c] != bg)
+                bot_nz = sum(1 for r in range(dr + 1, h) for c in range(w) if g[r][c] != bg)
+                if top_nz > 0 and bot_nz == 0:
+                    h_cand.append((len(row_nz), dr, row_nz[0], "D"))
+                elif bot_nz > 0 and top_nz == 0:
+                    h_cand.append((len(row_nz), dr, row_nz[0], "U"))
+        if h_cand:
+            h_cand.sort(key=lambda x: (-x[0], x[1]))
+            _, dr, bar_c, side = h_cand[0]
+            for c in range(w):
+                if g[dr][c] != bar_c:
+                    continue
+                seen_order = []
+                counts = Counter()
+                r_rng = range(dr - 1, -1, -1) if side == "D" else range(dr + 1, h)
+                for r in r_rng:
+                    v = g[r][c]
+                    if v != bg:
+                        counts[v] += 1
+                        if v not in seen_order:
+                            seen_order.append(v)
+                span = (h - (dr + 1)) if side == "D" else dr
+                for k_c in reversed(seen_order):
+                    per = counts[k_c]
+                    for off in range(0, span, per):
+                        tr = (dr + 1 + off) if side == "D" else (dr - 1 - off)
+                        out[tr][c] = k_c
+        return tuple(tuple(row) for row in out)
+
+    if all(_divider_count_pulse_fn(x) == y for x, y in train_pairs):
+        return ("DIVIDER_COUNT_PULSE", _divider_count_pulse_fn)
+
+    return None
+
+
 def induce_cell_decision_tree(
     train_pairs: Sequence[tuple[Grid, Grid]],
     *,
@@ -4294,12 +4800,13 @@ def induce_cell_decision_tree(
     """MDL depth-<=4 cell-level symbolic decision tree learner (joyboseroy/arc-agi2-symbolic-synthesis).
 
     Learns pure geometric/topological cell rules over color-equivariant & dimension-equivariant
-    actions (`KEEP`, `DOM_N4`, `SYM_H`, `SYM_V`, `ORTH_RAY`, or literal `LIT:c`) with 100% exact train fit.
+    actions (`KEEP`, `DOM_N4`, `SYM_H`, `SYM_V`, `ORTH_RAY`, `DIAG_RAY`, or literal `LIT:c`)
+    with 100% exact train fit.
     """
     if not train_pairs or any(grid_dims(x) != grid_dims(y) or min(grid_dims(x)) < 3 for x, y in train_pairs):
         return None
     total_cells = sum(grid_dims(x)[0] * grid_dims(x)[1] for x, _ in train_pairs)
-    if total_cells > 2500 or total_cells == 0:
+    if total_cells > 6000 or total_cells == 0:
         return None
 
     def _cell_ctx(g: Grid) -> tuple[list[tuple[int, ...]], list[dict[str, int]]]:
@@ -4308,6 +4815,17 @@ def induce_cell_decision_tree(
         cav = enclosed_cavity_cells(g, bg)
         row_nb = [sum(1 for c in range(w) if g[r][c] != bg) for r in range(h)]
         col_nb = [sum(1 for r in range(h) if g[r][c] != bg) for c in range(w)]
+        # Precompute same-color 4-neighbor degree per cell for 1-hop graph / motif recognition
+        n4_same_grid = [
+            [
+                sum(
+                    1 for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))
+                    if 0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] == g[r][c]
+                )
+                for c in range(w)
+            ]
+            for r in range(h)
+        ]
         feats: list[tuple[int, ...]] = []
         dyn_vals: list[dict[str, int]] = []
         for r in range(h):
@@ -4321,6 +4839,28 @@ def induce_cell_decision_tree(
                 ]
                 n4_nb = [v for v in n4 if v != bg]
                 dom_n4 = Counter(n4_nb).most_common(1)[0][0] if n4_nb else self_c
+                friend_n4_same = [
+                    n4_same_grid[r + dr][c + dc]
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))
+                    if 0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] == self_c
+                ]
+                max_friend_n4 = max(friend_n4_same) if friend_n4_same else 0
+                is_plus_cross = 1 if (self_c != bg and (n4_same_grid[r][c] == 4 or max_friend_n4 == 4)) else 0
+                has_2x2 = 0
+                if self_c != bg:
+                    for dr0 in (-1, 0):
+                        for dc0 in (-1, 0):
+                            if 0 <= r + dr0 and r + dr0 + 1 < h and 0 <= c + dc0 and c + dc0 + 1 < w:
+                                if (
+                                    g[r + dr0][c + dc0] == self_c
+                                    and g[r + dr0 + 1][c + dc0] == self_c
+                                    and g[r + dr0][c + dc0 + 1] == self_c
+                                    and g[r + dr0 + 1][c + dc0 + 1] == self_c
+                                ):
+                                    has_2x2 = 1
+                                    break
+                        if has_2x2:
+                            break
                 # Check if `(r, c)` lies between two identical non-bg colors horizontally or vertically
                 orth_ray_c = -1
                 if self_c == bg:
@@ -4333,6 +4873,27 @@ def induce_cell_decision_tree(
                         dn_cols = [g[rr][c] for rr in range(r + 1, h) if g[rr][c] != bg]
                         if up_cols and dn_cols and up_cols[0] == dn_cols[0]:
                             orth_ray_c = up_cols[0]
+                diag_ray_c = -1
+                if self_c == bg:
+                    for sdr, sdc in ((1, 1), (1, -1)):
+                        p1, p2 = -1, -1
+                        k = 1
+                        while 0 <= r - k * sdr < h and 0 <= c - k * sdc < w:
+                            v = g[r - k * sdr][c - k * sdc]
+                            if v != bg:
+                                p1 = v
+                                break
+                            k += 1
+                        k = 1
+                        while 0 <= r + k * sdr < h and 0 <= c + k * sdc < w:
+                            v = g[r + k * sdr][c + k * sdc]
+                            if v != bg:
+                                p2 = v
+                                break
+                            k += 1
+                        if p1 >= 0 and p1 == p2:
+                            diag_ray_c = p1
+                            break
                 is_border = 1 if (r == 0 or c == 0 or r == h - 1 or c == w - 1) else 0
                 dist_b = min(r, c, h - 1 - r, w - 1 - c)
                 feats.append((
@@ -4340,8 +4901,12 @@ def induce_cell_decision_tree(
                     1 if self_c == bg else 0,
                     len(n4_nb),
                     sum(1 for v in n8 if v != bg),
-                    sum(1 for v in n4 if v == self_c),
+                    n4_same_grid[r][c],
                     sum(1 for v in n8 if v == self_c),
+                    max_friend_n4,
+                    is_plus_cross,
+                    has_2x2,
+                    len(set(n4_nb)),
                     row_nb[r],
                     col_nb[c],
                     is_border,
@@ -4349,6 +4914,7 @@ def induce_cell_decision_tree(
                     r % 2,
                     c % 2,
                     1 if orth_ray_c >= 0 else 0,
+                    1 if diag_ray_c >= 0 else 0,
                     1 if (r, c) in cav else 0,
                     1 if g[r][w - 1 - c] != bg else 0,
                     1 if g[h - 1 - r][c] != bg else 0,
@@ -4359,6 +4925,7 @@ def induce_cell_decision_tree(
                     "SYM_H": g[r][w - 1 - c],
                     "SYM_V": g[h - 1 - r][c],
                     "ORTH_RAY": orth_ray_c if orth_ray_c >= 0 else self_c,
+                    "DIAG_RAY": diag_ray_c if diag_ray_c >= 0 else self_c,
                 })
         return feats, dyn_vals
 
@@ -4370,7 +4937,7 @@ def induce_cell_decision_tree(
             r, c = divmod(idx, w)
             samples.append((fvec, dmap, y[r][c]))
 
-    _dyn_actions = ("KEEP", "ORTH_RAY", "DOM_N4", "SYM_H", "SYM_V")
+    _dyn_actions = ("KEEP", "ORTH_RAY", "DIAG_RAY", "DOM_N4", "SYM_H", "SYM_V")
 
     def _find_pure_action(idxs: list[int]) -> Optional[str]:
         for act in _dyn_actions:
@@ -5534,6 +6101,19 @@ class ArcGestaltEStitchSolver:
                     return _finish(f"ARC_NOVELTY_COMPILER[{_h0.get('kind', 'hyp')}]", _anc_fn, cmap_anc)
         except Exception:
             pass
+
+        # 2E. Subgrid Periodic Repair, Arbitrary Divider-Line Panel Algebra, Band/Frame & Fast Cell-Tree
+        _sub_p = induce_subgrid_periodic_repair_and_pulse(train_pairs)
+        if _sub_p is not None:
+            return _finish(_sub_p[0], _sub_p[1], None)
+
+        _pband_fast = induce_periodic_band_or_frame(train_pairs)
+        if _pband_fast is not None:
+            return _finish(_pband_fast[0], _pband_fast[1], None)
+
+        _ctree_fast = induce_cell_decision_tree(train_pairs)
+        if _ctree_fast is not None:
+            return _finish(_ctree_fast[0], _ctree_fast[1], None)
 
         # 3. Depth-2 Composition + Bidirectional Meet-in-the-Middle D4 Depth-3 (`d4(op2(op1(x)))`)
         # Short-circuit on train_pairs[0] first + 16-byte Blake2b observational e-class deduplication!

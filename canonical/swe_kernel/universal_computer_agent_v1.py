@@ -1627,6 +1627,169 @@ class DarwinianUIProcedureMemory:
         return None
 
 
+class EvoSkillPackageStore:
+    """EvoSkill-GUI (ZJU-REAL) structured living skill package store with Pareto pruning (weights=0).
+
+    Stores external, inspectable multi-section skill packages (`plan`, `backup`, `recover`, `metadata`)
+    ranked by verified pass rate vs cost, keeping the Pareto frontier (`k=3`) per app+intent cluster.
+    """
+
+    def __init__(self, package_dir: str | pathlib.Path | None = None, *, pareto_k: int = 3) -> None:
+        self.package_dir = pathlib.Path(package_dir) if package_dir is not None else None
+        self.pareto_k = max(1, int(pareto_k))
+        self._clusters: dict[str, list[dict[str, Any]]] = {}
+
+    @staticmethod
+    def _cluster_key(app: str, intent: str) -> str:
+        toks = sorted({t for t in str(intent or "").lower().replace("-", " ").split() if len(t) >= 2})[:8]
+        return f"{str(app or 'desktop').lower()}:{' '.join(toks)}"
+
+    def admit_package(
+        self,
+        *,
+        skill_id: str,
+        app: str,
+        intent: str,
+        plan_steps: Sequence[str],
+        backup_steps: Sequence[str] = (),
+        recover_steps: Sequence[str] = (),
+        verified: bool = True,
+        cost_steps: int = 1,
+        failure_note: str = "",
+    ) -> dict[str, Any]:
+        ck = self._cluster_key(app, intent)
+        bucket = self._clusters.setdefault(ck, [])
+        existing = next((p for p in bucket if p["skill_id"] == skill_id), None)
+        if existing is None:
+            existing = {
+                "skill_id": str(skill_id),
+                "app": str(app),
+                "intent": str(intent),
+                "plan": list(plan_steps),
+                "backup": list(backup_steps),
+                "recover": list(recover_steps),
+                "metadata": {"wins": 0, "fails": 0, "cost_steps": max(1, int(cost_steps)), "failures": []},
+            }
+            bucket.append(existing)
+        md = existing["metadata"]
+        if verified:
+            md["wins"] += 1
+            existing["plan"] = list(plan_steps)
+            if backup_steps:
+                existing["backup"] = list(backup_steps)
+            if recover_steps:
+                existing["recover"] = list(recover_steps)
+        else:
+            md["fails"] += 1
+            if failure_note:
+                md["failures"].append(str(failure_note)[:160])
+        md["cost_steps"] = max(1, int(cost_steps))
+        md["fitness"] = round((md["wins"] + 0.5) / float(md["wins"] + md["fails"] + 1.0), 4)
+
+        # Pareto pruning: retain top `pareto_k` non-dominated (fitness, -cost_steps) packages
+        bucket.sort(key=lambda p: (-float(p["metadata"]["fitness"]), int(p["metadata"]["cost_steps"]), p["skill_id"]))
+        if len(bucket) > self.pareto_k:
+            self._clusters[ck] = bucket[: self.pareto_k]
+
+        if self.package_dir is not None:
+            pdir = self.package_dir / str(skill_id).replace("/", "_")
+            pdir.mkdir(parents=True, exist_ok=True)
+            (pdir / "plan.md").write_text("\n".join(f"- {s}" for s in existing["plan"]), encoding="utf-8")
+            (pdir / "backup.md").write_text("\n".join(f"- {s}" for s in existing["backup"]), encoding="utf-8")
+            (pdir / "recover.md").write_text("\n".join(f"- {s}" for s in existing["recover"]), encoding="utf-8")
+            (pdir / "metadata.json").write_text(json.dumps(existing["metadata"], indent=2, sort_keys=True), encoding="utf-8")
+        return {"cluster": ck, "skill_id": skill_id, "fitness": md["fitness"], "kept": len(self._clusters[ck]), "weights": 0}
+
+    def retrieve(self, app: str, intent: str, *, top_k: int = 3) -> list[dict[str, Any]]:
+        ck = self._cluster_key(app, intent)
+        direct = self._clusters.get(ck, [])
+        if direct:
+            return [dict(p) for p in direct[:top_k]]
+        qtoks = set(ck.split(":", 1)[1].split())
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for k, pkgs in self._clusters.items():
+            ktoks = set(k.split(":", 1)[1].split())
+            sim = len(qtoks & ktoks) / max(1, len(qtoks | ktoks))
+            if sim > 0.0:
+                for p in pkgs:
+                    scored.append((0.6 * float(p["metadata"]["fitness"]) + 0.4 * sim, p))
+        scored.sort(key=lambda kv: -kv[0])
+        return [dict(p) for _, p in scored[:top_k]]
+
+
+class ActiveDynamicsProber:
+    """CosmoLang-inspired O(1) active dynamics & bijection prober for unknown worlds (weights=0).
+
+    Actively probes uncharacterized actions, records minimal state-key deltas, flags
+    no-ops / irreversible transitions, and deduces deterministic action laws in O(|A|) probes.
+    """
+
+    @staticmethod
+    def _state_dict(snap: Any) -> dict[str, Any]:
+        if isinstance(snap, Mapping):
+            return dict(snap)
+        if hasattr(snap, "state_signature") and callable(snap.state_signature):
+            return dict(snap.state_signature())
+        if hasattr(snap, "data") and isinstance(snap.data, Mapping):
+            return dict(snap.data)
+        return {"raw": repr(snap)}
+
+    @staticmethod
+    def _compute_delta(before: Mapping[str, Any], after: Mapping[str, Any]) -> tuple[tuple[str, Any], ...]:
+        keys = sorted(set(before.keys()) | set(after.keys()))
+        out: list[tuple[str, Any]] = []
+        for k in keys:
+            bv, av = before.get(k), after.get(k)
+            if bv != av:
+                if isinstance(bv, (int, float)) and isinstance(av, (int, float)) and not isinstance(bv, bool):
+                    out.append((k, ("delta", av - bv)))
+                else:
+                    out.append((k, ("set", av)))
+        return tuple(out)
+
+    def probe_dynamics(
+        self,
+        *,
+        snapshot_fn: Any,
+        step_fn: Any,
+        actions: Sequence[str],
+        max_probes: int | None = None,
+    ) -> dict[str, Any]:
+        action_list = [str(a) for a in actions]
+        budget = len(action_list) if max_probes is None else max(1, int(max_probes))
+        laws: dict[str, dict[str, Any]] = {}
+        probes_used = 0
+        for act in action_list[:budget]:
+            s0 = self._state_dict(snapshot_fn())
+            step_fn(act)
+            s1 = self._state_dict(snapshot_fn())
+            probes_used += 1
+            delta = self._compute_delta(s0, s1)
+            if not delta:
+                kind = "noop"
+            elif all(op[0] == "delta" for _, op in delta):
+                kind = "numeric_bijection"
+            else:
+                kind = "state_transition"
+            laws[act] = {
+                "kind": kind,
+                "delta": [(k, list(v)) for k, v in delta],
+                "changed_keys": [k for k, _ in delta],
+            }
+        invariants = {
+            k for k in self._state_dict(snapshot_fn()).keys()
+            if all(k not in l["changed_keys"] for l in laws.values())
+        }
+        return {
+            "schema": "COSMOLANG_ACTIVE_DYNAMICS_V1",
+            "probes_used": probes_used,
+            "actions_probed": list(laws.keys()),
+            "laws": laws,
+            "invariants": sorted(invariants),
+            "weights": 0,
+        }
+
+
 # ---------------------------------------------------------------------------
 # 7. The Unified Perfect-Algorithm Computer-Use Agent
 # ---------------------------------------------------------------------------
@@ -1636,11 +1799,28 @@ class UniversalComputerAgent:
     """Scan -> Retrieve -> Instant Knowledge + Active Falsification -> Differential Tomography ->
     Algebraic Petri-Net Composition -> Plan (Mental Model) -> Act -> Verify -> Generalize."""
 
-    def __init__(self, law_store_path: str | pathlib.Path | None = None) -> None:
+    def __init__(self, law_store_path: str | pathlib.Path | None = None, *, skill_dir: str | pathlib.Path | None = None) -> None:
         self.store = ExternalCausalLawStore(law_store_path)
         self._law_store_path = pathlib.Path(law_store_path) if law_store_path is not None else None
         self.grounding_router = MixtureOfGroundingRouter()
         self.darwinian_memory = DarwinianUIProcedureMemory()
+        self.skill_packages = EvoSkillPackageStore(skill_dir)
+        self.dynamics_prober = ActiveDynamicsProber()
+
+    def probe_world_dynamics(
+        self,
+        *,
+        snapshot_fn: Any,
+        step_fn: Any,
+        actions: Sequence[str],
+        max_probes: int | None = None,
+    ) -> dict[str, Any]:
+        return self.dynamics_prober.probe_dynamics(
+            snapshot_fn=snapshot_fn,
+            step_fn=step_fn,
+            actions=actions,
+            max_probes=max_probes,
+        )
 
     def ground_ui_mixture(
         self,
