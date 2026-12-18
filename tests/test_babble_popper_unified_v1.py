@@ -155,3 +155,243 @@ def test_arc3_reabstract_and_gui_som_and_hle_diagram() -> None:
     assert cli_err["weights"] == 0 and cli_err.get("cli_diagnostic_v2") is not None
 
 
+def test_symbolic_hjepa_multidomain_integration() -> None:
+    from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
+    from canonical.runtime.symbolic_hjepa_v1 import (
+        SymbolicHJEPAPredictor,
+        encode_grid_jepa,
+        jepa_grid_energy,
+        score_code_edit_jepa,
+    )
+    from canonical.runtime.ucb_osv_unified_loop_v1 import OnlineWorldEmulator
+
+    # 1. Causal-JEPA object-relational encoding + topological quasimetric energy
+    g_ring = [
+        [0, 0, 0, 0, 0],
+        [0, 3, 3, 3, 0],
+        [0, 3, 0, 3, 0],
+        [0, 3, 3, 3, 0],
+        [0, 0, 0, 0, 0],
+    ]
+    g_ring_shifted = [
+        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [3, 3, 3, 0, 0],
+        [3, 0, 3, 0, 0],
+        [3, 3, 3, 0, 0],
+    ]
+    g_broken = [
+        [0, 0, 0, 0, 0],
+        [0, 3, 0, 3, 0],
+        [0, 0, 0, 0, 0],
+        [0, 3, 0, 3, 0],
+        [0, 0, 0, 0, 0],
+    ]
+    z_ring = encode_grid_jepa(g_ring)
+    assert z_ring["l1_slow"][0] == 1 and z_ring["l1_slow"][1] == (1,)
+    assert jepa_grid_energy(g_ring, g_ring_shifted) == 0
+    assert jepa_grid_energy(g_ring, g_broken) > 10
+
+    # 2. IDM anti-collapse split + OnlineWorldEmulator H-JEPA rollout
+    pred = SymbolicHJEPAPredictor()
+    r_a = pred.observe_transition(
+        [[0, 2, 0], [0, 0, 0], [0, 0, 0]],
+        "down",
+        [[0, 0, 0], [0, 2, 0], [0, 0, 0]],
+        avatar_color=2,
+    )
+    r_b = pred.observe_transition(
+        [[0, 2, 0], [0, 0, 0], [0, 0, 0]],
+        "down",
+        [[0, 2, 0], [0, 0, 0], [0, 0, 0]],
+        avatar_color=2,
+    )
+    assert r_a["idm_collapse_detected"] is False
+    assert r_b["idm_collapse_detected"] is True and r_b["latent_splits"] == 1
+    probes = pred.rank_epistemic_probes([[0, 2, 0], [0, 0, 0], [0, 0, 0]], ("up", "down", "left"))
+    assert probes[0][0] in ("left", "up")
+
+    emu = OnlineWorldEmulator()
+    obs0 = [[0, 0, 0, 0], [2, 0, 0, 5], [0, 0, 0, 0]]
+    obs1 = [[0, 0, 0, 0], [0, 2, 0, 5], [0, 0, 0, 0]]
+    obs2 = [[0, 0, 0, 0], [2, 0, 0, 5], [0, 0, 0, 0]]
+    o_res = emu.observe(obs0, "right", obs1)
+    assert o_res["hjepa_dz"] == (0, 1, 0)
+    emu.observe(obs1, "left", obs2)
+    plan = emu.plan_rollout(obs0, target_color=5, max_depth=8)
+    assert plan["planned"] is True and plan["hjepa_guided"] is True and plan["steps"] == 3
+
+    # 3. UI-JEPA zero-delta no-op suppression across OSWorld turns
+    ctrl = HybridComputerUseController()
+    ui_obs = {
+        "instruction": "Click Cancel",
+        "accessibility_tree": '<desktop><button name="Cancel" x="50" y="50"/></desktop>',
+        "screenshot_text": "[Cancel] [Help]",
+    }
+    d1 = ctrl.decide_hybrid(ui_obs)
+    assert d1["actions"][0]["type"] == "CLICK"
+    d2 = ctrl.decide_hybrid(ui_obs)
+    assert d2["ui_jepa"]["noop_stagnation"] is True
+    assert d2["ui_jepa"]["suppressed_count"] >= 1
+    assert d2["actions"][0] != d1["actions"][0] or d2["channel"] != d1["channel"]
+
+    # 4. Code-JEPA scoring + unified inventory registration
+    src_bug = "def get_item(xs, i):\n    return xs[i]\n"
+    src_guard = "def get_item(xs, i):\n    if i < 0 or i >= len(xs):\n        return None\n    return xs[i]\n"
+    src_bloated = "def get_item(xs, i):\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    e = 5\n    f = 6\n    g = 7\n    return xs[i]\n"
+    assert score_code_edit_jepa(src_bug, src_guard, traceback_text="IndexError", def_use_lines=[2]) > score_code_edit_jepa(src_bug, src_bloated, traceback_text="IndexError", def_use_lines=[2])
+
+    inv = UnifiedComputedBasisClosedLoop().unified_organ_inventory()
+    assert inv["organs"]["symbolic_hjepa"] is True
+
+
+def test_prolong_deadsig_hierarchical_estitch_and_85_organs() -> None:
+    import ast
+    from pathlib import Path
+    from canonical.runtime.nary_estitch_v1 import compress_terms_hierarchical, python_ast_to_nary_term
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 85
+    for key in (
+        "reverse_tomography",
+        "causal_cegis",
+        "verified_skill_crystallizer",
+        "causal_trace_compiler",
+        "epistemic_spec_synth",
+        "causal_twin_solvers",
+    ):
+        assert inv["organs"][key] is True
+
+    # PRO-LONG trace query + deadsig pruning + goal-free BFS frontier plan
+    g0 = [[0, 0, 0], [0, 2, 0], [0, 0, 0]]
+    g1 = [[0, 2, 0], [0, 0, 0], [0, 0, 0]]
+    r3 = loop.run_unified_task(
+        "arc3",
+        {
+            "world_id": "prolong_w",
+            "transitions": [(g0, "up", g1), (g1, "up", g1)],
+            "grid": g1,
+            "candidate_actions": ("up", "down", "left", "right"),
+        },
+    )
+    assert r3["prolong_trace_len"] == 2
+    assert r3["dead_signatures"] == 1
+    assert r3["frontier_plan"]["planned"] is True
+    assert r3["frontier_plan"]["actions"][0] != "up"
+    emu = loop._emulators["prolong_w"]
+    assert len(emu.query_trace_history(min_diff=1)) == 1
+
+    # Hierarchical multi-round NaryEStitch compression + lossless verification
+    terms = []
+    for fp in ("canonical/runtime/symbolic_hjepa_v1.py", "canonical/runtime/babble_popper_kernel_v1.py"):
+        for nd in ast.parse(Path(fp).read_text()).body:
+            if isinstance(nd, ast.FunctionDef):
+                terms.append(python_ast_to_nary_term(nd, cons_seq=True))
+    hres = compress_terms_hierarchical(terms, rounds=4, max_macros=32)
+    assert hres.lossless_verified is True
+    assert hres.node_compression_ratio > 1.75
+    assert hres.depth_collapse_k >= 1.75
+
+
+def test_97_organs_front_doors_bisimulation_and_d4_color_mitm() -> None:
+    import os
+    import tempfile
+    from pathlib import Path
+    from canonical.runtime.arc_oe_compositional_synthesizer_v1 import synthesize_arc_oe_program
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 97
+    for key in (
+        "universal_epistemic_kernel",
+        "epistemic_doc_compiler",
+        "canonical_memory_crystallizer",
+        "semantic_generalization",
+        "instant_one_shot",
+        "transfer_learning",
+        "environment_learning",
+        "jit_boundary_falsifier",
+        "active_world_model",
+        "active_mealy_learner",
+        "swe_observational_synth",
+        "differential_witness",
+    ):
+        assert inv["organs"][key] is True
+
+    # 1. Unified front-door schemas across ARC tuples, SWE files+test_cmd, OSWorld a11y+goal, and NL
+    arc_r = loop.run_unified_task(
+        "arc",
+        {
+            "train": [([[1, 0], [0, 0]], [[0, 1], [0, 0]]), ([[0, 2], [0, 0]], [[2, 0], [0, 0]])],
+            "test": [[[3, 0], [0, 0]]],
+        },
+    )
+    assert arc_r["solved_train"] is True and arc_r["predictions"] == [[[0, 3], [0, 0]]]
+
+    swe_r = loop.run_unified_task(
+        "swe",
+        {
+            "files": {"a.py": "def add(x, y): return x - y\n"},
+            "test_cmd": "python3 -c 'from a import add; assert add(2, 3) == 5'",
+        },
+    )
+    assert swe_r["status"] == "REPAIRED" and "x + y" in swe_r["patched_repo_files"]["a.py"]
+
+    osw_r = loop.run_unified_task(
+        "osworld",
+        {
+            "goal": "Click the Submit button",
+            "a11y": [{"role": "button", "name": "Submit", "x": 100, "y": 200}],
+        },
+    )
+    assert osw_r["actions"][0]["type"] == "CLICK" and osw_r["actions"][0]["x"] == 100 and osw_r["actions"][0]["y"] == 200
+
+    nl_r = loop.run_unified_task("nl", {"prompt": "If A implies B and A holds, does B hold?"})
+    assert nl_r["weights"] == 0 and nl_r.get("fol_deduction") is True
+
+    # 2. Equivariant D4 + Color-Permuted MITM in ARC OE
+    pairs_d4c = [
+        (((1, 0, 0), (1, 1, 0), (0, 0, 0)), ((0, 2, 2), (0, 0, 2), (0, 0, 0))),
+        (((3, 0, 0), (3, 3, 0), (0, 0, 0)), ((0, 4, 4), (0, 0, 4), (0, 0, 0))),
+    ]
+    oe_res = synthesize_arc_oe_program(pairs_d4c, budget_ms=150.0)
+    assert oe_res is not None
+    _, oe_fn, _ = oe_res
+    assert oe_fn(((1, 0, 0), (1, 1, 0), (0, 0, 0))) == ((0, 2, 2), (0, 0, 2), (0, 0, 0))
+
+    # 3. Alpha-invariant graph bisimulation transfer across renamed states
+    from canonical.runtime import transfer_learning_v1 as tl
+    from transfer_learning_new_environment_probe_20261101 import Toggles
+
+    class _TagEnv:
+        def __init__(self, inner, tag):
+            self._inner, self._tag = inner, tag
+        def reset(self):
+            self._inner.reset()
+        def act(self, a):
+            return self._inner.act(a)
+        def state(self):
+            return f"{self._tag}:{self._inner.state()!r}"
+
+    with tempfile.TemporaryDirectory() as td:
+        old_ep = os.environ.get("BRAIN_TRANSFER_LEARNING_STATE")
+        os.environ["BRAIN_TRANSFER_LEARNING_STATE"] = str(Path(td) / "ep.json")
+        try:
+            tl.drive(_TagEnv(Toggles(3, [False, False, False]), "S"), ["sw_0", "sw_1", "sw_2"],
+                     is_goal=lambda s: s == "S:(True, True, True)", goal_key="alpha:tog3",
+                     budget=100, max_depth=8, use_transfer=False)
+            warm = tl.drive(_TagEnv(Toggles(3, [True, False, False]), "T"), ["sw_0", "sw_1", "sw_2"],
+                            is_goal=lambda s: s == "T:(True, True, True)", goal_key="alpha:tog3",
+                            budget=100, max_depth=8, use_transfer=True)
+            assert warm["pass"] is True and warm["trials_spent"] == 1
+        finally:
+            if old_ep is None:
+                os.environ.pop("BRAIN_TRANSFER_LEARNING_STATE", None)
+            else:
+                os.environ["BRAIN_TRANSFER_LEARNING_STATE"] = old_ep
+
+
+
+
+

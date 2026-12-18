@@ -142,13 +142,13 @@ def decode_png_to_rgb(
 
 
 def parse_a11y_nodes(a11y_tree: Any) -> list[dict[str, Any]]:
-    """Parse XML or JSON OSWorld accessibility tree into clickable node dicts with centers."""
+    """Parse XML, JSON dict, or list-of-dicts OSWorld accessibility tree into clickable node dicts."""
     nodes: list[dict[str, Any]] = []
     if not a11y_tree:
         return nodes
-    if isinstance(a11y_tree, Mapping):
-        raw_list = list(a11y_tree.get("nodes") or [])
-        if not raw_list and any(k in a11y_tree for k in ("name", "text", "bbox")):
+    if isinstance(a11y_tree, (list, tuple, Mapping)):
+        raw_list = list(a11y_tree) if isinstance(a11y_tree, (list, tuple)) else list(a11y_tree.get("nodes") or [])
+        if isinstance(a11y_tree, Mapping) and not raw_list and any(k in a11y_tree for k in ("name", "text", "bbox", "x")):
             raw_list = [a11y_tree]
         for nd in raw_list:
             if not isinstance(nd, Mapping):
@@ -156,16 +156,26 @@ def parse_a11y_nodes(a11y_tree: Any) -> list[dict[str, Any]]:
             bbox = nd.get("bbox")
             if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
                 x0, y0, x1, y1 = (int(v) for v in bbox)
-                nodes.append(
-                    {
-                        "name": str(nd.get("name") or ""),
-                        "role": str(nd.get("role") or ""),
-                        "text": str(nd.get("text") or ""),
-                        "bbox": (x0, y0, x1, y1),
-                        "cx": (x0 + x1) // 2,
-                        "cy": (y0 + y1) // 2,
-                    }
-                )
+                cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+            elif all(k in nd for k in ("x", "y", "w", "h")):
+                x0, y0, w, h = int(nd["x"]), int(nd["y"]), int(nd["w"]), int(nd["h"])
+                x1, y1 = x0 + max(1, w), y0 + max(1, h)
+                cx, cy = x0 + max(0, w) // 2, y0 + max(0, h) // 2
+            elif "x" in nd and "y" in nd:
+                cx, cy = int(nd["x"]), int(nd["y"])
+                x0, y0, x1, y1 = cx - 10, cy - 10, cx + 10, cy + 10
+            else:
+                continue
+            nodes.append(
+                {
+                    "name": str(nd.get("name") or ""),
+                    "role": str(nd.get("role") or ""),
+                    "text": str(nd.get("text") or ""),
+                    "bbox": (x0, y0, x1, y1),
+                    "cx": cx,
+                    "cy": cy,
+                }
+            )
         return nodes
 
     if isinstance(a11y_tree, str) and "<" in a11y_tree:
@@ -658,6 +668,9 @@ class HybridComputerUseController:
     def __init__(self, *, law_store_path: Any = None) -> None:
         self.visual_policy = ZeroModelOSWorldPolicy(law_store_path=law_store_path)
         self._petri = None
+        self._prev_obs: Optional[Mapping[str, Any]] = None
+        self._last_action: Optional[Dict[str, Any]] = None
+        self._suppressed_ui_actions: set[str] = set()
         try:
             from canonical.runtime.futamura_leapfrog_kernel_v1 import HybridComputerUsePetriSupervisor
 
@@ -670,10 +683,35 @@ class HybridComputerUseController:
         return hashlib.sha256((a11y_xml or "").encode("utf-8", errors="replace")).hexdigest()[:16]
 
     def decide_hybrid(self, obs: Mapping[str, Any]) -> dict[str, Any]:
-        instruction = str(obs.get("instruction") or "").strip()
-        a11y_xml = str(obs.get("accessibility_tree") or "")
+        instruction = str(obs.get("instruction") or obs.get("goal") or "").strip()
+        raw_a11y = obs.get("accessibility_tree")
+        if raw_a11y is None:
+            raw_a11y = obs.get("a11y_tree")
+        if raw_a11y is None:
+            raw_a11y = obs.get("a11y")
+        if isinstance(raw_a11y, str):
+            a11y_xml = raw_a11y
+        elif raw_a11y is not None:
+            a11y_xml = json.dumps(raw_a11y, sort_keys=True, default=str)
+        else:
+            a11y_xml = ""
         expected_digest = str(obs.get("expected_a11y_digest") or "")
         cur_digest = self._a11y_digest(a11y_xml)
+        ui_jepa: Dict[str, Any] = {"noop_stagnation": False, "suppressed_count": len(self._suppressed_ui_actions), "weights": 0}
+        try:
+            from canonical.runtime.symbolic_hjepa_v1 import score_ui_transition_jepa
+
+            ui_jepa = score_ui_transition_jepa(self._prev_obs, obs, self._last_action, self._suppressed_ui_actions)
+        except Exception:
+            pass
+
+        def _finalize(res: dict[str, Any]) -> dict[str, Any]:
+            acts = res.get("actions") or []
+            if acts and isinstance(acts[0], dict):
+                self._last_action = dict(acts[0])
+            self._prev_obs = dict(obs)
+            res.setdefault("ui_jepa", ui_jepa)
+            return res
 
         # Pre-input staleness guard: if caller supplied expected_a11y_digest and UI shifted, abort batch!
         if expected_digest and expected_digest != cur_digest:
@@ -738,11 +776,11 @@ class HybridComputerUseController:
                 pass
 
         # Channel 2: Batched Semantic AX-Diff (fill + submit in 1 turn with guard)
-        if a11y_xml:
+        if raw_a11y:
             from canonical.runtime.osworld_v21_generic_policy_v1 import parse_a11y
 
             norm_elems: list[dict[str, Any]] = []
-            for nd in parse_a11y_nodes(a11y_xml):
+            for nd in parse_a11y_nodes(raw_a11y):
                 role_s = str(nd.get("role") or "").lower()
                 norm_elems.append({
                     "label": f"{nd.get('name', '')} {nd.get('text', '')}".strip(),
@@ -750,8 +788,8 @@ class HybridComputerUseController:
                     "cy": int(nd.get("cy", 0)),
                     "editable": any(s in role_s for s in ("text", "entry", "edit", "input")),
                 })
-            if not norm_elems:
-                for ue in parse_a11y(a11y_xml):
+            if not norm_elems and isinstance(raw_a11y, str):
+                for ue in parse_a11y(raw_a11y):
                     norm_elems.append({
                         "label": str(ue.label or "").strip(),
                         "cx": int(ue.x),
@@ -784,6 +822,17 @@ class HybridComputerUseController:
                 )
                 if bhit is not None:
                     batched.append({"type": "CLICK", "x": bhit["cx"], "y": bhit["cy"], "guard_a11y_digest": cur_digest})
+            if not batched and norm_elems and instruction:
+                low_inst = instruction.lower()
+                scored_ax = [
+                    (len(e["label"]), e)
+                    for e in norm_elems
+                    if e["label"] and e["label"].lower() in low_inst
+                ]
+                if scored_ax:
+                    scored_ax.sort(key=lambda item: item[0], reverse=True)
+                    top_e = scored_ax[0][1]
+                    batched.append({"type": "CLICK", "x": top_e["cx"], "y": top_e["cy"], "guard_a11y_digest": cur_digest})
             if batched:
                 return {
                     "channel": "BATCHED_AX_DIFF",
@@ -956,14 +1005,17 @@ class HybridComputerUseController:
                     pos_idx = shot_txt.find(f"[{btxt}]")
                     cx_est = 40 + (pos_idx % 80) * 10
                     cy_est = 40 + shot_txt[:pos_idx].count("\n") * 28
-                    return {
-                        "channel": "SCREENSHOT_TEXT_AFFORDANCE",
-                        "stale": False,
-                        "petri_guarded": self._petri is not None,
-                        "a11y_digest": cur_digest,
-                        "actions": [{"type": "CLICK", "x": cx_est, "y": cy_est, "label": bclean}],
-                        "weights": 0,
-                    }
+                    act_st = {"type": "CLICK", "x": cx_est, "y": cy_est, "label": bclean}
+                    sig_st = repr(sorted((str(k), repr(v)) for k, v in act_st.items()))
+                    if sig_st not in self._suppressed_ui_actions:
+                        return _finalize({
+                            "channel": "SCREENSHOT_TEXT_AFFORDANCE",
+                            "stale": False,
+                            "petri_guarded": self._petri is not None,
+                            "a11y_digest": cur_digest,
+                            "actions": [act_st],
+                            "weights": 0,
+                        })
 
         # Channel 2b: FoveaFocus + `ground_ui_action_v2` over A11y nodes before pixel fallback
         if a11y_xml:
@@ -976,26 +1028,27 @@ class HybridComputerUseController:
                     g2 = ground_ui_action_v2(instruction, cropped)
                     if isinstance(g2, Mapping) and g2.get("action"):
                         act2 = dict(g2["action"])
-                        if "x" in act2 and "y" in act2:
-                            return {
+                        sig2 = repr(sorted((str(k), repr(v)) for k, v in act2.items()))
+                        if "x" in act2 and "y" in act2 and sig2 not in self._suppressed_ui_actions:
+                            return _finalize({
                                 "channel": "FOVEAFOCUS_GROUND_V2",
                                 "stale": False,
                                 "petri_guarded": self._petri is not None,
                                 "a11y_digest": cur_digest,
                                 "actions": [act2],
                                 "weights": 0,
-                            }
+                            })
             except Exception:
                 pass
 
         # Channel 3: Pure-Canvas Visual / OCR / Sobel Icon / A11y Fallback (always used when AX tree is thin <8)
         vis = dict(self.visual_policy(obs))
-        return {
+        return _finalize({
             **vis,
             "channel": f"VISUAL_FALLBACK:{(vis.get('_policy_receipt') or {}).get('source', 'UNKNOWN')}",
             "stale": False,
             "petri_guarded": self._petri is not None,
             "a11y_digest": cur_digest,
             "weights": 0,
-        }
+        })
 

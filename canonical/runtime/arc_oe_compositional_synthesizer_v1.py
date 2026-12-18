@@ -2031,6 +2031,34 @@ def synthesize_arc_oe_program(
                     out[r][c] = bg
         return tuple(tuple(row) for row in out)
 
+    def _outline_fg(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        out = [[bg] * w for _ in range(h)]
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] != bg:
+                    continue
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < h and 0 <= nc < w and g[nr][nc] != bg:
+                        out[r][c] = g[nr][nc]
+                        break
+        return tuple(tuple(row) for row in out)
+
+    def _fill_bbox_fg(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        out = [list(row) for row in g]
+        for o in _extract_components(g, bg=bg, diag=False, same_color=True):
+            r0, c0, r1, c1 = o["bbox"]
+            col = o["color"]
+            for rr in range(r0, r1 + 1):
+                for cc in range(c0, c1 + 1):
+                    if out[rr][cc] == bg:
+                        out[rr][cc] = col
+        return tuple(tuple(row) for row in out)
+
     base_ops: Dict[str, GridOp] = {
         "crop_nonbg": _crop_nonbg,
         "drop_bg_rows": _drop_bg_rows,
@@ -2039,6 +2067,8 @@ def synthesize_arc_oe_program(
         "dedup_cols": _dedup_cols,
         "fill_holes": _fill_enclosed_holes,
         "hollow": _hollow_interior,
+        "outline_fg": _outline_fg,
+        "fill_bbox_fg": _fill_bbox_fg,
         "keep_largest": lambda g: _keep_obj_by(g, "largest"),
         "keep_smallest": lambda g: _keep_obj_by(g, "smallest"),
         "keep_most_holes": lambda g: _keep_obj_by(g, "most_holes"),
@@ -2113,7 +2143,7 @@ def synthesize_arc_oe_program(
                         return cur
                     _register_wake_sleep_chain(full_name, full_chain)
                     return f"OE_D{depth}({full_name})", _composed, None
-                # Meet-in-the-middle check against inverse D4 target pre-images
+                # Meet-in-the-middle check against inverse D4 target pre-images (exact + color-permuted)
                 for b_name, b_fn, b_pre in inv_targets:
                     if nxt_gs == b_pre:
                         def _composed_mitm(g: Grid, _fns=list(full_chain) + [b_fn]) -> Grid:
@@ -2123,6 +2153,15 @@ def synthesize_arc_oe_program(
                             return cur
                         _register_wake_sleep_chain(f"{full_name} >> {b_name}", list(full_chain) + [b_fn])
                         return f"OE_MITM_D{depth + 1}({full_name} >> {b_name})", _composed_mitm, None
+                    cmap_b = _induce_color_bijection(nxt_gs, b_pre)
+                    if cmap_b is not None:
+                        def _composed_mitm_c(g: Grid, _fns=list(full_chain), _bf=b_fn, _cm=dict(cmap_b)) -> Grid:
+                            cur = g
+                            for f in _fns:
+                                cur = f(cur)
+                            return _bf(_apply_cmap(cur, _cm))
+                        _register_wake_sleep_chain(f"{full_name} >> {b_name}", list(full_chain) + [b_fn])
+                        return f"OE_MITM_D{depth + 1}({full_name} >> {b_name})+CMAP", _composed_mitm_c, cmap_b
                 cmap = _induce_color_bijection(nxt_gs, targets)
                 if cmap is not None:
                     def _composed_c(g: Grid, _fns=list(full_chain), _cm=dict(cmap)) -> Grid:
@@ -2137,13 +2176,38 @@ def synthesize_arc_oe_program(
         if not nxt_beam:
             break
         nxt_beam.sort(key=lambda item: (item[0], len(item[2]), item[1]))
-        beam = nxt_beam[:12]
+        # Pareto H-JEPA / Causal-JEPA diversity: preserve top-8 pixel-Hamming + add top-4 topological JEPA winners
+        try:
+            from canonical.runtime.symbolic_hjepa_v1 import jepa_grid_energy
 
-    # 3. `vc-refine` Near-Miss Residual Snapping & Backward SP Panel-Boolean Meet-in-the-Middle
+            kept = list(nxt_beam[:8])
+            kept_names = {item[1] for item in kept}
+            jepa_pool = sorted(
+                nxt_beam[8:36],
+                key=lambda item: (
+                    item[0][0],
+                    sum(jepa_grid_energy(p, t) for p, t in zip(item[3], targets)),
+                    item[0][1],
+                    len(item[2]),
+                    item[1],
+                ),
+            )
+            for item in jepa_pool:
+                if len(kept) >= 12:
+                    break
+                if item[1] not in kept_names:
+                    kept.append(item)
+                    kept_names.add(item[1])
+            beam = kept
+        except Exception:
+            beam = nxt_beam[:12]
+
+    # 3. `vc-refine` Near-Miss Residual Snapping, Backward SP Panel-Boolean MITM & Object-Docking Composition
     if time.perf_counter() <= deadline and beam:
         try:
             from canonical.runtime._zw_arc_relational_v1 import (
                 induce_cell_tree_local_rules,
+                induce_object_docking_and_ray_bounce,
                 induce_panel_boolean_overlay,
             )
 
@@ -2161,6 +2225,17 @@ def synthesize_arc_oe_program(
 
                         _register_wake_sleep_chain(f"{nm_chain} >> vc_refine", list(fn_chain) + [refine_fn])
                         return f"OE_VCREFINE({nm_chain})", _refined, None
+                    dock_res = induce_object_docking_and_ray_bounce(list(zip(cur_gs, targets)))
+                    if dock_res is not None:
+                        d_nm, d_fn = dock_res
+                        def _docked(g: Grid, _fns=list(fn_chain), _df=d_fn) -> Grid:
+                            cur = g
+                            for f in _fns:
+                                cur = f(cur)
+                            return _df(cur)
+
+                        _register_wake_sleep_chain(f"{nm_chain} >> {d_nm}", list(fn_chain) + [d_fn])
+                        return f"OE_DOCK({nm_chain} >> {d_nm})", _docked, None
                 elif all(len(tg) <= len(cg) and len(tg[0]) <= len(cg[0]) and (len(tg) < len(cg) or len(tg[0]) < len(cg[0])) for cg, tg in zip(cur_gs, targets)):
                     sp_panel = induce_panel_boolean_overlay(list(zip(cur_gs, targets)))
                     if sp_panel is not None:

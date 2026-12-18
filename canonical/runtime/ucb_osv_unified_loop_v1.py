@@ -118,6 +118,9 @@ class OnlineWorldEmulator:
         self.observations: int = 0
         self.trace_history: List[Tuple[str, int]] = []
         self.stored_transitions: List[Tuple[List[List[int]], str, List[List[int]]]] = []
+        self.state_graph: Dict[str, Dict[str, str]] = {}
+        self.dead_signatures: set[Tuple[str, str]] = set()
+        self.prolong_records: List[Dict[str, Any]] = []
         self._opine = None
         try:
             from canonical.runtime.arc_gestalt_estitch_organ_v1 import OPINEWorldRuleSynthesizer
@@ -125,6 +128,63 @@ class OnlineWorldEmulator:
             self._opine = OPINEWorldRuleSynthesizer()
         except Exception:
             pass
+        self._hjepa = None
+        try:
+            from canonical.runtime.symbolic_hjepa_v1 import SymbolicHJEPAPredictor
+
+            self._hjepa = SymbolicHJEPAPredictor()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _frame_sig(grid: Sequence[Sequence[int]]) -> str:
+        """3px border-masked canonical inner hash for HUD-invariant state matching (exact for <10x10)."""
+        if not grid or not grid[0]:
+            return "empty"
+        h, w = len(grid), len(grid[0])
+        if h >= 10 and w >= 10:
+            sub = tuple(tuple(int(grid[r][c]) for c in range(3, w - 3)) for r in range(3, h - 3))
+        else:
+            sub = tuple(tuple(int(v) for v in row) for row in grid)
+        return hashlib.sha256(repr(sub).encode("utf-8")).hexdigest()[:16]
+
+    def query_trace_history(self, *, action: Optional[str] = None, min_diff: int = 0) -> List[Dict[str, Any]]:
+        """PRO-LONG-style searchable lossless episode trace."""
+        return [
+            rec
+            for rec in self.prolong_records
+            if (action is None or rec["action"] == str(action)) and rec["diff_count"] >= min_diff
+        ]
+
+    def plan_frontier_explore(
+        self,
+        grid: Sequence[Sequence[int]],
+        candidate_actions: Sequence[str] = ("up", "down", "left", "right"),
+    ) -> Dict[str, Any]:
+        """Goal-free BFS frontier exploration over learned state_graph (skips deadsig inert actions)."""
+        from collections import deque
+
+        cur_sig = self._frame_sig(grid)
+        actions = [str(a) for a in candidate_actions]
+        q = deque([(cur_sig, [])])
+        seen: set[str] = {cur_sig}
+        while q:
+            sig, path = q.popleft()
+            tried = self.state_graph.get(sig, {})
+            for act in actions:
+                if act not in tried and (sig, act) not in self.dead_signatures:
+                    return {
+                        "planned": True,
+                        "actions": path + [act],
+                        "frontier_state": sig,
+                        "steps": len(path) + 1,
+                        "weights": 0,
+                    }
+            for act, nxt_sig in tried.items():
+                if nxt_sig not in seen:
+                    seen.add(nxt_sig)
+                    q.append((nxt_sig, path + [act]))
+        return {"planned": False, "actions": [], "states_seen": len(seen), "weights": 0}
 
     def reabstract_traces(self) -> Dict[str, Any]:
         """otchri-style in-RAM trace re-abstraction without re-querying slow environments."""
@@ -141,26 +201,48 @@ class OnlineWorldEmulator:
         self.observations = 0
         self.trace_history.clear()
         self.stored_transitions.clear()
+        self.state_graph.clear()
+        self.dead_signatures.clear()
+        self.prolong_records.clear()
+        if self._hjepa is not None:
+            from canonical.runtime.symbolic_hjepa_v1 import SymbolicHJEPAPredictor
+
+            self._hjepa = SymbolicHJEPAPredictor()
         for g0, act, g1 in saved:
             self.observe(g0, act, g1)
         return {"reabstracted": len(saved), "contradictions": self.contradictions, "action_deltas": len(self.action_deltas), "weights": 0}
 
     def suggest_active_probe(self, grid: Sequence[Sequence[int]], candidate_actions: Sequence[str] = ("up", "down", "left", "right")) -> Dict[str, Any]:
-        """CosmoLang/OPINE-style active probing: choose the action minimizing ontology error."""
-        unexplored = [str(a) for a in candidate_actions if str(a) not in self.action_deltas]
+        """CosmoLang/OPINE + H-JEPA + deadsig active probing: minimize ontology & latent prediction error."""
+        cur_sig = self._frame_sig(grid)
+        live_cands = [str(a) for a in candidate_actions if (cur_sig, str(a)) not in self.dead_signatures] or [str(a) for a in candidate_actions]
+        unexplored = [a for a in live_cands if a not in self.action_deltas]
         if unexplored:
+            if self._hjepa is not None:
+                ranked = self._hjepa.rank_epistemic_probes(grid, unexplored)
+                if ranked:
+                    return {"action": ranked[0][0], "reason": "hjepa_epistemic_undiscovered_bijection", "ontology_error_eta": 1.0, "weights": 0}
             return {"action": unexplored[0], "reason": "undiscovered_action_bijection", "ontology_error_eta": 1.0, "weights": 0}
         if self.avatar_color is not None:
             h, w = len(grid), len(grid[0]) if grid else 0
             av = next(((r, c) for r in range(h) for c in range(w) if int(grid[r][c]) == self.avatar_color), None)
             if av is not None:
                 for act, (dr, dc) in self.action_deltas.items():
+                    if (cur_sig, act) in self.dead_signatures:
+                        continue
                     nr, nc = av[0] + dr, av[1] + dc
                     if 0 <= nr < h and 0 <= nc < w:
                         col = int(grid[nr][nc])
                         if col != self.bg_color and col not in self.solid_colors and col not in self.passable_colors and col not in self.pushable_colors:
                             return {"action": act, "reason": f"probe_unknown_color:{col}", "ontology_error_eta": 0.5, "weights": 0}
-        return {"action": str(candidate_actions[0]) if candidate_actions else "noop", "reason": "ontology_converged", "ontology_error_eta": 0.0, "weights": 0}
+        if self._hjepa is not None and live_cands:
+            ranked_all = self._hjepa.rank_epistemic_probes(grid, live_cands)
+            if ranked_all and ranked_all[0][1] > 0.25:
+                return {"action": ranked_all[0][0], "reason": "hjepa_epistemic_idm_uncertainty", "ontology_error_eta": float(ranked_all[0][1]), "weights": 0}
+        fr = self.plan_frontier_explore(grid, live_cands)
+        if fr.get("planned") and fr.get("actions"):
+            return {"action": fr["actions"][0], "reason": "prolong_frontier_explore", "ontology_error_eta": 0.1, "weights": 0}
+        return {"action": live_cands[0] if live_cands else "noop", "reason": "ontology_converged", "ontology_error_eta": 0.0, "weights": 0}
 
     def rollback_last(self) -> Dict[str, Any]:
         """da-fr-style UNDO rollback + in-RAM trace re-abstraction."""
@@ -206,6 +288,12 @@ class OnlineWorldEmulator:
             if pred != [list(map(int, r)) for r in grid_after]:
                 contradiction = True
                 self.contradictions += 1
+                self.prolong_records.append({
+                    "kind": "opine_hypothesis_revision",
+                    "action": act,
+                    "diffs": len(diffs),
+                    "contradictions": self.contradictions,
+                })
 
         if len(diffs) == 2:
             # Classic 1-cell move: pick the cell where a non-bg/minority color vacated (`b0` is bg, `a0` is avatar)
@@ -309,6 +397,33 @@ class OnlineWorldEmulator:
                 )
             except Exception:
                 pass
+        hjepa_res: Dict[str, Any] = {}
+        if self._hjepa is not None:
+            try:
+                hjepa_res = self._hjepa.observe_transition(
+                    grid_before,
+                    act,
+                    grid_after,
+                    avatar_color=self.avatar_color,
+                    inventory=self.inventory,
+                )
+            except Exception:
+                hjepa_res = {}
+        sig0 = self._frame_sig(grid_before)
+        sig1 = self._frame_sig(grid_after)
+        self.state_graph.setdefault(sig0, {})[act] = sig1
+        if sig0 == sig1 and not diffs:
+            self.dead_signatures.add((sig0, act))
+        self.prolong_records.append(
+            {
+                "step": self.observations,
+                "state_sig": sig0,
+                "action": act,
+                "next_sig": sig1,
+                "diff_count": len(diffs),
+                "hjepa_dz": hjepa_res.get("dz"),
+            }
+        )
         return {
             "observations": self.observations,
             "contradiction_revised": contradiction,
@@ -316,6 +431,10 @@ class OnlineWorldEmulator:
             "action_deltas": dict(self.action_deltas),
             "pushable_colors": sorted(self.pushable_colors),
             "solid_colors": sorted(self.solid_colors),
+            "hjepa_dz": hjepa_res.get("dz"),
+            "hjepa_idm_splits": int(hjepa_res.get("latent_splits", 0) or 0),
+            "prolong_trace_len": len(self.prolong_records),
+            "dead_signatures": len(self.dead_signatures),
             "weights": 0,
         }
 
@@ -367,12 +486,27 @@ class OnlineWorldEmulator:
             return {"planned": False, "actions": [], "reason": "target_absent", "weights": 0}
 
         init_inv = tuple(sorted(self.inventory))
-        q = deque([(start, init_inv, [])])
+        # H-JEPA intrinsic quasimetric A* lookahead: guide search by shortest L1 Manhattan + inventory bonus
+        import heapq
+
+        def _h_energy(g_state: Tuple[Tuple[int, ...], ...], inv_t: Tuple[int, ...]) -> int:
+            av_p = next(((r, c) for r in range(len(g_state)) for c in range(len(g_state[0])) if g_state[r][c] == self.avatar_color), None)
+            if av_p is None:
+                return 999
+            dist = min(abs(av_p[0] - tr) + abs(av_p[1] - tc) for tr, tc in target_cells)
+            # Level-1 subgoal bonus for holding needed unlock keys
+            req = self.gated_unlocks.get(target_color, set())
+            missing_keys = len(req - set(inv_t)) if req else 0
+            return dist + missing_keys * 6
+
+        pq: List[Tuple[int, int, Tuple[Tuple[int, ...], ...], Tuple[int, ...], List[str]]] = [
+            (_h_energy(start, init_inv), 0, start, init_inv, [])
+        ]
         seen: set[Tuple[Tuple[Tuple[int, ...], ...], Tuple[int, ...]]] = {(start, init_inv)}
         actions = sorted(self.action_deltas.keys())
-        while q:
-            cur, cur_inv, path = q.popleft()
-            if len(path) >= max_depth:
+        while pq:
+            _, step_n, cur, cur_inv, path = heapq.heappop(pq)
+            if step_n >= max_depth:
                 continue
             for act in actions:
                 inv_mut = set(cur_inv)
@@ -385,9 +519,9 @@ class OnlineWorldEmulator:
                 npath = path + [act]
                 av_now = next(((r, c) for r in range(len(nxt)) for c in range(len(nxt[0])) if nxt[r][c] == self.avatar_color), None)
                 if av_now in target_cells:
-                    return {"planned": True, "actions": npath, "steps": len(npath), "states_explored": len(seen), "weights": 0}
-                q.append((nxt, ninv, npath))
-        return {"planned": False, "actions": [], "states_explored": len(seen), "weights": 0}
+                    return {"planned": True, "actions": npath, "steps": len(npath), "states_explored": len(seen), "hjepa_guided": True, "weights": 0}
+                heapq.heappush(pq, (len(npath) + _h_energy(nxt, ninv), len(npath), nxt, ninv, npath))
+        return {"planned": False, "actions": [], "states_explored": len(seen), "hjepa_guided": True, "weights": 0}
 
 
 class UnifiedComputedBasisClosedLoop:
@@ -569,6 +703,25 @@ class UnifiedComputedBasisClosedLoop:
             "right_question_experiment": ("canonical.tools.the_right_question_is_an_experiment_v1", "evaluate_claim"),
             "one_shot_closure": ("canonical.runtime.one_shot_reality_closure_v2", "compile_minimum_information_contract"),
             "world_binding": ("canonical.runtime.world_binding_v1", "complete_inputs"),
+            "symbolic_hjepa": ("canonical.runtime.symbolic_hjepa_v1", "SymbolicHJEPAPredictor"),
+            "reverse_tomography": ("canonical.swe_kernel.reverse_tomography_algebra_v1", "backpropagate_ast_repairs"),
+            "causal_cegis": ("canonical.swe_kernel.causal_cegis_inventor_v1", "synthesize_obsegraph_branch_repairs"),
+            "verified_skill_crystallizer": ("canonical.swe_kernel.verified_skill_crystallizer_v1", "anti_unify_code_rule"),
+            "causal_trace_compiler": ("canonical.swe_kernel.causal_trace_to_skill_compiler_v1", "anti_unify_workflow"),
+            "epistemic_spec_synth": ("canonical.runtime.epistemic_spec_synthesizer_v1", "synthesize_and_verify_spec"),
+            "causal_twin_solvers": ("canonical.swe_kernel.causal_twin_solvers_v1", "try_mirror_shape_alignment_twin_solve"),
+            "universal_epistemic_kernel": ("canonical.runtime.universal_epistemic_kernel_v1", "anti_unify_ast_edits"),
+            "epistemic_doc_compiler": ("canonical.runtime.epistemic_doc_compiler_agent_v1", "EpistemicMemoryStore"),
+            "canonical_memory_crystallizer": ("canonical.swe_kernel.canonical_memory_crystallizer_v1", "VerificationFirstMemoryBus"),
+            "semantic_generalization": ("canonical.swe_kernel.semantic_generalization_engine_v1", "GeneralizationEngine"),
+            "instant_one_shot": ("canonical.swe_kernel.instant_one_shot_learning_v1", "InstantOneShotLearning"),
+            "transfer_learning": ("canonical.runtime.transfer_learning_v1", "drive"),
+            "environment_learning": ("canonical.runtime.environment_learning_v1", "drive"),
+            "jit_boundary_falsifier": ("canonical.runtime.jit_knowledge_capability_boundary_falsifier_v1", "compile_boundary_falsification"),
+            "active_world_model": ("canonical.runtime.instant_world_skill_organ_v1", "ActiveProgrammaticWorldModel"),
+            "active_mealy_learner": ("canonical.runtime.unified_instant_kernel_v1", "ActiveMealyWorldLearner"),
+            "swe_observational_synth": ("canonical.runtime.swe_observational_program_synthesizer_v1", "synthesize_python_function_body"),
+            "differential_witness": ("canonical.swe_kernel.differential_witness_inversion_v1", "synthesize_live_differential_witness_repairs_in_ram"),
         }
         import importlib
 
@@ -1465,8 +1618,45 @@ class UnifiedComputedBasisClosedLoop:
                 pass
             return out_cands
 
+        # F. Replay crystallized rules from `verified_skill_crystallizer_v1` + `reverse_tomography_algebra_v1`
+        crystallized_rules = getattr(self, "_crystallized_code_rules", None)
+        if crystallized_rules:
+            try:
+                from canonical.swe_kernel.verified_skill_crystallizer_v1 import iter_crystallized_code_rule_candidates
+
+                for cr_rule in list(crystallized_rules)[-12:]:
+                    for cr_src in iter_crystallized_code_rule_candidates(source, cr_rule)[:4]:
+                        _push(cr_src, f"crystallized_rule:{cr_rule.get('error_class', 'GENERIC')}", 3.76)
+            except Exception:
+                pass
+        if expected_values and env_snapshots:
+            try:
+                from canonical.swe_kernel.reverse_tomography_algebra_v1 import OutputResidual, backpropagate_ast_repairs
+
+                res_rt = OutputResidual(expected=expected_values[0], actual=None, kind="value_mismatch", note=traceback_text[:120])
+                ranked_rt = [{"line": ln, "score": 1.0} for ln in loc_lines[:8]]
+                for rt_src, rt_ln, rt_desc in backpropagate_ast_repairs(source, ranked_rt, res_rt, max_patches=10):
+                    _push(rt_src, f"rev_tomo:{rt_desc}@L{rt_ln}", 3.55)
+            except Exception:
+                pass
+
         for mc_src, mc_desc, mc_sc in _synthesize_for_module(source, test_cases, mod_lines=loc_lines):
             _push(mc_src, mc_desc, mc_sc)
+
+        # Code-JEPA structural AST effect re-ranking before execution
+        try:
+            from canonical.runtime.symbolic_hjepa_v1 import score_code_edit_jepa
+
+            cands = [
+                (
+                    c_src,
+                    c_desc,
+                    c_sc + 0.15 * score_code_edit_jepa(source, c_src, traceback_text=traceback_text, def_use_lines=def_use_lines),
+                )
+                for c_src, c_desc, c_sc in cands
+            ]
+        except Exception:
+            pass
 
         cands.sort(key=lambda x: x[2], reverse=True)
 
@@ -1577,6 +1767,7 @@ class UnifiedComputedBasisClosedLoop:
                 try:
                     from canonical.runtime.nary_estitch_v1 import NaryDag, python_ast_to_nary_term
                     from canonical.runtime.instant_swe_skill_store_v1 import induce_skill_from_verified_fix, new_store
+                    from canonical.swe_kernel.verified_skill_crystallizer_v1 import anti_unify_code_rule
 
                     _dag = NaryDag()
                     _dag.intern(python_ast_to_nary_term(_ast.parse(cand_src)))
@@ -1590,6 +1781,10 @@ class UnifiedComputedBasisClosedLoop:
                         after_source=cand_src,
                         failure_context={"traceback": traceback_text, "repair_mode": desc},
                     )
+                    cr_new = anti_unify_code_rule(source, cand_src, language=lang_norm or "python", error_class=desc.split(":", 1)[0])
+                    if cr_new:
+                        self._crystallized_code_rules = getattr(self, "_crystallized_code_rules", [])
+                        self._crystallized_code_rules.append(cr_new)
                     nary_term_saved = True
                 except Exception:
                     pass
@@ -1914,6 +2109,9 @@ class UnifiedComputedBasisClosedLoop:
         """Single unified front door across ARC, ARC-3, SWE, GUI/HCU, Datalog/CSP, Basis, NL, and Harvested."""
         dom = str(domain or "").strip().lower()
         if dom in ("swe", "repair", "code"):
+            import re as _re_sw
+            import shlex as _shlex_sw
+
             tc_raw = payload.get("test_cases")
             if tc_raw is None:
                 tc_raw = payload.get("test_source") if payload.get("test_source") is not None else (payload.get("tests") if payload.get("tests") is not None else payload.get("test_code"))
@@ -1921,11 +2119,28 @@ class UnifiedComputedBasisClosedLoop:
                 tc_list = [tc_raw] if tc_raw.strip() else []
             else:
                 tc_list = list(tc_raw or ())
+            rf_in = payload.get("repo_files") if payload.get("repo_files") is not None else payload.get("files")
+            test_cmd_s = str(payload.get("test_cmd") or "").strip()
+            if not tc_list and test_cmd_s:
+                try:
+                    toks_cmd = _shlex_sw.split(test_cmd_s)
+                    if "-c" in toks_cmd:
+                        c_idx = toks_cmd.index("-c")
+                        if c_idx + 1 < len(toks_cmd) and toks_cmd[c_idx + 1].strip():
+                            tc_list = [toks_cmd[c_idx + 1]]
+                except Exception:
+                    pass
+                if not tc_list and isinstance(rf_in, Mapping):
+                    for fn_r, body_r in rf_in.items():
+                        if str(fn_r).startswith("test_") or "/test_" in str(fn_r):
+                            tc_list.append(str(body_r))
+                if not tc_list:
+                    tc_list = [f"import subprocess as _sp; _r = _sp.run({test_cmd_s!r}, shell=True); assert _r.returncode == 0"]
             return self.solve_swe_unified_loop(
                 str(payload.get("source") or ""),
                 tc_list,
                 traceback_text=str(payload.get("traceback") or ""),
-                repo_files=payload.get("repo_files"),
+                repo_files=rf_in,
                 env_snapshots=payload.get("env_snapshots"),
                 expected_values=payload.get("expected_values"),
                 target_lines=payload.get("target_lines"),
@@ -1937,8 +2152,19 @@ class UnifiedComputedBasisClosedLoop:
             from canonical.swe_kernel.arc_fairly_symbolic_v1 import solve_arc_task_c99
             from canonical.runtime.arc_oe_compositional_synthesizer_v1 import synthesize_arc_oe_program, _to_grid, _to_list
 
-            tr = list(payload.get("train") or payload.get("train_pairs") or ())
-            te = list(payload.get("test") or payload.get("test_inputs") or ())
+            raw_tr = list(payload.get("train") or payload.get("train_pairs") or ())
+            raw_te = list(payload.get("test") or payload.get("test_inputs") or ())
+            tr = [
+                {
+                    "input": _to_list(p["input"] if isinstance(p, Mapping) else p[0]),
+                    "output": _to_list(p["output"] if isinstance(p, Mapping) else p[1]),
+                }
+                for p in raw_tr
+            ]
+            te = [
+                {"input": _to_list(t["input"] if isinstance(t, Mapping) else t)}
+                for t in raw_te
+            ]
             c99 = solve_arc_task_c99(tr, te, budget_ms=int(payload.get("budget_ms", 140)))
             if c99.get("solved_train"):
                 return c99
@@ -2015,14 +2241,18 @@ class UnifiedComputedBasisClosedLoop:
             if payload.get("reabstract"):
                 emu.reabstract_traces()
             plan = None
+            frontier_plan = None
+            cand_acts = payload.get("candidate_actions") or ("up", "down", "left", "right")
             if payload.get("grid") is not None and payload.get("target_color") is not None:
                 plan = emu.plan_rollout(payload["grid"], int(payload["target_color"]), max_depth=int(payload.get("max_depth", 32)))
+            elif payload.get("grid") is not None:
+                frontier_plan = emu.plan_frontier_explore(payload["grid"], cand_acts)
             pred = None
             if payload.get("grid") is not None and payload.get("predict_action") is not None:
                 pred = emu.predict(payload["grid"], str(payload["predict_action"]))
             next_probe = None
             if payload.get("grid") is not None:
-                next_probe = emu.suggest_active_probe(payload["grid"], payload.get("candidate_actions") or ("up", "down", "left", "right"))
+                next_probe = emu.suggest_active_probe(payload["grid"], cand_acts)
             return {
                 "world_id": wid,
                 "observations": obs_reports,
@@ -2031,7 +2261,10 @@ class UnifiedComputedBasisClosedLoop:
                 "pushable_colors": sorted(emu.pushable_colors),
                 "solid_colors": sorted(emu.solid_colors),
                 "contradictions": emu.contradictions,
+                "prolong_trace_len": len(emu.prolong_records),
+                "dead_signatures": len(emu.dead_signatures),
                 "plan": plan,
+                "frontier_plan": frontier_plan,
                 "predicted_grid": pred,
                 "next_probe": next_probe,
                 "weights": 0,
@@ -2286,7 +2519,36 @@ class UnifiedComputedBasisClosedLoop:
                     return {**_eval_lattice(prob), "weights": 0}
                 except Exception:
                     pass
-            return self.solve_nl_witness(str(payload.get("prompt") or ""), str(payload.get("response") or ""))
+            w_res = self.solve_nl_witness(str(payload.get("prompt") or ""), str(payload.get("response") or ""))
+            if w_res.get("status") == "BLOCKED" or w_res.get("blocked"):
+                import re as _re_nl
+                prompt_s = str(payload.get("prompt") or "")
+                kb_res = self.run_unified_task(
+                    "knowledge",
+                    {
+                        "query": prompt_s,
+                        "documents": payload.get("documents") or {},
+                        "facts": payload.get("facts") or (),
+                        "top_k": int(payload.get("top_k", 4)),
+                    },
+                )
+                fol_ans = None
+                # General Horn-clause propositional / FOL forward-chaining over NL assertions
+                imp_rules = _re_nl.findall(r"\b([A-Za-z_]\w*)\s+implies\s+([A-Za-z_]\w*)", prompt_s, _re_nl.I)
+                held = set(_re_nl.findall(r"\b([A-Za-z_]\w*)\s+holds\b", prompt_s, _re_nl.I))
+                if imp_rules and held:
+                    changed_fol = True
+                    while changed_fol:
+                        changed_fol = False
+                        for ant, cons in imp_rules:
+                            if ant in held and cons not in held:
+                                held.add(cons)
+                                changed_fol = True
+                    m_ask = _re_nl.search(r"\bdoes\s+([A-Za-z_]\w*)\s+hold\b", prompt_s, _re_nl.I)
+                    if m_ask:
+                        fol_ans = m_ask.group(1) in held
+                return {**kb_res, "fol_deduction": fol_ans, "witness": w_res, "weights": 0}
+            return w_res
         if dom in ("inventory", "status"):
             return self.unified_organ_inventory()
         return {"status": "UNSUPPORTED_DOMAIN", "domain": dom, "weights": 0}
