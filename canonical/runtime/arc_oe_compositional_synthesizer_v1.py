@@ -1990,6 +1990,66 @@ def _induce_arcgraph_relational_anchor_move(train_pairs: Sequence[Tuple[Grid, Gr
     return None
 
 
+def _induce_arcgraph_raycast_or_spawn(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """ARC-AGI-2 topology-changing primitives: directional ray-casting from markers & orthogonal halo spawn."""
+    if not train_pairs or any(_dims(x) != _dims(y) for x, y in train_pairs):
+        return None
+    # 1. Orthogonal or diagonal ray-casting from singleton marker cells (until non-bg obstacle or edge)
+    dir_sets = (
+        ("ray_hv", ((0, 1), (0, -1), (1, 0), (-1, 0))),
+        ("ray_right", ((0, 1),)),
+        ("ray_down", ((1, 0),)),
+        ("ray_diag", ((1, 1), (1, -1), (-1, 1), (-1, -1))),
+    )
+    for d_name, dirs in dir_sets:
+        def _apply_ray(g: Grid, _dirs=dirs) -> Grid:
+            bg = _bg_color(g)
+            h, w = _dims(g)
+            objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+            out = [list(r) for r in g]
+            for obj in objs:
+                if obj["area"] != 1:
+                    continue
+                r0, c0, col = obj["cells"][0]
+                for dr, dc in _dirs:
+                    rr, cc = r0 + dr, c0 + dc
+                    while 0 <= rr < h and 0 <= cc < w and g[rr][cc] == bg:
+                        out[rr][cc] = col
+                        rr += dr
+                        cc += dc
+            return tuple(tuple(r) for r in out)
+
+        if all(_apply_ray(x) == y for x, y in train_pairs):
+            return f"arcgraph_{d_name}", _apply_ray
+
+    # 2. Orthogonal 4-neighbor halo spawn around foreground cells (induced halo color)
+    halo_colors: set[int] = set()
+    for x, y in train_pairs:
+        bg = _bg_color(x)
+        h, w = _dims(x)
+        for r in range(h):
+            for c in range(w):
+                if x[r][c] == bg and y[r][c] != bg:
+                    if any(0 <= r + dr < h and 0 <= c + dc < w and x[r + dr][c + dc] != bg for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))):
+                        halo_colors.add(int(y[r][c]))
+    if len(halo_colors) == 1:
+        hc = next(iter(halo_colors))
+
+        def _apply_halo(g: Grid, _hc: int = hc) -> Grid:
+            bg = _bg_color(g)
+            h, w = _dims(g)
+            out = [list(r) for r in g]
+            for r in range(h):
+                for c in range(w):
+                    if g[r][c] == bg and any(0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] != bg for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))):
+                        out[r][c] = _hc
+            return tuple(tuple(r) for r in out)
+
+        if all(_apply_halo(x) == y for x, y in train_pairs):
+            return f"arcgraph_ortho_halo:{hc}", _apply_halo
+    return None
+
+
 def synthesize_arc_oe_program(
     train_pairs: Sequence[Tuple[Sequence[Sequence[int]], Sequence[Sequence[int]]]],
     *,
@@ -2013,6 +2073,7 @@ def synthesize_arc_oe_program(
         _induce_predicate_object_transform,
         _induce_arcgraph_object_relational,
         _induce_arcgraph_relational_anchor_move,
+        _induce_arcgraph_raycast_or_spawn,
         _induce_cell_tree_rule,
     ):
         if time.perf_counter() > deadline:

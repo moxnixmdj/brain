@@ -2091,6 +2091,7 @@ class EvoLibConsolidator:
         self.domain_episodes: Dict[str, int] = {}
         self.ehg_edges: List[Dict[str, Any]] = []
         self.quarantined_skills: Dict[str, Dict[str, Any]] = {}
+        self.experience_cards: Dict[str, Dict[str, Any]] = {}
 
     @staticmethod
     def anti_unify_ast_pair(src_a: str, src_b: str) -> Optional[str]:
@@ -2231,4 +2232,44 @@ class EvoLibConsolidator:
             r for r in self.top_skills(domain=domain, top_k=top_k * 2, scope=scope)
             if r.get("verified", True)
         ][:top_k]
+
+    def govern_experience_card(
+        self,
+        card_id: str,
+        *,
+        scope: str = "general",
+        root_cause: str,
+        edit_schema: str,
+        validation_cue: str = "",
+        symbols: Sequence[str] = (),
+        verified_fail_to_pass: bool = True,
+    ) -> Dict[str, Any]:
+        """MemGovern (arXiv:2601.06789): standardize raw repair traces into governed Experience Cards."""
+        if not verified_fail_to_pass:
+            return {"card_id": card_id, "admitted": False, "reason": "unverified", "weights": 0}
+        toks = sorted({t.lower() for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]{1,}", f"{root_cause} {edit_schema} {' '.join(str(s) for s in symbols)}")})
+        card = {
+            "card_id": str(card_id),
+            "scope": str(scope or "general"),
+            "root_cause": str(root_cause),
+            "edit_schema": str(edit_schema),
+            "validation_cue": str(validation_cue),
+            "tokens": toks,
+            "verified": True,
+        }
+        self.experience_cards[str(card_id)] = card
+        return {**card, "admitted": True, "total_cards": len(self.experience_cards), "weights": 0}
+
+    def retrieve_experience_cards(self, query: str, *, scope: str = "general", top_k: int = 5) -> List[Dict[str, Any]]:
+        """Logic-driven retrieval of scope-constrained MemGovern Experience Cards."""
+        q_toks = {t.lower() for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]{1,}", str(query or ""))}
+        scored: List[Tuple[float, Dict[str, Any]]] = []
+        for card in self.experience_cards.values():
+            if card["scope"] not in ("general", scope):
+                continue
+            ov = len(q_toks & set(card["tokens"]))
+            if ov > 0 or not q_toks:
+                scored.append((ov + (0.5 if card["scope"] == scope else 0.0), card))
+        scored.sort(key=lambda item: -item[0])
+        return [c for _, c in scored[:top_k]]
 

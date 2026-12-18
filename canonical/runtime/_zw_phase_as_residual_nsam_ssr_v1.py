@@ -6364,6 +6364,10 @@ class BipartiteGetafixEditBank:
                 if isinstance(_nd_d, _ast_g.ImportFrom) and _nd_d.module is not None:
                     _lvl = "." * int(getattr(_nd_d, "level", 0) or 0)
                     _mod_s = _lvl + str(_nd_d.module or "")
+                    if len(_nd_d.names) > 1 and all((not _al.asname and _al.name != "*") for _al in _nd_d.names):
+                        _c_re_all = f"from {_mod_s} import " + ", ".join(f"{_al.name} as {_al.name}" for _al in _nd_d.names)
+                        if _c_re_all != d and (validator is None or validator(_c_re_all)):
+                            scored.append((-3.8, _c_re_all, ("import_reexport", _c_re_all), 1, 2))
                     for _al in _nd_d.names:
                         if _al.asname and _al.asname != _al.name:
                             _c_de = f"from {_mod_s} import {_al.asname}"
@@ -6373,6 +6377,17 @@ class BipartiteGetafixEditBank:
                             _c_re = f"from {_mod_s} import {_al.name} as {_al.name}"
                             if _c_re != d and (validator is None or validator(_c_re)):
                                 scored.append((-3.6, _c_re, ("import_reexport", _c_re), 1, 2))
+                if isinstance(_nd_d, _ast_g.Assert):
+                    _ac_txt = _ast_g.get_source_segment(_d_for_ast, _nd_d.test) or _ast_g.unparse(_nd_d.test)
+                    _neg_ac = _ac_txt[4:].strip() if _ac_txt.startswith("not ") else f"not {_ac_txt}"
+                    _c_ar = f"if {_neg_ac}:"
+                    if validator is None or validator(_c_ar):
+                        scored.append((-3.9, _c_ar, ("assert_to_guard", _c_ar), 1, 2))
+                if "Optional[" in d:
+                    import re as _re_opt
+                    _c_opt = _re_opt.sub(r"Optional\[([^\[\]]+)\]", r"\1 | None", d)
+                    if _c_opt != d and (validator is None or validator(_c_opt)):
+                        scored.append((-4.4, _c_opt, ("pep604_optional", _c_opt), 1, 2))
                 for _sub_n in _ast_g.walk(_nd_d):
                     if isinstance(_sub_n, _ast_g.List) and len(_sub_n.elts) >= 2:
                         _orig_l = _ast_g.get_source_segment(_d_for_ast, _sub_n) or _ast_g.unparse(_sub_n)
