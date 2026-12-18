@@ -645,6 +645,198 @@ class MemRLUtilityTable:
                 del self._table[ik]
         return removed
 
+    def cross_domain_rerank(
+        self,
+        intent: str,
+        candidates: Sequence[Mapping[str, Any]],
+        *,
+        domain: str = "",
+        q_weight: float = 0.45,
+    ) -> list[dict[str, Any]]:
+        """Two-phase EdgeMem + MemRL reranker across domains (`0` neural weights)."""
+        ranked_q = self.rank(domain, intent, top_k=max(8, len(candidates)), min_q=0.0)
+        q_by_exp = {r["experience"]: float(r["q"]) for r in ranked_q}
+        qtoks = set(_ident_tokens(intent))
+        out: list[dict[str, Any]] = []
+        for cand in candidates:
+            base = float(cand.get("score", 0.0))
+            txt = str(cand.get("text") or cand.get("experience") or cand.get("uri") or "")
+            etoks = set(_ident_tokens(txt))
+            sim = (len(qtoks & etoks) / max(1, len(qtoks | etoks))) if (qtoks and etoks) else 0.0
+            q_val = q_by_exp.get(txt[:160], 0.5)
+            fused = (1.0 - q_weight) * base + q_weight * (0.65 * q_val + 0.35 * sim)
+            out.append({**dict(cand), "memrl_q": round(q_val, 4), "fused_score": round(fused, 4)})
+        out.sort(key=lambda r: -float(r["fused_score"]))
+        return out
+
+
+class EdgeMemHypergraph:
+    """EdgeMem (arXiv:2609.05553) multi-anchor verbatim hypergraph memory (0 weights, CPU-only).
+
+    Preserves verbatim episode turns without lossy summarization, linking each turn node to
+    three orthogonal hyperedge anchors:
+      1. `time`: session / timestamp / turn-window anchor
+      2. `entity`: rare lexical / capitalized / identifier co-occurrence anchors
+      3. `episode`: domain / task-episode anchor
+    Includes an explicit unsupported-premise refusal guard when query anchor overlap is below
+    `min_anchor_overlap`.
+    """
+
+    def __init__(self, *, window_size: int = 4) -> None:
+        self.window_size = max(1, int(window_size))
+        self.turns: list[dict[str, Any]] = []
+        self.anchor_to_turns: dict[str, set[int]] = defaultdict(set)
+        self.turn_anchors: list[dict[str, set[str]]] = []
+        self.anchor_df: Counter[str] = Counter()
+
+    @staticmethod
+    def _extract_entities(text: str) -> set[str]:
+        toks = set(_ident_tokens(text))
+        ents: set[str] = set()
+        for raw in (text or "").split():
+            cl = raw.strip(".,;:!?()[]{}\"'")
+            if len(cl) >= 2 and (cl[0].isupper() or "_" in cl or cl.isdigit()):
+                ents.add(cl.lower())
+        return {t for t in (toks | ents) if len(t) >= 3}
+
+    def ingest_turn(
+        self,
+        text: str,
+        *,
+        session_id: str = "s0",
+        timestamp: str = "",
+        episode_id: str = "ep0",
+        domain: str = "general",
+        turn_id: str = "",
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        idx = len(self.turns)
+        tid = str(turn_id or f"{session_id}:t{idx}")
+        win_bucket = idx // self.window_size
+        time_anchors = {f"time:sess:{session_id}", f"time:win:{session_id}:{win_bucket}"}
+        if timestamp:
+            t_norm = str(timestamp).strip().lower()
+            time_anchors.add(f"time:ts:{t_norm}")
+            if len(t_norm) >= 10 and t_norm[4:5] == "-" and t_norm[7:8] == "-":
+                time_anchors.add(f"time:date:{t_norm[:10]}")
+                time_anchors.add(f"time:ym:{t_norm[:7]}")
+        ent_tokens = self._extract_entities(text)
+        ent_anchors = {f"ent:{e}" for e in ent_tokens}
+        ep_anchors = {f"ep:{episode_id}", f"dom:{str(domain or 'general').lower()}"}
+        all_anchors = time_anchors | ent_anchors | ep_anchors
+        self.turns.append({
+            "idx": idx,
+            "turn_id": tid,
+            "text": str(text),
+            "session_id": str(session_id),
+            "timestamp": str(timestamp),
+            "episode_id": str(episode_id),
+            "domain": str(domain or "general").lower(),
+            "metadata": dict(metadata or {}),
+        })
+        self.turn_anchors.append({"time": time_anchors, "entity": ent_anchors, "episode": ep_anchors})
+        for a in all_anchors:
+            if idx not in self.anchor_to_turns[a]:
+                self.anchor_to_turns[a].add(idx)
+                self.anchor_df[a] += 1
+        return {"turn_idx": idx, "turn_id": tid, "anchor_count": len(all_anchors), "weights": 0}
+
+    def retrieve(
+        self,
+        query: str,
+        *,
+        top_k: int = 5,
+        session_id: str = "",
+        timestamp: str = "",
+        episode_id: str = "",
+        domain: str = "",
+        min_confidence: float = 0.25,
+        memrl: MemRLUtilityTable | None = None,
+    ) -> dict[str, Any]:
+        if not self.turns:
+            return {"hits": [], "abstained": True, "reason": "empty_hypergraph", "weights": 0}
+        q_ents = self._extract_entities(query)
+        q_anchors: set[str] = {f"ent:{e}" for e in q_ents}
+        if session_id:
+            q_anchors.add(f"time:sess:{session_id}")
+        if timestamp:
+            ts_l = str(timestamp).strip().lower()
+            q_anchors.add(f"time:ts:{ts_l}")
+            if len(ts_l) >= 10:
+                q_anchors.add(f"time:date:{ts_l[:10]}")
+        if episode_id:
+            q_anchors.add(f"ep:{episode_id}")
+        if domain:
+            q_anchors.add(f"dom:{domain.lower()}")
+
+        n_turns = max(1, len(self.turns))
+        hop1_scores: Counter[int] = Counter()
+        matched_ents_by_turn: dict[int, set[str]] = defaultdict(set)
+        for a in q_anchors:
+            t_idxs = self.anchor_to_turns.get(a)
+            if not t_idxs:
+                continue
+            idf = math.log(1.0 + n_turns / max(1, len(t_idxs)))
+            w_type = 1.4 if a.startswith("ent:") else (1.1 if a.startswith("time:") else 0.7)
+            for ti in t_idxs:
+                hop1_scores[ti] += w_type * idf
+                if a.startswith("ent:"):
+                    matched_ents_by_turn[ti].add(a)
+
+        # 2-hop co-anchor hypergraph expansion through shared rare entity & episode anchors
+        hop2_scores: Counter[int] = Counter(hop1_scores)
+        seed_turns = [ti for ti, _ in hop1_scores.most_common(max(4, top_k * 2))]
+        for ti in seed_turns:
+            seed_sc = hop1_scores[ti]
+            for a_kind in ("entity", "time"):
+                for a in self.turn_anchors[ti][a_kind]:
+                    df_a = self.anchor_df.get(a, n_turns)
+                    if df_a > max(6, int(0.25 * n_turns)):
+                        continue
+                    damp = 0.35 / math.sqrt(max(1, df_a))
+                    for nbr_i in self.anchor_to_turns.get(a, ()):
+                        if nbr_i != ti:
+                            hop2_scores[nbr_i] += seed_sc * damp
+
+        # Unsupported-premise refusal check: require substantive entity/anchor evidence
+        best_ent_overlap = max((len(matched_ents_by_turn[ti]) for ti in hop2_scores), default=0)
+        ent_cov = (best_ent_overlap / max(1, len(q_ents))) if q_ents else 0.0
+        max_sc = max(hop2_scores.values(), default=0.0)
+        if not hop2_scores or (q_ents and ent_cov < float(min_confidence) and max_sc < 1.2):
+            return {
+                "hits": [],
+                "abstained": True,
+                "reason": "unsupported_premise_low_anchor_overlap",
+                "entity_coverage": round(ent_cov, 4),
+                "weights": 0,
+            }
+
+        norm = max(1e-6, max_sc)
+        cands: list[dict[str, Any]] = []
+        for ti, sc in hop2_scores.most_common(top_k * 2):
+            t_rec = self.turns[ti]
+            cands.append({
+                "turn_id": t_rec["turn_id"],
+                "text": t_rec["text"],
+                "domain": t_rec["domain"],
+                "episode_id": t_rec["episode_id"],
+                "session_id": t_rec["session_id"],
+                "timestamp": t_rec["timestamp"],
+                "score": round(sc / norm, 4),
+                "matched_entities": len(matched_ents_by_turn.get(ti, ())),
+            })
+        if memrl is not None and cands:
+            cands = memrl.cross_domain_rerank(query, cands, domain=domain)[:top_k]
+        else:
+            cands = cands[:top_k]
+        return {
+            "hits": cands,
+            "abstained": False,
+            "entity_coverage": round(ent_cov, 4),
+            "total_turns": len(self.turns),
+            "weights": 0,
+        }
+
 
 def mine_repo_local_ast_idioms(files_map: Mapping[str, str], *, max_templates: int = 128) -> dict[str, Any]:
     """Instant test-time repo AST idiom & Plotkin-LGG structural miner (0 weights)."""
@@ -792,7 +984,51 @@ class InstantJITKnowledgeEngine:
         self._vsa = VSAHopfieldMemory()
         self._engram = EngramMemoryTable()
         self._memrl = MemRLUtilityTable()
+        self._edgemem = EdgeMemHypergraph()
         self._repo_idioms: dict[str, list[dict[str, Any]]] = {}
+
+    def edgemem_ingest(
+        self,
+        text: str,
+        *,
+        session_id: str = "s0",
+        timestamp: str = "",
+        episode_id: str = "ep0",
+        domain: str = "general",
+        turn_id: str = "",
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self._edgemem.ingest_turn(
+            text,
+            session_id=session_id,
+            timestamp=timestamp,
+            episode_id=episode_id,
+            domain=domain,
+            turn_id=turn_id,
+            metadata=metadata,
+        )
+
+    def edgemem_retrieve(
+        self,
+        query: str,
+        *,
+        top_k: int = 5,
+        session_id: str = "",
+        timestamp: str = "",
+        episode_id: str = "",
+        domain: str = "",
+        min_confidence: float = 0.25,
+    ) -> dict[str, Any]:
+        return self._edgemem.retrieve(
+            query,
+            top_k=top_k,
+            session_id=session_id,
+            timestamp=timestamp,
+            episode_id=episode_id,
+            domain=domain,
+            min_confidence=min_confidence,
+            memrl=self._memrl,
+        )
 
     def _summarize_l0_l1(self, text: str) -> tuple[str, str]:
         lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
