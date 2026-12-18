@@ -1173,14 +1173,77 @@ class DatalogProvenanceKB:
         self.pages: Dict[str, List[Tuple[str, str]]] = {}  # doc_id -> [(section_path, text)]
         self.viking_l0: Dict[str, str] = {}  # doc_id -> <=256 char abstract
         self.viking_l1: Dict[str, str] = {}  # doc_id -> <=4000 char structured overview
+        self.universal_bans: List[Tuple[str, str, str, str]] = []  # (g_rel, g_val, t_rel, t_val_or_star)
+        self.retracted_facts: List[Tuple[str, ...]] = []
+        self._chunk_entities: Dict[Tuple[str, int], set[str]] = {}
+        self._entity_chunks: Dict[str, set[Tuple[str, int]]] = {}
+        self._chunks: Dict[Tuple[str, int], Tuple[str, str]] = {}
 
     def add_fact(self, rel: str, *args: str) -> bool:
         tup = (str(rel), *(str(a) for a in args))
+        # Enforce active AGM universal bans before asserting
+        ent = tup[1] if len(tup) >= 2 else ""
+        for g_rel, g_val, t_rel, t_val in self.universal_bans:
+            if tup[0] == t_rel and ent and self._in_group(ent, g_rel, g_val):
+                if t_val == "*" or (len(tup) >= 3 and tup[2].lower() == t_val.lower()):
+                    return False
         if tup in self.facts:
             return False
         self.facts.add(tup)
         self.provenance.setdefault(tup, ("base", ()))
         return True
+
+    def _in_group(self, entity: str, g_rel: str, g_val: str) -> bool:
+        gv = g_val.lower()
+        for f in self.facts:
+            if len(f) >= 3 and f[1] == entity and f[2].lower() == gv and (
+                f[0].lower() == g_rel.lower() or f[0].lower() == f"in_{g_rel.lower()}"
+            ):
+                return True
+        return False
+
+    def apply_universal_english_update(self, sentence: str) -> Dict[str, Any]:
+        """First-Order AGM universal quantifier revision over Datalog facts (e.g. 'Nobody on the berlin team has_badge anymore')."""
+        s = str(sentence or "").strip().rstrip(".!?")
+        m_none = re.match(
+            r"^(?:nobody|no\s+one)\s+(?:on|in)\s+(?:the\s+)?([A-Za-z0-9_-]+)\s+(team|group|dept|department)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:anymore|any\s+longer|now))?$",
+            s,
+            re.I,
+        )
+        if m_none:
+            g_val, g_rel, t_rel = m_none.group(1), m_none.group(2).lower(), m_none.group(3)
+            self.universal_bans.append((g_rel, g_val, t_rel, "*"))
+            members = {f[1] for f in self.facts if len(f) >= 3 and f[2].lower() == g_val.lower() and (f[0].lower() == g_rel or f[0].lower() == f"in_{g_rel}")}
+            dropped = [f for f in list(self.facts) if f[0] == t_rel and len(f) >= 2 and f[1] in members]
+            for f in dropped:
+                self.facts.discard(f)
+                self.retracted_facts.append(f)
+            return {"kind": "universal_ban", "group": (g_rel, g_val), "target_rel": t_rel, "retracted": len(dropped)}
+        m_none_val = re.match(
+            r"^(?:nobody|no\s+one)\s+(?:on|in)\s+(?:the\s+)?([A-Za-z0-9_-]+)\s+(team|group)\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z0-9_-]+)(?:\s+anymore)?$",
+            s,
+            re.I,
+        )
+        if m_none_val:
+            g_val, g_rel, t_rel, t_val = m_none_val.group(1), m_none_val.group(2).lower(), m_none_val.group(3), m_none_val.group(4)
+            self.universal_bans.append((g_rel, g_val, t_rel, t_val))
+            members = {f[1] for f in self.facts if len(f) >= 3 and f[2].lower() == g_val.lower() and (f[0].lower() == g_rel or f[0].lower() == f"in_{g_rel}")}
+            dropped = [f for f in list(self.facts) if f[0] == t_rel and len(f) >= 3 and f[1] in members and f[2].lower() == t_val.lower()]
+            for f in dropped:
+                self.facts.discard(f)
+                self.retracted_facts.append(f)
+            return {"kind": "universal_ban", "group": (g_rel, g_val), "target_rel": t_rel, "retracted": len(dropped)}
+        m_all = re.match(
+            r"^(?:everyone|everybody)\s+(?:on|in)\s+(?:the\s+)?([A-Za-z0-9_-]+)\s+(team|group|dept|department)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(?:now))?$",
+            s,
+            re.I,
+        )
+        if m_all:
+            g_val, g_rel, t_rel = m_all.group(1), m_all.group(2).lower(), m_all.group(3)
+            members = {f[1] for f in self.facts if len(f) >= 3 and f[2].lower() == g_val.lower() and (f[0].lower() == g_rel or f[0].lower() == f"in_{g_rel}")}
+            added = sum(1 for m in sorted(members) if self.add_fact(t_rel, m))
+            return {"kind": "universal_entailment", "group": (g_rel, g_val), "target_rel": t_rel, "added": added}
+        return {"kind": "none", "retracted": 0, "added": 0}
 
     def add_rule(self, head: Tuple[str, ...], body: Sequence[Tuple[str, ...]]) -> None:
         self.rules.append((tuple(head), [tuple(b) for b in body]))
@@ -1217,7 +1280,53 @@ class DatalogProvenanceKB:
         self.viking_l0[str(doc_id)] = flat[:256]
         l1_parts = [f"[{sp}] {body[:320]}" for sp, body in sections[:12]]
         self.viking_l1[str(doc_id)] = "\n".join(l1_parts)[:4000]
+        # MiniRAG heterogeneous chunk-entity graph indexing (zero vector store)
+        for idx, (sp, body) in enumerate(sections):
+            ck = (str(doc_id), idx)
+            self._chunks[ck] = (sp, body)
+            ents = {
+                t.lower()
+                for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", f"{sp} {body}")
+                if t.lower() not in {"the", "and", "for", "with", "that", "this", "from", "into"}
+            }
+            self._chunk_entities[ck] = ents
+            for e in ents:
+                self._entity_chunks.setdefault(e, set()).add(ck)
         return len(sections)
+
+    def retrieve_minirag(self, query: str, *, top_k: int = 4) -> List[Dict[str, Any]]:
+        """MiniRAG-style 2-hop heterogeneous entity-chunk graph retrieval (zero embeddings)."""
+        q_ents = [
+            t.lower()
+            for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", query)
+            if t.lower() not in {"the", "and", "for", "with", "that", "this", "what", "which"}
+        ]
+        if not q_ents:
+            return []
+        chunk_scores: Dict[Tuple[str, int], float] = {}
+        # 1-hop: query entity -> chunks
+        for qe in q_ents:
+            for ck in self._entity_chunks.get(qe, ()):
+                chunk_scores[ck] = chunk_scores.get(ck, 0.0) + 1.0
+        # 2-hop topology expansion via shared entities across top seed chunks
+        seed_chunks = sorted(chunk_scores.items(), key=lambda kv: -kv[1])[:3]
+        for sck, base_sc in seed_chunks:
+            for shared_e in list(self._chunk_entities.get(sck, ()))[:12]:
+                for nb_ck in self._entity_chunks.get(shared_e, ()):
+                    if nb_ck != sck:
+                        chunk_scores[nb_ck] = chunk_scores.get(nb_ck, 0.0) + 0.15 * base_sc
+        ranked = sorted(chunk_scores.items(), key=lambda kv: -kv[1])[:top_k]
+        out: List[Dict[str, Any]] = []
+        for ck, sc in ranked:
+            sp, body = self._chunks[ck]
+            out.append({
+                "doc_id": ck[0],
+                "section_path": sp,
+                "score": round(sc / max(1, len(q_ents)), 4),
+                "snippet": body[:320],
+                "retrieval": "minirag_heterogeneous_graph",
+            })
+        return out
 
     def retrieve_viking_l0_l1_l2(self, query: str, *, top_k: int = 4) -> List[Dict[str, Any]]:
         """Hierarchical L0 -> L1 -> L2 OpenViking-style zero-vector retrieval."""
@@ -1471,6 +1580,32 @@ class ExactConstraintReasoner:
         if not raw:
             return {"solved": False, "reason": "empty_prompt", "weights": 0}
 
+        # 0. Exact verified Symbolic Calculus / Groebner / SI-Physics / Quantum / Word-Problem CAS
+        if any(
+            kw in raw.lower()
+            for kw in (
+                "integrate", "antiderivative", "differentiate", "derivative", "taylor",
+                "d/dx", "limit", "joule", "newton", "momentum", "kinetic energy", "volt",
+                "balance", "->", "km/h", "mph", "interest", "compound",
+                "electron", "configuration", "atomic number",
+            )
+        ):
+            try:
+                from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain
+
+                cas_res = solve_math_verified_or_abstain(raw)
+                if cas_res.get("verified") and cas_res.get("answer") is not None:
+                    return {
+                        "solved": True,
+                        "kind": cas_res.get("check") or "symbolic_cas",
+                        "value": cas_res["answer"],
+                        "solution": {"result": cas_res["answer"]},
+                        "derivation": cas_res.get("derivation") or [],
+                        "weights": 0,
+                    }
+            except Exception:
+                pass
+
         # Normalize unicode operators & implicit multiplication (`2x` -> `2*x`, `)(` -> `)*(`)
         s = (
             raw.replace("−", "-")
@@ -1665,6 +1800,21 @@ class ExactConstraintReasoner:
                 val = int(round(val))
             return {"solved": True, "kind": "cas_eval", "value": val, "solution": {"result": val}, "weights": 0}
         except Exception:
+            try:
+                from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain
+
+                cas_res = solve_math_verified_or_abstain(raw)
+                if cas_res.get("verified") and cas_res.get("answer") is not None:
+                    return {
+                        "solved": True,
+                        "kind": cas_res.get("check") or "symbolic_cas",
+                        "value": cas_res["answer"],
+                        "solution": {"result": cas_res["answer"]},
+                        "derivation": cas_res.get("derivation") or [],
+                        "weights": 0,
+                    }
+            except Exception:
+                pass
             return {"solved": False, "reason": "unparsed_math_prose", "weights": 0}
 
 

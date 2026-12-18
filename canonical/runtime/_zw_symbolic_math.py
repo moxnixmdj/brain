@@ -4532,10 +4532,91 @@ def _solve_bayes_prob_q(text: str) -> Any:
     return None
 
 
+def _solve_quantum_aufbau_configuration(text: str) -> Optional[str]:
+    """First-principles Madelung (n+l, n) Aufbau electron configuration for any Z in 1..118."""
+    import re as _re
+
+    low = text.lower()
+    if "electron" not in low or "configuration" not in low:
+        return None
+    _SYM_TO_Z = {
+        "hydrogen": 1, "h": 1, "helium": 2, "he": 2, "lithium": 3, "li": 3, "beryllium": 4, "be": 4,
+        "boron": 5, "b": 5, "carbon": 6, "c": 6, "nitrogen": 7, "n": 7, "oxygen": 8, "o": 8,
+        "fluorine": 9, "f": 9, "neon": 10, "ne": 10, "sodium": 11, "na": 11, "magnesium": 12, "mg": 12,
+        "aluminum": 13, "aluminium": 13, "al": 13, "silicon": 14, "si": 14, "phosphorus": 15, "p": 15,
+        "sulfur": 16, "s": 16, "chlorine": 17, "cl": 17, "argon": 18, "ar": 18, "potassium": 19, "k": 19,
+        "calcium": 20, "ca": 20, "scandium": 21, "sc": 21, "titanium": 22, "ti": 22, "vanadium": 23, "v": 23,
+        "chromium": 24, "cr": 24, "manganese": 25, "mn": 25, "iron": 26, "fe": 26, "cobalt": 27, "co": 27,
+        "nickel": 28, "ni": 28, "copper": 29, "cu": 29, "zinc": 30, "zn": 30, "gallium": 31, "ga": 31,
+        "germanium": 32, "ge": 32, "arsenic": 33, "as": 33, "selenium": 34, "se": 34, "bromine": 35, "br": 35,
+        "krypton": 36, "kr": 36, "rubidium": 37, "rb": 37, "strontium": 38, "sr": 38, "yttrium": 39, "y": 39,
+        "zirconium": 40, "zr": 40, "niobium": 41, "nb": 41, "molybdenum": 42, "mo": 42, "technetium": 43, "tc": 43,
+        "ruthenium": 44, "ru": 44, "rhodium": 45, "rh": 45, "palladium": 46, "pd": 46, "silver": 47, "ag": 47,
+        "cadmium": 48, "cd": 48, "indium": 49, "in": 49, "tin": 50, "sn": 50, "antimony": 51, "sb": 51,
+        "tellurium": 52, "te": 52, "iodine": 53, "i": 53, "xenon": 54, "xe": 54, "cesium": 55, "cs": 55,
+        "barium": 56, "ba": 56, "platinum": 78, "pt": 78, "gold": 79, "au": 79, "mercury": 80, "hg": 80,
+        "lead": 82, "pb": 82, "uranium": 92, "u": 92,
+    }
+    z: Optional[int] = None
+    mz = _re.search(r"\bz\s*=\s*(\d{1,3})\b", low)
+    if mz:
+        z = int(mz.group(1))
+    else:
+        for nm, zv in sorted(_SYM_TO_Z.items(), key=lambda kv: -len(kv[0])):
+            if len(nm) >= 3 and _re.search(rf"\b{nm}\b", low):
+                z = zv
+                break
+        if z is None:
+            for nm, zv in _SYM_TO_Z.items():
+                if len(nm) <= 2 and _re.search(rf"\(\s*{nm}\s*[,)]", low):
+                    z = zv
+                    break
+    if z is None or not (1 <= z <= 118):
+        return None
+
+    # Madelung (n + l, n) subshell filling order
+    sub_names = ("s", "p", "d", "f")
+    orbitals = []
+    for n in range(1, 8):
+        for l_idx in range(min(4, n)):
+            if n + l_idx <= 8:
+                orbitals.append((n + l_idx, n, l_idx, 2 * (2 * l_idx + 1)))
+    orbitals.sort(key=lambda x: (x[0], x[1]))
+
+    occ: Dict[Tuple[int, int], int] = {}
+    rem = z
+    for _, n, l_idx, cap in orbitals:
+        if rem <= 0:
+            break
+        take = min(rem, cap)
+        occ[(n, l_idx)] = take
+        rem -= take
+
+    # Quantum exchange-energy stabilization: ns -> (n-1)d promotion (Cr/Cu/Mo/Ag/Au/Nb/Ru/Rh/Pd/Pt)
+    _S_TO_D_PROMOTE_1 = {24, 29, 41, 42, 44, 45, 47, 78, 79}
+    if z in _S_TO_D_PROMOTE_1:
+        for n_d in (4, 5, 6):
+            if occ.get((n_d, 0), 0) >= 1 and (n_d - 1, 2) in occ:
+                occ[(n_d, 0)] -= 1
+                occ[(n_d - 1, 2)] += 1
+                break
+    elif z == 46:  # Pd: 5s0 4d10
+        occ[(5, 0)] = 0
+        occ[(4, 2)] = 10
+
+    parts = [f"{n}{sub_names[l_idx]}{cnt}" for (n, l_idx), cnt in sorted(occ.items()) if cnt > 0]
+    return " ".join(parts)
+
+
 def solve_math_prose_v2(text: str) -> Any:
     """Unified zero-weight CAS: higher math/ODE/groups/eigen/physics -> Pratt symbolic calculus ->
     exact discrete algorithms -> finite sum/prod/combinatorics/factorial -> compositional word problems ->
     `hle_exact_cas_solver_v1` -> Pratt arithmetic."""
+    # 0a. First-principles quantum Aufbau (n+l, n) configuration
+    qf = _solve_quantum_aufbau_configuration(text)
+    if qf is not None:
+        return qf
+
     # 0. Exact 2nd-order ODEs, finite group orders, 2x2 eigenvalues, dimensional/scaling physics laws
     hm = _solve_higher_math_and_physics(text)
     if hm is not None:

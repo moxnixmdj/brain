@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "2cf45bfae3fbc5007e43519486deda90d5dd93cc44ba1fe0d50876414948f5b1"
+  "value": "4248d9bc1f5cb1df833756785d933cb8d04b7b4b2cfdce0cf29dad77e113e84b"
  },
  "engines": [
   {
@@ -37299,7 +37299,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "compile_repo_jit",
     "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
-    "source_sha256": "46278be075beeba9d61e1192c7bde222c09e41dfb7b508809e62adc7a8ae69c1"
+    "source_sha256": "b9b8f75c505a6520a96812a54d24ca1f82331a98f6c31b346e891df7789a63a6"
    },
    "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
    "triggers": [
@@ -43501,7 +43501,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "fe8a55d4e73c007de59e1298d9b8c27bf4c926c27bf8060220bec2181bf029a9"
+    "source_sha256": "17dbaca4ff5a6e3c7200e078904a3616930474f8ffbc203ea4aee937c7b4ce9c"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -180404,7 +180404,7 @@
   "included_source_count": 2871,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "68049c25e1644fd864e255a74329737ec60ac79d7979096d62721fcd4582e1f8"
+  "source_tree_digest": "e817be2710619cf843d01e8bfe9494482f28ffcd72792c15670a88f470cf1c9a"
  },
  "research_index": [
   {
@@ -362292,9 +362292,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_symbolic_math.py",
-   "sha256": "73f5940bcaaa52f699ad7ba2cd6ecc8fcbde1b06e8120918c4690e4546e7b2e7",
+   "sha256": "2cd9a3a9e3246e4fe79107639744860680624f6469b36059274ff7edd9893acb",
    "summary": "Zero-weight compositional Pratt Math/LaTeX Parser, Symbolic Calculus & Word-Problem CAS.",
-   "symbol_count": 79,
+   "symbol_count": 80,
    "symbols": [
     "SAdd",
     "SCall",
@@ -365479,7 +365479,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "4b813fba494d24462e3e5c31b26e8c649bc2608a57b8617eb117739d2d3b4bd8",
+   "sha256": "ca9849eb3d285b5e464d9ef7bb128fa2493ed848ae2e16402f89688573380fa1",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
    "symbol_count": 24,
    "symbols": [
@@ -406570,7 +406570,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "46278be075beeba9d61e1192c7bde222c09e41dfb7b508809e62adc7a8ae69c1",
+   "sha256": "b9b8f75c505a6520a96812a54d24ca1f82331a98f6c31b346e891df7789a63a6",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
    "symbol_count": 23,
    "symbols": [
@@ -454112,7 +454112,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "fe8a55d4e73c007de59e1298d9b8c27bf4c926c27bf8060220bec2181bf029a9",
+   "sha256": "17dbaca4ff5a6e3c7200e078904a3616930474f8ffbc203ea4aee937c7b4ce9c",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [
