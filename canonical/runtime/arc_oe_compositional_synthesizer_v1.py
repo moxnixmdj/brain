@@ -2050,6 +2050,263 @@ def _induce_arcgraph_raycast_or_spawn(train_pairs: Sequence[Tuple[Grid, Grid]]) 
     return None
 
 
+def _induce_arcgraph_inverse_diff_vsa(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """ARC-AGI-2 demand-driven inverse-diff + VSAJoin compositional families:
+    1) Enclosed-hole fill (constant or enclosing-border color);
+    2) 2D tiling / mirror-tiling / Kronecker self-fractal;
+    3) Bounding-box crop (non-bg, largest object, rarest color).
+    """
+    if not train_pairs:
+        return None
+    train_pairs = [
+        (tuple(tuple(int(v) for v in r) for r in x), tuple(tuple(int(v) for v in r) for r in y))
+        for x, y in train_pairs
+    ]
+    # 1. Enclosed-hole fill (same dims)
+    if all(_dims(x) == _dims(y) for x, y in train_pairs):
+        def _find_holes(g: Grid) -> List[Tuple[List[Tuple[int, int]], set[int]]]:
+            bg = _bg_color(g)
+            h, w = _dims(g)
+            vis = [[False] * w for _ in range(h)]
+            holes: List[Tuple[List[Tuple[int, int]], set[int]]] = []
+            for r in range(h):
+                for c in range(w):
+                    if g[r][c] == bg and not vis[r][c]:
+                        q = [(r, c)]
+                        vis[r][c] = True
+                        comp: List[Tuple[int, int]] = []
+                        borders: set[int] = set()
+                        touches_edge = False
+                        i = 0
+                        while i < len(q):
+                            rr, cc = q[i]
+                            i += 1
+                            comp.append((rr, cc))
+                            if rr == 0 or rr == h - 1 or cc == 0 or cc == w - 1:
+                                touches_edge = True
+                            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                                nr, nc = rr + dr, cc + dc
+                                if 0 <= nr < h and 0 <= nc < w:
+                                    if g[nr][nc] == bg and not vis[nr][nc]:
+                                        vis[nr][nc] = True
+                                        q.append((nr, nc))
+                                    elif g[nr][nc] != bg:
+                                        borders.add(int(g[nr][nc]))
+                        if not touches_edge and borders:
+                            holes.append((comp, borders))
+            return holes
+
+        # Try border-color hole fill, then uniform induced hole-fill color
+        def _fill_hole_border(g: Grid) -> Grid:
+            out = [list(r) for r in g]
+            for comp, borders in _find_holes(g):
+                if len(borders) == 1:
+                    bc = next(iter(borders))
+                    for rr, cc in comp:
+                        out[rr][cc] = bc
+            return tuple(tuple(r) for r in out)
+
+        if any(_find_holes(x) for x, _ in train_pairs) and all(_fill_hole_border(x) == y for x, y in train_pairs):
+            return "arcgraph_hole_fill_border", _fill_hole_border
+
+        hole_fill_cols: set[int] = set()
+        for x, y in train_pairs:
+            for comp, _ in _find_holes(x):
+                for rr, cc in comp:
+                    if y[rr][cc] != x[rr][cc]:
+                        hole_fill_cols.add(int(y[rr][cc]))
+        if len(hole_fill_cols) == 1:
+            fc = next(iter(hole_fill_cols))
+
+            def _fill_hole_const(g: Grid, _fc: int = fc) -> Grid:
+                out = [list(r) for r in g]
+                for comp, _ in _find_holes(g):
+                    for rr, cc in comp:
+                        out[rr][cc] = _fc
+                return tuple(tuple(r) for r in out)
+
+            if all(_fill_hole_const(x) == y for x, y in train_pairs):
+                return f"arcgraph_hole_fill_const:{fc}", _fill_hole_const
+
+    # 2. 2D Tiling / Mirror-Tiling / Kronecker self-fractal (dims(y) = (kh*h, kw*w))
+    ratios = []
+    for x, y in train_pairs:
+        hx, wx = _dims(x)
+        hy, wy = _dims(y)
+        if hx > 0 and wx > 0 and hy >= hx and wy >= wx and hy % hx == 0 and wy % wx == 0:
+            ratios.append((hy // hx, wy // wx))
+        else:
+            ratios = []
+            break
+    if ratios and len(set(ratios)) == 1 and ratios[0] != (1, 1):
+        kh, kw = ratios[0]
+        for tmode in ("plain", "checker_hflip", "checker_hvflip", "kronecker_self"):
+            def _apply_tile(g: Grid, _kh: int = kh, _kw: int = kw, _tm: str = tmode) -> Grid:
+                h, w = _dims(g)
+                bg = _bg_color(g)
+                out = [[bg] * (w * _kw) for _ in range(h * _kh)]
+                for br in range(_kh):
+                    for bc in range(_kw):
+                        if _tm == "kronecker_self":
+                            if br >= h or bc >= w or g[br][bc] == bg:
+                                continue
+                        for r in range(h):
+                            for c in range(w):
+                                sr = (h - 1 - r) if (_tm == "checker_hvflip" and (br % 2 == 1)) else r
+                                sc = (w - 1 - c) if (_tm in ("checker_hflip", "checker_hvflip") and ((br + bc) % 2 == 1 if _tm == "checker_hflip" else bc % 2 == 1)) else c
+                                out[br * h + r][bc * w + c] = g[sr][sc]
+                return tuple(tuple(row) for row in out)
+
+            if all(_apply_tile(x) == y for x, y in train_pairs):
+                return f"arcgraph_vsa_tile:{tmode}:{kh}x{kw}", _apply_tile
+
+    # 3. Bounding-box crop (non-bg, largest object, smallest object)
+    if all(_dims(y)[0] <= _dims(x)[0] and _dims(y)[1] <= _dims(x)[1] for x, y in train_pairs):
+        for cmode in ("crop_non_bg", "crop_largest_obj", "crop_smallest_obj"):
+            def _apply_crop(g: Grid, _cm: str = cmode) -> Grid:
+                bg = _bg_color(g)
+                h, w = _dims(g)
+                if _cm == "crop_non_bg":
+                    pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] != bg]
+                    if not pts:
+                        return g
+                    r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+                    c0, c1 = min(c for _, c in pts), max(c for _, c in pts)
+                    return tuple(tuple(g[r][c0 : c1 + 1]) for r in range(r0, r1 + 1))
+                objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+                if not objs:
+                    return g
+                objs.sort(key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+                target = objs[-1] if _cm == "crop_largest_obj" else objs[0]
+                r0, c0, r1, c1 = target["bbox"]
+                return tuple(tuple(g[r][c0 : c1 + 1]) for r in range(r0, r1 + 1))
+
+            if all(_apply_crop(x) == y for x, y in train_pairs):
+                return f"arcgraph_{cmode}", _apply_crop
+    return None
+
+
+def _induce_arcgraph_object_rank_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """arXiv:2611.13831 object-aware rank selection & rank recoloring across arbitrary object counts/colors."""
+    if not train_pairs:
+        return None
+    pairs = [
+        (tuple(tuple(int(v) for v in r) for r in x), tuple(tuple(int(v) for v in r) for r in y))
+        for x, y in train_pairs
+    ]
+    if any(_dims(x) != _dims(y) for x, y in pairs):
+        return None
+
+    # 1. Mask-keep only largest or smallest object (or unique-color singleton object)
+    for kmode in ("keep_largest_obj", "keep_smallest_obj"):
+        def _apply_keep(g: Grid, _km: str = kmode) -> Grid:
+            bg = _bg_color(g)
+            h, w = _dims(g)
+            objs = sorted(_extract_components(g, bg=bg, diag=False, same_color=True), key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+            if not objs:
+                return g
+            pick = objs[-1] if _km == "keep_largest_obj" else objs[0]
+            out = [[bg] * w for _ in range(h)]
+            for rr, cc, cv in pick["cells"]:
+                out[rr][cc] = cv
+            return tuple(tuple(r) for r in out)
+
+        if all(_apply_keep(x) == y for x, y in pairs):
+            return f"arcgraph_{kmode}", _apply_keep
+
+    # 2. Recolor largest/smallest object to induced constant color or rank palette
+    target_cols_largest: set[int] = set()
+    for x, y in pairs:
+        bg = _bg_color(x)
+        objs = sorted(_extract_components(x, bg=bg, diag=False, same_color=True), key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+        if not objs:
+            continue
+        for rr, cc, cv in objs[-1]["cells"]:
+            if y[rr][cc] != cv:
+                target_cols_largest.add(int(y[rr][cc]))
+    if len(target_cols_largest) == 1:
+        tc_l = next(iter(target_cols_largest))
+
+        def _apply_recolor_largest(g: Grid, _tc: int = tc_l) -> Grid:
+            bg = _bg_color(g)
+            objs = sorted(_extract_components(g, bg=bg, diag=False, same_color=True), key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+            if not objs:
+                return g
+            out = [list(r) for r in g]
+            for rr, cc, _ in objs[-1]["cells"]:
+                out[rr][cc] = _tc
+            return tuple(tuple(r) for r in out)
+
+        if all(_apply_recolor_largest(x) == y for x, y in pairs):
+            return f"arcgraph_recolor_largest:{tc_l}", _apply_recolor_largest
+    return None
+
+
+def _induce_arcgraph_vsa_object_recolor_map(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Two-stage ARC-VSA object-relational synthesis: invariant object-shape matching & conditional recolor."""
+    if not train_pairs:
+        return None
+    pairs = [
+        (tuple(tuple(int(v) for v in r) for r in x), tuple(tuple(int(v) for v in r) for r in y))
+        for x, y in train_pairs
+    ]
+    if any(_dims(x) != _dims(y) for x, y in pairs):
+        return None
+
+    # Predicate-conditioned object recoloring: touches_border vs interior
+    border_cols: set[int] = set()
+    interior_cols: set[int] = set()
+    for x, y in pairs:
+        bg = _bg_color(x)
+        h, w = _dims(x)
+        for obj in _extract_components(x, bg=bg, diag=False, same_color=True):
+            r0, c0, r1, c1 = obj["bbox"]
+            touches = r0 == 0 or c0 == 0 or r1 == h - 1 or c1 == w - 1
+            out_cols = {int(y[rr][cc]) for rr, cc, _ in obj["cells"]}
+            if len(out_cols) != 1:
+                border_cols.add(-1)
+                break
+            oc = next(iter(out_cols))
+            (border_cols if touches else interior_cols).add(oc)
+    if -1 not in border_cols and len(border_cols) == 1 and len(interior_cols) == 1 and border_cols != interior_cols:
+        bc, ic = next(iter(border_cols)), next(iter(interior_cols))
+
+        def _apply_bi(g: Grid, _bc: int = bc, _ic: int = ic) -> Grid:
+            bg = _bg_color(g)
+            h, w = _dims(g)
+            out = [list(r) for r in g]
+            for obj in _extract_components(g, bg=bg, diag=False, same_color=True):
+                r0, c0, r1, c1 = obj["bbox"]
+                touches = r0 == 0 or c0 == 0 or r1 == h - 1 or c1 == w - 1
+                col = _bc if touches else _ic
+                for rr, cc, _ in obj["cells"]:
+                    out[rr][cc] = col
+            return tuple(tuple(r) for r in out)
+
+        if all(_apply_bi(x) == y for x, y in pairs):
+            return f"arcgraph_vsa_border_interior:{bc}:{ic}", _apply_bi
+
+    # Deterministic input-color -> output-color global map (excluding bg)
+    cmap: Dict[int, int] = {}
+    for x, y in pairs:
+        bg = _bg_color(x)
+        h, w = _dims(x)
+        for r in range(h):
+            for c in range(w):
+                xv, yv = int(x[r][c]), int(y[r][c])
+                if xv != bg:
+                    if xv in cmap and cmap[xv] != yv:
+                        return None
+                    cmap[xv] = yv
+    if cmap and any(k != v for k, v in cmap.items()):
+        def _apply_cmap(g: Grid, _cm: Dict[int, int] = dict(cmap)) -> Grid:
+            return tuple(tuple(_cm.get(int(v), int(v)) for v in r) for r in g)
+
+        if all(_apply_cmap(x) == y for x, y in pairs):
+            return "arcgraph_vsa_color_map", _apply_cmap
+    return None
+
+
 def synthesize_arc_oe_program(
     train_pairs: Sequence[Tuple[Sequence[Sequence[int]], Sequence[Sequence[int]]]],
     *,
@@ -2074,6 +2331,9 @@ def synthesize_arc_oe_program(
         _induce_arcgraph_object_relational,
         _induce_arcgraph_relational_anchor_move,
         _induce_arcgraph_raycast_or_spawn,
+        _induce_arcgraph_inverse_diff_vsa,
+        _induce_arcgraph_object_rank_ops,
+        _induce_arcgraph_vsa_object_recolor_map,
         _induce_cell_tree_rule,
     ):
         if time.perf_counter() > deadline:
