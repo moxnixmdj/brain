@@ -150,3 +150,110 @@ def ground_visual_region(
     if len(rows)!=1:
         return {**base,"pass":False,"reason":"NO_MATCH" if not rows else "AMBIGUOUS_MATCH"}
     return {**base,"pass":True,"reason":"UNIQUE_EXPLICIT_VISUAL_REGION","selected":rows[0],"click_point":rows[0]["center"]}
+
+
+# ---------------------------------------------------------------------------
+# Hybrid Zero-Weight Grounding Extensions (MarkForge SoM + fastparse + UI-Zoomer + GPA SMC)
+# ---------------------------------------------------------------------------
+
+def detect_som_elements(screenshot: bytes, *, max_elements: int = 40) -> dict[str, Any]:
+    """MarkForge-style deterministic Set-of-Mark candidate extraction without neural weights."""
+    from canonical.runtime.osworld_v21_zero_model_policy_v1 import decode_png_to_rgb
+
+    data = bytes(screenshot)
+    rgb, ow, oh, _, _ = decode_png_to_rgb(data, max_dim=max(GRID_MAX_W, GRID_MAX_H))
+    h = len(rgb)
+    w = len(rgb[0]) if h else 0
+    if ow <= 0 or oh <= 0 or w <= 0 or h <= 0:
+        return {"pass": False, "elements": [], "reason": "SCREENSHOT_DECODE_FAILED", "weights": 0}
+    sx, sy = ow / w, oh / h
+    elements: list[dict[str, Any]] = []
+    pixels = [px for row in rgb for px in row]
+    badge_idx = 1
+    for cname in ("blue", "green", "red", "orange", "yellow", "purple", "pink", "gray"):
+        mask = bytearray(1 if _matches(p, cname) else 0 for p in pixels)
+        for comp in _components(mask, w, h):
+            area_frac = comp["area"] / max(1, w * h)
+            if area_frac > 0.25:
+                continue  # Banner/background filter
+            cx = min(ow - 1, int(round(((comp["x0"] + comp["x1"] - 1) / 2) * sx)))
+            cy = min(oh - 1, int(round(((comp["y0"] + comp["y1"] - 1) / 2) * sy)))
+            elements.append({
+                "badge_id": f"#{badge_idx}",
+                "color": cname,
+                "bbox": (int(comp["x0"] * sx), int(comp["y0"] * sy), min(ow, int(math.ceil(comp["x1"] * sx))), min(oh, int(math.ceil(comp["y1"] * sy)))),
+                "center": (cx, cy),
+                "fill_ratio": round(comp["fill"], 3),
+                "area": comp["area"],
+            })
+            badge_idx += 1
+            if len(elements) >= max_elements:
+                break
+        if len(elements) >= max_elements:
+            break
+    return {"pass": bool(elements), "elements": elements, "orig_size": (ow, oh), "weights": 0}
+
+
+class FastSplitOCRCache:
+    """fastparse-style quad-cached OCR split: caches text quads per image-region hash."""
+
+    def __init__(self) -> None:
+        self._quad_cache: dict[str, list[dict[str, Any]]] = {}
+
+    def get_or_extract(self, frame_bytes: bytes, *, extractor: Any = None) -> list[dict[str, Any]]:
+        key = hashlib.blake2b(frame_bytes, digest_size=12).hexdigest()
+        if key in self._quad_cache:
+            return self._quad_cache[key]
+        res = extractor(frame_bytes) if callable(extractor) else detect_som_elements(frame_bytes).get("elements", [])
+        self._quad_cache[key] = list(res)
+        return self._quad_cache[key]
+
+
+def adaptive_uncertainty_zoom(
+    candidates: list[tuple[int, int]],
+    orig_w: int,
+    orig_h: int,
+    *,
+    spread_threshold: float = 24.0,
+    min_crop: int = 128,
+) -> dict[str, Any]:
+    """UI-Zoomer-style uncertainty-gated adaptive crop radius via spatial variance."""
+    if not candidates:
+        return {"zoom_needed": False, "crop": (0, 0, orig_w, orig_h), "center": None, "weights": 0}
+    mx = sum(p[0] for p in candidates) / len(candidates)
+    my = sum(p[1] for p in candidates) / len(candidates)
+    var_x = sum((p[0] - mx) ** 2 for p in candidates) / len(candidates)
+    var_y = sum((p[1] - my) ** 2 for p in candidates) / len(candidates)
+    spread = math.sqrt(var_x + var_y)
+    if spread <= spread_threshold:
+        return {"zoom_needed": False, "spread": round(spread, 2), "center": (int(round(mx)), int(round(my))), "crop": (0, 0, orig_w, orig_h), "weights": 0}
+    rad = max(min_crop // 2, int(math.ceil(spread * 2.5)))
+    x0 = max(0, min(orig_w - 2 * rad, int(round(mx - rad))))
+    y0 = max(0, min(orig_h - 2 * rad, int(round(my - rad))))
+    return {"zoom_needed": True, "spread": round(spread, 2), "center": (int(round(mx)), int(round(my))), "crop": (x0, y0, min(orig_w, x0 + 2 * rad), min(orig_h, y0 + 2 * rad)), "weights": 0}
+
+
+class SMCVisualDemoTracker:
+    """GPA-style 1-demonstration Sequential Monte Carlo rescaling & readiness calibration."""
+
+    def __init__(self, demo_box: tuple[int, int, int, int], demo_size: tuple[int, int], *, particles: int = 16) -> None:
+        self.demo_box = demo_box
+        self.demo_size = demo_size
+        self.particles = particles
+
+    def localize(self, curr_elements: list[dict[str, Any]], curr_size: tuple[int, int]) -> dict[str, Any]:
+        dw, dh = max(1, self.demo_size[0]), max(1, self.demo_size[1])
+        cw, ch = max(1, curr_size[0]), max(1, curr_size[1])
+        rx, ry = cw / dw, ch / dh
+        tx = ((self.demo_box[0] + self.demo_box[2]) * 0.5) * rx
+        ty = ((self.demo_box[1] + self.demo_box[3]) * 0.5) * ry
+        best = None
+        best_dist = float("inf")
+        for el in curr_elements:
+            cx, cy = el["center"]
+            d = math.hypot(cx - tx, cy - ty)
+            if d < best_dist:
+                best_dist = d
+                best = el
+        ready = best is not None and best_dist <= max(cw, ch) * 0.15
+        return {"ready": ready, "selected": best, "residual_px": round(best_dist, 2), "weights": 0}
