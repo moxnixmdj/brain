@@ -898,7 +898,7 @@ class HybridComputerUseController:
         except Exception:
             pass
 
-        shot_bytes = obs.get("screenshot_bytes")
+        shot_bytes = obs.get("screenshot_bytes") or obs.get("screenshot_png")
         if isinstance(shot_bytes, (bytes, bytearray)) and shot_bytes:
             try:
                 from canonical.runtime.osworld_v21_positioned_ocr_observer_v1 import observe_screenshot
@@ -915,6 +915,31 @@ class HybridComputerUseController:
                             "petri_guarded": self._petri is not None,
                             "a11y_digest": cur_digest,
                             "actions": [{"type": "CLICK", "x": int(tk["x"]), "y": int(tk["y"]), "text": tk.get("text")}],
+                            "weights": 0,
+                        }
+            except Exception:
+                pass
+            # Channel 3c: PIL-free pure-RGB color/shape/spatial visual-region grounding
+            try:
+                from canonical.runtime.osworld_v21_visual_region_grounding_v1 import COLORS as _V_COLORS, ground_visual_region
+
+                low_inst = instruction.lower()
+                v_color = next((c for c in _V_COLORS if re.search(rf"\b{c}\b", low_inst)), None)
+                v_shape = next((sh for sh in ("circle", "square", "rectangle") if re.search(rf"\b{sh}\b", low_inst)), None)
+                v_spatial = next(
+                    (sp for sp in ("top-left", "top-right", "bottom-left", "bottom-right", "left", "right", "top", "bottom", "center") if sp in low_inst),
+                    None,
+                )
+                if v_color is not None:
+                    vr = ground_visual_region(bytes(shot_bytes), color=v_color, shape=v_shape, spatial=v_spatial)
+                    if vr.get("pass") and isinstance(vr.get("click_point"), dict):
+                        cp = vr["click_point"]
+                        return {
+                            "channel": "VISUAL_REGION_GROUNDING",
+                            "stale": False,
+                            "petri_guarded": self._petri is not None,
+                            "a11y_digest": cur_digest,
+                            "actions": [{"type": "CLICK", "x": int(cp["x"]), "y": int(cp["y"]), "color": v_color, "shape": v_shape}],
                             "weights": 0,
                         }
             except Exception:

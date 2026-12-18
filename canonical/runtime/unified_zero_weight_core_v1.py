@@ -19627,6 +19627,8 @@ def _attach_iteration3_mega_organs() -> None:
             fn = routes.get(kind)
             if fn is None:
                 return {"ok": False, "error": f"unknown_kind:{kind}", "available": sorted(routes.keys()), "weights": 0}
+            if kind == "solve_arc_grid" and "use_gestalt" not in kwargs:
+                kwargs["use_gestalt"] = False
             return fn(**kwargs)
 
         def _solve_with_continual_flywheel(self, task_kind: str, *, store_path: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:

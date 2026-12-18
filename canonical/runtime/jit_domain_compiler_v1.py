@@ -1874,6 +1874,142 @@ class ExactConstraintReasoner:
                 pass
             return {"solved": False, "reason": "unparsed_math_prose", "weights": 0}
 
+    @staticmethod
+    def solve_with_kb_formulas(query: str, kb: Optional["DatalogProvenanceKB"]) -> Dict[str, Any]:
+        """Bridge natural-language STEM prose -> HippoRAG-2 retrieved formula AST -> Exact CAS evaluation."""
+        import math
+
+        direct = ExactConstraintReasoner.solve_math_prose(query)
+        if direct.get("solved"):
+            return direct
+        if kb is None or not str(query or "").strip():
+            return {"solved": False, "reason": "no_kb_or_query", "weights": 0}
+
+        q = str(query).strip()
+        q_low = q.lower()
+        secs = kb.retrieve_hipporag_ppr(q, top_k=5) + kb.retrieve_viking_l0_l1_l2(q, top_k=5)
+        if not secs:
+            return {"solved": False, "reason": "no_kb_hits", "weights": 0}
+
+        # 1. Explicit named assignments in query (`T_h = 600`, `pKa = 4.76`, etc.)
+        named_vals: Dict[str, float] = {}
+        for m_nv in re.finditer(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", q):
+            named_vals[m_nv.group(1)] = float(m_nv.group(2))
+
+        # Extract numeric quantities with optional units (`600 K`, `300 K`, `25 C`)
+        num_units: List[Tuple[float, str]] = []
+        for m_nu in re.finditer(r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|Hz|mol|M|V|A|ohm|Pa|atm|bar)?\b", q):
+            num_units.append((float(m_nu.group(1)), (m_nu.group(2) or "").strip()))
+
+        phys_consts: Dict[str, float] = {
+            "pi": math.pi,
+            "e": math.e,
+            "R": 8.314462618,
+            "h": 6.62607015e-34,
+            "hbar": 1.054571817e-34,
+            "c": 299792458.0,
+            "k_B": 1.380649e-23,
+            "N_A": 6.02214076e23,
+            "ln2": math.log(2.0),
+            "log10": math.log10,  # type: ignore[dict-item]
+            "log": math.log,      # type: ignore[dict-item]
+            "ln": math.log,       # type: ignore[dict-item]
+            "sqrt": math.sqrt,    # type: ignore[dict-item]
+            "exp": math.exp,      # type: ignore[dict-item]
+            "abs": abs,           # type: ignore[dict-item]
+        }
+
+        # 2. Scan retrieved formula equations (`lhs = rhs`) sorted by section relevance
+        eq_pat = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=[.;,\n]|$)")
+        seen_eqs: set[str] = set()
+        for sec in secs:
+            txt = f"{sec.get('snippet', '')}\n{sec.get('l0_abstract', '')}"
+            for m_eq in eq_pat.finditer(txt):
+                lhs = m_eq.group(1).strip()
+                rhs_raw = m_eq.group(2).strip().replace("^", "**")
+                eq_sig = f"{lhs}={rhs_raw}"
+                if eq_sig in seen_eqs or not rhs_raw:
+                    continue
+                seen_eqs.add(eq_sig)
+                # Ensure lhs appears relevant to query (either symbol name or section keywords match query)
+                sec_words = set(re.findall(r"[a-z]{3,}", (str(sec.get("section_path") or "") + " " + txt).lower()))
+                q_words = set(re.findall(r"[a-z]{3,}", q_low))
+                if not (q_words & sec_words):
+                    continue
+                try:
+                    tree = ast.parse(rhs_raw, mode="eval")
+                except SyntaxError:
+                    continue
+                free_vars = []
+                for n in ast.walk(tree):
+                    if isinstance(n, ast.Name) and n.id not in phys_consts and n.id not in free_vars:
+                        free_vars.append(n.id)
+                if not free_vars:
+                    continue
+                env: Dict[str, Any] = dict(phys_consts)
+                for fv in free_vars:
+                    if fv in named_vals:
+                        env[fv] = named_vals[fv]
+                missing = [fv for fv in free_vars if fv not in env]
+                if missing:
+                    # Physical temperature pairing invariant: T_c <= T_h
+                    if set(missing) == {"T_c", "T_h"} and len(num_units) >= 2:
+                        t_vals = [v + 273.15 if u.endswith("C") else v for v, u in num_units[:2]]
+                        env["T_c"] = min(t_vals)
+                        env["T_h"] = max(t_vals)
+                        missing = []
+                    elif len(missing) == len(num_units) and len(num_units) > 0:
+                        for fv, (nv, _) in zip(missing, num_units):
+                            env[fv] = nv
+                        missing = []
+                if missing:
+                    continue
+                try:
+                    val = eval(compile(tree, "<kb_formula>", "eval"), {"__builtins__": {}}, env)
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+                        if abs(val - round(val)) < 1e-9:
+                            val = int(round(val))
+                        else:
+                            val = round(float(val), 6)
+                        return {
+                            "solved": True,
+                            "kind": "kb_formula_cas",
+                            "formula": eq_sig,
+                            "bindings": {k: env[k] for k in free_vars},
+                            "value": val,
+                            "solution": {lhs: val, "result": val},
+                            "doc_id": sec.get("doc_id"),
+                            "weights": 0,
+                        }
+                except Exception:
+                    continue
+
+        # 3. Direct fact-value extraction from top retrieved snippet (e.g. "pKa of acetic acid is 4.76")
+        q_toks = [t for t in re.findall(r"[a-z0-9_]{3,}", q_low) if t not in {"what", "the", "for", "and", "with", "from", "degrees", "celsius"}]
+        for sec in secs:
+            txt = f"{sec.get('snippet', '')} {sec.get('l0_abstract', '')}"
+            t_low = txt.lower()
+            if sum(1 for qt in q_toks if qt in t_low) >= min(2, len(q_toks)):
+                m_fact = re.search(
+                    r"\b(" + "|".join(re.escape(qt) for qt in q_toks) + r")\b[^.\n]{0,40}?(?:is|=|approximately|~)\s*(-?\d+(?:\.\d+)?)",
+                    txt,
+                    re.I,
+                )
+                if m_fact:
+                    raw_num = float(m_fact.group(2))
+                    val = int(round(raw_num)) if abs(raw_num - round(raw_num)) < 1e-9 else raw_num
+                    return {
+                        "solved": True,
+                        "kind": "kb_factual_extraction",
+                        "matched_term": m_fact.group(1),
+                        "value": val,
+                        "solution": {"result": val},
+                        "snippet": sec.get("snippet"),
+                        "doc_id": sec.get("doc_id"),
+                        "weights": 0,
+                    }
+        return {"solved": False, "reason": "unparsed_math_prose", "weights": 0}
+
 
 class EvoLibConsolidator:
     """Gradient-free continual learning with Information Gain + Future-IG + O(1) AST anti-unification."""
