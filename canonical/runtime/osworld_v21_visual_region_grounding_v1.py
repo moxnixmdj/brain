@@ -257,3 +257,80 @@ class SMCVisualDemoTracker:
                 best = el
         ready = best is not None and best_dist <= max(cw, ch) * 0.15
         return {"ready": ready, "selected": best, "residual_px": round(best_dist, 2), "weights": 0}
+
+
+def detect_layout_tables_and_text_bands(screenshot: bytes, *, max_bands: int = 40) -> dict[str, Any]:
+    """Zero-weight bitmap table grid-line & UI text-band detector (no neural OCR weights)."""
+    from canonical.runtime.osworld_v21_zero_model_policy_v1 import decode_png_to_rgb
+
+    data = bytes(screenshot)
+    rgb, ow, oh, _, _ = decode_png_to_rgb(data, max_dim=max(GRID_MAX_W, GRID_MAX_H))
+    h = len(rgb)
+    w = len(rgb[0]) if h else 0
+    if ow <= 0 or oh <= 0 or w <= 0 or h <= 0:
+        return {"pass": False, "grid_rows": [], "grid_cols": [], "text_bands": [], "weights": 0}
+    sx, sy = ow / w, oh / h
+
+    # 1. Detect horizontal & vertical uniform divider lines (table / card borders)
+    grid_rows: list[int] = []
+    for y in range(1, h - 1):
+        row = rgb[y]
+        mean_diff = sum(abs(row[x][0] - row[0][0]) + abs(row[x][1] - row[0][1]) + abs(row[x][2] - row[0][2]) for x in range(w)) / max(1, w)
+        row_up = rgb[y - 1][0]
+        if mean_diff < 12.0 and (abs(row[0][0] - row_up[0]) + abs(row[0][1] - row_up[1]) + abs(row[0][2] - row_up[2])) > 25:
+            grid_rows.append(int(round(y * sy)))
+
+    grid_cols: list[int] = []
+    for x in range(1, w - 1):
+        col0 = rgb[0][x]
+        mean_diff = sum(abs(rgb[y][x][0] - col0[0]) + abs(rgb[y][x][1] - col0[1]) + abs(rgb[y][x][2] - col0[2]) for y in range(h)) / max(1, h)
+        col_lt = rgb[0][x - 1]
+        if mean_diff < 12.0 and (abs(col0[0] - col_lt[0]) + abs(col0[1] - col_lt[1]) + abs(col0[2] - col_lt[2])) > 25:
+            grid_cols.append(int(round(x * sx)))
+
+    # 2. Detect horizontal contrast transition bands (bitmap glyph/text rows + solid UI element spans)
+    active_rows: list[tuple[int, int, int, int]] = []
+    for y in range(h):
+        row = rgb[y]
+        xs = []
+        for x in range(1, w):
+            d = abs(row[x][0] - row[x - 1][0]) + abs(row[x][1] - row[x - 1][1]) + abs(row[x][2] - row[x - 1][2])
+            if d > 60:
+                xs.append(x)
+        if len(xs) >= 2:
+            active_rows.append((y, xs[0], xs[-1], len(xs)))
+
+    text_bands: list[dict[str, Any]] = []
+    if active_rows:
+        cur_y0, cur_x0, cur_x1, max_edges = active_rows[0]
+        cur_y1 = cur_y0
+        for y, x0, x1, edges in active_rows[1:]:
+            if y <= cur_y1 + 2:
+                cur_y1 = y
+                cur_x0 = min(cur_x0, x0)
+                cur_x1 = max(cur_x1, x1)
+                max_edges = max(max_edges, edges)
+            else:
+                text_bands.append({
+                    "kind": "glyph_row" if max_edges >= 6 else "ui_span",
+                    "bbox": (int(cur_x0 * sx), int(cur_y0 * sy), min(ow, int(math.ceil((cur_x1 + 1) * sx))), min(oh, int(math.ceil((cur_y1 + 1) * sy)))),
+                    "center": (int(round(((cur_x0 + cur_x1) * 0.5) * sx)), int(round(((cur_y0 + cur_y1) * 0.5) * sy))),
+                })
+                cur_y0, cur_y1, cur_x0, cur_x1, max_edges = y, y, x0, x1, edges
+                if len(text_bands) >= max_bands:
+                    break
+        if len(text_bands) < max_bands:
+            text_bands.append({
+                "kind": "glyph_row" if max_edges >= 6 else "ui_span",
+                "bbox": (int(cur_x0 * sx), int(cur_y0 * sy), min(ow, int(math.ceil((cur_x1 + 1) * sx))), min(oh, int(math.ceil((cur_y1 + 1) * sy)))),
+                "center": (int(round(((cur_x0 + cur_x1) * 0.5) * sx)), int(round(((cur_y0 + cur_y1) * 0.5) * sy))),
+            })
+
+    return {
+        "pass": bool(grid_rows or grid_cols or text_bands),
+        "grid_rows": grid_rows,
+        "grid_cols": grid_cols,
+        "text_bands": text_bands,
+        "orig_size": (ow, oh),
+        "weights": 0,
+    }

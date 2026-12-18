@@ -162,6 +162,27 @@ class OnlineWorldEmulator:
                             return {"action": act, "reason": f"probe_unknown_color:{col}", "ontology_error_eta": 0.5, "weights": 0}
         return {"action": str(candidate_actions[0]) if candidate_actions else "noop", "reason": "ontology_converged", "ontology_error_eta": 0.0, "weights": 0}
 
+    def rollback_last(self) -> Dict[str, Any]:
+        """da-fr-style UNDO rollback + in-RAM trace re-abstraction."""
+        if not self.stored_transitions:
+            return {"rolled_back": False, "remaining": 0, "weights": 0}
+        self.stored_transitions.pop()
+        res = self.reabstract_traces()
+        return {"rolled_back": True, "remaining": len(self.stored_transitions), **res}
+
+    def detect_noop_actions(self, min_consecutive: int = 2) -> Set[str]:
+        """Identify actions that consistently produce 0 cell diffs when unblocked."""
+        zero_streaks: Dict[str, int] = {}
+        noops: Set[str] = set()
+        for act, diff_n in self.trace_history:
+            if diff_n == 0:
+                zero_streaks[act] = zero_streaks.get(act, 0) + 1
+                if zero_streaks[act] >= min_consecutive and act not in self.action_deltas:
+                    noops.add(act)
+            else:
+                zero_streaks[act] = 0
+        return noops
+
     @staticmethod
     def _changed_cells(g0: Sequence[Sequence[int]], g1: Sequence[Sequence[int]]) -> List[Tuple[int, int, int, int]]:
         diffs: List[Tuple[int, int, int, int]] = []
@@ -443,6 +464,24 @@ class UnifiedComputedBasisClosedLoop:
                 "Kepler third law: T_orb**2 = (4 * pi**2 / (G_grav * M_central)) * a_semi**3. Schwarzschild radius: r_s = 2 * G_grav * M_bh / c**2. Escape velocity: v_esc = sqrt(2 * G_grav * M_body / r_body).\n"
                 "# Statistics, Information & Game Theory\n"
                 "Bayes rule: P_post = P_like * P_prior / P_evid. Nash equilibrium exists in finite games with mixed strategies (Kakutani fixed-point theorem). Black-Scholes PDE governs European option pricing under geometric Brownian motion.\n"
+            ),
+            "biology_biochemistry_genetics": (
+                "# Molecular Biology & Genetics\n"
+                "Hardy-Weinberg equilibrium: p_freq + q_freq = 1 and p_freq**2 + 2 * p_freq * q_freq + q_freq**2 = 1. Central dogma: DNA -> RNA -> Protein via transcription and translation. Michaelis-Menten kinetics: v_rxn = V_max * S_conc / (K_m + S_conc).\n"
+                "# Cell Bio & Physiology\n"
+                "Nernst equilibrium potential: E_ion = (R * T / (z_val * F_faraday)) * ln(C_out / C_in). Fick first law: J_flux = -D_diff * dC_dx.\n"
+            ),
+            "chemistry_thermo_stoich": (
+                "# Chemical Thermodynamics & Equilibria\n"
+                "Gibbs free energy: dG = dH - T * dS. Arrhenius rate constant: k_rate = A_pre * exp(-E_a / (R * T)). Ideal gas law: P_gas * V_vol = n_mol * R * T. Henderson-Hasselbalch: pH = pKa + log10(A_base / HA_acid).\n"
+                "# Quantum & Nuclear\n"
+                "de Broglie wavelength: lambda_db = h / p_mom. Half-life decay: N_t = N_0 * 0.5**(t_elapsed / t_half).\n"
+            ),
+            "probability_linear_calculus": (
+                "# Probability & Stochastic Processes\n"
+                "Variance identity: Var_x = E_x2 - E_x**2. Markov chain stationary distribution satisfies pi * P = pi. Central Limit Theorem: sample mean converges in distribution to Normal(mu, sigma**2 / n).\n"
+                "# Linear Algebra & Differential Equations\n"
+                "Spectral theorem: real symmetric matrices admit orthogonal diagonalization A = Q * D * Q^T with real eigenvalues. Trace equals sum of eigenvalues; determinant equals product of eigenvalues.\n"
             ),
         }
         for _sd_id, _sd_txt in _sci_docs.items():
@@ -1634,7 +1673,7 @@ class UnifiedComputedBasisClosedLoop:
                         if rel_f not in changed_files:
                             changed_files.append(rel_f)
 
-            # Joint 2nd-hop pass: re-synthesize caller `source` given improved `best_repo` (simultaneous multi-file bugs)
+            # Joint 2nd-hop pass: re-synthesize caller `source` OR another repo module given improved `best_repo` (simultaneous multi-file bugs)
             if changed_files:
                 for cand_src, desc, sc in cands[:32]:
                     eval_count += 1
@@ -1653,6 +1692,28 @@ class UnifiedComputedBasisClosedLoop:
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                             "weights": 0,
                         }
+                for rel_f2, rel_src2 in ordered_repo_items:
+                    if not str(rel_f2).endswith(".py") or rel_f2 in changed_files:
+                        continue
+                    for mc2_src, mc2_desc, mc2_sc in _synthesize_for_module(str(rel_src2), test_cases)[:16]:
+                        eval_count += 1
+                        trial2 = dict(best_repo)
+                        trial2[rel_f2] = mc2_src
+                        if _passes(source, trial2):
+                            return {
+                                "status": "REPAIRED",
+                                "patched_source": source,
+                                "patched_repo_files": trial2,
+                                "repaired_file": "+".join(changed_files + [str(rel_f2)]),
+                                "repair_mode": f"multifile_pair:{'+'.join(changed_files)}+{rel_f2}:{mc2_desc}",
+                                "score": mc2_sc,
+                                "candidates_evaluated": eval_count,
+                                "prior_skill_hits": len(prior_hits),
+                                "def_use_lines": def_use_lines,
+                                "relation_neighbors": relation_neighbors,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                "weights": 0,
+                            }
             # Fallback: full repo `repair_repo_unified_zero_model` + `propagate_relational_zipper`
             try:
                 import pathlib as _pl

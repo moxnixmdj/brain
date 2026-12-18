@@ -1913,12 +1913,140 @@ def synthesize_arc_oe_program(
             return tuple(tuple([v for v in row if v != bg] + [bg] * row.count(bg)) for row in g)
         return tuple(tuple([bg] * row.count(bg) + [v for v in row if v != bg]) for row in g)
 
+    def _fill_enclosed_holes(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        open_bg = [[False] * w for _ in range(h)]
+        q: deque[Tuple[int, int]] = deque()
+        for r in range(h):
+            for c in (0, w - 1):
+                if g[r][c] == bg and not open_bg[r][c]:
+                    open_bg[r][c] = True
+                    q.append((r, c))
+        for c in range(w):
+            for r in (0, h - 1):
+                if g[r][c] == bg and not open_bg[r][c]:
+                    open_bg[r][c] = True
+                    q.append((r, c))
+        while q:
+            cr, cc = q.popleft()
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = cr + dr, cc + dc
+                if 0 <= nr < h and 0 <= nc < w and not open_bg[nr][nc] and g[nr][nc] == bg:
+                    open_bg[nr][nc] = True
+                    q.append((nr, nc))
+        # Recolor enclosed bg cells using nearest enclosing non-bg color
+        out = [list(row) for row in g]
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] == bg and not open_bg[r][c]:
+                    nbr_cols = [g[r + dr][c + dc] for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)) if 0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] != bg]
+                    if nbr_cols:
+                        out[r][c] = Counter(nbr_cols).most_common(1)[0][0]
+        # Propagate one flood pass across multi-pixel cavities
+        changed = True
+        while changed:
+            changed = False
+            for r in range(h):
+                for c in range(w):
+                    if out[r][c] == bg and not open_bg[r][c]:
+                        nbr_cols = [out[r + dr][c + dc] for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)) if 0 <= r + dr < h and 0 <= c + dc < w and out[r + dr][c + dc] != bg]
+                        if nbr_cols:
+                            out[r][c] = Counter(nbr_cols).most_common(1)[0][0]
+                            changed = True
+        return tuple(tuple(row) for row in out)
+
+    def _hollow_interior(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        out = [list(row) for row in g]
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] != bg:
+                    if all(0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] == g[r][c] for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))):
+                        out[r][c] = bg
+        return tuple(tuple(row) for row in out)
+
+    def _keep_obj_by(g: Grid, mode: str) -> Grid:
+        objs = _extract_components(g, diag=True, same_color=False)
+        if not objs:
+            return g
+        if mode == "largest":
+            sel = max(objs, key=lambda o: o["area"])
+        elif mode == "smallest":
+            sel = min(objs, key=lambda o: o["area"])
+        elif mode == "most_holes":
+            sel = max(objs, key=lambda o: (o["holes"], o["area"]))
+        elif mode == "rarest_color":
+            cnt = Counter(v for row in g for v in row if v != _bg_color(g))
+            sel = min(objs, key=lambda o: min(cnt[c] for c in o["colors"]))
+        else:
+            sel = objs[0]
+        r0, r1, c0, c1 = sel["r0"], sel["r1"], sel["c0"], sel["c1"]
+        return tuple(tuple(g[r][c] for c in range(c0, c1 + 1)) for r in range(r0, r1 + 1))
+
+    def _mirror_inpaint_h(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        return tuple(tuple(g[r][c] if g[r][c] != bg else g[r][w - 1 - c] for c in range(w)) for r in range(h))
+
+    def _mirror_inpaint_v(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        return tuple(tuple(g[r][c] if g[r][c] != bg else g[h - 1 - r][c] for c in range(w)) for r in range(h))
+
+    def _connect_same_color_hv(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        out = [list(row) for row in g]
+        for r in range(h):
+            by_col: Dict[int, List[int]] = {}
+            for c in range(w):
+                if g[r][c] != bg:
+                    by_col.setdefault(g[r][c], []).append(c)
+            for col, cs in by_col.items():
+                if len(cs) >= 2:
+                    for c in range(cs[0], cs[-1] + 1):
+                        if out[r][c] == bg:
+                            out[r][c] = col
+        for c in range(w):
+            by_col_r: Dict[int, List[int]] = {}
+            for r in range(h):
+                if g[r][c] != bg:
+                    by_col_r.setdefault(g[r][c], []).append(r)
+            for col, rs in by_col_r.items():
+                if len(rs) >= 2:
+                    for r in range(rs[0], rs[-1] + 1):
+                        if out[r][c] == bg:
+                            out[r][c] = col
+        return tuple(tuple(row) for row in out)
+
+    def _drop_singletons(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        out = [list(row) for row in g]
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] != bg and not any(0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] != bg for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1))):
+                    out[r][c] = bg
+        return tuple(tuple(row) for row in out)
+
     base_ops: Dict[str, GridOp] = {
         "crop_nonbg": _crop_nonbg,
         "drop_bg_rows": _drop_bg_rows,
         "drop_bg_cols": _drop_bg_cols,
         "dedup_rows": _dedup_rows,
         "dedup_cols": _dedup_cols,
+        "fill_holes": _fill_enclosed_holes,
+        "hollow": _hollow_interior,
+        "keep_largest": lambda g: _keep_obj_by(g, "largest"),
+        "keep_smallest": lambda g: _keep_obj_by(g, "smallest"),
+        "keep_most_holes": lambda g: _keep_obj_by(g, "most_holes"),
+        "keep_rarest_obj": lambda g: _keep_obj_by(g, "rarest_color"),
+        "mirror_inpaint_h": _mirror_inpaint_h,
+        "mirror_inpaint_v": _mirror_inpaint_v,
+        "connect_hv": _connect_same_color_hv,
+        "drop_singletons": _drop_singletons,
         "gravity_down": lambda g: _grav(g, 0),
         "gravity_up": lambda g: _grav(g, 1),
         "gravity_left": lambda g: _grav(g, 2),
@@ -1954,14 +2082,15 @@ def synthesize_arc_oe_program(
     beam: List[Tuple[Tuple[int, int, int], str, List[GridOp], List[Grid]]] = [
         (_oe_score(init_states, targets), "id", [], init_states)
     ]
+    beam_deadline = t0 + 0.72 * (deadline - t0)
 
     for depth in range(1, 4):
-        if time.perf_counter() > deadline:
+        if time.perf_counter() > beam_deadline:
             break
         nxt_beam: List[Tuple[Tuple[int, int, int], str, List[GridOp], List[Grid]]] = []
-        for _, nm_chain, fn_chain, cur_gs in beam[:16]:
+        for _, nm_chain, fn_chain, cur_gs in beam[:12]:
             for op_name, op_fn in base_ops.items():
-                if time.perf_counter() > deadline:
+                if time.perf_counter() > beam_deadline:
                     break
                 try:
                     g0 = op_fn(cur_gs[0])
@@ -2008,6 +2137,42 @@ def synthesize_arc_oe_program(
         if not nxt_beam:
             break
         nxt_beam.sort(key=lambda item: (item[0], len(item[2]), item[1]))
-        beam = nxt_beam[:24]
+        beam = nxt_beam[:12]
+
+    # 3. `vc-refine` Near-Miss Residual Snapping & Backward SP Panel-Boolean Meet-in-the-Middle
+    if time.perf_counter() <= deadline and beam:
+        try:
+            from canonical.runtime._zw_arc_relational_v1 import (
+                induce_cell_tree_local_rules,
+                induce_panel_boolean_overlay,
+            )
+
+            for _, nm_chain, fn_chain, cur_gs in beam[:8]:
+                if time.perf_counter() > deadline:
+                    break
+                if all(_dims(cg) == _dims(tg) for cg, tg in zip(cur_gs, targets)):
+                    refine_fn = induce_cell_tree_local_rules(list(zip(cur_gs, targets)))
+                    if refine_fn is not None:
+                        def _refined(g: Grid, _fns=list(fn_chain), _rf=refine_fn) -> Grid:
+                            cur = g
+                            for f in _fns:
+                                cur = f(cur)
+                            return _rf(cur)
+
+                        _register_wake_sleep_chain(f"{nm_chain} >> vc_refine", list(fn_chain) + [refine_fn])
+                        return f"OE_VCREFINE({nm_chain})", _refined, None
+                elif all(len(tg) <= len(cg) and len(tg[0]) <= len(cg[0]) and (len(tg) < len(cg) or len(tg[0]) < len(cg[0])) for cg, tg in zip(cur_gs, targets)):
+                    sp_panel = induce_panel_boolean_overlay(list(zip(cur_gs, targets)))
+                    if sp_panel is not None:
+                        def _panel_mitm(g: Grid, _fns=list(fn_chain), _sp=sp_panel) -> Grid:
+                            cur = g
+                            for f in _fns:
+                                cur = f(cur)
+                            return _sp(cur)
+
+                        _register_wake_sleep_chain(f"{nm_chain} >> sp_panel", list(fn_chain) + [sp_panel])
+                        return f"OE_SP_PANEL({nm_chain})", _panel_mitm, None
+        except Exception:
+            pass
 
     return None

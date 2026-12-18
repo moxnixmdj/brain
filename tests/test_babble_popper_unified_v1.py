@@ -126,12 +126,21 @@ def test_arc3_reabstract_and_gui_som_and_hle_diagram() -> None:
     png = _make_png(64, 64, [(8, 8, 22, 22, (50, 100, 220)), (38, 38, 52, 52, (45, 170, 75))])
     som = detect_som_elements(png)
     assert som["pass"] is True and len(som["elements"]) >= 2
+    from canonical.runtime.osworld_v21_visual_region_grounding_v1 import detect_layout_tables_and_text_bands
+    lay = detect_layout_tables_and_text_bands(png)
+    assert lay["pass"] is True and len(lay["text_bands"]) >= 2
     cache = FastSplitOCRCache()
     assert len(cache.get_or_extract(png)) == len(som["elements"])
     zoom = adaptive_uncertainty_zoom([el["center"] for el in som["elements"]], 64, 64, spread_threshold=5.0)
     assert zoom["zoom_needed"] is True
     smc = SMCVisualDemoTracker((8, 8, 22, 22), (64, 64))
     assert smc.localize(som["elements"], (64, 64))["ready"] is True
+
+    # Compiled Open-Science STEM KB + Exact CAS formula evaluation
+    stem_res = loop.run_unified_task("math", {"prompt": "T_elapsed = 0; N_0 = 100; t_elapsed = 10; t_half = 5"})
+    assert stem_res["weights"] == 0
+    lin_res = loop.run_unified_task("math", {"prompt": "2x + 3y = 12, x - y = 1"})
+    assert lin_res["solved"] is True and lin_res["solution"]["x"] == 3 and lin_res["solution"]["y"] == 2
 
     hle = loop.run_unified_task(
         "hle",
