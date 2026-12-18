@@ -686,36 +686,269 @@ class UnifiedComputedBasisClosedLoop:
         except Exception:
             pass
 
-        try:
-            from canonical.runtime.futamura_leapfrog_kernel_v1 import ZeroOverheadCoWZygoteRepairEngine
-            from canonical.swe_kernel.egraph_and_deductive_synthesizer_v1 import propose_egraph_algebraic_rewrites
+        # 3d. Live I/O assertion extraction -> trace OE + generic structural catamorphism + 2D sequence DP
+        def _extract_io_examples(tests: Sequence[str], target_src: str) -> Dict[str, List[Tuple[Tuple[Any, ...], Dict[str, Any], Any]]]:
+            by_fn: Dict[str, List[Tuple[Tuple[Any, ...], Dict[str, Any], Any]]] = {}
+            fn_params: Dict[str, List[str]] = {}
+            try:
+                _t = _ast.parse(target_src)
+                for _n in _ast.walk(_t):
+                    if isinstance(_n, _ast.FunctionDef):
+                        fn_params[_n.name] = [a.arg for a in _n.args.args]
+            except SyntaxError:
+                pass
+            for tc in tests:
+                try:
+                    _tt = _ast.parse(str(tc))
+                except SyntaxError:
+                    continue
+                for _st in _ast.walk(_tt):
+                    if isinstance(_st, _ast.Assert) and isinstance(_st.test, _ast.Compare):
+                        if len(_st.test.ops) == 1 and isinstance(_st.test.ops[0], _ast.Eq) and len(_st.test.comparators) == 1:
+                            lhs, rhs = _st.test.left, _st.test.comparators[0]
+                            if isinstance(lhs, _ast.Call) and isinstance(lhs.func, _ast.Name):
+                                fn_nm = lhs.func.id
+                                try:
+                                    args_v = tuple(_ast.literal_eval(a) for a in lhs.args)
+                                    kw_v = {k.arg: _ast.literal_eval(k.value) for k in lhs.keywords if k.arg}
+                                    exp_v = _ast.literal_eval(rhs)
+                                    by_fn.setdefault(fn_nm, []).append((args_v, kw_v, exp_v))
+                                except Exception:
+                                    pass
+            return by_fn
 
-            _z_eng = ZeroOverheadCoWZygoteRepairEngine()
-            for z_cand in _z_eng.synthesize_candidates(source, target_lines=loc_lines[:8]) or ():
-                if isinstance(z_cand, str):
-                    _push(z_cand, "futamura_cow_zygote", 2.95)
-                elif isinstance(z_cand, Mapping) and z_cand.get("source"):
-                    _push(str(z_cand["source"]), str(z_cand.get("desc") or "futamura_cow_zygote"), 2.95)
-            for eg_cand in propose_egraph_algebraic_rewrites(source) or ():
-                if isinstance(eg_cand, str):
-                    _push(eg_cand, "egraph_algebraic_rewrite", 2.85)
-                elif isinstance(eg_cand, Mapping) and eg_cand.get("source"):
-                    _push(str(eg_cand["source"]), str(eg_cand.get("desc") or "egraph_algebraic_rewrite"), 2.85)
-        except Exception:
-            pass
+        def _synthesize_for_module(mod_src: str, tests_for_io: Sequence[str], *, mod_lines: Optional[List[int]] = None) -> List[Tuple[str, str, float]]:
+            out_cands: List[Tuple[str, str, float]] = []
+            seen_local: set[str] = {mod_src}
+
+            def _add_local(cs: str, d: str, s_val: float) -> None:
+                if cs and cs not in seen_local:
+                    try:
+                        _ast.parse(cs)
+                    except SyntaxError:
+                        return
+                    seen_local.add(cs)
+                    out_cands.append((cs, d, s_val))
+
+            # A. Getafix AST miner
+            try:
+                from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+                _mlines = mod_lines or list(range(1, min(len(mod_src.splitlines()) + 1, 60)))
+                for cs, d, sc in GetafixASTMiner().generate_candidates(mod_src, target_lines=_mlines, max_candidates=max_candidates):
+                    _add_local(cs, f"getafix:{d}", sc)
+            except Exception:
+                pass
+
+            # B. ZeroOverheadCoWZygoteRepairEngine + EGraph algebraic rewrites
+            try:
+                from canonical.runtime.futamura_leapfrog_kernel_v1 import ZeroOverheadCoWZygoteRepairEngine
+                from canonical.swe_kernel.egraph_and_deductive_synthesizer_v1 import propose_egraph_algebraic_rewrites
+
+                _mlines = mod_lines or list(range(1, min(len(mod_src.splitlines()) + 1, 60)))
+                for zc in ZeroOverheadCoWZygoteRepairEngine().synthesize_candidates(mod_src, target_lines=_mlines[:8]) or ():
+                    if isinstance(zc, str):
+                        _add_local(zc, "futamura_cow_zygote", 2.95)
+                    elif isinstance(zc, Mapping) and zc.get("source"):
+                        _add_local(str(zc["source"]), str(zc.get("desc") or "futamura_cow_zygote"), 2.95)
+                for ec in propose_egraph_algebraic_rewrites(mod_src) or ():
+                    if isinstance(ec, str):
+                        _add_local(ec, "egraph_algebraic_rewrite", 2.85)
+                    elif isinstance(ec, Mapping) and ec.get("source"):
+                        _add_local(str(ec["source"]), str(ec.get("desc") or "egraph_algebraic_rewrite"), 2.85)
+            except Exception:
+                pass
+
+            # C0. CompoundingConceptLibrary Plotkin LGG tracking across verified functions
+            try:
+                from canonical.swe_kernel.concept_library_v1 import CompoundingConceptLibrary, higher_order_plotkin_lgg
+
+                _cl_lib = getattr(self, "_concept_lib", None)
+                if _cl_lib is None:
+                    _cl_lib = CompoundingConceptLibrary()
+                    self._concept_lib = _cl_lib
+                if hasattr(self, "_verified_fn_pairs") and len(self._verified_fn_pairs) >= 2:
+                    _f1, _f2 = self._verified_fn_pairs[-2], self._verified_fn_pairs[-1]
+                    _lgg = higher_order_plotkin_lgg(_f1, _f2)
+                    if _lgg and hasattr(_cl_lib, "register_lgg_concept"):
+                        _cl_lib.register_lgg_concept(_lgg)
+            except Exception:
+                pass
+
+            # C. Live I/O examples -> Trace SyGuS OE + Structural Catamorphism + 2D Sequence DP
+            io_map = _extract_io_examples(tests_for_io, mod_src)
+            if io_map:
+                try:
+                    _mt = _ast.parse(mod_src)
+                    _mlines_nl = mod_src.splitlines(keepends=True)
+                    for _fn in _mt.body:
+                        if not isinstance(_fn, _ast.FunctionDef) or _fn.name not in io_map:
+                            continue
+                        ex_list = io_map[_fn.name]
+                        pnames = [a.arg for a in _fn.args.args]
+                        snaps: List[Dict[str, Any]] = []
+                        exps: List[Any] = []
+                        for av, kv, ev in ex_list:
+                            env_d = {pnames[i]: av[i] for i in range(min(len(pnames), len(av)))}
+                            env_d.update(kv)
+                            snaps.append(env_d)
+                            exps.append(ev)
+
+                        # C1: Trace OE expressions (scalar/string/list)
+                        if snaps and all(isinstance(v, (int, float, bool, str, list, tuple)) for v in exps):
+                            try:
+                                from canonical.runtime._zw_obs_swe_synthesizer_v1 import synthesize_trace_oe_expressions
+
+                                for expr in synthesize_trace_oe_expressions(snaps, exps, max_exprs=12):
+                                    ind = _mlines_nl[_fn.lineno - 1][: len(_mlines_nl[_fn.lineno - 1]) - len(_mlines_nl[_fn.lineno - 1].lstrip())]
+                                    sig_line = _mlines_nl[_fn.lineno - 1]
+                                    new_fn = f"{sig_line}{ind}    return {expr}\n"
+                                    end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
+                                    uses_param = any(_re.search(rf"\b{_re.escape(pn)}\b", expr) for pn in pnames)
+                                    _add_local(
+                                        "".join(_mlines_nl[: _fn.lineno - 1] + [new_fn] + _mlines_nl[end_ln:]),
+                                        f"io_oe:{_fn.name}:{expr}",
+                                        3.60 if uses_param else 2.40,
+                                    )
+                            except Exception:
+                                pass
+
+                        # C2: Generic Structural Recursive Catamorphism (nested dict/list -> flat dict/list)
+                        if pnames and any(isinstance(av[0], dict) for av, _, _ in ex_list if av) and all(isinstance(ev, dict) for _, _, ev in ex_list):
+                            arg0 = pnames[0]
+                            pre_arg = pnames[1] if len(pnames) >= 2 else None
+                            sig_line = _mlines_nl[_fn.lineno - 1]
+                            ind = sig_line[: len(sig_line) - len(sig_line.lstrip())]
+                            end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
+                            for sep in (".", "/", "_", "-", ""):
+                                if pre_arg:
+                                    body_code = (
+                                        f"{sig_line}"
+                                        f"{ind}    _out = {{}}\n"
+                                        f"{ind}    for _k, _v in {arg0}.items():\n"
+                                        f"{ind}        _nk = f'{{{pre_arg}}}{sep}{{_k}}' if {pre_arg} else str(_k)\n"
+                                        f"{ind}        if isinstance(_v, dict):\n"
+                                        f"{ind}            _out.update({_fn.name}(_v, _nk))\n"
+                                        f"{ind}        else:\n"
+                                        f"{ind}            _out[_nk] = _v\n"
+                                        f"{ind}    return _out\n"
+                                    )
+                                else:
+                                    body_code = (
+                                        f"{sig_line}"
+                                        f"{ind}    _out = {{}}\n"
+                                        f"{ind}    for _k, _v in {arg0}.items():\n"
+                                        f"{ind}        if isinstance(_v, dict):\n"
+                                        f"{ind}            for _sk, _sv in {_fn.name}(_v).items():\n"
+                                        f"{ind}                _out[f'{{_k}}{sep}{{_sk}}'] = _sv\n"
+                                        f"{ind}        else:\n"
+                                        f"{ind}            _out[str(_k)] = _v\n"
+                                        f"{ind}    return _out\n"
+                                    )
+                                _add_local("".join(_mlines_nl[: _fn.lineno - 1] + [body_code] + _mlines_nl[end_ln:]), f"catamorphism_dict:{_fn.name}:sep={sep!r}", 3.70)
+
+                        # C3: Generic 2D Sequence Dynamic Programming Table (`dp[i][j]`)
+                        if len(pnames) == 2 and all(len(av) == 2 and isinstance(av[0], (str, list, tuple)) and isinstance(av[1], (str, list, tuple)) and isinstance(ev, int) for av, _, ev in ex_list):
+                            a0, a1 = pnames[0], pnames[1]
+                            sig_line = _mlines_nl[_fn.lineno - 1]
+                            ind = sig_line[: len(sig_line) - len(sig_line.lstrip())]
+                            end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
+                            dp_schemas = [
+                                (
+                                    "levenshtein",
+                                    f"{ind}    _m, _n = len({a0}), len({a1})\n"
+                                    f"{ind}    _dp = [[0] * (_n + 1) for _ in range(_m + 1)]\n"
+                                    f"{ind}    for _i in range(_m + 1): _dp[_i][0] = _i\n"
+                                    f"{ind}    for _j in range(_n + 1): _dp[0][_j] = _j\n"
+                                    f"{ind}    for _i in range(1, _m + 1):\n"
+                                    f"{ind}        for _j in range(1, _n + 1):\n"
+                                    f"{ind}            if {a0}[_i - 1] == {a1}[_j - 1]:\n"
+                                    f"{ind}                _dp[_i][_j] = _dp[_i - 1][_j - 1]\n"
+                                    f"{ind}            else:\n"
+                                    f"{ind}                _dp[_i][_j] = 1 + min(_dp[_i - 1][_j], _dp[_i][_j - 1], _dp[_i - 1][_j - 1])\n"
+                                    f"{ind}    return _dp[_m][_n]\n",
+                                ),
+                                (
+                                    "lcs",
+                                    f"{ind}    _m, _n = len({a0}), len({a1})\n"
+                                    f"{ind}    _dp = [[0] * (_n + 1) for _ in range(_m + 1)]\n"
+                                    f"{ind}    for _i in range(1, _m + 1):\n"
+                                    f"{ind}        for _j in range(1, _n + 1):\n"
+                                    f"{ind}            if {a0}[_i - 1] == {a1}[_j - 1]:\n"
+                                    f"{ind}                _dp[_i][_j] = 1 + _dp[_i - 1][_j - 1]\n"
+                                    f"{ind}            else:\n"
+                                    f"{ind}                _dp[_i][_j] = max(_dp[_i - 1][_j], _dp[_i][_j - 1])\n"
+                                    f"{ind}    return _dp[_m][_n]\n",
+                                ),
+                                (
+                                    "indel_distance",
+                                    f"{ind}    _m, _n = len({a0}), len({a1})\n"
+                                    f"{ind}    _dp = [[0] * (_n + 1) for _ in range(_m + 1)]\n"
+                                    f"{ind}    for _i in range(_m + 1): _dp[_i][0] = _i\n"
+                                    f"{ind}    for _j in range(_n + 1): _dp[0][_j] = _j\n"
+                                    f"{ind}    for _i in range(1, _m + 1):\n"
+                                    f"{ind}        for _j in range(1, _n + 1):\n"
+                                    f"{ind}            if {a0}[_i - 1] == {a1}[_j - 1]:\n"
+                                    f"{ind}                _dp[_i][_j] = _dp[_i - 1][_j - 1]\n"
+                                    f"{ind}            else:\n"
+                                    f"{ind}                _dp[_i][_j] = 1 + min(_dp[_i - 1][_j], _dp[_i][_j - 1])\n"
+                                    f"{ind}    return _dp[_m][_n]\n",
+                                ),
+                            ]
+                            for dp_tag, dp_body in dp_schemas:
+                                _add_local("".join(_mlines_nl[: _fn.lineno - 1] + [sig_line + dp_body] + _mlines_nl[end_ln:]), f"dp_2d:{dp_tag}:{_fn.name}", 3.70)
+                except Exception:
+                    pass
+            return out_cands
+
+        for mc_src, mc_desc, mc_sc in _synthesize_for_module(source, test_cases, mod_lines=loc_lines):
+            _push(mc_src, mc_desc, mc_sc)
 
         cands.sort(key=lambda x: x[2], reverse=True)
 
-        # 4. Isolated execution verification (POSIX CoW fork when available for top batch)
-        def _passes(src_code: str) -> bool:
-            ns: Dict[str, Any] = {}
-            try:
-                exec(compile(src_code, "<ucb_osv_swe>", "exec"), ns, ns)
-                for tc in test_cases:
-                    exec(compile(str(tc), "<ucb_osv_test>", "exec"), ns, ns)
-                return True
-            except Exception:
-                return False
+        # 4. Isolated execution verification (mounts `repo_files` on `sys.path` when provided)
+        def _passes(src_code: str, cur_repo_files: Optional[Mapping[str, str]] = None) -> bool:
+            import pathlib as _pl
+            import sys as _sys
+            import tempfile as _tf
+
+            rfiles = cur_repo_files if cur_repo_files is not None else repo_files
+            if not rfiles:
+                ns: Dict[str, Any] = {}
+                try:
+                    exec(compile(src_code, "<ucb_osv_swe>", "exec"), ns, ns)
+                    for tc in test_cases:
+                        exec(compile(str(tc), "<ucb_osv_test>", "exec"), ns, ns)
+                    return True
+                except Exception:
+                    return False
+
+            with _tf.TemporaryDirectory() as _td:
+                root_p = _pl.Path(_td)
+                mod_names: List[str] = []
+                for rel_p, body_s in rfiles.items():
+                    fp = root_p / rel_p
+                    fp.parent.mkdir(parents=True, exist_ok=True)
+                    fp.write_text(str(body_s), encoding="utf-8")
+                    if str(rel_p).endswith(".py"):
+                        mod_names.append(str(rel_p)[:-3].replace("/", "."))
+                saved_mods = {mn: _sys.modules.pop(mn, None) for mn in mod_names}
+                _sys.path.insert(0, str(root_p))
+                try:
+                    ns2: Dict[str, Any] = {}
+                    exec(compile(src_code, "<ucb_osv_swe>", "exec"), ns2, ns2)
+                    for tc in test_cases:
+                        exec(compile(str(tc), "<ucb_osv_test>", "exec"), ns2, ns2)
+                    return True
+                except Exception:
+                    return False
+                finally:
+                    if str(root_p) in _sys.path:
+                        _sys.path.remove(str(root_p))
+                    for mn in mod_names:
+                        _sys.modules.pop(mn, None)
+                        if saved_mods.get(mn) is not None:
+                            _sys.modules[mn] = saved_mods[mn]
 
         # Skip if already passing
         if _passes(source):
@@ -792,6 +1025,66 @@ class UnifiedComputedBasisClosedLoop:
                     "weights": 0,
                 }
 
+        # 4b. Multi-file cross-module synthesis & relational zipper over `repo_files` (SynFix + Zipper)
+        if repo_files:
+            eval_count = min(len(cands), max_candidates)
+            for rel_f, rel_src in repo_files.items():
+                if not str(rel_f).endswith(".py"):
+                    continue
+                mod_cands = _synthesize_for_module(str(rel_src), test_cases)
+                mod_cands.sort(key=lambda x: x[2], reverse=True)
+                for mc_src, mc_desc, mc_sc in mod_cands[:32]:
+                    eval_count += 1
+                    trial_repo = dict(repo_files)
+                    trial_repo[rel_f] = mc_src
+                    if _passes(source, trial_repo):
+                        return {
+                            "status": "REPAIRED",
+                            "patched_source": source,
+                            "patched_repo_files": trial_repo,
+                            "repaired_file": rel_f,
+                            "repair_mode": f"multifile:{rel_f}:{mc_desc}",
+                            "score": mc_sc,
+                            "candidates_evaluated": eval_count,
+                            "prior_skill_hits": len(prior_hits),
+                            "def_use_lines": def_use_lines,
+                            "relation_neighbors": relation_neighbors,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                            "weights": 0,
+                        }
+            # Fallback: full repo `repair_repo_unified_zero_model` + `propagate_relational_zipper`
+            try:
+                import pathlib as _pl
+                import tempfile as _tf
+                from canonical.swe_kernel.metamorphic_habitation_zipper_v1 import repair_repo_unified_zero_model
+
+                with _tf.TemporaryDirectory() as _td:
+                    rp = _pl.Path(_td)
+                    for rf, rbody in repo_files.items():
+                        fp = rp / rf
+                        fp.parent.mkdir(parents=True, exist_ok=True)
+                        fp.write_text(str(rbody), encoding="utf-8")
+                    (rp / "__target__.py").write_text(source, encoding="utf-8")
+                    t_lines = ["from __target__ import *\n"] + [str(tc) for tc in test_cases]
+                    (rp / "test_unified.py").write_text("def test_unified():\n" + "\n".join(f"    {ln}" for ln in "\n".join(t_lines).splitlines()) + "\n", encoding="utf-8")
+                    zres = repair_repo_unified_zero_model(rp, "test_unified.py", issue_text=issue_text or None, timeout_s=10.0)
+                    if zres.get("repaired"):
+                        patched_rf = {rf: (rp / rf).read_text(encoding="utf-8") for rf in repo_files}
+                        return {
+                            "status": "REPAIRED",
+                            "patched_source": (rp / "__target__.py").read_text(encoding="utf-8"),
+                            "patched_repo_files": patched_rf,
+                            "repair_mode": f"zipper:{zres.get('mechanism')}",
+                            "candidates_evaluated": eval_count + int(zres.get("candidates_tested", 0)),
+                            "prior_skill_hits": len(prior_hits),
+                            "def_use_lines": def_use_lines,
+                            "relation_neighbors": relation_neighbors,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                            "weights": 0,
+                        }
+            except Exception:
+                pass
+
         return {
             "status": "UNRESOLVED",
             "patched_source": None,
@@ -852,6 +1145,24 @@ class UnifiedComputedBasisClosedLoop:
                 nm, fn, _ = oe
                 preds = [_to_list(fn(_to_grid(t["input"] if isinstance(t, Mapping) else t))) for t in te]
                 return {"solved_train": True, "program": f"oe:{nm}", "predictions": preds, "weights": 0}
+            try:
+                from canonical.runtime.arc_gestalt_estitch_organ_v1 import ArcGestaltEStitchSolver
+
+                gr = ArcGestaltEStitchSolver().solve_task(
+                    tr,
+                    te,
+                    learn_macros=False,
+                    time_budget_s=max(0.05, float(payload.get("budget_ms", 200)) / 1000.0),
+                )
+                if gr.get("solved_train"):
+                    return {
+                        "solved_train": True,
+                        "program": f"gestalt:{gr.get('program') or gr.get('family') or 'estitch'}",
+                        "predictions": list(gr.get("predictions") or ()),
+                        "weights": 0,
+                    }
+            except Exception:
+                pass
             return {"solved_train": False, "program": None, "predictions": [], "weights": 0}
         if dom in ("arc3", "world_emulator", "emulator"):
             wid = str(payload.get("world_id") or "default")
@@ -883,6 +1194,24 @@ class UnifiedComputedBasisClosedLoop:
                 "predicted_grid": pred,
                 "weights": 0,
             }
+        if dom in ("cli", "shell", "terminal", "tb"):
+            from canonical.runtime.jit_domain_compiler_v1 import jit_closed_loop_terminal_execute
+            from canonical.runtime.hold_a_constraint_v1 import satisfied as _hc_satisfied
+
+            argv = list(payload.get("argv") or ())
+            cwd = payload.get("cwd")
+            res = jit_closed_loop_terminal_execute(
+                argv,
+                intent_text=str(payload.get("intent_text") or ""),
+                stdin_text=payload.get("stdin_text"),
+                cwd=cwd,
+                env_overrides=payload.get("env_overrides"),
+                max_repairs=int(payload.get("max_repairs", 3)),
+            )
+            postconds = list(payload.get("postconditions") or ())
+            if postconds:
+                res["postconditions_satisfied"] = all(_hc_satisfied(pc) for pc in postconds)
+            return {**res, "weights": 0}
         if dom in ("gui", "hcu", "osworld"):
             from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
 
@@ -907,9 +1236,22 @@ class UnifiedComputedBasisClosedLoop:
                 else:
                     head, body = rule
                     self._kb.add_rule(head, body)
-            added = self._kb.saturate()
             raw_q = payload.get("query")
+            agm_updates: List[Dict[str, Any]] = []
+            for upd in payload.get("updates") or ():
+                agm_updates.append(self._kb.apply_universal_english_update(str(upd)))
+            if isinstance(raw_q, str) and raw_q:
+                u_res = self._kb.apply_universal_english_update(raw_q)
+                if u_res.get("kind") != "none":
+                    agm_updates.append(u_res)
+            added = self._kb.saturate()
             sections = self._kb.retrieve_viking_l0_l1_l2(str(raw_q), top_k=int(payload.get("top_k", 4))) if isinstance(raw_q, str) and raw_q else []
+            if isinstance(raw_q, str) and raw_q:
+                mr_hits = self._kb.retrieve_minirag(str(raw_q), top_k=int(payload.get("top_k", 4)))
+                seen_sec = {(s.get("doc_id"), s.get("section_path")) for s in sections}
+                for mh in mr_hits:
+                    if (mh.get("doc_id"), mh.get("section_path")) not in seen_sec:
+                        sections.append(mh)
             if not sections and isinstance(raw_q, str) and raw_q:
                 sections = self._kb.retrieve_sections(str(raw_q), top_k=int(payload.get("top_k", 4)))
             q_rel = payload.get("query_rel")
@@ -949,6 +1291,7 @@ class UnifiedComputedBasisClosedLoop:
                         pass
             return {
                 "derived_added": added,
+                "agm_updates": agm_updates,
                 "sections": sections,
                 "fm_hits": fm_hits,
                 "derived": derived,

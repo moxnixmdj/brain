@@ -1228,6 +1228,347 @@ def _induce_structural_domain_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> O
             if all(_crop_extremum_obj(x) == y for x, y in train_pairs):
                 return f"OBJECT_EXTREMUM_CROP({ex_mode})", _crop_extremum_obj
 
+    # 4K. D4-Symmetry Occluded Patch Restoration (inpaint solid mask color via grid symmetry orbit)
+    if same_dim:
+        sym_ops: List[Tuple[str, Callable[[int, int, int, int], Tuple[int, int]]]] = [
+            ("flip_h", lambda r, c, h, w: (r, w - 1 - c)),
+            ("flip_v", lambda r, c, h, w: (h - 1 - r, c)),
+            ("rot180", lambda r, c, h, w: (h - 1 - r, w - 1 - c)),
+            ("transpose", lambda r, c, h, w: (c, r) if h == w else (r, c)),
+            ("anti_transpose", lambda r, c, h, w: (w - 1 - c, h - 1 - r) if h == w else (r, c)),
+        ]
+        # Candidate occluder color: color that disappears or shrinks in y vs x
+        occ_cands: set[int] = set()
+        for x, y in train_pairs:
+            for rx, ry in zip(x, y):
+                for vx, vy in zip(rx, ry):
+                    if vx != vy:
+                        occ_cands.add(vx)
+        for oc in sorted(occ_cands):
+            for sname, sfn in sym_ops:
+                def _restore_sym(g: Grid, _oc: int = oc, _sf=sfn) -> Grid:
+                    h, w = _dims(g)
+                    out = [list(row) for row in g]
+                    for r in range(h):
+                        for c in range(w):
+                            if g[r][c] == _oc:
+                                nr, nc = _sf(r, c, h, w)
+                                if 0 <= nr < h and 0 <= nc < w and g[nr][nc] != _oc:
+                                    out[r][c] = g[nr][nc]
+                                else:
+                                    # Also try composed 4-fold orbit (flip_h / flip_v / rot180)
+                                    for r2, c2 in ((r, w - 1 - c), (h - 1 - r, c), (h - 1 - r, w - 1 - c)):
+                                        if g[r2][c2] != _oc:
+                                            out[r][c] = g[r2][c2]
+                                            break
+                    return tuple(tuple(row) for row in out)
+                if all(_restore_sym(x) == y for x, y in train_pairs):
+                    return f"SYM_OCCLUDE_RESTORE({sname},mask={oc})", _restore_sym
+
+    # 4L. Same-Color H/V Line Segment Bridging & Local Neighborhood Transduction
+    if same_dim:
+        # Collect candidate fill colors (including -1 = endpoint color itself)
+        fill_cands: List[int] = [-1]
+        for x, y in train_pairs:
+            for rx, ry in zip(x, y):
+                for vx, vy in zip(rx, ry):
+                    if vx != vy and vy not in fill_cands:
+                        fill_cands.append(vy)
+        for fc in fill_cands[:4]:
+            for gap_only in (True, False):
+                def _bridge_hv(g: Grid, _fc: int = fc, _go: bool = gap_only) -> Grid:
+                    h, w = _dims(g)
+                    bg = _bg_color(g)
+                    out = [list(row) for row in g]
+                    # Rows
+                    for r in range(h):
+                        pos_by_c: Dict[int, List[int]] = {}
+                        for c in range(w):
+                            if g[r][c] != bg:
+                                pos_by_c.setdefault(g[r][c], []).append(c)
+                        for col, cs in pos_by_c.items():
+                            if len(cs) >= 2:
+                                c_a, c_b = cs[0], cs[-1]
+                                if not _go or all(g[r][cc] == bg or g[r][cc] == col for cc in range(c_a, c_b + 1)):
+                                    for cc in range(c_a + 1, c_b):
+                                        if out[r][cc] == bg:
+                                            out[r][cc] = col if _fc == -1 else _fc
+                    # Cols
+                    for c in range(w):
+                        pos_by_c2: Dict[int, List[int]] = {}
+                        for r in range(h):
+                            if g[r][c] != bg:
+                                pos_by_c2.setdefault(g[r][c], []).append(r)
+                        for col, rs in pos_by_c2.items():
+                            if len(rs) >= 2:
+                                r_a, r_b = rs[0], rs[-1]
+                                if not _go or all(g[rr][c] == bg or g[rr][c] == col for rr in range(r_a, r_b + 1)):
+                                    for rr in range(r_a + 1, r_b):
+                                        if out[rr][c] == bg:
+                                            out[rr][c] = col if _fc == -1 else _fc
+                    return tuple(tuple(row) for row in out)
+                if all(_bridge_hv(x) == y for x, y in train_pairs):
+                    return f"HV_SAME_COLOR_BRIDGE(fc={fc},gap={gap_only})", _bridge_hv
+
+        # Local deterministic neighborhood rule: (center, n4_nonbg_cnt, n8_nonbg_cnt, same_4_cnt) -> out_color
+        rule_tab: Dict[Tuple[int, int, int, int], int] = {}
+        consistent = True
+        changed_any = False
+        for x, y in train_pairs:
+            hx, wx = _dims(x)
+            bg = _bg_color(x)
+            for r in range(hx):
+                for c in range(wx):
+                    cv = x[r][c]
+                    n4 = 0
+                    s4 = 0
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = r + dr, c + dc
+                        if 0 <= nr < hx and 0 <= nc < wx:
+                            if x[nr][nc] != bg:
+                                n4 += 1
+                            if x[nr][nc] == cv:
+                                s4 += 1
+                    n8 = 0
+                    for dr in (-1, 0, 1):
+                        for dc in (-1, 0, 1):
+                            if dr == 0 and dc == 0:
+                                continue
+                            nr, nc = r + dr, c + dc
+                            if 0 <= nr < hx and 0 <= nc < wx and x[nr][nc] != bg:
+                                n8 += 1
+                    key = (1 if cv != bg else 0, n4, n8, s4)
+                    tgt = y[r][c]
+                    if tgt != cv:
+                        changed_any = True
+                    prev = rule_tab.get(key)
+                    if prev is None:
+                        rule_tab[key] = tgt
+                    elif prev != tgt:
+                        consistent = False
+                        break
+                if not consistent:
+                    break
+            if not consistent:
+                break
+        if consistent and changed_any and rule_tab:
+            def _apply_local_ca(g: Grid, _rt=dict(rule_tab)) -> Grid:
+                h, w = _dims(g)
+                bg = _bg_color(g)
+                out = [list(row) for row in g]
+                for r in range(h):
+                    for c in range(w):
+                        cv = g[r][c]
+                        n4 = sum(1 for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)) if 0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] != bg)
+                        s4 = sum(1 for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)) if 0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] == cv)
+                        n8 = sum(1 for dr in (-1, 0, 1) for dc in (-1, 0, 1) if (dr or dc) and 0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] != bg)
+                        key = (1 if cv != bg else 0, n4, n8, s4)
+                        if key in _rt:
+                            out[r][c] = _rt[key]
+                return tuple(tuple(row) for row in out)
+            if all(_apply_local_ca(x) == y for x, y in train_pairs):
+                return "LOCAL_CA_COUNT_TRANSDUCER", _apply_local_ca
+
+    # 4M. Cross-dim Integer Block Upscale (H,W)->(k*H,k*W) & Color-Count Palette Strip
+    if not same_dim:
+        up_ratios = {(_dims(y)[0] // max(1, _dims(x)[0]), _dims(y)[1] // max(1, _dims(x)[1])) for x, y in train_pairs}
+        if len(up_ratios) == 1:
+            ur, uc = next(iter(up_ratios))
+            if ur >= 2 and uc >= 2 and all(_dims(y)[0] == _dims(x)[0] * ur and _dims(y)[1] == _dims(x)[1] * uc for x, y in train_pairs):
+                def _block_upscale(g: Grid, _ur: int = ur, _uc: int = uc) -> Grid:
+                    return tuple(tuple(v for v in row for _ in range(_uc)) for row in g for _ in range(_ur))
+                if all(_block_upscale(x) == y for x, y in train_pairs):
+                    return f"BLOCK_UPSCALE({ur}x{uc})", _block_upscale
+
+    # 4N. Hydrostatic Water/Fluid Pouring & Basin Filling Under Gravity (general physical simulator)
+    if same_dim:
+        # Identify liquid color (present at top/source or changes count upward) vs solid container colors
+        all_cols = sorted({v for x, _ in train_pairs for row in x for v in row if v != _bg_color(x)})
+        for liq in all_cols[:6]:
+            for drain_top in (True, False):
+                def _hydrostatic_fill(g: Grid, _liq: int = liq, _dt: bool = drain_top) -> Grid:
+                    h, w = _dims(g)
+                    bg = _bg_color(g)
+                    out = [list(row) for row in g]
+                    # Remove existing liquid if draining source above walls
+                    liq_cells = [(r, c) for r in range(h) for c in range(w) if g[r][c] == _liq]
+                    if not liq_cells:
+                        return g
+                    if _dt:
+                        for r, c in liq_cells:
+                            out[r][c] = bg
+                    # Pour from every original liquid column downward until hitting non-bg solid,
+                    # then fill horizontal basins enclosed on both left and right by non-bg walls
+                    seeds = set()
+                    for r0, c0 in liq_cells:
+                        rr = r0
+                        while rr + 1 < h and out[rr + 1][c0] == bg:
+                            rr += 1
+                        seeds.add((rr, c0))
+                    # Flood downward and horizontally only inside bounded troughs
+                    for _step in range(h * w + 2):
+                        changed = False
+                        # Gravity drop from active seeds
+                        new_seeds = set()
+                        for r, c in list(seeds):
+                            if out[r][c] == bg:
+                                if r + 1 < h and out[r + 1][c] == bg:
+                                    if (r + 1, c) not in seeds:
+                                        new_seeds.add((r + 1, c))
+                                        changed = True
+                                    continue
+                                # Check if row r around c is bounded on both left and right AND has floor underneath
+                                lc = c
+                                while lc >= 0 and out[r][lc] == bg and (r + 1 == h or out[r + 1][lc] != bg):
+                                    lc -= 1
+                                rc = c
+                                while rc < w and out[r][rc] == bg and (r + 1 == h or out[r + 1][rc] != bg):
+                                    rc += 1
+                                if lc >= 0 and rc < w and out[r][lc] not in (bg, _liq) and out[r][rc] not in (bg, _liq):
+                                    for cc in range(lc + 1, rc):
+                                        if out[r][cc] == bg:
+                                            out[r][cc] = _liq
+                                            changed = True
+                                    # Spill up one row above filled trough if original seed was above
+                                    if r - 1 >= 0 and (r - 1, c) not in seeds:
+                                        new_seeds.add((r - 1, c))
+                                        changed = True
+                        seeds |= new_seeds
+                        if not changed:
+                            break
+                    return tuple(tuple(row) for row in out)
+                if all(_hydrostatic_fill(x) == y for x, y in train_pairs):
+                    return f"HYDROSTATIC_BASIN_FILL(liq={liq},drain={drain_top})", _hydrostatic_fill
+
+    # 4O. Diagonal L-Corner Ray Emitter & Single-Pixel Mirror Reflection (general optics)
+    if same_dim:
+        def _diagonal_l_emitter_and_mirror(g: Grid) -> Grid:
+            h, w = _dims(g)
+            bg = _bg_color(g)
+            out = [list(row) for row in g]
+            # Find 3-cell L-corners (center cell + 2 orthogonal neighbors of same color) -> emit diagonal
+            emitters: List[Tuple[int, int, int, int, int]] = []
+            used_l: set[Tuple[int, int]] = set()
+            for r in range(h):
+                for c in range(w):
+                    col = g[r][c]
+                    if col == bg:
+                        continue
+                    for dr1, dc1, dr2, dc2 in (
+                        (-1, 0, 0, -1), (-1, 0, 0, 1), (1, 0, 0, -1), (1, 0, 0, 1)
+                    ):
+                        r1, c1 = r + dr1, c + dc1
+                        r2, c2 = r + dr2, c + dc2
+                        if 0 <= r1 < h and 0 <= c1 < w and 0 <= r2 < h and 0 <= c2 < w:
+                            if g[r1][c1] == col and g[r2][c2] == col:
+                                # Tip points opposite the L arms: (-dr1-dr2, -dc1-dc2) or outward (dr1+dr2, dc1+dc2)
+                                nr, nc = r - (dr1 + dr2), c - (dc1 + dc2)
+                                if 0 <= nr < h and 0 <= nc < w and g[nr][nc] == bg:
+                                    emitters.append((r, c, -(dr1 + dr2), -(dc1 + dc2), col))
+                                    used_l.update(((r, c), (r1, c1), (r2, c2)))
+            if not emitters:
+                return g
+            # Trace each diagonal ray with orthogonal bounce off single-cell mirrors
+            for sr, sc, dr, dc, col in emitters:
+                r, c = sr, sc
+                cur_col = col
+                for _ in range(h * w):
+                    nr, nc = r + dr, c + dc
+                    if not (0 <= nr < h and 0 <= nc < w):
+                        break
+                    # Check if diagonal step hits a mirror directly OR grazes an orthogonal mirror cell
+                    if g[nr][nc] != bg and (nr, nc) not in used_l:
+                        cur_col = g[nr][nc]
+                        if 0 <= r < h and 0 <= nc < w and g[r][nc] == bg:
+                            dr = -dr
+                        elif 0 <= nr < h and 0 <= c < w and g[nr][c] == bg:
+                            dc = -dc
+                        else:
+                            break
+                        continue
+                    if 0 <= r + dr < h and g[r + dr][c] != bg and (r + dr, c) not in used_l:
+                        if out[r][c] == bg:
+                            out[r][c] = cur_col
+                        dr = -dr
+                        nr, nc = r + dr, c + dc
+                        if not (0 <= nr < h and 0 <= nc < w):
+                            break
+                    elif 0 <= c + dc < w and g[r][c + dc] != bg and (r, c + dc) not in used_l:
+                        if out[r][c] == bg:
+                            out[r][c] = cur_col
+                        dc = -dc
+                        nr, nc = r + dr, c + dc
+                        if not (0 <= nr < h and 0 <= nc < w):
+                            break
+                    r, c = nr, nc
+                    if out[r][c] == bg:
+                        out[r][c] = cur_col
+            return tuple(tuple(row) for row in out)
+
+        if all(_diagonal_l_emitter_and_mirror(x) == y for x, y in train_pairs):
+            return "DIAGONAL_L_RAY_MIRROR", _diagonal_l_emitter_and_mirror
+
+    # 4P. Vertical-Divider Segment Run-Length Periodic Projection
+    if same_dim:
+        def _divider_runlength_periodic_proj(g: Grid) -> Grid:
+            h, w = _dims(g)
+            bg = _bg_color(g)
+            div_c = None
+            for c in range(1, w - 1):
+                col_vals = [g[r][c] for r in range(h) if g[r][c] != bg]
+                if len(col_vals) >= max(3, h // 2) and len(set(col_vals)) == 1:
+                    # Ensure it is a solid vertical bar (not scattered dots) and right side is empty
+                    div_c = c
+                    break
+            if div_c is None:
+                return g
+            out = [list(row) for row in g]
+            changed = False
+            left_empty = all(g[r][c] == bg for r in range(h) for c in range(div_c))
+            right_empty = all(g[r][c] == bg for r in range(h) for c in range(div_c + 1, w))
+            for r in range(h):
+                runs: List[Tuple[int, int]] = []
+                if right_empty:
+                    c = 0
+                    while c < div_c:
+                        if g[r][c] != bg:
+                            col = g[r][c]
+                            j = c
+                            while j < div_c and g[r][j] == col:
+                                j += 1
+                            runs.append((col, j - c))
+                            c = j
+                        else:
+                            c += 1
+                    for col, period in runs:
+                        pos = div_c + 1
+                        while pos < w:
+                            out[r][pos] = col
+                            changed = True
+                            pos += period
+                elif left_empty:
+                    c = w - 1
+                    while c > div_c:
+                        if g[r][c] != bg:
+                            col = g[r][c]
+                            j = c
+                            while j > div_c and g[r][j] == col:
+                                j -= 1
+                            runs.append((col, c - j))
+                            c = j
+                        else:
+                            c -= 1
+                    for col, period in runs:
+                        pos = div_c - 1
+                        while pos >= 0:
+                            out[r][pos] = col
+                            changed = True
+                            pos -= period
+            return tuple(tuple(row) for row in out) if changed else g
+
+        if all(_divider_runlength_periodic_proj(x) == y for x, y in train_pairs):
+            return "DIVIDER_RUNLENGTH_PERIODIC_PROJ", _divider_runlength_periodic_proj
+
     return None
 
 
