@@ -787,6 +787,55 @@ def test_129_organs_inverse_diff_vsa_coact_calculus_and_multihunk() -> None:
     assert "error: missing config" in cli_res.get("coact_compressed_obs", "")
 
 
+def test_139_organs_cdcl_dream_object_rank_and_local_stratum() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 139
+    for k in (
+        "cdcl_nogood_memory", "projected_infinigram", "tsetlin_pattern_engine",
+        "meta_circular_organ_ast", "periodic_operator_inducer", "wake_sleep_consolidator",
+        "epistemic_self_belief", "self_patch_firewall", "js_causal_cegis", "dbsp_discourse_memory",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. Object-rank ARC-AGI-2 op: keep largest object only (independent of color)
+    rank_res = loop.run_unified_task("arc", {
+        "train": [
+            (
+                [[0, 1, 0, 0], [0, 0, 2, 2], [0, 0, 2, 2], [0, 0, 0, 0]],
+                [[0, 0, 0, 0], [0, 0, 2, 2], [0, 0, 2, 2], [0, 0, 0, 0]],
+            ),
+            (
+                [[4, 4, 0, 0], [4, 4, 0, 0], [0, 0, 0, 5], [0, 0, 0, 0]],
+                [[4, 4, 0, 0], [4, 4, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+            ),
+        ],
+        "test": [
+            [[0, 0, 6, 0], [8, 8, 0, 0], [8, 8, 0, 0], [0, 0, 0, 0]],
+        ],
+    })
+    assert rank_res["solved_train"] is True
+    assert rank_res["predictions"][0] == [[0, 0, 0, 0], [8, 8, 0, 0], [8, 8, 0, 0], [0, 0, 0, 0]]
+
+    # 2. Local-stratum UnifiedAddSynthesizer: subexpr_hoist & import_augment appear in top_k=20
+    from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import UnifiedAddSynthesizer
+
+    synth = UnifiedAddSynthesizer()
+    src_h = 'from pkg.errs import SpecifierSet\n\ndef parse_abi(soabi):\n    abi = "cp" + soabi.split("-")[1]\n    return abi\n'
+    prop_h = synth.propose_add_statements(src_h, [4], top_k=20)
+    assert any("soabi.split" in c["stmt"] and "=" in c["stmt"] for c in prop_h["candidates"])
+
+    # 3. PilotDeck Dream-Mode + WakeSleep + CDCLNogood + AgentCPM-GUI coord_scale=1000
+    dream = loop.dream_consolidate([("def f(x): return x - 1", "def f(x): return x + 1")], scope="demo")
+    assert dream["pairs_distilled"] == 1 and dream["weights"] == 0
+    g_res = loop.run_unified_task("gui", {
+        "goal": "Click Submit",
+        "a11y": [{"role": "button", "name": "Submit", "x": 960, "y": 540}],
+        "coord_scale": 1000,
+    })
+    assert g_res["actions"][0]["x_norm_1000"] == 500 and g_res["actions"][0]["y_norm_1000"] == 500
+
+
 
 
 

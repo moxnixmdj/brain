@@ -2160,6 +2160,11 @@ class GetafixASTMiner:
 
             for (old_a, new_a), cnt in self.attr_rewrites.most_common(12):
                 pat = rf"\.{re.escape(old_a)}\b"
+                if sum(1 for i in t_sorted if re.search(pat, lines[i - 1])) >= 2:
+                    nls = list(lines)
+                    for i in t_sorted:
+                        nls[i - 1] = re.sub(pat, f".{new_a}", nls[i - 1])
+                    _try_emit("".join(nls), f"multihunk_attr:{old_a}->{new_a}", 2.35 + math.log1p(cnt))
             # Coordinated assert-to-raise across >=2 target lines (e.g. dual payload/bpayload guards)
             if sum(1 for i in t_sorted if lines[i - 1].lstrip().startswith("assert ")) >= 2:
                 nls_ar = list(lines)
@@ -2178,11 +2183,28 @@ class GetafixASTMiner:
                 for i in t_sorted:
                     nls_dg[i - 1] = re.sub(r"\b([a-z_][a-z0-9_]*)\[([^\[\]\n:]+)\]", r"\1.get(\2)", nls_dg[i - 1], count=1)
                 _try_emit("".join(nls_dg), "multihunk_dict_get", 2.25)
-                if sum(1 for i in t_sorted if re.search(pat, lines[i - 1])) >= 2:
-                    nls = list(lines)
+            # Coordinated normalizing-helper comprehension wrap across >=2 target lines
+            for _nf_m in re.findall(r"(?m)^\s*def\s+((?:canonicalize|normalize)_[A-Za-z0-9_]+)\s*\(|from\s+\S+\s+import\s+[^\n]*\b((?:canonicalize|normalize)_[A-Za-z0-9_]+)\b", before_src):
+                _nfn_m = _nf_m[0] or _nf_m[1]
+                if _nfn_m and sum(1 for i in t_sorted if "frozenset(" in lines[i - 1] and _nfn_m not in lines[i - 1]) >= 2:
+                    nls_nw = list(lines)
                     for i in t_sorted:
-                        nls[i - 1] = re.sub(pat, f".{new_a}", nls[i - 1])
-                    _try_emit("".join(nls), f"multihunk_attr:{old_a}->{new_a}", 2.35 + math.log1p(cnt))
+                        nls_nw[i - 1] = re.sub(r"\bfrozenset\(([A-Za-z_][A-Za-z0-9_.]*)\)", rf"frozenset({_nfn_m}(e) for e in \1)", nls_nw[i - 1])
+                    _try_emit("".join(nls_nw), f"multihunk_norm_wrap:{_nfn_m}", 2.35)
+            # Coordinated signature + body parameter rename across >=2 target lines
+            for i in t_sorted:
+                _m_defp = re.match(r"^\s*(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\(([^()\n]+)\)\s*(?:->\s*[^:\n]+)?:", lines[i - 1])
+                if _m_defp:
+                    _pnames = [p.strip().split(":", 1)[0].split("=", 1)[0].strip() for p in _m_defp.group(1).split(",") if p.strip() not in ("self", "cls", "*")]
+                    for _old_p in _pnames:
+                        if not _old_p or len(_old_p) < 3:
+                            continue
+                        for _new_p in ("parsed", "value", "item", "target", "node"):
+                            if _new_p != _old_p and any(re.search(rf"\b{re.escape(_new_p)}\b", lines[j - 1]) for j in t_sorted if j != i):
+                                nls_sp = list(lines)
+                                for j in t_sorted:
+                                    nls_sp[j - 1] = re.sub(rf"\b{re.escape(_old_p)}\b", _new_p, nls_sp[j - 1])
+                                _try_emit("".join(nls_sp), f"multihunk_sig_param:{_old_p}->{_new_p}", 2.30)
             for old_o, new_o, cnt in op_pairs[:16]:
                 if sum(1 for i in t_sorted if f" {old_o} " in lines[i - 1]) >= 2:
                     nls = list(lines)

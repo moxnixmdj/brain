@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "c5966763d2f4e2dd668780d5fb9941b07a9704316768671a6a76272bfd36616d"
+  "value": "200c10319e4fcb8b663dede57a5b84ac59153647c3c13909851a9c05bfda5ddb"
  },
  "engines": [
   {
@@ -43501,7 +43501,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "6ee13ba68dbbd57e0fc0c994f56e58dbae3cf407284b7bd9cc0375db63833782"
+    "source_sha256": "198f9fae949ff8b13942bb37c9e4f4e5654c77a42192c9f05fa54024bde021de"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -180404,7 +180404,7 @@
   "included_source_count": 2871,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "31de8c5b5abd5b9ff1e8a6738f3d0dc0cf9f2daf0b4f8580ffbdefb08f35feb6"
+  "source_tree_digest": "ad9c2534a52bb76afcdec26517f3e893f47614e68fef4d605e15e1f5c7e9a3f4"
  },
  "research_index": [
   {
@@ -362086,7 +362086,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "0a131f627f36de34fcc7877a87b180aa13ce72a164c80eb834ac77dcbfbafcbb",
+   "sha256": "b773c33030e6a122ca693bdf9f5123a4d521f7aac255b3422ff3717168294471",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 138,
    "symbols": [
@@ -365483,9 +365483,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "8176a860844d56a11b61a7420413f0453e9fdafd70d00cb01df68d55cbd442ba",
+   "sha256": "3fd3dbb80ec7105524de912033dd29bfbe7bb3a15a233c78d62e128226f0c9a7",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
-   "symbol_count": 30,
+   "symbol_count": 31,
    "symbols": [
     "_apply_cmap",
     "_bg_color",
@@ -365495,6 +365495,7 @@
     "_extract_components",
     "_gridset_digest",
     "_induce_arcgraph_inverse_diff_vsa",
+    "_induce_arcgraph_object_rank_ops",
     "_induce_arcgraph_object_relational",
     "_induce_arcgraph_raycast_or_spawn",
     "_induce_arcgraph_relational_anchor_move",
@@ -365509,8 +365510,7 @@
     "_minimal_col_period",
     "_minimal_row_period",
     "_oe_score",
-    "_register_wake_sleep_chain",
-    "_tile_alt_cols_flip_v"
+    "_register_wake_sleep_chain"
    ],
    "terms": {
     "apply_cmap": 1,
@@ -454217,7 +454217,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "6ee13ba68dbbd57e0fc0c994f56e58dbae3cf407284b7bd9cc0375db63833782",
+   "sha256": "198f9fae949ff8b13942bb37c9e4f4e5654c77a42192c9f05fa54024bde021de",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [
@@ -460980,7 +460980,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_swe_v1.py",
-   "sha256": "de2f30f14651381ab90c65921401897f2c29b0188a2f7e93106c2b3126ee426f",
+   "sha256": "031184a3ba2b8035ac7f691b52a0b42213e5f10ffcc0b641c3055af302aabc0f",
    "summary": "Zero-Weight Multi-File SWE Localizer, Getafix Plastic-Surgery Miner,",
    "symbol_count": 23,
    "symbols": [

@@ -3572,7 +3572,7 @@ class UnifiedAddSynthesizer:
                             aux_cands.append((_ws, _wnm[0], _wd["origin"], 2, 1.05))
             except Exception:
                 pass
-            # Subexpression hoist (`expr.split(...)[idx]` -> `parts = expr.split(...)`) & in-file Exception catch
+            # Subexpression hoist (`expr.split(...)[idx]` -> `parts = expr.split(...)`), import augment, symmetric elif & in-file Exception catch
             try:
                 _tl_txt = all_lines[max(0, min(n_lines - 1, t_list[0] - 1))].strip()
                 _m_sp = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*\.split\([^()\n]*\))\[[0-9-]+\]", _tl_txt)
@@ -3580,12 +3580,35 @@ class UnifiedAddSynthesizer:
                     _hoist_s = f"{_m_sp.group(1).split('.')[0]}_parts = {_m_sp.group(1)}"
                     _hnm = self._norm_cached(_hoist_s)
                     if _hnm is not None:
-                        aux_cands.append((_hoist_s, _hnm[0], "subexpr_hoist", 2, 1.15))
-                for _m_ex_imp in re.finditer(r"(?m)^from\s+\S+\s+import\s+[^\n]*\b([A-Za-z_][A-Za-z0-9]*(?:Error|Exception|Invalid[A-Za-z0-9]*))\b", source):
-                    _ex_s = f"except {_m_ex_imp.group(1)} as e:"
-                    _enm = self._norm_cached(_ex_s)
-                    if _enm is not None:
-                        aux_cands.append((_ex_s, _enm[0], "infile_exc_catch", 2, 1.08))
+                        aux_cands.append((_hoist_s, _hnm[0], "subexpr_hoist", 2, 2.25))
+                if _tl_txt.startswith("from ") and " import " in _tl_txt:
+                    _mod_p, _imp_p = _tl_txt.split(" import ", 1)
+                    _cur_syms = [s.strip() for s in _imp_p.split(",") if s.strip()]
+                    _file_refs = set(re.findall(r"\b([A-Z][A-Za-z0-9_]+|[a-z_][a-z0-9_]{3,})\b", source))
+                    _used_missing = [sym for sym in sorted(_file_refs) if sym not in _cur_syms and (sym.endswith(("Error", "Exception")) or sym.startswith("Invalid"))]
+                    for _um in _used_missing[:2]:
+                        _aug_s = f"{_mod_p} import " + ", ".join(sorted(_cur_syms + [_um]))
+                        _anm = self._norm_cached(_aug_s)
+                        if _anm is not None:
+                            aux_cands.append((_aug_s, _anm[0], "import_augment", 2, 2.15))
+                if _tl_txt.startswith(("if ", "elif ")) and "isinstance(" in _tl_txt:
+                    _is_pairs = re.findall(r"isinstance\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,", _tl_txt)
+                    if len(_is_pairs) >= 2 and _is_pairs[0] != _is_pairs[1]:
+                        _a_id, _b_id = _is_pairs[0], _is_pairs[1]
+                        _sw_txt = re.sub(rf"\b{re.escape(_a_id)}\b", "__TMP_SW__", _tl_txt)
+                        _sw_txt = re.sub(rf"\b{re.escape(_b_id)}\b", _a_id, _sw_txt)
+                        _sw_txt = _sw_txt.replace("__TMP_SW__", _b_id)
+                        if _sw_txt.startswith("if "):
+                            _sw_txt = "elif " + _sw_txt[3:]
+                        _snm = self._norm_cached(_sw_txt)
+                        if _snm is not None:
+                            aux_cands.append((_sw_txt, _snm[0], "elif_symmetric_guard", 2, 2.10))
+                if any("try:" in all_lines[k] for k in range(max(0, t_list[0] - 5), min(n_lines, t_list[0] + 4))):
+                    for _m_ex_imp in list(re.finditer(r"(?m)^from\s+\S+\s+import\s+[^\n]*\b([A-Za-z_][A-Za-z0-9]*(?:Error|Exception|Invalid[A-Za-z0-9]*))\b", source))[:2]:
+                        _ex_s = f"except {_m_ex_imp.group(1)} as e:"
+                        _enm = self._norm_cached(_ex_s)
+                        if _enm is not None:
+                            aux_cands.append((_ex_s, _enm[0], "infile_exc_catch", 2, 1.85))
             except Exception:
                 pass
 

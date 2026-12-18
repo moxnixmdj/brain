@@ -2186,6 +2186,62 @@ def _induce_arcgraph_inverse_diff_vsa(train_pairs: Sequence[Tuple[Grid, Grid]]) 
     return None
 
 
+def _induce_arcgraph_object_rank_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """arXiv:2611.13831 object-aware rank selection & rank recoloring across arbitrary object counts/colors."""
+    if not train_pairs:
+        return None
+    pairs = [
+        (tuple(tuple(int(v) for v in r) for r in x), tuple(tuple(int(v) for v in r) for r in y))
+        for x, y in train_pairs
+    ]
+    if any(_dims(x) != _dims(y) for x, y in pairs):
+        return None
+
+    # 1. Mask-keep only largest or smallest object (or unique-color singleton object)
+    for kmode in ("keep_largest_obj", "keep_smallest_obj"):
+        def _apply_keep(g: Grid, _km: str = kmode) -> Grid:
+            bg = _bg_color(g)
+            h, w = _dims(g)
+            objs = sorted(_extract_components(g, bg=bg, diag=False, same_color=True), key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+            if not objs:
+                return g
+            pick = objs[-1] if _km == "keep_largest_obj" else objs[0]
+            out = [[bg] * w for _ in range(h)]
+            for rr, cc, cv in pick["cells"]:
+                out[rr][cc] = cv
+            return tuple(tuple(r) for r in out)
+
+        if all(_apply_keep(x) == y for x, y in pairs):
+            return f"arcgraph_{kmode}", _apply_keep
+
+    # 2. Recolor largest/smallest object to induced constant color or rank palette
+    target_cols_largest: set[int] = set()
+    for x, y in pairs:
+        bg = _bg_color(x)
+        objs = sorted(_extract_components(x, bg=bg, diag=False, same_color=True), key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+        if not objs:
+            continue
+        for rr, cc, cv in objs[-1]["cells"]:
+            if y[rr][cc] != cv:
+                target_cols_largest.add(int(y[rr][cc]))
+    if len(target_cols_largest) == 1:
+        tc_l = next(iter(target_cols_largest))
+
+        def _apply_recolor_largest(g: Grid, _tc: int = tc_l) -> Grid:
+            bg = _bg_color(g)
+            objs = sorted(_extract_components(g, bg=bg, diag=False, same_color=True), key=lambda o: (o["area"], o["bbox"][0], o["bbox"][1]))
+            if not objs:
+                return g
+            out = [list(r) for r in g]
+            for rr, cc, _ in objs[-1]["cells"]:
+                out[rr][cc] = _tc
+            return tuple(tuple(r) for r in out)
+
+        if all(_apply_recolor_largest(x) == y for x, y in pairs):
+            return f"arcgraph_recolor_largest:{tc_l}", _apply_recolor_largest
+    return None
+
+
 def synthesize_arc_oe_program(
     train_pairs: Sequence[Tuple[Sequence[Sequence[int]], Sequence[Sequence[int]]]],
     *,
@@ -2211,6 +2267,7 @@ def synthesize_arc_oe_program(
         _induce_arcgraph_relational_anchor_move,
         _induce_arcgraph_raycast_or_spawn,
         _induce_arcgraph_inverse_diff_vsa,
+        _induce_arcgraph_object_rank_ops,
         _induce_cell_tree_rule,
     ):
         if time.perf_counter() > deadline:

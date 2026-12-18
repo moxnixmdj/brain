@@ -864,6 +864,16 @@ class UnifiedComputedBasisClosedLoop:
             "polyglot_build_ci": ("canonical.swe_kernel.polyglot_build_ci_engine_v1", "rust_repair_and_verify"),
             "exact_calculus_primitives": ("canonical.runtime.zero_weight_primitives_v1", "differentiate_prose_exact"),
             "mmap_disk_kb": ("canonical.runtime.zero_weight_engines_v2", "MmapDiskKnowledgeStore"),
+            "cdcl_nogood_memory": ("canonical.runtime.inverted_flywheel_core_v1", "CDCLNogoodMemory"),
+            "projected_infinigram": ("canonical.runtime.inverted_flywheel_core_v1", "ProjectedInfinigramSubstrate"),
+            "tsetlin_pattern_engine": ("canonical.runtime.inverted_flywheel_core_v1", "FuzzyPatternTsetlinEngine"),
+            "meta_circular_organ_ast": ("canonical.swe_kernel.meta_circular_organ_graph_v1", "verify_pure_organ_ast"),
+            "periodic_operator_inducer": ("canonical.swe_kernel.meta_circular_organ_graph_v1", "induce_periodic_operator"),
+            "wake_sleep_consolidator": ("canonical.swe_kernel.sentient_cognitive_core_v1", "WakeSleepConsolidationEngine"),
+            "epistemic_self_belief": ("canonical.swe_kernel.sentient_cognitive_core_v1", "EpistemicSelfBeliefEngine"),
+            "self_patch_firewall": ("canonical.swe_kernel.recursive_self_architect_v1", "SelfPatchFirewall"),
+            "js_causal_cegis": ("canonical.swe_kernel.js_causal_cegis_repair_v1", "repair_js_repo_causal_cegis"),
+            "dbsp_discourse_memory": ("canonical.runtime.zero_weight_engines_v2", "DBSPDiscourseMemory"),
         }
         import importlib
 
@@ -1933,11 +1943,21 @@ class UnifiedComputedBasisClosedLoop:
             except SyntaxError:
                 return False
 
-        # vibes-style CEGIS negative-constraint accumulation + oscillation guard (Phi_{k+1} = Phi_k & ~c_k)
+        # vibes-style CEGIS negative-constraint accumulation + CDCLNogoodMemory AST-skeleton failure pruning
         _cegis_neg_bank: set[str] = getattr(self, "_cegis_negative_asts", set())
         self._cegis_negative_asts = _cegis_neg_bank
+        if getattr(self, "_cdcl_nogoods", None) is None:
+            try:
+                from canonical.runtime.inverted_flywheel_core_v1 import CDCLNogoodMemory
+
+                self._cdcl_nogoods = CDCLNogoodMemory()
+            except Exception:
+                self._cdcl_nogoods = None
+        _cdcl = self._cdcl_nogoods
         for idx_c, (cand_src, desc, sc) in enumerate(cands[:max_candidates], 1):
             if not _mir_contract_ok(cand_src):
+                continue
+            if _cdcl is not None and _cdcl.is_nogood(source, cand_src, context_key=swe_scope):
                 continue
             _fail_key = hashlib.blake2b(cand_src.encode("utf-8"), digest_size=8).hexdigest()
             _fail_bank = getattr(self, "_skillrl_failures", None)
@@ -2019,7 +2039,7 @@ class UnifiedComputedBasisClosedLoop:
                         _pm_learn(issue_text, f"swe:{desc.split(':', 1)[0]}", True)
                     # ReaComp (arXiv:2605.05485) trace-to-rule distillation: mine verified fix into GetafixASTMiner
                     if getattr(self, "_swe_miner", None) is not None:
-                        self._swe_miner.mine_pair(source, cand_src, weight=2.0)
+                        self._swe_miner.mine_pair(source, cand_src)
                     nary_term_saved = True
                 except Exception:
                     pass
@@ -2047,6 +2067,8 @@ class UnifiedComputedBasisClosedLoop:
                     self._skillrl_failures.add(_fail_key)
                 if len(_cegis_neg_bank) < 4096:
                     _cegis_neg_bank.add(_fail_key)
+                if _cdcl is not None:
+                    _cdcl.record_failure(source, cand_src, desc, context_key=swe_scope)
 
         # 4b. Multi-file cross-module & simultaneous multi-hunk relational zipper over `repo_files`
         def _count_passed(src_code: str, cur_repo_files: Optional[Mapping[str, str]] = None) -> int:
@@ -2415,6 +2437,14 @@ class UnifiedComputedBasisClosedLoop:
             else:
                 tc_list = list(tc_raw or ())
             rf_in = payload.get("repo_files") if payload.get("repo_files") is not None else payload.get("files")
+            _lang_sw = str(payload.get("language") or "").strip().lower()
+            if _lang_sw in ("js", "javascript") and payload.get("repo_dir"):
+                try:
+                    from canonical.swe_kernel.js_causal_cegis_repair_v1 import repair_js_repo_causal_cegis
+
+                    return {**dict(repair_js_repo_causal_cegis(str(payload["repo_dir"]), str(payload.get("test_cmd") or "node test.js"))), "weights": 0}
+                except Exception:
+                    pass
             test_cmd_s = str(payload.get("test_cmd") or "").strip()
             if not tc_list and test_cmd_s:
                 try:
@@ -2694,8 +2724,24 @@ class UnifiedComputedBasisClosedLoop:
             if "instruction" not in gui_payload and gui_payload.get("goal"):
                 gui_payload["instruction"] = gui_payload["goal"]
             gui_res = HybridComputerUseController().decide_hybrid(gui_payload)
-            # MAI-UI hybrid GUI + CLI batched bypass: when instruction also includes shell/file ops or batch steps
+            # MAI-UI hybrid GUI + CLI batched bypass + AgentCPM-GUI normalized [0,1000] coord option
             instr_g = str(gui_payload.get("instruction") or "").lower()
+            if isinstance(gui_res, dict) and payload.get("coord_scale") == 1000 and gui_res.get("actions"):
+                _sw, _sh = int(payload.get("screen_w") or 1920), int(payload.get("screen_h") or 1080)
+                gui_res = {
+                    **gui_res,
+                    "actions": [
+                        {
+                            **a,
+                            **(
+                                {"x_norm_1000": round(1000.0 * float(a["x"]) / max(1, _sw)), "y_norm_1000": round(1000.0 * float(a["y"]) / max(1, _sh))}
+                                if isinstance(a, Mapping) and "x" in a and "y" in a
+                                else {}
+                            ),
+                        }
+                        for a in gui_res["actions"]
+                    ],
+                }
             if isinstance(gui_res, dict) and payload.get("allow_cli_bypass") and any(w in instr_g for w in ("mkdir ", "cp ", "mv ", "rm ", "chmod ", "touch ")):
                 gui_res = {**gui_res, "hybrid_mode": "cli+gui", "cli_bypass_eligible": True}
             return gui_res
@@ -2919,6 +2965,18 @@ class UnifiedComputedBasisClosedLoop:
                                 sections = list(_m_hits)
                         except Exception:
                             pass
+                    if not sections and payload.get("documents"):
+                        try:
+                            from canonical.runtime.zero_weight_engines_v2 import BinaryHDCIndex
+
+                            _hdc = BinaryHDCIndex()
+                            for _dk, _dv in dict(payload["documents"]).items():
+                                _hdc.add(str(_dk), str(_dv))
+                            _h_hits = _hdc.search(raw_q, top_k=int(payload.get("top_k", 4)))
+                            if _h_hits:
+                                sections = [{"doc_id": k, "score": s} for k, s in _h_hits]
+                        except Exception:
+                            pass
                     try:
                         from canonical.runtime.hle_native_open_domain_research_v5 import propose as _hle_propose
 
@@ -3058,6 +3116,49 @@ class UnifiedComputedBasisClosedLoop:
             "verified_actions": verified_actions,
             "contradictions": emu.contradictions,
             "card_admitted": bool(card.get("admitted")),
+            "weights": 0,
+        }
+
+    def dream_consolidate(
+        self,
+        pairs: Sequence[Tuple[str, str]] = (),
+        *,
+        scope: str = "general",
+    ) -> Dict[str, Any]:
+        """PilotDeck Dream-Mode + WakeSleep + ReaComp scoped batch trace-to-rule consolidation (zero forgetting)."""
+        self._ensure_memory()
+        if getattr(self, "_swe_miner", None) is None:
+            from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+            self._swe_miner = GetafixASTMiner()
+        mined = 0
+        for bef, aft in pairs:
+            self._swe_miner.mine_pair(bef, aft)
+            mined += 1
+        ws_report: Dict[str, Any] = {}
+        try:
+            from canonical.swe_kernel.sentient_cognitive_core_v1 import WakeSleepConsolidationEngine
+
+            ws = getattr(self, "_wake_sleep", None)
+            if ws is None:
+                ws = WakeSleepConsolidationEngine()
+                self._wake_sleep = ws
+            for idx_p, (bef, aft) in enumerate(pairs):
+                ws.record_wake_episode(
+                    episode_id=f"{scope}:{idx_p}",
+                    family=scope,
+                    before_code=bef,
+                    after_code=aft,
+                    verified_by_test_suite=True,
+                )
+            ws_report = dict(ws.sleep_consolidate() or {})
+        except Exception:
+            pass
+        return {
+            "scope": scope,
+            "pairs_distilled": mined,
+            "wake_sleep": ws_report,
+            "cdcl_nogoods": len(getattr(self, "_cdcl_nogoods", ()) or ()),
             "weights": 0,
         }
 
