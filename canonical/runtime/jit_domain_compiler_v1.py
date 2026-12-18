@@ -1179,6 +1179,10 @@ class DatalogProvenanceKB:
         self._entity_chunks: Dict[str, set[Tuple[str, int]]] = {}
         self._chunks: Dict[Tuple[str, int], Tuple[str, str]] = {}
 
+    _FUNCTIONAL_ATTRS = frozenset({
+        "version", "price", "port", "status", "count", "value", "owner", "role", "state", "team", "in_team",
+    })
+
     def add_fact(self, rel: str, *args: str) -> bool:
         tup = (str(rel), *(str(a) for a in args))
         # Enforce active AGM universal bans before asserting
@@ -1187,6 +1191,12 @@ class DatalogProvenanceKB:
             if tup[0] == t_rel and ent and self._in_group(ent, g_rel, g_val):
                 if t_val == "*" or (len(tup) >= 3 and tup[2].lower() == t_val.lower()):
                     return False
+        # IronEngine-style contradiction invalidation on functional 2-arg attributes `(rel, entity, val)`
+        if len(tup) == 3 and tup[0].lower() in self._FUNCTIONAL_ATTRS:
+            stale = [f for f in list(self.facts) if len(f) == 3 and f[0] == tup[0] and f[1] == tup[1] and f[2] != tup[2]]
+            for sf in stale:
+                self.facts.discard(sf)
+                self.retracted_facts.append(sf)
         if tup in self.facts:
             return False
         self.facts.add(tup)

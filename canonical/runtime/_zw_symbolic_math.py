@@ -5694,6 +5694,13 @@ def _solve_symbolic_limit_q(text: str) -> Any:
     """Zero-regex exact symbolic limits: direct eval, repeated L'Hopital (0/0), & rational x -> oo."""
     s = text.strip().rstrip("?.!")
     low = s.lower()
+    # Reorder `limit as <var> -> <pt> of <expr>` into `limit of <expr> as <var> -> <pt>`
+    import re as _re_lim
+    _m_lim_alt = _re_lim.search(r"\blimit\s+as\s+([A-Za-z]\s*(?:->|→|\bapproaches\b|\bgoes\s+to\b|\bto\b)\s*[^\s]+)\s+of\s+(.+)$", s, _re_lim.I)
+    if _m_lim_alt:
+        s = f"limit of {_m_lim_alt.group(2).strip()} as {_m_lim_alt.group(1).strip()}"
+        low = s.lower()
+
     head_s = ""
     for lmk in ("find the limit of ", "evaluate the limit of ", "compute the limit of ", "limit of ", "lim "):
         li = low.find(lmk)
@@ -5895,8 +5902,8 @@ def _solve_extended_algebra_limits_q(text: str) -> Any:
     s = text.strip().rstrip("?.!")
     low = s.lower()
 
-    # 1. Exact symbolic limits (`limit of ... as x -> ...`)
-    if "limit of " in low or low.startswith("lim "):
+    # 1. Exact symbolic limits (`limit of ... as x -> ...` or `limit as x -> ... of ...`)
+    if "limit of " in low or "limit as " in low or low.startswith("lim "):
         lim = _solve_symbolic_limit_q(s)
         if lim is not None:
             return lim

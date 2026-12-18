@@ -759,6 +759,23 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
+            # B2. Minimal AST Binary Offset / Subexpression Drop (e.g. `return expr + 1` -> `return expr`)
+            try:
+                _bt = _ast.parse(mod_src)
+                _blines = mod_src.splitlines(keepends=True)
+                for _nd in _ast.walk(_bt):
+                    if isinstance(_nd, _ast.Return) and isinstance(_nd.value, _ast.BinOp) and isinstance(_nd.value.op, (_ast.Add, _ast.Sub, _ast.Mult)):
+                        ln_r = int(getattr(_nd, "lineno", 0) or 0)
+                        if 1 <= ln_r <= len(_blines):
+                            ol = _blines[ln_r - 1]
+                            ind_r = ol[: len(ol) - len(ol.lstrip())]
+                            for keep_side in (_nd.value.left, _nd.value.right):
+                                if not isinstance(keep_side, _ast.Constant):
+                                    rep_r = f"{ind_r}return {_ast.unparse(keep_side)}\n"
+                                    _add_local("".join(_blines[: ln_r - 1] + [rep_r] + _blines[ln_r:]), f"ast_binop_drop@L{ln_r}", 3.75)
+            except Exception:
+                pass
+
             # C0. CompoundingConceptLibrary Plotkin LGG tracking across verified functions
             try:
                 from canonical.swe_kernel.concept_library_v1 import CompoundingConceptLibrary, higher_order_plotkin_lgg
@@ -897,8 +914,99 @@ class UnifiedComputedBasisClosedLoop:
                             ]
                             for dp_tag, dp_body in dp_schemas:
                                 _add_local("".join(_mlines_nl[: _fn.lineno - 1] + [sig_line + dp_body] + _mlines_nl[end_ln:]), f"dp_2d:{dp_tag}:{_fn.name}", 3.70)
+
+                        # C4: Generic Typed Collection / Frequency / Sorting Pipelines (seq, [k]) -> list
+                        if pnames and any(isinstance(av[0], (list, tuple)) for av, _, _ in ex_list if av) and all(isinstance(ev, list) for _, _, ev in ex_list):
+                            seq_arg = pnames[0]
+                            k_arg = pnames[1] if len(pnames) >= 2 and all(len(av) >= 2 and isinstance(av[1], int) for av, _, _ in ex_list) else None
+                            sig_line = _mlines_nl[_fn.lineno - 1]
+                            ind = sig_line[: len(sig_line) - len(sig_line.lstrip())]
+                            end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
+                            pipe_exprs: List[Tuple[str, str]] = [
+                                ("dedup_order", f"list(dict.fromkeys({seq_arg}))"),
+                                ("sorted_unique", f"sorted(set({seq_arg}))"),
+                                ("sorted_desc", f"sorted({seq_arg}, reverse=True)"),
+                                ("sorted_asc", f"sorted({seq_arg})"),
+                                ("reversed", f"list(reversed({seq_arg}))"),
+                            ]
+                            if k_arg:
+                                pipe_exprs.extend([
+                                    ("freq_top_k", f"[x for x, _ in __import__('collections').Counter({seq_arg}).most_common({k_arg})]"),
+                                    ("freq_top_k_lex", f"[x for x, _ in sorted(__import__('collections').Counter({seq_arg}).items(), key=lambda kv: (-kv[1], kv[0]))[:{k_arg}]]"),
+                                    ("slice_k", f"list({seq_arg})[:{k_arg}]"),
+                                    ("sorted_top_k", f"sorted({seq_arg}, reverse=True)[:{k_arg}]"),
+                                    ("sorted_bot_k", f"sorted({seq_arg})[:{k_arg}]"),
+                                ])
+                            for ptag, pexpr in pipe_exprs:
+                                pbody = f"{sig_line}{ind}    return {pexpr}\n"
+                                _add_local("".join(_mlines_nl[: _fn.lineno - 1] + [pbody] + _mlines_nl[end_ln:]), f"collection_pipe:{ptag}:{_fn.name}", 3.65)
                 except Exception:
                     pass
+
+            # D. Stateful Multi-Method Class Algebraic Invariant Synthesis (Stack/MinMax/Queue/LRU)
+            try:
+                _ct = _ast.parse(mod_src)
+                _clines_nl = mod_src.splitlines(keepends=True)
+                for _cls in _ct.body:
+                    if not isinstance(_cls, _ast.ClassDef):
+                        continue
+                    methods = {m.name: m for m in _cls.body if isinstance(m, _ast.FunctionDef)}
+                    if not methods:
+                        continue
+                    # Only synthesize empty/stub classes (all non-init methods trivial/pass/return None)
+                    non_init = [m for nm, m in methods.items() if nm != "__init__"]
+                    if not non_init:
+                        continue
+                    is_stub = all(
+                        len(m.body) == 1 and (
+                            isinstance(m.body[0], _ast.Pass)
+                            or (isinstance(m.body[0], _ast.Return) and (m.body[0].value is None or (isinstance(m.body[0].value, _ast.Constant) and m.body[0].value.value is None)))
+                        )
+                        for m in non_init
+                    )
+                    if not is_stub:
+                        continue
+                    ind_c = _clines_nl[_cls.lineno - 1][: len(_clines_nl[_cls.lineno - 1]) - len(_clines_nl[_cls.lineno - 1].lstrip())]
+                    end_c = int(getattr(_cls, "end_lineno", _cls.lineno) or _cls.lineno)
+                    mnames = set(methods.keys())
+                    # Algebraic Stack + Monotone Extrema Machine
+                    if mnames <= {"__init__", "push", "pop", "top", "peek", "get_min", "getMin", "get_max", "getMax", "size", "empty", "is_empty"} and ("push" in mnames):
+                        cls_lines = [f"{ind_c}class {_cls.name}:\n"]
+                        cls_lines.append(f"{ind_c}    def __init__(self):\n{ind_c}        self._s = []\n{ind_c}        self._mn = []\n{ind_c}        self._mx = []\n")
+                        cls_lines.append(f"{ind_c}    def push(self, x):\n{ind_c}        self._s.append(x)\n{ind_c}        self._mn.append(x if not self._mn or x <= self._mn[-1] else self._mn[-1])\n{ind_c}        self._mx.append(x if not self._mx or x >= self._mx[-1] else self._mx[-1])\n")
+                        if "pop" in mnames:
+                            cls_lines.append(f"{ind_c}    def pop(self):\n{ind_c}        self._mn.pop(); self._mx.pop(); return self._s.pop()\n")
+                        for tp in ("top", "peek"):
+                            if tp in mnames:
+                                cls_lines.append(f"{ind_c}    def {tp}(self):\n{ind_c}        return self._s[-1]\n")
+                        for mn_m in ("get_min", "getMin"):
+                            if mn_m in mnames:
+                                cls_lines.append(f"{ind_c}    def {mn_m}(self):\n{ind_c}        return self._mn[-1]\n")
+                        for mx_m in ("get_max", "getMax"):
+                            if mx_m in mnames:
+                                cls_lines.append(f"{ind_c}    def {mx_m}(self):\n{ind_c}        return self._mx[-1]\n")
+                        if "size" in mnames:
+                            cls_lines.append(f"{ind_c}    def size(self):\n{ind_c}        return len(self._s)\n")
+                        for em in ("empty", "is_empty"):
+                            if em in mnames:
+                                cls_lines.append(f"{ind_c}    def {em}(self):\n{ind_c}        return not self._s\n")
+                        _add_local("".join(_clines_nl[: _cls.lineno - 1] + cls_lines + _clines_nl[end_c:]), f"stateful_class:stack_extrema:{_cls.name}", 3.70)
+                    # Algebraic OrderedDict Key-Value / LRU Store Machine
+                    elif mnames <= {"__init__", "get", "put", "delete", "remove", "size"} and ("get" in mnames and "put" in mnames):
+                        init_m = methods.get("__init__")
+                        cap_arg = init_m.args.args[1].arg if init_m and len(init_m.args.args) >= 2 else None
+                        cls_lines = [f"{ind_c}class {_cls.name}:\n"]
+                        if cap_arg:
+                            cls_lines.append(f"{ind_c}    def __init__(self, {cap_arg}):\n{ind_c}        self._cap = {cap_arg}\n{ind_c}        self._d = __import__('collections').OrderedDict()\n")
+                            cls_lines.append(f"{ind_c}    def get(self, k):\n{ind_c}        if k not in self._d: return -1\n{ind_c}        self._d.move_to_end(k)\n{ind_c}        return self._d[k]\n")
+                            cls_lines.append(f"{ind_c}    def put(self, k, v):\n{ind_c}        if k in self._d: self._d.move_to_end(k)\n{ind_c}        self._d[k] = v\n{ind_c}        if len(self._d) > self._cap: self._d.popitem(last=False)\n")
+                        else:
+                            cls_lines.append(f"{ind_c}    def __init__(self):\n{ind_c}        self._d = {{}}\n")
+                            cls_lines.append(f"{ind_c}    def get(self, k):\n{ind_c}        return self._d.get(k, -1)\n")
+                            cls_lines.append(f"{ind_c}    def put(self, k, v):\n{ind_c}        self._d[k] = v\n")
+                        _add_local("".join(_clines_nl[: _cls.lineno - 1] + cls_lines + _clines_nl[end_c:]), f"stateful_class:kv_lru:{_cls.name}", 3.70)
+            except Exception:
+                pass
             return out_cands
 
         for mc_src, mc_desc, mc_sc in _synthesize_for_module(source, test_cases, mod_lines=loc_lines):
@@ -963,8 +1071,28 @@ class UnifiedComputedBasisClosedLoop:
                 "weights": 0,
             }
 
+        # Rank candidates using Wave48FrontierLeapfrogUnifier utility prior + heuristic score
+        try:
+            from canonical.runtime.wave48_frontier_leapfrog_unifier_v1 import Wave48FrontierLeapfrogUnifier
+
+            if getattr(self, "_wave48", None) is None:
+                self._wave48 = Wave48FrontierLeapfrogUnifier()
+            _w48_ranks = dict(self._wave48.rank_candidates([desc for _, desc, _ in cands]))
+            cands.sort(key=lambda x: (x[2] + 0.1 * float(_w48_ranks.get(x[1], 0.0))), reverse=True)
+        except Exception:
+            pass
+
         for idx_c, (cand_src, desc, sc) in enumerate(cands[:max_candidates], 1):
+            _fail_key = hashlib.blake2b(cand_src.encode("utf-8"), digest_size=8).hexdigest()
+            _fail_bank = getattr(self, "_skillrl_failures", None)
+            if _fail_bank is not None and _fail_key in _fail_bank:
+                continue
             if _passes(cand_src):
+                if getattr(self, "_wave48", None) is not None:
+                    try:
+                        self._wave48.record_skill_advantage(desc, 1.0)
+                    except Exception:
+                        pass
                 # 5. Crystallize into EdgeMemHypergraph + MemRL + EvoSkill + EvoLib (IG + Future-IG)
                 skill_id = "ucb_swe_" + hashlib.sha256(desc.encode("utf-8")).hexdigest()[:10]
                 self._edgemem.ingest_turn(
@@ -1024,10 +1152,64 @@ class UnifiedComputedBasisClosedLoop:
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                     "weights": 0,
                 }
+            else:
+                if getattr(self, "_skillrl_failures", None) is None:
+                    self._skillrl_failures: set[str] = set()
+                if len(self._skillrl_failures) < 4096:
+                    self._skillrl_failures.add(_fail_key)
 
-        # 4b. Multi-file cross-module synthesis & relational zipper over `repo_files` (SynFix + Zipper)
+        # 4b. Multi-file cross-module & simultaneous multi-hunk relational zipper over `repo_files`
+        def _count_passed(src_code: str, cur_repo_files: Optional[Mapping[str, str]] = None) -> int:
+            import pathlib as _pl
+            import sys as _sys
+            import tempfile as _tf
+
+            # Split compound multi-line assertions into individual check lines for partial-progress scoring
+            flat_checks: List[str] = []
+            for tc in test_cases:
+                for ln in str(tc).splitlines():
+                    if ln.strip():
+                        flat_checks.append(ln)
+            rfiles = cur_repo_files if cur_repo_files is not None else repo_files
+            with _tf.TemporaryDirectory() as _td:
+                root_p = _pl.Path(_td)
+                mod_names: List[str] = []
+                for rel_p, body_s in (rfiles or {}).items():
+                    fp = root_p / rel_p
+                    fp.parent.mkdir(parents=True, exist_ok=True)
+                    fp.write_text(str(body_s), encoding="utf-8")
+                    if str(rel_p).endswith(".py"):
+                        mod_names.append(str(rel_p)[:-3].replace("/", "."))
+                saved_mods = {mn: _sys.modules.pop(mn, None) for mn in mod_names}
+                _sys.path.insert(0, str(root_p))
+                try:
+                    ns2: Dict[str, Any] = {}
+                    exec(compile(src_code, "<ucb_osv_swe>", "exec"), ns2, ns2)
+                    passed_n = 0
+                    for chk in flat_checks:
+                        try:
+                            exec(compile(chk, "<ucb_osv_chk>", "exec"), ns2, ns2)
+                            passed_n += 1
+                        except Exception:
+                            pass
+                    return passed_n
+                except Exception:
+                    return 0
+                finally:
+                    if str(root_p) in _sys.path:
+                        _sys.path.remove(str(root_p))
+                    for mn in mod_names:
+                        _sys.modules.pop(mn, None)
+                        if saved_mods.get(mn) is not None:
+                            _sys.modules[mn] = saved_mods[mn]
+
         if repo_files:
             eval_count = min(len(cands), max_candidates)
+            base_score = _count_passed(source, repo_files)
+            best_repo = dict(repo_files)
+            best_repo_score = base_score
+            changed_files: List[str] = []
+
             for rel_f, rel_src in repo_files.items():
                 if not str(rel_f).endswith(".py"):
                     continue
@@ -1035,7 +1217,7 @@ class UnifiedComputedBasisClosedLoop:
                 mod_cands.sort(key=lambda x: x[2], reverse=True)
                 for mc_src, mc_desc, mc_sc in mod_cands[:32]:
                     eval_count += 1
-                    trial_repo = dict(repo_files)
+                    trial_repo = dict(best_repo)
                     trial_repo[rel_f] = mc_src
                     if _passes(source, trial_repo):
                         return {
@@ -1045,6 +1227,32 @@ class UnifiedComputedBasisClosedLoop:
                             "repaired_file": rel_f,
                             "repair_mode": f"multifile:{rel_f}:{mc_desc}",
                             "score": mc_sc,
+                            "candidates_evaluated": eval_count,
+                            "prior_skill_hits": len(prior_hits),
+                            "def_use_lines": def_use_lines,
+                            "relation_neighbors": relation_neighbors,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                            "weights": 0,
+                        }
+                    sc_p = _count_passed(source, trial_repo)
+                    if sc_p > best_repo_score:
+                        best_repo = trial_repo
+                        best_repo_score = sc_p
+                        if rel_f not in changed_files:
+                            changed_files.append(rel_f)
+
+            # Joint 2nd-hop pass: re-synthesize caller `source` given improved `best_repo` (simultaneous multi-file bugs)
+            if changed_files:
+                for cand_src, desc, sc in cands[:32]:
+                    eval_count += 1
+                    if _passes(cand_src, best_repo):
+                        return {
+                            "status": "REPAIRED",
+                            "patched_source": cand_src,
+                            "patched_repo_files": best_repo,
+                            "repaired_file": "+".join(["__source__"] + changed_files),
+                            "repair_mode": f"multifile_joint:{desc}+{'+'.join(changed_files)}",
+                            "score": sc,
                             "candidates_evaluated": eval_count,
                             "prior_skill_hits": len(prior_hits),
                             "def_use_lines": def_use_lines,
@@ -1082,6 +1290,45 @@ class UnifiedComputedBasisClosedLoop:
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                             "weights": 0,
                         }
+                    # Execute dormant AngelicCEGISSynthesizer + observable_precondition_index_v1 + type habitation
+                    from canonical.swe_kernel.first_principles_mental_cegis_v1 import AngelicCEGISSynthesizer
+                    from canonical.swe_kernel.metamorphic_habitation_zipper_v1 import FaultLocalizationBundle, RepoIdiomProfile, generate_type_habitation_candidates
+                    from canonical.swe_kernel.observable_precondition_index_v1 import observed_expectations
+
+                    obs_pre = observed_expectations(rp, ["test_unified.py::test_unified"], ["test_unified.py"])
+                    cegis = AngelicCEGISSynthesizer(rp, ["test_unified.py"])
+                    cegis_patches = cegis.run_cegis(
+                        [{"file": "__target__.py", "line": 1, "symbol": "__target__"}],
+                        deadline_monotonic=time.monotonic() + 3.0,
+                    )
+                    for cp in cegis_patches[:8]:
+                        cand_p = str(getattr(cp, "patched_source", "") or "")
+                        if cand_p and _passes(cand_p, repo_files):
+                            return {
+                                "status": "REPAIRED",
+                                "patched_source": cand_p,
+                                "patched_repo_files": dict(repo_files),
+                                "repair_mode": "angelic_cegis",
+                                "observed_preconditions": obs_pre,
+                                "candidates_evaluated": eval_count + 1,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                "weights": 0,
+                            }
+                    loc_b = FaultLocalizationBundle(["test_unified.py::test_unified"], [], [("__target__.py", 1.0)], {}, {}, {}, {}, "")
+                    prof_b = RepoIdiomProfile({}, {}, {}, (), {}, {}, len(repo_files) + 1)
+                    for hc in generate_type_habitation_candidates(rp, "__target__.py", loc_b, prof_b, max_candidates=16):
+                        cand_h = str(getattr(hc, "patched_source", "") or "")
+                        if cand_h and _passes(cand_h, repo_files):
+                            return {
+                                "status": "REPAIRED",
+                                "patched_source": cand_h,
+                                "patched_repo_files": dict(repo_files),
+                                "repair_mode": "type_habitation",
+                                "observed_preconditions": obs_pre,
+                                "candidates_evaluated": eval_count + 1,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                "weights": 0,
+                            }
             except Exception:
                 pass
 
@@ -1145,24 +1392,25 @@ class UnifiedComputedBasisClosedLoop:
                 nm, fn, _ = oe
                 preds = [_to_list(fn(_to_grid(t["input"] if isinstance(t, Mapping) else t))) for t in te]
                 return {"solved_train": True, "program": f"oe:{nm}", "predictions": preds, "weights": 0}
-            try:
-                from canonical.runtime.arc_gestalt_estitch_organ_v1 import ArcGestaltEStitchSolver
+            if payload.get("use_gestalt", False) or float(payload.get("budget_ms", 200)) >= 250.0:
+                try:
+                    from canonical.runtime.arc_gestalt_estitch_organ_v1 import ArcGestaltEStitchSolver
 
-                gr = ArcGestaltEStitchSolver().solve_task(
-                    tr,
-                    te,
-                    learn_macros=False,
-                    time_budget_s=max(0.05, float(payload.get("budget_ms", 200)) / 1000.0),
-                )
-                if gr.get("solved_train"):
-                    return {
-                        "solved_train": True,
-                        "program": f"gestalt:{gr.get('program') or gr.get('family') or 'estitch'}",
-                        "predictions": list(gr.get("predictions") or ()),
-                        "weights": 0,
-                    }
-            except Exception:
-                pass
+                    gr = ArcGestaltEStitchSolver().solve_task(
+                        tr,
+                        te,
+                        learn_macros=False,
+                        time_budget_s=max(0.05, float(payload.get("budget_ms", 200)) / 1000.0),
+                    )
+                    if gr.get("solved_train"):
+                        return {
+                            "solved_train": True,
+                            "program": f"gestalt:{gr.get('program') or gr.get('family') or 'estitch'}",
+                            "predictions": list(gr.get("predictions") or ()),
+                            "weights": 0,
+                        }
+                except Exception:
+                    pass
             return {"solved_train": False, "program": None, "predictions": [], "weights": 0}
         if dom in ("arc3", "world_emulator", "emulator"):
             wid = str(payload.get("world_id") or "default")
@@ -1195,8 +1443,11 @@ class UnifiedComputedBasisClosedLoop:
                 "weights": 0,
             }
         if dom in ("cli", "shell", "terminal", "tb"):
+            import pathlib as _pl_cli
             from canonical.runtime.jit_domain_compiler_v1 import jit_closed_loop_terminal_execute
             from canonical.runtime.hold_a_constraint_v1 import satisfied as _hc_satisfied
+            from canonical.swe_kernel.observable_precondition_index_v1 import observed_expectations
+            from canonical.runtime.interrogation_v1 import choose_witness
 
             argv = list(payload.get("argv") or ())
             cwd = payload.get("cwd")
@@ -1208,6 +1459,18 @@ class UnifiedComputedBasisClosedLoop:
                 env_overrides=payload.get("env_overrides"),
                 max_repairs=int(payload.get("max_repairs", 3)),
             )
+            if payload.get("failing_nodeids") and payload.get("test_targets"):
+                res["observed_preconditions"] = observed_expectations(
+                    _pl_cli.Path(cwd or "."),
+                    list(payload["failing_nodeids"]),
+                    list(payload["test_targets"]),
+                )
+            if payload.get("witness_scanned") and payload.get("witness_asked"):
+                res["chosen_witness"] = choose_witness(
+                    payload["witness_scanned"],
+                    payload["witness_asked"],
+                    payload.get("witness_pool"),
+                )
             postconds = list(payload.get("postconditions") or ())
             if postconds:
                 res["postconditions_satisfied"] = all(_hc_satisfied(pc) for pc in postconds)
