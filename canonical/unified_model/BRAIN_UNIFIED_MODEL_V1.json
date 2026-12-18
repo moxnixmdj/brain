@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "4248d9bc1f5cb1df833756785d933cb8d04b7b4b2cfdce0cf29dad77e113e84b"
+  "value": "7ad021c426d95b3779beb8e83f169eadc0181e923edf46c1d0e08b51179b96f9"
  },
  "engines": [
   {
@@ -37299,7 +37299,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "compile_repo_jit",
     "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
-    "source_sha256": "b9b8f75c505a6520a96812a54d24ca1f82331a98f6c31b346e891df7789a63a6"
+    "source_sha256": "c5a21e67e66644fc6c78d8e72a22da5aff881297562f74211aee0b44d3354679"
    },
    "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
    "triggers": [
@@ -41496,7 +41496,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "ZeroModelOSWorldPolicy",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "a80b886ac5d269a20deb815dda74e344965ddfaaa8d37faec126a57c448d9989"
+    "source_sha256": "d7d23cf4b0134a5cd0abcf4e42bbb0e2684a132713f83ac9d9740598b03bd940"
    },
    "summary": "Zero-model OSWorld 2.1 desktop policy fusing Prune4Web A11y matching, 5x7 pixel glyph OCR, pure-canvas tomography, and L2 causal GUI memory.",
    "triggers": [
@@ -41530,7 +41530,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "parse_a11y_nodes",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "a80b886ac5d269a20deb815dda74e344965ddfaaa8d37faec126a57c448d9989"
+    "source_sha256": "d7d23cf4b0134a5cd0abcf4e42bbb0e2684a132713f83ac9d9740598b03bd940"
    },
    "summary": "Zero-model desktop GUI and accessibility-tree policy driving unfamiliar desktop applications through structured GUI nodes, reading screen elements, deciding actions, and verifying effects.",
    "triggers": [
@@ -43501,7 +43501,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "17dbaca4ff5a6e3c7200e078904a3616930474f8ffbc203ea4aee937c7b4ce9c"
+    "source_sha256": "07c1e87146aa01f5caa594bbca258ffb9a8a6bf53bd55704f24fda86ab071b98"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -45870,7 +45870,7 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "ext_source:canonical/tools/ask_the_subcommand_before_you_call_it_unbound_v1.py",
-   "imported_by_count": 1,
+   "imported_by_count": 2,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/ask_the_subcommand_before_you_call_it_unbound_v1.py",
    "sha256": "e4e21991a2558c56c4cc0b95c579a2f92d9237c1fd71e2212a1d13cb3f6b118f",
@@ -104838,7 +104838,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "4571058d3ddda3772acfa6ab39dce94b32f385a35d446361122baeb34b252d3d",
+   "sha256": "106ee42f4c5bb898d4234c429b73ea4f0557e7737605ba947b0e009c11653c40",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "triggers": [
     "unified",
@@ -180404,7 +180404,7 @@
   "included_source_count": 2871,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "e817be2710619cf843d01e8bfe9494482f28ffcd72792c15670a88f470cf1c9a"
+  "source_tree_digest": "12a3fe7e3cb563b54ad1b4ebbbc7e53665033874edabe341c925f0f672094f9a"
  },
  "research_index": [
   {
@@ -362292,7 +362292,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_symbolic_math.py",
-   "sha256": "2cd9a3a9e3246e4fe79107639744860680624f6469b36059274ff7edd9893acb",
+   "sha256": "893c1a3040b1fc43b09f3c50a5cc576ea86752929b1c842dcccf178a85cb3a7a",
    "summary": "Zero-weight compositional Pratt Math/LaTeX Parser, Symbolic Calculus & Word-Problem CAS.",
    "symbol_count": 80,
    "symbols": [
@@ -365479,7 +365479,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "ca9849eb3d285b5e464d9ef7bb128fa2493ed848ae2e16402f89688573380fa1",
+   "sha256": "da234ec5466fb488e40451add3ad72c373a66f47002c8bc00b9d479a0ce0124f",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
    "symbol_count": 24,
    "symbols": [
@@ -406570,7 +406570,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "b9b8f75c505a6520a96812a54d24ca1f82331a98f6c31b346e891df7789a63a6",
+   "sha256": "c5a21e67e66644fc6c78d8e72a22da5aff881297562f74211aee0b44d3354679",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
    "symbol_count": 23,
    "symbols": [
@@ -420442,7 +420442,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/osworld_v21_visual_region_grounding_v1.py",
-   "sha256": "81be5542aca7cce2794c1d0df99e16084c3dbd1d70998aab5b2cff62bc4fa834",
+   "sha256": "406c042402e200a278108d602558665b0275d6b50366abd8cdf3375dca15341e",
    "summary": "Deterministic visual-region grounding for explicit color/geometry targets.",
    "symbol_count": 7,
    "symbols": [
@@ -421090,7 +421090,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-   "sha256": "a80b886ac5d269a20deb815dda74e344965ddfaaa8d37faec126a57c448d9989",
+   "sha256": "d7d23cf4b0134a5cd0abcf4e42bbb0e2684a132713f83ac9d9740598b03bd940",
    "summary": "Zero-Model OSWorld 2.1 Policy Provider for BrainOSWorldAgentV8 (0 Neural Weights, 0 VLMs).",
    "symbol_count": 6,
    "symbols": [
@@ -454112,7 +454112,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "17dbaca4ff5a6e3c7200e078904a3616930474f8ffbc203ea4aee937c7b4ce9c",
+   "sha256": "07c1e87146aa01f5caa594bbca258ffb9a8a6bf53bd55704f24fda86ab071b98",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [
@@ -454500,7 +454500,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/unified_zero_weight_core_v1.py",
-   "sha256": "4571058d3ddda3772acfa6ab39dce94b32f385a35d446361122baeb34b252d3d",
+   "sha256": "106ee42f4c5bb898d4234c429b73ea4f0557e7737605ba947b0e009c11653c40",
    "summary": "Unified Zero-Weight Intelligence Core (V1).",
    "symbol_count": 62,
    "symbols": [

@@ -7,7 +7,10 @@ import io
 import math
 from typing import Any, Mapping
 
-from PIL import Image
+try:
+    from PIL import Image
+except Exception:
+    Image = None  # type: ignore[assignment]
 
 MAX_PIXELS=2_500_000
 GRID_MAX_W=480
@@ -94,20 +97,31 @@ def ground_visual_region(
     if color not in COLORS: raise VisualGroundingError("COLOR_UNSUPPORTED")
     if shape not in {None,"circle","square","rectangle"}:
         raise VisualGroundingError("SHAPE_UNSUPPORTED")
-    try:
-        im=Image.open(io.BytesIO(data)).convert("RGB")
-    except Exception as exc:
-        raise VisualGroundingError("SCREENSHOT_DECODE_FAILED") from exc
-    ow,oh=im.size
-    if ow<=0 or oh<=0 or ow*oh>MAX_PIXELS:
-        raise VisualGroundingError("SCREENSHOT_EXTENT_UNSUPPORTED")
-    scale=min(1.0,GRID_MAX_W/ow,GRID_MAX_H/oh)
-    if scale<1:
-        w=max(1,int(round(ow*scale))); h=max(1,int(round(oh*scale)))
-        im=im.resize((w,h),Image.Resampling.BILINEAR)
+    if Image is not None:
+        try:
+            im=Image.open(io.BytesIO(data)).convert("RGB")
+        except Exception as exc:
+            raise VisualGroundingError("SCREENSHOT_DECODE_FAILED") from exc
+        ow,oh=im.size
+        if ow<=0 or oh<=0 or ow*oh>MAX_PIXELS:
+            raise VisualGroundingError("SCREENSHOT_EXTENT_UNSUPPORTED")
+        scale=min(1.0,GRID_MAX_W/ow,GRID_MAX_H/oh)
+        if scale<1:
+            w=max(1,int(round(ow*scale))); h=max(1,int(round(oh*scale)))
+            im=im.resize((w,h),Image.Resampling.BILINEAR)
+        else:
+            w,h=ow,oh
+        pixels=list(im.getdata())
     else:
-        w,h=ow,oh
-    pixels=list(im.getdata())
+        try:
+            from canonical.runtime.osworld_v21_zero_model_policy_v1 import decode_png_to_rgb
+            rgb, ow, oh, _, _ = decode_png_to_rgb(data, max_dim=max(GRID_MAX_W, GRID_MAX_H))
+        except Exception as exc:
+            raise VisualGroundingError("SCREENSHOT_DECODE_FAILED") from exc
+        h=len(rgb); w=len(rgb[0]) if h else 0
+        if ow<=0 or oh<=0 or w<=0 or h<=0 or ow*oh>MAX_PIXELS:
+            raise VisualGroundingError("SCREENSHOT_EXTENT_UNSUPPORTED")
+        pixels=[px for row in rgb for px in row]
     mask=bytearray(1 if _matches(p,color) else 0 for p in pixels)
     rows=[]
     for c in _components(mask,w,h):

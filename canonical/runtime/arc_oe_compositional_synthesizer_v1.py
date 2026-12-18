@@ -1177,6 +1177,72 @@ def _induce_structural_domain_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> O
     if same_dim and all(_arithmetic_lattice_ray_fill(x) == y for x, y in train_pairs):
         return "ARITHMETIC_LATTICE_RAY_FILL", _arithmetic_lattice_ray_fill
 
+    def _lattice_cell_same_color_connect(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = 0 if any(0 in r for r in g) and _bg_color(g) != 0 and any(len(set(r)) == 1 and r[0] == _bg_color(g) for r in g) else _bg_color(g)
+        # Detect uniform lattice separator lines
+        div_rows = [r for r in range(h) if len(set(g[r])) == 1 and g[r][0] != bg]
+        div_cols = [c for c in range(w) if len({g[r][c] for r in range(h)}) == 1 and g[0][c] != bg]
+        if not div_rows and not div_cols:
+            return g
+
+        def _bands(n: int, divs: List[int]) -> List[Tuple[int, int]]:
+            res: List[Tuple[int, int]] = []
+            prev = 0
+            for dv in divs + [n]:
+                if dv > prev:
+                    res.append((prev, dv))
+                prev = dv + 1
+            return res
+
+        rbands = _bands(h, div_rows)
+        cbands = _bands(w, div_cols)
+        if len(rbands) < 2 and len(cbands) < 2:
+            return g
+        # Extract uniform/dominant non-bg color of each lattice cell
+        cell_col: List[List[int]] = []
+        for r0, r1 in rbands:
+            crow: List[int] = []
+            for c0, c1 in cbands:
+                cols = [g[r][c] for r in range(r0, r1) for c in range(c0, c1) if g[r][c] != bg]
+                crow.append(Counter(cols).most_common(1)[0][0] if cols else bg)
+            cell_col.append(crow)
+        nr, nc = len(rbands), len(cbands)
+        out = [list(r) for r in g]
+        # Connect matching colors along each lattice row and column
+        for ri in range(nr):
+            by_c: Dict[int, List[int]] = {}
+            for ci in range(nc):
+                if cell_col[ri][ci] != bg:
+                    by_c.setdefault(cell_col[ri][ci], []).append(ci)
+            for col, cis in by_c.items():
+                if len(cis) >= 2:
+                    r0, r1 = rbands[ri]
+                    for ci in range(min(cis), max(cis) + 1):
+                        c0, c1 = cbands[ci]
+                        for rr in range(r0, r1):
+                            for cc in range(c0, c1):
+                                if out[rr][cc] == bg:
+                                    out[rr][cc] = col
+        for ci in range(nc):
+            by_r: Dict[int, List[int]] = {}
+            for ri in range(nr):
+                if cell_col[ri][ci] != bg:
+                    by_r.setdefault(cell_col[ri][ci], []).append(ri)
+            for col, ris in by_r.items():
+                if len(ris) >= 2:
+                    c0, c1 = cbands[ci]
+                    for ri in range(min(ris), max(ris) + 1):
+                        r0, r1 = rbands[ri]
+                        for rr in range(r0, r1):
+                            for cc in range(c0, c1):
+                                if out[rr][cc] == bg:
+                                    out[rr][cc] = col
+        return tuple(tuple(r) for r in out)
+
+    if same_dim and all(_lattice_cell_same_color_connect(x) == y for x, y in train_pairs):
+        return "LATTICE_CELL_SAME_COLOR_CONNECT", _lattice_cell_same_color_connect
+
     # 4J. Cross-dim Integer Block Unscale (H,W)->(H//k,W//k) & Extremum Object Crop
     if not same_dim:
         ratios = {(_dims(x)[0] // max(1, _dims(y)[0]), _dims(x)[1] // max(1, _dims(y)[1])) for x, y in train_pairs}
@@ -1681,6 +1747,44 @@ def _induce_predicate_object_transform(train_pairs: Sequence[Tuple[Grid, Grid]])
                 return _af(g, objs, bg)
             if all(_candidate(x) == y for x, y in train_pairs):
                 return f"PRED_OBJ[{p_name}->{a_name}]", _candidate
+
+    # Rank-ordered object recoloring (area_desc, area_asc, top_down, left_right, holes_desc)
+    rank_orders: List[Tuple[str, Callable[[Dict[str, Any]], Tuple[Any, ...]]]] = [
+        ("area_desc", lambda o: (-o["area"], o["bbox"][0], o["bbox"][1])),
+        ("area_asc", lambda o: (o["area"], o["bbox"][0], o["bbox"][1])),
+        ("top_down", lambda o: (o["bbox"][0], o["bbox"][1])),
+        ("left_right", lambda o: (o["bbox"][1], o["bbox"][0])),
+        ("holes_desc", lambda o: (-o["holes"], -o["area"], o["bbox"][0], o["bbox"][1])),
+    ]
+    x0, y0 = train_pairs[0]
+    bg0 = _bg_color(x0)
+    objs0 = _extract_components(x0, bg=bg0, diag=False, same_color=True)
+    if len(objs0) >= 2:
+        for ord_name, key_fn in rank_orders:
+            ordered0 = sorted(objs0, key=key_fn)
+            palette: List[int] = []
+            valid = True
+            for o in ordered0:
+                cols = {y0[r][c] for r, c, _ in o["cells"]}
+                if len(cols) != 1:
+                    valid = False
+                    break
+                palette.append(next(iter(cols)))
+            if not valid or len(set(palette)) < 2:
+                continue
+
+            def _rank_recolor(g: Grid, _kf=key_fn, _pal=tuple(palette)) -> Grid:
+                bg = _bg_color(g)
+                objs = sorted(_extract_components(g, bg=bg, diag=False, same_color=True), key=_kf)
+                out = [list(r) for r in g]
+                for idx_o, o in enumerate(objs):
+                    col = _pal[idx_o] if idx_o < len(_pal) else _pal[-1]
+                    for cr, cc, _ in o["cells"]:
+                        out[cr][cc] = col
+                return tuple(tuple(r) for r in out)
+
+            if all(_rank_recolor(x) == y for x, y in train_pairs):
+                return f"RANK_OBJ_RECOLOR[{ord_name}]", _rank_recolor
     return None
 
 
@@ -1897,6 +2001,7 @@ def synthesize_arc_oe_program(
                         for f in _fns:
                             cur = f(cur)
                         return _apply_cmap(cur, _cm)
+                    _register_wake_sleep_chain(full_name, full_chain)
                     return f"OE_D{depth}({full_name})+CMAP", _composed_c, cmap
                 sc = _oe_score(nxt_gs, targets)
                 nxt_beam.append((sc, full_name, full_chain, nxt_gs))

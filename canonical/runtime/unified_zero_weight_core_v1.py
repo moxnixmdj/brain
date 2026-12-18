@@ -19627,6 +19627,8 @@ def _attach_iteration3_mega_organs() -> None:
             fn = routes.get(kind)
             if fn is None:
                 return {"ok": False, "error": f"unknown_kind:{kind}", "available": sorted(routes.keys()), "weights": 0}
+            if kind == "solve_arc_grid" and "use_gestalt" not in kwargs:
+                kwargs["use_gestalt"] = False
             return fn(**kwargs)
 
         def _solve_with_continual_flywheel(self, task_kind: str, *, store_path: Optional[str] = None, **kwargs: Any) -> Dict[str, Any]:
@@ -23599,6 +23601,15 @@ def _attach_dark_matter_organs_iter2_v1() -> None:
                                     if _alt_id != _id_tok:
                                         _cand_id_ln = ln[:_m_id.start(1)] + _alt_id + ln[_m_id.end(1):]
                                         cands_ln.append((f"c_id_swap:{_id_tok}->{_alt_id}@L{li+1}", _cand_id_ln))
+                    if len(_c_params) == 3 and "return " in ln and ("<" in ln or ">" in ln):
+                        _cv, _cp1, _cp2 = _c_params[0], _c_params[1], _c_params[2]
+                        _ind_c = ln[: len(ln) - len(ln.lstrip())]
+                        if _cp2 not in ln and _cp1 in ln:
+                            cands_ln.append((f"c_upper_guard:{_cv}>{_cp2}@L{li+1}", f"{_ind_c}if ({_cv} > {_cp2}) return {_cp2};\n{ln}"))
+                            cands_ln.append((f"c_lower_guard:{_cv}<{_cp2}@L{li+1}", f"{_ind_c}if ({_cv} < {_cp2}) return {_cp2};\n{ln}"))
+                        elif _cp1 not in ln and _cp2 in ln:
+                            cands_ln.append((f"c_lower_guard:{_cv}<{_cp1}@L{li+1}", f"{_ind_c}if ({_cv} < {_cp1}) return {_cp1};\n{ln}"))
+                            cands_ln.append((f"c_upper_guard:{_cv}>{_cp1}@L{li+1}", f"{_ind_c}if ({_cv} > {_cp1}) return {_cp1};\n{ln}"))
                     for rule_lbl, cand_ln in cands_ln:
                         cand_src = "".join(lines[:li] + [cand_ln] + lines[li + 1 :])
                         cf.write_text(cand_src, encoding="utf-8")
