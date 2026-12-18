@@ -517,6 +517,36 @@ def generate_compositional_ast_candidates(
             for cond_expr in (f"{v} < 0", f"{v} <= 0"):
                 _emit("".join(lines[: ln - 1] + [f"{indent}if {cond_expr}:\n", f"{indent}    raise ValueError('invalid {v}')\n", orig_ln] + lines[ln:]), f"guard_raise:{cond_expr}@L{ln}", 1.8)
             _emit("".join(lines[: ln - 1] + [f"{indent}if {v} == 0:\n", f"{indent}    return\n", orig_ln] + lines[ln:]), f"guard_zero_yield_ret:{v}@L{ln}", 1.85)
+            # Sibling file-specific exception guard (`if not <v>: raise <FileExc>(...)`)
+            if _local_raise_excs:
+                _rexc_g = _local_raise_excs[0]
+                _emit("".join(lines[: ln - 1] + [f"{indent}if not {v}:\n", f"{indent}    raise {_rexc_g}(f'invalid {{{v}!r}}')\n", orig_ln] + lines[ln:]), f"guard_local_exc:{_rexc_g}@L{ln}", 2.15)
+                if f"isinstance({v}, str)" not in before_src:
+                    _emit("".join(lines[: ln - 1] + [f"{indent}if isinstance({v}, str):\n", f"{indent}    raise {_rexc_g}(f'invalid {{{v}!r}}')\n", orig_ln] + lines[ln:]), f"guard_is_str_exc:{_rexc_g}@L{ln}", 2.05)
+
+        # 5b. Multi-line & single-line BoolOp clause extension using same-receiver sibling attributes/methods
+        _recv_attrs: Dict[str, List[str]] = {}
+        for _nd_a in ast.walk(tree):
+            if isinstance(_nd_a, ast.Attribute) and isinstance(_nd_a.value, (ast.Name, ast.Call)):
+                _rk = _unparse_safe(_nd_a.value)
+                if _rk:
+                    _recv_attrs.setdefault(_rk, [])
+                    if _nd_a.attr not in _recv_attrs[_rk]:
+                        _recv_attrs[_rk].append(_nd_a.attr)
+        for _nd_b in ln_nodes:
+            if isinstance(_nd_b, ast.Attribute) and isinstance(_nd_b.value, (ast.Name, ast.Call)):
+                _rk = _unparse_safe(_nd_b.value)
+                _sibs = [sa for sa in _recv_attrs.get(_rk, ()) if sa != _nd_b.attr]
+                for _sa in _sibs[:4]:
+                    _ext_expr = f"{_rk}.{_sa}"
+                    if stripped.startswith(("or ", "and ")):
+                        _join_kw = "or " if stripped.startswith("or ") else "and "
+                        _emit("".join(lines[: ln] + [f"{indent}{_join_kw}{_ext_expr}\n"] + lines[ln:]), f"boolop_ext_line:{_ext_expr}@L{ln}", 2.35)
+                    elif stripped.startswith(("if ", "elif ")) and stripped.endswith(":"):
+                        _kw_b = "if " if stripped.startswith("if ") else "elif "
+                        _c_b = stripped[len(_kw_b):-1].strip()
+                        _emit("".join(lines[: ln - 1] + [f"{indent}{_kw_b}({_c_b}) or {_ext_expr}:\n"] + lines[ln:]), f"boolop_ext_or:{_ext_expr}@L{ln}", 2.2)
+                        _emit("".join(lines[: ln - 1] + [f"{indent}{_kw_b}({_c_b}) and {_ext_expr}:\n"] + lines[ln:]), f"boolop_ext_and:{_ext_expr}@L{ln}", 2.15)
 
         # 6. Return expression defensive copy & algebraic adjustments
         if stripped.startswith("return "):
@@ -715,3 +745,174 @@ def observe_and_synthesize_runtime_fixes(
 
     candidates.sort(key=lambda x: x[4], reverse=True)
     return candidates[:max_candidates]
+
+
+def thread_missing_imports(source: str, repo_files: Optional[Mapping[str, str]] = None) -> str:
+    """Thread missing unbound symbols in `source` using `_STDLIB_COMMON_IMPORTS` or sibling repo imports."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source
+    defined: Set[str] = set(_BUILTINS)
+    used: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defined.add(node.name)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for a in (*getattr(node.args, "posonlyargs", ()), *node.args.args, *node.args.kwonlyargs):
+                    defined.add(a.arg)
+                if node.args.vararg:
+                    defined.add(node.args.vararg.arg)
+                if node.args.kwarg:
+                    defined.add(node.args.kwarg.arg)
+        elif isinstance(node, ast.Import):
+            for al in node.names:
+                defined.add(al.asname or al.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for al in node.names:
+                defined.add(al.asname or al.name)
+        elif isinstance(node, ast.Name):
+            if isinstance(node.ctx, (ast.Store, ast.Del)):
+                defined.add(node.id)
+            elif isinstance(node.ctx, ast.Load):
+                used.add(node.id)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            defined.add(node.name)
+        elif isinstance(node, ast.comprehension) and isinstance(node.target, ast.Name):
+            defined.add(node.target.id)
+
+    missing = [sym for sym in sorted(used - defined) if not sym.startswith("_")]
+    if not missing:
+        return source
+
+    # Discover candidate import lines from stdlib + sibling repo definitions/imports
+    repo_import_map: Dict[str, str] = {}
+    if repo_files:
+        for fn, rsrc in repo_files.items():
+            if not fn.endswith(".py"):
+                continue
+            try:
+                rt = ast.parse(rsrc)
+            except SyntaxError:
+                continue
+            mod_name = fn[:-3].replace("/", ".")
+            if mod_name.endswith(".__init__"):
+                mod_name = mod_name[:-9]
+            for nd in rt.body:
+                if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and nd.name not in repo_import_map:
+                    repo_import_map[nd.name] = f"from {mod_name} import {nd.name}"
+                elif isinstance(nd, ast.ImportFrom) and nd.module:
+                    for al in nd.names:
+                        nm = al.asname or al.name
+                        if nm not in repo_import_map:
+                            repo_import_map[nm] = f"from {nd.module} import {al.name}" + (f" as {al.asname}" if al.asname else "")
+
+    to_add: List[str] = []
+    for sym in missing:
+        imp = _STDLIB_COMMON_IMPORTS.get(sym) or repo_import_map.get(sym)
+        if imp and imp not in source and imp not in to_add:
+            to_add.append(imp)
+    if not to_add:
+        return source
+
+    lines = source.splitlines(keepends=True)
+    ins_at = 0
+    for i, ln in enumerate(lines):
+        st = ln.strip()
+        if st.startswith(("import ", "from ")):
+            ins_at = i + 1
+    block = "".join(f"{imp}\n" for imp in to_add)
+    return "".join(lines[:ins_at] + [block] + lines[ins_at:])
+
+
+def synthesize_trace_oe_expressions(
+    env_snapshots: Sequence[Mapping[str, Any]],
+    expected_values: Sequence[Any],
+    *,
+    max_exprs: int = 16,
+) -> List[str]:
+    """Syren-style Partial-Trace Observational Equivalence Expression Synthesizer (`0` weights).
+
+    Given failing/passing local-variable snapshots and target output values, enumerates typed
+    expressions over local variables + `SMALL_INT_CONSTANTS (-2..5)` + unary/binary/attr/len
+    ops, collapsing observationally identical candidates across snapshots.
+    """
+    if not env_snapshots or len(env_snapshots) != len(expected_values):
+        return []
+
+    def _safe_eval(expr: str, env: Mapping[str, Any]) -> Tuple[bool, Any]:
+        try:
+            val = eval(expr, {"__builtins__": {"len": len, "abs": abs, "min": min, "max": max, "int": int, "str": str, "bool": bool, "list": list, "sorted": sorted}}, dict(env))
+            return True, val
+        except Exception:
+            return False, None
+
+    def _obs_key(vals: Sequence[Any]) -> Tuple[Any, ...]:
+        out: List[Any] = []
+        for v in vals:
+            try:
+                hash(v)
+                out.append((type(v).__name__, v))
+            except TypeError:
+                out.append((type(v).__name__, repr(v)))
+        return tuple(out)
+
+    target_key = _obs_key(expected_values)
+    var_names = sorted({k for snap in env_snapshots for k in snap.keys() if not k.startswith("__")})
+    atoms: List[Tuple[str, List[Any]]] = []
+    seen_obs: Set[Tuple[Any, ...]] = set()
+    matches: List[str] = []
+
+    def _register(expr: str) -> Optional[List[Any]]:
+        vals: List[Any] = []
+        for snap in env_snapshots:
+            ok, v = _safe_eval(expr, snap)
+            if not ok:
+                return None
+            vals.append(v)
+        ok_k = _obs_key(vals)
+        if ok_k == target_key and expr not in matches:
+            matches.append(expr)
+        if ok_k in seen_obs:
+            return None
+        seen_obs.add(ok_k)
+        atoms.append((expr, vals))
+        return vals
+
+    for vn in var_names[:10]:
+        _register(vn)
+        for un_fn in ("len", "abs", "not ", "sorted"):
+            ex = f"not {vn}" if un_fn == "not " else f"{un_fn}({vn})"
+            _register(ex)
+    for c in (0, 1, -1, 2, -2, 3, 4, 5, True, False, None, ""):
+        _register(repr(c))
+
+    # Depth-1 & Depth-2 binary arithmetic/comparison combinations over OE-collapsed atoms
+    bin_ops = ("+", "-", "*", "//", "%", "==", "!=", "<", "<=", ">", ">=", " and ", " or ")
+    for _depth_pass in range(2):
+        cur_atoms = list(atoms[: (24 if _depth_pass == 0 else 48)])
+        rhs_pool = list(atoms[:24])
+        for i, (ea, _) in enumerate(cur_atoms):
+            for j, (eb, _) in enumerate(rhs_pool):
+                if len(matches) >= max_exprs:
+                    return matches[:max_exprs]
+                for op in bin_ops:
+                    if _depth_pass == 0 and op in ("+", "*", "==", "!=", " and ", " or ") and j < i:
+                        continue
+                    if ea == eb and op in ("-", "==", "!=", "<", ">"):
+                        continue
+                    expr = f"({ea} {op.strip()} {eb})"
+                    _register(expr)
+                    if len(matches) >= max_exprs:
+                        return matches[:max_exprs]
+
+    # Subscript / slicing / `.get()` combinations
+    for vn in var_names[:6]:
+        for k_ex, _ in atoms[:8]:
+            _register(f"{vn}[{k_ex}]")
+            _register(f"{vn}.get({k_ex})")
+            if len(matches) >= max_exprs:
+                return matches[:max_exprs]
+
+    return matches[:max_exprs]
+
