@@ -1338,6 +1338,53 @@ class DatalogProvenanceKB:
             })
         return out
 
+    def retrieve_hipporag_ppr(self, query: str, *, top_k: int = 4, damping: float = 0.85, iters: int = 4) -> List[Dict[str, Any]]:
+        """HippoRAG 2-style Personalized PageRank over bipartite entity-chunk graph (zero weights)."""
+        q_ents = [
+            t.lower()
+            for t in re.findall(r"[A-Za-z0-9_][A-Za-z0-9_-]{1,}", query)
+            if t.lower() not in {"the", "and", "for", "with", "that", "this", "what", "which", "are", "was", "from", "into"}
+        ]
+        if not q_ents or not self._chunks:
+            return []
+        seed_e = [e for e in q_ents if e in self._entity_chunks]
+        if not seed_e:
+            return []
+        p_ent: Dict[str, float] = {e: 1.0 / len(seed_e) for e in seed_e}
+        base_ent = dict(p_ent)
+        p_chk: Dict[Tuple[str, int], float] = {}
+        for _ in range(max(1, iters)):
+            nxt_chk: Dict[Tuple[str, int], float] = {}
+            for e, pe in p_ent.items():
+                c_list = self._entity_chunks.get(e) or ()
+                if not c_list:
+                    continue
+                share = damping * pe / len(c_list)
+                for ck in c_list:
+                    nxt_chk[ck] = nxt_chk.get(ck, 0.0) + share
+            nxt_ent: Dict[str, float] = {e: (1.0 - damping) * w for e, w in base_ent.items()}
+            for ck, pc in nxt_chk.items():
+                e_list = self._chunk_entities.get(ck) or ()
+                if not e_list:
+                    continue
+                share = damping * pc / len(e_list)
+                for e in e_list:
+                    nxt_ent[e] = nxt_ent.get(e, 0.0) + share
+            p_chk = nxt_chk
+            p_ent = nxt_ent
+        ranked = sorted(p_chk.items(), key=lambda kv: -kv[1])[:top_k]
+        out: List[Dict[str, Any]] = []
+        for ck, sc in ranked:
+            sp, body = self._chunks[ck]
+            out.append({
+                "doc_id": ck[0],
+                "section_path": sp,
+                "score": round(sc, 6),
+                "snippet": body[:360],
+                "retrieval": "hipporag2_ppr",
+            })
+        return out
+
     def retrieve_viking_l0_l1_l2(self, query: str, *, top_k: int = 4) -> List[Dict[str, Any]]:
         """Hierarchical L0 -> L1 -> L2 OpenViking-style zero-vector retrieval."""
         q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2}

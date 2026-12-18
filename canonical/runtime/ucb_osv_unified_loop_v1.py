@@ -313,9 +313,16 @@ class UnifiedComputedBasisClosedLoop:
         checks = {
             "c99_arc": ("canonical.swe_kernel.arc_fairly_symbolic_v1", "solve_arc_task_c99"),
             "oe_arc": ("canonical.runtime.arc_oe_compositional_synthesizer_v1", "synthesize_arc_oe_program"),
+            "rel_arc": ("canonical.runtime._zw_arc_relational_v1", "induce_relational_arc_program"),
             "gestalt_arc": ("canonical.runtime.arc_gestalt_estitch_organ_v1", "ArcGestaltEStitchSolver"),
             "obs_swe": ("canonical.runtime._zw_obs_swe_synthesizer_v1", "synthesize_trace_oe_expressions"),
             "getafix_swe": ("canonical.runtime.zero_weight_swe_v1", "GetafixASTMiner"),
+            "bm25_localizer": ("canonical.swe_kernel.bm25_code_localizer_v1", "bm25_rank_documents"),
+            "operand_invention": ("canonical.swe_kernel.operand_invention_v1", "operands"),
+            "operator_gen": ("canonical.swe_kernel.operator_generalization_v1", "derive_operator_swap"),
+            "zygote_pool": ("canonical.swe_kernel.zygote_worker_pool_v1", "ZygotePrewarmedPool"),
+            "ask_subcommand": ("canonical.runtime.ask_the_subcommand_before_you_call_it_unbound_v1", "scope_text"),
+            "visual_png_gui": ("canonical.runtime.osworld_v21_zero_model_policy_v1", "decode_png_to_rgb"),
             "w49_localizer": ("canonical.runtime.wave49_50_structural_ast_repair_and_titan_adjudication_v1", "TracebackSignatureZeroLineLocalizerKernel"),
             "w49_multihunk": ("canonical.runtime.wave49_50_structural_ast_repair_and_titan_adjudication_v1", "StructuralASTMultiHunkSynthesizerKernel"),
             "w49_minimax": ("canonical.runtime.wave49_50_structural_ast_repair_and_titan_adjudication_v1", "MinimaxInterrogationContrastiveOracleKernel"),
@@ -702,6 +709,17 @@ class UnifiedComputedBasisClosedLoop:
                     _tt = _ast.parse(str(tc))
                 except SyntaxError:
                     continue
+                local_env: Dict[str, Any] = {}
+                for _st in _tt.body:
+                    if isinstance(_st, _ast.Assign) and len(_st.targets) == 1 and isinstance(_st.targets[0], _ast.Name):
+                        try:
+                            local_env[_st.targets[0].id] = _ast.literal_eval(_st.value)
+                        except Exception:
+                            pass
+                def _eval_node(nd: _ast.AST) -> Any:
+                    if isinstance(nd, _ast.Name) and nd.id in local_env:
+                        return local_env[nd.id]
+                    return _ast.literal_eval(nd)
                 for _st in _ast.walk(_tt):
                     if isinstance(_st, _ast.Assert) and isinstance(_st.test, _ast.Compare):
                         if len(_st.test.ops) == 1 and isinstance(_st.test.ops[0], _ast.Eq) and len(_st.test.comparators) == 1:
@@ -709,9 +727,9 @@ class UnifiedComputedBasisClosedLoop:
                             if isinstance(lhs, _ast.Call) and isinstance(lhs.func, _ast.Name):
                                 fn_nm = lhs.func.id
                                 try:
-                                    args_v = tuple(_ast.literal_eval(a) for a in lhs.args)
-                                    kw_v = {k.arg: _ast.literal_eval(k.value) for k in lhs.keywords if k.arg}
-                                    exp_v = _ast.literal_eval(rhs)
+                                    args_v = tuple(_eval_node(a) for a in lhs.args)
+                                    kw_v = {k.arg: _eval_node(k.value) for k in lhs.keywords if k.arg}
+                                    exp_v = _eval_node(rhs)
                                     by_fn.setdefault(fn_nm, []).append((args_v, kw_v, exp_v))
                                 except Exception:
                                     pass
@@ -773,6 +791,45 @@ class UnifiedComputedBasisClosedLoop:
                                 if not isinstance(keep_side, _ast.Constant):
                                     rep_r = f"{ind_r}return {_ast.unparse(keep_side)}\n"
                                     _add_local("".join(_blines[: ln_r - 1] + [rep_r] + _blines[ln_r:]), f"ast_binop_drop@L{ln_r}", 3.75)
+
+                # B3. Single-Site AST Compare & BoolOp Swaps (handles comprehensions, guards, boundaries)
+                _CMP_OP_SWAPS = {
+                    "<": [">=", "<=", ">"],
+                    "<=": [">", "<", ">="],
+                    ">": ["<=", ">=", "<"],
+                    ">=": ["<", ">", "<="],
+                    "==": ["!="],
+                    "!=": ["=="],
+                }
+                _CMP_SYM = {
+                    _ast.Lt: "<",
+                    _ast.LtE: "<=",
+                    _ast.Gt: ">",
+                    _ast.GtE: ">=",
+                    _ast.Eq: "==",
+                    _ast.NotEq: "!=",
+                }
+                for _nd in _ast.walk(_bt):
+                    if isinstance(_nd, _ast.Compare) and len(_nd.ops) == 1:
+                        cur_op = _CMP_SYM.get(type(_nd.ops[0]))
+                        ln_c = int(getattr(_nd, "lineno", 0) or 0)
+                        if cur_op and 1 <= ln_c <= len(_blines):
+                            ol = _blines[ln_c - 1]
+                            for alt_op in _CMP_OP_SWAPS.get(cur_op, ()):
+                                if cur_op in ol:
+                                    _add_local(
+                                        "".join(_blines[: ln_c - 1] + [ol.replace(cur_op, alt_op, 1)] + _blines[ln_c:]),
+                                        f"ast_cmp_swap:{cur_op}->{alt_op}@L{ln_c}",
+                                        3.85,
+                                    )
+                    elif isinstance(_nd, _ast.BoolOp):
+                        ln_b = int(getattr(_nd, "lineno", 0) or 0)
+                        if 1 <= ln_b <= len(_blines):
+                            ol = _blines[ln_b - 1]
+                            if isinstance(_nd.op, _ast.And) and " and " in ol:
+                                _add_local("".join(_blines[: ln_b - 1] + [ol.replace(" and ", " or ", 1)] + _blines[ln_b:]), f"ast_bool_swap:and->or@L{ln_b}", 3.80)
+                            elif isinstance(_nd.op, _ast.Or) and " or " in ol:
+                                _add_local("".join(_blines[: ln_b - 1] + [ol.replace(" or ", " and ", 1)] + _blines[ln_b:]), f"ast_bool_swap:or->and@L{ln_b}", 3.80)
             except Exception:
                 pass
 
@@ -940,6 +997,35 @@ class UnifiedComputedBasisClosedLoop:
                             for ptag, pexpr in pipe_exprs:
                                 pbody = f"{sig_line}{ind}    return {pexpr}\n"
                                 _add_local("".join(_mlines_nl[: _fn.lineno - 1] + [pbody] + _mlines_nl[end_ln:]), f"collection_pipe:{ptag}:{_fn.name}", 3.65)
+
+                        # C5: Graph Traversal / Shortest-Path Algorithm Synthesis (Dijkstra / BFS)
+                        if len(pnames) == 3 and all(len(av) == 3 and isinstance(av[0], dict) for av, _, _ in ex_list):
+                            g_arg, s_arg, t_arg = pnames[0], pnames[1], pnames[2]
+                            sig_line = _mlines_nl[_fn.lineno - 1]
+                            ind = sig_line[: len(sig_line) - len(sig_line.lstrip())]
+                            end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
+                            dijk_body = (
+                                f"{sig_line}"
+                                f"{ind}    import heapq as _hq\n"
+                                f"{ind}    _dist = {{{s_arg}: 0}}\n"
+                                f"{ind}    _pq = [(0, {s_arg})]\n"
+                                f"{ind}    while _pq:\n"
+                                f"{ind}        _d, _u = _hq.heappop(_pq)\n"
+                                f"{ind}        if _u == {t_arg}:\n"
+                                f"{ind}            return _d\n"
+                                f"{ind}        if _d > _dist.get(_u, float('inf')):\n"
+                                f"{ind}            continue\n"
+                                f"{ind}        _nbrs = {g_arg}.get(_u, ())\n"
+                                f"{ind}        _items = _nbrs.items() if isinstance(_nbrs, dict) else _nbrs\n"
+                                f"{ind}        for _edge in _items:\n"
+                                f"{ind}            _v, _w = (_edge[0], _edge[1]) if isinstance(_edge, (tuple, list)) else (_edge, 1)\n"
+                                f"{ind}            _nd = _d + _w\n"
+                                f"{ind}            if _nd < _dist.get(_v, float('inf')):\n"
+                                f"{ind}                _dist[_v] = _nd\n"
+                                f"{ind}                _hq.heappush(_pq, (_nd, _v))\n"
+                                f"{ind}    return -1\n"
+                            )
+                            _add_local("".join(_mlines_nl[: _fn.lineno - 1] + [dijk_body] + _mlines_nl[end_ln:]), f"graph_algo:dijkstra:{_fn.name}", 3.72)
                 except Exception:
                     pass
 
@@ -1210,7 +1296,18 @@ class UnifiedComputedBasisClosedLoop:
             best_repo_score = base_score
             changed_files: List[str] = []
 
-            for rel_f, rel_src in repo_files.items():
+            ordered_repo_items = list(repo_files.items())
+            if issue_text:
+                try:
+                    from canonical.swe_kernel.bm25_code_localizer_v1 import bm25_rank_documents
+
+                    ranked_rf = bm25_rank_documents(issue_text, [(str(k), str(v)) for k, v in ordered_repo_items], top_k=len(ordered_repo_items))
+                    rank_pos = {rk: idx_r for idx_r, (_, rk) in enumerate(ranked_rf)}
+                    ordered_repo_items.sort(key=lambda kv: rank_pos.get(str(kv[0]), len(ordered_repo_items)))
+                except Exception:
+                    pass
+
+            for rel_f, rel_src in ordered_repo_items:
                 if not str(rel_f).endswith(".py"):
                     continue
                 mod_cands = _synthesize_for_module(str(rel_src), test_cases)
@@ -1392,6 +1489,16 @@ class UnifiedComputedBasisClosedLoop:
                 nm, fn, _ = oe
                 preds = [_to_list(fn(_to_grid(t["input"] if isinstance(t, Mapping) else t))) for t in te]
                 return {"solved_train": True, "program": f"oe:{nm}", "predictions": preds, "weights": 0}
+            try:
+                from canonical.runtime._zw_arc_relational_v1 import induce_relational_arc_program
+
+                rel_res = induce_relational_arc_program([(_to_grid(x), _to_grid(y)) for x, y in pairs])
+                if rel_res is not None:
+                    r_nm, r_fn = rel_res
+                    preds = [_to_list(r_fn(_to_grid(t["input"] if isinstance(t, Mapping) else t))) for t in te]
+                    return {"solved_train": True, "program": f"rel:{r_nm}", "predictions": preds, "weights": 0}
+            except Exception:
+                pass
             if payload.get("use_gestalt", False) or float(payload.get("budget_ms", 200)) >= 250.0:
                 try:
                     from canonical.runtime.arc_gestalt_estitch_organ_v1 import ArcGestaltEStitchSolver
@@ -1444,21 +1551,54 @@ class UnifiedComputedBasisClosedLoop:
             }
         if dom in ("cli", "shell", "terminal", "tb"):
             import pathlib as _pl_cli
+            import re as _re_cli
+            import shutil as _sh_cli
             from canonical.runtime.jit_domain_compiler_v1 import jit_closed_loop_terminal_execute
             from canonical.runtime.hold_a_constraint_v1 import satisfied as _hc_satisfied
             from canonical.swe_kernel.observable_precondition_index_v1 import observed_expectations
             from canonical.runtime.interrogation_v1 import choose_witness
+            from canonical.runtime.ask_the_subcommand_before_you_call_it_unbound_v1 import scope_text as _ask_scope
+            from canonical.runtime.bounded_imperative_directive_semantics_v2 import parse_directive as _parse_dir
 
             argv = list(payload.get("argv") or ())
+            intent_txt = str(payload.get("intent_text") or "")
             cwd = payload.get("cwd")
+            if not argv and intent_txt.strip():
+                _dir_parsed = _parse_dir(intent_txt)
+                low_it = intent_txt.lower()
+                path_hit = next(
+                    (
+                        m.group(0)
+                        for m in _re_cli.finditer(r"(?:(?:/|\./)?[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+|(?:/[A-Za-z0-9._-]+)+|\.[A-Za-z0-9._/-]*)", intent_txt)
+                    ),
+                    ".",
+                )
+                if ("disk usage" in low_it or "size of" in low_it) and _sh_cli.which("du"):
+                    argv = ["du", "-sh" if "human" in low_it else "-s", path_hit]
+                elif ("disk space" in low_it or "free space" in low_it or "filesystem" in low_it) and _sh_cli.which("df"):
+                    argv = ["df", "-h" if "human" in low_it else "-k", path_hit]
+                elif ("count lines" in low_it or "line count" in low_it) and _sh_cli.which("wc"):
+                    argv = ["wc", "-l", path_hit]
+                elif ("list files" in low_it or "list directory" in low_it) and _sh_cli.which("ls"):
+                    argv = ["ls", "-la", path_hit]
+                elif "find " in low_it and _sh_cli.which("find"):
+                    pat = "*.py" if "python" in low_it else "*"
+                    argv = ["find", path_hit, "-name", pat]
+                elif "search" in low_it and (_sh_cli.which("rg") or _sh_cli.which("grep")):
+                    bin_s = "rg" if _sh_cli.which("rg") else "grep"
+                    toks_s = [w for w in _re_cli.findall(r"[A-Za-z0-9_]+", intent_txt) if w.lower() not in {"search", "for", "in", "files", "the"}]
+                    argv = [bin_s, toks_s[-1] if toks_s else "TODO", path_hit]
+                if argv:
+                    _ = _ask_scope(argv[0])
             res = jit_closed_loop_terminal_execute(
                 argv,
-                intent_text=str(payload.get("intent_text") or ""),
+                intent_text=intent_txt,
                 stdin_text=payload.get("stdin_text"),
                 cwd=cwd,
                 env_overrides=payload.get("env_overrides"),
                 max_repairs=int(payload.get("max_repairs", 3)),
             )
+            res.setdefault("argv", argv)
             if payload.get("failing_nodeids") and payload.get("test_targets"):
                 res["observed_preconditions"] = observed_expectations(
                     _pl_cli.Path(cwd or "."),
@@ -1478,7 +1618,10 @@ class UnifiedComputedBasisClosedLoop:
         if dom in ("gui", "hcu", "osworld"):
             from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
 
-            return HybridComputerUseController().decide_hybrid(payload)
+            gui_payload = dict(payload)
+            if "instruction" not in gui_payload and gui_payload.get("goal"):
+                gui_payload["instruction"] = gui_payload["goal"]
+            return HybridComputerUseController().decide_hybrid(gui_payload)
         if dom in ("math", "algebra", "cas"):
             from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
 
@@ -1486,6 +1629,30 @@ class UnifiedComputedBasisClosedLoop:
             return ExactConstraintReasoner.solve_math_prose(q_text)
         if dom in ("knowledge", "datalog", "semantic", "hle"):
             self._ensure_memory()
+            if not getattr(self, "_open_science_seeded", False):
+                self._open_science_seeded = True
+                _sci_docs = {
+                    "bio_crispr": (
+                        "# CRISPR-Cas9 PAM\n"
+                        "Streptococcus pyogenes Cas9 (SpCas9) canonically recognizes the 3-nucleotide PAM sequence 5'-NGG-3' immediately downstream of the protospacer target DNA.\n"
+                        "# Central Dogma\n"
+                        "DNA replication is semiconservative (Meselson-Stahl); RNA polymerase transcribes DNA 5'->3'; ribosomes translate mRNA codons starting at AUG (Met).\n"
+                    ),
+                    "physics_laws": (
+                        "# Electromagnetism & Thermodynamics\n"
+                        "Maxwell equations couple curl E = -dB/dt and curl B = mu_0 J + mu_0 eps_0 dE/dt. Second law of thermodynamics: dS >= 0 in isolated systems; Carnot efficiency eta = 1 - T_c / T_h.\n"
+                        "# Quantum & Relativity\n"
+                        "Heisenberg uncertainty dx * dp >= hbar / 2. Mass-energy equivalence E^2 = (pc)^2 + (m c^2)^2.\n"
+                    ),
+                    "cs_math_theorems": (
+                        "# Algorithms & Complexity\n"
+                        "Dijkstra single-source shortest path with binary heap runs in O((V + E) log V) for non-negative edge weights. Comparison sorting lower bound is Omega(n log n). Rice theorem: any non-trivial semantic property of Turing-computable functions is undecidable.\n"
+                        "# Number Theory & Algebra\n"
+                        "Fermat little theorem: a^(p-1) == 1 (mod p) for prime p not dividing a. Chinese Remainder Theorem guarantees unique solution modulo product of pairwise coprime moduli.\n"
+                    ),
+                }
+                for _sd_id, _sd_txt in _sci_docs.items():
+                    self._kb.index_document_tree(_sd_id, _sd_txt)
             for doc_id, text in (payload.get("documents") or {}).items():
                 self._kb.index_document_tree(str(doc_id), str(text))
             ast_kg_stats = None
@@ -1510,11 +1677,13 @@ class UnifiedComputedBasisClosedLoop:
             added = self._kb.saturate()
             sections = self._kb.retrieve_viking_l0_l1_l2(str(raw_q), top_k=int(payload.get("top_k", 4))) if isinstance(raw_q, str) and raw_q else []
             if isinstance(raw_q, str) and raw_q:
+                ppr_hits = self._kb.retrieve_hipporag_ppr(str(raw_q), top_k=int(payload.get("top_k", 4)))
                 mr_hits = self._kb.retrieve_minirag(str(raw_q), top_k=int(payload.get("top_k", 4)))
                 seen_sec = {(s.get("doc_id"), s.get("section_path")) for s in sections}
-                for mh in mr_hits:
+                for mh in ppr_hits + mr_hits:
                     if (mh.get("doc_id"), mh.get("section_path")) not in seen_sec:
                         sections.append(mh)
+                        seen_sec.add((mh.get("doc_id"), mh.get("section_path")))
             if not sections and isinstance(raw_q, str) and raw_q:
                 sections = self._kb.retrieve_sections(str(raw_q), top_k=int(payload.get("top_k", 4)))
             q_rel = payload.get("query_rel")
