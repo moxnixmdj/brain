@@ -33051,12 +33051,12 @@
   "routing_tokens": 4353,
   "skills": 18,
   "source_index_entry_points": 767,
-  "source_index_modules": 2836
+  "source_index_modules": 2837
  },
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "d6a291220b9c0de7919c758ff47cee6cbbc84e5f41c4d94ff8ec158dfd45a858"
+  "value": "6b641794270d0e59851f03c4eb945bde217f94df08d9bb6a4a25ffb6ef62eb07"
  },
  "engines": [
   {
@@ -41496,7 +41496,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "ZeroModelOSWorldPolicy",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "8d34ed0487d6e2ff16d73e626c1ad76e4e18fb303f8a0c227d9f617402744ceb"
+    "source_sha256": "7db3960f085a06e154299e8462bda35503308d1132fc129081f35cb95f0fe2c1"
    },
    "summary": "Zero-model OSWorld 2.1 desktop policy fusing Prune4Web A11y matching, 5x7 pixel glyph OCR, pure-canvas tomography, and L2 causal GUI memory.",
    "triggers": [
@@ -41530,7 +41530,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "parse_a11y_nodes",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "8d34ed0487d6e2ff16d73e626c1ad76e4e18fb303f8a0c227d9f617402744ceb"
+    "source_sha256": "7db3960f085a06e154299e8462bda35503308d1132fc129081f35cb95f0fe2c1"
    },
    "summary": "Zero-model desktop GUI and accessibility-tree policy driving unfamiliar desktop applications through structured GUI nodes, reading screen elements, deciding actions, and verifying effects.",
    "triggers": [
@@ -43501,7 +43501,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "00c456644c78fce49d6f2beb2f3f5cf0351d06f07fb80ae0c0ecfca2df208aa6"
+    "source_sha256": "2416d3c163986d6c5ab6342ff06cdddb3613f53241c4b2f92147b1fd309859bf"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -180404,7 +180404,7 @@
   "included_source_count": 2871,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "067a40e9d47af3580bd669d812f9220f2b3d761c42e27b3532b2d328e8d4417c"
+  "source_tree_digest": "7364f96c19c3f8b295a6edd0fff32503591469ce8676ac7073bc66c86b74f8cc"
  },
  "research_index": [
   {
@@ -365483,7 +365483,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "37c425cb2f101987ad6d2599d38f81ae0e8dffa5d12c8d4880cf421b6ee73b11",
+   "sha256": "3d7689d0c0da5ac7063d0c624a0913ab06511c16d6825dbcece39c77ccb8e066",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
    "symbol_count": 24,
    "symbols": [
@@ -421150,7 +421150,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-   "sha256": "8d34ed0487d6e2ff16d73e626c1ad76e4e18fb303f8a0c227d9f617402744ceb",
+   "sha256": "7db3960f085a06e154299e8462bda35503308d1132fc129081f35cb95f0fe2c1",
    "summary": "Zero-Model OSWorld 2.1 Policy Provider for BrainOSWorldAgentV8 (0 Neural Weights, 0 VLMs).",
    "symbol_count": 6,
    "symbols": [
@@ -446569,6 +446569,49 @@
    "capability": false,
    "classification": "ORPHAN",
    "executable_entry_point": false,
+   "id": "source:canonical/runtime/symbolic_hjepa_v1.py",
+   "imported_by_count": 0,
+   "kind": "SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/runtime/symbolic_hjepa_v1.py",
+   "sha256": "7c97e45f4942eaf3b69fd991ebcf6387519cb141171b74cae6e787c27f5ae892",
+   "summary": "Zero-Weight Symbolic Hierarchical JEPA (Causal-JEPA + H-JEPA + Quasimetric IDM, weights=0).",
+   "symbol_count": 8,
+   "symbols": [
+    "SymbolicHJEPAPredictor",
+    "_bg_color",
+    "_d4_shape_signature",
+    "encode_grid_jepa",
+    "encode_ui_jepa",
+    "jepa_grid_energy",
+    "score_code_edit_jepa",
+    "score_ui_transition_jepa"
+   ],
+   "terms": {
+    "bg_color": 1,
+    "causal-jepa": 1,
+    "d4_shape_signature": 1,
+    "encode_grid_jepa": 1,
+    "encode_ui_jepa": 1,
+    "h-jepa": 1,
+    "hierarchical": 1,
+    "hjepa": 1,
+    "idm": 1,
+    "jepa": 1,
+    "jepa_grid_energy": 1,
+    "quasimetric": 1,
+    "score_code_edit_jepa": 1,
+    "score_ui_transition_jepa": 1,
+    "symbolic": 2,
+    "symbolichjepapredictor": 1,
+    "v1": 1,
+    "weights": 1,
+    "zero-weight": 1
+   }
+  },
+  {
+   "capability": false,
+   "classification": "ORPHAN",
+   "executable_entry_point": false,
    "id": "source:canonical/runtime/symbolic_router_deployment_canary_predicate_v1.py",
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
@@ -454172,7 +454215,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "00c456644c78fce49d6f2beb2f3f5cf0351d06f07fb80ae0c0ecfca2df208aa6",
+   "sha256": "2416d3c163986d6c5ab6342ff06cdddb3613f53241c4b2f92147b1fd309859bf",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [

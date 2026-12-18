@@ -2137,7 +2137,31 @@ def synthesize_arc_oe_program(
         if not nxt_beam:
             break
         nxt_beam.sort(key=lambda item: (item[0], len(item[2]), item[1]))
-        beam = nxt_beam[:12]
+        # Pareto H-JEPA / Causal-JEPA diversity: preserve top-8 pixel-Hamming + add top-4 topological JEPA winners
+        try:
+            from canonical.runtime.symbolic_hjepa_v1 import jepa_grid_energy
+
+            kept = list(nxt_beam[:8])
+            kept_names = {item[1] for item in kept}
+            jepa_pool = sorted(
+                nxt_beam[8:36],
+                key=lambda item: (
+                    item[0][0],
+                    sum(jepa_grid_energy(p, t) for p, t in zip(item[3], targets)),
+                    item[0][1],
+                    len(item[2]),
+                    item[1],
+                ),
+            )
+            for item in jepa_pool:
+                if len(kept) >= 12:
+                    break
+                if item[1] not in kept_names:
+                    kept.append(item)
+                    kept_names.add(item[1])
+            beam = kept
+        except Exception:
+            beam = nxt_beam[:12]
 
     # 3. `vc-refine` Near-Miss Residual Snapping & Backward SP Panel-Boolean Meet-in-the-Middle
     if time.perf_counter() <= deadline and beam:

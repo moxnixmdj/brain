@@ -125,6 +125,13 @@ class OnlineWorldEmulator:
             self._opine = OPINEWorldRuleSynthesizer()
         except Exception:
             pass
+        self._hjepa = None
+        try:
+            from canonical.runtime.symbolic_hjepa_v1 import SymbolicHJEPAPredictor
+
+            self._hjepa = SymbolicHJEPAPredictor()
+        except Exception:
+            pass
 
     def reabstract_traces(self) -> Dict[str, Any]:
         """otchri-style in-RAM trace re-abstraction without re-querying slow environments."""
@@ -141,14 +148,22 @@ class OnlineWorldEmulator:
         self.observations = 0
         self.trace_history.clear()
         self.stored_transitions.clear()
+        if self._hjepa is not None:
+            from canonical.runtime.symbolic_hjepa_v1 import SymbolicHJEPAPredictor
+
+            self._hjepa = SymbolicHJEPAPredictor()
         for g0, act, g1 in saved:
             self.observe(g0, act, g1)
         return {"reabstracted": len(saved), "contradictions": self.contradictions, "action_deltas": len(self.action_deltas), "weights": 0}
 
     def suggest_active_probe(self, grid: Sequence[Sequence[int]], candidate_actions: Sequence[str] = ("up", "down", "left", "right")) -> Dict[str, Any]:
-        """CosmoLang/OPINE-style active probing: choose the action minimizing ontology error."""
+        """CosmoLang/OPINE + Symbolic H-JEPA active probing: minimize ontology & latent prediction error."""
         unexplored = [str(a) for a in candidate_actions if str(a) not in self.action_deltas]
         if unexplored:
+            if self._hjepa is not None:
+                ranked = self._hjepa.rank_epistemic_probes(grid, unexplored)
+                if ranked:
+                    return {"action": ranked[0][0], "reason": "hjepa_epistemic_undiscovered_bijection", "ontology_error_eta": 1.0, "weights": 0}
             return {"action": unexplored[0], "reason": "undiscovered_action_bijection", "ontology_error_eta": 1.0, "weights": 0}
         if self.avatar_color is not None:
             h, w = len(grid), len(grid[0]) if grid else 0
@@ -160,6 +175,10 @@ class OnlineWorldEmulator:
                         col = int(grid[nr][nc])
                         if col != self.bg_color and col not in self.solid_colors and col not in self.passable_colors and col not in self.pushable_colors:
                             return {"action": act, "reason": f"probe_unknown_color:{col}", "ontology_error_eta": 0.5, "weights": 0}
+        if self._hjepa is not None and candidate_actions:
+            ranked_all = self._hjepa.rank_epistemic_probes(grid, candidate_actions)
+            if ranked_all and ranked_all[0][1] > 0.25:
+                return {"action": ranked_all[0][0], "reason": "hjepa_epistemic_idm_uncertainty", "ontology_error_eta": float(ranked_all[0][1]), "weights": 0}
         return {"action": str(candidate_actions[0]) if candidate_actions else "noop", "reason": "ontology_converged", "ontology_error_eta": 0.0, "weights": 0}
 
     def rollback_last(self) -> Dict[str, Any]:
@@ -309,6 +328,18 @@ class OnlineWorldEmulator:
                 )
             except Exception:
                 pass
+        hjepa_res: Dict[str, Any] = {}
+        if self._hjepa is not None:
+            try:
+                hjepa_res = self._hjepa.observe_transition(
+                    grid_before,
+                    act,
+                    grid_after,
+                    avatar_color=self.avatar_color,
+                    inventory=self.inventory,
+                )
+            except Exception:
+                hjepa_res = {}
         return {
             "observations": self.observations,
             "contradiction_revised": contradiction,
@@ -316,6 +347,8 @@ class OnlineWorldEmulator:
             "action_deltas": dict(self.action_deltas),
             "pushable_colors": sorted(self.pushable_colors),
             "solid_colors": sorted(self.solid_colors),
+            "hjepa_dz": hjepa_res.get("dz"),
+            "hjepa_idm_splits": int(hjepa_res.get("latent_splits", 0) or 0),
             "weights": 0,
         }
 
@@ -367,12 +400,27 @@ class OnlineWorldEmulator:
             return {"planned": False, "actions": [], "reason": "target_absent", "weights": 0}
 
         init_inv = tuple(sorted(self.inventory))
-        q = deque([(start, init_inv, [])])
+        # H-JEPA intrinsic quasimetric A* lookahead: guide search by shortest L1 Manhattan + inventory bonus
+        import heapq
+
+        def _h_energy(g_state: Tuple[Tuple[int, ...], ...], inv_t: Tuple[int, ...]) -> int:
+            av_p = next(((r, c) for r in range(len(g_state)) for c in range(len(g_state[0])) if g_state[r][c] == self.avatar_color), None)
+            if av_p is None:
+                return 999
+            dist = min(abs(av_p[0] - tr) + abs(av_p[1] - tc) for tr, tc in target_cells)
+            # Level-1 subgoal bonus for holding needed unlock keys
+            req = self.gated_unlocks.get(target_color, set())
+            missing_keys = len(req - set(inv_t)) if req else 0
+            return dist + missing_keys * 6
+
+        pq: List[Tuple[int, int, Tuple[Tuple[int, ...], ...], Tuple[int, ...], List[str]]] = [
+            (_h_energy(start, init_inv), 0, start, init_inv, [])
+        ]
         seen: set[Tuple[Tuple[Tuple[int, ...], ...], Tuple[int, ...]]] = {(start, init_inv)}
         actions = sorted(self.action_deltas.keys())
-        while q:
-            cur, cur_inv, path = q.popleft()
-            if len(path) >= max_depth:
+        while pq:
+            _, step_n, cur, cur_inv, path = heapq.heappop(pq)
+            if step_n >= max_depth:
                 continue
             for act in actions:
                 inv_mut = set(cur_inv)
@@ -385,9 +433,9 @@ class OnlineWorldEmulator:
                 npath = path + [act]
                 av_now = next(((r, c) for r in range(len(nxt)) for c in range(len(nxt[0])) if nxt[r][c] == self.avatar_color), None)
                 if av_now in target_cells:
-                    return {"planned": True, "actions": npath, "steps": len(npath), "states_explored": len(seen), "weights": 0}
-                q.append((nxt, ninv, npath))
-        return {"planned": False, "actions": [], "states_explored": len(seen), "weights": 0}
+                    return {"planned": True, "actions": npath, "steps": len(npath), "states_explored": len(seen), "hjepa_guided": True, "weights": 0}
+                heapq.heappush(pq, (len(npath) + _h_energy(nxt, ninv), len(npath), nxt, ninv, npath))
+        return {"planned": False, "actions": [], "states_explored": len(seen), "hjepa_guided": True, "weights": 0}
 
 
 class UnifiedComputedBasisClosedLoop:
@@ -569,6 +617,7 @@ class UnifiedComputedBasisClosedLoop:
             "right_question_experiment": ("canonical.tools.the_right_question_is_an_experiment_v1", "evaluate_claim"),
             "one_shot_closure": ("canonical.runtime.one_shot_reality_closure_v2", "compile_minimum_information_contract"),
             "world_binding": ("canonical.runtime.world_binding_v1", "complete_inputs"),
+            "symbolic_hjepa": ("canonical.runtime.symbolic_hjepa_v1", "SymbolicHJEPAPredictor"),
         }
         import importlib
 
@@ -1467,6 +1516,21 @@ class UnifiedComputedBasisClosedLoop:
 
         for mc_src, mc_desc, mc_sc in _synthesize_for_module(source, test_cases, mod_lines=loc_lines):
             _push(mc_src, mc_desc, mc_sc)
+
+        # Code-JEPA structural AST effect re-ranking before execution
+        try:
+            from canonical.runtime.symbolic_hjepa_v1 import score_code_edit_jepa
+
+            cands = [
+                (
+                    c_src,
+                    c_desc,
+                    c_sc + 0.15 * score_code_edit_jepa(source, c_src, traceback_text=traceback_text, def_use_lines=def_use_lines),
+                )
+                for c_src, c_desc, c_sc in cands
+            ]
+        except Exception:
+            pass
 
         cands.sort(key=lambda x: x[2], reverse=True)
 

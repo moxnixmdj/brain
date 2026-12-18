@@ -658,6 +658,9 @@ class HybridComputerUseController:
     def __init__(self, *, law_store_path: Any = None) -> None:
         self.visual_policy = ZeroModelOSWorldPolicy(law_store_path=law_store_path)
         self._petri = None
+        self._prev_obs: Optional[Mapping[str, Any]] = None
+        self._last_action: Optional[Dict[str, Any]] = None
+        self._suppressed_ui_actions: set[str] = set()
         try:
             from canonical.runtime.futamura_leapfrog_kernel_v1 import HybridComputerUsePetriSupervisor
 
@@ -674,6 +677,21 @@ class HybridComputerUseController:
         a11y_xml = str(obs.get("accessibility_tree") or "")
         expected_digest = str(obs.get("expected_a11y_digest") or "")
         cur_digest = self._a11y_digest(a11y_xml)
+        ui_jepa: Dict[str, Any] = {"noop_stagnation": False, "suppressed_count": len(self._suppressed_ui_actions), "weights": 0}
+        try:
+            from canonical.runtime.symbolic_hjepa_v1 import score_ui_transition_jepa
+
+            ui_jepa = score_ui_transition_jepa(self._prev_obs, obs, self._last_action, self._suppressed_ui_actions)
+        except Exception:
+            pass
+
+        def _finalize(res: dict[str, Any]) -> dict[str, Any]:
+            acts = res.get("actions") or []
+            if acts and isinstance(acts[0], dict):
+                self._last_action = dict(acts[0])
+            self._prev_obs = dict(obs)
+            res.setdefault("ui_jepa", ui_jepa)
+            return res
 
         # Pre-input staleness guard: if caller supplied expected_a11y_digest and UI shifted, abort batch!
         if expected_digest and expected_digest != cur_digest:
@@ -956,14 +974,17 @@ class HybridComputerUseController:
                     pos_idx = shot_txt.find(f"[{btxt}]")
                     cx_est = 40 + (pos_idx % 80) * 10
                     cy_est = 40 + shot_txt[:pos_idx].count("\n") * 28
-                    return {
-                        "channel": "SCREENSHOT_TEXT_AFFORDANCE",
-                        "stale": False,
-                        "petri_guarded": self._petri is not None,
-                        "a11y_digest": cur_digest,
-                        "actions": [{"type": "CLICK", "x": cx_est, "y": cy_est, "label": bclean}],
-                        "weights": 0,
-                    }
+                    act_st = {"type": "CLICK", "x": cx_est, "y": cy_est, "label": bclean}
+                    sig_st = repr(sorted((str(k), repr(v)) for k, v in act_st.items()))
+                    if sig_st not in self._suppressed_ui_actions:
+                        return _finalize({
+                            "channel": "SCREENSHOT_TEXT_AFFORDANCE",
+                            "stale": False,
+                            "petri_guarded": self._petri is not None,
+                            "a11y_digest": cur_digest,
+                            "actions": [act_st],
+                            "weights": 0,
+                        })
 
         # Channel 2b: FoveaFocus + `ground_ui_action_v2` over A11y nodes before pixel fallback
         if a11y_xml:
@@ -976,26 +997,27 @@ class HybridComputerUseController:
                     g2 = ground_ui_action_v2(instruction, cropped)
                     if isinstance(g2, Mapping) and g2.get("action"):
                         act2 = dict(g2["action"])
-                        if "x" in act2 and "y" in act2:
-                            return {
+                        sig2 = repr(sorted((str(k), repr(v)) for k, v in act2.items()))
+                        if "x" in act2 and "y" in act2 and sig2 not in self._suppressed_ui_actions:
+                            return _finalize({
                                 "channel": "FOVEAFOCUS_GROUND_V2",
                                 "stale": False,
                                 "petri_guarded": self._petri is not None,
                                 "a11y_digest": cur_digest,
                                 "actions": [act2],
                                 "weights": 0,
-                            }
+                            })
             except Exception:
                 pass
 
         # Channel 3: Pure-Canvas Visual / OCR / Sobel Icon / A11y Fallback (always used when AX tree is thin <8)
         vis = dict(self.visual_policy(obs))
-        return {
+        return _finalize({
             **vis,
             "channel": f"VISUAL_FALLBACK:{(vis.get('_policy_receipt') or {}).get('source', 'UNKNOWN')}",
             "stale": False,
             "petri_guarded": self._petri is not None,
             "a11y_digest": cur_digest,
             "weights": 0,
-        }
+        })
 

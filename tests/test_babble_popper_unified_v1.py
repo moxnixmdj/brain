@@ -155,3 +155,94 @@ def test_arc3_reabstract_and_gui_som_and_hle_diagram() -> None:
     assert cli_err["weights"] == 0 and cli_err.get("cli_diagnostic_v2") is not None
 
 
+def test_symbolic_hjepa_multidomain_integration() -> None:
+    from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
+    from canonical.runtime.symbolic_hjepa_v1 import (
+        SymbolicHJEPAPredictor,
+        encode_grid_jepa,
+        jepa_grid_energy,
+        score_code_edit_jepa,
+    )
+    from canonical.runtime.ucb_osv_unified_loop_v1 import OnlineWorldEmulator
+
+    # 1. Causal-JEPA object-relational encoding + topological quasimetric energy
+    g_ring = [
+        [0, 0, 0, 0, 0],
+        [0, 3, 3, 3, 0],
+        [0, 3, 0, 3, 0],
+        [0, 3, 3, 3, 0],
+        [0, 0, 0, 0, 0],
+    ]
+    g_ring_shifted = [
+        [0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0],
+        [3, 3, 3, 0, 0],
+        [3, 0, 3, 0, 0],
+        [3, 3, 3, 0, 0],
+    ]
+    g_broken = [
+        [0, 0, 0, 0, 0],
+        [0, 3, 0, 3, 0],
+        [0, 0, 0, 0, 0],
+        [0, 3, 0, 3, 0],
+        [0, 0, 0, 0, 0],
+    ]
+    z_ring = encode_grid_jepa(g_ring)
+    assert z_ring["l1_slow"][0] == 1 and z_ring["l1_slow"][1] == (1,)
+    assert jepa_grid_energy(g_ring, g_ring_shifted) == 0
+    assert jepa_grid_energy(g_ring, g_broken) > 10
+
+    # 2. IDM anti-collapse split + OnlineWorldEmulator H-JEPA rollout
+    pred = SymbolicHJEPAPredictor()
+    r_a = pred.observe_transition(
+        [[0, 2, 0], [0, 0, 0], [0, 0, 0]],
+        "down",
+        [[0, 0, 0], [0, 2, 0], [0, 0, 0]],
+        avatar_color=2,
+    )
+    r_b = pred.observe_transition(
+        [[0, 2, 0], [0, 0, 0], [0, 0, 0]],
+        "down",
+        [[0, 2, 0], [0, 0, 0], [0, 0, 0]],
+        avatar_color=2,
+    )
+    assert r_a["idm_collapse_detected"] is False
+    assert r_b["idm_collapse_detected"] is True and r_b["latent_splits"] == 1
+    probes = pred.rank_epistemic_probes([[0, 2, 0], [0, 0, 0], [0, 0, 0]], ("up", "down", "left"))
+    assert probes[0][0] in ("left", "up")
+
+    emu = OnlineWorldEmulator()
+    obs0 = [[0, 0, 0, 0], [2, 0, 0, 5], [0, 0, 0, 0]]
+    obs1 = [[0, 0, 0, 0], [0, 2, 0, 5], [0, 0, 0, 0]]
+    obs2 = [[0, 0, 0, 0], [2, 0, 0, 5], [0, 0, 0, 0]]
+    o_res = emu.observe(obs0, "right", obs1)
+    assert o_res["hjepa_dz"] == (0, 1, 0)
+    emu.observe(obs1, "left", obs2)
+    plan = emu.plan_rollout(obs0, target_color=5, max_depth=8)
+    assert plan["planned"] is True and plan["hjepa_guided"] is True and plan["steps"] == 3
+
+    # 3. UI-JEPA zero-delta no-op suppression across OSWorld turns
+    ctrl = HybridComputerUseController()
+    ui_obs = {
+        "instruction": "Click Cancel",
+        "accessibility_tree": '<desktop><button name="Cancel" x="50" y="50"/></desktop>',
+        "screenshot_text": "[Cancel] [Help]",
+    }
+    d1 = ctrl.decide_hybrid(ui_obs)
+    assert d1["actions"][0]["type"] == "CLICK"
+    d2 = ctrl.decide_hybrid(ui_obs)
+    assert d2["ui_jepa"]["noop_stagnation"] is True
+    assert d2["ui_jepa"]["suppressed_count"] >= 1
+    assert d2["actions"][0] != d1["actions"][0] or d2["channel"] != d1["channel"]
+
+    # 4. Code-JEPA scoring + unified inventory registration
+    src_bug = "def get_item(xs, i):\n    return xs[i]\n"
+    src_guard = "def get_item(xs, i):\n    if i < 0 or i >= len(xs):\n        return None\n    return xs[i]\n"
+    src_bloated = "def get_item(xs, i):\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    e = 5\n    f = 6\n    g = 7\n    return xs[i]\n"
+    assert score_code_edit_jepa(src_bug, src_guard, traceback_text="IndexError", def_use_lines=[2]) > score_code_edit_jepa(src_bug, src_bloated, traceback_text="IndexError", def_use_lines=[2])
+
+    inv = UnifiedComputedBasisClosedLoop().unified_organ_inventory()
+    assert inv["organs"]["symbolic_hjepa"] is True
+
+
+
