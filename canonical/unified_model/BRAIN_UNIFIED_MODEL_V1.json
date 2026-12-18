@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "77f561ea4fbed456a550d55407afa7473ce87f98dd80bb34bc3951cb9a89dc44"
+  "value": "c08e9a38c74135b15f99e875a2b54e96b5521336f549eb7208aa7b088f190cc4"
  },
  "engines": [
   {
@@ -37299,7 +37299,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "compile_repo_jit",
     "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
-    "source_sha256": "1cb1021870f533e7dcc99d49ccf90fa33ef44635fc03a5865563663d1e57dee9"
+    "source_sha256": "bf7e45fea0b6b137d386012994d6566e3787b6416b0c46b7feba45b0c16c3803"
    },
    "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
    "triggers": [
@@ -41496,7 +41496,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "ZeroModelOSWorldPolicy",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "d315e06347f1fb1023421defb84f0f0e080f1fd91da6e3320d60017499909e9b"
+    "source_sha256": "6fcded37d2b8fd45a2bbc63dc0f523874cbc409d23488747ed8da9683cdf9175"
    },
    "summary": "Zero-model OSWorld 2.1 desktop policy fusing Prune4Web A11y matching, 5x7 pixel glyph OCR, pure-canvas tomography, and L2 causal GUI memory.",
    "triggers": [
@@ -41530,7 +41530,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "parse_a11y_nodes",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "d315e06347f1fb1023421defb84f0f0e080f1fd91da6e3320d60017499909e9b"
+    "source_sha256": "6fcded37d2b8fd45a2bbc63dc0f523874cbc409d23488747ed8da9683cdf9175"
    },
    "summary": "Zero-model desktop GUI and accessibility-tree policy driving unfamiliar desktop applications through structured GUI nodes, reading screen elements, deciding actions, and verifying effects.",
    "triggers": [
@@ -43501,7 +43501,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "5075f38973d1dc69ef61d2caf026f1d82d05ed6d7481a6bf929480f44aadae17"
+    "source_sha256": "4e95be72a160135ccdb6d2911ef86e1bf6afd7bef19100082152578269c58945"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -180404,7 +180404,7 @@
   "included_source_count": 2871,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "dd5ee2a09339781cf1f13fcf2f717240413c9159c7815f626f8a4e5e644639b7"
+  "source_tree_digest": "14d1cbc1e8fd0ab1ba18a774262615d7555dcd4fa12e9fda1cb06bd4449dbba7"
  },
  "research_index": [
   {
@@ -365483,9 +365483,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "a27cb9b50d3e15997ee1b012cee55725aee523eae4f2b023e7bb250f64b6791c",
+   "sha256": "fa5692d34c054401bf5a69e21c8e726cf6349b1b41ccfa96574bf0ccd49e421c",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
-   "symbol_count": 24,
+   "symbol_count": 28,
    "symbols": [
     "_apply_cmap",
     "_bg_color",
@@ -365494,6 +365494,9 @@
     "_dims",
     "_extract_components",
     "_gridset_digest",
+    "_induce_arcgraph_object_relational",
+    "_induce_arcgraph_relational_anchor_move",
+    "_induce_cell_tree_rule",
     "_induce_color_bijection",
     "_induce_lattice_operators",
     "_induce_periodic_extrapolation",
@@ -365507,10 +365510,7 @@
     "_register_wake_sleep_chain",
     "_tile_alt_cols_flip_v",
     "_tile_alt_rows_flip_h",
-    "_tile_checker_flip",
-    "_to_grid",
-    "_to_list",
-    "synthesize_arc_oe_program"
+    "_tile_checker_flip"
    ],
    "terms": {
     "apply_cmap": 1,
@@ -365525,6 +365525,7 @@
     "equivalence": 1,
     "extract_components": 1,
     "gridset_digest": 1,
+    "induce_arcgraph_object_relational": 1,
     "induce_color_bijection": 1,
     "induce_lattice_operators": 1,
     "induce_periodic_extrapolation": 1,
@@ -365538,7 +365539,6 @@
     "oe": 2,
     "oe_score": 1,
     "register_wake_sleep_chain": 1,
-    "synthesize_arc_oe_program": 1,
     "synthesizer": 2,
     "tile_alt_cols_flip_v": 1,
     "tile_alt_rows_flip_h": 1,
@@ -406622,7 +406622,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "1cb1021870f533e7dcc99d49ccf90fa33ef44635fc03a5865563663d1e57dee9",
+   "sha256": "bf7e45fea0b6b137d386012994d6566e3787b6416b0c46b7feba45b0c16c3803",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
    "symbol_count": 23,
    "symbols": [
@@ -421152,7 +421152,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-   "sha256": "d315e06347f1fb1023421defb84f0f0e080f1fd91da6e3320d60017499909e9b",
+   "sha256": "6fcded37d2b8fd45a2bbc63dc0f523874cbc409d23488747ed8da9683cdf9175",
    "summary": "Zero-Model OSWorld 2.1 Policy Provider for BrainOSWorldAgentV8 (0 Neural Weights, 0 VLMs).",
    "symbol_count": 6,
    "symbols": [
@@ -454217,7 +454217,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "5075f38973d1dc69ef61d2caf026f1d82d05ed6d7481a6bf929480f44aadae17",
+   "sha256": "4e95be72a160135ccdb6d2911ef86e1bf6afd7bef19100082152578269c58945",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [

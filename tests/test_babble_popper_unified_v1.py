@@ -491,6 +491,183 @@ def test_ac_egraph_bdr_pro_page_agent_graphify_and_hidden_gems() -> None:
     assert swe_c["status"] == "REPAIRED" and "test_mod.py" in swe_c["neighbor_test_files"]
 
 
+def test_triehi_vikingrag_arcgraph_celltree_cosmolang_and_108_organs() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 108
+    for k in ("requirement_graph", "obs_state_reducer", "tool_discovery_gate"):
+        assert inv["organs"][k] is True
+
+    # 1. OpenViking TrieHI directory scoping + VikingRAG retrieval-trace reuse
+    k1 = loop.run_unified_task("knowledge", {
+        "documents": {
+            "quantum_notes": "# Wave Mechanics\nQuantum tunneling through a rectangular potential barrier.",
+            "bio_notes": "# Enzymes\nTunneling proton transfer in enzymes.",
+        },
+        "document_uris": {
+            "quantum_notes": "viking://physics/quantum_notes",
+            "bio_notes": "viking://biology/bio_notes",
+        },
+        "scope_prefix": "viking://physics/",
+        "query": "tunneling barrier",
+    })
+    assert len(k1["sections"]) == 1 and k1["sections"][0]["doc_id"] == "quantum_notes"
+    k2 = loop.run_unified_task("knowledge", {
+        "scope_prefix": "viking://physics/",
+        "query": "tunneling barrier",
+    })
+    assert k2["sections"] and k2["sections"][0].get("trace_reused") is True
+
+    # 2. ARCGraph area-rank object-relational induction (unseen object sizes & locations!)
+    arc_obj = loop.run_unified_task("arc", {
+        "train": [
+            (
+                [[1, 1, 0, 0], [1, 1, 0, 0], [0, 0, 3, 0], [0, 0, 0, 0]],
+                [[7, 7, 0, 0], [7, 7, 0, 0], [0, 0, 9, 0], [0, 0, 0, 0]],
+            ),
+            (
+                [[0, 0, 0, 2], [4, 4, 0, 0], [4, 4, 0, 0], [0, 0, 0, 0]],
+                [[0, 0, 0, 9], [7, 7, 0, 0], [7, 7, 0, 0], [0, 0, 0, 0]],
+            ),
+        ],
+        "test": [
+            [[0, 5, 5, 5], [0, 5, 5, 5], [0, 0, 0, 0], [6, 0, 0, 0]],
+        ],
+    })
+    assert arc_obj["solved_train"] is True
+    assert arc_obj["predictions"][0] == [[0, 7, 7, 7], [0, 7, 7, 7], [0, 0, 0, 0], [9, 0, 0, 0]]
+
+    # 3. Rule-structure cell-tree induction (fill surrounded empty center cell in 3x3 cross)
+    arc_ct = loop.run_unified_task("arc", {
+        "train": [
+            (
+                [[0, 1, 0], [1, 0, 1], [0, 1, 0]],
+                [[0, 1, 0], [1, 5, 1], [0, 1, 0]],
+            ),
+            (
+                [[0, 0, 2, 0], [0, 2, 0, 2], [0, 0, 2, 0], [0, 0, 0, 0]],
+                [[0, 0, 2, 0], [0, 2, 5, 2], [0, 0, 2, 0], [0, 0, 0, 0]],
+            ),
+        ],
+        "test": [
+            [[0, 0, 3, 0], [0, 3, 0, 3], [0, 0, 3, 0], [0, 0, 0, 0]],
+        ],
+    })
+    assert arc_ct["solved_train"] is True
+    assert arc_ct["predictions"][0][1][2] == 5
+
+    # 4. CosmoLang dynamics_discovered_ratio + CodeFuse R4 multi-file repair
+    g0 = [[0, 0, 0], [0, 2, 0], [0, 0, 0]]
+    g1 = [[0, 2, 0], [0, 0, 0], [0, 0, 0]]
+    r3 = loop.run_unified_task("arc3", {"world_id": "cosmo_w", "transitions": [(g0, "up", g1)], "grid": g1})
+    assert r3["dynamics_discovered_ratio"] > 0.0
+    swe_r4 = loop.run_unified_task("swe", {
+        "files": {
+            "calc.py": "def mul(a, b):\n    return a + b\n",
+            "entry.py": "from calc import mul\ndef run_calc(x, y):\n    return mul(x, y)\n",
+        },
+        "issue": "run_calc delegates to mul which computes wrong product",
+        "test_cmd": "python3 -c 'from calc import mul; from entry import run_calc; assert mul(2, 5) == 10; assert run_calc(3, 4) == 12'",
+    })
+    assert swe_r4["status"] == "REPAIRED" and "a * b" in swe_r4["patched_repo_files"]["calc.py"]
+
+
+def test_evograph_scoping_syscity_ladder_arcgraph_move_and_115_organs() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 115
+    for k in (
+        "semantic_egraph_uir",
+        "angelic_cegis",
+        "dimensional_world_be",
+        "causal_localizer_uep",
+        "mealy_compiler_pcs",
+        "trigram_impact_fsm",
+        "unified_fast_spine",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. EvoGraph scope isolation & S-Code fail->pass quarantine
+    loop._ensure_memory()
+    q_res = loop._evolib.register_skill_version(
+        domain="swe",
+        skill_id="unverified_tmp",
+        template_code="def f(x): return x",
+        scope="repo:alpha",
+        verified_fail_to_pass=False,
+    )
+    assert q_res["action"] == "quarantined" and q_res["verified"] is False
+    v1 = loop._evolib.register_skill_version(
+        domain="swe",
+        skill_id="alpha_guard",
+        template_code="def g(x): return max(0, x)",
+        scope="repo:alpha",
+        verified_fail_to_pass=True,
+    )
+    v2 = loop._evolib.register_skill_version(
+        domain="swe",
+        skill_id="alpha_guard",
+        template_code="def g(x): return 0 if x < 0 else x",
+        scope="repo:alpha",
+        verified_fail_to_pass=True,
+    )
+    assert v1["version"] == 1 and v2["version"] == 2 and len(loop._evolib.ehg_edges) >= 2
+    alpha_hits = [r["skill_id"] for r in loop._evolib.retrieve_scoped_skills(domain="swe", scope="repo:alpha")]
+    beta_hits = [r["skill_id"] for r in loop._evolib.retrieve_scoped_skills(domain="swe", scope="repo:beta")]
+    assert "alpha_guard" in alpha_hits and "alpha_guard" not in beta_hits and "unverified_tmp" not in alpha_hits
+
+    # 2. syscity 4-rung GUI ladder + snapshot_id staleness guard + Unverifiable stop
+    from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
+
+    ctrl = HybridComputerUseController()
+    g_ok = ctrl.decide_hybrid({
+        "instruction": "Click the Submit button",
+        "accessibility_tree": '<button name="Submit" x="120" y="240" width="80" height="30"/>',
+    })
+    assert g_ok.get("snapshot_id", "").startswith("s") and len(g_ok.get("action_ladder", [])) == 4
+    g_stale = ctrl.decide_hybrid({
+        "instruction": "Click the Submit button",
+        "accessibility_tree": '<button name="Submit" x="120" y="240" width="80" height="30"/>',
+        "expected_snapshot_id": "s00000000:bad",
+    })
+    assert g_stale["channel"] == "STALENESS_GUARD_REOBSERVE" and g_stale["stale"] is True
+    g_unv = ctrl.decide_hybrid({
+        "instruction": "Click the Submit button",
+        "last_action_effect": "UNVERIFIABLE",
+    })
+    assert g_unv["channel"] == "STOP_UNVERIFIABLE" and g_unv["actions"][0]["type"] == "WAIT"
+
+    # 3. ARCGraph relational anchor move (unseen positions/sizes -> adjacent_anchor_top)
+    arc_move = loop.run_unified_task("arc", {
+        "train": [
+            (
+                [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 2, 2, 2, 0], [0, 2, 2, 2, 0], [0, 0, 0, 0, 3]],
+                [[0, 0, 0, 0, 0], [0, 0, 3, 0, 0], [0, 2, 2, 2, 0], [0, 2, 2, 2, 0], [0, 0, 0, 0, 0]],
+            ),
+            (
+                [[4, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 1, 1, 1, 0], [0, 1, 1, 1, 0], [0, 0, 0, 0, 0]],
+                [[0, 0, 0, 0, 0], [0, 0, 4, 0, 0], [0, 1, 1, 1, 0], [0, 1, 1, 1, 0], [0, 0, 0, 0, 0]],
+            ),
+        ],
+        "test": [
+            [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 5, 5, 5, 0, 0], [0, 5, 5, 5, 0, 0], [0, 0, 0, 0, 0, 7]],
+        ],
+    })
+    assert arc_move["solved_train"] is True
+    assert arc_move["predictions"][0][1][2] == 7 and arc_move["predictions"][0][4][5] == 0
+
+    # 4. SWE with scoped docs JIT compilation
+    swe_scoped = loop.run_unified_task("swe", {
+        "source": "def clamp_pos(x):\n    return x if x < 0 else x\n",
+        "test_cases": ["assert clamp_pos(-3) == 0 and clamp_pos(5) == 5"],
+        "repo": "demo_pkg",
+        "docs": {"spec": "# Spec\nclamp_pos returns 0 for negative x."},
+    })
+    assert swe_scoped["status"] == "REPAIRED" and swe_scoped["evolib"]["scope"] == "demo_pkg"
+
+
+
+
 
 
 
