@@ -754,6 +754,7 @@ class NaryCompressionResult:
     elapsed_ms: float
     lossless_verified: bool
     expansions_used: int
+    round_results: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def compress_terms(
@@ -1080,8 +1081,13 @@ def _compress_dag(
                             serial += 1
                         continue
 
-                # Always refine raw-scalar holes first so identifier slots specialize immediately.
-                ref_idx = hscalar.index(True) if any(hscalar) else 0
+                # Always refine raw-scalar holes first so identifier slots specialize immediately;
+                # otherwise refine the highest-gain argument column (collapses deep recursive
+                # spines like Cons(head, tail) into balanced multi-step combinators automatically).
+                if any(hscalar):
+                    ref_idx = hscalar.index(True)
+                else:
+                    ref_idx = max(range(n_holes), key=lambda j: (cg[j], -j))
                 if ref_idx != 0:
                     order = [ref_idx] + [j for j in range(n_holes) if j != ref_idx]
                     remap = {old: new for new, old in enumerate(order)}
@@ -1518,15 +1524,17 @@ def expand_nary_term(t: Term, macro_defs: Dict[str, Term]) -> Term:
 def compress_terms_hierarchical(
     terms: Sequence[Term],
     *,
-    rounds: int = 3,
+    rounds: int = 4,
     max_macros: int = 32,
     min_occurrences: int = 2,
+    max_expansions_per_step: int = 900,
 ) -> NaryCompressionResult:
     """Multi-round Wake-Sleep hierarchical N-ary E-Stitch (macro-over-macro depth collapse)."""
     t0 = time.perf_counter()
     cur_terms = list(terms)
     all_macros: List[NaryMacro] = []
     all_defs: Dict[str, Term] = {}
+    round_results: List[Dict[str, Any]] = []
     orig_nodes = 0
     orig_depth = 0.0
     total_exp = 0
@@ -1535,6 +1543,7 @@ def compress_terms_hierarchical(
             cur_terms,
             max_macros=max_macros,
             min_occurrences=min_occurrences,
+            max_expansions_per_step=max_expansions_per_step,
             materialize_terms=True,
             verify_lossless=True,
         )
@@ -1544,6 +1553,14 @@ def compress_terms_hierarchical(
         total_exp += res.expansions_used
         if not res.macros:
             break
+        round_results.append({
+            "round": rnd,
+            "macros": len(res.macros),
+            "nodes_before": res.total_nodes_before,
+            "nodes_after": res.total_nodes_after,
+            "depth_before": res.mean_depth_before,
+            "depth_after": res.mean_depth_after,
+        })
         # Prefix round macro names cleanly so nested macro definitions never collide
         rnd_map = {m.name: f"@R{rnd}_{m.name.lstrip('@')}" for m in res.macros}
         def _rename(t: Term) -> Term:
@@ -1589,6 +1606,7 @@ def compress_terms_hierarchical(
         elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 3),
         lossless_verified=lossless,
         expansions_used=total_exp,
+        round_results=round_results,
     )
 
 

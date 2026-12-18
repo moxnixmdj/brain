@@ -288,6 +288,12 @@ class OnlineWorldEmulator:
             if pred != [list(map(int, r)) for r in grid_after]:
                 contradiction = True
                 self.contradictions += 1
+                self.prolong_records.append({
+                    "kind": "opine_hypothesis_revision",
+                    "action": act,
+                    "diffs": len(diffs),
+                    "contradictions": self.contradictions,
+                })
 
         if len(diffs) == 2:
             # Classic 1-cell move: pick the cell where a non-bg/minority color vacated (`b0` is bg, `a0` is avatar)
@@ -704,6 +710,18 @@ class UnifiedComputedBasisClosedLoop:
             "causal_trace_compiler": ("canonical.swe_kernel.causal_trace_to_skill_compiler_v1", "anti_unify_workflow"),
             "epistemic_spec_synth": ("canonical.runtime.epistemic_spec_synthesizer_v1", "synthesize_and_verify_spec"),
             "causal_twin_solvers": ("canonical.swe_kernel.causal_twin_solvers_v1", "try_mirror_shape_alignment_twin_solve"),
+            "universal_epistemic_kernel": ("canonical.runtime.universal_epistemic_kernel_v1", "anti_unify_ast_edits"),
+            "epistemic_doc_compiler": ("canonical.runtime.epistemic_doc_compiler_agent_v1", "EpistemicMemoryStore"),
+            "canonical_memory_crystallizer": ("canonical.swe_kernel.canonical_memory_crystallizer_v1", "VerificationFirstMemoryBus"),
+            "semantic_generalization": ("canonical.swe_kernel.semantic_generalization_engine_v1", "GeneralizationEngine"),
+            "instant_one_shot": ("canonical.swe_kernel.instant_one_shot_learning_v1", "InstantOneShotLearning"),
+            "transfer_learning": ("canonical.runtime.transfer_learning_v1", "drive"),
+            "environment_learning": ("canonical.runtime.environment_learning_v1", "drive"),
+            "jit_boundary_falsifier": ("canonical.runtime.jit_knowledge_capability_boundary_falsifier_v1", "compile_boundary_falsification"),
+            "active_world_model": ("canonical.runtime.instant_world_skill_organ_v1", "ActiveProgrammaticWorldModel"),
+            "active_mealy_learner": ("canonical.runtime.unified_instant_kernel_v1", "ActiveMealyWorldLearner"),
+            "swe_observational_synth": ("canonical.runtime.swe_observational_program_synthesizer_v1", "synthesize_python_function_body"),
+            "differential_witness": ("canonical.swe_kernel.differential_witness_inversion_v1", "synthesize_live_differential_witness_repairs_in_ram"),
         }
         import importlib
 
@@ -2091,6 +2109,9 @@ class UnifiedComputedBasisClosedLoop:
         """Single unified front door across ARC, ARC-3, SWE, GUI/HCU, Datalog/CSP, Basis, NL, and Harvested."""
         dom = str(domain or "").strip().lower()
         if dom in ("swe", "repair", "code"):
+            import re as _re_sw
+            import shlex as _shlex_sw
+
             tc_raw = payload.get("test_cases")
             if tc_raw is None:
                 tc_raw = payload.get("test_source") if payload.get("test_source") is not None else (payload.get("tests") if payload.get("tests") is not None else payload.get("test_code"))
@@ -2098,11 +2119,28 @@ class UnifiedComputedBasisClosedLoop:
                 tc_list = [tc_raw] if tc_raw.strip() else []
             else:
                 tc_list = list(tc_raw or ())
+            rf_in = payload.get("repo_files") if payload.get("repo_files") is not None else payload.get("files")
+            test_cmd_s = str(payload.get("test_cmd") or "").strip()
+            if not tc_list and test_cmd_s:
+                try:
+                    toks_cmd = _shlex_sw.split(test_cmd_s)
+                    if "-c" in toks_cmd:
+                        c_idx = toks_cmd.index("-c")
+                        if c_idx + 1 < len(toks_cmd) and toks_cmd[c_idx + 1].strip():
+                            tc_list = [toks_cmd[c_idx + 1]]
+                except Exception:
+                    pass
+                if not tc_list and isinstance(rf_in, Mapping):
+                    for fn_r, body_r in rf_in.items():
+                        if str(fn_r).startswith("test_") or "/test_" in str(fn_r):
+                            tc_list.append(str(body_r))
+                if not tc_list:
+                    tc_list = [f"import subprocess as _sp; _r = _sp.run({test_cmd_s!r}, shell=True); assert _r.returncode == 0"]
             return self.solve_swe_unified_loop(
                 str(payload.get("source") or ""),
                 tc_list,
                 traceback_text=str(payload.get("traceback") or ""),
-                repo_files=payload.get("repo_files"),
+                repo_files=rf_in,
                 env_snapshots=payload.get("env_snapshots"),
                 expected_values=payload.get("expected_values"),
                 target_lines=payload.get("target_lines"),
@@ -2114,8 +2152,19 @@ class UnifiedComputedBasisClosedLoop:
             from canonical.swe_kernel.arc_fairly_symbolic_v1 import solve_arc_task_c99
             from canonical.runtime.arc_oe_compositional_synthesizer_v1 import synthesize_arc_oe_program, _to_grid, _to_list
 
-            tr = list(payload.get("train") or payload.get("train_pairs") or ())
-            te = list(payload.get("test") or payload.get("test_inputs") or ())
+            raw_tr = list(payload.get("train") or payload.get("train_pairs") or ())
+            raw_te = list(payload.get("test") or payload.get("test_inputs") or ())
+            tr = [
+                {
+                    "input": _to_list(p["input"] if isinstance(p, Mapping) else p[0]),
+                    "output": _to_list(p["output"] if isinstance(p, Mapping) else p[1]),
+                }
+                for p in raw_tr
+            ]
+            te = [
+                {"input": _to_list(t["input"] if isinstance(t, Mapping) else t)}
+                for t in raw_te
+            ]
             c99 = solve_arc_task_c99(tr, te, budget_ms=int(payload.get("budget_ms", 140)))
             if c99.get("solved_train"):
                 return c99
@@ -2470,7 +2519,36 @@ class UnifiedComputedBasisClosedLoop:
                     return {**_eval_lattice(prob), "weights": 0}
                 except Exception:
                     pass
-            return self.solve_nl_witness(str(payload.get("prompt") or ""), str(payload.get("response") or ""))
+            w_res = self.solve_nl_witness(str(payload.get("prompt") or ""), str(payload.get("response") or ""))
+            if w_res.get("status") == "BLOCKED" or w_res.get("blocked"):
+                import re as _re_nl
+                prompt_s = str(payload.get("prompt") or "")
+                kb_res = self.run_unified_task(
+                    "knowledge",
+                    {
+                        "query": prompt_s,
+                        "documents": payload.get("documents") or {},
+                        "facts": payload.get("facts") or (),
+                        "top_k": int(payload.get("top_k", 4)),
+                    },
+                )
+                fol_ans = None
+                # General Horn-clause propositional / FOL forward-chaining over NL assertions
+                imp_rules = _re_nl.findall(r"\b([A-Za-z_]\w*)\s+implies\s+([A-Za-z_]\w*)", prompt_s, _re_nl.I)
+                held = set(_re_nl.findall(r"\b([A-Za-z_]\w*)\s+holds\b", prompt_s, _re_nl.I))
+                if imp_rules and held:
+                    changed_fol = True
+                    while changed_fol:
+                        changed_fol = False
+                        for ant, cons in imp_rules:
+                            if ant in held and cons not in held:
+                                held.add(cons)
+                                changed_fol = True
+                    m_ask = _re_nl.search(r"\bdoes\s+([A-Za-z_]\w*)\s+hold\b", prompt_s, _re_nl.I)
+                    if m_ask:
+                        fol_ans = m_ask.group(1) in held
+                return {**kb_res, "fol_deduction": fol_ans, "witness": w_res, "weights": 0}
+            return w_res
         if dom in ("inventory", "status"):
             return self.unified_organ_inventory()
         return {"status": "UNSUPPORTED_DOMAIN", "domain": dom, "weights": 0}

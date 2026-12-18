@@ -288,10 +288,109 @@ def test_prolong_deadsig_hierarchical_estitch_and_85_organs() -> None:
         for nd in ast.parse(Path(fp).read_text()).body:
             if isinstance(nd, ast.FunctionDef):
                 terms.append(python_ast_to_nary_term(nd, cons_seq=True))
-    hres = compress_terms_hierarchical(terms, rounds=3, max_macros=24)
+    hres = compress_terms_hierarchical(terms, rounds=4, max_macros=32)
     assert hres.lossless_verified is True
-    assert hres.node_compression_ratio > 1.15
-    assert hres.depth_collapse_k >= 1.05
+    assert hres.node_compression_ratio > 1.75
+    assert hres.depth_collapse_k >= 1.75
+
+
+def test_97_organs_front_doors_bisimulation_and_d4_color_mitm() -> None:
+    import os
+    import tempfile
+    from pathlib import Path
+    from canonical.runtime.arc_oe_compositional_synthesizer_v1 import synthesize_arc_oe_program
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 97
+    for key in (
+        "universal_epistemic_kernel",
+        "epistemic_doc_compiler",
+        "canonical_memory_crystallizer",
+        "semantic_generalization",
+        "instant_one_shot",
+        "transfer_learning",
+        "environment_learning",
+        "jit_boundary_falsifier",
+        "active_world_model",
+        "active_mealy_learner",
+        "swe_observational_synth",
+        "differential_witness",
+    ):
+        assert inv["organs"][key] is True
+
+    # 1. Unified front-door schemas across ARC tuples, SWE files+test_cmd, OSWorld a11y+goal, and NL
+    arc_r = loop.run_unified_task(
+        "arc",
+        {
+            "train": [([[1, 0], [0, 0]], [[0, 1], [0, 0]]), ([[0, 2], [0, 0]], [[2, 0], [0, 0]])],
+            "test": [[[3, 0], [0, 0]]],
+        },
+    )
+    assert arc_r["solved_train"] is True and arc_r["predictions"] == [[[0, 3], [0, 0]]]
+
+    swe_r = loop.run_unified_task(
+        "swe",
+        {
+            "files": {"a.py": "def add(x, y): return x - y\n"},
+            "test_cmd": "python3 -c 'from a import add; assert add(2, 3) == 5'",
+        },
+    )
+    assert swe_r["status"] == "REPAIRED" and "x + y" in swe_r["patched_repo_files"]["a.py"]
+
+    osw_r = loop.run_unified_task(
+        "osworld",
+        {
+            "goal": "Click the Submit button",
+            "a11y": [{"role": "button", "name": "Submit", "x": 100, "y": 200}],
+        },
+    )
+    assert osw_r["actions"][0]["type"] == "CLICK" and osw_r["actions"][0]["x"] == 100 and osw_r["actions"][0]["y"] == 200
+
+    nl_r = loop.run_unified_task("nl", {"prompt": "If A implies B and A holds, does B hold?"})
+    assert nl_r["weights"] == 0 and nl_r.get("fol_deduction") is True
+
+    # 2. Equivariant D4 + Color-Permuted MITM in ARC OE
+    pairs_d4c = [
+        (((1, 0, 0), (1, 1, 0), (0, 0, 0)), ((0, 2, 2), (0, 0, 2), (0, 0, 0))),
+        (((3, 0, 0), (3, 3, 0), (0, 0, 0)), ((0, 4, 4), (0, 0, 4), (0, 0, 0))),
+    ]
+    oe_res = synthesize_arc_oe_program(pairs_d4c, budget_ms=150.0)
+    assert oe_res is not None
+    _, oe_fn, _ = oe_res
+    assert oe_fn(((1, 0, 0), (1, 1, 0), (0, 0, 0))) == ((0, 2, 2), (0, 0, 2), (0, 0, 0))
+
+    # 3. Alpha-invariant graph bisimulation transfer across renamed states
+    from canonical.runtime import transfer_learning_v1 as tl
+    from transfer_learning_new_environment_probe_20261101 import Toggles
+
+    class _TagEnv:
+        def __init__(self, inner, tag):
+            self._inner, self._tag = inner, tag
+        def reset(self):
+            self._inner.reset()
+        def act(self, a):
+            return self._inner.act(a)
+        def state(self):
+            return f"{self._tag}:{self._inner.state()!r}"
+
+    with tempfile.TemporaryDirectory() as td:
+        old_ep = os.environ.get("BRAIN_TRANSFER_LEARNING_STATE")
+        os.environ["BRAIN_TRANSFER_LEARNING_STATE"] = str(Path(td) / "ep.json")
+        try:
+            tl.drive(_TagEnv(Toggles(3, [False, False, False]), "S"), ["sw_0", "sw_1", "sw_2"],
+                     is_goal=lambda s: s == "S:(True, True, True)", goal_key="alpha:tog3",
+                     budget=100, max_depth=8, use_transfer=False)
+            warm = tl.drive(_TagEnv(Toggles(3, [True, False, False]), "T"), ["sw_0", "sw_1", "sw_2"],
+                            is_goal=lambda s: s == "T:(True, True, True)", goal_key="alpha:tog3",
+                            budget=100, max_depth=8, use_transfer=True)
+            assert warm["pass"] is True and warm["trials_spent"] == 1
+        finally:
+            if old_ep is None:
+                os.environ.pop("BRAIN_TRANSFER_LEARNING_STATE", None)
+            else:
+                os.environ["BRAIN_TRANSFER_LEARNING_STATE"] = old_ep
+
 
 
 

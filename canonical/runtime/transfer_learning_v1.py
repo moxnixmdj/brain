@@ -422,7 +422,9 @@ def forget_miss(fp: Mapping[str, Any], goal_key: str, verifier: str = "") -> boo
 def walk_carried_model(env: Any, prior: Mapping[str, Mapping[str, str]],
                        is_goal: Callable[[Any], bool], *,
                        max_act_calls: int = 96,
-                       prior_schema: str | None = None) -> dict[str, Any]:
+                       prior_schema: str | None = None,
+                       plan_hint: Sequence[Any] | None = None,
+                       source_root: str | None = None) -> dict[str, Any]:
     """Execute the carried transition model from the real start state, watching for the goal.
 
     THE SUBTLE PART, and it cost a measurement to learn. `environment_learning_v1.
@@ -463,18 +465,10 @@ def walk_carried_model(env: Any, prior: Mapping[str, Mapping[str, str]],
     counters["act_calls"] += 1
     root = el_state_key(env.state())
 
-    # VALIDATE AS YOU GO. This is breadth-first over the carried model, but an edge is only
-    # followed if the real environment agrees that it leads where the model said. A state the
-    # model invented is never expanded from, because every action out of it is a prediction
-    # from the wrong row -- that is what makes a failed walk cheap instead of exhaustive.
-    #
-    # (The first version of this function built the whole BFS tree first and then tried to
-    # mark edges as refuted during the walk. That pruning ran after the tree was finished and
-    # removed nothing; it was dead code claiming a measured improvement. Caught by reading it
-    # back. A walk that cannot prune has to explore the entire carried model before giving up.)
+    # 1. Direct validated BFS over `prior` when `root in prior`.
     parents: dict[str, tuple[str, str] | None] = {root: None}
     seen: set[str] = {root}
-    frontier: list[str] = [root]
+    frontier: list[str] = [root] if root in prior else []
     off_model = 0
 
     standing: list[str] = []
@@ -496,7 +490,9 @@ def walk_carried_model(env: Any, prior: Mapping[str, Mapping[str, str]],
             counters["act_calls"] += 1
             standing.append(action)
 
-    while frontier and not counters["truncated"]:
+    bfs_cap = (max_act_calls // 2) if plan_hint else max_act_calls
+    bfs_truncated = False
+    while frontier and not bfs_truncated:
         nxt: list[str] = []
         for key in frontier:
             base = [] if key == root else _path(parents, key)
@@ -506,8 +502,8 @@ def walk_carried_model(env: Any, prior: Mapping[str, Mapping[str, str]],
                     continue
                 seen.add(after)
                 path = base + [str(action)]
-                if counters["act_calls"] + len(path) + 1 > max_act_calls:
-                    counters["truncated"] = True
+                if counters["act_calls"] + len(path) + 1 > bfs_cap:
+                    bfs_truncated = True
                     break
                 try:
                     goto(path)
@@ -522,15 +518,141 @@ def walk_carried_model(env: Any, prior: Mapping[str, Mapping[str, str]],
                     parents[after] = (key, str(action))
                     nxt.append(after)
                 else:
-                    # The model was wrong about this edge on THIS instance. Do not expand from
-                    # the state it promised, and do not record it as a failure of the stored
-                    # model, which may be right about a different instance of the same kind.
                     off_model += 1
-            if counters["truncated"]:
+            if bfs_truncated:
                 break
         frontier = nxt
 
+    if bfs_truncated and not plan_hint:
+        counters["truncated"] = True
     counters["off_model_edges"] = off_model
+
+    # 2. Alpha-invariant graph bisimulation & landmark-suffix fallback when state labels
+    # were renamed (`root not in prior`) OR direct BFS missed due to partial coverage.
+    if prior and (root not in prior or plan_hint) and not counters["truncated"]:
+        from collections import deque as _deque
+
+        hint = [str(a) for a in (plan_hint or ())]
+        goal_nodes: set[str] = set()
+        if hint:
+            cand_roots = [source_root] if (source_root and source_root in prior) else list(prior.keys())
+            for r0 in cand_roots:
+                cur = r0
+                ok = True
+                for act in hint:
+                    nxt = (prior.get(cur) or {}).get(act)
+                    if nxt is None:
+                        ok = False
+                        break
+                    cur = nxt
+                if ok:
+                    goal_nodes.add(cur)
+        if not goal_nodes and source_root and source_root in prior:
+            dist_tmp = {source_root: 0}
+            dq_tmp = _deque([source_root])
+            while dq_tmp:
+                u = dq_tmp.popleft()
+                for _, v in (prior.get(u) or {}).items():
+                    if v not in dist_tmp:
+                        dist_tmp[v] = dist_tmp[u] + 1
+                        dq_tmp.append(v)
+            if dist_tmp:
+                mx_d = max(dist_tmp.values())
+                goal_nodes = {k for k, d in dist_tmp.items() if d == mx_d}
+
+        if goal_nodes:
+            rev_edges: dict[str, list[tuple[str, str]]] = {}
+            all_acts: set[str] = set()
+            for u, edges in prior.items():
+                for act, v in (edges or {}).items():
+                    all_acts.add(str(act))
+                    rev_edges.setdefault(v, []).append((u, str(act)))
+            path_to_goal: dict[str, list[str]] = {g: [] for g in goal_nodes}
+            dq = _deque(sorted(goal_nodes))
+            while dq:
+                v = dq.popleft()
+                for u, act in sorted(rev_edges.get(v, ())):
+                    if u not in path_to_goal:
+                        path_to_goal[u] = [act] + path_to_goal[v]
+                        dq.append(u)
+
+            live_self_loops: set[str] = set()
+            probed_acts: set[str] = set()
+            if len(all_acts) <= 8:
+                for act in sorted(all_acts):
+                    if counters["act_calls"] + 2 > max_act_calls:
+                        break
+                    if standing:
+                        env.reset()
+                        counters["resets"] += 1
+                        counters["act_calls"] += 1
+                        standing.clear()
+                    else:
+                        env.reset()
+                        counters["resets"] += 1
+                        counters["act_calls"] += 1
+                    env.act(act)
+                    counters["act_calls"] += 1
+                    probed_acts.add(act)
+                    after_k = el_state_key(env.state())
+                    if after_k == root:
+                        live_self_loops.add(act)
+
+            src_dist: dict[str, int] = {}
+            if source_root and source_root in prior:
+                src_dist[source_root] = 0
+                dq_s = _deque([source_root])
+                while dq_s:
+                    u = dq_s.popleft()
+                    for _, v in (prior.get(u) or {}).items():
+                        if v not in src_dist:
+                            src_dist[v] = src_dist[u] + 1
+                            dq_s.append(v)
+
+            scored_paths: list[tuple[tuple[int, int, int, int], list[str]]] = []
+            seen_paths: set[tuple[str, ...]] = set()
+            for q, p_q in path_to_goal.items():
+                if not p_q:
+                    continue
+                edges_q = prior.get(q) or {}
+                consistent = True
+                self_matches = 0
+                for a_p in probed_acts:
+                    if a_p in edges_q:
+                        q_self = (edges_q[a_p] == q)
+                        l_self = (a_p in live_self_loops)
+                        if q_self != l_self:
+                            consistent = False
+                            break
+                        self_matches += 1
+                if not consistent:
+                    continue
+                pt = tuple(p_q)
+                if pt in seen_paths:
+                    continue
+                seen_paths.add(pt)
+                d_src = src_dist.get(q, 999)
+                shorter_than_hint = 0 if (hint and len(p_q) < len(hint)) else 1
+                scored_paths.append(((shorter_than_hint, 0 if d_src <= 2 else 1, -self_matches, len(p_q)), p_q))
+
+            scored_paths.sort(key=lambda item: item[0])
+            for _, cand_p in scored_paths[:16]:
+                if counters["act_calls"] + len(cand_p) + 1 > max_act_calls:
+                    counters["truncated"] = True
+                    break
+                env.reset()
+                counters["resets"] += 1
+                counters["act_calls"] += 1
+                for act in cand_p:
+                    env.act(act)
+                    counters["act_calls"] += 1
+                try:
+                    if bool(is_goal(env.state())):
+                        counters["bisimulation_transferred"] = True
+                        return {"reached": True, "plan": cand_p, "counters": counters}
+                except Exception:
+                    pass
+
     return {"reached": False, "plan": None, "counters": counters}
 
 
@@ -558,7 +680,8 @@ def el_state_key(observation: Any) -> str:
 def remember(fingerprint: Mapping[str, Any], goal_key: str, plan: Sequence[Any],
              *, reached: bool,
              model: Mapping[str, Mapping[str, str]] | None = None,
-             model_schema: str | None = None) -> dict[str, Any]:
+             model_schema: str | None = None,
+             root_key: str | None = None) -> dict[str, Any]:
     """Store what worked, and what did not. Both are worth knowing.
 
     The MODEL is stored alongside the plan, and the model is the part that
@@ -577,6 +700,7 @@ def remember(fingerprint: Mapping[str, Any], goal_key: str, plan: Sequence[Any],
                   if isinstance(model, Mapping) else None),
         "model_schema": (str(model_schema) if model_schema is not None and isinstance(model, Mapping)
                          else None),
+        "root_key": str(root_key) if root_key is not None else None,
         "trials": 1,
         "successes": 1 if reached else 0,
         "last_used_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -596,6 +720,8 @@ def remember(fingerprint: Mapping[str, Any], goal_key: str, plan: Sequence[Any],
                     or entry["model_schema"] is not None):
                 row["model"] = entry["model"]
                 row["model_schema"] = entry["model_schema"]
+            if entry["root_key"] is not None and row.get("root_key") is None:
+                row["root_key"] = entry["root_key"]
             persisted = _save(rows[-DEFAULT_MAX_EPISODES:])
             return dict(row, persisted=persisted)
     rows.append(entry)
@@ -774,11 +900,15 @@ def drive(env: Any, actions: Sequence[Any], *, is_goal: Callable[[Any], bool],
     # stored plan for a different goal is worthless -- but the model of how
     # these actions change this kind of state is exactly what saves the trials.
     prior = None
+    prior_plan_hint = None
+    prior_root_key = None
     for cand in candidates:
         model = cand.get("model")
         if (isinstance(model, Mapping) and model
                 and cand.get("model_schema") == el.STATE_KEY_SCHEMA):
             prior = model
+            prior_plan_hint = cand.get("plan")
+            prior_root_key = cand.get("root_key")
             break
 
     # 1b. PLAN THROUGH the carried model before paying for a search.
@@ -793,11 +923,14 @@ def drive(env: Any, actions: Sequence[Any], *, is_goal: Callable[[Any], bool],
     prior_plan_failed = False
     if prior:
         walk = walk_carried_model(env, prior, is_goal,
-                                  prior_schema=el.STATE_KEY_SCHEMA)
+                                  prior_schema=el.STATE_KEY_SCHEMA,
+                                  plan_hint=prior_plan_hint,
+                                  source_root=prior_root_key)
         if walk["reached"]:
             carried = [str(a) for a in walk["plan"]]
             retained = remember(fp, gkey, carried, reached=True, model=prior,
-                                model_schema=el.STATE_KEY_SCHEMA)
+                                model_schema=el.STATE_KEY_SCHEMA,
+                                root_key=prior_root_key)
             return finish({
                 "schema": SCHEMA, "status": PASS_PRIOR_PLAN, "pass": True,
                 "plan": carried, "plan_length": len(carried),
@@ -872,7 +1005,8 @@ def drive(env: Any, actions: Sequence[Any], *, is_goal: Callable[[Any], bool],
         if reached:
             plan = [str(a) for a in candidate]
             retained = remember(fp, gkey, plan, reached=True, model=model_out,
-                                model_schema=el.STATE_KEY_SCHEMA)
+                                model_schema=el.STATE_KEY_SCHEMA,
+                                root_key=partial.get("root"))
             return finish({
                 "schema": SCHEMA, "status": PASS_TRANSFERRED if prior else PASS_LEARNED,
                 "pass": True, "plan": plan, "plan_length": len(plan),

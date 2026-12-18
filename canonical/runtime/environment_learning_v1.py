@@ -211,7 +211,15 @@ def learn_model(env: Any, actions: Sequence[Any], *, budget: int = 60,
         model.setdefault(key, {})
         walk = rng.randint(1, max(1, max_depth))
         for _ in range(walk):
-            action = _choose_action(env, order, rng, heuristic, epsilon=0.25)
+            if heuristic is None:
+                known = model.get(key, {})
+                unseen = [str(a) for a in order if str(a) not in known]
+                if unseen and rng.random() < 0.85:
+                    action = str(rng.choice(unseen))
+                else:
+                    action = str(rng.choice(order))
+            else:
+                action = _choose_action(env, order, rng, heuristic, epsilon=0.25)
             env.act(action)
             after = observe()
             steps += 1
