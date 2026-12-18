@@ -1521,6 +1521,32 @@ def expand_nary_term(t: Term, macro_defs: Dict[str, Term]) -> Term:
     return (head, *children)
 
 
+_AC_NARY_OPS = frozenset({"BinOp:Add", "BinOp:Mult", "BinOp:BitAnd", "BinOp:BitOr", "BinOp:BitXor", "BoolOp:And", "BoolOp:Or"})
+
+
+def canonicalize_ac_nary_term(t: Term) -> Term:
+    """Flatten & canonically sort AC AST nodes for order-invariant E-Stitch matching."""
+    if not isinstance(t, tuple) or not t:
+        return t
+    head = t[0]
+    ch = [canonicalize_ac_nary_term(c) for c in t[1:]]
+    if isinstance(head, str) and head in _AC_NARY_OPS:
+        flat: List[Term] = []
+        for c in ch:
+            if isinstance(c, tuple) and c and c[0] == head:
+                flat.extend(c[1:])
+            else:
+                flat.append(c)
+        flat.sort(key=repr)
+        if len(flat) == 1:
+            return flat[0]
+        acc = flat[0]
+        for nxt in flat[1:]:
+            acc = (head, acc, nxt)
+        return acc
+    return (head, *ch)
+
+
 def compress_terms_hierarchical(
     terms: Sequence[Term],
     *,
@@ -1528,10 +1554,12 @@ def compress_terms_hierarchical(
     max_macros: int = 32,
     min_occurrences: int = 2,
     max_expansions_per_step: int = 900,
+    ac_canon: bool = False,
 ) -> NaryCompressionResult:
     """Multi-round Wake-Sleep hierarchical N-ary E-Stitch (macro-over-macro depth collapse)."""
     t0 = time.perf_counter()
-    cur_terms = list(terms)
+    base_terms = [canonicalize_ac_nary_term(t) for t in terms] if ac_canon else list(terms)
+    cur_terms = list(base_terms)
     all_macros: List[NaryMacro] = []
     all_defs: Dict[str, Term] = {}
     round_results: List[Dict[str, Any]] = []
@@ -1589,7 +1617,7 @@ def compress_terms_hierarchical(
     fin_roots = [dag_fin.intern(t) for t in cur_terms]
     nodes_after = sum(dag_fin.sizes[r] for r in fin_roots)
     depth_after = sum(dag_fin.depths[r] for r in fin_roots) / max(1, len(cur_terms))
-    lossless = all(expand_nary_term(ct, all_defs) == ot for ct, ot in zip(cur_terms, terms))
+    lossless = all(expand_nary_term(ct, all_defs) == ot for ct, ot in zip(cur_terms, base_terms))
     if not lossless:
         raise AssertionError("Hierarchical N-ary E-Stitch lossless round-trip failed")
     return NaryCompressionResult(

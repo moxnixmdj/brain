@@ -175,6 +175,54 @@ def _rewrite_with_lib(term: Any, pat: Term, lib_name: str, hole_names: Sequence[
     return tuple(new_ch), hits
 
 
+_AC_OPS = frozenset({"Add", "Mult", "BitAnd", "BitOr", "BitXor", "And", "Or"})
+_ACI_OPS = frozenset({"BitAnd", "BitOr", "And", "Or"})
+
+
+def canonicalize_ac_term(t: Any) -> Any:
+    """Semi-persistent / RuleForge style AC/ACI canonicalization + algebraic unit reduction (`0` weights)."""
+    if not isinstance(t, tuple) or not t:
+        return t
+    op = t[0]
+    if op in ("sym", "const", "hole", "atom"):
+        return t
+    ch = [canonicalize_ac_term(c) for c in t[1:]]
+    if op in _AC_OPS:
+        flat: List[Any] = []
+        for c in ch:
+            if isinstance(c, tuple) and c and c[0] == op:
+                flat.extend(c[1:])
+            else:
+                flat.append(c)
+        if op == "Add":
+            flat = [c for c in flat if c != ("const", "0")]
+            if not flat:
+                return ("const", "0")
+        elif op == "Mult":
+            if ("const", "0") in flat:
+                return ("const", "0")
+            flat = [c for c in flat if c != ("const", "1")]
+            if not flat:
+                return ("const", "1")
+        if op in _ACI_OPS:
+            dedup: List[Any] = []
+            seen_aci: Set[Any] = set()
+            for c in flat:
+                if c not in seen_aci:
+                    seen_aci.add(c)
+                    dedup.append(c)
+            flat = dedup
+        flat.sort(key=repr)
+        if len(flat) == 1:
+            return flat[0]
+        # Left-balanced binary reassociation for uniform fixed-arity DFTA matching
+        acc = flat[0]
+        for nxt in flat[1:]:
+            acc = (op, acc, nxt)
+        return acc
+    return (op, *ch)
+
+
 @dataclass(frozen=True)
 class BabbleLibraryEntry:
     lib_id: str
@@ -186,14 +234,34 @@ class BabbleLibraryEntry:
 
 
 class BabbleEGraphLibrary:
-    """Bottom-up DFTA e-graph anti-unification + MDL compression over AST/DSL terms."""
+    """Bottom-up DFTA e-graph anti-unification + AC/ACI saturation + holdout-gated MDL skill library."""
 
     def __init__(self) -> None:
         self.entries: List[BabbleLibraryEntry] = []
         self._by_sig: Dict[str, BabbleLibraryEntry] = {}
+        self.rejected_skills: List[str] = []
 
-    def compress_terms(self, terms: Sequence[Term], *, max_libs: int = 8, min_saved: int = 2) -> Dict[str, Any]:
-        work = list(terms)
+    def mark(self) -> int:
+        """Semi-persistent sparse checkpoint index."""
+        return len(self.entries)
+
+    def restore(self, checkpoint: int) -> None:
+        """O(1) semi-persistent rollback of unverified speculative library entries."""
+        idx = max(0, int(checkpoint))
+        while len(self.entries) > idx:
+            ent = self.entries.pop()
+            sig = hashlib.blake2b(repr(ent.pattern).encode("utf-8"), digest_size=8).hexdigest()
+            self._by_sig.pop(sig, None)
+
+    def compress_terms(
+        self,
+        terms: Sequence[Term],
+        *,
+        max_libs: int = 8,
+        min_saved: int = 2,
+        ac_canon: bool = True,
+    ) -> Dict[str, Any]:
+        work = [canonicalize_ac_term(t) for t in terms] if ac_canon else list(terms)
         nodes_before = sum(term_size(t) for t in work)
         learned: List[BabbleLibraryEntry] = []
 
@@ -293,14 +361,35 @@ class BabbleEGraphLibrary:
             "weights": 0,
         }
 
-    def compress_python_sources(self, sources: Sequence[str], *, max_libs: int = 8) -> Dict[str, Any]:
+    def compress_python_sources(
+        self,
+        sources: Sequence[str],
+        *,
+        max_libs: int = 8,
+        ac_canon: bool = True,
+        holdout_fn: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         terms: List[Term] = []
         for src in sources:
             try:
                 terms.append(ast_to_term(ast.parse(src)))
             except SyntaxError:
                 continue
-        return self.compress_terms(terms, max_libs=max_libs)
+        ckpt = self.mark()
+        res = self.compress_terms(terms, max_libs=max_libs, ac_canon=ac_canon)
+        if holdout_fn is not None:
+            try:
+                ok = bool(holdout_fn(res, self.entries[ckpt:]))
+            except Exception:
+                ok = False
+            if not ok:
+                for ent in self.entries[ckpt:]:
+                    self.rejected_skills.append(ent.lib_id)
+                self.restore(ckpt)
+                res["holdout_admitted"] = False
+                return res
+        res["holdout_admitted"] = True
+        return res
 
 
 # ---------------------------------------------------------------------------

@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "da730333a52c7f31876d669d7673bf291f33e034eb35872925b908c98266e58e"
+  "value": "77f561ea4fbed456a550d55407afa7473ce87f98dd80bb34bc3951cb9a89dc44"
  },
  "engines": [
   {
@@ -37299,7 +37299,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "compile_repo_jit",
     "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
-    "source_sha256": "c5a21e67e66644fc6c78d8e72a22da5aff881297562f74211aee0b44d3354679"
+    "source_sha256": "1cb1021870f533e7dcc99d49ccf90fa33ef44635fc03a5865563663d1e57dee9"
    },
    "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
    "triggers": [
@@ -41250,7 +41250,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "compress_ast_nodes",
     "source_path": "canonical/runtime/nary_estitch_v1.py",
-    "source_sha256": "27cc647c83ef2fef23bd1808a79f9ea57b392620596d71437655d3013b39c291"
+    "source_sha256": "a692d61653239f6777d7897b0d865c1f9e393596e747be428ffae2ebfe76141b"
    },
    "summary": "N-ary integer hash-consed Term DAG and top-down branch-and-bound E-Stitch library learning compressor.",
    "triggers": [
@@ -41496,7 +41496,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "ZeroModelOSWorldPolicy",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "2494a00e7cf280b4476c78263c667ddbcc9d7ca15c4c88829fb9f042f6beb38a"
+    "source_sha256": "d315e06347f1fb1023421defb84f0f0e080f1fd91da6e3320d60017499909e9b"
    },
    "summary": "Zero-model OSWorld 2.1 desktop policy fusing Prune4Web A11y matching, 5x7 pixel glyph OCR, pure-canvas tomography, and L2 causal GUI memory.",
    "triggers": [
@@ -41530,7 +41530,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "parse_a11y_nodes",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "2494a00e7cf280b4476c78263c667ddbcc9d7ca15c4c88829fb9f042f6beb38a"
+    "source_sha256": "d315e06347f1fb1023421defb84f0f0e080f1fd91da6e3320d60017499909e9b"
    },
    "summary": "Zero-model desktop GUI and accessibility-tree policy driving unfamiliar desktop applications through structured GUI nodes, reading screen elements, deciding actions, and verifying effects.",
    "triggers": [
@@ -43501,7 +43501,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "1590a20b7a05c7b139fb1cf6f1979de9c84f54d5f48384cd8988cd8264f431d7"
+    "source_sha256": "5075f38973d1dc69ef61d2caf026f1d82d05ed6d7481a6bf929480f44aadae17"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -180404,7 +180404,7 @@
   "included_source_count": 2871,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "af4cd8e7598cea7dfdadc4e86e78aedfb1f50c13575d302aca09ae9ca84811da"
+  "source_tree_digest": "dd5ee2a09339781cf1f13fcf2f717240413c9159c7815f626f8a4e5e644639b7"
  },
  "research_index": [
   {
@@ -367909,9 +367909,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/babble_popper_kernel_v1.py",
-   "sha256": "018dae5df8a02a153c55c8064a91fb27a2de55a48ab7c9129488e10ddd24e192",
+   "sha256": "00ae8c3953490d853274487b64abfa0f4cabc5c9dba46b6ad08585e8c82352a1",
    "summary": "Zero-Weight Instant-Learning & Graph-Prior Kernel (`babble_popper_kernel_v1`).",
-   "symbol_count": 11,
+   "symbol_count": 12,
    "symbols": [
     "BabbleEGraphLibrary",
     "BabbleLibraryEntry",
@@ -367923,6 +367923,7 @@
     "_subterms",
     "anti_unify_terms",
     "ast_to_term",
+    "canonicalize_ac_term",
     "term_size"
    ],
    "terms": {
@@ -367932,6 +367933,7 @@
     "babble_popper_kernel_v1": 1,
     "babbleegraphlibrary": 1,
     "babblelibraryentry": 1,
+    "canonicalize_ac_term": 1,
     "graph-prior": 1,
     "ilpliteral": 1,
     "instant-learning": 1,
@@ -406620,7 +406622,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "c5a21e67e66644fc6c78d8e72a22da5aff881297562f74211aee0b44d3354679",
+   "sha256": "1cb1021870f533e7dcc99d49ccf90fa33ef44635fc03a5865563663d1e57dee9",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
    "symbol_count": 23,
    "symbols": [
@@ -415706,9 +415708,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/nary_estitch_v1.py",
-   "sha256": "27cc647c83ef2fef23bd1808a79f9ea57b392620596d71437655d3013b39c291",
+   "sha256": "a692d61653239f6777d7897b0d865c1f9e393596e747be428ffae2ebfe76141b",
    "summary": "N-ary Hash-Consed Term DAG + Top-Down Branch-and-Bound E-Stitch (zero weights).",
-   "symbol_count": 28,
+   "symbol_count": 29,
    "symbols": [
     "NaryCompressionResult",
     "NaryDag",
@@ -415727,13 +415729,13 @@
     "_shift_holes_ge1",
     "_ub_gain",
     "ast_leaf",
+    "canonicalize_ac_nary_term",
     "compress_ast_nodes",
     "compress_terms",
     "compress_terms_hierarchical",
     "expand_nary_term",
     "expression_macro_to_template",
-    "iter_subterms",
-    "python_ast_from_nary_term"
+    "iter_subterms"
    ],
    "terms": {
     "ast_leaf": 1,
@@ -421150,7 +421152,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-   "sha256": "2494a00e7cf280b4476c78263c667ddbcc9d7ca15c4c88829fb9f042f6beb38a",
+   "sha256": "d315e06347f1fb1023421defb84f0f0e080f1fd91da6e3320d60017499909e9b",
    "summary": "Zero-Model OSWorld 2.1 Policy Provider for BrainOSWorldAgentV8 (0 Neural Weights, 0 VLMs).",
    "symbol_count": 6,
    "symbols": [
@@ -454215,7 +454217,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "1590a20b7a05c7b139fb1cf6f1979de9c84f54d5f48384cd8988cd8264f431d7",
+   "sha256": "5075f38973d1dc69ef61d2caf026f1d82d05ed6d7481a6bf929480f44aadae17",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [

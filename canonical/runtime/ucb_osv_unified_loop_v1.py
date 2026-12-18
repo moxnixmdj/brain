@@ -22,6 +22,7 @@ Wired organs (previously split across core/fed/unwired modules):
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -121,6 +122,16 @@ class OnlineWorldEmulator:
         self.state_graph: Dict[str, Dict[str, str]] = {}
         self.dead_signatures: set[Tuple[str, str]] = set()
         self.prolong_records: List[Dict[str, Any]] = []
+        # BDR-Pro + Tycho: volatility-masked hashing, contextual (r, c, color) dead-click bans & animation frames
+        self._cell_change_counts: Dict[Tuple[int, int], int] = {}
+        self._row_change_counts: Dict[int, int] = {}
+        self._col_change_counts: Dict[int, int] = {}
+        self.volatile_cells: set[Tuple[int, int]] = set()
+        self.volatile_rows: set[int] = set()
+        self.volatile_cols: set[int] = set()
+        self.dead_click_counts: Dict[Tuple[int, int, int], int] = {}
+        self.dead_click_banned: set[Tuple[int, int, int]] = set()
+        self.animation_bursts: int = 0
         self._opine = None
         try:
             from canonical.runtime.arc_gestalt_estitch_organ_v1 import OPINEWorldRuleSynthesizer
@@ -148,6 +159,38 @@ class OnlineWorldEmulator:
             sub = tuple(tuple(int(v) for v in row) for row in grid)
         return hashlib.sha256(repr(sub).encode("utf-8")).hexdigest()[:16]
 
+    def _masked_frame_sig(self, grid: Sequence[Sequence[int]]) -> str:
+        """BDR-Pro volatility-masked state hash: masks scorebars/ambient animation cells (>=20% cell, >=40% row/col)."""
+        if not grid or not grid[0]:
+            return "empty"
+        if self.observations < 5 or (not self.volatile_cells and not self.volatile_rows and not self.volatile_cols):
+            return self._frame_sig(grid)
+        h, w = len(grid), len(grid[0])
+        sub = tuple(
+            tuple(
+                (-1 if (r in self.volatile_rows or c in self.volatile_cols or (r, c) in self.volatile_cells) else int(grid[r][c]))
+                for c in range(w)
+            )
+            for r in range(h)
+        )
+        return hashlib.sha256(repr(sub).encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _parse_click_action(action: str) -> Optional[Tuple[int, int]]:
+        m = re.match(r"^(?:click|tap)[_:@(\s]*(\d+)[,:_\s]+(\d+)\)?$", str(action or "").strip(), re.I)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+        return None
+
+    def is_contextual_dead_click(self, grid: Sequence[Sequence[int]], action: str) -> bool:
+        rc = self._parse_click_action(action)
+        if rc is None or not grid or not grid[0]:
+            return False
+        r, c = rc
+        if 0 <= r < len(grid) and 0 <= c < len(grid[0]):
+            return (r, c, int(grid[r][c])) in self.dead_click_banned
+        return False
+
     def query_trace_history(self, *, action: Optional[str] = None, min_diff: int = 0) -> List[Dict[str, Any]]:
         """PRO-LONG-style searchable lossless episode trace."""
         return [
@@ -164,8 +207,8 @@ class OnlineWorldEmulator:
         """Goal-free BFS frontier exploration over learned state_graph (skips deadsig inert actions)."""
         from collections import deque
 
-        cur_sig = self._frame_sig(grid)
-        actions = [str(a) for a in candidate_actions]
+        cur_sig = self._masked_frame_sig(grid)
+        actions = [str(a) for a in candidate_actions if not self.is_contextual_dead_click(grid, str(a))] or [str(a) for a in candidate_actions]
         q = deque([(cur_sig, [])])
         seen: set[str] = {cur_sig}
         while q:
@@ -204,6 +247,15 @@ class OnlineWorldEmulator:
         self.state_graph.clear()
         self.dead_signatures.clear()
         self.prolong_records.clear()
+        self._cell_change_counts.clear()
+        self._row_change_counts.clear()
+        self._col_change_counts.clear()
+        self.volatile_cells.clear()
+        self.volatile_rows.clear()
+        self.volatile_cols.clear()
+        self.dead_click_counts.clear()
+        self.dead_click_banned.clear()
+        self.animation_bursts = 0
         if self._hjepa is not None:
             from canonical.runtime.symbolic_hjepa_v1 import SymbolicHJEPAPredictor
 
@@ -214,8 +266,12 @@ class OnlineWorldEmulator:
 
     def suggest_active_probe(self, grid: Sequence[Sequence[int]], candidate_actions: Sequence[str] = ("up", "down", "left", "right")) -> Dict[str, Any]:
         """CosmoLang/OPINE + H-JEPA + deadsig active probing: minimize ontology & latent prediction error."""
-        cur_sig = self._frame_sig(grid)
-        live_cands = [str(a) for a in candidate_actions if (cur_sig, str(a)) not in self.dead_signatures] or [str(a) for a in candidate_actions]
+        cur_sig = self._masked_frame_sig(grid)
+        live_cands = [
+            str(a)
+            for a in candidate_actions
+            if (cur_sig, str(a)) not in self.dead_signatures and not self.is_contextual_dead_click(grid, str(a))
+        ] or [str(a) for a in candidate_actions]
         unexplored = [a for a in live_cands if a not in self.action_deltas]
         if unexplored:
             if self._hjepa is not None:
@@ -409,10 +465,42 @@ class OnlineWorldEmulator:
                 )
             except Exception:
                 hjepa_res = {}
-        sig0 = self._frame_sig(grid_before)
-        sig1 = self._frame_sig(grid_after)
+        # BDR-Pro volatility tracking & Tycho Moore animation-frame separation
+        if diffs:
+            changed_rows: set[int] = set()
+            changed_cols: set[int] = set()
+            for dr_i, dc_i, _, _ in diffs:
+                self._cell_change_counts[(dr_i, dc_i)] = self._cell_change_counts.get((dr_i, dc_i), 0) + 1
+                changed_rows.add(dr_i)
+                changed_cols.add(dc_i)
+            for rr in changed_rows:
+                self._row_change_counts[rr] = self._row_change_counts.get(rr, 0) + 1
+            for cc in changed_cols:
+                self._col_change_counts[cc] = self._col_change_counts.get(cc, 0) + 1
+            if self.observations >= 5:
+                n_obs = float(self.observations)
+                self.volatile_cells = {k for k, cnt in self._cell_change_counts.items() if cnt / n_obs >= 0.20}
+                self.volatile_rows = {k for k, cnt in self._row_change_counts.items() if cnt / n_obs >= 0.40}
+                self.volatile_cols = {k for k, cnt in self._col_change_counts.items() if cnt / n_obs >= 0.40}
+            if len(diffs) >= 8 and self.avatar_color is not None and not any(a == self.avatar_color or b == self.avatar_color for _, _, a, b in diffs):
+                self.animation_bursts += 1
+        non_vol_diffs = [
+            d for d in diffs
+            if (d[0], d[1]) not in self.volatile_cells and d[0] not in self.volatile_rows and d[1] not in self.volatile_cols
+        ]
+        click_rc = self._parse_click_action(act)
+        if click_rc is not None and not non_vol_diffs and grid_before and grid_before[0]:
+            cr, cc = click_rc
+            if 0 <= cr < len(grid_before) and 0 <= cc < len(grid_before[0]):
+                ckey = (cr, cc, int(grid_before[cr][cc]))
+                self.dead_click_counts[ckey] = self.dead_click_counts.get(ckey, 0) + 1
+                if self.dead_click_counts[ckey] >= 4:
+                    self.dead_click_banned.add(ckey)
+
+        sig0 = self._masked_frame_sig(grid_before)
+        sig1 = self._masked_frame_sig(grid_after)
         self.state_graph.setdefault(sig0, {})[act] = sig1
-        if sig0 == sig1 and not diffs:
+        if sig0 == sig1 and not non_vol_diffs:
             self.dead_signatures.add((sig0, act))
         self.prolong_records.append(
             {
@@ -421,6 +509,7 @@ class OnlineWorldEmulator:
                 "action": act,
                 "next_sig": sig1,
                 "diff_count": len(diffs),
+                "non_volatile_diffs": len(non_vol_diffs),
                 "hjepa_dz": hjepa_res.get("dz"),
             }
         )
@@ -435,6 +524,9 @@ class OnlineWorldEmulator:
             "hjepa_idm_splits": int(hjepa_res.get("latent_splits", 0) or 0),
             "prolong_trace_len": len(self.prolong_records),
             "dead_signatures": len(self.dead_signatures),
+            "volatile_cells": len(self.volatile_cells),
+            "dead_click_banned": len(self.dead_click_banned),
+            "animation_bursts": self.animation_bursts,
             "weights": 0,
         }
 
@@ -722,6 +814,14 @@ class UnifiedComputedBasisClosedLoop:
             "active_mealy_learner": ("canonical.runtime.unified_instant_kernel_v1", "ActiveMealyWorldLearner"),
             "swe_observational_synth": ("canonical.runtime.swe_observational_program_synthesizer_v1", "synthesize_python_function_body"),
             "differential_witness": ("canonical.swe_kernel.differential_witness_inversion_v1", "synthesize_live_differential_witness_repairs_in_ram"),
+            "formal_stem_prover": ("canonical.runtime.formal_stem_prover_organ_v1", "solve_sympy_query"),
+            "instruction_contract_code": ("canonical.swe_kernel.instruction_contract_for_code_v1", "compile_contract"),
+            "tb_science_kernel": ("canonical.runtime.tb_science_zero_model_scientific_kernel_v1", "classify"),
+            "procedure_memory": ("canonical.runtime.procedure_memory_v1", "recall"),
+            "instant_cu_store": ("canonical.runtime.instant_cu_procedure_store_v1", "induce_procedure_from_verified_run"),
+            "hle_total_solver": ("canonical.runtime.hle_native_total_solver_v3", "solve"),
+            "software_patch_cegis": ("canonical.runtime.bound_capabilities.software_patch_cegis_z3_v1", "run"),
+            "composition_capsule": ("canonical.runtime.composition_state_capsule_v2", "append_macrostep"),
         }
         import importlib
 
@@ -780,6 +880,25 @@ class UnifiedComputedBasisClosedLoop:
             for tc in test_cases or ():
                 if str(tc).strip():
                     norm_tests.append(str(tc))
+
+        # Graphify neighbor-test regression slicing + instruction_contract_for_code + procedure_memory lookup
+        neighbor_test_files: List[str] = []
+        if repo_files:
+            try:
+                _targets = [f for f in repo_files if "test" not in str(f).lower()][:4]
+                neighbor_test_files = self._kb.slice_neighbor_tests(_targets, repo_files)
+            except Exception:
+                neighbor_test_files = []
+        code_contract_info: Optional[Dict[str, Any]] = None
+        if issue_text and source.strip():
+            try:
+                from canonical.swe_kernel.instruction_contract_for_code_v1 import compile_contract
+                from canonical.runtime.procedure_memory_v1 import recall as _pm_recall
+
+                code_contract_info = compile_contract(issue_text, "__target__", source)
+                _ = _pm_recall(issue_text)
+            except Exception:
+                code_contract_info = None
 
         lang_norm = str(language or "").strip().lower()
         looks_js = lang_norm in ("js", "javascript", "ts", "typescript") or (
@@ -1785,6 +1904,10 @@ class UnifiedComputedBasisClosedLoop:
                     if cr_new:
                         self._crystallized_code_rules = getattr(self, "_crystallized_code_rules", [])
                         self._crystallized_code_rules.append(cr_new)
+                    if issue_text:
+                        from canonical.runtime.procedure_memory_v1 import learn as _pm_learn
+
+                        _pm_learn(issue_text, f"swe:{desc.split(':', 1)[0]}", True)
                     nary_term_saved = True
                 except Exception:
                     pass
@@ -1798,6 +1921,8 @@ class UnifiedComputedBasisClosedLoop:
                     "prior_skill_hits": len(prior_hits),
                     "def_use_lines": def_use_lines,
                     "relation_neighbors": relation_neighbors,
+                    "neighbor_test_files": neighbor_test_files,
+                    "code_contract": code_contract_info,
                     "evolib": evolib_rec,
                     "nary_estitch_saved": nary_term_saved,
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
@@ -2320,6 +2445,11 @@ class UnifiedComputedBasisClosedLoop:
                     argv = [bin_s, toks_s[-1] if toks_s else "TODO", path_hit]
                 if argv:
                     _ = _ask_scope(argv[0])
+            cli_manual_kb = None
+            if payload.get("manual_text") or payload.get("help_text"):
+                self._ensure_memory()
+                _cmd_nm = argv[0] if argv else str(payload.get("command") or "cli")
+                cli_manual_kb = self._kb.compile_cli_manual_kb(_cmd_nm, str(payload.get("manual_text") or payload.get("help_text")))
             res = jit_closed_loop_terminal_execute(
                 argv,
                 intent_text=intent_txt,
@@ -2329,6 +2459,8 @@ class UnifiedComputedBasisClosedLoop:
                 max_repairs=int(payload.get("max_repairs", 3)),
             )
             res.setdefault("argv", argv)
+            if cli_manual_kb is not None:
+                res["cli_manual_kb"] = cli_manual_kb
             if payload.get("failing_nodeids") and payload.get("test_targets"):
                 res["observed_preconditions"] = observed_expectations(
                     _pl_cli.Path(cwd or "."),
@@ -2371,8 +2503,58 @@ class UnifiedComputedBasisClosedLoop:
             self._ensure_memory()
             self._seed_open_science_kb()
             q_text = str(payload.get("prompt") or payload.get("query") or payload.get("expression") or "")
+            if payload.get("z3_constraints") is not None:
+                try:
+                    from canonical.runtime.formal_stem_prover_organ_v1 import solve_z3_constraints
+
+                    z_cands = [str(c) for c in (payload["z3_constraints"] or ())]
+                    z_kws = {"And", "Or", "Not", "Implies", "Xor", "If", "Distinct", "Sum", "ForAll", "Exists"}
+                    inferred_vars = sorted({
+                        tok
+                        for c in z_cands
+                        for tok in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", c)
+                        if tok not in z_kws
+                    })
+                    z3_res = solve_z3_constraints(
+                        int_vars=list(payload.get("int_vars") or (() if (payload.get("real_vars") or payload.get("bool_vars")) else inferred_vars)),
+                        real_vars=list(payload.get("real_vars") or ()),
+                        bool_vars=list(payload.get("bool_vars") or ()),
+                        constraints=z_cands,
+                        minimize=payload.get("minimize"),
+                        maximize=payload.get("maximize"),
+                        prove_formula=payload.get("prove_formula"),
+                    )
+                    if z3_res.get("status") == "SOLVED":
+                        model_raw = z3_res.get("model") or {}
+                        sol_parsed = {
+                            k: (int(v) if re.fullmatch(r"-?\d+", str(v)) else v)
+                            for k, v in model_raw.items()
+                        }
+                        return {**z3_res, "solved": True, "solution": sol_parsed, "weights": 0}
+                except Exception:
+                    pass
+                lin_fb = ExactConstraintReasoner.solve_with_kb_formulas(", ".join(c.replace("==", "=") for c in (payload["z3_constraints"] or ())), self._kb)
+                if lin_fb.get("solved"):
+                    return {**lin_fb, "lane": "EXACT_LINEAR_FALLBACK", "weights": 0}
+            if payload.get("sequence") is not None:
+                try:
+                    from canonical.runtime.formal_stem_prover_organ_v1 import numeric_to_symbolic_conjecture
+
+                    seq_res = numeric_to_symbolic_conjecture(payload["sequence"])
+                    if seq_res.get("status") == "SOLVED":
+                        return {**seq_res, "solved": True, "weights": 0}
+                except Exception:
+                    pass
             res_m = ExactConstraintReasoner.solve_with_kb_formulas(q_text, self._kb)
             if not res_m.get("solved") and q_text.strip():
+                try:
+                    from canonical.runtime.formal_stem_prover_organ_v1 import solve_sympy_query
+
+                    sp_res = solve_sympy_query(q_text)
+                    if sp_res.get("status") == "SOLVED" or sp_res.get("solved"):
+                        return {**sp_res, "solved": True, "weights": 0}
+                except Exception:
+                    pass
                 try:
                     from canonical.runtime._zw_symbolic_math import sym_diff, sym_parse, sym_simplify
 
@@ -2382,6 +2564,14 @@ class UnifiedComputedBasisClosedLoop:
                         parsed_e = sym_parse(expr_s)
                         out_e = sym_diff(parsed_e, "x") if low_q.startswith(("diff", "d/dx")) else sym_simplify(parsed_e)
                         return {"solved": True, "kind": "zw_symbolic_math", "value": str(out_e), "weights": 0}
+                except Exception:
+                    pass
+                try:
+                    from canonical.runtime.tb_science_zero_model_scientific_kernel_v1 import classify as _tb_sci_classify
+
+                    sci_route = _tb_sci_classify(q_text, str(payload.get("slot_id") or ""))
+                    if sci_route.get("route"):
+                        res_m = {**res_m, "science_route": sci_route}
                 except Exception:
                     pass
             return res_m
@@ -2472,11 +2662,28 @@ class UnifiedComputedBasisClosedLoop:
                     ms = ExactConstraintReasoner.solve_with_kb_formulas(raw_q, self._kb)
                     if ms.get("solved"):
                         math_sol = ms
+                    else:
+                        try:
+                            from canonical.runtime.formal_stem_prover_organ_v1 import solve_sympy_query
+
+                            sp_ms = solve_sympy_query(raw_q)
+                            if sp_ms.get("status") == "SOLVED" or sp_ms.get("solved"):
+                                math_sol = {**sp_ms, "solved": True}
+                        except Exception:
+                            pass
                 if dom == "hle" and not sections and not derived and math_sol is None:
                     try:
                         from canonical.runtime.hle_native_open_domain_research_v5 import propose as _hle_propose
 
                         hle_res = _hle_propose(task_id=str(payload.get("task_id") or "hle_live"), question=raw_q)
+                    except Exception:
+                        pass
+                    try:
+                        from canonical.runtime.hle_native_total_solver_v3 import solve as _hle_total_solve
+
+                        hle_tot = _hle_total_solve(raw_q, task_id=str(payload.get("task_id") or "hle_live"))
+                        if isinstance(hle_tot, Mapping):
+                            hle_res = {"research": hle_res, "total_solver": dict(hle_tot)}
                     except Exception:
                         pass
             return {
@@ -2549,6 +2756,31 @@ class UnifiedComputedBasisClosedLoop:
                         fol_ans = m_ask.group(1) in held
                 return {**kb_res, "fol_deduction": fol_ans, "witness": w_res, "weights": 0}
             return w_res
+        if dom in ("compress", "estitch", "babble"):
+            import ast as _ast_cmp
+            from canonical.runtime.babble_popper_kernel_v1 import BabbleEGraphLibrary
+            from canonical.runtime.nary_estitch_v1 import compress_terms_hierarchical, python_ast_to_nary_term
+
+            sources = [str(s) for s in (payload.get("sources") or ())]
+            nary_terms = [python_ast_to_nary_term(_ast_cmp.parse(s)) for s in sources]
+            res_e = compress_terms_hierarchical(
+                nary_terms,
+                rounds=int(payload.get("rounds", 4)),
+                ac_canon=bool(payload.get("ac_canon", False)),
+            )
+            res_b = BabbleEGraphLibrary().compress_python_sources(
+                sources,
+                max_libs=int(payload.get("max_libs", 8)),
+                ac_canon=bool(payload.get("ac_canon", True)),
+            )
+            return {
+                "depth_collapse_k": res_e.depth_collapse_k,
+                "node_compression_ratio": res_e.node_compression_ratio,
+                "lossless_verified": res_e.lossless_verified,
+                "babble_mdl_ratio": res_b.get("mdl_ratio"),
+                "babble_libs": len(res_b.get("libs_learned") or ()),
+                "weights": 0,
+            }
         if dom in ("inventory", "status"):
             return self.unified_organ_inventory()
         return {"status": "UNSUPPORTED_DOMAIN", "domain": dom, "weights": 0}
