@@ -298,8 +298,8 @@ class TestUCBOSVIteration3V1(unittest.TestCase):
         loop = get_ucb_osv_loop()
         # 1. All 32 unified zero-weight organs ready (including 10 awakened dormant organs)
         inv = loop.unified_organ_inventory()
-        self.assertEqual(inv["ready_count"], 32)
-        self.assertEqual(inv["total_organs"], 32)
+        self.assertEqual(inv["ready_count"], 43)
+        self.assertEqual(inv["total_organs"], 43)
 
         # 2. Native C repair without Makefile + NO_TESTS_PROVIDED guard
         no_test = loop.run_unified_task("swe", {"source": "def f(x): return x\n"})
@@ -378,6 +378,95 @@ class TestUCBOSVIteration3V1(unittest.TestCase):
         ar_res = synthesize_arc_oe_program([(g_ar, y_ar)], budget_ms=150.0)
         self.assertIsNotNone(ar_res)
         self.assertEqual(ar_res[0], "ARITHMETIC_LATTICE_RAY_FILL")
+
+    def test_iter3_43_organs_math_hle_sokoban_canvas_and_arc(self) -> None:
+        loop = get_ucb_osv_loop()
+        # 1. Implicit math prose, CRT, quadratic, combinatorics
+        m1 = loop.run_unified_task("math", {"prompt": "2x + 3y = 12, x - y = 1"})
+        self.assertTrue(m1["solved"])
+        self.assertEqual(m1["solution"], {"x": 3, "y": 2})
+
+        m_crt = loop.run_unified_task("math", {"prompt": "Find x where x ≡ 2 (mod 3), x ≡ 3 (mod 5), x ≡ 2 (mod 7)"})
+        self.assertTrue(m_crt["solved"])
+        self.assertEqual(m_crt["value"], 23)
+
+        m_q = loop.run_unified_task("math", {"prompt": "x^2 - 5x + 6 = 0"})
+        self.assertTrue(m_q["solved"])
+        self.assertEqual(m_q["roots"], [2, 3])
+
+        m_c = loop.run_unified_task("math", {"prompt": "C(10, 3) + 5!"})
+        self.assertTrue(m_c["solved"])
+        self.assertEqual(m_c["value"], 240)
+
+        # 2. HLE / OpenViking L0/L1/L2 + Graphify AST-KG
+        kb_r = loop.run_unified_task(
+            "hle",
+            {
+                "documents": {"spine.md": "# Spine\n## Supercompiler\nReaComp compiles reasoning traces into reusable symbolic solvers.\n"},
+                "repo_files": {"a.py": "def helper(x): return x + 1\ndef main(x): return helper(x)\n"},
+                "query": "ReaComp symbolic solvers",
+                "query_rel": "calls",
+                "query_pattern": ["a.py:main", None],
+            },
+        )
+        self.assertTrue(kb_r["sections"])
+        self.assertIn("l0_abstract", kb_r["sections"][0])
+        self.assertEqual(kb_r["derived"][0][0], ("calls", "a.py:main", "helper"))
+        self.assertGreaterEqual(kb_r["ast_kg"]["edges"], 1)
+
+        # 3. ARC-3 multi-object Sokoban push + prediction
+        a3 = loop.run_unified_task(
+            "arc3",
+            {
+                "world_id": "iter3_sokoban",
+                "grid": [[0, 2, 3, 0, 4]],
+                "action": "right",
+                "next_grid": [[0, 0, 2, 3, 4]],
+                "predict_action": "right",
+            },
+        )
+        self.assertEqual(a3["pushable_colors"], [3])
+        self.assertEqual(a3["predicted_grid"], [[0, 0, 2, 3, 4]])
+
+        # 4. Pure-Canvas RGB blob grounding + BrowserCDP channel
+        rgb = [[[255, 255, 255] for _ in range(20)] for _ in range(20)]
+        for r in range(5, 9):
+            for c in range(12, 16):
+                rgb[r][c] = [230, 30, 30]
+        g_blob = loop.run_unified_task(
+            "gui",
+            {
+                "instruction": "Click the red stop icon on the canvas",
+                "accessibility_tree": "<desktop><canvas x='0' y='0' w='20' h='20'/></desktop>",
+                "rgb_grid": rgb,
+            },
+        )
+        self.assertEqual(g_blob["channel"], "CANVAS_VISUAL_BLOB")
+        self.assertEqual((g_blob["actions"][0]["x"], g_blob["actions"][0]["y"]), (14, 6))
+
+        g_cdp = loop.run_unified_task(
+            "gui",
+            {
+                "instruction": "Click Export PDF",
+                "cdp_endpoint": "http://127.0.0.1:9222",
+                "cdp_targets": [{"label": "Export PDF", "x": 310, "y": 42, "selector": "#export-pdf"}],
+            },
+        )
+        self.assertEqual(g_cdp["channel"], "BROWSER_CDP")
+        self.assertEqual((g_cdp["actions"][0]["x"], g_cdp["actions"][0]["y"]), (310, 42))
+
+        # 5. ARC OE N-ary majority panel fold & block unscale
+        g_np = [
+            [1, 0, 5, 1, 0, 5, 0, 1],
+            [0, 1, 5, 0, 0, 5, 0, 0],
+        ]
+        y_np = [
+            [9, 0],
+            [0, 0],
+        ]
+        np_res = synthesize_arc_oe_program([(g_np, y_np)], budget_ms=150.0)
+        self.assertIsNotNone(np_res)
+        self.assertEqual(np_res[0], "PANEL_BOOL(majority,c=9)")
 
 
 if __name__ == "__main__":
