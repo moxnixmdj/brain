@@ -194,6 +194,11 @@ def parse_a11y_nodes(a11y_tree: Any) -> list[dict[str, Any]]:
                     x0, y0, x1, y1 = (int(v) for v in mb[:4])
                     bbox_t = (x0, y0, x1, y1)
                     cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+            elif all(k in attrs for k in ("x", "y", "w", "h")):
+                x0, y0, w, h = int(attrs["x"]), int(attrs["y"]), int(attrs["w"]), int(attrs["h"])
+                if w > 0 and h > 0:
+                    bbox_t = (x0, y0, x0 + w, y0 + h)
+                    cx, cy = x0 + w // 2, y0 + h // 2
             name = str(attrs.get("name") or "").strip()
             text = str(el.text or attrs.get("text") or "").strip()
             if bbox_t and cx >= 0 and cy >= 0 and (name or text):
@@ -641,3 +646,157 @@ class ZeroModelOSWorldPolicy:
             "actions": [{"type": "WAIT"}],
             "_policy_receipt": {"schema": SCHEMA, "source": "EXHAUSTED_WAIT", "model_calls": 0},
         }
+
+
+class HybridComputerUseController:
+    """3-Channel Hybrid Computer Use (`HCU` + `OpenGCUA`, `0` neural weights):
+    Channel 1: Programmatic CLI / file-op shortcut (1 step vs 8 clicks).
+    Channel 2: Batched Semantic AX-Diff with pre-input staleness guard.
+    Channel 3: Pure-Canvas RGB + Pixel OCR + Sobel Icon Tomography fallback (`ZeroModelOSWorldPolicy`).
+    """
+
+    def __init__(self, *, law_store_path: Any = None) -> None:
+        self.visual_policy = ZeroModelOSWorldPolicy(law_store_path=law_store_path)
+        self._petri = None
+        try:
+            from canonical.runtime.futamura_leapfrog_kernel_v1 import HybridComputerUsePetriSupervisor
+
+            self._petri = HybridComputerUsePetriSupervisor()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _a11y_digest(a11y_xml: str) -> str:
+        return hashlib.sha256((a11y_xml or "").encode("utf-8", errors="replace")).hexdigest()[:16]
+
+    def decide_hybrid(self, obs: Mapping[str, Any]) -> dict[str, Any]:
+        instruction = str(obs.get("instruction") or "").strip()
+        a11y_xml = str(obs.get("accessibility_tree") or "")
+        expected_digest = str(obs.get("expected_a11y_digest") or "")
+        cur_digest = self._a11y_digest(a11y_xml)
+
+        # Pre-input staleness guard: if caller supplied expected_a11y_digest and UI shifted, abort batch!
+        if expected_digest and expected_digest != cur_digest:
+            return {
+                "channel": "STALENESS_GUARD_REOBSERVE",
+                "stale": True,
+                "a11y_digest": cur_digest,
+                "actions": [{"type": "WAIT"}],
+                "weights": 0,
+            }
+
+        # Channel 1: Programmatic CLI / File Shortcut via Tura command DAG
+        if bool(obs.get("allow_programmatic", True)) and not obs.get("require_gui_click", False):
+            m_shell = re.search(
+                r"(?:run|execute)\s+(?:command\s+)?`([^`]+)`|create\s+file\s+([^\s,;]+)\s+with\s+['\"]([^'\"]+)['\"]",
+                instruction,
+                re.I,
+            )
+            if m_shell:
+                if m_shell.group(1):
+                    cmd = m_shell.group(1).strip()
+                else:
+                    path_s, body_s = m_shell.group(2), m_shell.group(3)
+                    cmd = f"printf '%s' {body_s!r} > {path_s}"
+                try:
+                    from canonical.runtime._zw_repograph_and_jit_kb_v1 import compile_tura_command_dag
+
+                    dag = compile_tura_command_dag([p.strip() for p in cmd.split("&&") if p.strip()])
+                except Exception:
+                    dag = {"steps": [cmd]}
+                return {
+                    "channel": "PROGRAMMATIC_CLI",
+                    "stale": False,
+                    "a11y_digest": cur_digest,
+                    "actions": [{"type": "SHELL", "command": cmd, "tura_dag": dag}],
+                    "weights": 0,
+                }
+
+        # Channel 2: Batched Semantic AX-Diff (fill + submit in 1 turn with guard)
+        if a11y_xml:
+            from canonical.runtime.osworld_v21_generic_policy_v1 import parse_a11y
+
+            norm_elems: list[dict[str, Any]] = []
+            for nd in parse_a11y_nodes(a11y_xml):
+                role_s = str(nd.get("role") or "").lower()
+                norm_elems.append({
+                    "label": f"{nd.get('name', '')} {nd.get('text', '')}".strip(),
+                    "cx": int(nd.get("cx", 0)),
+                    "cy": int(nd.get("cy", 0)),
+                    "editable": any(s in role_s for s in ("text", "entry", "edit", "input")),
+                })
+            if not norm_elems:
+                for ue in parse_a11y(a11y_xml):
+                    norm_elems.append({
+                        "label": str(ue.label or "").strip(),
+                        "cx": int(ue.x),
+                        "cy": int(ue.y),
+                        "editable": bool(ue.editable),
+                    })
+
+            batched: list[dict[str, Any]] = []
+            # Pattern: fill <field> with '<val>' / type '<val>' into <field> and click <btn>
+            fill_m = re.findall(
+                r"(?:fill|type|enter)\s+['\"]([^'\"]+)['\"]\s+(?:in|into)\s+(?:the\s+)?([A-Za-z0-9 _-]{2,32}?)(?=\s+(?:and|then|,|$))",
+                instruction,
+                re.I,
+            )
+            for val, target_lbl in fill_m:
+                tl = target_lbl.strip().lower()
+                hit = next(
+                    (e for e in norm_elems if e["editable"] and tl in e["label"].lower()),
+                    None,
+                )
+                if hit is not None:
+                    batched.append({"type": "CLICK", "x": hit["cx"], "y": hit["cy"], "guard_a11y_digest": cur_digest})
+                    batched.append({"type": "TYPE", "text": val, "guard_a11y_digest": cur_digest})
+            btn_m = re.search(r"\b(?:click|press|submit)\s+(?:the\s+)?['\"]?([A-Za-z0-9 _-]{2,28}?)['\"]?(?:\s+button)?$", instruction, re.I)
+            if btn_m:
+                bl = btn_m.group(1).strip().lower()
+                bhit = next(
+                    (e for e in norm_elems if not e["editable"] and bl in e["label"].lower()),
+                    None,
+                )
+                if bhit is not None:
+                    batched.append({"type": "CLICK", "x": bhit["cx"], "y": bhit["cy"], "guard_a11y_digest": cur_digest})
+            if batched:
+                return {
+                    "channel": "BATCHED_AX_DIFF",
+                    "stale": False,
+                    "a11y_digest": cur_digest,
+                    "petri_guarded": self._petri is not None,
+                    "actions": batched,
+                    "weights": 0,
+                }
+
+            # Channel 2b: One-shot demonstration_version_space_v1 slot extraction over UI tree
+            try:
+                from canonical.runtime.demonstration_version_space_v1 import extract as _vs_extract
+
+                slots = [nd["label"] for nd in norm_elems if nd["label"]]
+                slot_hit = _vs_extract(slots, instruction) if slots else None
+                if slot_hit:
+                    hit = next((nd for nd in norm_elems if nd["label"] == slot_hit), None)
+                    if hit is not None:
+                        return {
+                            "channel": "VERSION_SPACE_AX",
+                            "stale": False,
+                            "a11y_digest": cur_digest,
+                            "petri_guarded": self._petri is not None,
+                            "actions": [{"type": "CLICK", "x": hit["cx"], "y": hit["cy"], "guard_a11y_digest": cur_digest}],
+                            "weights": 0,
+                        }
+            except Exception:
+                pass
+
+        # Channel 3: Pure-Canvas Visual / OCR / Sobel Icon / A11y Fallback (always used when AX tree is thin <8)
+        vis = dict(self.visual_policy(obs))
+        return {
+            **vis,
+            "channel": f"VISUAL_FALLBACK:{(vis.get('_policy_receipt') or {}).get('source', 'UNKNOWN')}",
+            "stale": False,
+            "petri_guarded": self._petri is not None,
+            "a11y_digest": cur_digest,
+            "weights": 0,
+        }
+

@@ -1155,3 +1155,321 @@ def jit_verify_candidates_cow(
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         "weights": 0,
     }
+
+
+# ---------------------------------------------------------------------------
+# Iteration 9 (P5): Embedding-Free Datalog+PageIndex KB, Exact CSP/Linear
+#                 Reasoner, and EvoLib IG/Future-IG Skill Consolidator
+# ---------------------------------------------------------------------------
+
+
+class DatalogProvenanceKB:
+    """Embedding-free structural PageIndex + semi-naive Datalog engine with provenance (`0` weights)."""
+
+    def __init__(self) -> None:
+        self.facts: set[Tuple[str, ...]] = set()
+        self.rules: List[Tuple[Tuple[str, ...], List[Tuple[str, ...]]]] = []
+        self.provenance: Dict[Tuple[str, ...], Tuple[str, Tuple[Tuple[str, ...], ...]]] = {}
+        self.pages: Dict[str, List[Tuple[str, str]]] = {}  # doc_id -> [(section_path, text)]
+
+    def add_fact(self, rel: str, *args: str) -> bool:
+        tup = (str(rel), *(str(a) for a in args))
+        if tup in self.facts:
+            return False
+        self.facts.add(tup)
+        self.provenance.setdefault(tup, ("base", ()))
+        return True
+
+    def add_rule(self, head: Tuple[str, ...], body: Sequence[Tuple[str, ...]]) -> None:
+        self.rules.append((tuple(head), [tuple(b) for b in body]))
+
+    def index_document_tree(self, doc_id: str, markdown_or_text: str) -> int:
+        """Structural PageIndex (zero embeddings): splits into hierarchical headings/sections."""
+        sections: List[Tuple[str, str]] = []
+        cur_path = ["root"]
+        buf: List[str] = []
+        for raw_ln in str(markdown_or_text).splitlines():
+            s = raw_ln.strip()
+            if s.startswith("#"):
+                if buf:
+                    sections.append((" > ".join(cur_path), "\n".join(buf)))
+                    buf = []
+                lvl = len(s) - len(s.lstrip("#"))
+                title = s[lvl:].strip() or "section"
+                cur_path = cur_path[: max(1, lvl)]
+                while len(cur_path) < lvl:
+                    cur_path.append("section")
+                if lvl == 1:
+                    cur_path = [title]
+                else:
+                    cur_path[lvl - 1] = title
+            elif s:
+                buf.append(s)
+        if buf:
+            sections.append((" > ".join(cur_path), "\n".join(buf)))
+        self.pages[str(doc_id)] = sections
+        for idx, (sp, body) in enumerate(sections):
+            self.add_fact("page_section", str(doc_id), f"sec_{idx}", sp)
+        return len(sections)
+
+    def retrieve_sections(self, query: str, *, top_k: int = 4) -> List[Dict[str, Any]]:
+        q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2}
+        if not q_toks:
+            return []
+        scored: List[Tuple[float, str, str, str]] = []
+        for doc_id, secs in self.pages.items():
+            for sp, body in secs:
+                sp_toks = set(re.findall(r"[A-Za-z0-9_]+", sp.lower()))
+                b_toks = set(re.findall(r"[A-Za-z0-9_]+", body.lower()))
+                ov = 2.0 * len(q_toks & sp_toks) + len(q_toks & b_toks)
+                if ov > 0:
+                    scored.append((ov / max(1.0, len(q_toks)), doc_id, sp, body))
+        scored.sort(key=lambda x: -x[0])
+        return [
+            {"doc_id": d, "section_path": sp, "score": round(sc, 4), "snippet": body[:320]}
+            for sc, d, sp, body in scored[:top_k]
+        ]
+
+    @staticmethod
+    def _is_var(tok: str) -> bool:
+        return tok.startswith("?") or (len(tok) >= 1 and tok[0].isupper() and tok.isidentifier())
+
+    def saturate(self, *, max_rounds: int = 16) -> int:
+        """Semi-naive bottom-up Datalog evaluation with provenance tracking."""
+        total_added = 0
+        delta: set[Tuple[str, ...]] = set(self.facts)
+        for _ in range(max_rounds):
+            if not delta:
+                break
+            next_delta: set[Tuple[str, ...]] = set()
+            by_rel: Dict[str, List[Tuple[str, ...]]] = {}
+            for f in self.facts:
+                by_rel.setdefault(f[0], []).append(f)
+
+            for head, body in self.rules:
+                if not body:
+                    continue
+
+                def _match_body(bi: int, env: Dict[str, str], used: List[Tuple[str, ...]]) -> None:
+                    nonlocal total_added
+                    if bi == len(body):
+                        inst = tuple(env.get(t, t) if self._is_var(t) else t for t in head)
+                        if inst not in self.facts and inst not in next_delta:
+                            next_delta.add(inst)
+                            self.provenance[inst] = ("rule", tuple(used))
+                        return
+                    atom = body[bi]
+                    rel = atom[0]
+                    for cand in by_rel.get(rel, ()):
+                        if len(cand) != len(atom):
+                            continue
+                        nenv = dict(env)
+                        ok = True
+                        for pat_t, val_t in zip(atom[1:], cand[1:]):
+                            if self._is_var(pat_t):
+                                prev = nenv.get(pat_t)
+                                if prev is None:
+                                    nenv[pat_t] = val_t
+                                elif prev != val_t:
+                                    ok = False
+                                    break
+                            elif pat_t != val_t:
+                                ok = False
+                                break
+                        if ok:
+                            _match_body(bi + 1, nenv, used + [cand])
+
+                _match_body(0, {}, [])
+
+            if not next_delta:
+                break
+            self.facts.update(next_delta)
+            total_added += len(next_delta)
+            delta = next_delta
+        return total_added
+
+    def query(self, rel: str, *pattern: Optional[str]) -> List[Tuple[Tuple[str, ...], Dict[str, Any]]]:
+        out: List[Tuple[Tuple[str, ...], Dict[str, Any]]] = []
+        for f in sorted(self.facts):
+            if f[0] != rel:
+                continue
+            if pattern and len(f) - 1 != len(pattern):
+                continue
+            if all(p is None or self._is_var(p) or f[i + 1] == p for i, p in enumerate(pattern)):
+                kind, parents = self.provenance.get(f, ("base", ()))
+                out.append((f, {"kind": kind, "derived_from": list(parents)}))
+        return out
+
+
+class ExactConstraintReasoner:
+    """Zero-weight exact rational linear + bounded integer/Boolean CSP solver."""
+
+    @staticmethod
+    def solve_linear_system(
+        equations: Sequence[Tuple[Mapping[str, Union[int, float]], Union[int, float]]],
+    ) -> Dict[str, Any]:
+        """Exact Gaussian elimination over Q (`fractions.Fraction`)."""
+        from fractions import Fraction
+
+        vars_list = sorted({str(v) for lhs, _ in equations for v in lhs.keys()})
+        n = len(vars_list)
+        if n == 0 or len(equations) < n:
+            return {"solved": False, "reason": "underdetermined_or_empty", "weights": 0}
+        v_idx = {v: i for i, v in enumerate(vars_list)}
+        mat: List[List[Fraction]] = []
+        for lhs, rhs in equations:
+            row = [Fraction(0)] * (n + 1)
+            for k, coeff in lhs.items():
+                row[v_idx[str(k)]] = Fraction(str(coeff))
+            row[n] = Fraction(str(rhs))
+            mat.append(row)
+
+        r = 0
+        pivots: List[int] = []
+        for c in range(n):
+            piv = next((rr for rr in range(r, len(mat)) if mat[rr][c] != 0), None)
+            if piv is None:
+                continue
+            mat[r], mat[piv] = mat[piv], mat[r]
+            pv = mat[r][c]
+            mat[r] = [x / pv for x in mat[r]]
+            for rr in range(len(mat)):
+                if rr != r and mat[rr][c] != 0:
+                    f = mat[rr][c]
+                    mat[rr] = [mat[rr][j] - f * mat[r][j] for j in range(n + 1)]
+            pivots.append(c)
+            r += 1
+        for rr in range(r, len(mat)):
+            if mat[rr][n] != 0:
+                return {"solved": False, "reason": "inconsistent", "weights": 0}
+        if len(pivots) < n:
+            return {"solved": False, "reason": "singular_underdetermined", "weights": 0}
+        sol: Dict[str, Any] = {}
+        for i, v in enumerate(vars_list):
+            val = mat[i][n]
+            sol[v] = int(val) if val.denominator == 1 else float(val)
+        return {"solved": True, "solution": sol, "exact": {v: str(mat[i][n]) for i, v in enumerate(vars_list)}, "weights": 0}
+
+    @staticmethod
+    def solve_finite_csp(
+        domains: Mapping[str, Sequence[Any]],
+        predicates: Sequence[Tuple[Sequence[str], Any]],
+    ) -> Dict[str, Any]:
+        """Backtracking finite-domain CSP with eager partial-constraint checking."""
+        vars_ord = sorted(domains.keys(), key=lambda k: len(domains[k]))
+        assign: Dict[str, Any] = {}
+        checks = 0
+
+        def _consistent() -> bool:
+            nonlocal checks
+            for scope, fn in predicates:
+                if all(v in assign for v in scope):
+                    checks += 1
+                    if not fn(*(assign[v] for v in scope)):
+                        return False
+            return True
+
+        def _bt(idx: int) -> bool:
+            if idx == len(vars_ord):
+                return True
+            v = vars_ord[idx]
+            for val in domains[v]:
+                assign[v] = val
+                if _consistent() and _bt(idx + 1):
+                    return True
+                del assign[v]
+            return False
+
+        ok = _bt(0)
+        return {"solved": ok, "solution": dict(assign) if ok else None, "checks": checks, "weights": 0}
+
+
+class EvoLibConsolidator:
+    """Gradient-free continual learning with Information Gain + Future-IG + O(1) AST anti-unification."""
+
+    def __init__(self) -> None:
+        self.skills: Dict[str, Dict[str, Any]] = {}
+        self.insights: Dict[str, Dict[str, Any]] = {}
+        self.domain_episodes: Dict[str, int] = {}
+
+    @staticmethod
+    def anti_unify_ast_pair(src_a: str, src_b: str) -> Optional[str]:
+        """Plotkin-style O(|AST|) anti-unification extracting a shared parameterized template."""
+        try:
+            ta = ast.parse(src_a)
+            tb = ast.parse(src_b)
+        except SyntaxError:
+            return None
+        holes: Dict[Tuple[str, str], str] = {}
+
+        def _au(na: Any, nb: Any) -> Any:
+            if type(na) is not type(nb):
+                key = (ast.dump(na), ast.dump(nb)) if isinstance(na, ast.AST) and isinstance(nb, ast.AST) else (repr(na), repr(nb))
+                hname = holes.setdefault(key, f"__HOLE_{len(holes)}__")
+                return ast.Name(id=hname, ctx=ast.Load())
+            if isinstance(na, ast.AST):
+                fields = getattr(na, "_fields", ())
+                kwargs: Dict[str, Any] = {}
+                for fn in fields:
+                    va, vb = getattr(na, fn), getattr(nb, fn)
+                    if isinstance(va, list) and isinstance(vb, list):
+                        if len(va) != len(vb):
+                            key = (ast.dump(na), ast.dump(nb))
+                            hname = holes.setdefault(key, f"__HOLE_{len(holes)}__")
+                            return ast.Name(id=hname, ctx=ast.Load())
+                        kwargs[fn] = [_au(xa, xb) for xa, xb in zip(va, vb)]
+                    else:
+                        kwargs[fn] = _au(va, vb)
+                return type(na)(**kwargs)
+            if na != nb:
+                key = (repr(na), repr(nb))
+                return holes.setdefault(key, f"__HOLE_{len(holes)}__")
+            return na
+
+        try:
+            merged = _au(ta, tb)
+            return ast.unparse(merged)
+        except Exception:
+            return None
+
+    def record_verified_episode(
+        self,
+        *,
+        domain: str,
+        skill_id: str,
+        template_code: str,
+        success: bool,
+        insight: str = "",
+        cost_saved: float = 1.0,
+    ) -> Dict[str, Any]:
+        """Update Skills & Insights with IG + Future-IG score (O(1) per episode)."""
+        self.domain_episodes[domain] = self.domain_episodes.get(domain, 0) + 1
+        rec = self.skills.setdefault(
+            skill_id,
+            {"domain": domain, "template": template_code, "uses": 0, "wins": 0, "ig": 0.0, "future_ig": 0.0},
+        )
+        prev_rate = (rec["wins"] + 1.0) / (rec["uses"] + 2.0)
+        rec["uses"] += 1
+        if success:
+            rec["wins"] += 1
+        new_rate = (rec["wins"] + 1.0) / (rec["uses"] + 2.0)
+        ig = max(0.0, new_rate - prev_rate) * max(0.1, cost_saved)
+        rec["ig"] = round(rec["ig"] * 0.8 + ig, 4)
+        # Future-IG rewards reusable polymorphic skills across multiple episodes
+        rec["future_ig"] = round((rec["wins"] / max(1, rec["uses"])) * min(1.0, rec["wins"] / 3.0) * max(0.5, cost_saved), 4)
+        if insight:
+            ins_key = f"{domain}:{hash(insight) & 0xFFFFFFFF:08x}"
+            irec = self.insights.setdefault(ins_key, {"domain": domain, "text": insight, "hits": 0, "ig": 0.0})
+            irec["hits"] += 1
+            irec["ig"] = round(irec["ig"] + (0.5 if success else -0.2), 4)
+        return {"skill_id": skill_id, "ig": rec["ig"], "future_ig": rec["future_ig"], "total_skills": len(self.skills), "weights": 0}
+
+    def top_skills(self, domain: Optional[str] = None, *, top_k: int = 5) -> List[Dict[str, Any]]:
+        rows = [
+            {"skill_id": sid, **r, "utility": round(r["ig"] + r["future_ig"], 4)}
+            for sid, r in self.skills.items()
+            if domain is None or r["domain"] == domain
+        ]
+        rows.sort(key=lambda r: -r["utility"])
+        return rows[:top_k]
+

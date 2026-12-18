@@ -554,6 +554,142 @@ def _induce_lattice_operators(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optio
             if all(_pack_obj_layout(x) == y for x, y in train_pairs):
                 return f"OBJECT_LAYOUT_SUMMARY_GRID(min_area={min_area})", lambda g, _ma=min_area: _pack_obj_layout(g, _ma)
 
+    # 3D. Framed / Shared-Border Panel Outlier & Consensus Selector (e.g., 38007db0)
+    def _extract_framed_panels(g: Grid) -> Optional[Tuple[str, List[Grid]]]:
+        h, w = _dims(g)
+        if h < 3 or w < 3:
+            return None
+        # Check vertical shared-border panels: border columns all have identical uniform border color bc
+        # (including col 0 and col w-1, e.g. cols 0, 6, 12, 18 in 19x19)
+        bc_v = g[0][0]
+        v_borders = [c for c in range(w) if all(g[r][c] == bc_v for r in range(h))]
+        if len(v_borders) >= 4 and v_borders[0] == 0 and v_borders[-1] == w - 1:
+            steps = {v_borders[i + 1] - v_borders[i] for i in range(len(v_borders) - 1)}
+            if len(steps) == 1:
+                step = next(iter(steps))
+                if step >= 2:
+                    panels = [
+                        tuple(tuple(g[r][c] for c in range(v_borders[i], v_borders[i + 1] + 1)) for r in range(h))
+                        for i in range(len(v_borders) - 1)
+                    ]
+                    return "v_shared", panels
+        # Check horizontal shared-border panels
+        h_borders = [r for r in range(h) if len(set(g[r])) == 1 and g[r][0] == bc_v]
+        if len(h_borders) >= 4 and h_borders[0] == 0 and h_borders[-1] == h - 1:
+            steps = {h_borders[i + 1] - h_borders[i] for i in range(len(h_borders) - 1)}
+            if len(steps) == 1:
+                step = next(iter(steps))
+                if step >= 2:
+                    panels = [
+                        tuple(g[r] for r in range(h_borders[i], h_borders[i + 1] + 1))
+                        for i in range(len(h_borders) - 1)
+                    ]
+                    return "h_shared", panels
+        return None
+
+    def _framed_panel_select(g: Grid, mode: str) -> Grid:
+        res = _extract_framed_panels(g)
+        if res is None:
+            return g
+        _, panels = res
+        if len(panels) < 3:
+            return g
+        counts = Counter(panels)
+        if mode == "outlier":
+            uniq = [p for p, cnt in counts.items() if cnt == 1]
+            return uniq[0] if len(uniq) == 1 else g
+        return counts.most_common(1)[0][0]
+
+    for fmode in ("outlier", "majority"):
+        fn = lambda g, _m=fmode: _framed_panel_select(g, _m)
+        if all(fn(x) == y for x, y in train_pairs):
+            return f"FRAMED_PANEL_SELECT({fmode})", fn
+
+    # 3D-2. Row-Band / Col-Band Subcell Outlier Collapse (e.g., 38007db0)
+    def _framed_subcell_outlier_collapse(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if h < 5 or w < 5:
+            return g
+        bc = g[0][0]
+        vb = [c for c in range(w) if all(g[r][c] == bc for r in range(h))]
+        hb = [r for r in range(h) if all(g[r][c] == bc for c in range(w))]
+        if len(vb) >= 3 and len(hb) >= 2 and vb[0] == 0 and vb[-1] == w - 1 and hb[0] == 0 and hb[-1] == h - 1:
+            # For each row band (hb[ri]..hb[ri+1]), inspect all column subcells and pick the unique outlier
+            out_rows: List[Tuple[int, ...]] = []
+            for ri in range(len(hb) - 1):
+                r0, r1 = hb[ri], hb[ri + 1]
+                r_start = r0 if ri == 0 else r0 + 1
+                subcells = [
+                    tuple(tuple(g[r][c] for c in range(vb[ci], vb[ci + 1] + 1)) for r in range(r_start, r1 + 1))
+                    for ci in range(len(vb) - 1)
+                ]
+                cnt = Counter(subcells)
+                uniq = [sc for sc, n in cnt.items() if n == 1]
+                picked = uniq[0] if len(uniq) == 1 else subcells[0]
+                out_rows.extend(picked)
+            return tuple(out_rows)
+        return g
+
+    if all(_framed_subcell_outlier_collapse(x) == y for x, y in train_pairs):
+        return "FRAMED_SUBCELL_OUTLIER_COLLAPSE", _framed_subcell_outlier_collapse
+
+    # 3E. Divider-Split Panel Boolean Algebra (AND / OR / XOR / XNOR / NOR)
+    def _split_divider_panels(g: Grid) -> Optional[List[Grid]]:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        # Single or periodic vertical divider columns of uniform non-bg color
+        v_divs = [c for c in range(1, w - 1) if len({g[r][c] for r in range(h)}) == 1 and g[r][c] != bg] if False else None
+        v_divs = [c for c in range(1, w - 1) if len({g[r][c] for r in range(h)}) == 1 and g[0][c] != bg]
+        if v_divs:
+            bounds = [-1] + v_divs + [w]
+            cspans = [(bounds[i] + 1, bounds[i + 1]) for i in range(len(bounds) - 1) if bounds[i + 1] > bounds[i] + 1]
+            if len(cspans) >= 2 and len({c1 - c0 for c0, c1 in cspans}) == 1:
+                return [tuple(tuple(g[r][c] for c in range(c0, c1)) for r in range(h)) for c0, c1 in cspans]
+        h_divs = [r for r in range(1, h - 1) if len(set(g[r])) == 1 and g[r][0] != bg]
+        if h_divs:
+            bounds = [-1] + h_divs + [h]
+            rspans = [(bounds[i] + 1, bounds[i + 1]) for i in range(len(bounds) - 1) if bounds[i + 1] > bounds[i] + 1]
+            if len(rspans) >= 2 and len({r1 - r0 for r0, r1 in rspans}) == 1:
+                return [tuple(g[r] for r in range(r0, r1)) for r0, r1 in rspans]
+        return None
+
+    # Infer boolean mode and output color directly from training outputs
+    sample_panels = _split_divider_panels(train_pairs[0][0])
+    if sample_panels is not None:
+        ph, pw = _dims(sample_panels[0])
+        if all(_dims(y) == (ph, pw) for _, y in train_pairs):
+            out_bg = _bg_color(train_pairs[0][1])
+            cand_cols = sorted({v for _, y in train_pairs for row in y for v in row if v != out_bg})
+            for bool_op in ("xor", "and", "or", "nor", "xnor"):
+                for out_c in cand_cols[:4]:
+                    def _apply_panel_bool(g: Grid, _op: str = bool_op, _oc: int = out_c, _obg: int = out_bg) -> Grid:
+                        ps = _split_divider_panels(g)
+                        if not ps:
+                            return g
+                        bh, bw = _dims(ps[0])
+                        bg = _bg_color(g)
+                        n = len(ps)
+                        out: List[Tuple[int, ...]] = []
+                        for r in range(bh):
+                            row: List[int] = []
+                            for c in range(bw):
+                                hits = sum(1 for p in ps if p[r][c] != bg)
+                                if _op == "and":
+                                    on = (hits == n)
+                                elif _op == "or":
+                                    on = (hits >= 1)
+                                elif _op == "xor":
+                                    on = (hits % 2 == 1)
+                                elif _op == "nor":
+                                    on = (hits == 0)
+                                else:  # xnor / all-equal
+                                    on = (hits == 0 or hits == n)
+                                row.append(_oc if on else _obg)
+                            out.append(tuple(row))
+                        return tuple(out)
+                    if all(_apply_panel_bool(x) == y for x, y in train_pairs):
+                        return f"PANEL_BOOL({bool_op},c={out_c})", _apply_panel_bool
+
     return None
 
 
@@ -565,8 +701,6 @@ def _induce_structural_domain_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> O
     if not train_pairs:
         return None
     same_dim = all(_dims(x) == _dims(y) for x, y in train_pairs)
-    if not same_dim:
-        return None
 
     # 4A. Seeded Interior Flood into Enclosing/Surrounding Region (e.g., 09c534e7)
     def _seeded_region_flood(g: Grid, flood_all_nonbg_container: bool = False) -> Grid:
@@ -613,10 +747,11 @@ def _induce_structural_domain_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> O
                         out[rr][rc] = scv
         return tuple(tuple(r) for r in out)
 
-    for fa in (False, True):
-        fn = lambda g, _fa=fa: _seeded_region_flood(g, _fa)
-        if all(fn(x) == y for x, y in train_pairs):
-            return f"SEEDED_INTERIOR_FLOOD(all={fa})", fn
+    if same_dim:
+        for fa in (False, True):
+            fn = lambda g, _fa=fa: _seeded_region_flood(g, _fa)
+            if all(fn(x) == y for x, y in train_pairs):
+                return f"SEEDED_INTERIOR_FLOOD(all={fa})", fn
 
     # 4B. Parallel Periodic Stripe Propagation from Seed Markers (e.g., 0a938d79)
     def _stripe_period_propagate(g: Grid) -> Grid:
@@ -658,7 +793,7 @@ def _induce_structural_domain_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> O
                 return tuple(tuple(r) for r in out)
         return g
 
-    if all(_stripe_period_propagate(x) == y for x, y in train_pairs):
+    if same_dim and all(_stripe_period_propagate(x) == y for x, y in train_pairs):
         return "PARALLEL_PERIODIC_STRIPE_PROPAGATE", _stripe_period_propagate
 
     # 4C. Repeated Sub-Block Consensus Denoising (e.g., 0607ce86)
@@ -715,7 +850,7 @@ def _induce_structural_domain_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> O
                         out[r0 + dr][c0 + dc] = consensus[dr][dc]
         return tuple(tuple(r) for r in out)
 
-    if all(_repeated_subblock_consensus(x) == y for x, y in train_pairs):
+    if same_dim and all(_repeated_subblock_consensus(x) == y for x, y in train_pairs):
         return "REPEATED_SUBBLOCK_CONSENSUS_DENOISE", _repeated_subblock_consensus
 
     # 4D. Corner-to-Corner Compact Object Packing (e.g., 03560426)
@@ -740,7 +875,7 @@ def _induce_structural_domain_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> O
             cur_c += o["bw"] - 1
         return tuple(tuple(r) for r in out)
 
-    if all(_pack_objects_diag_from_bottom_left(x) == y for x, y in train_pairs):
+    if same_dim and all(_pack_objects_diag_from_bottom_left(x) == y for x, y in train_pairs):
         return "OBJECT_PACK_DIAGONAL_CORNER", _pack_objects_diag_from_bottom_left
 
     # 4E. Plus-Cross Motif Diagonal Ray Extension (e.g., 0962bcdd)
@@ -775,8 +910,244 @@ def _induce_structural_domain_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -> O
                                 rc += dc
         return tuple(tuple(r) for r in out) if found else g
 
-    if all(_cross_motif_diag_rays(x) == y for x, y in train_pairs):
+    if same_dim and all(_cross_motif_diag_rays(x) == y for x, y in train_pairs):
         return "CROSS_MOTIF_DIAG_RAYS", _cross_motif_diag_rays
+
+    # 4F. Divider-Split Glyph-Legend Turtle Trajectory Induction (e.g. 136b0064)
+    def _induce_glyph_turtle() -> Optional[Tuple[str, GridOp]]:
+        # Check if every training pair has a full-height vertical divider column `div_c`
+        def _find_vdiv(g: Grid) -> Optional[Tuple[int, int]]:
+            h, w = _dims(g)
+            bg = _bg_color(g)
+            for c in range(1, w - 1):
+                col_vals = {g[r][c] for r in range(h)}
+                if len(col_vals) == 1 and next(iter(col_vals)) != bg:
+                    return c, next(iter(col_vals))
+            return None
+
+        if not all(_find_vdiv(x) is not None for x, _ in train_pairs):
+            return None
+        glyph_rules: Dict[Tuple[Tuple[int, int], ...], Tuple[int, int, int]] = {}
+        start_cols: set[int] = set()
+        for x, y in train_pairs:
+            dv = _find_vdiv(x)
+            if dv is None:
+                return None
+            div_c, _ = dv
+            hx, wx = _dims(x)
+            hy, wy = _dims(y)
+            if hy != hx or wy != (wx - div_c - 1):
+                return None
+            bg = _bg_color(x)
+            left = tuple(row[:div_c] for row in x)
+            right = tuple(row[div_c + 1 :] for row in x)
+            # Find unique start marker pixel in right canvas
+            r_pts = [(r, c, right[r][c]) for r in range(hy) for c in range(wy) if right[r][c] != bg]
+            if len(r_pts) != 1:
+                return None
+            cr, cc, sc_col = r_pts[0]
+            start_cols.add(sc_col)
+            # Extract glyph objects on left ordered top-to-bottom (row-major)
+            lobjs = _extract_components(left, bg=bg, diag=True, same_color=True)
+            if not lobjs:
+                return None
+            lobjs.sort(key=lambda o: (o["bbox"][0], o["bbox"][1]))
+            # Trace colored segments in y starting from (cr, cc)
+            for o in lobjs:
+                ocol = o["color"]
+                seg_pts = [(r, c) for r in range(hy) for c in range(wy) if y[r][c] == ocol]
+                if not seg_pts:
+                    return None
+                # Find axis-aligned ray from current (cr, cc) onto seg_pts
+                best_move: Optional[Tuple[int, int, int, int, int]] = None
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    for start_step in (0, 1):
+                        nr, nc = cr + dr * start_step, cc + dc * start_step
+                        steps = 0
+                        hit: List[Tuple[int, int]] = []
+                        while 0 <= nr < hy and 0 <= nc < wy and y[nr][nc] == ocol:
+                            hit.append((nr, nc))
+                            steps += 1
+                            nr += dr
+                            nc += dc
+                        if steps > 0 and set(hit) == set(seg_pts):
+                            end_r, end_c = hit[-1]
+                            best_move = (dr, dc, steps, end_r, end_c)
+                            break
+                    if best_move is not None:
+                        break
+                if best_move is None:
+                    return None
+                dr, dc, steps, cr, cc = best_move
+                sig = o["norm_mask"]
+                prev = glyph_rules.get(sig)
+                if prev is None:
+                    glyph_rules[sig] = (dr, dc, steps)
+                elif prev != (dr, dc, steps):
+                    return None
+        if not glyph_rules:
+            return None
+
+        def _exec_turtle(g: Grid, _rules=dict(glyph_rules)) -> Grid:
+            dv = _find_vdiv(g)
+            if dv is None:
+                return g
+            div_c, _ = dv
+            h, w = _dims(g)
+            bg = _bg_color(g)
+            left = tuple(row[:div_c] for row in g)
+            right = tuple(row[div_c + 1 :] for row in g)
+            rh, rw = _dims(right)
+            r_pts = [(r, c, right[r][c]) for r in range(rh) for c in range(rw) if right[r][c] != bg]
+            if len(r_pts) != 1:
+                return g
+            cr, cc, sc_col = r_pts[0]
+            out = [[bg] * rw for _ in range(rh)]
+            out[cr][cc] = sc_col
+            lobjs = _extract_components(left, bg=bg, diag=True, same_color=True)
+            lobjs.sort(key=lambda o: (o["bbox"][0], o["bbox"][1]))
+            for o in lobjs:
+                mv = _rules.get(o["norm_mask"])
+                if mv is None:
+                    return g
+                dr, dc, steps = mv
+                # Start adjacent if current cell already occupied by previous color
+                nr, nc = cr + dr, cc + dc
+                if not (0 <= nr < rh and 0 <= nc < rw):
+                    return g
+                for _ in range(steps):
+                    if 0 <= nr < rh and 0 <= nc < rw:
+                        out[nr][nc] = o["color"]
+                        cr, cc = nr, nc
+                    nr += dr
+                    nc += dc
+            return tuple(tuple(r) for r in out)
+
+        if all(_exec_turtle(x) == y for x, y in train_pairs):
+            return "DIVIDER_GLYPH_TURTLE", _exec_turtle
+        return None
+
+    gt_res = _induce_glyph_turtle()
+    if gt_res is not None:
+        return gt_res
+
+    # 4G. Non-bg Object Compact Packing / Stacking (e.g. 2ba387bc)
+    def _pack_objects_vertical_or_grid(g: Grid, mode: int = 0) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+        if not objs:
+            return g
+        if mode == 0:
+            # Filter hollow vs solid or stack uniform-bbox objects
+            objs.sort(key=lambda o: (o["bbox"][0], o["bbox"][1]))
+        elif mode == 1:
+            objs = [o for o in objs if o["holes"] > 0] + [o for o in objs if o["holes"] == 0]
+        bw = max(o["bw"] for o in objs)
+        bh = max(o["bh"] for o in objs)
+        if len(objs) == 1:
+            return g
+        # 2-column grid of equal cells if even count, else 1-col stack
+        cols = 2 if (mode == 2 and len(objs) % 2 == 0) else 1
+        rows = (len(objs) + cols - 1) // cols
+        out = [[bg] * (cols * bw) for _ in range(rows * bh)]
+        for idx, o in enumerate(objs):
+            gr, gc = divmod(idx, cols)
+            r0, c0, _, _ = o["bbox"]
+            for cr, cc, cv in o["cells"]:
+                out[gr * bh + (cr - r0)][gc * bw + (cc - c0)] = cv
+        return tuple(tuple(r) for r in out)
+
+    for pm in (0, 1, 2):
+        pfn = lambda g, _m=pm: _pack_objects_vertical_or_grid(g, _m)
+        if all(pfn(x) == y for x, y in train_pairs):
+            return f"OBJECT_GRID_PACK(m={pm})", pfn
+
+    # 4H. 2-Column Topological Split Packing (hollow/holes>0 on left, solid/holes==0 on right, e.g. 2ba387bc)
+    def _pack_objects_split_by_holes(g: Grid) -> Grid:
+        bg = _bg_color(g)
+        objs = _extract_components(g, bg=bg, diag=False, same_color=True)
+        if len(objs) < 2:
+            return g
+        left = sorted((o for o in objs if o["holes"] > 0), key=lambda o: (o["bbox"][0], o["bbox"][1]))
+        right = sorted((o for o in objs if o["holes"] == 0), key=lambda o: (o["bbox"][0], o["bbox"][1]))
+        if not left or not right:
+            return g
+        bw = max(o["bw"] for o in objs)
+        bh = max(o["bh"] for o in objs)
+        rows = max(len(left), len(right))
+        out = [[bg] * (2 * bw) for _ in range(rows * bh)]
+        for col_idx, col_objs in ((0, left), (1, right)):
+            for r_idx, o in enumerate(col_objs):
+                r0, c0, _, _ = o["bbox"]
+                for cr, cc, cv in o["cells"]:
+                    out[r_idx * bh + (cr - r0)][col_idx * bw + (cc - c0)] = cv
+        return tuple(tuple(r) for r in out)
+
+    if all(_pack_objects_split_by_holes(x) == y for x, y in train_pairs):
+        return "OBJECT_SPLIT_BY_HOLES_PACK", _pack_objects_split_by_holes
+
+    # 4I. Edge-Anchored 1D Arithmetic Lattice Progression Ray with Optional Stop-Marker Recolor (e.g. 16de56c4)
+    def _arithmetic_lattice_ray_fill(g: Grid) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        out = [list(r) for r in g]
+
+        def _ray_from_edge(vals: List[int], from_end: bool) -> List[int]:
+            seq = list(reversed(vals)) if from_end else list(vals)
+            n = len(seq)
+            if seq[0] == bg:
+                return vals
+            acol = seq[0]
+            # Find next dot of acol
+            p1 = next((i for i in range(1, n) if seq[i] == acol), None)
+            if p1 is None:
+                return vals
+            step = p1
+            res = list(seq)
+            pts: List[int] = [0]
+            stop_col = acol
+            stop_hit = False
+            pos = step
+            while pos < n:
+                pts.append(pos)
+                v = seq[pos]
+                if v != bg and v != acol:
+                    stop_col = v
+                    stop_hit = True
+                    break
+                pos += step
+            fill_c = stop_col if stop_hit else acol
+            for p in pts:
+                res[p] = fill_c
+            return list(reversed(res)) if from_end else res
+
+        # Count edge anchors on each of the 4 borders; fire along the axis with >= 2 edge dots
+        left_hits = sum(1 for r in range(h) if g[r][0] != bg)
+        right_hits = sum(1 for r in range(h) if g[r][w - 1] != bg)
+        top_hits = sum(1 for c in range(w) if g[0][c] != bg)
+        bot_hits = sum(1 for c in range(w) if g[h - 1][c] != bg)
+        changed = False
+        if max(left_hits, right_hits) >= max(top_hits, bot_hits) and max(left_hits, right_hits) >= 1:
+            from_end = right_hits > left_hits
+            for r in range(h):
+                nl = _ray_from_edge(list(g[r]), from_end)
+                if nl != list(g[r]):
+                    out[r] = nl
+                    changed = True
+        elif max(top_hits, bot_hits) >= 1:
+            from_end = bot_hits > top_hits
+            for c in range(w):
+                col_vals = [g[r][c] for r in range(h)]
+                nl = _ray_from_edge(col_vals, from_end)
+                if nl != col_vals:
+                    for r in range(h):
+                        out[r][c] = nl[r]
+                    changed = True
+        return tuple(tuple(r) for r in out) if changed else g
+
+    if same_dim and all(_arithmetic_lattice_ray_fill(x) == y for x, y in train_pairs):
+        return "ARITHMETIC_LATTICE_RAY_FILL", _arithmetic_lattice_ray_fill
 
     return None
 
@@ -915,13 +1286,46 @@ def _oe_score(preds: Sequence[Grid], targets: Sequence[Grid]) -> Tuple[int, int,
     return (dim_err, cell_err, 0)
 
 
+_ARC_WAKE_SLEEP_DAG = None
+_ARC_WAKE_SLEEP_MACROS: Dict[str, GridOp] = {}
+
+
+def _register_wake_sleep_chain(full_name: str, fns: Sequence[GridOp]) -> None:
+    """Register a solved multi-op ARC chain in `nary_estitch_v1.NaryDag` for cross-task reuse."""
+    global _ARC_WAKE_SLEEP_DAG
+    if len(fns) < 2 or len(_ARC_WAKE_SLEEP_MACROS) >= 24:
+        return
+    try:
+        from canonical.runtime.nary_estitch_v1 import NaryDag, ast_leaf, Term
+
+        if _ARC_WAKE_SLEEP_DAG is None:
+            _ARC_WAKE_SLEEP_DAG = NaryDag()
+        parts = [p.strip() for p in full_name.split(">>")]
+        t = ast_leaf(parts[0])
+        for p in parts[1:]:
+            t = Term("compose", (t, ast_leaf(p)))
+        _ARC_WAKE_SLEEP_DAG.intern(t)
+        if full_name not in _ARC_WAKE_SLEEP_MACROS:
+            chain_copy = list(fns)
+
+            def _macro(g: Grid, _fs: List[GridOp] = chain_copy) -> Grid:
+                cur = g
+                for f in _fs:
+                    cur = f(cur)
+                return cur
+
+            _ARC_WAKE_SLEEP_MACROS[f"ws:{full_name}"] = _macro
+    except Exception:
+        pass
+
+
 def synthesize_arc_oe_program(
     train_pairs: Sequence[Tuple[Sequence[Sequence[int]], Sequence[Sequence[int]]]],
     *,
     budget_ms: float = 350.0,
     extra_ops: Optional[Mapping[str, GridOp]] = None,
 ) -> Optional[Tuple[str, GridOp, Optional[Dict[int, int]]]]:
-    """Run computed-basis families + bounded bottom-up OE beam search (`depth <= 3`)."""
+    """Run computed-basis families + bounded bottom-up OE beam search (`depth <= 3`) + Wake-Sleep E-Stitch."""
     t0 = time.perf_counter()
     deadline = t0 + max(0.02, budget_ms / 1000.0)
     pairs: List[Tuple[Grid, Grid]] = [(_to_grid(x), _to_grid(y)) for x, y in train_pairs]
@@ -943,19 +1347,83 @@ def synthesize_arc_oe_program(
         if res is not None:
             return res[0], res[1], None
 
-    # 2. Bottom-Up Observational Equivalence (OE) Beam Search (`depth 1..3`)
+    # 2. Bidirectional Meet-in-the-Middle Bottom-Up OE Beam Search (`depth 1..3` x inverse target D4/crop)
+    def _drop_bg_rows(g: Grid) -> Grid:
+        bg = _bg_color(g)
+        kept = tuple(r for r in g if any(v != bg for v in r))
+        return kept if kept else g
+
+    def _drop_bg_cols(g: Grid) -> Grid:
+        bg = _bg_color(g)
+        h, w = _dims(g)
+        cols = [c for c in range(w) if any(g[r][c] != bg for r in range(h))]
+        return tuple(tuple(g[r][c] for c in cols) for r in range(h)) if cols else g
+
+    def _dedup_rows(g: Grid) -> Grid:
+        out = [g[0]]
+        for r in g[1:]:
+            if r != out[-1]:
+                out.append(r)
+        return tuple(out)
+
+    def _dedup_cols(g: Grid) -> Grid:
+        h, w = _dims(g)
+        if w <= 1:
+            return g
+        keep = [0]
+        for c in range(1, w):
+            if any(g[r][c] != g[r][keep[-1]] for r in range(h)):
+                keep.append(c)
+        return tuple(tuple(g[r][c] for c in keep) for r in range(h))
+
+    def _grav(g: Grid, direction: int) -> Grid:
+        h, w = _dims(g)
+        bg = _bg_color(g)
+        if direction == 0:  # down
+            cols = [[g[r][c] for r in range(h) if g[r][c] != bg] for c in range(w)]
+            return tuple(tuple((bg if r < h - len(cols[c]) else cols[c][r - (h - len(cols[c]))]) for c in range(w)) for r in range(h))
+        if direction == 1:  # up
+            cols = [[g[r][c] for r in range(h) if g[r][c] != bg] for c in range(w)]
+            return tuple(tuple((cols[c][r] if r < len(cols[c]) else bg) for c in range(w)) for r in range(h))
+        if direction == 2:  # left
+            return tuple(tuple([v for v in row if v != bg] + [bg] * row.count(bg)) for row in g)
+        return tuple(tuple([bg] * row.count(bg) + [v for v in row if v != bg]) for row in g)
+
     base_ops: Dict[str, GridOp] = {
         "crop_nonbg": _crop_nonbg,
+        "drop_bg_rows": _drop_bg_rows,
+        "drop_bg_cols": _drop_bg_cols,
+        "dedup_rows": _dedup_rows,
+        "dedup_cols": _dedup_cols,
+        "gravity_down": lambda g: _grav(g, 0),
+        "gravity_up": lambda g: _grav(g, 1),
+        "gravity_left": lambda g: _grav(g, 2),
+        "gravity_right": lambda g: _grav(g, 3),
         "rot90": lambda g: tuple(tuple(r) for r in zip(*g[::-1])) if g else g,
         "rot180": lambda g: tuple(r[::-1] for r in g[::-1]),
+        "rot270": lambda g: tuple(tuple(r) for r in zip(*g))[::-1] if g else g,
         "flip_h": lambda g: tuple(r[::-1] for r in g),
         "flip_v": lambda g: g[::-1],
         "transpose": lambda g: tuple(tuple(r) for r in zip(*g)) if g else g,
     }
+    if _ARC_WAKE_SLEEP_MACROS:
+        for k, fn in _ARC_WAKE_SLEEP_MACROS.items():
+            if k not in base_ops:
+                base_ops[k] = fn
     if extra_ops:
         for k, fn in extra_ops.items():
             if k not in base_ops and k != "id":
                 base_ops[k] = fn
+
+    # Backward meet-in-the-middle target pre-images under D4 symmetries
+    inv_targets: List[Tuple[str, GridOp, List[Grid]]] = [
+        ("rot90", base_ops["rot90"], [base_ops["rot270"](y) for y in targets]),
+        ("rot180", base_ops["rot180"], [base_ops["rot180"](y) for y in targets]),
+        ("rot270", base_ops["rot270"], [base_ops["rot90"](y) for y in targets]),
+        ("flip_h", base_ops["flip_h"], [base_ops["flip_h"](y) for y in targets]),
+        ("flip_v", base_ops["flip_v"], [base_ops["flip_v"](y) for y in targets]),
+        ("transpose", base_ops["transpose"], [base_ops["transpose"](y) for y in targets]),
+    ]
 
     init_states = [x for x, _ in pairs]
     seen: set[bytes] = {_gridset_digest(init_states)}
@@ -990,7 +1458,18 @@ def synthesize_arc_oe_program(
                         for f in _fns:
                             cur = f(cur)
                         return cur
+                    _register_wake_sleep_chain(full_name, full_chain)
                     return f"OE_D{depth}({full_name})", _composed, None
+                # Meet-in-the-middle check against inverse D4 target pre-images
+                for b_name, b_fn, b_pre in inv_targets:
+                    if nxt_gs == b_pre:
+                        def _composed_mitm(g: Grid, _fns=list(full_chain) + [b_fn]) -> Grid:
+                            cur = g
+                            for f in _fns:
+                                cur = f(cur)
+                            return cur
+                        _register_wake_sleep_chain(f"{full_name} >> {b_name}", list(full_chain) + [b_fn])
+                        return f"OE_MITM_D{depth + 1}({full_name} >> {b_name})", _composed_mitm, None
                 cmap = _induce_color_bijection(nxt_gs, targets)
                 if cmap is not None:
                     def _composed_c(g: Grid, _fns=list(full_chain), _cm=dict(cmap)) -> Grid:
