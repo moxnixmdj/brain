@@ -822,6 +822,16 @@ class UnifiedComputedBasisClosedLoop:
             "hle_total_solver": ("canonical.runtime.hle_native_total_solver_v3", "solve"),
             "software_patch_cegis": ("canonical.runtime.bound_capabilities.software_patch_cegis_z3_v1", "run"),
             "composition_capsule": ("canonical.runtime.composition_state_capsule_v2", "append_macrostep"),
+            "requirement_graph": ("canonical.runtime.requirement_graph_kernel", "validate_requirement_graph"),
+            "obs_state_reducer": ("canonical.runtime.current_state_obs_reducer", "evaluate"),
+            "tool_discovery_gate": ("canonical.runtime.tool_discovery_retrieval_authority_gate_v1", "validate"),
+            "semantic_egraph_uir": ("canonical.swe_kernel.semantic_causal_engine_v1", "anti_unify_uir_pair"),
+            "angelic_cegis": ("canonical.swe_kernel.angelic_cegis_repair_v1", "repair_repo_angelic_cegis"),
+            "dimensional_world_be": ("canonical.swe_kernel.phase_be_flywheel_and_world_v1", "be_solve_dimensional_word_problem"),
+            "causal_localizer_uep": ("canonical.swe_kernel.unified_epistemic_portfolio_v1", "MultiSignalCausalLocalizer"),
+            "mealy_compiler_pcs": ("canonical.swe_kernel.petri_cow_splicing_engine_v1", "MealyStateCompiler"),
+            "trigram_impact_fsm": ("canonical.runtime.frontier_seven_moves_runtime_v1", "TrigramImpactIndex"),
+            "unified_fast_spine": ("canonical.swe_kernel.unified_fast_spine_v1", "UnifiedFastSpine"),
         }
         import importlib
 
@@ -853,14 +863,16 @@ class UnifiedComputedBasisClosedLoop:
         language: str = "",
         issue_text: str = "",
         repo_dir: Optional[str] = None,
+        scope: str = "general",
+        docs: Optional[Mapping[str, str]] = None,
     ) -> Dict[str, Any]:
         """Run unified zero-weight SWE closed loop:
         1) Traceback + ARISE statement-level intra-procedural def-use localization + SynFix 1-hop RelationGraph,
-        2) EdgeMem + MemRL + EvoLib + `instant_swe_skill_store_v1` continual skill lookup,
+        2) EdgeMem + MemRL + EvoGraph (scoped) + `instant_swe_skill_store_v1` + JIT-TrieHI doc context,
         3) Multi-strategy synthesis (`GetafixASTMiner` + `obs_swe` + `ZeroOverheadCoWZygoteRepairEngine`
            + `instant_swe_skill_store_v1` + `thread_missing_imports` + AST congruence dedup + C `gcc` repair),
         4) Isolated CoW / `CoWZygoteDifferentialVerifier` / `/usr/bin/gcc` test verification,
-        5) EdgeMem + EvoSkill + EvoLib + `nary_estitch_v1` + `instant_swe_skill_store_v1` crystallization.
+        5) EdgeMem + EvoSkill + EvoGraph (`fail->pass`) + `nary_estitch_v1` + `UIRTerm` crystallization.
         """
         import ast as _ast
         import re as _re
@@ -870,6 +882,10 @@ class UnifiedComputedBasisClosedLoop:
 
         t0 = time.perf_counter()
         self._ensure_memory()
+        swe_scope = str(scope or "general").strip() or "general"
+        if docs:
+            for dk, dtxt in docs.items():
+                self._kb.index_document_tree(str(dk), str(dtxt), directory_uri=f"viking://repo/{swe_scope}/{dk}")
 
         # Normalize tests (accept string/sequence; synthesize regression tests from NL issue prose if missing)
         norm_tests: List[str] = []
@@ -1117,10 +1133,11 @@ class UnifiedComputedBasisClosedLoop:
         if not loc_lines:
             loc_lines = list(range(1, min(len(source.splitlines()) + 1, 60)))
 
-        # 2. Retrieve relevant prior skills from EdgeMemHypergraph + MemRL
+        # 2. Retrieve relevant prior skills from EdgeMemHypergraph + MemRL + EvoGraph (scope-constrained)
         q_str = " ".join(ln.strip()[:32] for ln in source.splitlines()[:4] if ln.strip()) or "swe_repair"
         prior_res = self._edgemem.retrieve(q_str, top_k=3, domain="swe", memrl=self._memrl)
         prior_hits = list(prior_res.get("results") or prior_res.get("hits") or ())
+        scoped_evograph_hits = self._evolib.retrieve_scoped_skills(domain="swe", scope=swe_scope, top_k=4)
 
         # 3. Candidate synthesis across unified organs with AST congruence deduplication
         cands: List[Tuple[str, str, float]] = []
@@ -1262,18 +1279,24 @@ class UnifiedComputedBasisClosedLoop:
                         return local_env[nd.id]
                     return _ast.literal_eval(nd)
                 for _st in _ast.walk(_tt):
-                    if isinstance(_st, _ast.Assert) and isinstance(_st.test, _ast.Compare):
-                        if len(_st.test.ops) == 1 and isinstance(_st.test.ops[0], _ast.Eq) and len(_st.test.comparators) == 1:
-                            lhs, rhs = _st.test.left, _st.test.comparators[0]
-                            if isinstance(lhs, _ast.Call) and isinstance(lhs.func, _ast.Name):
-                                fn_nm = lhs.func.id
-                                try:
-                                    args_v = tuple(_eval_node(a) for a in lhs.args)
-                                    kw_v = {k.arg: _eval_node(k.value) for k in lhs.keywords if k.arg}
-                                    exp_v = _eval_node(rhs)
-                                    by_fn.setdefault(fn_nm, []).append((args_v, kw_v, exp_v))
-                                except Exception:
-                                    pass
+                    if isinstance(_st, _ast.Assert):
+                        cmps: List[_ast.Compare] = []
+                        if isinstance(_st.test, _ast.Compare):
+                            cmps.append(_st.test)
+                        elif isinstance(_st.test, _ast.BoolOp) and isinstance(_st.test.op, _ast.And):
+                            cmps.extend(v for v in _st.test.values if isinstance(v, _ast.Compare))
+                        for _cmp in cmps:
+                            if len(_cmp.ops) == 1 and isinstance(_cmp.ops[0], _ast.Eq) and len(_cmp.comparators) == 1:
+                                lhs, rhs = _cmp.left, _cmp.comparators[0]
+                                if isinstance(lhs, _ast.Call) and isinstance(lhs.func, _ast.Name):
+                                    fn_nm = lhs.func.id
+                                    try:
+                                        args_v = tuple(_eval_node(a) for a in lhs.args)
+                                        kw_v = {k.arg: _eval_node(k.value) for k in lhs.keywords if k.arg}
+                                        exp_v = _eval_node(rhs)
+                                        by_fn.setdefault(fn_nm, []).append((args_v, kw_v, exp_v))
+                                    except Exception:
+                                        pass
             return by_fn
 
         def _synthesize_for_module(mod_src: str, tests_for_io: Sequence[str], *, mod_lines: Optional[List[int]] = None) -> List[Tuple[str, str, float]]:
@@ -1847,10 +1870,13 @@ class UnifiedComputedBasisClosedLoop:
         except Exception:
             pass
 
+        # vibes-style CEGIS negative-constraint accumulation + oscillation guard (Phi_{k+1} = Phi_k & ~c_k)
+        _cegis_neg_bank: set[str] = getattr(self, "_cegis_negative_asts", set())
+        self._cegis_negative_asts = _cegis_neg_bank
         for idx_c, (cand_src, desc, sc) in enumerate(cands[:max_candidates], 1):
             _fail_key = hashlib.blake2b(cand_src.encode("utf-8"), digest_size=8).hexdigest()
             _fail_bank = getattr(self, "_skillrl_failures", None)
-            if _fail_bank is not None and _fail_key in _fail_bank:
+            if (_fail_bank is not None and _fail_key in _fail_bank) or _fail_key in _cegis_neg_bank:
                 continue
             if _passes(cand_src):
                 if getattr(self, "_wave48", None) is not None:
@@ -1874,14 +1900,23 @@ class UnifiedComputedBasisClosedLoop:
                     plan_steps=[desc],
                     verified=True,
                 )
-                evolib_rec = self._evolib.record_verified_episode(
+                evolib_rec = self._evolib.register_skill_version(
                     domain="swe",
                     skill_id=skill_id,
-                    template_code=desc,
-                    success=True,
+                    template_code=cand_src,
+                    scope=swe_scope,
+                    verified_fail_to_pass=True,
                     insight=f"repair={desc} lines={loc_lines[:4]}",
                     cost_saved=1.0,
                 )
+                try:
+                    from canonical.swe_kernel.semantic_causal_engine_v1 import anti_unify_uir_pair, lower_to_uir
+
+                    u_before, u_after = lower_to_uir(source, language="python"), lower_to_uir(cand_src, language="python")
+                    if u_before is not None and u_after is not None:
+                        anti_unify_uir_pair(u_before, u_after)
+                except Exception:
+                    pass
                 nary_term_saved = False
                 try:
                     from canonical.runtime.nary_estitch_v1 import NaryDag, python_ast_to_nary_term
@@ -1933,6 +1968,8 @@ class UnifiedComputedBasisClosedLoop:
                     self._skillrl_failures: set[str] = set()
                 if len(self._skillrl_failures) < 4096:
                     self._skillrl_failures.add(_fail_key)
+                if len(_cegis_neg_bank) < 4096:
+                    _cegis_neg_bank.add(_fail_key)
 
         # 4b. Multi-file cross-module & simultaneous multi-hunk relational zipper over `repo_files`
         def _count_passed(src_code: str, cur_repo_files: Optional[Mapping[str, str]] = None) -> int:
@@ -1986,14 +2023,29 @@ class UnifiedComputedBasisClosedLoop:
             best_repo_score = base_score
             changed_files: List[str] = []
 
+            # CodeFuse R4 Rewriter -> Retriever -> Reranker subgraph expansion + WLGraphLocalizer + BM25
             ordered_repo_items = list(repo_files.items())
             if issue_text or traceback_text:
+                _r4_query = f"{issue_text} {traceback_text}".strip()
+                try:
+                    self._kb.index_ast_graph({str(k): str(v) for k, v in ordered_repo_items})
+                    _q_syms = set(_re.findall(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\b", _r4_query))
+                    _r4_extra: List[str] = []
+                    for gf in self._kb.facts:
+                        if gf and gf[0] == "graph_edge" and len(gf) >= 4:
+                            if any(s in gf[1] or s == gf[3] for s in _q_syms):
+                                _r4_extra.append(gf[1].split(":", 1)[0])
+                                _r4_extra.append(gf[3])
+                    if _r4_extra:
+                        _r4_query = _r4_query + " " + " ".join(sorted(set(_r4_extra))[:16])
+                except Exception:
+                    pass
                 try:
                     from canonical.runtime.babble_popper_kernel_v1 import WLGraphLocalizer
 
                     wl_ranked = WLGraphLocalizer.rank_suspects(
                         {str(k): str(v) for k, v in ordered_repo_items},
-                        issue_text=issue_text,
+                        issue_text=_r4_query,
                         traceback_text=traceback_text,
                         top_k=len(ordered_repo_items),
                     )
@@ -2005,9 +2057,9 @@ class UnifiedComputedBasisClosedLoop:
                     try:
                         from canonical.swe_kernel.bm25_code_localizer_v1 import bm25_rank_documents
 
-                        ranked_rf = bm25_rank_documents(issue_text, [(str(k), str(v)) for k, v in ordered_repo_items], top_k=len(ordered_repo_items))
+                        ranked_rf = bm25_rank_documents(_r4_query, [(str(k), str(v)) for k, v in ordered_repo_items], top_k=len(ordered_repo_items))
                         rank_pos = {rk: idx_r for idx_r, (_, rk) in enumerate(ranked_rf)}
-                        ordered_repo_items.sort(key=lambda kv: rank_pos.get(str(kv[0]), len(ordered_repo_items)))
+                        ordered_repo_items.sort(key=lambda kv: wl_pos.get(str(kv[0]), len(ordered_repo_items)) + rank_pos.get(str(kv[0]), len(ordered_repo_items)))
                     except Exception:
                         pass
 
@@ -2199,7 +2251,48 @@ class UnifiedComputedBasisClosedLoop:
                                 "patched_repo_files": patched_rf_dw,
                                 "repair_mode": f"diff_witness:{dw_desc}",
                                 "candidates_evaluated": eval_count + dw_checked,
-                                "prior_skill_hits": len(prior_hits),
+                                "prior_skill_hits": len(prior_hits) + len(scoped_evograph_hits),
+                                "def_use_lines": def_use_lines,
+                                "relation_neighbors": relation_neighbors,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                "weights": 0,
+                            }
+            except Exception:
+                pass
+
+            # Fallback 3: `angelic_cegis_repair_v1` in-RAM repo repair
+            try:
+                from canonical.swe_kernel.angelic_cegis_repair_v1 import repair_repo_angelic_cegis
+
+                with _tf.TemporaryDirectory() as _td_ac:
+                    rp_ac = _pl.Path(_td_ac)
+                    for rf, rbody in repo_files.items():
+                        fp_ac = rp_ac / rf
+                        fp_ac.parent.mkdir(parents=True, exist_ok=True)
+                        fp_ac.write_text(str(rbody), encoding="utf-8")
+                    if source.strip():
+                        (rp_ac / "__target__.py").write_text(source, encoding="utf-8")
+                    t_lines_ac = (["from __target__ import *\n"] if source.strip() else []) + [str(tc) for tc in test_cases]
+                    (rp_ac / "test_unified.py").write_text(
+                        "def test_unified():\n" + "\n".join(f"    {ln}" for ln in "\n".join(t_lines_ac).splitlines()) + "\n",
+                        encoding="utf-8",
+                    )
+                    ac_res = repair_repo_angelic_cegis(rp_ac, "test_unified.py", timeout_s=4)
+                    if ac_res.get("repaired"):
+                        patched_rf_ac = dict(repo_files)
+                        for rf_k in patched_rf_ac:
+                            p_disk = rp_ac / rf_k
+                            if p_disk.exists():
+                                patched_rf_ac[rf_k] = p_disk.read_text(encoding="utf-8")
+                        cand_ac = (rp_ac / "__target__.py").read_text(encoding="utf-8") if (rp_ac / "__target__.py").exists() else source
+                        if _passes(cand_ac, patched_rf_ac):
+                            return {
+                                "status": "REPAIRED",
+                                "patched_source": cand_ac,
+                                "patched_repo_files": patched_rf_ac,
+                                "repair_mode": f"angelic_cegis_v1:{ac_res.get('strategy', 'angelic')}",
+                                "candidates_evaluated": eval_count + 1,
+                                "prior_skill_hits": len(prior_hits) + len(scoped_evograph_hits),
                                 "def_use_lines": def_use_lines,
                                 "relation_neighbors": relation_neighbors,
                                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
@@ -2272,6 +2365,8 @@ class UnifiedComputedBasisClosedLoop:
                 language=str(payload.get("language") or ""),
                 issue_text=str(payload.get("issue") or payload.get("problem_statement") or ""),
                 repo_dir=payload.get("repo_dir"),
+                scope=str(payload.get("repo") or payload.get("scope") or "general"),
+                docs=payload.get("docs") or payload.get("documents"),
             )
         if dom in ("arc", "grid"):
             from canonical.swe_kernel.arc_fairly_symbolic_v1 import solve_arc_task_c99
@@ -2378,11 +2473,13 @@ class UnifiedComputedBasisClosedLoop:
             next_probe = None
             if payload.get("grid") is not None:
                 next_probe = emu.suggest_active_probe(payload["grid"], cand_acts)
+            dyn_ratio = round(len(emu.action_deltas) / max(1, len(list(cand_acts))), 3)
             return {
                 "world_id": wid,
                 "observations": obs_reports,
                 "avatar_color": emu.avatar_color,
                 "action_deltas": dict(emu.action_deltas),
+                "dynamics_discovered_ratio": dyn_ratio,
                 "pushable_colors": sorted(emu.pushable_colors),
                 "solid_colors": sorted(emu.solid_colors),
                 "contradictions": emu.contradictions,
@@ -2574,12 +2671,21 @@ class UnifiedComputedBasisClosedLoop:
                         res_m = {**res_m, "science_route": sci_route}
                 except Exception:
                     pass
+                try:
+                    from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_solve_dimensional_word_problem
+
+                    dim_ans = be_solve_dimensional_word_problem(q_text)
+                    if dim_ans is not None:
+                        return {"solved": True, "kind": "be_dimensional_word_problem", "value": dim_ans, "weights": 0}
+                except Exception:
+                    pass
             return res_m
         if dom in ("knowledge", "datalog", "semantic", "hle"):
             self._ensure_memory()
             self._seed_open_science_kb()
+            doc_uris = payload.get("document_uris") or {}
             for doc_id, text in (payload.get("documents") or {}).items():
-                self._kb.index_document_tree(str(doc_id), str(text))
+                self._kb.index_document_tree(str(doc_id), str(text), directory_uri=doc_uris.get(doc_id))
             ast_kg_stats = None
             if payload.get("repo_files"):
                 ast_kg_stats = self._kb.index_ast_graph(payload["repo_files"])
@@ -2623,16 +2729,22 @@ class UnifiedComputedBasisClosedLoop:
                     except Exception:
                         pass
             added = self._kb.saturate()
-            sections = self._kb.retrieve_viking_l0_l1_l2(str(raw_q), top_k=int(payload.get("top_k", 4))) if isinstance(raw_q, str) and raw_q else []
+            _scope_pfx = payload.get("scope_prefix")
+            sections = self._kb.retrieve_viking_l0_l1_l2(str(raw_q), top_k=int(payload.get("top_k", 4)), scope_prefix=_scope_pfx) if isinstance(raw_q, str) and raw_q else []
             if isinstance(raw_q, str) and raw_q:
                 ppr_hits = self._kb.retrieve_hipporag_ppr(str(raw_q), top_k=int(payload.get("top_k", 4)))
                 mr_hits = self._kb.retrieve_minirag(str(raw_q), top_k=int(payload.get("top_k", 4)))
                 seen_sec = {(s.get("doc_id"), s.get("section_path")) for s in sections}
                 for mh in ppr_hits + mr_hits:
+                    _did = str(mh.get("doc_id") or "")
+                    if _scope_pfx:
+                        _uri = self._kb.doc_uris.get(_did, f"viking://resources/{_did}")
+                        if not (_uri.startswith(str(_scope_pfx)) or _did.startswith(str(_scope_pfx))):
+                            continue
                     if (mh.get("doc_id"), mh.get("section_path")) not in seen_sec:
                         sections.append(mh)
                         seen_sec.add((mh.get("doc_id"), mh.get("section_path")))
-            if not sections and isinstance(raw_q, str) and raw_q:
+            if not sections and isinstance(raw_q, str) and raw_q and not _scope_pfx:
                 sections = self._kb.retrieve_sections(str(raw_q), top_k=int(payload.get("top_k", 4)))
             q_rel = payload.get("query_rel")
             q_pat = tuple(payload.get("query_pattern") or ())

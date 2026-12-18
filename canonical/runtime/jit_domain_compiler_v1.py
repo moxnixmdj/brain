@@ -1173,6 +1173,8 @@ class DatalogProvenanceKB:
         self.pages: Dict[str, List[Tuple[str, str]]] = {}  # doc_id -> [(section_path, text)]
         self.viking_l0: Dict[str, str] = {}  # doc_id -> <=256 char abstract
         self.viking_l1: Dict[str, str] = {}  # doc_id -> <=4000 char structured overview
+        self.doc_uris: Dict[str, str] = {}  # doc_id -> viking:// directory URI (TrieHI)
+        self._retrieval_traces: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}  # VikingRAG trace cache
         self.universal_bans: List[Tuple[str, str, str, str]] = []  # (g_rel, g_val, t_rel, t_val_or_star)
         self.retracted_facts: List[Tuple[str, ...]] = []
         self._chunk_entities: Dict[Tuple[str, int], set[str]] = {}
@@ -1258,8 +1260,11 @@ class DatalogProvenanceKB:
     def add_rule(self, head: Tuple[str, ...], body: Sequence[Tuple[str, ...]]) -> None:
         self.rules.append((tuple(head), [tuple(b) for b in body]))
 
-    def index_document_tree(self, doc_id: str, markdown_or_text: str) -> int:
-        """Structural PageIndex (zero embeddings): splits into hierarchical headings/sections."""
+    def index_document_tree(self, doc_id: str, markdown_or_text: str, *, directory_uri: Optional[str] = None) -> int:
+        """Structural PageIndex + OpenViking TrieHI URI mapping (zero embeddings)."""
+        uri = str(directory_uri or f"viking://resources/{doc_id}")
+        self.doc_uris[str(doc_id)] = uri
+        self._retrieval_traces.clear()  # invalidate trace cache on KB update
         sections: List[Tuple[str, str]] = []
         cur_path = ["root"]
         buf: List[str] = []
@@ -1385,13 +1390,22 @@ class DatalogProvenanceKB:
             })
         return out
 
-    def retrieve_viking_l0_l1_l2(self, query: str, *, top_k: int = 4) -> List[Dict[str, Any]]:
-        """Hierarchical L0 -> L1 -> L2 OpenViking-style zero-vector retrieval."""
+    def retrieve_viking_l0_l1_l2(self, query: str, *, top_k: int = 4, scope_prefix: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Hierarchical L0 -> L1 -> L2 + TrieHI directory scoping + VikingRAG retrieval-trace reuse."""
         q_toks = {t for t in re.findall(r"[A-Za-z0-9_]+", query.lower()) if len(t) >= 2}
         if not q_toks:
             return []
+        scope = str(scope_prefix or "")
+        trace_key = (" ".join(sorted(q_toks)), scope)
+        cached_trace = self._retrieval_traces.get(trace_key)
+        if cached_trace is not None:
+            return [dict(row, trace_reused=True) for row in cached_trace[:top_k]]
         doc_scores: List[Tuple[float, str]] = []
         for doc_id in self.pages:
+            if scope:
+                uri = self.doc_uris.get(doc_id, f"viking://resources/{doc_id}")
+                if not (uri.startswith(scope) or doc_id.startswith(scope)):
+                    continue
             l0_toks = set(re.findall(r"[A-Za-z0-9_]+", self.viking_l0.get(doc_id, "").lower()))
             l1_toks = set(re.findall(r"[A-Za-z0-9_]+", self.viking_l1.get(doc_id, "").lower()))
             sc = 2.0 * len(q_toks & l0_toks) + 1.2 * len(q_toks & l1_toks)
@@ -1406,13 +1420,17 @@ class DatalogProvenanceKB:
                 if s_sc > 0:
                     hits.append({
                         "doc_id": doc_id,
+                        "directory_uri": self.doc_uris.get(doc_id, f"viking://resources/{doc_id}"),
                         "section_path": sp,
                         "l0_abstract": self.viking_l0.get(doc_id, ""),
                         "score": round(0.5 * d_sc + s_sc, 4),
                         "snippet": body[:320],
                     })
         hits.sort(key=lambda r: -r["score"])
-        return hits[:top_k]
+        res = hits[:top_k]
+        if res and len(self._retrieval_traces) < 1024:
+            self._retrieval_traces[trace_key] = [dict(r) for r in res]
+        return res
 
     def index_ast_graph(self, files: Mapping[str, str]) -> Dict[str, Any]:
         """Graphify-style deterministic Python AST -> Datalog Knowledge Graph with EXTRACTED/INFERRED provenance."""
@@ -2071,6 +2089,8 @@ class EvoLibConsolidator:
         self.skills: Dict[str, Dict[str, Any]] = {}
         self.insights: Dict[str, Dict[str, Any]] = {}
         self.domain_episodes: Dict[str, int] = {}
+        self.ehg_edges: List[Dict[str, Any]] = []
+        self.quarantined_skills: Dict[str, Dict[str, Any]] = {}
 
     @staticmethod
     def anti_unify_ast_pair(src_a: str, src_b: str) -> Optional[str]:
@@ -2144,12 +2164,71 @@ class EvoLibConsolidator:
             irec["ig"] = round(irec["ig"] + (0.5 if success else -0.2), 4)
         return {"skill_id": skill_id, "ig": rec["ig"], "future_ig": rec["future_ig"], "total_skills": len(self.skills), "weights": 0}
 
-    def top_skills(self, domain: Optional[str] = None, *, top_k: int = 5) -> List[Dict[str, Any]]:
+    def top_skills(self, domain: Optional[str] = None, *, top_k: int = 5, scope: Optional[str] = None) -> List[Dict[str, Any]]:
         rows = [
             {"skill_id": sid, **r, "utility": round(r["ig"] + r["future_ig"], 4)}
             for sid, r in self.skills.items()
-            if domain is None or r["domain"] == domain
+            if (domain is None or r["domain"] == domain)
+            and (scope is None or r.get("scope", "general") in ("general", scope))
         ]
         rows.sort(key=lambda r: -r["utility"])
         return rows[:top_k]
+
+    def register_skill_version(
+        self,
+        *,
+        domain: str,
+        skill_id: str,
+        template_code: str,
+        scope: str = "general",
+        verified_fail_to_pass: bool = False,
+        parent_id: Optional[str] = None,
+        edge_kind: str = "create",
+        insight: str = "",
+        cost_saved: float = 1.0,
+    ) -> Dict[str, Any]:
+        """EvoGraph (arXiv:2612.28888) EHG + S-Code fail->pass quarantine & scope isolation."""
+        import hashlib as _hl_eg
+
+        sig = _hl_eg.blake2b(template_code.encode("utf-8", errors="ignore"), digest_size=8).hexdigest()
+        if not verified_fail_to_pass:
+            self.quarantined_skills[skill_id] = {
+                "domain": domain,
+                "scope": scope,
+                "template": template_code,
+                "ast_sig": sig,
+                "verified": False,
+            }
+            return {"skill_id": skill_id, "action": "quarantined", "scope": scope, "verified": False, "weights": 0}
+        existing = self.skills.get(skill_id)
+        if existing is not None and existing.get("ast_sig") == sig and existing.get("scope") == scope:
+            return {"skill_id": skill_id, "action": "skip", "version": existing.get("version", 1), "scope": scope, "verified": True, "weights": 0}
+        ver = int(existing.get("version", 0)) + 1 if existing is not None else 1
+        eff_edge = "revision" if existing is not None and edge_kind == "create" else edge_kind
+        res = self.record_verified_episode(
+            domain=domain,
+            skill_id=skill_id,
+            template_code=template_code,
+            success=True,
+            insight=insight,
+            cost_saved=cost_saved,
+        )
+        self.skills[skill_id]["scope"] = str(scope or "general")
+        self.skills[skill_id]["version"] = ver
+        self.skills[skill_id]["ast_sig"] = sig
+        self.skills[skill_id]["verified"] = True
+        self.ehg_edges.append({
+            "src": parent_id or (f"{skill_id}@v{ver - 1}" if ver > 1 else None),
+            "dst": f"{skill_id}@v{ver}",
+            "edge_kind": eff_edge,
+            "scope": str(scope or "general"),
+        })
+        return {**res, "action": "update" if ver > 1 else "create", "version": ver, "scope": str(scope or "general"), "verified": True}
+
+    def retrieve_scoped_skills(self, *, domain: Optional[str] = None, scope: str = "general", top_k: int = 5) -> List[Dict[str, Any]]:
+        """Retrieve only verified skills matching `general` or the exact `scope` (prevents cross-repo contamination)."""
+        return [
+            r for r in self.top_skills(domain=domain, top_k=top_k * 2, scope=scope)
+            if r.get("verified", True)
+        ][:top_k]
 

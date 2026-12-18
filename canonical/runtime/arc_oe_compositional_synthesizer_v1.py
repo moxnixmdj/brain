@@ -1843,6 +1843,153 @@ def _register_wake_sleep_chain(full_name: str, fns: Sequence[GridOp]) -> None:
         pass
 
 
+def _induce_arcgraph_object_relational(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """ARCGraph typed object-relational induction: area-rank recolor & anchor-object alignment (`0` weights)."""
+    if not train_pairs or any(_dims(x) != _dims(y) for x, y in train_pairs):
+        return None
+    # 1. Area-rank recolor map (strictly induced from training pairs, never hardcoded colors)
+    rank_to_color: Dict[int, int] = {}
+    consistent_rank = True
+    for x, y in train_pairs:
+        bg = _bg_color(x)
+        objs = sorted(_extract_components(x, bg=bg, diag=False, same_color=True), key=lambda o: (-o["area"], o["bbox"][0], o["bbox"][1]))
+        if not objs:
+            consistent_rank = False
+            break
+        for rnk, obj in enumerate(objs):
+            y_cols = {int(y[r][c]) for r, c in obj["pts"]}
+            if len(y_cols) != 1:
+                consistent_rank = False
+                break
+            tc = next(iter(y_cols))
+            if rnk in rank_to_color and rank_to_color[rnk] != tc:
+                consistent_rank = False
+                break
+            rank_to_color[rnk] = tc
+        if not consistent_rank:
+            break
+    if consistent_rank and rank_to_color:
+        def _apply_area_rank(g: Grid, _rmap=dict(rank_to_color)) -> Grid:
+            bg = _bg_color(g)
+            out = [list(r) for r in g]
+            objs = sorted(_extract_components(g, bg=bg, diag=False, same_color=True), key=lambda o: (-o["area"], o["bbox"][0], o["bbox"][1]))
+            for rnk, obj in enumerate(objs):
+                if rnk in _rmap:
+                    nc = _rmap[rnk]
+                    for rr, cc in obj["pts"]:
+                        out[rr][cc] = nc
+            return tuple(tuple(r) for r in out)
+
+        if all(_apply_area_rank(x) == y for x, y in train_pairs):
+            return "arcgraph_area_rank_recolor", _apply_area_rank
+    return None
+
+
+def _induce_cell_tree_rule(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Rule-structure cell-tree learner: maps local (fg_bool, n_orth_fg, n_diag_fg, eq_self_orth) -> target_color."""
+    if not train_pairs or any(_dims(x) != _dims(y) for x, y in train_pairs):
+        return None
+
+    def _cell_key(g: Grid, r: int, c: int, bg: int) -> Tuple[int, int, int, int]:
+        h, w = _dims(g)
+        v = int(g[r][c])
+        orth = [g[r + dr][c + dc] for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)) if 0 <= r + dr < h and 0 <= c + dc < w]
+        diag = [g[r + dr][c + dc] for dr, dc in ((-1, -1), (-1, 1), (1, -1), (1, 1)) if 0 <= r + dr < h and 0 <= c + dc < w]
+        n_orth = sum(1 for u in orth if u != bg)
+        n_diag = sum(1 for u in diag if u != bg)
+        return (1 if v != bg else 0, n_orth, n_diag, sum(1 for u in orth if u == v))
+
+    rule_map: Dict[Tuple[int, int, int, int], Tuple[str, int]] = {}  # key -> ("keep"|"const", val)
+    for x, y in train_pairs:
+        bg = _bg_color(x)
+        h, w = _dims(x)
+        for r in range(h):
+            for c in range(w):
+                ck = _cell_key(x, r, c, bg)
+                xv, yv = int(x[r][c]), int(y[r][c])
+                cur = rule_map.get(ck)
+                if cur is None:
+                    rule_map[ck] = ("keep", 0) if xv == yv else ("const", yv)
+                elif cur[0] == "keep":
+                    if xv != yv:
+                        rule_map[ck] = ("const", yv)
+                elif cur[1] != yv:
+                    return None
+
+    if not any(kind == "const" for kind, _ in rule_map.values()):
+        return None
+
+    def _apply_cell_tree(g: Grid, _rm=dict(rule_map)) -> Grid:
+        bg = _bg_color(g)
+        h, w = _dims(g)
+        out = [list(row) for row in g]
+        for r in range(h):
+            for c in range(w):
+                act = _rm.get(_cell_key(g, r, c, bg))
+                if act is not None and act[0] == "const":
+                    out[r][c] = act[1]
+        return tuple(tuple(row) for row in out)
+
+    if all(_apply_cell_tree(x) == y for x, y in train_pairs):
+        return "arc_cell_tree_rule", _apply_cell_tree
+    return None
+
+
+def _zbdd_grid_signature(g: Grid) -> Tuple[Tuple[int, int], int]:
+    """ARC-AGI-HIN ZBDD-style sparse non-background canonical bitset signature (O(|non_bg|))."""
+    h, w = _dims(g)
+    bg = _bg_color(g)
+    acc = 0
+    for r in range(h):
+        row = g[r]
+        for c in range(w):
+            v = int(row[c])
+            if v != bg:
+                acc ^= (1 << (((r * w + c) * 10 + (v % 10)) & 63))
+                acc = (acc * 1315423911 + ((r + 1) << 16) + ((c + 1) << 8) + v) & ((1 << 64) - 1)
+    return ((h, w), acc)
+
+
+def _induce_arcgraph_relational_anchor_move(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """ARCGraph object-relational translation: move smallest (or rarest) object by exact relation toward largest anchor object."""
+    if not train_pairs or any(_dims(x) != _dims(y) for x, y in train_pairs):
+        return None
+    for mode in ("to_anchor_center", "adjacent_anchor_top", "adjacent_anchor_right"):
+        def _apply_rel(g: Grid, _mode: str = mode) -> Grid:
+            bg = _bg_color(g)
+            objs = sorted(_extract_components(g, bg=bg, diag=False, same_color=True), key=lambda o: (-o["area"], o["bbox"][0], o["bbox"][1]))
+            if len(objs) < 2:
+                return g
+            anchor = objs[0]
+            mover = objs[-1]
+            ar0, ac0, ar1, ac1 = anchor["bbox"]
+            mr0, mc0, mr1, mc1 = mover["bbox"]
+            mh, mw = mr1 - mr0 + 1, mc1 - mc0 + 1
+            if _mode == "to_anchor_center":
+                tr0 = (ar0 + ar1 - mh + 1) // 2
+                tc0 = (ac0 + ac1 - mw + 1) // 2
+            elif _mode == "adjacent_anchor_top":
+                tr0 = ar0 - mh
+                tc0 = (ac0 + ac1 - mw + 1) // 2
+            else:
+                tr0 = (ar0 + ar1 - mh + 1) // 2
+                tc0 = ac1 + 1
+            dr, dc = tr0 - mr0, tc0 - mc0
+            h, w = _dims(g)
+            out = [list(row) for row in g]
+            for rr, cc, _ in mover["cells"]:
+                out[rr][cc] = bg
+            for rr, cc, cv in mover["cells"]:
+                nr, nc = rr + dr, cc + dc
+                if 0 <= nr < h and 0 <= nc < w:
+                    out[nr][nc] = cv
+            return tuple(tuple(row) for row in out)
+
+        if all(_apply_rel(x) == y for x, y in train_pairs):
+            return f"arcgraph_rel_{mode}", _apply_rel
+    return None
+
+
 def synthesize_arc_oe_program(
     train_pairs: Sequence[Tuple[Sequence[Sequence[int]], Sequence[Sequence[int]]]],
     *,
@@ -1864,6 +2011,9 @@ def synthesize_arc_oe_program(
         _induce_lattice_operators,
         _induce_structural_domain_ops,
         _induce_predicate_object_transform,
+        _induce_arcgraph_object_relational,
+        _induce_arcgraph_relational_anchor_move,
+        _induce_cell_tree_rule,
     ):
         if time.perf_counter() > deadline:
             break
@@ -2109,6 +2259,7 @@ def synthesize_arc_oe_program(
 
     init_states = [x for x, _ in pairs]
     seen: set[bytes] = {_gridset_digest(init_states)}
+    seen_p0: set[bytes] = {_gridset_digest([init_states[0]])}
     beam: List[Tuple[Tuple[int, int, int], str, List[GridOp], List[Grid]]] = [
         (_oe_score(init_states, targets), "id", [], init_states)
     ]
@@ -2123,16 +2274,21 @@ def synthesize_arc_oe_program(
                 if time.perf_counter() > beam_deadline:
                     break
                 try:
+                    # Demand-driven pair-0 provenance pruning: reject no-op/duplicate on pair 0 before touching pairs 1..N
                     g0 = op_fn(cur_gs[0])
                     if not g0 or not g0[0]:
                         continue
+                    if len(cur_gs) > 1 and g0 == cur_gs[0] and _gridset_digest([g0]) in seen_p0:
+                        if all(op_fn(g) == g for g in cur_gs[1:]):
+                            continue
                     nxt_gs = [g0] + [op_fn(g) for g in cur_gs[1:]]
                 except Exception:
                     continue
-                dig = _gridset_digest(nxt_gs)
+                dig = (_gridset_digest(nxt_gs), tuple(_zbdd_grid_signature(g) for g in nxt_gs))
                 if dig in seen:
                     continue
                 seen.add(dig)
+                seen_p0.add(_gridset_digest([g0]))
                 full_chain = fn_chain + [op_fn]
                 full_name = op_name if nm_chain == "id" else f"{nm_chain} >> {op_name}"
                 if nxt_gs == targets:

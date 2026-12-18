@@ -671,6 +671,7 @@ class HybridComputerUseController:
         self._prev_obs: Optional[Mapping[str, Any]] = None
         self._last_action: Optional[Dict[str, Any]] = None
         self._suppressed_ui_actions: set[str] = set()
+        self._snapshot_seq: int = 0
         try:
             from canonical.runtime.futamura_leapfrog_kernel_v1 import HybridComputerUsePetriSupervisor
 
@@ -790,6 +791,9 @@ class HybridComputerUseController:
             a11y_xml = ""
         expected_digest = str(obs.get("expected_a11y_digest") or "")
         cur_digest = self._a11y_digest(a11y_xml)
+        self._snapshot_seq += 1
+        snapshot_id = f"s{self._snapshot_seq:08x}:{cur_digest[:8]}"
+        expected_snap = str(obs.get("expected_snapshot_id") or "")
         ui_jepa: Dict[str, Any] = {"noop_stagnation": False, "suppressed_count": len(self._suppressed_ui_actions), "weights": 0}
         try:
             from canonical.runtime.symbolic_hjepa_v1 import score_ui_transition_jepa
@@ -804,13 +808,26 @@ class HybridComputerUseController:
                 self._last_action = dict(acts[0])
             self._prev_obs = dict(obs)
             res.setdefault("ui_jepa", ui_jepa)
+            res.setdefault("snapshot_id", snapshot_id)
+            res.setdefault("action_ladder", ["CLI_BYPASS", "A11Y_ARIA", "VISUAL_OCR_REGION", "KEYBOARD_FALLBACK"])
             return res
 
-        # Pre-input staleness guard: if caller supplied expected_a11y_digest and UI shifted, abort batch!
-        if expected_digest and expected_digest != cur_digest:
+        # syscity contract: never double-fire an Unverifiable action; stop and reobserve
+        if str(obs.get("last_action_effect") or "").upper() == "UNVERIFIABLE":
+            return _finalize({
+                "channel": "STOP_UNVERIFIABLE",
+                "stale": False,
+                "a11y_digest": cur_digest,
+                "actions": [{"type": "WAIT"}],
+                "weights": 0,
+            })
+
+        # Pre-input staleness guard: if caller supplied expected_a11y_digest / expected_snapshot_id and UI shifted, abort batch!
+        if (expected_digest and expected_digest != cur_digest) or (expected_snap and expected_snap != snapshot_id):
             return {
                 "channel": "STALENESS_GUARD_REOBSERVE",
                 "stale": True,
+                "snapshot_id": snapshot_id,
                 "a11y_digest": cur_digest,
                 "actions": [{"type": "WAIT"}],
                 "weights": 0,
