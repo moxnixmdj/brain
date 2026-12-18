@@ -147,3 +147,11 @@ def test_arc3_reabstract_and_gui_som_and_hle_diagram() -> None:
         {"diagram": "nodeA -> nodeB\nnodeB -> nodeC", "query": "nodeA", "facts": [("edge", "nodeA", "nodeB")]},
     )
     assert hle["weights"] == 0
+
+    sym_diff_res = loop.run_unified_task("math", {"prompt": "diff x**3 + 2*x"})
+    assert sym_diff_res["solved"] is True and sym_diff_res["weights"] == 0
+
+    cli_err = loop.run_unified_task("cli", {"argv": ["python3", "-c", "import nonexistent_pkg_xyz_123"]})
+    assert cli_err["weights"] == 0 and cli_err.get("cli_diagnostic_v2") is not None
+
+

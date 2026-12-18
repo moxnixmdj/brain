@@ -965,6 +965,29 @@ class HybridComputerUseController:
                         "weights": 0,
                     }
 
+        # Channel 2b: FoveaFocus + `ground_ui_action_v2` over A11y nodes before pixel fallback
+        if a11y_xml:
+            try:
+                from canonical.runtime._zw_swe_terminal_ui import foveafocus_crop_and_rank, ground_ui_action_v2
+
+                a11y_list = parse_a11y_nodes(a11y_xml)
+                if a11y_list:
+                    cropped = foveafocus_crop_and_rank(instruction, a11y_list, max_candidates=16) or a11y_list
+                    g2 = ground_ui_action_v2(instruction, cropped)
+                    if isinstance(g2, Mapping) and g2.get("action"):
+                        act2 = dict(g2["action"])
+                        if "x" in act2 and "y" in act2:
+                            return {
+                                "channel": "FOVEAFOCUS_GROUND_V2",
+                                "stale": False,
+                                "petri_guarded": self._petri is not None,
+                                "a11y_digest": cur_digest,
+                                "actions": [act2],
+                                "weights": 0,
+                            }
+            except Exception:
+                pass
+
         # Channel 3: Pure-Canvas Visual / OCR / Sobel Icon / A11y Fallback (always used when AX tree is thin <8)
         vis = dict(self.visual_policy(obs))
         return {

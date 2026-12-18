@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "5baaeefbe4b2d1de47cc01edc0218dca19bfb27b69a7e65a78e8f4965e0ce95c"
+  "value": "d6a291220b9c0de7919c758ff47cee6cbbc84e5f41c4d94ff8ec158dfd45a858"
  },
  "engines": [
   {
@@ -41496,7 +41496,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "ZeroModelOSWorldPolicy",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "d7d23cf4b0134a5cd0abcf4e42bbb0e2684a132713f83ac9d9740598b03bd940"
+    "source_sha256": "8d34ed0487d6e2ff16d73e626c1ad76e4e18fb303f8a0c227d9f617402744ceb"
    },
    "summary": "Zero-model OSWorld 2.1 desktop policy fusing Prune4Web A11y matching, 5x7 pixel glyph OCR, pure-canvas tomography, and L2 causal GUI memory.",
    "triggers": [
@@ -41530,7 +41530,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "parse_a11y_nodes",
     "source_path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-    "source_sha256": "d7d23cf4b0134a5cd0abcf4e42bbb0e2684a132713f83ac9d9740598b03bd940"
+    "source_sha256": "8d34ed0487d6e2ff16d73e626c1ad76e4e18fb303f8a0c227d9f617402744ceb"
    },
    "summary": "Zero-model desktop GUI and accessibility-tree policy driving unfamiliar desktop applications through structured GUI nodes, reading screen elements, deciding actions, and verifying effects.",
    "triggers": [
@@ -43501,7 +43501,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "4d45eff218fa3db7f810a647eef53588746f18efcc4bc510e0d17d6fba7897a3"
+    "source_sha256": "00c456644c78fce49d6f2beb2f3f5cf0351d06f07fb80ae0c0ecfca2df208aa6"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -180404,7 +180404,7 @@
   "included_source_count": 2871,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "30f1101798d44774db93cb0d60d4f2d737befc065c6dd0e535796ecad10d8d15"
+  "source_tree_digest": "067a40e9d47af3580bd669d812f9220f2b3d761c42e27b3532b2d328e8d4417c"
  },
  "research_index": [
   {
@@ -421150,7 +421150,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/osworld_v21_zero_model_policy_v1.py",
-   "sha256": "d7d23cf4b0134a5cd0abcf4e42bbb0e2684a132713f83ac9d9740598b03bd940",
+   "sha256": "8d34ed0487d6e2ff16d73e626c1ad76e4e18fb303f8a0c227d9f617402744ceb",
    "summary": "Zero-Model OSWorld 2.1 Policy Provider for BrainOSWorldAgentV8 (0 Neural Weights, 0 VLMs).",
    "symbol_count": 6,
    "symbols": [
@@ -454172,7 +454172,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "4d45eff218fa3db7f810a647eef53588746f18efcc4bc510e0d17d6fba7897a3",
+   "sha256": "00c456644c78fce49d6f2beb2f3f5cf0351d06f07fb80ae0c0ecfca2df208aa6",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [

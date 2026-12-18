@@ -632,18 +632,51 @@ class UnifiedComputedBasisClosedLoop:
         looks_js = lang_norm in ("js", "javascript", "ts", "typescript") or (
             bool(repo_files) and any(str(rf).endswith((".js", ".ts", ".mjs", ".cjs")) for rf in (repo_files or {})) and not any(str(rf).endswith(".py") for rf in (repo_files or {}))
         )
-        if looks_js and repo_dir:
+        if looks_js and (repo_dir or repo_files):
             try:
                 from canonical.runtime.multilang_causal_swe_engine_v1 import solve_js_repository
 
-                js_res = solve_js_repository(repo_dir)
-                if js_res.get("repaired") or js_res.get("solved"):
-                    return {**js_res, "status": "REPAIRED", "language": lang_norm or "js", "weights": 0}
+                if repo_dir:
+                    js_res = solve_js_repository(repo_dir)
+                    if js_res.get("repaired") or js_res.get("solved"):
+                        return {**js_res, "status": "REPAIRED", "language": lang_norm or "js", "weights": 0}
+                elif repo_files:
+                    with _tf.TemporaryDirectory() as td_js:
+                        jp = _Path(td_js)
+                        for rf, rb in repo_files.items():
+                            fp_j = jp / rf
+                            fp_j.parent.mkdir(parents=True, exist_ok=True)
+                            fp_j.write_text(str(rb), encoding="utf-8")
+                        js_res = solve_js_repository(jp)
+                        if js_res.get("repaired") or js_res.get("solved"):
+                            patched_js = {rf: (jp / rf).read_text(encoding="utf-8") for rf in repo_files}
+                            return {**js_res, "status": "REPAIRED", "patched_repo_files": patched_js, "language": lang_norm or "js", "weights": 0}
             except Exception:
                 pass
         looks_c = lang_norm in ("c", "cpp", "c++") or (
             not lang_norm and ("return " in source and ";" in source and "def " not in source)
         )
+        if looks_c and (repo_dir or repo_files) and not source.strip():
+            try:
+                from canonical.runtime.multilang_causal_swe_engine_v1 import solve_c_repository
+
+                if repo_dir:
+                    c_res = solve_c_repository(repo_dir)
+                    if c_res.get("repaired") or c_res.get("solved"):
+                        return {**c_res, "status": "REPAIRED", "language": lang_norm or "c", "weights": 0}
+                elif repo_files:
+                    with _tf.TemporaryDirectory() as td_c:
+                        cp = _Path(td_c)
+                        for rf, rb in repo_files.items():
+                            fp_c = cp / rf
+                            fp_c.parent.mkdir(parents=True, exist_ok=True)
+                            fp_c.write_text(str(rb), encoding="utf-8")
+                        c_res = solve_c_repository(cp)
+                        if c_res.get("repaired") or c_res.get("solved"):
+                            patched_c = {rf: (cp / rf).read_text(encoding="utf-8") for rf in repo_files}
+                            return {**c_res, "status": "REPAIRED", "patched_repo_files": patched_c, "language": lang_norm or "c", "weights": 0}
+            except Exception:
+                pass
 
         # Native C / C++ `/usr/bin/gcc` zero-weight compile-and-repair path (no Makefile required)
         if looks_c:
@@ -1262,6 +1295,32 @@ class UnifiedComputedBasisClosedLoop:
                                 f"{ind}    return -1\n"
                             )
                             _add_local("".join(_mlines_nl[: _fn.lineno - 1] + [dijk_body] + _mlines_nl[end_ln:]), f"graph_algo:dijkstra:{_fn.name}", 3.72)
+
+                        # C5b: General Observational Program Synthesizer (`swe_observational_program_synthesizer_v1`)
+                        if len(pnames) <= 3 and all(isinstance(av, tuple) and len(av) == len(pnames) for av, _, _ in ex_list):
+                            try:
+                                from canonical.runtime.swe_observational_program_synthesizer_v1 import synthesize_python_function_body
+
+                                sops_body = synthesize_python_function_body(
+                                    pnames,
+                                    [(av, ev) for av, _, ev in ex_list],
+                                    max_weight=4,
+                                )
+                                if sops_body:
+                                    sig_line = _mlines_nl[_fn.lineno - 1]
+                                    ind = sig_line[: len(sig_line) - len(sig_line.lstrip())]
+                                    end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
+                                    indented_sops = "".join(
+                                        f"{ind}    {ln}\n" if ln.strip() else "\n"
+                                        for ln in str(sops_body).splitlines()
+                                    )
+                                    _add_local(
+                                        "".join(_mlines_nl[: _fn.lineno - 1] + [sig_line + indented_sops] + _mlines_nl[end_ln:]),
+                                        f"sops_oe:{_fn.name}",
+                                        3.68,
+                                    )
+                            except Exception:
+                                pass
                 except Exception:
                     pass
 
@@ -1786,6 +1845,49 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
+            # Fallback 2: `differential_witness_inversion_v1` in-RAM differential witness repair
+            try:
+                from canonical.swe_kernel.differential_witness_inversion_v1 import (
+                    synthesize_live_differential_witness_repairs_in_ram,
+                )
+
+                with _tf.TemporaryDirectory() as _td_dw:
+                    rp_dw = _pl.Path(_td_dw)
+                    for rf, rbody in repo_files.items():
+                        fp_dw = rp_dw / rf
+                        fp_dw.parent.mkdir(parents=True, exist_ok=True)
+                        fp_dw.write_text(str(rbody), encoding="utf-8")
+                    (rp_dw / "__target__.py").write_text(source, encoding="utf-8")
+                    t_lines_dw = ["from __target__ import *\n"] + [str(tc) for tc in test_cases]
+                    (rp_dw / "test_unified.py").write_text(
+                        "def test_unified():\n" + "\n".join(f"    {ln}" for ln in "\n".join(t_lines_dw).splitlines()) + "\n",
+                        encoding="utf-8",
+                    )
+                    dw_cands, dw_checked = synthesize_live_differential_witness_repairs_in_ram(
+                        rp_dw,
+                        ["test_unified.py::test_unified"],
+                        [],
+                        timeout_sec=1.5,
+                    )
+                    for dw_files, dw_desc, _ in dw_cands[:8]:
+                        cand_dw = dw_files.get("__target__.py", source)
+                        patched_rf_dw = {rf: dw_files.get(rf, rbody) for rf, rbody in repo_files.items()}
+                        if _passes(cand_dw, patched_rf_dw):
+                            return {
+                                "status": "REPAIRED",
+                                "patched_source": cand_dw,
+                                "patched_repo_files": patched_rf_dw,
+                                "repair_mode": f"diff_witness:{dw_desc}",
+                                "candidates_evaluated": eval_count + dw_checked,
+                                "prior_skill_hits": len(prior_hits),
+                                "def_use_lines": def_use_lines,
+                                "relation_neighbors": relation_neighbors,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                "weights": 0,
+                            }
+            except Exception:
+                pass
+
         return {
             "status": "UNRESOLVED",
             "patched_source": None,
@@ -2009,8 +2111,14 @@ class UnifiedComputedBasisClosedLoop:
             if res.get("returncode", 0) != 0 and res.get("stderr"):
                 try:
                     from canonical.runtime.a_refusal_is_a_specification_v1 import read_refusal
+                    from canonical.runtime._zw_swe_terminal_ui import diagnose_cli_error_v2
 
                     res["refusal_spec"] = read_refusal(str(res.get("stderr") or ""))
+                    res["cli_diagnostic_v2"] = diagnose_cli_error_v2(
+                        str(res.get("stderr") or ""),
+                        detailed=True,
+                        returncode=res.get("returncode"),
+                    )
                 except Exception:
                     pass
             postconds = list(payload.get("postconditions") or ())
@@ -2030,7 +2138,20 @@ class UnifiedComputedBasisClosedLoop:
             self._ensure_memory()
             self._seed_open_science_kb()
             q_text = str(payload.get("prompt") or payload.get("query") or payload.get("expression") or "")
-            return ExactConstraintReasoner.solve_with_kb_formulas(q_text, self._kb)
+            res_m = ExactConstraintReasoner.solve_with_kb_formulas(q_text, self._kb)
+            if not res_m.get("solved") and q_text.strip():
+                try:
+                    from canonical.runtime._zw_symbolic_math import sym_diff, sym_parse, sym_simplify
+
+                    low_q = q_text.lower().strip()
+                    if low_q.startswith(("simplify ", "diff ", "differentiate ", "d/dx ")):
+                        expr_s = q_text.split(" ", 1)[1].strip()
+                        parsed_e = sym_parse(expr_s)
+                        out_e = sym_diff(parsed_e, "x") if low_q.startswith(("diff", "d/dx")) else sym_simplify(parsed_e)
+                        return {"solved": True, "kind": "zw_symbolic_math", "value": str(out_e), "weights": 0}
+                except Exception:
+                    pass
+            return res_m
         if dom in ("knowledge", "datalog", "semantic", "hle"):
             self._ensure_memory()
             self._seed_open_science_kb()
@@ -2067,6 +2188,17 @@ class UnifiedComputedBasisClosedLoop:
                 u_res = self._kb.apply_universal_english_update(raw_q)
                 if u_res.get("kind") != "none":
                     agm_updates.append(u_res)
+                else:
+                    try:
+                        from canonical.runtime.zero_weight_nl_cas_v1 import BroadEnglishDRSParser
+
+                        drs_res = BroadEnglishDRSParser().parse(raw_q)
+                        if isinstance(drs_res, Mapping):
+                            for rel_item in drs_res.get("relations") or drs_res.get("events") or ():
+                                if isinstance(rel_item, (list, tuple)) and len(rel_item) >= 2:
+                                    self._kb.add_fact("drs_rel", *(str(x) for x in rel_item[:3]))
+                    except Exception:
+                        pass
             added = self._kb.saturate()
             sections = self._kb.retrieve_viking_l0_l1_l2(str(raw_q), top_k=int(payload.get("top_k", 4))) if isinstance(raw_q, str) and raw_q else []
             if isinstance(raw_q, str) and raw_q:
