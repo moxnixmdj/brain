@@ -427,6 +427,8 @@ def run_engine_on_tree(
     timeout_s: float = 900.0,
     python_exe: str | None = None,
     solver: Callable[..., dict[str, Any]] | None = None,
+    proposer_fn: Callable[[dict[str, Any]], Sequence[Mapping[str, Any]]] | None = None,
+    distill_store_path: str | pathlib.Path | None = None,
     inputs_allow_web: bool = False,
 ) -> dict[str, Any]:
     """Run the un-gated engine on a downloaded copy of a repo tree.
@@ -460,8 +462,14 @@ def run_engine_on_tree(
     if store is not None:
         inputs["skill_store"] = store
 
+    if distill_store_path is None:
+        _env_dsp = os.environ.get("BRAIN_DISTILL_STORE", "").strip()
+        if _env_dsp:
+            distill_store_path = _env_dsp
+
     fast_spine_fallback_used = False
     zero_weight_core_used = False
+    r_vp_diag: dict[str, Any] = {}
     # the catch sits outside the guard on purpose: the guard converts at its own __exit__, so a
     # try *inside* it would never see the converted refusal -- the nesting is the whole contract
     try:
@@ -487,53 +495,43 @@ def run_engine_on_tree(
 
                             _spine = UnifiedFastSpine()
                         fast_spine_fallback_used = True
-                        r_spine = _spine.repair_repo_fast(
+                        r_vp = _spine.solve_with_verified_proposer(
                             tree,
                             instruction[:40000],
-                            max_files=5,
-                            max_candidates=200,
-                            timeout_s=0.35,
+                            proposer_fn=proposer_fn,
                             apply_patch=False,
-                            verify_neighbor_tests=True,
-                            allow_multifile=True,
+                            distill_store_path=distill_store_path,
+                            timeout_s=min(max(5.0, float(timeout_s) * 0.35), 90.0),
                         )
-                        if r_spine.get("repaired") and r_spine.get("patched_files"):
-                            _pf_sp = dict(r_spine.get("patched_files") or {})
-                            result = {
-                                "status": str(r_spine.get("method") or "UNIFIED_FAST_SPINE_REPAIRED"),
-                                "pass": True,
-                                "patch": _pf_sp,
-                                "patched_files": _pf_sp,
-                                "neighbor_test_gate": r_spine.get("neighbor_test_gate"),
-                                "stats": r_spine.get("stats"),
-                                "explanation": (
-                                    f"UnifiedFastSpine verified fix ({r_spine.get('rule')}) on "
-                                    f"{r_spine.get('patched_file')}"
-                                ),
-                            }
-                        else:
-                            r_poly = _spine.solve_swe_polyglot(
-                                tree,
-                                instruction[:40000],
-                                apply_patch=False,
-                            )
-                            if r_poly.get("solved"):
-                                _inner = r_poly.get("result") if isinstance(r_poly.get("result"), Mapping) else {}
-                                _pf = dict(_inner.get("patched_files") or {})
-                                _win = _inner.get("winner") if isinstance(_inner.get("winner"), Mapping) else {}
-                                if not _pf and _win.get("file") and _win.get("patched_source"):
-                                    _pf[str(_win["file"])] = str(_win["patched_source"])
-                                if _pf:
-                                    result = {
-                                        "status": f"UNIFIED_FAST_SPINE_POLYGLOT__{r_poly.get('engine', 'POLY')}",
-                                        "pass": True,
-                                        "patch": _pf,
-                                        "patched_files": _pf,
-                                        "explanation": (
-                                            f"UnifiedFastSpine polyglot ({r_poly.get('language')}) verified fix "
-                                            f"via {r_poly.get('engine')}"
-                                        ),
-                                    }
+                        r_vp_diag = {
+                            "loss_bucket": r_vp.get("loss_bucket"),
+                            "rounds_used": int(r_vp.get("rounds_used", 0) or 0),
+                            "model_calls": int(r_vp.get("model_calls", 0) or 0),
+                            "attempt_history": list(r_vp.get("attempt_history") or ())[-4:],
+                        }
+                        if r_vp.get("solved"):
+                            _pf_vp = dict(r_vp.get("patched_files") or {})
+                            _inner = r_vp.get("result") if isinstance(r_vp.get("result"), Mapping) else {}
+                            if not _pf_vp and isinstance(_inner, Mapping):
+                                _sub = _inner.get("result") if isinstance(_inner.get("result"), Mapping) else _inner
+                                _pf_vp = dict((_sub or {}).get("patched_files") or {})
+                                _win = (_sub or {}).get("winner") if isinstance((_sub or {}).get("winner"), Mapping) else {}
+                                if not _pf_vp and _win.get("file") and _win.get("patched_source"):
+                                    _pf_vp[str(_win["file"])] = str(_win["patched_source"])
+                            if _pf_vp:
+                                result = {
+                                    "status": str(r_vp.get("method") or "UNIFIED_FAST_SPINE_VERIFIED"),
+                                    "pass": True,
+                                    "patch": _pf_vp,
+                                    "patched_files": _pf_vp,
+                                    "rung": r_vp.get("rung"),
+                                    "distilled": bool(r_vp.get("distilled")),
+                                    "model_calls": int(r_vp.get("model_calls", 0) or 0),
+                                    "neighbor_test_gate": r_vp.get("neighbor_test_gate"),
+                                    "explanation": (
+                                        f"UnifiedFastSpine ({r_vp.get('method')}, rung={r_vp.get('rung')}) verified fix"
+                                    ),
+                                }
                     except Exception:
                         pass
                 # If still no edits on disk or in payload, run the Unified 4-Organ InvertedFlywheelCore
@@ -623,6 +621,13 @@ def run_engine_on_tree(
                                 }
                     except Exception:
                         pass
+                    _probe_edits4 = extract_engine_edits(result if isinstance(result, Mapping) else {})
+                    _probe_diff4 = diff_trees(before, snapshot_tree(tree))
+                    if not _probe_edits4 and _probe_diff4 == {"modified": [], "added": [], "removed": []}:
+                        _model_ep = open_model()
+                        _bounded_inputs = dict(inputs)
+                        _bounded_inputs["timeout_s"] = min(float(timeout_s), 20.0)
+                        result = _model_ep.solve(instruction[:40000], inputs=_bounded_inputs, mode="EPISTEMIC")
     except NetworkRefusedByHarness as exc:
         # A trial that died on the network still has to arrive as a complete row, carrying the
         # reason. Letting the exception escape would land it in the shard collector as a bare
@@ -636,12 +641,31 @@ def run_engine_on_tree(
         }
 
     edits_reported = extract_engine_edits(result if isinstance(result, Mapping) else {})
+    orig_sources_for_edits: dict[str, str] = {}
+    if edits_reported:
+        for _rk in edits_reported:
+            _rp = tree / str(_rk).replace("\\", "/").lstrip("/")
+            if _rp.is_file():
+                try:
+                    orig_sources_for_edits[_rk] = _rp.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    pass
     applied_by = "tree-mutation"
     if edits_reported:
         after_probe = snapshot_tree(tree)
         if diff_trees(before, after_probe) == {"modified": [], "added": [], "removed": []}:
             written = apply_edits(tree, edits_reported, before=before)
             applied_by = "harness-apply" if written else "none"
+
+    # Close the distillation flywheel for non-Stage-2 winners (InvertedFlywheelCore / UnifiedZeroWeightCoreV1 / Stage 1)
+    if distill_store_path and isinstance(result, Mapping) and result.get("pass") and orig_sources_for_edits and not result.get("distilled"):
+        try:
+            from canonical.swe_kernel.unified_fast_spine_v1 import record_distilled_hunks_to_store
+            _n_dist = record_distilled_hunks_to_store(orig_sources_for_edits, edits_reported, distill_store_path)
+            if _n_dist > 0 and isinstance(result, dict):
+                result["distilled"] = True
+        except Exception:
+            pass
 
     after = snapshot_tree(tree)
     diff = diff_trees(before, after)
@@ -650,17 +674,29 @@ def run_engine_on_tree(
     if store is not None and store_path:
         store_saved = save_store(store, store_path)
 
+    _final_pass = bool((result or {}).get("pass"))
+    _final_changed = bool(diff.get("modified") or diff.get("added") or diff.get("removed"))
+    _loss_bucket = (
+        "SOLVED"
+        if (_final_pass or _final_changed)
+        else str(r_vp_diag.get("loss_bucket") or ("NETWORK_REFUSED" if str((result or {}).get("status") or "").startswith("NETWORK_REFUSED") else "UNSOLVED_DETERMINISTIC"))
+    )
+    _model_calls_total = int((result or {}).get("model_calls", 0) or 0) or int(r_vp_diag.get("model_calls", 0) or 0)
+
     return {
         "engine_result_status": str((result or {}).get("status") or "UNKNOWN"),
         "engine_diagnosis": engine_diagnosis(result if isinstance(result, Mapping) else {}),
-        "engine_pass": bool((result or {}).get("pass")),
+        "engine_pass": _final_pass,
+        "loss_bucket": _loss_bucket,
+        "proposer_rounds_used": int(r_vp_diag.get("rounds_used", 0) or 0),
+        "proposer_attempt_history": list(r_vp_diag.get("attempt_history") or ()),
         "fast_spine_fallback_used": bool(fast_spine_fallback_used),
         "zero_weight_core_used": bool(zero_weight_core_used),
         "changed": diff,
         "edits_applied_by": applied_by,
         "tree_bytes_before": sum(v[0] for v in before.values()),
         "n_files_tracked": len(after),
-        "model_calls": 0,
+        "model_calls": _model_calls_total,
         "cost_usd": 0.0,
         "seconds": round(time.monotonic() - t0, 3),
         "store_ablated": bool(ablate_store),
@@ -691,6 +727,48 @@ def run_engine_on_tree(
     }
 
 
+def summarize_loss_buckets(reports: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Counterfactual shard loss decomposition across trial reports."""
+    counts: dict[str, int] = {}
+    total = 0
+    solved = 0
+    for rep in reports:
+        if not isinstance(rep, Mapping):
+            continue
+        total += 1
+        bucket = str(rep.get("loss_bucket") or ("SOLVED" if rep.get("engine_pass") or rep.get("tree_changed") else "UNKNOWN"))
+        if bucket == "SOLVED":
+            solved += 1
+        counts[bucket] = counts.get(bucket, 0) + 1
+    return {
+        "total": total,
+        "solved": solved,
+        "solve_rate": round(solved / max(1, total), 4),
+        "buckets": dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))),
+    }
+
+
+def load_proposer_fn_from_env(spec: str | None = None) -> Callable[[dict[str, Any]], Sequence[Mapping[str, Any]]] | None:
+    """Resolve an optional `module.path:callable` semantic proposer from `BRAIN_PROPOSER_SPEC`
+    (or automatically bind ``semantic_proposer_adapter_v1:propose_from_env`` when ``BRAIN_LLM_MODEL`` is set).
+    """
+    raw = (spec if spec is not None else os.environ.get("BRAIN_PROPOSER_SPEC", "")).strip()
+    if not raw:
+        if (os.environ.get("BRAIN_LLM_MODEL") or os.environ.get("OPENAI_MODEL") or "").strip():
+            raw = "canonical.eval.harbor.semantic_proposer_adapter_v1:propose_from_env"
+        else:
+            return None
+    if ":" not in raw:
+        return None
+    mod_name, attr = raw.split(":", 1)
+    if not mod_name.strip() or not attr.strip():
+        return None
+    import importlib
+    mod = importlib.import_module(mod_name.strip())
+    fn = getattr(mod, attr.strip(), None)
+    return fn if callable(fn) else None
+
+
 class CausalEngineAgent(_BaseAgent):  # type: ignore[misc,valid-type]
     """Harbor agent: download tree -> engine -> upload the engine's edits."""
 
@@ -705,6 +783,8 @@ class CausalEngineAgent(_BaseAgent):  # type: ignore[misc,valid-type]
         agent_timeout_s: float = 900.0,
         max_tree_bytes: int = MAX_TREE_BYTES,
         default_workdir: str = "/app",
+        proposer_fn: Callable[[dict[str, Any]], Sequence[Mapping[str, Any]]] | None = None,
+        distill_store_path: str | pathlib.Path | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(logs_dir=logs_dir, model_name=model_name, **kwargs)
@@ -714,6 +794,9 @@ class CausalEngineAgent(_BaseAgent):  # type: ignore[misc,valid-type]
         self.agent_timeout_s = float(agent_timeout_s)
         self.max_tree_bytes = int(max_tree_bytes)
         self.default_workdir = str(default_workdir)
+        self.proposer_fn = proposer_fn if proposer_fn is not None else load_proposer_fn_from_env()
+        _raw_dsp = distill_store_path if distill_store_path is not None else os.environ.get("BRAIN_DISTILL_STORE", "")
+        self.distill_store_path: str | None = str(_raw_dsp).strip() or None
 
     @staticmethod
     def name() -> str:  # pragma: no cover - Harbor registry hook
@@ -830,6 +913,8 @@ class CausalEngineAgent(_BaseAgent):  # type: ignore[misc,valid-type]
                         memory_path=self.memory_path,
                         ablate_store=self.ablate_store,
                         timeout_s=self.agent_timeout_s,
+                        proposer_fn=self.proposer_fn,
+                        distill_store_path=self.distill_store_path,
                     )
 
             rep = await asyncio.to_thread(_run_with_bridge)

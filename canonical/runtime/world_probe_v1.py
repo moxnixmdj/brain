@@ -355,36 +355,47 @@ def _dir_stamp(root: Path) -> tuple:
     return tuple(token)
 
 
-def _index(root: Path) -> list[str]:
-    """Cached, bounded, relative-path listing of the repository tree, revalidated against disk."""
-    key = str(root)
-    stamp = _dir_stamp(root)
-    cached = _INDEX_CACHE.get(key)
-    if cached is not None and _INDEX_STAMP.get(key) == stamp:
-        return cached
+def _index_and_stamp(root: Path) -> tuple[list[str], tuple]:
+    """Single-pass directory walk producing BOTH sorted relative file paths and entry-name stamp."""
+    root_str = str(root)
+    prefix = root_str if root_str.endswith(os.sep) else (root_str + os.sep)
+    plen = len(prefix)
     found: list[str] = []
-    stack = [str(root)]
+    token: list[tuple] = []
+    stack = [root_str]
     while stack:
-        if len(found) >= _MAX_INDEX:
-            break
         cur = stack.pop()
         try:
+            names: list[str] = []
             with os.scandir(cur) as it:
                 for entry in it:
                     if entry.name in _SKIP_DIRS:
                         continue
+                    names.append(entry.name)
                     if entry.is_dir(follow_symlinks=False):
                         stack.append(entry.path)
-                        continue
-                    if entry.is_file(follow_symlinks=False):
-                        found.append(os.path.relpath(entry.path, str(root)))
+                    elif entry.is_file(follow_symlinks=False) and len(found) < _MAX_INDEX:
+                        ep = entry.path
+                        found.append(ep[plen:] if ep.startswith(prefix) else os.path.relpath(ep, root_str))
+            names.sort()
+            token.append((cur, tuple(names)))
         except OSError:
             continue
     found.sort()
+    token.sort()
+    return found, tuple(token)
+
+
+def _index(root: Path) -> list[str]:
+    """Cached, bounded, relative-path listing of the repository tree, revalidated against disk."""
+    key = os.path.normpath(str(root))
+    stamp = _dir_stamp(root)
+    cached = _INDEX_CACHE.get(key)
+    if cached is not None and _INDEX_STAMP.get(key) == stamp:
+        return cached
+    found, post_stamp = _index_and_stamp(root)
     _INDEX_CACHE[key] = found
-    # Stamp AFTER the walk: a change during the walk then fails validation next call and rebuilds,
-    # instead of being blessed as current.
-    _INDEX_STAMP[key] = _dir_stamp(root)
+    _INDEX_STAMP[key] = post_stamp
     _MATCH_CACHE.clear()
     return found
 

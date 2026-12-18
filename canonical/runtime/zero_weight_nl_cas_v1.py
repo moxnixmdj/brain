@@ -1053,6 +1053,11 @@ class BroadEnglishDRSParser:
             memory.implications = []
 
         added = 0
+        try:
+            from canonical.runtime._zw_nl_drs import deduce_fol_extended
+            added += int(deduce_fol_extended(memory, max_rounds=max_rounds) or 0)
+        except Exception:
+            pass
         for _ in range(max_rounds):
             new_pos: set[Tuple[str, str, str]] = set()
             new_neg: set[Tuple[str, str, str]] = set()
@@ -1114,6 +1119,11 @@ class BroadEnglishDRSParser:
             memory.facts |= new_pos
             memory.negated_facts |= new_neg
             added += len(new_pos) + len(new_neg)
+        try:
+            from canonical.runtime._zw_nl_drs import deduce_fol_extended
+            added += deduce_fol_extended(memory, max_rounds=max_rounds)
+        except Exception:
+            pass
         return added
 
     @staticmethod

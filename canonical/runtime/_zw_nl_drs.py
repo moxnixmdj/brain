@@ -128,7 +128,7 @@ def lemmatize_verb(word: str) -> str:
         stem = w[:-2]
         if len(stem) >= 2 and stem[-1] == stem[-2] and stem[-1] not in "lsz":
             return stem[:-1]
-        if stem.endswith(("at", "iz", "ut", "iv", "ag", "ur", "or", "ud", "ad", "id", "od", "et", "ov", "os", "as", "nc", "rc", "rg", "pl", "bl", "tl", "dl", "kl", "gl")):
+        if stem.endswith(("at", "iz", "ut", "iv", "ag", "ur", "or", "ud", "ad", "id", "od", "et", "ov", "os", "as", "nc", "rc", "rg", "pl", "bl", "tl", "dl", "kl", "gl", "av", "ev", "lv", "rv", "us", "dg", "ng", "rs", "ac", "uc", "ak", "am", "om", "op", "ir")):
             return stem + "e"
         return stem
     if w.endswith("ing") and len(w) > 5:
@@ -203,6 +203,15 @@ def _canonical_pred(v_lemma: str) -> str:
     return v_lemma
 
 
+_NON_ENTITY_TOKENS = frozenset({
+    "down", "up", "off", "out", "in", "on", "away", "back", "over", "under",
+    "last_week", "next_week", "today", "yesterday", "tomorrow", "event", "_intrans",
+})
+_INANIMATE_SUFFIXES = (
+    "_team", "_group", "_cluster", "_system", "_service", "_department", "_project", "_lab", "_org",
+)
+
+
 class _DRSEntityStack:
     """Salience-ordered discourse entity tracker with alias resolution & former/latter."""
 
@@ -213,6 +222,17 @@ class _DRSEntityStack:
         self.last_inanimate: Optional[str] = None  # discourse patient / non-agent referent for "it"
         self.last_plural: List[str] = []        # Phase K3: coordinated entities for plural "they"/"them"
         self.aliases: Dict[str, str] = {}       # short alias -> canonical entity id
+
+    def _gender_score(self, ent: str, own_set: frozenset[str], opp_set: frozenset[str]) -> int:
+        """+1 if `ent` or any proper-name part is in `own_set`, -1 if in `opp_set` or inanimate, else 0."""
+        if not ent or ent in _NON_ENTITY_TOKENS or ent == self.last_inanimate or ent.endswith(_INANIMATE_SUFFIXES):
+            return -1
+        parts = _strip_titles_np(ent).split("_")
+        if ent in own_set or any(p in own_set for p in parts):
+            return 1
+        if ent in opp_set or any(p in opp_set for p in parts):
+            return -1
+        return 0
 
     def register(self, raw_np: str, *, is_subject: bool = False, is_patient: bool = False) -> str:
         low_clean = " ".join(raw_np.strip().lower().strip(".,;:?!").split())
@@ -226,6 +246,8 @@ class _DRSEntityStack:
         eid = norm_np(raw_np)
         if not eid:
             return ""
+        if eid in _NON_ENTITY_TOKENS:
+            return eid
         # Resolve through existing alias if known
         if eid in self.aliases:
             eid = self.aliases[eid]
@@ -251,7 +273,7 @@ class _DRSEntityStack:
             self.pair_recent = [x for x in self.pair_recent if x != eid] + [eid]
         if is_subject:
             self.last_subject = eid
-        if is_patient or raw_np.strip().lower().startswith(("the ", "a ", "an ", "this ", "that ")):
+        if is_patient or raw_np.strip().lower().startswith(("the ", "a ", "an ", "this ", "that ")) or eid.endswith(_INANIMATE_SUFFIXES):
             self.last_inanimate = eid
         return eid
 
@@ -269,22 +291,26 @@ class _DRSEntityStack:
             if self.entities:
                 return self.entities[-1]
         if low_clean in ("he", "him"):
+            if self.last_subject and self._gender_score(self.last_subject, _MASC_REFS, _FEM_REFS) >= 0:
+                return self.last_subject
             for ent in reversed(self.entities):
-                if ent in _MASC_REFS:
+                if self._gender_score(ent, _MASC_REFS, _FEM_REFS) > 0:
                     return ent
             for ent in reversed(self.entities):
-                if ent not in _FEM_REFS and ent != self.last_inanimate:
+                if self._gender_score(ent, _MASC_REFS, _FEM_REFS) >= 0:
                     return ent
             if self.last_subject:
                 return self.last_subject
             if self.entities:
                 return self.entities[-1]
         if low_clean in ("she", "her"):
+            if self.last_subject and self._gender_score(self.last_subject, _FEM_REFS, _MASC_REFS) >= 0:
+                return self.last_subject
             for ent in reversed(self.entities):
-                if ent in _FEM_REFS:
+                if self._gender_score(ent, _FEM_REFS, _MASC_REFS) > 0:
                     return ent
             for ent in reversed(self.entities):
-                if ent not in _MASC_REFS and ent != self.last_inanimate:
+                if self._gender_score(ent, _FEM_REFS, _MASC_REFS) >= 0:
                     return ent
             if self.last_subject:
                 return self.last_subject
@@ -542,9 +568,20 @@ def _expand_clauses(sent: str) -> List[str]:
     sl = s.lower()
     sw = _alpha_words(sl)
 
-    # 0. Preserve counterfactuals, defeasible universals (`unless` / `except when`),
-    #    quantifier-negations, restrictive `only`, and temporal subordination!
-    if sl.startswith("if ") and "," in sl and "had" in sw and "would" in sw:
+    # 0. Preserve counterfactuals & atomic indicative conditionals, object-bound conjunctive conditionals,
+    #    defeasible universals (`unless` / `except when`), quantifier-negations, restrictive `only`, and temporal subordination!
+    if sl.startswith("if ") and "," in sl and (
+        ("had" in sw and "would" in sw)
+        or (not sl.startswith(("if a ", "if an ", "if any ")) and len(s.split(",", 1)[0].split()) <= 4)
+        or (
+            " and " in sl.split(",", 1)[0]
+            and any(sl.split(",", 1)[1].rstrip(".!; ").endswith(" " + pr) for pr in ("it", "him", "her", "them"))
+        )
+        or (
+            sl.startswith(("if a ", "if an ", "if any "))
+            and sl.split(",", 1)[1].lstrip().startswith(("it ", "they "))
+        )
+    ):
         return [s]
     if sw and sw[0] in ("every", "all", "any") and ("unless" in sw or "except when " in sl or "except if " in sl):
         return [s]
@@ -655,6 +692,25 @@ def _expand_clauses(sent: str) -> List[str]:
                     for t in rhs_toks[1:]
                 )
                 if rhs_starts_verb:
+                    _MATRIX_VERBS = {
+                        "is", "are", "was", "were", "am", "be", "has", "have", "had",
+                        "can", "may", "must", "could", "should", "will", "would",
+                        "does", "do", "did",
+                    }
+                    _sv_i = next(
+                        (
+                            vi for vi in range(1, len(lhs_toks))
+                            if lhs_toks[vi].lower() in _MATRIX_VERBS
+                            or lhs_toks[vi].lower() in _IRREGULAR_VERBS
+                            or (lhs_toks[vi].isalpha() and lhs_toks[vi].lower().endswith(("s", "ed")) and len(lhs_toks[vi]) >= 4)
+                        ),
+                        -1,
+                    )
+                    _lhs_subj = " ".join(lhs_toks[:_sv_i]).strip() if _sv_i >= 1 else ""
+                    if _lhs_subj and _lhs_subj.lower() not in ("it", "they", "he", "she", "there"):
+                        out.append(lhs)
+                        out.append(f"{_lhs_subj} {rhs}")
+                        return out
                     out.append(lhs)
                     out.append("it " + rhs)
                     return out
@@ -715,6 +771,48 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
     s = _normalize_double_negation(clause.strip().rstrip(".,;:?!"))
     if not s:
         return {"status": "empty"}
+    # Strip leading temporal adverbial anchor ("On Monday, ...", "Yesterday ...", "In 2026 ...")
+    _sl_ta = s.lower()
+    _unrestricted_person_subj = False
+    if _sl_ta.startswith("nobody "):
+        s = "No person " + s[7:]
+        _sl_ta = s.lower()
+    elif _sl_ta.startswith("nothing "):
+        _rest_no = s[8:].strip()
+        if " without " in _rest_no.lower():
+            _wi_n = _rest_no.lower().find(" without ")
+            _rest_no = _rest_no[:_wi_n] + " with " + _rest_no[_wi_n + 9 :]
+            s = "Every thing " + _rest_no
+        else:
+            s = "No thing " + _rest_no
+        # Convert leading participial phrase ("using X", "containing X", "running X") -> "that <3sg> X"
+        _sp_part = s.split()
+        if len(_sp_part) >= 4 and _sp_part[1].lower() == "thing" and _sp_part[2].lower().endswith("ing") and _sp_part[2].isalpha():
+            _ing_w = _sp_part[2].lower()
+            _part_map = {"using": "uses", "having": "has", "running": "runs", "containing": "contains", "making": "makes", "taking": "takes", "storing": "stores", "caching": "caches"}
+            _v3 = _part_map.get(_ing_w)
+            if _v3 is None:
+                _stem = _ing_w[:-3]
+                if len(_stem) >= 2 and _stem[-1] == _stem[-2]:
+                    _stem = _stem[:-1]
+                _v3 = (_stem + "es") if _stem.endswith(("s", "x", "z", "ch", "sh")) else (_stem + "s")
+            s = f"{_sp_part[0]} {_sp_part[1]} that {_v3} " + " ".join(_sp_part[3:])
+        _sl_ta = s.lower()
+    elif _sl_ta.startswith(("anyone ", "everyone ", "whoever ")):
+        _sp_w = s.split(None, 1)
+        if len(_sp_w) == 2:
+            s = "Every person " + _sp_w[1]
+            _sl_ta = s.lower()
+            _unrestricted_person_subj = True
+    for _tpfx in (
+        "on monday ", "on tuesday ", "on wednesday ", "on thursday ", "on friday ", "on saturday ", "on sunday ",
+        "on monday, ", "on tuesday, ", "on wednesday, ", "on thursday, ", "on friday, ", "on saturday, ", "on sunday, ",
+        "yesterday, ", "yesterday ", "today, ", "today ", "currently, ", "currently ", "later, ", "later ",
+        "suppose that ", "suppose, ", "suppose ", "assume that ", "assume, ", "assume ", "given that ",
+    ):
+        if _sl_ta.startswith(_tpfx):
+            s = s[len(_tpfx) :].strip()
+            break
 
     # Handle leading pronoun / "the former" / "the latter" (zero-regex)
     sl_0 = s.lower()
@@ -808,7 +906,11 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
             if _q_rest.lower().startswith("have ") and _p_rest and len(_q_rest) > 5:
                 _q_wp = _q_rest[5:].strip()
                 p_subj = stack.register(_p_subj_s, is_subject=True)
-                p_verb = _canonical_pred("_".join(lemmatize_verb(w) if i == 0 else w.lower() for i, w in enumerate(_p_rest.split())))
+                p_toks = _p_rest.split()
+                if len(p_toks) >= 2 and p_toks[0].lower() == "been":
+                    p_verb = "is:" + norm_np(" ".join(p_toks[1:]))
+                else:
+                    p_verb = _canonical_pred("_".join(lemmatize_verb(w) if i == 0 else w.lower() for i, w in enumerate(p_toks)))
                 q_subj = norm_np(_q_subj_s)
                 q_verb_raw = _q_wp.split()[0].lower()
                 q_stem = lemmatize_verb(q_verb_raw)
@@ -819,6 +921,78 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                     "q_subj": q_subj, "q_neg": q_neg, "q_stem": q_stem,
                 })
                 return {"status": "cf_rule", "p": (p_subj, p_neg, p_verb), "q": (q_subj, q_neg, q_stem)}
+    if _sl_cf.startswith("if ") and "," in s and " would " not in _sl_cf:
+        _ci_conj = s.find(",")
+        _ant_cj = s[3:_ci_conj].strip()
+        _con_cj = s[_ci_conj + 1 :].strip().rstrip(".,;")
+        _con_cj_toks = _con_cj.split()
+        if (
+            " and " in _ant_cj.lower()
+            and len(_con_cj_toks) >= 3
+            and _con_cj_toks[-1].lower() in ("it", "him", "her", "them")
+        ):
+            _ant_cjl = _ant_cj.lower()
+            for _csep in (" is ", " are ", " has ", " have "):
+                _csi = _ant_cjl.find(_csep)
+                if _csi > 0:
+                    _cpred = "is" if _csep in (" is ", " are ") else "has"
+                    _rhs_cj = _ant_cj[_csi + len(_csep) :].strip()
+                    _parts_cj = [norm_np(p.strip()) for p in _rhs_cj.split(" and ") if p.strip()]
+                    if len(_parts_cj) >= 2:
+                        _obj_conds = [(_cpred, pt) for pt in _parts_cj]
+                        _s_cj = stack.register(" ".join(_con_cj_toks[:-2]), is_subject=True)
+                        _v_cj = _canonical_pred(lemmatize_verb(_con_cj_toks[-2]))
+                        if not hasattr(memory, "_obj_conj_rules"):
+                            memory._obj_conj_rules = []
+                        memory._obj_conj_rules.append({"conds": _obj_conds, "subj": _s_cj, "pred": _v_cj})
+                        return {"status": "obj_conj_rule", "conds": _obj_conds, "subj": _s_cj, "pred": _v_cj}
+        if _sl_cf.startswith(("if a ", "if an ", "if any ")) and _con_cj.lower().startswith(("it ", "they ")):
+            _ant_cjl = _ant_cj.lower()
+            for _csep in (" is ", " are "):
+                _csi = _ant_cjl.find(_csep)
+                if _csi > 0 and " and " not in _ant_cjl:
+                    _ant_prop = norm_np(_ant_cj[_csi + len(_csep) :].strip())
+                    _con_rest = _con_cj.split(None, 1)[1].strip() if " " in _con_cj else ""
+                    _ctoks = _con_rest.split()
+                    if _ant_prop and _ctoks and _ctoks[0].isalpha():
+                        _vp_u = _canonical_pred(lemmatize_verb(_ctoks[0]))
+                        _obj_u = norm_np(" ".join(_ctoks[1:])) if len(_ctoks) > 1 else "_intrans"
+                        memory.assert_fact(_ant_prop, f"forall_implies:{_vp_u}", _obj_u)
+                        return {"status": "rule_asserted", "ant": _ant_prop, "pred": _vp_u, "obj": _obj_u}
+
+    if _sl_cf.startswith("if ") and "," in s and " would " not in _sl_cf and not _sl_cf.startswith(("if a ", "if an ", "if any ")):
+        _ci_cf = s.find(",")
+        _ant_cf = s[3:_ci_cf].strip()
+        _con_cf = s[_ci_cf + 1 :].strip()
+        def _split_simple_clause(cl_s: str) -> Optional[Tuple[str, bool, str]]:
+            if cl_s.lower().startswith("then "):
+                cl_s = cl_s[5:].strip()
+            toks_s = [w.strip(".,;:") for w in cl_s.split() if w.strip(".,;:")]
+            if len(toks_s) < 2:
+                return None
+            neg_f = False
+            for ai in range(1, len(toks_s) - 1):
+                if toks_s[ai].lower() in ("does", "do", "did") and toks_s[ai + 1].lower() == "not" and ai + 2 < len(toks_s):
+                    neg_f = True
+                    return (" ".join(toks_s[:ai]), neg_f, " ".join(toks_s[ai + 2 :]))
+                if toks_s[ai].lower() in ("is", "are", "was", "were") and toks_s[ai + 1].lower() == "not" and ai + 2 < len(toks_s):
+                    neg_f = True
+                    return (" ".join(toks_s[:ai]), neg_f, " ".join(toks_s[ai + 2 :]))
+            return (" ".join(toks_s[:-1]), False, toks_s[-1])
+        _p_sp = _split_simple_clause(_ant_cf)
+        _q_sp = _split_simple_clause(_con_cf)
+        if _p_sp and _q_sp:
+            p_subj = stack.register(_p_sp[0], is_subject=True)
+            p_verb = _canonical_pred("_".join(lemmatize_verb(w) if i == 0 else w.lower() for i, w in enumerate(_p_sp[2].split())))
+            q_subj = norm_np(_q_sp[0])
+            q_stem = lemmatize_verb(_q_sp[2].split()[0].lower())
+            if not hasattr(memory, "_cf_rules"):
+                memory._cf_rules = []
+            memory._cf_rules.append({
+                "p_subj": p_subj, "p_neg": _p_sp[1], "p_verb": p_verb,
+                "q_subj": q_subj, "q_neg": _q_sp[1], "q_stem": q_stem,
+            })
+            return {"status": "cf_rule", "p": (p_subj, _p_sp[1], p_verb), "q": (q_subj, _q_sp[1], q_stem)}
 
     # A0b. Zero-regex defeasible universal rule with FULL or ELLIPTICAL `unless` / `except when`:
     #      - Full:       "Every <C> [modal] <V> <O>[,] unless (they|he|she|it|the <C>) [not] <EV> <EO>"
@@ -926,7 +1100,15 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                 if len(r_toks) == 1:
                     return (lhs_p, neg_p, r_toks[0], None)
                 if len(r_toks) >= 3 and r_toks[1].lower() == "by":
-                    return (lhs_p, neg_p, r_toks[0], " ".join(r_toks[2:]).strip())
+                    ag_raw = " ".join(r_toks[2:]).strip()
+                    ag_low = f" {ag_raw.lower()} "
+                    cut_pos = len(ag_raw)
+                    for sub_conj in (" after ", " before ", " when ", " while ", " because ", " since ", " until ", " unless ", " although ", " though "):
+                        idx_c = ag_low.find(sub_conj)
+                        if idx_c > 0 and idx_c - 1 < cut_pos:
+                            cut_pos = idx_c - 1
+                    ag_clean = ag_raw[:cut_pos].strip(" ,.;:")
+                    return (lhs_p, neg_p, r_toks[0], ag_clean or ag_raw)
         return None
 
     def _event_sig(cl_txt: str, st_local: _DRSEntityStack) -> Optional[Tuple[str, str]]:
@@ -945,6 +1127,8 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
         ev_r = _ingest_single_clause(ct, memory, st_local, ccg)
         fm = ev_r.get("form") if isinstance(ev_r, dict) else None
         if isinstance(fm, tuple) and len(fm) == 3 and isinstance(fm[0], str):
+            if fm[2] in ("event", "_intrans"):
+                return (f"{fm[0]}:{fm[1]}", f"{fm[0]}:{fm[1]}")
             return (f"{fm[0]}:{fm[2]}", f"{fm[0]}:{fm[1]}:{fm[2]}")
         # General intransitive active event fallback: "<Subj_NP> <V_past/pres>" (e.g. "the drone rebooted")
         ct_toks = [w.strip(",;:?!") for w in ct.strip().split() if w.strip(",;:?!")]
@@ -1015,17 +1199,21 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
         _on_mi = next((i for i in range(1, len(_on_toks) - 1) if _on_toks[i].lower() in _MODALS), -1)
         if _on_mi >= 1 and _on_toks[_on_mi + 1].isalpha():
             _pre_on = _on_toks[:_on_mi]
-            _rel_i = next((i for i in range(1, len(_pre_on) - 2) if _pre_on[i].lower() in ("who", "that")), -1)
+            _rel_i = next((i for i in range(1, len(_pre_on) - 1) if _pre_on[i].lower() in ("who", "that", "with", "having")), -1)
             cond_pred: Optional[str] = None
             cond_obj: Optional[str] = None
             if _rel_i >= 1:
                 cls_c = lemmatize_noun(norm_np(" ".join(_pre_on[:_rel_i])))
-                _ct = _pre_on[_rel_i + 1 :]
-                if _ct and _ct[0].lower() in ("have", "has", "had") and len(_ct) >= 3:
-                    _ct = _ct[1:]
-                if len(_ct) >= 2 and _ct[0].isalpha():
-                    cond_pred = _canonical_pred(lemmatize_verb(_ct[0]))
-                    cond_obj = norm_np(" ".join(_ct[1:]))
+                if _pre_on[_rel_i].lower() in ("with", "having"):
+                    cond_pred = "has"
+                    cond_obj = norm_np(" ".join(_pre_on[_rel_i + 1 :]))
+                else:
+                    _ct = _pre_on[_rel_i + 1 :]
+                    if _ct and _ct[0].lower() in ("have", "has", "had") and len(_ct) >= 3:
+                        _ct = _ct[1:]
+                    if len(_ct) >= 2 and _ct[0].isalpha():
+                        cond_pred = _canonical_pred(lemmatize_verb(_ct[0]))
+                        cond_obj = norm_np(" ".join(_ct[1:]))
             else:
                 cls_c = lemmatize_noun(norm_np(" ".join(_pre_on)))
             mod_w = _on_toks[_on_mi].lower()
@@ -1039,6 +1227,24 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                 "pred": pred, "obj": obj_o,
             })
             return {"status": "only_rule", "cls": cls_c, "cond": (cond_pred, cond_obj), "pred": pred, "obj": obj_o}
+
+    # A0b5. Disjunctive clause: "Either <P> or <Q>" -> disjunctive syllogism support
+    if _sl_t0.startswith("either ") and " or " in _sl_t0:
+        _or_pos = _sl_t0.find(" or ")
+        _p_txt = s[7:_or_pos].strip()
+        _q_txt = s[_or_pos + 4 :].strip()
+        if _p_txt and _q_txt:
+            if not hasattr(memory, "_disj_rules"):
+                memory._disj_rules = []
+            _disj_m1 = memory.__class__()
+            _disj_m2 = memory.__class__()
+            _ingest_single_clause(_p_txt, _disj_m1, _DRSEntityStack(), ccg)
+            _ingest_single_clause(_q_txt, _disj_m2, _DRSEntityStack(), ccg)
+            _f1 = [f for f in _disj_m1.facts if not f[1].startswith("forall_")]
+            _f2 = [f for f in _disj_m2.facts if not f[1].startswith("forall_")]
+            if _f1 and _f2:
+                memory._disj_rules.append((_f1[0], _f2[0]))
+                return {"status": "disj_rule", "left": _f1[0], "right": _f2[0]}
 
     # Record raw clause tokens for counterfactual consequent observation checks (modus tollens)
     if not hasattr(memory, "_raw_clauses"):
@@ -1066,12 +1272,69 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                         _rtail = _rhs_w[_rki + len(_rk) :].strip().split(None, 1)
                         if _cls_raw and len(_rtail) == 2 and _rtail[0].isalpha():
                             sx = stack.register(s[:_ci_w].strip(), is_subject=True)
-                            cx = lemmatize_noun(norm_np(_cls_raw))
-                            rv = _canonical_pred(lemmatize_verb(_rtail[0]))
-                            ro = norm_np(_rtail[1])
+                            _cls_clean = _cls_raw
+                            for _loc_sep in (" in ", " at ", " from "):
+                                _li_c = _cls_clean.lower().find(_loc_sep)
+                                if _li_c > 0:
+                                    _loc_id = norm_np(_cls_clean[_li_c + len(_loc_sep) :])
+                                    _cls_clean = _cls_clean[:_li_c].strip()
+                                    if _loc_id:
+                                        _assert_with_aliases(memory, sx, _loc_sep.strip(), _loc_id, stack)
+                                    break
+                            cx = lemmatize_noun(norm_np(_cls_clean))
+                            _rt_low = _rhs_w[_rki + len(_rk) :].strip().lower()
+                            _rel_neg = False
+                            _rv_raw = _rtail[0]
+                            _ro_raw = _rtail[1]
+                            for _neg_rel in ("does not ", "do not ", "did not ", "doesn't ", "don't ", "didn't "):
+                                if _rt_low.startswith(_neg_rel):
+                                    _rem_neg = _rhs_w[_rki + len(_rk) :].strip()[len(_neg_rel) :].strip().split(None, 1)
+                                    if len(_rem_neg) == 2 and _rem_neg[0].isalpha():
+                                        _rel_neg = True
+                                        _rv_raw, _ro_raw = _rem_neg[0], _rem_neg[1]
+                                    break
+                            if not _rel_neg and _rtail[0].lower() in ("is", "are", "was", "were") and _rtail[1].lower().startswith("not "):
+                                _rem_cop = _rtail[1][4:].strip()
+                                _rel_neg = True
+                                _rv_raw = "is"
+                                _ro_raw = _rem_cop
+                            rv = _canonical_pred(lemmatize_verb(_rv_raw))
+                            # Strip trailing temporal PP ("in Tokyo", "on Monday") if object is an intransitive PP? Keep full predicate/obj pair
+                            ro = norm_np(_ro_raw)
                             _assert_with_aliases(memory, sx, "is", cx, stack)
-                            _assert_with_aliases(memory, sx, rv, ro, stack)
-                            return {"status": "asserted_rel", "subj": sx, "cls": cx, "rel": (rv, ro)}
+                            if _rel_neg:
+                                memory.assert_fact(sx, f"not:{rv}", ro)
+                                for _prep_k in (" in ", " at ", " on "):
+                                    _pi_r = _ro_raw.lower().find(_prep_k)
+                                    if _pi_r > 0:
+                                        _rv_p = _canonical_pred(f"{rv}_{norm_np(_ro_raw[:_pi_r])}_{_prep_k.strip()}")
+                                        _ro_p = norm_np(_ro_raw[_pi_r + len(_prep_k) :])
+                                        memory.assert_fact(sx, f"not:{_rv_p}", _ro_p)
+                                        break
+                            else:
+                                _assert_with_aliases(memory, sx, rv, ro, stack)
+                            return {"status": "asserted_rel", "subj": sx, "cls": cx, "rel": (rv, ro), "neg": _rel_neg}
+
+    # A0c-subj. Embedded restrictive relative subject: "<Det> <Head> that/who/which <RV> <RO> <MainV>"
+    #           e.g. "The service that owns billing restarted."
+    if s_first_w not in _q_quant:
+        _rs_toks = s.split()
+        _rel_idx = next((i for i in range(1, min(5, len(_rs_toks) - 3)) if _rs_toks[i].lower() in ("that", "who", "which")), -1)
+        if _rel_idx >= 1 and len(_rs_toks) - _rel_idx >= 4:
+            _head_np = " ".join(_rs_toks[:_rel_idx]).strip()
+            _head_cls = lemmatize_noun(norm_np(_head_np))
+            _rel_v_raw = _rs_toks[_rel_idx + 1].lower()
+            _main_v_raw = _rs_toks[-1].lower()
+            _rel_obj_raw = " ".join(_rs_toks[_rel_idx + 2 : -1]).strip()
+            if _head_cls and _rel_obj_raw and _rel_v_raw.isalpha() and _main_v_raw.isalpha():
+                _rv_p = _canonical_pred(lemmatize_verb(_rel_v_raw))
+                _ro_id = norm_np(_rel_obj_raw)
+                _mv_p = _canonical_pred(lemmatize_verb(_main_v_raw))
+                _ent_id = f"{_head_cls}_{_rv_p}_{_ro_id}"
+                _assert_with_aliases(memory, _ent_id, "is", _head_cls, stack)
+                _assert_with_aliases(memory, _ent_id, _rv_p, _ro_id, stack)
+                _assert_with_aliases(memory, _ent_id, _mv_p, "event", stack)
+                return {"status": "asserted_rel_subj", "subj": _ent_id, "cls": _head_cls, "rel": (_rv_p, _ro_id), "main": _mv_p}
 
     # A0d. "X met/hired/called/... Y [at/in/during <loc>]" -> preserve (X, Y) in pair_recent (zero-regex)
     _PAIR_VERBS = {"met", "hired", "called", "visited", "emailed", "assisted", "trained", "interviewed", "married", "mentored"}
@@ -1118,13 +1381,71 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                 return {"status": "asserted_event", "form": (pv, sx, not neg_p)}
 
     # A. Universal rules (zero-regex):
-    #    "Every <cls> [with/having/who has <cond>] [in/on/of <grp>] [can/may/must] [not/never] <verb> <obj>"
+    #    "Every <cls> [whose <rel> <cv> [<co>] | with/having/who has <cond>] [in/on/of <grp>] [can/may/must] [not/never] <verb> <obj>"
+    #    A0-whose: "Every <cls> whose <rel_noun> <cond_v> <conseq_v> <conseq_o>"
+    if s_first_w in ("every", "all", "any") and " whose " in s.lower():
+        _wt = s.split()[1:]
+        _wi = next((i for i, w in enumerate(_wt) if w.lower() == "whose"), -1)
+        if _wi >= 1 and _wi + 3 < len(_wt):
+            _w_cls = lemmatize_noun(norm_np(" ".join(_wt[:_wi])))
+            _rel_noun = norm_np(_wt[_wi + 1])
+            _cond_v = _canonical_pred(lemmatize_verb(_wt[_wi + 2]))
+            _rem_w = _wt[_wi + 3 :]
+            _conseq_vi = next(
+                (
+                    k for k, w in enumerate(_rem_w)
+                    if w.lower() in ("can", "may", "must", "is", "are", "was", "were", "has", "have")
+                    or (w.isalpha() and len(w) >= 4 and (w.lower().endswith("s") or w.lower().endswith("ed")) and w[0].islower())
+                ),
+                0,
+            )
+            if _conseq_vi < len(_rem_w) - 1:
+                _cond_obj = norm_np(" ".join(_rem_w[:_conseq_vi])) if _conseq_vi > 0 else "event"
+                _cv_tok = _rem_w[_conseq_vi].lower()
+                _conseq_rest = " ".join(_rem_w[_conseq_vi + 1 :]).strip()
+                _conseq_neg = False
+                if _cv_tok in _MODALS:
+                    _cr_p = _conseq_rest.split(None, 1)
+                    _conseq_pred = f"{_cv_tok}_{lemmatize_verb(_cr_p[0])}" if len(_cr_p) == 2 else _cv_tok
+                    _conseq_obj = norm_np(_cr_p[1]) if len(_cr_p) == 2 else norm_np(_conseq_rest)
+                elif _cv_tok in ("is", "are", "was", "were"):
+                    if _conseq_rest.lower().startswith("not "):
+                        _conseq_neg = True
+                        _conseq_rest = _conseq_rest[4:].strip()
+                    _conseq_pred = "is"
+                    _conseq_obj = norm_np(_conseq_rest)
+                else:
+                    _conseq_pred = _canonical_pred(lemmatize_verb(_cv_tok))
+                    _conseq_obj = norm_np(_conseq_rest)
+                if _w_cls and _rel_noun and _cond_v and _conseq_pred and _conseq_obj:
+                    if not hasattr(memory, "_whose_rules"):
+                        memory._whose_rules = []
+                    memory._whose_rules.append({
+                        "cls": _w_cls,
+                        "rel": _rel_noun,
+                        "cond_pred": _cond_v,
+                        "cond_obj": _cond_obj,
+                        "pred": f"not:{_conseq_pred}" if _conseq_neg else _conseq_pred,
+                        "obj": _conseq_obj,
+                    })
+                    return {
+                        "status": "whose_rule",
+                        "cls": _w_cls,
+                        "rel": _rel_noun,
+                        "cond": (_cond_v, _cond_obj),
+                        "conseq": (_conseq_pred, _conseq_obj),
+                    }
+
     _UNIV_AUX = {"can", "may", "must", "could", "should", "will", "is", "are", "was", "were", "has", "have", "owns", "holds"}
     _UNIV_SKIP = {"with", "without", "having", "in", "on", "of", "from", "for", "to", "at", "by", "who", "that", "which", "and", "or"}
     _univ_parsed: Optional[Tuple[str, str, str]] = None
     if s_first_w in ("every", "all", "any"):
         _ut = s.split()[1:]
-        for ui in range(1, len(_ut) - 1):
+        _who_rel_i = next((i for i, w in enumerate(_ut) if w.lower() in ("who", "that")), -1)
+        _min_ui = (_who_rel_i + 3) if _who_rel_i >= 1 else 1
+        if _who_rel_i >= 1 and _who_rel_i + 2 < len(_ut) and _ut[_who_rel_i + 1].lower() in ("does", "do", "did", "is", "are", "was", "were") and _ut[_who_rel_i + 2].lower() == "not":
+            _min_ui = max(_min_ui, _who_rel_i + 5)
+        for ui in range(_min_ui, len(_ut) - 1):
             ul = _ut[ui].lower()
             if ul in _UNIV_AUX:
                 _univ_parsed = (" ".join(_ut[:ui]), ul, " ".join(_ut[ui + 1 :]))
@@ -1133,9 +1454,18 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                 _univ_parsed = (" ".join(_ut[:ui]), f"{ul} not", " ".join(_ut[ui + 2 :]))
                 break
         if _univ_parsed is None:
-            for ui in range(1, len(_ut) - 1):
+            _UNIV_PLURAL_VERBS = {
+                "require", "need", "use", "contain", "support", "hold", "own", "carry",
+                "emit", "cause", "produce", "allow", "enable", "include", "lack", "follow",
+                "eat", "drink", "fly", "swim", "run", "live", "work", "know", "read",
+                "write", "speak", "make", "take", "give", "keep", "send", "receive",
+            }
+            for ui in range(_min_ui, len(_ut) - 1):
                 ul = _ut[ui].lower()
-                if ul.isalpha() and len(ul) >= 4 and ul.endswith("s") and ul not in _UNIV_SKIP:
+                if ul.isalpha() and ul not in _UNIV_SKIP and (
+                    (len(ul) >= 4 and (ul.endswith("s") or ul.endswith("ed")))
+                    or (s_first_w == "all" and (ul in _UNIV_PLURAL_VERBS or (ui == 1 and len(_ut) >= 3)))
+                ):
                     _univ_parsed = (" ".join(_ut[:ui]), ul, " ".join(_ut[ui + 1 :]))
                     break
     if _univ_parsed is not None:
@@ -1148,7 +1478,33 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
             w_hit = next(((snp_l.find(sp), len(sp)) for sp in (" with ", " having ") if snp_l.find(sp) > 0), None)
             i_hit = next(((snp_l.find(sp), len(sp)) for sp in (" in ", " on ", " of ") if snp_l.find(sp) > 0), None)
             h_hit = next(((snp_l.find(sp), len(sp)) for sp in (" who ", " that ") if snp_l.find(sp) > 0), None)
-            if w_hit:
+            if h_hit:
+                _hraw = subj_np[h_hit[0] + h_hit[1] :].strip()
+                _hlow = _hraw.lower()
+                _h_neg = False
+                for _npfx in ("does not ", "do not ", "did not ", "doesn't ", "don't ", "didn't "):
+                    if _hlow.startswith(_npfx):
+                        _hraw = _hraw[len(_npfx) :].strip()
+                        _h_neg = True
+                        break
+                if not _h_neg and _hlow.startswith(("is not ", "are not ", "was not ", "were not ")):
+                    _hraw = _hraw.split(None, 2)[2].strip()
+                    _h_neg = True
+                    _hraw = f"is {_hraw}"
+                htail = _hraw.split(None, 1)
+                if len(htail) == 2 and htail[0].isalpha():
+                    cls_id = lemmatize_noun(norm_np(subj_np[: h_hit[0]]))
+                    wv = _canonical_pred(lemmatize_verb(htail[0]))
+                    wo = norm_np(htail[1])
+                    _rel_lit = f"not:{wv}={wo}" if _h_neg else f"{wv}={wo}"
+                    if _unrestricted_person_subj and cls_id in ("person", "anyone", "everyone", "whoever", "one"):
+                        conds = [_rel_lit]
+                    else:
+                        conds = [f"is={cls_id}", _rel_lit]
+                else:
+                    cls_id = lemmatize_noun(norm_np(subj_np))
+                    conds = [f"is={cls_id}"]
+            elif w_hit:
                 cls_id = lemmatize_noun(norm_np(subj_np[: w_hit[0]]))
                 prop_id = norm_np(subj_np[w_hit[0] + w_hit[1] :])
                 conds = [f"is={cls_id}", f"has={prop_id}"]
@@ -1158,16 +1514,6 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                 conds = [f"member_of={grp_id}"]
                 if cls_id not in ("member", "person", "one", "user", "anyone", "everyone"):
                     conds.insert(0, f"is={cls_id}")
-            elif h_hit:
-                htail = subj_np[h_hit[0] + h_hit[1] :].strip().split(None, 1)
-                if len(htail) == 2 and htail[0].isalpha():
-                    cls_id = lemmatize_noun(norm_np(subj_np[: h_hit[0]]))
-                    wv = _canonical_pred(lemmatize_verb(htail[0]))
-                    wo = norm_np(htail[1])
-                    conds = [f"is={cls_id}", f"{wv}={wo}"]
-                else:
-                    cls_id = lemmatize_noun(norm_np(subj_np))
-                    conds = [f"is={cls_id}"]
             else:
                 cls_id = lemmatize_noun(norm_np(subj_np))
                 conds = [f"is={cls_id}"]
@@ -1217,7 +1563,13 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                     negated = True
                     rest = rest[6:].strip()
                 pred = _canonical_pred(lemmatize_verb(verb_tok))
-                obj_id = norm_np(rest)
+                _pp_rest = rest
+                for _p_prep in ("to ", "with ", "for ", "from ", "at ", "on ", "in "):
+                    if _pp_rest.lower().startswith(_p_prep) and len(_pp_rest) > len(_p_prep):
+                        pred = f"{pred}_{_p_prep.strip()}"
+                        _pp_rest = _pp_rest[len(_p_prep) :].strip()
+                        break
+                obj_id = norm_np(_pp_rest)
 
             if conds and pred and obj_id:
                 if negated:
@@ -1233,15 +1585,39 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                     memory.assert_fact(sig, f"{_CONJ_RULE_PREFIX}{pred}", obj_id)
                 return {"status": "rule_asserted", "conds": conds, "pred": pred, "obj": obj_id}
 
-    # B. Universal negative ("No X in Y has Z" / "No X can V Y" / "No X is Y")
-    if s_first_w == "no":
+    # B. Universal negative ("No X in Y has Z" / "No X can V Y" / "Nobody in/on/of Y V Z" / "No one ...")
+    if s_first_w in ("no", "nobody"):
         no_toks = s.split()
+        if s_first_w == "nobody" or (len(no_toks) >= 2 and no_toks[0].lower() == "no" and no_toks[1].lower() == "one"):
+            _nb_off = 1 if s_first_w == "nobody" else 2
+            if _nb_off + 2 < len(no_toks) and no_toks[_nb_off].lower() in ("in", "on", "of", "at"):
+                _vi_nb = next(
+                    (i for i in range(_nb_off + 2, len(no_toks))
+                     if no_toks[i].lower() in ("is", "are", "has", "have", "can", "may", "must")
+                     or (no_toks[i].isalpha() and no_toks[i].lower().endswith("s") and len(no_toks[i]) >= 4)),
+                    -1,
+                )
+                if _vi_nb > _nb_off + 1:
+                    grp = norm_np(" ".join(no_toks[_nb_off + 1 : _vi_nb]))
+                    vt = no_toks[_vi_nb].lower()
+                    rest = " ".join(no_toks[_vi_nb + 1 :]).strip()
+                    if vt in _MODALS and rest:
+                        _mmp = rest.split(None, 1)
+                        pred = f"{vt}_{lemmatize_verb(_mmp[0])}" if len(_mmp) == 2 and _mmp[0].isalpha() else vt
+                        obj_id = norm_np(_mmp[1]) if len(_mmp) == 2 and _mmp[0].isalpha() else norm_np(rest)
+                    else:
+                        pred = _canonical_pred(lemmatize_verb(vt))
+                        obj_id = norm_np(rest) if rest else "_intrans"
+                    removed = memory.retract_for_group(grp, pred, obj_id)
+                    memory.assert_fact(grp, f"forall_not:{pred}", obj_id)
+                    return {"status": "retracted_for_group", "group": grp, "pred": pred, "obj": obj_id, "removed": removed}
         m_idx = next((mi for mi in range(2, len(no_toks) - 2) if no_toks[mi].lower() in _MODALS), -1)
+        m_idx = next((mi for mi in range(2, len(no_toks) - 1) if no_toks[mi].lower() in _MODALS), -1)
         if m_idx >= 2 and no_toks[m_idx + 1].isalpha():
             cls_n = lemmatize_noun(norm_np(" ".join(no_toks[1:m_idx])))
             mod_n = no_toks[m_idx].lower()
             v_n = lemmatize_verb(no_toks[m_idx + 1])
-            o_n = norm_np(" ".join(no_toks[m_idx + 2 :]))
+            o_n = norm_np(" ".join(no_toks[m_idx + 2 :])) if m_idx + 2 < len(no_toks) else "_intrans"
             if cls_n and v_n and o_n and " in " not in " ".join(no_toks[1:m_idx]).lower():
                 p_n = f"{mod_n}_{v_n}" if v_n != "be" else "is"
                 memory.retract_for_group(cls_n, p_n, o_n)
@@ -1268,13 +1644,82 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                     pred = _canonical_pred(lemmatize_verb(vt))
                     obj_id = norm_np(rest)
                 removed = memory.retract_for_group(grp, pred, obj_id)
+                cls_tok = lemmatize_noun(norm_np(" ".join(no_toks[1:_pi_no])))
+                stale_rules = {
+                    f for f in memory.facts
+                    if (
+                        f[1] == f"{_CONJ_RULE_PREFIX}{pred}"
+                        and f[2] == obj_id
+                        and (f"member_of={grp}" in f[0] or f"is={grp}" in f[0])
+                        and (not cls_tok or f"is={cls_tok}" in f[0] or f"member_of={cls_tok}" in f[0])
+                    )
+                    or (f[0] == grp and f[1] == f"forall_implies:{pred}" and f[2] == obj_id)
+                }
+                memory.facts -= stale_rules
+                memory.assert_fact(grp, f"forall_not:{pred}", obj_id)
+                for m_s in memory.members_of(grp):
+                    memory.assert_fact(m_s, f"not:{pred}", obj_id)
+                    if hasattr(memory, "negated_facts"):
+                        memory.negated_facts.add((m_s, pred, obj_id))
                 return {"status": "retracted_for_group", "group": grp, "removed": removed}
+        # "No <cls> <verb> <obj>" without modal or "in <grp>" (e.g. "No intern has production write access")
+        _no_vi = next(
+            (i for i in range(2, len(no_toks) - 1)
+             if no_toks[i].lower() in ("is", "are", "was", "were", "has", "have", "had", "owns", "holds")
+             or (no_toks[i].isalpha() and (no_toks[i].lower().endswith("s") or no_toks[i].lower().endswith("ed")) and len(no_toks[i]) >= 4)),
+            -1,
+        )
+        if _no_vi >= 2:
+            cls_n = lemmatize_noun(norm_np(" ".join(no_toks[1:_no_vi])))
+            pred = _canonical_pred(lemmatize_verb(no_toks[_no_vi]))
+            obj_n = norm_np(" ".join(no_toks[_no_vi + 1 :]))
+            if cls_n and pred and obj_n:
+                memory.retract_for_group(cls_n, pred, obj_n)
+                memory.assert_fact(cls_n, f"forall_not:{pred}", obj_n)
+                return {"status": "retracted_for_group", "group": cls_n, "pred": pred, "obj": obj_n}
+
+    # B2. Generic indefinite taxonomic/universal clauses:
+    #     "A robin is a songbird" / "A bird has feathers" (stative present generic noun phrases)
+    if s_first_w in ("a", "an"):
+        _ind_toks = s.split()
+        _ind_vi = next(
+            (i for i in range(2, len(_ind_toks) - 1) if _ind_toks[i].lower() in ("is", "are", "has", "have")),
+            -1,
+        )
+        if _ind_vi >= 2:
+            _cls_s = lemmatize_noun(norm_np(" ".join(_ind_toks[1:_ind_vi])))
+            _vt_i = _ind_toks[_ind_vi].lower()
+            _rest_i = " ".join(_ind_toks[_ind_vi + 1 :]).strip()
+            if _cls_s and _rest_i:
+                if _vt_i in ("is", "are"):
+                    _cls_o = lemmatize_noun(norm_np(_rest_i))
+                    if _cls_o:
+                        _assert_with_aliases(memory, _cls_s, "is", _cls_o, stack)
+                        memory.assert_fact(_cls_s, "forall_implies:is", _cls_o)
+                        return {"status": "taxonomic_is", "sub": _cls_s, "sup": _cls_o}
+                else:
+                    _obj_h = norm_np(_rest_i)
+                    if _obj_h:
+                        _assert_with_aliases(memory, _cls_s, "has", _obj_h, stack)
+                        memory.assert_fact(_cls_s, "forall_implies:has", _obj_h)
+                        return {"status": "taxonomic_has", "cls": _cls_s, "obj": _obj_h}
 
     # C. Multi-word passive voice (zero-regex):
     #    "<NP_obj> (is|was|were|are|has been|have been|had been|will be) [not] <V_pp> by <NP_subj>"
     _pp_main = _parse_passive_clause(s)
     if _pp_main is not None and _pp_main[3]:
         raw_obj, _p_neg_m, raw_vpp, raw_subj = _pp_main
+        # Split trailing subordinate temporal/causal clause from passive agent (`by the engineer after it crashed`)
+        _sub_tail = ""
+        _rsl = raw_subj.lower()
+        _best_sub = -1
+        for _sw in (" after ", " before ", " when ", " while ", " because ", " since ", " although ", " though "):
+            _sp = _rsl.find(_sw)
+            if _sp > 0 and (_best_sub == -1 or _sp < _best_sub):
+                _best_sub = _sp
+        if _best_sub > 0:
+            _sub_tail = raw_subj[_best_sub + 1 :].strip()
+            raw_subj = raw_subj[:_best_sub].strip().rstrip(",")
         _rs_toks = raw_subj.split()
         _DAYS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
         if len(_rs_toks) >= 2 and _rs_toks[-1].lower() in ("yesterday", "today"):
@@ -1301,12 +1746,32 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                     _assert_with_aliases(memory, subj_id, legacy, obj_id, stack)
             return {"status": "asserted_passive", "form": (v_lemma, subj_id, obj_id)}
 
-    # C2. Functional AGM temporal update (zero-regex): "X moved/relocated [from A] to B" / "X lives/resides in B"
+    # C2. Functional AGM temporal update (zero-regex): "X joined G [on D]" / "X moved/transferred [from A] to B"
     _sl_c2 = s.lower()
+    _DAYS_C2 = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    if " joined " in _sl_c2:
+        _ji = _sl_c2.find(" joined ")
+        _j_subj = stack.register(s[:_ji].strip(), is_subject=True)
+        _j_rhs = s[_ji + 8 :].strip()
+        for _dw in _DAYS_C2:
+            if _j_rhs.lower().endswith(f" on {_dw}"):
+                _j_rhs = _j_rhs[: -len(f" on {_dw}")].strip()
+                break
+        _j_grp = stack.register(_j_rhs, is_subject=False)
+        for _sf in [f for f in list(memory.facts) if f[1] in ("member_of", "on") and (f[0] == _j_subj or stack.aliases.get(f[0]) == _j_subj)]:
+            memory.facts.discard(_sf)
+        _assert_with_aliases(memory, _j_subj, "member_of", _j_grp, stack)
+        _assert_with_aliases(memory, _j_subj, "on", _j_grp, stack)
+        return {"status": "revised_membership", "form": ("member_of", _j_subj, _j_grp)}
+
     for _mv_w in (" moved ", " relocated ", " transferred ", " migrated "):
         _mvi = _sl_c2.find(_mv_w)
         if _mvi > 0:
             _mv_rhs = s[_mvi + len(_mv_w) :].strip()
+            for _dw in _DAYS_C2:
+                if _mv_rhs.lower().endswith(f" on {_dw}"):
+                    _mv_rhs = _mv_rhs[: -len(f" on {_dw}")].strip()
+                    break
             _mv_rl = _mv_rhs.lower()
             old_loc: Optional[str] = None
             new_loc_raw = ""
@@ -1316,16 +1781,25 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
                 new_loc_raw = _mv_rhs[_ti_m + 4 :].strip()
             elif _mv_rl.startswith("to "):
                 new_loc_raw = _mv_rhs[3:].strip()
-            if new_loc_raw:
+            elif _mv_rl.startswith("from "):
+                old_loc = norm_np(_mv_rhs[5:].strip())
+            if new_loc_raw or old_loc:
                 subj_id = stack.register(s[:_mvi].strip(), is_subject=True)
-                new_loc = stack.register(new_loc_raw, is_subject=False)
-                stale = [f for f in list(memory.facts) if f[1] == "lives_in" and (f[0] == subj_id or stack.aliases.get(f[0]) == subj_id)]
+                stale = [f for f in list(memory.facts) if f[1] in ("lives_in", "member_of", "on") and (f[0] == subj_id or stack.aliases.get(f[0]) == subj_id)]
                 for sf in stale:
                     memory.facts.discard(sf)
                 if old_loc:
-                    memory.retract_fact(subj_id, "lives_in", old_loc)
-                _assert_with_aliases(memory, subj_id, "lives_in", new_loc, stack)
-                return {"status": "revised_functional", "form": ("lives_in", subj_id, new_loc)}
+                    for _rp in ("lives_in", "member_of", "on"):
+                        memory.retract_fact(subj_id, _rp, old_loc)
+                        memory.assert_fact(subj_id, f"not:{_rp}", old_loc)
+                if new_loc_raw:
+                    new_loc = stack.register(new_loc_raw, is_subject=False)
+                    _pred_mv = "member_of" if _mv_w.strip() == "transferred" and any(w in new_loc_raw.lower() for w in ("team", "group", "dept", "department", "squad")) else "lives_in"
+                    _assert_with_aliases(memory, subj_id, _pred_mv, new_loc, stack)
+                    if _pred_mv == "member_of":
+                        _assert_with_aliases(memory, subj_id, "on", new_loc, stack)
+                    return {"status": "revised_functional", "form": (_pred_mv, subj_id, new_loc)}
+                return {"status": "retracted_membership", "form": ("not:member_of", subj_id, old_loc)}
 
     for _lv_w in (" lives in ", " lived in ", " resides in ", " resided in ", " stays in "):
         _lvi = _sl_c2.find(_lv_w)
@@ -1474,7 +1948,7 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
             rhs = " ".join(_rhs_g).strip()
             rhs_l = rhs.lower()
             mem_rest: Optional[str] = None
-            for mpfx in ("a member of ", "member of ", "part of ", "in ", "on "):
+            for mpfx in ("a member of ", "member of ", "member_of ", "part of ", "in ", "on "):
                 if rhs_l.startswith(mpfx):
                     mem_rest = rhs[len(mpfx) :].strip()
                     break
@@ -1496,6 +1970,14 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
             if obj_raw_id != obj_id:
                 _assert_with_aliases(memory, subj_id, "is", obj_raw_id, stack)
             return {"status": "asserted", "form": ("is", subj_id, obj_id)}
+
+    # G9. Intransitive auxiliary negation: "<Subj> did/does/do not <verb>"
+    _w_neg = s.split()
+    if len(_w_neg) >= 4 and _w_neg[-2].lower() == "not" and _w_neg[-3].lower() in ("did", "does", "do") and _w_neg[-1].isalpha():
+        _sn_id = stack.register(" ".join(_w_neg[:-3]), is_subject=True)
+        _vn_id = _canonical_pred(lemmatize_verb(_w_neg[-1].lower()))
+        _assert_with_aliases(memory, _sn_id, f"not:{_vn_id}", "event", stack)
+        return {"status": "retracted_event", "form": (f"not:{_vn_id}", _sn_id, "event")}
 
     # H. General multi-word active transitive clause: locate main finite verb token (zero-regex)
     words = s.split()
@@ -1531,25 +2013,91 @@ def _ingest_single_clause(clause: str, memory: Any, stack: _DRSEntityStack, ccg:
         elif len(obj_toks) >= 2 and obj_toks[-2].lower() == "in" and len(obj_toks[-1]) == 4 and obj_toks[-1].isdigit():
             obj_toks = obj_toks[:-2]
         raw_obj_clean = " ".join(obj_toks).strip()
-        subj_id = stack.register(raw_subj, is_subject=True)
+        subj_id = stack.register(raw_subj, is_subject=True) or norm_np(raw_subj) or raw_subj.lower().replace(" ", "_")
+        # Prepositional verb absorption ("depends on cache B" -> pred="depend_on", obj="cache_b")
+        _ro_low = raw_obj_clean.lower()
+        _v_prep = ""
+        for _vp_pfx in ("on ", "to ", "with ", "from ", "into ", "upon ", "for "):
+            if _ro_low.startswith(_vp_pfx) and len(raw_obj_clean) > len(_vp_pfx):
+                _v_prep = _vp_pfx.strip()
+                raw_obj_clean = raw_obj_clean[len(_vp_pfx) :].strip()
+                break
         # Handle "X leads the Orion team" -> also register object entity for "the latter"
-        obj_id = stack.register(raw_obj_clean, is_subject=False)
+        obj_id = stack.register(raw_obj_clean, is_subject=False) or norm_np(raw_obj_clean) or raw_obj_clean.lower().replace(" ", "_")
         v_lem = lemmatize_verb(raw_verb)
         pred = _canonical_pred(v_lem)
-        _assert_with_aliases(memory, subj_id, pred, obj_id, stack)
-        if raw_verb != pred:
-            _assert_with_aliases(memory, subj_id, raw_verb, obj_id, stack)
+        if _v_prep:
+            _assert_with_aliases(memory, subj_id, f"{pred}_{_v_prep}", obj_id, stack)
+        else:
+            _assert_with_aliases(memory, subj_id, pred, obj_id, stack)
+            if raw_verb != pred:
+                _assert_with_aliases(memory, subj_id, raw_verb, obj_id, stack)
         # Possession synonym equivalence (holds/possesses/retains -> has)
-        if v_lem in _POSSESSION_VERBS and pred != "has":
+        if not _v_prep and v_lem in _POSSESSION_VERBS and pred != "has":
             _assert_with_aliases(memory, subj_id, "has", obj_id, stack)
         # Agentive noun deduction ("Elena leads Orion" -> "Elena is leader"; skip phrasal particles like "step down")
-        if obj_id not in ("up", "down", "in", "out", "off", "away", "back", "over"):
+        if not _v_prep and obj_id not in ("up", "down", "in", "out", "off", "away", "back", "over"):
             agent = verb_to_agent_noun(v_lem)
             if agent:
                 _assert_with_aliases(memory, subj_id, "is", agent, stack)
-        return {"status": "asserted", "form": (pred, subj_id, obj_id)}
+        return {"status": "asserted", "form": (f"{pred}_{_v_prep}" if _v_prep else pred, subj_id, obj_id)}
 
-    return ccg.execute_on_memory(s, memory)
+    # H2. Simple finite intransitive clause: "<Subj> <verb_s/ed>" (e.g., "Disk C fails")
+    if len(words) >= 2 and words[-1].isalpha():
+        _iv_raw = words[-1].lower()
+        if _iv_raw not in _DETERMINERS and _iv_raw not in _MODALS and (
+            _iv_raw in _IRREGULAR_VERBS
+            or _iv_raw in ccg.lexicon
+            or _iv_raw.endswith("ed")
+            or (_iv_raw.endswith("s") and not _iv_raw.endswith(("ss", "us", "is")) and len(_iv_raw) >= 4)
+        ):
+            _isub_raw = " ".join(words[:-1]).strip()
+            if _isub_raw:
+                _isub_id = stack.register(_isub_raw, is_subject=True) or norm_np(_isub_raw)
+                _iv_pred = _canonical_pred(lemmatize_verb(_iv_raw))
+                _assert_with_aliases(memory, _isub_id, _iv_pred, "event", stack)
+                _assert_with_aliases(memory, _isub_id, _iv_pred, "_intrans", stack)
+                return {"status": "asserted_event", "form": (_iv_pred, _isub_id, "event")}
+
+    ccg_res = ccg.execute_on_memory(s, memory)
+    if isinstance(ccg_res, dict) and ccg_res.get("status") not in (None, "no_op", "unparsed", "unsupported"):
+        return ccg_res
+
+    # I. General ticket-prefix / backtick / elliptical commit-VP normalization (zero-regex)
+    s_norm = s.replace("`", "")
+    # Strip trailing emoji shortcodes like ":smile_cat:"
+    toks_n = [t for t in s_norm.split() if not (len(t) >= 3 and t.startswith(":") and t.endswith(":"))]
+    # Strip leading "<Action> #<digits> (--|:)" ticket prefix
+    if len(toks_n) >= 4 and toks_n[1].startswith("#") and toks_n[1][1:].isdigit() and toks_n[2] in ("--", "-", ":"):
+        toks_n = toks_n[3:]
+    elif len(toks_n) >= 3 and toks_n[0].startswith("#") and toks_n[0][1:].isdigit():
+        toks_n = toks_n[2:] if toks_n[1] in ("--", "-", ":") else toks_n[1:]
+    if len(toks_n) >= 2:
+        w0 = "".join(c for c in toks_n[0].lower() if "a" <= c <= "z")
+        v_idx_e: Optional[int] = None
+        subj_e = "patch"
+        if w0 in ("should", "would", "could", "must", "may", "can", "will") and len(toks_n) >= 3:
+            v_idx_e = 1
+        elif w0.endswith(("ed", "s")) and w0 not in ("this", "these", "those", "its", "his", "hers", "thus"):
+            v_idx_e = 0
+        else:
+            for j in range(1, len(toks_n) - 1):
+                wj = "".join(c for c in toks_n[j].lower() if "a" <= c <= "z")
+                if wj in _IRREGULAR_VERBS or wj in ccg.lexicon or wj.endswith("ed") or (wj.endswith("s") and not wj.endswith(("ss", "us", "is")) and len(wj) >= 4):
+                    v_idx_e = j
+                    raw_s_e = " ".join(toks_n[:j]).strip()
+                    subj_e = norm_np(raw_s_e) or raw_s_e.lower().replace(" ", "_") or "patch"
+                    break
+        if v_idx_e is not None and v_idx_e + 1 < len(toks_n):
+            rv = "".join(c for c in toks_n[v_idx_e].lower() if "a" <= c <= "z")
+            if rv:
+                pred_e = _canonical_pred(lemmatize_verb(rv))
+                obj_e = norm_np(" ".join(toks_n[v_idx_e + 1 :]))
+                if pred_e and obj_e:
+                    subj_id_e = (stack.register(subj_e, is_subject=True) or subj_e) if subj_e != "patch" else "patch"
+                    _assert_with_aliases(memory, subj_id_e, pred_e, obj_e, stack)
+                    return {"status": "asserted", "form": (pred_e, subj_id_e, obj_e)}
+    return ccg_res
 
 
 def deduce_fol_extended(memory: Any, max_rounds: int = 10) -> int:
@@ -1573,6 +2121,11 @@ def deduce_fol_extended(memory: Any, max_rounds: int = 10) -> int:
             for (ant, p, obj) in facts
             if p.startswith("forall_implies:")
         ]
+        not_rules = [
+            (ant, p.split(":", 1)[1], obj)
+            for (ant, p, obj) in facts
+            if p.startswith("forall_not:")
+        ]
         conj_rules: List[Tuple[List[Tuple[str, str]], str, str]] = []
         for sig, p, obj in facts:
             if p.startswith(_CONJ_RULE_PREFIX):
@@ -1588,10 +2141,30 @@ def deduce_fol_extended(memory: Any, max_rounds: int = 10) -> int:
         # 1. Single-antecedent rules + transitive `is`
         all_entities: Set[str] = set()
         for subj, p, cls in facts:
+            if p.startswith("not:") and not subj.startswith("not_forall:"):
+                all_entities.add(subj)
+                continue
             if p.startswith(("forall_", "not:")):
                 continue
             all_entities.add(subj)
             if p in ("is", "member_of"):
+                for _prep_sep in ("_on_the_", "_in_the_", "_of_the_", "_at_the_", "_on_", "_in_", "_of_", "_at_"):
+                    if _prep_sep in cls:
+                        _role_p, _grp_p = cls.split(_prep_sep, 1)
+                        if _role_p and _grp_p:
+                            if (subj, "is", _role_p) not in fact_set:
+                                new_facts.add((subj, "is", _role_p))
+                            if (subj, "member_of", _grp_p) not in fact_set:
+                                new_facts.add((subj, "member_of", _grp_p))
+                        break
+            if p in ("is", "member_of"):
+                for ant, r_pred, r_obj in not_rules:
+                    if cls == ant:
+                        nf = (subj, f"not:{r_pred}", r_obj)
+                        if nf not in fact_set:
+                            new_facts.add(nf)
+                        if (subj, r_pred, r_obj) in memory.facts:
+                            memory.facts.discard((subj, r_pred, r_obj))
                 for ant, r_pred, r_obj in single_rules:
                     if cls == ant and (subj, f"not:{r_pred}", r_obj) not in fact_set:
                         cand = (subj, r_pred, r_obj)
@@ -1604,18 +2177,79 @@ def deduce_fol_extended(memory: Any, max_rounds: int = 10) -> int:
                         if cand not in fact_set and (subj, "not:is", o2) not in fact_set:
                             new_facts.add(cand)
 
+        # 1b. Contrapositive modus tollens for single-antecedent universal rules:
+        #     `Every C V O` + `(x, not:V, O)` |- `(x, not:is, C)`
+        for ant, r_pred, r_obj in single_rules:
+            for ent in all_entities:
+                if ent.startswith("not_forall:"):
+                    continue
+                if (ent, f"not:{r_pred}", r_obj) in fact_set:
+                    nf_cls = (ent, "not:is", ant)
+                    if nf_cls not in fact_set and (ent, "is", ant) not in fact_set:
+                        new_facts.add(nf_cls)
+
         # 2. Conjunctive Horn rules (e.g. is(x, leader) & has(x, root_access) -> can_deploy(x, services))
+        def _lit_holds(ent_x: str, cp_x: str, co_x: str) -> bool:
+            if cp_x == "is" and co_x in ("thing", "entity") and not ent_x.startswith(("forall", "not_forall", "is=")):
+                return True
+            if (ent_x, cp_x, co_x) in fact_set:
+                return True
+            if cp_x == "is" and (ent_x, "member_of", co_x) in fact_set:
+                return True
+            if not cp_x.startswith("not:"):
+                if any(fs == ent_x and fp == cp_x and (fo == co_x or fo.endswith("_" + co_x)) for fs, fp, fo in fact_set):
+                    return True
+            if cp_x.startswith("not:"):
+                _base_p = cp_x[4:]
+                if any(fs == ent_x and fp == cp_x and (fo == co_x or fo.endswith("_" + co_x)) for fs, fp, fo in fact_set):
+                    return True
+                for _prep_s in ("_in_", "_at_", "_on_"):
+                    if _prep_s in _base_p:
+                        _vp_s, _op_s = _base_p.split(_prep_s, 1)
+                        _prep_k = _prep_s.strip("_")
+                        if (ent_x, f"not:{_vp_s}", f"{_prep_k}_{co_x}") in fact_set:
+                            return True
+            return False
+
+        def _neg_lit(cp_x: str) -> str:
+            return cp_x[4:] if cp_x.startswith("not:") else f"not:{cp_x}"
+
         for conds, r_pred, r_obj in conj_rules:
             for ent in all_entities:
                 if (ent, f"not:{r_pred}", r_obj) in fact_set:
                     continue
+                if all(_lit_holds(ent, cp, co) for cp, co in conds):
+                    cand = (ent, r_pred, r_obj)
+                    if cand not in fact_set:
+                        new_facts.add(cand)
+            # 2b. Conjunctive Horn Modus Tollens: (C0 & C1 -> R) + ~R + C_other => ~C_k
+            for ent in all_entities:
+                if (ent, f"not:{r_pred}", r_obj) in fact_set:
+                    sat = [_lit_holds(ent, cp, co) for cp, co in conds]
+                    if sat.count(False) == 1:
+                        miss_i = sat.index(False)
+                        mp, mo = conds[miss_i]
+                        neg_p = _neg_lit(mp)
+                        neg_c = (ent, neg_p, mo)
+                        if neg_c not in fact_set and (ent, mp, mo) not in fact_set:
+                            new_facts.add(neg_c)
+                            for _pk in ("_in_", "_at_", "_on_"):
+                                _prep_mid = _pk.strip("_")
+                                if mo.startswith(f"{_prep_mid}_") and not neg_p.startswith("not:"):
+                                    new_facts.add((ent, f"{neg_p}{_pk}{mo[len(_prep_mid) + 1:]}", "true"))
+                                elif mo.startswith(f"{_prep_mid}_") and neg_p.startswith("not:"):
+                                    new_facts.add((ent, f"not:{neg_p[4:]}{_pk}{mo[len(_prep_mid) + 1:]}", "true"))
+        for ocr in getattr(memory, "_obj_conj_rules", ()):
+            for ent in all_entities:
+                if ent.startswith("not_forall:"):
+                    continue
                 if all(
                     (ent, cp, co) in fact_set
                     or (cp == "is" and (ent, "member_of", co) in fact_set)
-                    for cp, co in conds
+                    for cp, co in ocr["conds"]
                 ):
-                    cand = (ent, r_pred, r_obj)
-                    if cand not in fact_set:
+                    cand = (ocr["subj"], ocr["pred"], ent)
+                    if (ocr["subj"], f"not:{ocr['pred']}", ent) not in fact_set and cand not in fact_set:
                         new_facts.add(cand)
 
         # 3. Transitive closure on comparative partial orders (`cmp_gt:<adj>`)
@@ -1670,6 +2304,36 @@ def deduce_fol_extended(memory: Any, max_rounds: int = 10) -> int:
                     if nf not in fact_set:
                         new_facts.add(nf)
 
+        # 3d. Disjunctive syllogism: (P | Q) & ~Q |- P, and (P | Q) & ~P |- Q
+        #     Plus functional location exclusivity: (x, loc_pred, L1) & L1 != L2 |- not:loc_pred(x, L2)
+        _NON_LOC_GROUPS = frozenset({
+            "team", "group", "club", "org", "dept", "department", "committee",
+            "class", "squad", "engineering", "sales", "marketing", "finance", "ops", "security",
+        })
+        def _is_functional_loc_clash(sx: str, px: str, ox: str) -> bool:
+            if px in ("located_in", "lives_in", "works_in", "at"):
+                return any(fs == sx and fp == px and fo != ox for fs, fp, fo in facts)
+            if px == "member_of" and "_" not in ox and ox not in _NON_LOC_GROUPS:
+                return any(
+                    fs == sx and fp == "member_of" and fo != ox
+                    and "_" not in fo and fo not in _NON_LOC_GROUPS
+                    for fs, fp, fo in facts
+                )
+            return False
+        for f_left, f_right in getattr(memory, "_disj_rules", ()):
+            s1, p1, o1 = f_left
+            s2, p2, o2 = f_right
+            if (s1, f"not:{p1}", o1) in fact_set or _is_functional_loc_clash(s1, p1, o1) or any(
+                fs == s1 and fp == f"not:{p1}" and _match_obj(o1, fo, {}) for fs, fp, fo in facts
+            ):
+                if f_right not in fact_set:
+                    new_facts.add(f_right)
+            if (s2, f"not:{p2}", o2) in fact_set or _is_functional_loc_clash(s2, p2, o2) or any(
+                fs == s2 and fp == f"not:{p2}" and _match_obj(o2, fo, {}) for fs, fp, fo in facts
+            ):
+                if f_left not in fact_set:
+                    new_facts.add(f_left)
+
         # 4. Defeasible universal rules (`Every C V O, unless E EO`)
         for dr in getattr(memory, "_defeasible_rules", ()):
             cls_c = dr["cls"]
@@ -1691,14 +2355,16 @@ def deduce_fol_extended(memory: Any, max_rounds: int = 10) -> int:
                 if target not in fact_set:
                     new_facts.add(target)
 
-        # 5. Counterfactual modus tollens:
-        #    `If P had V, Q would not have W` + observed clause matching Q/W (without `not`) |- `not:V(P, event)`
+        # 5. Counterfactual modus ponens & tollens:
         raw_clauses = getattr(memory, "_raw_clauses", ())
         for cf in getattr(memory, "_cf_rules", ()):
             q_stem = cf["q_stem"].lower()
             if len(q_stem) < 3:
                 continue
             _stem_forms = {q_stem + sfx for sfx in ("", "s", "es", "ed", "d", "ing")}
+            if q_stem[-1].isalpha():
+                _stem_forms.add(q_stem + q_stem[-1] + "ed")
+                _stem_forms.add(q_stem + q_stem[-1] + "ing")
             q_words = {w for w in cf["q_subj"].split("_") if len(w) >= 4}
             for rc in raw_clauses:
                 rl = rc.lower()
@@ -1716,10 +2382,72 @@ def deduce_fol_extended(memory: Any, max_rounds: int = 10) -> int:
                 obs_neg = bool(_has_neg_tok(rl))
                 # Modus tollens fires when observed polarity contradicts consequent polarity
                 if obs_neg != cf["q_neg"]:
-                    inferred_pred = cf["p_verb"] if cf["p_neg"] else f"not:{cf['p_verb']}"
-                    tfact = (cf["p_subj"], inferred_pred, "event")
+                    if cf["p_verb"].startswith("is:"):
+                        _pv_obj = cf["p_verb"][3:]
+                        tfact = (cf["p_subj"], "is" if cf["p_neg"] else "not:is", _pv_obj)
+                    else:
+                        inferred_pred = cf["p_verb"] if cf["p_neg"] else f"not:{cf['p_verb']}"
+                        tfact = (cf["p_subj"], inferred_pred, "event")
                     if tfact not in fact_set:
                         new_facts.add(tfact)
+            # Modus ponens: observed antecedent matches p_subj/p_verb/p_neg -> assert q_subj q_stem
+            _pv_raw = cf["p_verb"][3:] if cf["p_verb"].startswith("is:") else cf["p_verb"]
+            _p_match = (
+                ((cf["p_subj"], "not:is" if cf["p_neg"] else "is", _pv_raw) in fact_set)
+                or ((cf["p_subj"], f"not:{_pv_raw}" if cf["p_neg"] else _pv_raw, "event") in fact_set)
+            )
+            if _p_match:
+                _qf = (cf["q_subj"], f"not:{q_stem}" if cf["q_neg"] else q_stem, "event")
+                if _qf not in fact_set:
+                    new_facts.add(_qf)
+
+        # 6. Transitive dependency / causal / containment closure + possessive universal rules (`whose`)
+        _TRANSITIVE_RELS = (
+            "depend_on", "require", "part_of", "inside", "contain",
+            "cause", "trigger", "imply", "enable", "block", "precede", "temp_before",
+        )
+        for tr_rel in _TRANSITIVE_RELS:
+            edges = [(fs, fo) for fs, fp, fo in facts if fp == tr_rel and fo not in ("event", "_intrans")]
+            if len(edges) >= 2:
+                adj: Dict[str, List[str]] = {}
+                for es, eo in edges:
+                    adj.setdefault(es, []).append(eo)
+                for es, eo in edges:
+                    for e2 in adj.get(eo, ()):
+                        if e2 != es and (es, tr_rel, e2) not in fact_set:
+                            new_facts.add((es, tr_rel, e2))
+
+        for wr in getattr(memory, "_whose_rules", ()):
+            cls_w = wr["cls"]
+            rel_w = wr["rel"]
+            rel_stem = rel_w[:6] if len(rel_w) >= 6 else rel_w
+            explicit_cls_members = {fs for fs, fp, fo in facts if fp == "is" and (fo == cls_w or lemmatize_noun(fo) == cls_w)}
+            for fs, fp, fo in facts:
+                if fp.startswith(("not:", "forall_")) or fo in ("event", "_intrans"):
+                    continue
+                if explicit_cls_members and fs not in explicit_cls_members:
+                    continue
+                if (fs, "not:is", cls_w) in fact_set:
+                    continue
+                rel_match = (
+                    fp == rel_w
+                    or fp.startswith(rel_stem)
+                    or (rel_w in ("dependency", "prerequisite", "requirement") and fp in ("depend_on", "require", "need", "use"))
+                    or (fp == "has" and (fo == rel_w or lemmatize_noun(fo) == rel_w))
+                )
+                if not rel_match:
+                    continue
+                # Check if related entity `fo` satisfies `cond_pred` / `cond_obj`
+                cond_hit = any(
+                    cs == fo and _match_pred(wr["cond_pred"], cp) and (
+                        wr["cond_obj"] in ("event", "_intrans") or co == wr["cond_obj"] or co in ("event", "_intrans")
+                    )
+                    for cs, cp, co in facts
+                )
+                if cond_hit:
+                    tf = (fs, wr["pred"], wr["obj"])
+                    if tf not in fact_set:
+                        new_facts.add(tf)
 
         if not new_facts:
             break
@@ -1734,6 +2462,8 @@ def ingest_paragraph_drs(text: str, memory: Any, ccg: Any) -> Dict[str, Any]:
     raw_sents = _split_sentences_safe(text)
     clauses: List[str] = []
     for sent in raw_sents:
+        if sent.strip().endswith("?"):
+            continue
         clauses.extend(_expand_clauses(sent))
     events: List[Dict[str, Any]] = []
     for cl in clauses:
@@ -1807,8 +2537,13 @@ def ingest_paragraph_drs(text: str, memory: Any, ccg: Any) -> Dict[str, Any]:
             stack.pair_recent = [e1, e2]
             continue
 
-        # Phase K3: VerbNet/FrameNet ditransitive alternation (`A gave B X` <-> `A gave X to B`)
-        if _try_ingest_ditransitive(cl_s, memory, stack):
+        # Phase K3: VerbNet/FrameNet ditransitive alternation (`A gave B X` <-> `A gave X to B`),
+        # deferring state-transition updates (`moved/transferred/relocated/migrated from A to B`) to C2
+        _is_c2_transfer = (
+            " from " in cl_low
+            and any(mv in cl_low for mv in (" moved ", " relocated ", " transferred ", " migrated "))
+        )
+        if not _is_c2_transfer and _try_ingest_ditransitive(cl_s, memory, stack):
             events.append({"clause": cl_s, "kind": "ditransitive"})
         else:
             events.append(_ingest_single_clause(cl_s, memory, stack, ccg))
@@ -1859,6 +2594,9 @@ def _match_obj(query_obj: str, fact_obj: str, aliases: Dict[str, str]) -> bool:
     return False
 
 
+_USE_EQUIV_VERBS = frozenset({"use", "write", "employ", "utilize", "operate", "code", "program", "adopt", "run"})
+
+
 def _match_pred(query_pred: str, fact_pred: str) -> bool:
     if query_pred == fact_pred:
         return True
@@ -1867,6 +2605,8 @@ def _match_pred(query_pred: str, fact_pred: str) -> bool:
     if ql == fl:
         return True
     if ql == "has" and fl in _POSSESSION_VERBS:
+        return True
+    if ql == "use" and fl in _USE_EQUIV_VERBS:
         return True
     return False
 
@@ -2020,6 +2760,11 @@ def answer_question_drs(question: str, memory: Any, *, open_world: bool = False)
                     raw_p = " ".join(toks_c[:-1]).strip()
                     pn = ref_pat if (raw_p in _q_pro and ref_pat) else norm_np(raw_p)
                     return f"{_canonical_pred(lemmatize_verb(toks_c[-1]))}:{pn}", pn
+                raw_p_i = " ".join(toks_c[:-1]).strip()
+                pn_i = ref_pat if (raw_p_i in _q_pro and ref_pat) else norm_np(raw_p_i)
+                cand_i = f"{_canonical_pred(lemmatize_verb(toks_c[-1]))}:{pn_i}"
+                if any(fs == cand_i or fo == cand_i for fs, fp, fo in facts if fp == "temp_before"):
+                    return cand_i, pn_i
                 toks_s = st.split()
                 for vi in range(1, len(toks_s) - 1):
                     raw_o = " ".join(toks_s[vi + 1 :])
@@ -2100,10 +2845,10 @@ def answer_question_drs(question: str, memory: Any, *, open_world: bool = False)
                 grounded_domain = True
         return False if (not open_world and grounded_domain) else None
 
-    # 2. Copular polar: "Is/Are/Was/Were <Subj_NP> [a/an] <Obj_NP>?" (zero-regex; defer comparatives `... than ...`)
+    # 2. Copular polar: "Is/Are/Was/Were <Subj_NP> [currently|still] [a/an] <Obj_NP>?" (zero-regex; defer comparatives `... than ...`)
     cop_rest = next((ql[len(p) :].strip() for p in ("is ", "are ", "was ", "were ") if ql.startswith(p)), None)
     if cop_rest and facts and " than " not in ql:
-        rest_words = cop_rest.split()
+        rest_words = [w for w in cop_rest.split() if w not in ("currently", "still", "now")]
         # Try passive polar: "Was X migrated by Y?" (zero-regex)
         by_idx = cop_rest.find(" by ")
         m_pp_t: Optional[Tuple[str, str, str]] = None
@@ -2149,20 +2894,21 @@ def answer_question_drs(question: str, memory: Any, *, open_world: bool = False)
                 ):
                     return True
             s_id = norm_np(" ".join(rest_words[:split]))
-            o_id = norm_np(" ".join(rest_words[split:]))
+            _rhs_rw = rest_words[split:]
+            o_id = norm_np(" ".join(_rhs_rw[1:] if (_rhs_rw[0] in ("in", "on") and len(_rhs_rw) >= 2) else _rhs_rw))
             if any(
-                _match_entity(s_id, fs, aliases) and fp in ("not:is", "not:member_of") and _match_obj(o_id, fo, aliases)
+                _match_entity(s_id, fs, aliases) and fp in ("not:is", "not:member_of", "not:on") and _match_obj(o_id, fo, aliases)
                 for fs, fp, fo in facts
             ):
                 return False
             if any(
-                _match_entity(s_id, fs, aliases) and fp in ("is", "member_of") and _match_obj(o_id, fo, aliases)
+                _match_entity(s_id, fs, aliases) and fp in ("is", "member_of", "on") and _match_obj(o_id, fo, aliases)
                 for fs, fp, fo in facts
             ):
                 return True
             if (
                 any(_match_entity(s_id, fs, aliases) for fs, _, _ in facts)
-                and any(fp in ("is", "member_of") and _match_obj(o_id, fo, aliases) for _, fp, fo in facts)
+                and any(fp in ("is", "member_of", "on") and _match_obj(o_id, fo, aliases) for _, fp, fo in facts)
             ):
                 grounded_cop = True
         return False if (not open_world and grounded_cop) else None
@@ -2171,6 +2917,22 @@ def answer_question_drs(question: str, memory: Any, *, open_world: bool = False)
     do_rest = next((ql[len(p) :].strip() for p in ("does ", "do ", "did ") if ql.startswith(p)), None)
     if do_rest:
         rest_words = do_rest.split()
+        # 3-uni. Universal negated-intersection: "No C V O" + "Every <broad_agent> who V2 O2 V O" -> "Did any C V2 O2?" == False
+        if rest_words and rest_words[0] == "any" and len(rest_words) >= 4:
+            _broad_agents = frozenset({"person", "anyone", "individual", "member", "visitor", "user", "one", "nobody"})
+            _u_cls = lemmatize_noun(rest_words[1])
+            _u_v2 = _canonical_pred(lemmatize_verb(rest_words[2]))
+            _u_o2 = norm_np(" ".join(rest_words[3:]))
+            _all_raw_f = list(memory.facts)
+            _forbid = {(fp[len("forall_not:"):], fo) for fs, fp, fo in _all_raw_f if fs == _u_cls and fp.startswith("forall_not:")}
+            if _forbid:
+                for fs, fp, fo in _all_raw_f:
+                    if fs.startswith("is=") and "&" in fs and fp.startswith(("forall_implies:", "forall_conj:")):
+                        _r_v1 = fp.split(":", 1)[1]
+                        if (_r_v1, fo) in _forbid:
+                            _parts_u = dict(p.split("=", 1) for p in fs.split("&") if "=" in p)
+                            if _parts_u.get("is") in _broad_agents and _parts_u.get(_u_v2) == _u_o2:
+                                return False
         # 3a. Phrasal/intransitive event check ("Did the backup generator kick in?" / "Did the cooling valve open?")
         if len(rest_words) >= 3 and rest_words[-1] in ("in", "out", "up", "down", "off", "on", "over", "away"):
             s_id = norm_np(" ".join(rest_words[:-2]))
@@ -2197,16 +2959,37 @@ def answer_question_drs(question: str, memory: Any, *, open_world: bool = False)
                 for fs, fp, fo in facts
             ):
                 return False
+            sub_grps = {
+                fo for fs, fp, fo in facts
+                if fp in ("is", "member_of", "lives_in", "works_in") and _match_entity(s_id, fs, aliases)
+            }
             if any(
-                _match_entity(s_id, fs, aliases) and _match_pred(v_p, fp) and _match_obj(o_id, fo, aliases)
-                for fs, fp, fo in facts
+                any(_match_obj(sg, fs, aliases) for sg in sub_grps)
+                and fp.startswith("forall_not:")
+                and _match_pred(v_p, fp[len("forall_not:") :])
+                and _match_obj(o_id, fo, aliases)
+                for fs, fp, fo in memory.facts
             ):
-                return True
-            if (
-                any(_match_entity(s_id, fs, aliases) for fs, _, _ in facts)
-                and any(_match_pred(v_p, fp) and _match_obj(o_id, fo, aliases) for _, fp, fo in facts)
-            ):
-                grounded_do = True
+                return False
+            _prep_pairs = [(v_p, o_id)]
+            if rest_words[vi + 1] in ("with", "to", "for", "from", "at", "on", "in") and vi + 2 < len(rest_words):
+                _prep_pairs.append((f"{v_p}_{rest_words[vi + 1]}", norm_np(" ".join(rest_words[vi + 2 :]))))
+            for _vp_cand, _o_cand in _prep_pairs:
+                if any(
+                    _match_entity(s_id, fs, aliases) and fp == f"not:{_vp_cand}" and _match_obj(_o_cand, fo, aliases)
+                    for fs, fp, fo in facts
+                ):
+                    return False
+                if any(
+                    _match_entity(s_id, fs, aliases) and _match_pred(_vp_cand, fp) and _match_obj(_o_cand, fo, aliases)
+                    for fs, fp, fo in facts
+                ):
+                    return True
+                if (
+                    any(_match_entity(s_id, fs, aliases) for fs, _, _ in facts)
+                    and any(_match_pred(_vp_cand, fp) and _match_obj(_o_cand, fo, aliases) for _, fp, fo in facts)
+                ):
+                    grounded_do = True
         return False if (not open_world and grounded_do) else None
 
     # 4. Wh-property / world-KB question: "What is the <prop> of <entity>?"
@@ -2359,16 +3142,58 @@ def answer_question_drs(question: str, memory: Any, *, open_world: bool = False)
             return kb_ans
         return [] if facts else None
 
-    if len(wh_toks) >= 4 and wh_toks[0] in ("who", "what") and wh_toks[1] in ("does", "do", "did") and wh_toks[-1].isalpha():
-        s_id = norm_np(" ".join(wh_toks[2:-1]))
-        v_p = _canonical_pred(lemmatize_verb(wh_toks[-1]))
-        res_do = sorted({
-            fo for fs, fp, fo in facts
-            if _match_entity(s_id, fs, aliases) and _match_pred(v_p, fp)
-        })
-        if res_do:
-            return res_do
-        return [] if facts else None
+    if len(wh_toks) >= 4 and wh_toks[0] in ("who", "whom", "what") and wh_toks[1] in ("does", "do", "did"):
+        _prep_tail = ""
+        _v_tail = wh_toks[-1]
+        _s_end = -1
+        if len(wh_toks) >= 5 and wh_toks[-1] in ("to", "with", "for", "from", "at", "on", "in") and wh_toks[-2].isalpha():
+            _prep_tail = wh_toks[-1]
+            _v_tail = wh_toks[-2]
+            _s_end = -2
+        if _v_tail.isalpha():
+            s_id = norm_np(" ".join(wh_toks[2:_s_end]))
+            v_base = _canonical_pred(lemmatize_verb(_v_tail))
+            v_p = f"{v_base}_{_prep_tail}" if _prep_tail else v_base
+            res_do = sorted({
+                fo for fs, fp, fo in facts
+                if _match_entity(s_id, fs, aliases) and _match_pred(v_p, fp)
+            })
+            if not res_do and _prep_tail:
+                res_do = sorted({
+                    (fo[len(_prep_tail) + 1 :] if fo.startswith(f"{_prep_tail}_") else fo)
+                    for fs, fp, fo in facts
+                    if _match_entity(s_id, fs, aliases) and _match_pred(v_base, fp)
+                })
+            if res_do:
+                return res_do[0] if (wh_toks[0] == "whom" and len(res_do) == 1) else res_do
+            return [] if facts else None
+
+    if len(wh_toks) >= 3 and wh_toks[0] == "which" and wh_toks[1].isalpha():
+        cls_w = lemmatize_noun(norm_np(wh_toks[1]))
+        vp_w = wh_toks[2:]
+        if len(vp_w) == 1 and vp_w[0].isalpha():
+            vp_pred = _canonical_pred(lemmatize_verb(vp_w[0]))
+            w_hits = sorted({
+                aliases.get(fs, fs) for fs, fp, fo in facts
+                if _match_pred(vp_pred, fp) and any(
+                    f2s == fs and f2p == "is" and _match_obj(cls_w, f2o, aliases)
+                    for f2s, f2p, f2o in facts
+                )
+            })
+            if w_hits:
+                return w_hits
+        elif len(vp_w) >= 2 and vp_w[0].isalpha():
+            vp_pred = _canonical_pred(lemmatize_verb(vp_w[0]))
+            vp_obj = norm_np(" ".join(vp_w[1:]))
+            w_hits = sorted({
+                aliases.get(fs, fs) for fs, fp, fo in facts
+                if _match_pred(vp_pred, fp) and _match_obj(vp_obj, fo, aliases) and any(
+                    f2s == fs and f2p == "is" and _match_obj(cls_w, f2o, aliases)
+                    for f2s, f2p, f2o in facts
+                )
+            })
+            if w_hits:
+                return w_hits
 
     if len(wh_toks) >= 3 and wh_toks[0] in ("who", "what"):
         modal: Optional[str] = None

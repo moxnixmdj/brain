@@ -4634,6 +4634,66 @@ def _extract_issue_reproducer_code(
                     snippets.append(s)
                 except SyntaxError:
                     pass
+    # 4. Safe deterministic prose behavioral contracts:
+    #    e.g. "load_plugins([], {}) returns None instead of []"
+    #         "`foo(1, 2)` returns 0 instead of 3"
+    #         "Calling bar(None) should return ''"
+    if not snippets:
+        _call_pat = re.compile(
+            r"`?([A-Za-z_][A-Za-z0-9_]*\([^()\n]{0,120}\))`?\s+"
+            r"(?:currently\s+)?(?:returns?|produces?|gives?|outputs?|yields?|raises?)\s+"
+            r"([^\n.;]{1,80}?)\s+instead\s+of\s+(?:returning\s+)?`?([^\n.;`]{1,80})`?",
+            re.I,
+        )
+        _should_pat = re.compile(
+            r"`?([A-Za-z_][A-Za-z0-9_]*\([^()\n]{0,120}\))`?\s+"
+            r"should\s+(?:return|produce|give|output|equal)\s+`?([^\n.;`]{1,80})`?",
+            re.I,
+        )
+        def _clean_expected_lit(raw_exp: str) -> str | None:
+            s = raw_exp.strip().strip("`").rstrip(".,;")
+            # Match a leading literal token (e.g. "[] when names is empty" -> "[]") or trailing literal ("an empty list []" -> "[]")
+            m_lead = re.match(r"^(\[[^\]]*\]|\{[^}]*\}|\([^)]*\)|'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?|True|False|None)(?:\b|\s|$)", s)
+            if m_lead:
+                s = m_lead.group(1)
+            else:
+                m_br = re.search(r"(\[[^\]]*\]|\{[^}]*\}|\([^)]*\)|'[^']*'|\"[^\"]*\"|-?\d+(?:\.\d+)?|True|False|None)\s*$", s)
+                if m_br:
+                    s = m_br.group(1)
+            try:
+                node = _ast.parse(s, mode="eval").body
+            except SyntaxError:
+                return None
+            # Only allow pure literals / literal containers / unary negations
+            def _is_safe_lit(nd: _ast.AST) -> bool:
+                if isinstance(nd, _ast.Constant):
+                    return True
+                if isinstance(nd, _ast.UnaryOp) and isinstance(nd.op, (_ast.USub, _ast.UAdd)):
+                    return _is_safe_lit(nd.operand)
+                if isinstance(nd, (_ast.List, _ast.Tuple, _ast.Set)):
+                    return all(_is_safe_lit(e) for e in nd.elts)
+                if isinstance(nd, _ast.Dict):
+                    return all((k is not None and _is_safe_lit(k) and _is_safe_lit(v)) for k, v in zip(nd.keys, nd.values))
+                return False
+            return s if _is_safe_lit(node) else None
+
+        for pat, exp_grp in ((_call_pat, 3), (_should_pat, 2)):
+            for m_p in pat.finditer(issue_text):
+                call_expr = m_p.group(1).strip()
+                lit_s = _clean_expected_lit(m_p.group(exp_grp))
+                if not lit_s:
+                    continue
+                cand_a = f"assert ({call_expr}) == ({lit_s})"
+                try:
+                    t_c = _ast.parse(cand_a)
+                    # Reject calls containing non-literal/non-name complex side effects
+                    if any(isinstance(n, _ast.Attribute) and n.attr in ("system", "popen", "unlink", "rmtree") for n in _ast.walk(t_c)):
+                        continue
+                    snippets.append(cand_a)
+                except SyntaxError:
+                    pass
+            if snippets:
+                break
     if not snippets:
         return ""
     body = "\n".join(snippets[:8])
@@ -5471,45 +5531,59 @@ class UnifiedFastSpine:
             import ast as _ast_oe
             _oe_tree = _ast_oe.parse(source)
             _oe_fns = [n for n in _oe_tree.body if isinstance(n, _ast_oe.FunctionDef)]
-            if len(_oe_fns) == 1:
-                _fn0 = _oe_fns[0]
-                _pnames = [a.arg for a in _fn0.args.args]
-                if _pnames:
-                    from canonical.runtime import swe_observational_program_synthesizer_v1 as _oe_synth
+            _target_fns = [
+                f for f in _oe_fns
+                if len(_oe_fns) == 1 or re.search(rf"\b{re.escape(f.name)}\s*\(", test_code)
+            ]
+            if _target_fns:
+                from canonical.runtime import swe_observational_program_synthesizer_v1 as _oe_synth
+                _src_lines_oe = source.splitlines(keepends=True)
+                for _fn0 in _target_fns[:3]:
+                    _pnames = [a.arg for a in _fn0.args.args]
+                    if not _pnames:
+                        continue
                     _io_ex, _extra_c = _oe_synth.extract_io_examples_from_test_source(test_code, _fn0.name)
-                    if len(_io_ex) >= 2:
-                        _body_src = _oe_synth.synthesize_python_function_body(
-                            _pnames,
-                            _io_ex,
-                            _extra_c,
-                            max_weight=4,
-                            max_bank_size=600,
-                        )
-                        if _body_src:
-                            _indented = "\n".join(
-                                ("    " + ln if ln.strip() else "") for ln in _body_src.splitlines()
-                            )
-                            _args_sig = _ast_oe.unparse(_fn0.args)
-                            _cand_oe = f"def {_fn0.name}({_args_sig}):\n{_indented}\n"
-                            if _cand_oe not in seen_src:
-                                seen_src.add(_cand_oe)
-                                oe_tested += 1
-                                if FastCoWVerifier.run_isolated(_cand_oe, test_code, timeout_s=verify_timeout_s).passed:
-                                    self._record_verified_fix(source, _cand_oe)
-                                    return {
-                                        "schema": SCHEMA,
-                                        "fixed": True,
-                                        "method": "OBSERVATIONAL_EQUIVALENCE_SYNTH_COW_V1",
-                                        "op_kind": "oe_bottom_up_synth",
-                                        "source": _cand_oe,
-                                        "candidates_tested": subtree_tested + induced_tested + prior_tested + splices_tested + oe_tested,
-                                        "subtree_candidates_tested": subtree_tested,
-                                        "induced_candidates_tested": induced_tested,
-                                        "splices_tested": splices_tested,
-                                        "test_strength": strength,
-                                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                                        "model_calls": PRODUCER_MODEL_CALLS,
-                                    }
+                    if len(_io_ex) < 2:
+                        continue
+                    _body_src = _oe_synth.synthesize_python_function_body(
+                        _pnames,
+                        _io_ex,
+                        _extra_c,
+                        max_weight=4,
+                        max_bank_size=600,
+                    )
+                    if not _body_src:
+                        continue
+                    _indented = "\n".join(
+                        ("    " + ln if ln.strip() else "") for ln in _body_src.splitlines()
+                    )
+                    _args_sig = _ast_oe.unparse(_fn0.args)
+                    _fn_block = f"def {_fn0.name}({_args_sig}):\n{_indented}\n"
+                    if len(_oe_fns) == 1 and not any(isinstance(n, _ast_oe.ClassDef) for n in _oe_tree.body):
+                        _cand_oe = _fn_block
+                    elif hasattr(_fn0, "lineno") and hasattr(_fn0, "end_lineno") and _fn0.end_lineno:
+                        _cand_oe = "".join(_src_lines_oe[: _fn0.lineno - 1]) + _fn_block + "".join(_src_lines_oe[_fn0.end_lineno :])
+                    else:
+                        continue
+                    if _cand_oe not in seen_src:
+                        seen_src.add(_cand_oe)
+                        oe_tested += 1
+                        if FastCoWVerifier.run_isolated(_cand_oe, test_code, timeout_s=verify_timeout_s).passed:
+                            self._record_verified_fix(source, _cand_oe)
+                            return {
+                                "schema": SCHEMA,
+                                "fixed": True,
+                                "method": "OBSERVATIONAL_EQUIVALENCE_SYNTH_COW_V1",
+                                "op_kind": "oe_bottom_up_synth",
+                                "source": _cand_oe,
+                                "candidates_tested": subtree_tested + induced_tested + prior_tested + splices_tested + oe_tested,
+                                "subtree_candidates_tested": subtree_tested,
+                                "induced_candidates_tested": induced_tested,
+                                "splices_tested": splices_tested,
+                                "test_strength": strength,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                                "model_calls": PRODUCER_MODEL_CALLS,
+                            }
         except Exception:
             pass
 
@@ -5646,6 +5720,12 @@ class UnifiedFastSpine:
         # Select an ACTUALLY FAILING test file from `test_paths` (never blindly pick a green test at index 0!)
         test_rel = test_paths[0]
         all_probed_green = False
+        import sys as _sys_probe
+        _added_paths: list[str] = []
+        for _p_cand in (str(root), str(root / "src") if (root / "src").is_dir() else ""):
+            if _p_cand and _p_cand not in _sys_probe.path:
+                _sys_probe.path.insert(0, _p_cand)
+                _added_paths.append(_p_cand)
         try:
             from canonical.swe_kernel.minimal_epistemic_core_v1 import FastCoWVerifier as _CoWProbe
             probed_any = False
@@ -5665,12 +5745,31 @@ class UnifiedFastSpine:
         except Exception:
             pass
         test_src = (root / test_rel).read_text(encoding="utf-8", errors="replace")
+        if all_probed_green and issue_text:
+            _prose_repro = _extract_issue_reproducer_code(issue_text, root, src_paths)
+            if _prose_repro:
+                try:
+                    from canonical.swe_kernel.minimal_epistemic_core_v1 import FastCoWVerifier as _CoWProse
+                    _pr_probe = _adapt_repo_test_for_cow(root, src_paths[0], _prose_repro)
+                    _pr_src0 = (root / src_paths[0]).read_text(encoding="utf-8", errors="replace")
+                    if not _CoWProse.run_isolated(_pr_src0, _pr_probe, timeout_s=min(1.5, max(0.4, timeout_s * 3.0))).passed:
+                        test_src = _prose_repro
+                        test_rel = "__prose_repro__"
+                        all_probed_green = False
+                except Exception:
+                    pass
         # Strip relative/module import OR inject cross-file sys.modules hook + auto-invoke `test_*()`!
         # Skip Stage 1 if all probed tests are already green (let Issue-Only Green-Suite Mode handle it!).
         for rel_sp in ([] if all_probed_green else src_paths[:max_files]):
             sp = root / rel_sp
             raw_src = sp.read_text(encoding="utf-8", errors="replace")
             adapted_test = _adapt_repo_test_for_cow(root, rel_sp, test_src)
+            try:
+                from canonical.swe_kernel.minimal_epistemic_core_v1 import FastCoWVerifier as _CoWBase
+                if _CoWBase.run_isolated(raw_src, adapted_test, timeout_s=min(1.5, max(0.4, timeout_s * 3.0))).passed:
+                    continue
+            except Exception:
+                pass
             r = self.repair_function_fast(
                 raw_src,
                 adapted_test,
@@ -5682,7 +5781,7 @@ class UnifiedFastSpine:
             if r.get("fixed") and r.get("source"):
                 patched_src = str(r["source"])
                 neighbor_report: dict[str, Any] | None = None
-                if verify_neighbor_tests and len(all_repo_tests) >= 2:
+                if verify_neighbor_tests and (len(all_repo_tests) >= 2 or (len(all_repo_tests) == 1 and test_rel == "__prose_repro__")):
                     try:
                         import sys as _sys
                         nb = self.verify_patch_with_neighbor_tests(
@@ -5705,6 +5804,9 @@ class UnifiedFastSpine:
                         neighbor_report = None
                 if apply_patch:
                     sp.write_text(patched_src, encoding="utf-8")
+                for _ap in _added_paths:
+                    while _ap in _sys_probe.path:
+                        _sys_probe.path.remove(_ap)
                 return {
                     "schema": SCHEMA,
                     "repaired": True,
@@ -5725,6 +5827,9 @@ class UnifiedFastSpine:
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     "model_calls": PRODUCER_MODEL_CALLS,
                 }
+        for _ap in _added_paths:
+            while _ap in _sys_probe.path:
+                _sys_probe.path.remove(_ap)
 
         # Stage R-E-Stitch: Causal Target-Repo Rosetta Stone (`<= HEAD`, 0 future leaks) + E-Graph E-Stitch
         if (root / ".git").exists():
@@ -5768,7 +5873,7 @@ class UnifiedFastSpine:
                             if not _CoW.run_isolated(patched_src, adapted_test, timeout_s=max(timeout_s, 0.35)).passed:
                                 continue
                             neighbor_report = None
-                            if verify_neighbor_tests and len(all_repo_tests) >= 2:
+                            if verify_neighbor_tests and (len(all_repo_tests) >= 2 or (len(all_repo_tests) == 1 and test_rel == "__prose_repro__")):
                                 try:
                                     import sys as _sys
                                     nb = self.verify_patch_with_neighbor_tests(
@@ -6050,26 +6155,27 @@ class UnifiedFastSpine:
                     changed = dict(mf_res.get("patched_files") or mf_res.get("changed_files") or {})
                     if not changed and mf_res.get("final_files"):
                         changed = dict(mf_res["final_files"])
-                    first_file = next(iter(changed.keys()), src_paths[0])
-                    return {
-                        "schema": SCHEMA,
-                        "repaired": True,
-                        "method": "UNIFIED_FAST_SPINE__MULTIFILE_CLOSED_LOOP_V1",
-                        "rule": str(mf_res.get("status") or "multifile_closed_loop"),
-                        "patched_file": first_file,
-                        "patched_files": changed,
-                        "multifile": len(changed) >= 2,
-                        "sabotage_verified": bool(mf_res.get("sabotage_control_passed", mf_res.get("verified", False))),
-                        "failing_nodeid": test_rel,
-                        "localized_files": src_paths[:max_files],
-                        "producer_blame": loc["producer_blame"],
-                        "multifile_report": {
-                            "steps": mf_res.get("steps_taken", mf_res.get("steps")),
-                            "files_changed": sorted(changed.keys()),
-                        },
-                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                        "model_calls": PRODUCER_MODEL_CALLS,
-                    }
+                    if changed:
+                        first_file = next(iter(changed.keys()), src_paths[0])
+                        return {
+                            "schema": SCHEMA,
+                            "repaired": True,
+                            "method": "UNIFIED_FAST_SPINE__MULTIFILE_CLOSED_LOOP_V1",
+                            "rule": str(mf_res.get("status") or "multifile_closed_loop"),
+                            "patched_file": first_file,
+                            "patched_files": changed,
+                            "multifile": len(changed) >= 2,
+                            "sabotage_verified": bool(mf_res.get("sabotage_control_passed", mf_res.get("verified", False))),
+                            "failing_nodeid": test_rel,
+                            "localized_files": src_paths[:max_files],
+                            "producer_blame": loc["producer_blame"],
+                            "multifile_report": {
+                                "steps": mf_res.get("steps_taken", mf_res.get("steps")),
+                                "files_changed": sorted(changed.keys()),
+                            },
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                            "model_calls": PRODUCER_MODEL_CALLS,
+                        }
             except Exception:
                 pass
 
@@ -6966,6 +7072,9 @@ class UnifiedFastSpine:
         language: str | None = None,
         apply_patch: bool = True,
         test_target: str | None = None,
+        max_files: int = 3,
+        max_candidates: int = 120,
+        timeout_s: float = 0.12,
     ) -> dict[str, Any]:
         """Unified zero-LLM polyglot SWE router (Python / Go / JS / TS / C / C++ / prose-issue / zero-test)."""
         t0 = time.perf_counter()
@@ -6988,15 +7097,52 @@ class UnifiedFastSpine:
             else:
                 lang = "python"
 
+        def _snapshot_lang_files(exts: tuple[str, ...], limit: int = 512) -> dict[str, bytes | None]:
+            snap: dict[str, bytes | None] = {}
+            for _p in sorted(ws.rglob("*")):
+                if len(snap) >= limit:
+                    break
+                if _p.is_file() and _p.suffix.lower() in exts and ".git" not in _p.parts and "node_modules" not in _p.parts and "vendor" not in _p.parts:
+                    try:
+                        if _p.stat().st_size <= 262_144:
+                            snap[_p.relative_to(ws).as_posix()] = _p.read_bytes()
+                    except OSError:
+                        pass
+            return snap
+
+        def _restore_lang_files(snap: dict[str, bytes | None]) -> None:
+            for _rel, _raw in snap.items():
+                _fp = ws / _rel
+                try:
+                    if _raw is None:
+                        _fp.unlink(missing_ok=True)
+                    elif not _fp.is_file() or _fp.read_bytes() != _raw:
+                        _fp.write_bytes(_raw)
+                except OSError:
+                    pass
+
         # 1. Go repositories -> awakened `go_and_jsts_causal_swe_engine_v1`
         if lang == "go":
+            _go_snap = _snapshot_lang_files((".go",)) if not apply_patch else {}
             try:
                 from canonical.swe_kernel import go_and_jsts_causal_swe_engine_v1 as gj
                 res = gj.solve_go_repository(ws, issue_text=issue_text)
+                is_solved = bool(
+                    res.get("verified")
+                    or res.get("solved")
+                    or res.get("repaired")
+                    or res.get("patched")
+                    or str(res.get("status") or "").upper() == "SOLVED"
+                )
+                if is_solved and not res.get("patched_files") and res.get("file"):
+                    _rel_gf = str(res["file"])
+                    if (ws / _rel_gf).is_file():
+                        res = dict(res)
+                        res["patched_files"] = {_rel_gf: (ws / _rel_gf).read_text(encoding="utf-8", errors="replace")}
                 return {
                     "schema": SCHEMA,
                     "language": "go",
-                    "solved": bool(res.get("verified") or res.get("solved") or res.get("repaired") or res.get("patched")),
+                    "solved": is_solved,
                     "engine": "go_and_jsts_causal_swe_engine_v1",
                     "result": res,
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -7004,6 +7150,9 @@ class UnifiedFastSpine:
                 }
             except Exception as exc:
                 return {"schema": SCHEMA, "language": "go", "solved": False, "error": f"{type(exc).__name__}: {exc}", "model_calls": PRODUCER_MODEL_CALLS}
+            finally:
+                if not apply_patch and _go_snap:
+                    _restore_lang_files(_go_snap)
 
         # 2. JavaScript / TypeScript repositories -> JS V8 VM-Batch Causal CEGIS + multilang + prose JS/TS engines
         if lang in ("js", "ts", "javascript", "typescript"):
@@ -7037,6 +7186,7 @@ class UnifiedFastSpine:
                         }
             except Exception:
                 pass
+            _js_snap = _snapshot_lang_files((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")) if not apply_patch else {}
             try:
                 from canonical.runtime import multilang_causal_swe_engine_v1 as ml
                 res = ml.solve_js_repository(ws)
@@ -7052,14 +7202,30 @@ class UnifiedFastSpine:
                     }
             except Exception:
                 pass
+            finally:
+                if not apply_patch and _js_snap:
+                    _restore_lang_files(_js_snap)
             if issue_text:
+                _js_snap2 = _snapshot_lang_files((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")) if not apply_patch else {}
                 try:
                     from canonical.swe_kernel import go_and_jsts_causal_swe_engine_v1 as gj
                     res2 = gj.solve_js_ts_from_prose(ws, issue_text)
+                    is_solved2 = bool(
+                        res2.get("verified")
+                        or res2.get("solved")
+                        or res2.get("repaired")
+                        or res2.get("patched")
+                        or str(res2.get("status") or "").upper() == "SOLVED"
+                    )
+                    if is_solved2 and not res2.get("patched_files") and res2.get("file"):
+                        _rel_jf = str(res2["file"])
+                        if (ws / _rel_jf).is_file():
+                            res2 = dict(res2)
+                            res2["patched_files"] = {_rel_jf: (ws / _rel_jf).read_text(encoding="utf-8", errors="replace")}
                     return {
                         "schema": SCHEMA,
                         "language": lang,
-                        "solved": bool(res2.get("verified") or res2.get("solved") or res2.get("repaired") or res2.get("patched")),
+                        "solved": is_solved2,
                         "engine": "go_and_jsts_causal_swe_engine_v1",
                         "result": res2,
                         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -7067,10 +7233,14 @@ class UnifiedFastSpine:
                     }
                 except Exception as exc:
                     return {"schema": SCHEMA, "language": lang, "solved": False, "error": f"{type(exc).__name__}: {exc}", "model_calls": PRODUCER_MODEL_CALLS}
+                finally:
+                    if not apply_patch and _js_snap2:
+                        _restore_lang_files(_js_snap2)
             return {"schema": SCHEMA, "language": lang, "solved": False, "engine": "multilang_causal_swe_engine_v1", "model_calls": PRODUCER_MODEL_CALLS}
 
         # 3. C / C++ repositories -> awakened `multilang_causal_swe_engine_v1`
         if lang in ("c", "cpp", "c++"):
+            _c_snap = _snapshot_lang_files((".c", ".h", ".cpp", ".hpp", ".cc")) if not apply_patch else {}
             try:
                 from canonical.runtime import multilang_causal_swe_engine_v1 as ml
                 res = ml.solve_c_repository(ws)
@@ -7085,10 +7255,22 @@ class UnifiedFastSpine:
                 }
             except Exception as exc:
                 return {"schema": SCHEMA, "language": lang, "solved": False, "error": f"{type(exc).__name__}: {exc}", "model_calls": PRODUCER_MODEL_CALLS}
+            finally:
+                if not apply_patch and _c_snap:
+                    _restore_lang_files(_c_snap)
+                return {"schema": SCHEMA, "language": lang, "solved": False, "error": f"{type(exc).__name__}: {exc}", "model_calls": PRODUCER_MODEL_CALLS}
 
         # 4. Python repositories:
         #    (a) Fast CoW Spine (BM25 + ProducerLineage + E-Stitch Subtree Transfer + Reverse Tomography + Dual Splicing)
-        fast_res = self.repair_repo_fast(ws, issue_text, test_target=test_target, apply_patch=apply_patch)
+        fast_res = self.repair_repo_fast(
+            ws,
+            issue_text,
+            test_target=test_target,
+            max_files=max_files,
+            max_candidates=max_candidates,
+            timeout_s=timeout_s,
+            apply_patch=apply_patch,
+        )
         if fast_res.get("repaired"):
             return {
                 "schema": SCHEMA,
@@ -7189,6 +7371,1415 @@ class UnifiedFastSpine:
             "result": fast_res,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             "model_calls": PRODUCER_MODEL_CALLS,
+        }
+
+    # ------------------------------------------------------------------
+    # Unified Keystone Port: Rung-0 -> Deterministic Spine -> Untrusted Proposer -> Real Gate -> Distill
+    # ------------------------------------------------------------------
+    def solve_with_verified_proposer(
+        self,
+        repo_root: str | pathlib.Path,
+        issue_text: str,
+        *,
+        proposer_fn: Callable[[dict[str, Any]], Sequence[Mapping[str, Any]]] | None = None,
+        test_target: str | None = None,
+        apply_patch: bool = False,
+        timeout_s: float = 15.0,
+        distill_store_path: str | pathlib.Path | None = None,
+        max_proposer_rounds: int = 3,
+    ) -> dict[str, Any]:
+        """Single closed-loop entry: Rung-0 replay -> deterministic fast/polyglot spine ->
+        optional untrusted semantic hypothesis proposer (strictly CoW + neighbor-test gated)
+        -> Futamura Rung-0 + polyglot Getafix flywheel distillation on verified wins.
+        When `proposer_fn` is None, executes at strict `$0` / `0` model calls."""
+        import os as _os_dsp
+        t0 = time.perf_counter()
+        ws = pathlib.Path(repo_root).resolve()
+        _raw_dp = distill_store_path if distill_store_path is not None else _os_dsp.environ.get("BRAIN_DISTILL_STORE", "")
+        _distill_path = pathlib.Path(str(_raw_dp)).expanduser().resolve() if str(_raw_dp).strip() else None
+
+        def _record_distilled_hunks(orig_map: Mapping[str, str], new_map: Mapping[str, str]) -> int:
+            if _distill_path is None:
+                return 0
+            import difflib as _dl_d
+            import json as _js_d
+            _records: list[dict[str, Any]] = []
+            for _rf_d, _new_s in new_map.items():
+                _old_s = orig_map.get(_rf_d, "")
+                if not _old_s or _old_s == _new_s:
+                    continue
+                _ol = [ln.strip() for ln in _old_s.splitlines()]
+                _nl = [ln.strip() for ln in _new_s.splitlines()]
+                _sm = _dl_d.SequenceMatcher(None, _ol, _nl)
+                for _tag, _i1, _i2, _j1, _j2 in _sm.get_opcodes():
+                    if _tag == "replace":
+                        _dl = [x for x in _ol[_i1:_i2] if x]
+                        _al = [x for x in _nl[_j1:_j2] if x]
+                        if _dl and _al:
+                            _records.append({"dels": _dl[:12], "adds": _al[:12], "lang": _loc_lang})
+            if not _records:
+                return 0
+            try:
+                _distill_path.parent.mkdir(parents=True, exist_ok=True)
+                with _distill_path.open("a", encoding="utf-8") as _fh_d:
+                    for _rec in _records:
+                        _fh_d.write(_js_d.dumps(_rec) + "\n")
+                return len(_records)
+            except Exception:
+                return 0
+
+        # Lazy-init Futamura self-compiling Rung-0 cascade
+        cascade = getattr(self, "_futamura_cascade", None)
+        if cascade is None:
+            try:
+                from canonical.runtime.futamura_leapfrog_kernel_v1 import FutamuraSelfCompilingCascade
+                cascade = FutamuraSelfCompilingCascade()
+            except Exception:
+                cascade = None
+            self._futamura_cascade = cascade
+
+        def _distill_python_win(orig_src: str, new_src: str, rung: int) -> bool:
+            if cascade is None or not orig_src or not new_src or orig_src == new_src:
+                return False
+            try:
+                comp = cascade.compile_verified_win_to_rung0(orig_src, new_src, source_rung=rung)
+                return bool(comp.get("compiled"))
+            except Exception:
+                return False
+
+        # 1. Polyglot BM25 localization + Rung-0 Cache replay on localized Python source
+        _loc_lang = "python"
+        if (ws / "go.mod").is_file():
+            _loc_lang = "go"
+        elif (ws / "package.json").is_file():
+            _loc_lang = "js"
+        else:
+            try:
+                _sample_exts = {
+                    p.suffix for p in ws.iterdir()
+                    if p.is_file() and p.suffix in (".py", ".go", ".js", ".ts", ".tsx", ".jsx")
+                }
+                if ".go" in _sample_exts and ".py" not in _sample_exts:
+                    _loc_lang = "go"
+                elif _sample_exts & {".js", ".ts", ".tsx", ".jsx"} and ".py" not in _sample_exts:
+                    _loc_lang = "js"
+            except OSError:
+                pass
+        loc = self.localize_repo_bug(ws, issue_text, language=_loc_lang, top_files=6, top_functions=6)
+        _poly_exts = (".py", ".go", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
+        src_files = [f["path"] for f in (loc.get("source_files") or []) if str(f.get("path", "")).endswith(_poly_exts) and (ws / f["path"]).is_file()]
+        test_files = [f["path"] for f in (loc.get("test_files") or []) if str(f.get("path", "")).endswith(_poly_exts) and (ws / f["path"]).is_file()]
+        py_src_files = [f for f in src_files if f.endswith(".py")]
+        py_test_files = [f for f in test_files if f.endswith(".py")]
+        loc_funcs = list(loc.get("functions") or [])
+
+        # 1b. Zero-weight RepoGraph ego-slicer + Def-Use slice + JIT Domain Compiler + MemRL/Engram recall
+        _repograph_slice: dict[str, Any] = {}
+        _jit_symbols: list[dict[str, Any]] = []
+        _ast_idioms: list[str] = []
+        _recalled_skills: list[dict[str, Any]] = []
+        _memrl_table = getattr(self, "_memrl_utility_table", None)
+        _engram_table = getattr(self, "_engram_memory_table", None)
+        try:
+            from canonical.runtime._zw_repograph_and_jit_kb_v1 import (
+                EngramMemoryTable as _EngramTbl,
+                MemRLUtilityTable as _MemRLTbl,
+                build_repograph as _build_rg,
+                mine_repo_local_ast_idioms as _mine_idioms,
+            )
+            if _memrl_table is None:
+                _memrl_table = _MemRLTbl()
+                self._memrl_utility_table = _memrl_table
+            if _engram_table is None:
+                _engram_table = _EngramTbl()
+                self._engram_memory_table = _engram_table
+            _rg = _build_rg(ws)
+            _rg_loc = _rg.localize_fault_subgraph(issue_text, top_k_files=6, top_k_nodes=12)
+            _rg_files = [
+                str(f) for f in (_rg_loc.get("ranked_files") or ())
+                if str(f).endswith(_poly_exts) and (ws / str(f)).is_file()
+                and "test" not in pathlib.PurePosixPath(str(f)).name.lower()
+            ]
+            _seed_specs = [
+                f"{nd.get('file')}:{nd.get('lineno')}"
+                for nd in (_rg_loc.get("top_nodes") or ())[:4]
+                if nd.get("file") and nd.get("lineno")
+            ]
+            for _fn in loc_funcs[:3]:
+                if isinstance(_fn, Mapping) and _fn.get("name"):
+                    _seed_specs.append(str(_fn["name"]))
+            _ego = _rg.k_hop_ego_slice(_seed_specs, hops=1, max_nodes=12) if _seed_specs else {"nodes": [], "ranked_files": []}
+            _ego_files = [
+                str(f) for f in (_ego.get("ranked_files") or ())
+                if str(f).endswith(_poly_exts) and (ws / str(f)).is_file()
+                and "test" not in pathlib.PurePosixPath(str(f)).name.lower()
+            ]
+            src_files = list(dict.fromkeys([*src_files, *_rg_files, *_ego_files]))[:8]
+            py_src_files = [f for f in src_files if f.endswith(".py")]
+            _def_use_lines: dict[str, list[int]] = {}
+            if py_src_files:
+                _top_py = py_src_files[0]
+                _top_py_src = (ws / _top_py).read_text(encoding="utf-8", errors="replace")
+                _du_target: str | int = ""
+                for _nd in (_rg_loc.get("top_nodes") or ()):
+                    if _nd.get("file") == _top_py and _nd.get("lineno"):
+                        _du_target = int(_nd["lineno"])
+                        break
+                if _du_target:
+                    _du = _rg.def_use_slice(_top_py_src, _du_target, direction="both")
+                    if _du.get("lines"):
+                        _def_use_lines[_top_py] = list(_du["lines"])[:24]
+            _repograph_slice = {
+                "ranked_files": _rg_files[:6],
+                "ego_nodes": list(_ego.get("nodes") or ())[:12],
+                "def_use_lines": _def_use_lines,
+            }
+            if py_src_files:
+                _fmap_idiom = {
+                    rf: (ws / rf).read_text(encoding="utf-8", errors="replace")[:8000]
+                    for rf in py_src_files[:4]
+                    if (ws / rf).is_file()
+                }
+                if _fmap_idiom:
+                    _id_res = _mine_idioms(_fmap_idiom, max_templates=16)
+                    _ast_idioms = [
+                        str(t.get("pattern") or t.get("template") or t)[:120]
+                        for t in (_id_res.get("templates") or ())[:8]
+                    ]
+                    for _rf_id, _src_id in _fmap_idiom.items():
+                        _engram_table.index_document(_rf_id, _src_id)
+            _recalled_skills = list(_memrl_table.rank(_loc_lang, issue_text, top_k=5, min_q=0.2))
+            if _distill_path is not None and _distill_path.is_file():
+                import json as _js_rec
+                for _raw_r in _distill_path.read_text(encoding="utf-8", errors="replace").splitlines()[-32:]:
+                    try:
+                        _obj_r = _js_rec.loads(_raw_r)
+                        if _obj_r.get("lang", _loc_lang) == _loc_lang and _obj_r.get("adds"):
+                            _recalled_skills.append({
+                                "experience": f"distilled: {' | '.join(_obj_r.get('dels', [])[:2])} -> {' | '.join(_obj_r.get('adds', [])[:2])}",
+                                "q": 0.75,
+                                "score": 0.75,
+                                "updates": 1,
+                            })
+                    except Exception:
+                        continue
+            _recalled_skills = _recalled_skills[:6]
+        except Exception:
+            pass
+
+        try:
+            from canonical.runtime.jit_domain_compiler_v1 import jit_expand_repair_context as _jit_expand
+            _jit_res = _jit_expand(ws, issue_text, max_files=200, top_k=8)
+            _jit_symbols = [
+                dict(s) for s in (_jit_res.get("matched_symbols") or ())[:8]
+                if isinstance(s, Mapping)
+            ]
+            for _jsym in _jit_symbols:
+                _mmod = str(_jsym.get("module") or "").strip()
+                if _mmod and (_mmod + ".py") not in src_files and (ws / (_mmod + ".py")).is_file():
+                    src_files.append(_mmod + ".py")
+                elif _mmod:
+                    _mpath = _mmod.replace(".", "/") + ".py"
+                    if _mpath not in src_files and (ws / _mpath).is_file():
+                        src_files.append(_mpath)
+            src_files = src_files[:8]
+            py_src_files = [f for f in src_files if f.endswith(".py")]
+        except Exception:
+            pass
+
+        def _record_memrl_outcome(solved_flag: bool, tag: str) -> None:
+            if _memrl_table is None:
+                return
+            try:
+                _memrl_table.update(_loc_lang, issue_text, tag, 1.0 if solved_flag else 0.0)
+                if not solved_flag:
+                    _memrl_table.prune_low_utility(threshold=0.2, min_updates=2)
+            except Exception:
+                pass
+        if cascade is not None and getattr(cascade, "_rung0_by_key", None) and py_src_files:
+            try:
+                from canonical.swe_kernel.minimal_epistemic_core_v1 import FastCoWVerifier as _CoWR0
+                _t_src_r0 = ""
+                if py_test_files:
+                    _t_src_r0 = (ws / py_test_files[0]).read_text(encoding="utf-8", errors="replace")
+                elif issue_text:
+                    _t_src_r0 = _extract_issue_reproducer_code(issue_text, ws, py_src_files)
+                if _t_src_r0:
+                    for rel_s in py_src_files[:2]:
+                        _raw_s = (ws / rel_s).read_text(encoding="utf-8", errors="replace")
+                        _ad_t = _adapt_repo_test_for_cow(ws, rel_s, _t_src_r0)
+                        if not _CoWR0.run_isolated(_raw_s, _ad_t, timeout_s=1.0).passed:
+                            def _eval_r0(cand: str, _tests: Sequence[str], _at: str = _ad_t) -> bool:
+                                return _CoWR0.run_isolated(cand, _at, timeout_s=1.0).passed
+                            _r0_lines = set(range(1, len(_raw_s.splitlines()) + 1))
+                            r0_hit = cascade._try_rung0(_raw_s, [_ad_t], _r0_lines, _eval_r0)
+                            if r0_hit and (r0_hit.get("patched_source") or r0_hit.get("source")):
+                                _win_s = str(r0_hit.get("patched_source") or r0_hit.get("source"))
+                                if apply_patch:
+                                    (ws / rel_s).write_text(_win_s, encoding="utf-8")
+                                return {
+                                    "schema": SCHEMA,
+                                    "solved": True,
+                                    "rung": 0,
+                                    "method": "FUTAMURA_RUNG0_REPLAY",
+                                    "loss_bucket": "SOLVED",
+                                    "patched_files": {rel_s: _win_s},
+                                    "distilled": False,
+                                    "model_calls": 0,
+                                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                                }
+            except Exception:
+                pass
+
+        # 2. Deterministic zero-weight fast/polyglot spine
+        det = self.solve_swe_polyglot(
+            ws,
+            issue_text,
+            test_target=test_target,
+            apply_patch=apply_patch,
+            max_files=5,
+            max_candidates=200,
+            timeout_s=timeout_s,
+        )
+        if det.get("solved"):
+            _res = det.get("result") if isinstance(det.get("result"), Mapping) else {}
+            _pf = dict(_res.get("patched_files") or {})
+            _dist = False
+            if det.get("language") == "python":
+                for _rf, _nsrc in _pf.items():
+                    if str(_rf).endswith(".py") and (ws / _rf).is_file():
+                        _osrc = (ws / _rf).read_text(encoding="utf-8", errors="replace")
+                        if _distill_python_win(_osrc if not apply_patch else _osrc, str(_nsrc), 1):
+                            _dist = True
+            _record_memrl_outcome(True, f"{sorted(_pf)} -> {det.get('engine') or 'UNIFIED_FAST_SPINE'}")
+            return {
+                "schema": SCHEMA,
+                "solved": True,
+                "rung": 1,
+                "method": str(det.get("engine") or "UNIFIED_FAST_SPINE"),
+                "loss_bucket": "SOLVED",
+                "patched_files": _pf,
+                "distilled": _dist,
+                "repograph_files": list(_repograph_slice.get("ranked_files") or ()),
+                "repograph_nodes": len(_repograph_slice.get("ego_nodes") or ()),
+                "jit_symbols_count": len(_jit_symbols),
+                "memrl_recalled": len(_recalled_skills),
+                "result": det,
+                "model_calls": 0,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+        # 3. Built-in $0 retrieval/literal-grounded proposer OR external untrusted proposer
+        #    (strictly CoW + ContainerExecBridge + neighbor-test verified!)
+        used_builtin_proposer = False
+        if proposer_fn is None:
+            used_builtin_proposer = True
+            def _builtin_zw_proposer(_ctx: dict[str, Any]) -> list[dict[str, Any]]:
+                import re as _re_zp
+                _out_cands: list[dict[str, Any]] = []
+                _cand_files = [str(f) for f in (_ctx.get("localized_files") or []) if (ws / str(f)).is_file()][:4]
+                if not _cand_files:
+                    try:
+                        from canonical.swe_kernel import bm25_code_localizer_v1 as _bm25_zp
+                        for _rf in _bm25_zp.localize_functions_bm25(ws, issue_text, top_k=6):
+                            if _rf.rel_path not in _cand_files and (ws / _rf.rel_path).is_file():
+                                _cand_files.append(_rf.rel_path)
+                    except Exception:
+                        pass
+                if not _cand_files:
+                    for _ext_p in sorted(ws.rglob("*")):
+                        if _ext_p.is_file() and _ext_p.suffix in (".py", ".js", ".ts", ".go") and ".git" not in _ext_p.parts and "node_modules" not in _ext_p.parts and "test" not in _ext_p.parts and not _ext_p.name.endswith((".test.js", ".spec.js", "_test.go")):
+                            _cand_files.append(str(_ext_p.relative_to(ws)))
+                            if len(_cand_files) >= 6:
+                                break
+                # 0) Optional single-shot probe of top localized test to capture failure evidence (actual/expected/line)
+                _probe_err = ""
+                _t_cands = [str(t) for t in (_ctx.get("test_files") or []) if (ws / str(t)).is_file()]
+                if _t_cands:
+                    try:
+                        import shlex as _shlex_p
+                        import shutil as _shutil_p
+                        import subprocess as _sp_p
+                        import sys as _sys_p0
+                        _t0_rel = _t_cands[0]
+                        try:
+                            from canonical.swe_kernel import container_exec_bridge_v1 as _ce_p
+                            _br_p = _ce_p.get_active_bridge()
+                        except Exception:
+                            _br_p = None
+                        if _br_p is not None:
+                            _tc_p = _br_p.toolchain
+                            if _t0_rel.endswith("_test.go") and _tc_p.go_exe:
+                                _pdir_p = "./" if pathlib.PurePosixPath(_t0_rel).parent.as_posix() in ("", ".") else f"./{pathlib.PurePosixPath(_t0_rel).parent.as_posix()}"
+                                _rc_p, _so_p, _se_p = _br_p.run_cmd(f"{_shlex_p.quote(_tc_p.go_exe)} test -count=1 {_shlex_p.quote(_pdir_p)}", timeout_s=8.0)
+                                if _rc_p != 0:
+                                    _probe_err = f"{_so_p}\n{_se_p}"[:4000]
+                            elif _t0_rel.endswith((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")) and (_tc_p.jest_bin or _tc_p.vitest_bin or _tc_p.node_exe):
+                                _rn_p = _tc_p.jest_bin or _tc_p.vitest_bin or _tc_p.node_exe
+                                _rc_p, _so_p, _se_p = _br_p.run_cmd(f"{_shlex_p.quote(_rn_p)} {_shlex_p.quote(_t0_rel)}", timeout_s=8.0)
+                                if _rc_p != 0:
+                                    _probe_err = f"{_so_p}\n{_se_p}"[:4000]
+                            elif _t0_rel.endswith(".py") and _tc_p.python_exe:
+                                _rc_p, _so_p, _se_p = _br_p.run_cmd(f"{_shlex_p.quote(_tc_p.python_exe)} -m pytest -q --tb=short {_shlex_p.quote(_t0_rel)}", timeout_s=8.0)
+                                if _rc_p != 0:
+                                    _probe_err = f"{_so_p}\n{_se_p}"[:4000]
+                        elif _t0_rel.endswith((".js", ".mjs", ".cjs")):
+                            _nd_p = _shutil_p.which("node")
+                            if _nd_p:
+                                _pr = _sp_p.run([_nd_p, _t0_rel], cwd=str(ws), capture_output=True, text=True, timeout=3)
+                                if _pr.returncode != 0:
+                                    _probe_err = f"{_pr.stdout}\n{_pr.stderr}"[:4000]
+                        elif _t0_rel.endswith(".py"):
+                            _pr = _sp_p.run([_sys_p0.executable, "-m", "pytest", "-q", "--tb=short", _t0_rel], cwd=str(ws), capture_output=True, text=True, timeout=3)
+                            if _pr.returncode != 0 and "No module named pytest" in f"{_pr.stdout}\n{_pr.stderr}":
+                                _py_fb_runner = (
+                                    "import pathlib, runpy, sys, traceback, unittest\n"
+                                    "p = pathlib.Path(sys.argv[1])\n"
+                                    "sys.path.insert(0, str(pathlib.Path.cwd()))\n"
+                                    "sys.path.insert(0, str(p.parent))\n"
+                                    "ns = runpy.run_path(str(p), run_name='__test_probe__')\n"
+                                    "suite = unittest.TestSuite()\n"
+                                    "for _v in ns.values():\n"
+                                    "    if isinstance(_v, type) and issubclass(_v, unittest.TestCase):\n"
+                                    "        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(_v))\n"
+                                    "if suite.countTestCases():\n"
+                                    "    res = unittest.TextTestRunner(verbosity=0).run(suite)\n"
+                                    "    if not res.wasSuccessful(): sys.exit(1)\n"
+                                    "for _k, _fn in list(ns.items()):\n"
+                                    "    if _k.startswith('test_') and callable(_fn): _fn()\n"
+                                )
+                                _pr = _sp_p.run([_sys_p0.executable, "-c", _py_fb_runner, _t0_rel], cwd=str(ws), capture_output=True, text=True, timeout=3)
+                            if _pr.returncode != 0:
+                                _probe_err = f"{_pr.stdout}\n{_pr.stderr}"[:4000]
+                    except Exception:
+                        pass
+
+                _combined_cue = f"{issue_text}\n{_probe_err}"
+                _fn_hints = [
+                    str(fn.get("name") or "")
+                    for fn in (_ctx.get("localized_functions") or [])
+                    if isinstance(fn, Mapping) and str(fn.get("name") or "")
+                ]
+
+                # 0b) Traceback-line extraction across Python, Go, JS/TS, Rust -> prioritize failing files & lines
+                _tb_file_lines: dict[str, list[int]] = {}
+                for _tb_pat in (
+                    r'File "([^"]+)", line (\d+)',
+                    r'([A-Za-z0-9_./-]+\.(?:go|py|rs|js|jsx|ts|tsx|mjs|cjs)):(\d+)',
+                ):
+                    for _tbm in _re_zp.finditer(_tb_pat, _combined_cue):
+                        _tbf, _tbln = _tbm.group(1), int(_tbm.group(2))
+                        if _tbln <= 0:
+                            continue
+                        for _cf_m in list(_cand_files):
+                            if _tbf == _cf_m or _tbf.endswith("/" + _cf_m) or _tbf.endswith("\\" + _cf_m) or pathlib.PurePosixPath(_tbf).name == pathlib.PurePosixPath(_cf_m).name:
+                                _tb_file_lines.setdefault(_cf_m, [])
+                                if _tbln not in _tb_file_lines[_cf_m]:
+                                    _tb_file_lines[_cf_m].append(_tbln)
+                if _tb_file_lines:
+                    _cand_files = sorted(_cand_files, key=lambda _f: (0 if _f in _tb_file_lines else 1))
+
+                # 0c) Exception-guided defensive guard synthesis from traceback (`ZeroDivisionError`, `KeyError`, `IndexError`, `NoneType`)
+                if _probe_err and _tb_file_lines:
+                    _is_zero_div = "ZeroDivisionError" in _probe_err
+                    _is_key_err = "KeyError" in _probe_err
+                    _is_idx_err = "IndexError" in _probe_err
+                    _is_none_err = ("'NoneType' object" in _probe_err) or ("NoneType" in _probe_err and ("AttributeError" in _probe_err or "TypeError" in _probe_err))
+                    for _cf_tb, _lns_tb in _tb_file_lines.items():
+                        if not _cf_tb.endswith(".py") or not (ws / _cf_tb).is_file():
+                            continue
+                        _raw_tb = (ws / _cf_tb).read_text(encoding="utf-8", errors="replace")
+                        _tb_lines = _raw_tb.splitlines(keepends=True)
+                        for _ln_1 in _lns_tb[:2]:
+                            if not (1 <= _ln_1 <= len(_tb_lines)):
+                                continue
+                            _fault_ln = _tb_lines[_ln_1 - 1]
+                            _ind_tb = _fault_ln[: len(_fault_ln) - len(_fault_ln.lstrip())]
+                            # Infer enclosing function's fallback return value from nearby `return ...` or default `None`/`0`/`[]`/`""`
+                            _ret_fallbacks = ["None", "0", '""', "[]"]
+                            _enc_start = max(0, _ln_1 - 25)
+                            for _k_fb in range(_ln_1 - 1, _enc_start - 1, -1):
+                                if _tb_lines[_k_fb].lstrip().startswith("def "):
+                                    _def_sig = _tb_lines[_k_fb]
+                                    if "-> int" in _def_sig:
+                                        _ret_fallbacks = ["0", "None"]
+                                    elif "-> float" in _def_sig:
+                                        _ret_fallbacks = ["0.0", "0", "None"]
+                                    elif "-> str" in _def_sig:
+                                        _ret_fallbacks = ['""', "None"]
+                                    elif "-> list" in _def_sig or "-> List" in _def_sig:
+                                        _ret_fallbacks = ["[]", "None"]
+                                    elif "-> dict" in _def_sig or "-> Dict" in _def_sig:
+                                        _ret_fallbacks = ["{}", "None"]
+                                    elif "-> bool" in _def_sig:
+                                        _ret_fallbacks = ["False", "None"]
+                                    break
+                            if _is_zero_div:
+                                _dm = _re_zp.search(r"(?:/|//|%)\s*([A-Za-z_][A-Za-z0-9_\.]*|\([^)]+\))", _fault_ln)
+                                if _dm:
+                                    _den = _dm.group(1).strip()
+                                    for _rv in ("0", "0.0", "None"):
+                                        _nl_z = list(_tb_lines)
+                                        _nl_z.insert(_ln_1 - 1, f"{_ind_tb}if {_den} == 0:\n{_ind_tb}    return {_rv}\n")
+                                        _out_cands.append({"patched_files": {_cf_tb: "".join(_nl_z)}})
+                            if _is_key_err:
+                                for _km in _re_zp.finditer(r"([A-Za-z_][A-Za-z0-9_\.]*)\[([^\[\]]+)\]", _fault_ln):
+                                    _dname, _kexpr = _km.group(1), _km.group(2).strip()
+                                    if f"{_dname}[{_kexpr}] =" in _fault_ln:
+                                        continue
+                                    for _dv in ("None", "0", '""', "[]"):
+                                        _nl_k = list(_tb_lines)
+                                        _nl_k[_ln_1 - 1] = _fault_ln.replace(f"{_dname}[{_kexpr}]", f"{_dname}.get({_kexpr}, {_dv})", 1)
+                                        _out_cands.append({"patched_files": {_cf_tb: "".join(_nl_k)}})
+                            if _is_idx_err:
+                                for _im in _re_zp.finditer(r"([A-Za-z_][A-Za-z0-9_\.]*)\[([^\[\]]+)\]", _fault_ln):
+                                    _sname, _iexpr = _im.group(1), _im.group(2).strip()
+                                    for _rv in _ret_fallbacks[:2]:
+                                        if _iexpr in ("0", "-1"):
+                                            _nl_i0 = list(_tb_lines)
+                                            _nl_i0.insert(_ln_1 - 1, f"{_ind_tb}if not {_sname}:\n{_ind_tb}    return {_rv}\n")
+                                            _out_cands.append({"patched_files": {_cf_tb: "".join(_nl_i0)}})
+                                        _nl_i = list(_tb_lines)
+                                        _nl_i.insert(_ln_1 - 1, f"{_ind_tb}if not {_sname} or (isinstance({_iexpr}, int) and ({_iexpr} >= len({_sname}) or {_iexpr} < -len({_sname}))):\n{_ind_tb}    return {_rv}\n")
+                                        _out_cands.append({"patched_files": {_cf_tb: "".join(_nl_i)}})
+                            if _is_none_err:
+                                _recv_vars: list[str] = []
+                                for _am in _re_zp.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\.", _fault_ln):
+                                    if _am.group(1) not in ("self", "cls") and _am.group(1) not in _recv_vars:
+                                        _recv_vars.append(_am.group(1))
+                                for _pm in _re_zp.finditer(r"\b(?:len|int|float|str|iter|sorted|sum)\(\s*([A-Za-z_][A-Za-z0-9_]*)", _fault_ln):
+                                    if _pm.group(1) not in _recv_vars:
+                                        _recv_vars.append(_pm.group(1))
+                                for _rv_var in _recv_vars[:2]:
+                                    for _rv in _ret_fallbacks[:3]:
+                                        _nl_n = list(_tb_lines)
+                                        _nl_n.insert(_ln_1 - 1, f"{_ind_tb}if {_rv_var} is None:\n{_ind_tb}    return {_rv}\n")
+                                        _out_cands.append({"patched_files": {_cf_tb: "".join(_nl_n)}})
+
+                # 1) Issue/failure-grounded literal / expected-value substitution probes
+                _exp_m = _re_zp.search(
+                    r"\b(?:should\s+return|expect(?:ed|s)?(?:\s*:|\s+to\s+(?:return|be|equal))?|want(?:ed)?\s*:?)\s*(?:`([^`]+)`|('[^']*')|(\"[^\"]*\")|(-?\d+|true|false|null|None|True|False|\[\]|\{\}))",
+                    _combined_cue,
+                    _re_zp.IGNORECASE,
+                )
+                _inst_m = _re_zp.search(
+                    r"\b(?:instead\s+of\s+(?:returning\s+)?|received\s*:?\s*|got\s*:?\s*)(?:`([^`]+)`|('[^']*')|(\"[^\"]*\")|(-?\d+|true|false|null|None|True|False|\[\]|\{\}))",
+                    _combined_cue,
+                    _re_zp.IGNORECASE,
+                )
+                if _exp_m and _inst_m:
+                    _exp_v = next((g for g in _exp_m.groups() if g is not None), "")
+                    _bad_v = next((g for g in _inst_m.groups() if g is not None), "")
+                    if _exp_v and _bad_v and _exp_v != _bad_v:
+                        _lit_pairs = [(_bad_v, _exp_v)]
+                        if not (_bad_v.startswith(("'", '"')) and _bad_v.endswith(("'", '"'))):
+                            _lit_pairs.extend([(f"'{_bad_v}'", f"'{_exp_v}'"), (f'"{_bad_v}"', f'"{_exp_v}"')])
+                        for _cf in _cand_files[:6]:
+                            _raw_c = (ws / _cf).read_text(encoding="utf-8", errors="replace")
+                            for _bv, _ev in _lit_pairs:
+                                if f"return {_bv}" in _raw_c:
+                                    _out_cands.append({"patched_files": {_cf: _raw_c.replace(f"return {_bv}", f"return {_ev}", 1)}})
+                # 2) Polyglot BipartiteGetafix (repo-local git history) + Python UnifiedAdd guard proposals
+                if _cand_files:
+                    try:
+                        import subprocess as _sp_g
+                        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import (
+                            BipartiteGetafixEditBank,
+                            UnifiedAddSynthesizer,
+                            _av_parse_hunk_added_py_lines,
+                        )
+                        _uas = UnifiedAddSynthesizer()
+                        _gfix = BipartiteGetafixEditBank()
+                        if _distill_path is not None and _distill_path.is_file():
+                            try:
+                                import json as _js_dl
+                                for _dln in _distill_path.read_text(encoding="utf-8", errors="replace").splitlines()[-512:]:
+                                    if not _dln.strip():
+                                        continue
+                                    _dobj = _js_dl.loads(_dln)
+                                    _d_l = [str(x) for x in (_dobj.get("dels") or [])]
+                                    _a_l = [str(x) for x in (_dobj.get("adds") or [])]
+                                    if len(_d_l) == 1 and len(_a_l) == 1:
+                                        _gfix.observe_pair(_d_l[0], _a_l[0])
+                                    elif _d_l and _a_l:
+                                        _gfix.observe_hunk(_d_l, _a_l, min_jaccard=0.30)
+                            except Exception:
+                                pass
+                        if (ws / ".git").exists():
+                            try:
+                                _gr = _sp_g.run(
+                                    ["git", "-C", str(ws), "log", "-n", "25", "-p", "--", "*.py", "*.go", "*.js", "*.ts", "*.tsx", "*.jsx"],
+                                    capture_output=True, text=True, timeout=1.0,
+                                )
+                                if _gr.returncode == 0 and _gr.stdout:
+                                    for _hunk_chunk in _gr.stdout.split("\n@@ ")[1:]:
+                                        _h_text = "@@ " + _hunk_chunk
+                                        _dels_g = [
+                                            ln[1:].strip() for ln in _h_text.splitlines()
+                                            if ln.startswith("-") and not ln.startswith("---") and ln[1:].strip() and not ln[1:].strip().startswith(("#", "//"))
+                                        ]
+                                        _adds_g = [
+                                            ln[1:].strip() for ln in _h_text.splitlines()
+                                            if ln.startswith("+") and not ln.startswith("+++") and ln[1:].strip() and not ln[1:].strip().startswith(("#", "//"))
+                                        ]
+                                        if _dels_g and _adds_g:
+                                            _gfix.observe_hunk(_dels_g[:12], _adds_g[:12])
+                                    for _fn_g, _ctx_g, _adds_g in _av_parse_hunk_added_py_lines(_gr.stdout):
+                                        if _ctx_g and _adds_g:
+                                            _uas.learn_add_donors([("\n".join(_ctx_g), "\n".join(_ctx_g + _adds_g))])
+                            except Exception:
+                                pass
+                        for _cf in _cand_files[:3]:
+                            _raw_c = (ws / _cf).read_text(encoding="utf-8", errors="replace")
+                            _lines_c = _raw_c.splitlines()
+                            if _gfix.pairs_observed > 0:
+                                _focus_idx: list[int] = []
+                                _seen_f: set[int] = set()
+                                for _fn_h in _fn_hints[:3]:
+                                    for _li_f, _ltxt in enumerate(_lines_c):
+                                        if _fn_h in _ltxt:
+                                            for _k_f in range(_li_f, min(len(_lines_c), _li_f + 25)):
+                                                if _k_f not in _seen_f:
+                                                    _seen_f.add(_k_f)
+                                                    _focus_idx.append(_k_f)
+                                _scan_idxs = _focus_idx[:32] if _focus_idx else list(range(min(len(_lines_c), 32)))
+                                for _li_i in _scan_idxs:
+                                    _ln_raw = _lines_c[_li_i]
+                                    _gp = _gfix.propose([_ln_raw], top_k=2, allow_singleton=True)
+                                    for _gx in _gp:
+                                        _st_g = str(_gx.get("stmt") or "").strip()
+                                        if _st_g and _st_g != _ln_raw.strip():
+                                            _ind = _ln_raw[: len(_ln_raw) - len(_ln_raw.lstrip())]
+                                            _nl = list(_lines_c)
+                                            _nl[_li_i] = f"{_ind}{_st_g}"
+                                            _out_cands.append({"patched_files": {_cf: "\n".join(_nl) + "\n"}})
+                            if _cf.endswith(".py"):
+                                for _li, _ln in enumerate(_lines_c, 1):
+                                    if _ln.lstrip().startswith(("return ", "raise ")):
+                                        _prop = _uas.propose_add_statements(_raw_c, target_lines=[_li], top_k=3)
+                                        for _pc in (_prop.get("candidates") or [])[:2]:
+                                            _stmt = str(_pc.get("stmt") or "").strip()
+                                            if not _stmt:
+                                                continue
+                                            _ind = _ln[: len(_ln) - len(_ln.lstrip())]
+                                            _nl = list(_lines_c)
+                                            _nl.insert(_li - 1, f"{_ind}{_stmt}")
+                                            _out_cands.append({"patched_files": {_cf: "\n".join(_nl) + "\n"}})
+                                        break
+                    except Exception:
+                        pass
+                # 3) Issue/failure-grounded operator/nullish/boundary toggles across localized Go/JS/TS/Python files
+                _lo_iss = _combined_cue.lower()
+                _toggles: list[tuple[str, str]] = []
+                if any(w in _lo_iss for w in ("nullish", "falsy", "0", "empty", "default", "undefined", "fallback")):
+                    _toggles.extend([(" || ", " ?? "), (" ?? ", " || ")])
+                if any(w in _lo_iss for w in ("off-by-one", "boundary", "inclusive", "exclusive", "at least", "at most", "equal", "expected", "received", "want ", "assertionerror")):
+                    _toggles.extend([(" < ", " <= "), (" <= ", " < "), (" > ", " >= "), (" >= ", " > ")])
+                if any(w in _lo_iss for w in ("off-by-one", "index", "slice", "len", "expected", "received", "want ", "assertionerror")):
+                    _toggles.extend([(" + 1", " - 1"), (" - 1", " + 1")])
+                if any(w in _lo_iss for w in ("condition", "both", "either", "boolean", "expected", "want ", "assertionerror")):
+                    _toggles.extend([(" and ", " or "), (" or ", " and "), (" && ", " || "), (" || ", " && ")])
+                if any(w in _lo_iss for w in ("strict", "equal", "mismatch")):
+                    _toggles.extend([(" == ", " === "), (" != ", " !== ")])
+                if any(w in _lo_iss for w in ("assertionerror", "fail", "expected", "want ", "panic:")):
+                    _toggles.extend([(" == ", " != "), (" != ", " == "), (" is None", " is not None"), (" is not None", " is None")])
+                # 3b) Same-repo polyglot sibling early-return guard transfer (single-line & multi-line Go/JS/TS/Rust blocks)
+                _brace_guards: list[tuple[str, list[str]]] = []
+                for _cf_g in _cand_files[:4]:
+                    if _cf_g.endswith((".go", ".js", ".ts", ".jsx", ".tsx", ".rs")):
+                        _raw_g = (ws / _cf_g).read_text(encoding="utf-8", errors="replace")
+                        _g_lines = _raw_g.splitlines()
+                        for _gi, _gln in enumerate(_g_lines):
+                            _gs = _gln.strip()
+                            _m1 = _re_zp.match(r"^(if\s*\(?\s*!?\s*([A-Za-z_][A-Za-z0-9_]*)\b[^\{\n]*\{\s*return\b[^\}\n]*\})$", _gs)
+                            if _m1:
+                                _brace_guards.append((_m1.group(2), [_m1.group(1).strip()]))
+                            elif _gi + 2 < len(_g_lines):
+                                _m_hdr = _re_zp.match(r"^if\s*\(?\s*!?\s*([A-Za-z_][A-Za-z0-9_]*)\b[^\{\n]*\{\s*$", _gs)
+                                _g_b1 = _g_lines[_gi + 1].strip()
+                                _g_b2 = _g_lines[_gi + 2].strip()
+                                if _m_hdr and _g_b1.startswith("return") and _g_b2 == "}":
+                                    _brace_guards.append((_m_hdr.group(1), [_gs, _g_b1, "}"]))
+                            if len(_brace_guards) >= 8:
+                                break
+                if _brace_guards:
+                    for _cf in _cand_files[:3]:
+                        if not _cf.endswith((".go", ".js", ".ts", ".jsx", ".tsx", ".rs")):
+                            continue
+                        _raw_c = (ws / _cf).read_text(encoding="utf-8", errors="replace")
+                        _lines_raw = _raw_c.splitlines(keepends=True)
+                        for _fn_h in _fn_hints[:2]:
+                            for _li_f, _ltxt in enumerate(_lines_raw):
+                                if _fn_h in _ltxt and "{" in _ltxt and _li_f + 1 < len(_lines_raw):
+                                    _next_ln = _lines_raw[_li_f + 1]
+                                    _ind_g = _next_ln[: len(_next_ln) - len(_next_ln.lstrip())] or "\t"
+                                    _inner_ind = "\t" if _ind_g.startswith("\t") else ("  " if len(_ind_g) == 2 else "    ")
+                                    _fn_body = "".join(_lines_raw[_li_f : min(len(_lines_raw), _li_f + 20)])
+                                    for _gvar, _glines in _brace_guards:
+                                        if _re_zp.search(rf"\b{_re_zp.escape(_gvar)}\b", _ltxt) and _glines[0] not in _fn_body:
+                                            _nl_g = list(_lines_raw)
+                                            if len(_glines) == 1:
+                                                _ins_g = f"{_ind_g}{_glines[0]}\n"
+                                            else:
+                                                _ins_g = f"{_ind_g}{_glines[0]}\n{_ind_g}{_inner_ind}{_glines[1]}\n{_ind_g}{_glines[2]}\n"
+                                            _nl_g.insert(_li_f + 1, _ins_g)
+                                            _out_cands.append({"patched_files": {_cf: "".join(_nl_g)}})
+                                            break
+                                    break
+                # 3c) Same-repo Python sibling early-return guard transfer (1-line & 2-line `if <cond>: return|raise ...`)
+                _py_guards: list[tuple[str, str, str]] = []
+                for _cf_pg in _cand_files[:4]:
+                    if _cf_pg.endswith(".py"):
+                        _raw_pg = (ws / _cf_pg).read_text(encoding="utf-8", errors="replace")
+                        _pg_lines = _raw_pg.splitlines()
+                        for _pi in range(len(_pg_lines)):
+                            _h_ln = _pg_lines[_pi].strip()
+                            _m_pg1 = _re_zp.match(r"^(if\s+(?:not\s+)?([A-Za-z_][A-Za-z0-9_]*)\b[^:]*:)\s*((?:return|raise)\b.+)$", _h_ln)
+                            if _m_pg1:
+                                _py_guards.append((_m_pg1.group(2), _m_pg1.group(1), _m_pg1.group(3).strip()))
+                            elif _pi + 1 < len(_pg_lines):
+                                _r_ln = _pg_lines[_pi + 1].strip()
+                                _m_pg = _re_zp.match(r"^if\s+(?:not\s+)?([A-Za-z_][A-Za-z0-9_]*)\b[^:]*:\s*$", _h_ln)
+                                if _m_pg and _r_ln.startswith(("return ", "raise ")):
+                                    _py_guards.append((_m_pg.group(1), _h_ln, _r_ln))
+                            if len(_py_guards) >= 8:
+                                break
+                if _py_guards:
+                    for _cf in _cand_files[:3]:
+                        if not _cf.endswith(".py"):
+                            continue
+                        _raw_c = (ws / _cf).read_text(encoding="utf-8", errors="replace")
+                        _lines_raw = _raw_c.splitlines(keepends=True)
+                        for _fn_h in _fn_hints[:2]:
+                            for _li_f, _ltxt in enumerate(_lines_raw):
+                                if _ltxt.lstrip().startswith("def ") and _fn_h in _ltxt and _li_f + 1 < len(_lines_raw):
+                                    _next_ln = _lines_raw[_li_f + 1]
+                                    _ind_p = _next_ln[: len(_next_ln) - len(_next_ln.lstrip())] or "    "
+                                    _fn_body = "".join(_lines_raw[_li_f : min(len(_lines_raw), _li_f + 20)])
+                                    for _pvar, _phdr, _pret in _py_guards:
+                                        if _re_zp.search(rf"\b{_re_zp.escape(_pvar)}\b", _ltxt) and _phdr not in _fn_body:
+                                            _nl_p = list(_lines_raw)
+                                            _nl_p.insert(_li_f + 1, f"{_ind_p}{_phdr}\n{_ind_p}    {_pret}\n")
+                                            _out_cands.append({"patched_files": {_cf: "".join(_nl_p)}})
+                                            break
+                                    break
+                if _toggles:
+                    for _cf in _cand_files[:4]:
+                        _raw_c = (ws / _cf).read_text(encoding="utf-8", errors="replace")
+                        _lines_raw = _raw_c.splitlines(keepends=True)
+                        # Prioritize traceback lines first, then localized function lines in BM25 rank order
+                        _prioritized_idxs: list[int] = []
+                        for _tb_ln in _tb_file_lines.get(_cf, ()):
+                            if 1 <= _tb_ln <= len(_lines_raw):
+                                _prioritized_idxs.append(_tb_ln - 1)
+                        for _fn_h in _fn_hints[:3]:
+                            for _li_f, _ltxt in enumerate(_lines_raw):
+                                if _fn_h in _ltxt:
+                                    _prioritized_idxs.extend(range(_li_f, min(len(_lines_raw), _li_f + 25)))
+                        _seen_li: set[int] = set()
+                        _ordered_idxs = [i for i in _prioritized_idxs if not (i in _seen_li or _seen_li.add(i))]
+                        for _oa, _ob in _toggles:
+                            _emitted_cnt = 0
+                            for _li_idx in _ordered_idxs:
+                                if _oa in _lines_raw[_li_idx]:
+                                    _nl_f = list(_lines_raw)
+                                    _nl_f[_li_idx] = _nl_f[_li_idx].replace(_oa, _ob, 1)
+                                    _out_cands.append({"patched_files": {_cf: "".join(_nl_f)}})
+                                    _emitted_cnt += 1
+                                    if _emitted_cnt >= 2:
+                                        break
+                            if _emitted_cnt == 0 and _oa in _raw_c:
+                                _out_cands.append({"patched_files": {_cf: _raw_c.replace(_oa, _ob, 1)}})
+                return _out_cands[:24]
+            proposer_fn = _builtin_zw_proposer
+
+        # Build rich, bounded context for any semantic proposer (and materialize search_replace / unified_diff)
+        _file_excerpts: dict[str, str] = {}
+        for _sf_e in src_files[:4]:
+            try:
+                _txt_e = (ws / _sf_e).read_text(encoding="utf-8", errors="replace")
+                _file_excerpts[_sf_e] = _txt_e[:4500]
+            except OSError:
+                pass
+        _test_excerpts: dict[str, str] = {}
+        for _tf_e in test_files[:2]:
+            try:
+                _txt_te = (ws / _tf_e).read_text(encoding="utf-8", errors="replace")
+                _test_excerpts[_tf_e] = _txt_te[:3000]
+            except OSError:
+                pass
+        _ctx_probe_err = ""
+        if not used_builtin_proposer and test_files:
+            try:
+                import shlex as _sh_cp
+                import shutil as _shu_cp
+                import subprocess as _sp_cp
+                import sys as _sys_cp
+                from canonical.swe_kernel import container_exec_bridge_v1 as _ce_cp
+                _br_cp = _ce_cp.get_active_bridge()
+                _t0_cp = test_files[0]
+                if _br_cp is not None:
+                    _tc_cp = _br_cp.toolchain
+                    if _t0_cp.endswith("_test.go") and _tc_cp.go_exe:
+                        _pdir_cp = "./" if pathlib.PurePosixPath(_t0_cp).parent.as_posix() in ("", ".") else f"./{pathlib.PurePosixPath(_t0_cp).parent.as_posix()}"
+                        _rc_c, _so_c, _se_c = _br_cp.run_cmd(f"{_sh_cp.quote(_tc_cp.go_exe)} test -count=1 {_sh_cp.quote(_pdir_cp)}", timeout_s=8.0)
+                        if _rc_c != 0:
+                            _ctx_probe_err = f"{_so_c}\n{_se_c}"[:3500]
+                    elif _t0_cp.endswith((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")) and (_tc_cp.jest_bin or _tc_cp.vitest_bin or _tc_cp.node_exe):
+                        _rn_cp = _tc_cp.jest_bin or _tc_cp.vitest_bin or _tc_cp.node_exe
+                        _rc_c, _so_c, _se_c = _br_cp.run_cmd(f"{_sh_cp.quote(_rn_cp)} {_sh_cp.quote(_t0_cp)}", timeout_s=8.0)
+                        if _rc_c != 0:
+                            _ctx_probe_err = f"{_so_c}\n{_se_c}"[:3500]
+                    elif _t0_cp.endswith(".py") and _tc_cp.python_exe:
+                        _cmd_cp = f"{_sh_cp.quote(_tc_cp.python_exe)} -m pytest -q --tb=short {_sh_cp.quote(_t0_cp)}" if _tc_cp.has_pytest else f"{_sh_cp.quote(_tc_cp.python_exe)} -m unittest {_sh_cp.quote(_t0_cp)}"
+                        _rc_c, _so_c, _se_c = _br_cp.run_cmd(_cmd_cp, timeout_s=8.0)
+                        if _rc_c != 0:
+                            _ctx_probe_err = f"{_so_c}\n{_se_c}"[:3500]
+                elif _t0_cp.endswith(".py") and (ws / _t0_cp).is_file():
+                    import os as _os_cp
+                    _env_cp = dict(_os_cp.environ)
+                    _env_cp["PYTHONDONTWRITEBYTECODE"] = "1"
+                    _pr_c = _sp_cp.run([_sys_cp.executable, "-B", "-m", "pytest", "-q", "--tb=short", _t0_cp], cwd=str(ws), env=_env_cp, capture_output=True, text=True, timeout=3)
+                    if _pr_c.returncode != 0 and "No module named pytest" in f"{_pr_c.stdout}\n{_pr_c.stderr}":
+                        _py_fb_cp = (
+                            "import pathlib, runpy, sys, unittest\n"
+                            "p = pathlib.Path(sys.argv[1])\n"
+                            "sys.path.insert(0, str(pathlib.Path.cwd()))\n"
+                            "sys.path.insert(0, str(p.parent))\n"
+                            "ns = runpy.run_path(str(p), run_name='__test_probe__')\n"
+                            "suite = unittest.TestSuite()\n"
+                            "for _v in ns.values():\n"
+                            "    if isinstance(_v, type) and issubclass(_v, unittest.TestCase):\n"
+                            "        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(_v))\n"
+                            "if suite.countTestCases():\n"
+                            "    res = unittest.TextTestRunner(verbosity=0).run(suite)\n"
+                            "    if not res.wasSuccessful(): sys.exit(1)\n"
+                            "for _k, _fn in list(ns.items()):\n"
+                            "    if _k.startswith('test_') and callable(_fn): _fn()\n"
+                        )
+                        _pr_c = _sp_cp.run([_sys_cp.executable, "-B", "-c", _py_fb_cp, _t0_cp], cwd=str(ws), env=_env_cp, capture_output=True, text=True, timeout=3)
+                    if _pr_c.returncode != 0:
+                        _ctx_probe_err = f"{_pr_c.stdout}\n{_pr_c.stderr}"[:3500]
+            except Exception:
+                pass
+
+        ctx = {
+            "repo_root": str(ws),
+            "language": _loc_lang,
+            "issue_text": issue_text,
+            "localized_files": src_files[:6],
+            "test_files": test_files[:6],
+            "localized_functions": loc_funcs[:6],
+            "file_excerpts": _file_excerpts,
+            "test_excerpts": _test_excerpts,
+            "failure_probe": _ctx_probe_err,
+            "repograph_slice": _repograph_slice,
+            "jit_symbols": _jit_symbols,
+            "ast_idioms": _ast_idioms,
+            "recalled_skills": _recalled_skills,
+        }
+
+        def _materialize_proposal_files_diag(prop: Mapping[str, Any]) -> tuple[dict[str, str], str]:
+            _pf_direct = prop.get("patched_files")
+            if isinstance(_pf_direct, Mapping) and _pf_direct:
+                return {str(k): str(v) for k, v in _pf_direct.items()}, ""
+            _sr_list = prop.get("search_replace")
+            if isinstance(_sr_list, Sequence) and not isinstance(_sr_list, (str, bytes)):
+                _bufs: dict[str, str] = {}
+                for _item in _sr_list:
+                    if not isinstance(_item, Mapping):
+                        return {}, "search_replace item is not an object"
+                    _rf = str(_item.get("file") or _item.get("path") or "").strip().lstrip("/")
+                    _old = str(_item.get("old") or _item.get("search") or "")
+                    _new = str(_item.get("new") or _item.get("replace") or "")
+                    if not _rf or not _old or not (ws / _rf).is_file():
+                        return {}, f"missing target file or empty old snippet for '{_rf}'"
+                    _cur = _bufs.get(_rf)
+                    if _cur is None:
+                        _cur = (ws / _rf).read_text(encoding="utf-8", errors="replace")
+                    if _old not in _cur:
+                        return {}, f"search_replace old snippet not found in '{_rf}'"
+                    _bufs[_rf] = _cur.replace(_old, _new, 1)
+                return _bufs, ""
+            _udiff = prop.get("unified_diff") or prop.get("patch")
+            if isinstance(_udiff, str) and "@@" in _udiff:
+                import re as _re_ud
+                _out_ud: dict[str, str] = {}
+                _cur_file: str | None = None
+                _cur_lines: list[str] = []
+                _offset = 0
+                _lines_ud = _udiff.splitlines()
+                _i_u = 0
+                while _i_u < len(_lines_ud):
+                    _ln_u = _lines_ud[_i_u]
+                    if _ln_u.startswith("+++ "):
+                        _raw_p = _ln_u[4:].strip().split("\t", 1)[0]
+                        if _raw_p.startswith("b/"):
+                            _raw_p = _raw_p[2:]
+                        _cur_file = _raw_p.lstrip("/")
+                        if _cur_file and (ws / _cur_file).is_file():
+                            _cur_lines = _out_ud.get(_cur_file, (ws / _cur_file).read_text(encoding="utf-8", errors="replace")).splitlines(keepends=True)
+                            _offset = 0
+                        else:
+                            return {}, f"unified_diff target file not found: '{_cur_file}'"
+                        _i_u += 1
+                        continue
+                    if _cur_file is not None and _ln_u.startswith("@@ "):
+                        _mh = _re_ud.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", _ln_u)
+                        if not _mh:
+                            _i_u += 1
+                            continue
+                        _old_start = max(0, int(_mh.group(1)) - 1 + _offset)
+                        _i_u += 1
+                        _h_old: list[str] = []
+                        _h_new: list[str] = []
+                        while _i_u < len(_lines_ud) and not _lines_ud[_i_u].startswith(("@@ ", "--- ", "+++ ", "diff --git ")):
+                            _hl = _lines_ud[_i_u]
+                            if _hl.startswith(" "):
+                                _h_old.append(_hl[1:] + "\n")
+                                _h_new.append(_hl[1:] + "\n")
+                            elif _hl.startswith("-"):
+                                _h_old.append(_hl[1:] + "\n")
+                            elif _hl.startswith("+"):
+                                _h_new.append(_hl[1:] + "\n")
+                            _i_u += 1
+                        _pos_hit = None
+                        for _cand_p in [_old_start] + [
+                            _old_start + _d for _s in range(1, 16) for _d in (_s, -_s)
+                        ]:
+                            if 0 <= _cand_p and _cand_p + len(_h_old) <= len(_cur_lines):
+                                if [x.rstrip("\r\n") for x in _cur_lines[_cand_p : _cand_p + len(_h_old)]] == [x.rstrip("\r\n") for x in _h_old]:
+                                    _pos_hit = _cand_p
+                                    break
+                        if _pos_hit is None:
+                            return {}, f"unified_diff hunk mismatch in '{_cur_file}' near line {_old_start + 1}"
+                        _cur_lines[_pos_hit : _pos_hit + len(_h_old)] = _h_new
+                        _offset += len(_h_new) - len(_h_old)
+                        _out_ud[_cur_file] = "".join(_cur_lines)
+                        continue
+                    _i_u += 1
+                if not _out_ud:
+                    return {}, "unified_diff produced no file hunks"
+                return _out_ud, ""
+            return {}, "no patched_files, search_replace, or unified_diff provided"
+
+        def _fulfill_read_requests(props: Sequence[Mapping[str, Any]], inspected: dict[str, str], grep_hits: list[str], seen_queries: set[str]) -> bool:
+            added = False
+            for _pr_req in props:
+                if not isinstance(_pr_req, Mapping):
+                    continue
+                _ifiles = _pr_req.get("inspect_files")
+                if isinstance(_ifiles, Sequence) and not isinstance(_ifiles, (str, bytes)):
+                    for _rf_raw in _ifiles[:4]:
+                        _rf_n = str(_rf_raw or "").strip().lstrip("/")
+                        if not _rf_n or _rf_n.startswith("..") or _rf_n in inspected:
+                            continue
+                        _fp = (ws / _rf_n).resolve()
+                        try:
+                            if _fp.is_file() and _fp.is_relative_to(ws):
+                                inspected[_rf_n] = _fp.read_text(encoding="utf-8", errors="replace")[:4500]
+                                added = True
+                        except OSError:
+                            pass
+                _gq = str(_pr_req.get("grep_query") or "").strip()
+                if _gq and _gq not in seen_queries and len(_gq) >= 2:
+                    seen_queries.add(_gq)
+                    _cnt_g = 0
+                    for _gp in sorted(ws.rglob("*")):
+                        if not _gp.is_file() or ".git" in _gp.parts or "node_modules" in _gp.parts or "__pycache__" in _gp.parts:
+                            continue
+                        if _gp.suffix not in _poly_exts:
+                            continue
+                        try:
+                            for _li_g, _ltxt_g in enumerate(_gp.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                                if _gq in _ltxt_g:
+                                    grep_hits.append(f"{_gp.relative_to(ws)}:{_li_g}: {_ltxt_g.strip()[:160]}")
+                                    added = True
+                                    _cnt_g += 1
+                                    if _cnt_g >= 20:
+                                        break
+                        except OSError:
+                            continue
+                        if _cnt_g >= 20:
+                            break
+            return added
+
+        from canonical.swe_kernel.minimal_epistemic_core_v1 import FastCoWVerifier as _CoWP
+        try:
+            from canonical.swe_kernel import container_exec_bridge_v1 as _ce_chk
+            _has_active_bridge = _ce_chk.get_active_bridge() is not None
+        except Exception:
+            _has_active_bridge = False
+
+        import hashlib as _hl_prop
+        _max_rounds = 1 if used_builtin_proposer else max(1, min(6, int(max_proposer_rounds)))
+        model_calls = 0
+        _attempt_history: list[dict[str, Any]] = []
+        _inspected_files: dict[str, str] = {}
+        _grep_results: list[str] = []
+        _seen_grep_queries: set[str] = set()
+        _seen_cand_digests: set[str] = set()
+        _last_loss_bucket = "NO_LOCALIZATION" if not src_files else "NO_CANDIDATE"
+        _rounds_run = 0
+
+        for _round_idx in range(1, _max_rounds + 1):
+            _rounds_run = _round_idx
+            ctx["round"] = _round_idx
+            ctx["max_rounds"] = _max_rounds
+            ctx["attempt_history"] = list(_attempt_history[-6:])
+            ctx["inspected_files"] = dict(_inspected_files)
+            ctx["grep_results"] = list(_grep_results[-20:])
+
+            proposals = [p for p in (proposer_fn(ctx) or ()) if isinstance(p, Mapping)]
+            if not used_builtin_proposer:
+                model_calls += max(1, len(proposals)) if (proposals or _round_idx > 1) else 0
+            if not proposals:
+                if _round_idx == 1 and not _attempt_history:
+                    _last_loss_bucket = "NO_LOCALIZATION" if not src_files else "NO_CANDIDATE"
+                break
+
+            _new_inspected = _fulfill_read_requests(proposals, _inspected_files, _grep_results, _seen_grep_queries)
+            _round_had_eval = False
+
+            for prop in proposals:
+                p_files, _mat_err = _materialize_proposal_files_diag(prop)
+                repro_test = str(prop.get("repro_test") or "")
+                if not p_files:
+                    if not (prop.get("inspect_files") or prop.get("grep_query")):
+                        _last_loss_bucket = "PATCH_APPLY_FAILED"
+                        _attempt_history.append({
+                            "round": _round_idx,
+                            "files": [],
+                            "loss_bucket": "PATCH_APPLY_FAILED",
+                            "detail": _mat_err[:400],
+                        })
+                        _round_had_eval = True
+                    continue
+                _cand_sig = _hl_prop.sha256(
+                    ("\n".join(f"{k}:{v}" for k, v in sorted(p_files.items())) + f"\nREPRO:{repro_test}").encode("utf-8", errors="replace")
+                ).hexdigest()
+                if _cand_sig in _seen_cand_digests:
+                    continue
+                _seen_cand_digests.add(_cand_sig)
+                _round_had_eval = True
+                # Single-file Python verified gate on host (when ContainerExecBridge is active, route ALL patches through the container!)
+                if (not _has_active_bridge) and len(p_files) == 1 and str(next(iter(p_files.keys()))).endswith(".py"):
+                    _rel_f, _cand_src = next(iter(p_files.items()))
+                    _rel_f = str(_rel_f)
+                    _cand_src = str(_cand_src)
+                    if not (ws / _rel_f).is_file():
+                        _last_loss_bucket = "PATCH_APPLY_FAILED"
+                        _attempt_history.append({"round": _round_idx, "files": [_rel_f], "loss_bucket": "PATCH_APPLY_FAILED", "detail": f"missing file {_rel_f}"})
+                        continue
+                    _orig_src = (ws / _rel_f).read_text(encoding="utf-8", errors="replace")
+                    if _cand_src == _orig_src:
+                        _last_loss_bucket = "PATCH_APPLY_FAILED"
+                        _attempt_history.append({"round": _round_idx, "files": [_rel_f], "loss_bucket": "PATCH_APPLY_FAILED", "detail": "candidate made no change"})
+                        continue
+                    _primary_cmd: list[str] = []
+                    if repro_test:
+                        _ad_rep = _adapt_repo_test_for_cow(ws, _rel_f, repro_test)
+                        if _CoWP.run_isolated(_orig_src, _ad_rep, timeout_s=min(2.0, timeout_s)).passed:
+                            _last_loss_bucket = "DID_NOT_FAIL_PREPATCH"
+                            _attempt_history.append({"round": _round_idx, "files": [_rel_f], "loss_bucket": "DID_NOT_FAIL_PREPATCH", "detail": "repro_test already passed on unpatched code"})
+                            continue
+                        _c_out = _CoWP.run_isolated(_cand_src, _ad_rep, timeout_s=min(2.0, timeout_s))
+                        if not _c_out.passed:
+                            _last_loss_bucket = "FAILED_TARGET_TEST"
+                            _attempt_history.append({"round": _round_idx, "files": [_rel_f], "loss_bucket": "FAILED_TARGET_TEST", "detail": f"{_c_out.exc_type} line {_c_out.exc_line}: {_c_out.exc_msg}"})
+                            continue
+                        _primary_cmd = ["__prose_repro__"]
+                    elif py_test_files:
+                        import sys as _sys_p
+                        _t0_src = (ws / py_test_files[0]).read_text(encoding="utf-8", errors="replace")
+                        _ad_t0 = _adapt_repo_test_for_cow(ws, _rel_f, _t0_src)
+                        if _CoWP.run_isolated(_orig_src, _ad_t0, timeout_s=min(2.0, timeout_s)).passed:
+                            _last_loss_bucket = "DID_NOT_FAIL_PREPATCH"
+                            _attempt_history.append({"round": _round_idx, "files": [_rel_f], "loss_bucket": "DID_NOT_FAIL_PREPATCH", "detail": f"{py_test_files[0]} passed before patch"})
+                            continue
+                        _c_out = _CoWP.run_isolated(_cand_src, _ad_t0, timeout_s=min(2.0, timeout_s))
+                        if not _c_out.passed:
+                            _last_loss_bucket = "FAILED_TARGET_TEST"
+                            _attempt_history.append({"round": _round_idx, "files": [_rel_f], "loss_bucket": "FAILED_TARGET_TEST", "detail": f"{py_test_files[0]} failed: {_c_out.exc_type} line {_c_out.exc_line}: {_c_out.exc_msg}"})
+                            continue
+                        _primary_cmd = [_sys_p.executable, "-m", "pytest", "-q", py_test_files[0]]
+                    else:
+                        _last_loss_bucket = "NO_TEST_TARGET"
+                        _attempt_history.append({"round": _round_idx, "files": [_rel_f], "loss_bucket": "NO_TEST_TARGET", "detail": "no localized test or repro_test"})
+                        continue
+                    nb = self.verify_patch_with_neighbor_tests(
+                        ws,
+                        _rel_f,
+                        _primary_cmd,
+                        [_cand_src],
+                        max_neighbor_tests=6,
+                        timeout_s=min(10, int(max(2, timeout_s))),
+                    )
+                    if nb.get("selected_index") is None:
+                        _broke_nb = bool(nb.get("candidates_primary_passed", 0) and nb.get("candidates_rejected_by_neighbors", 0))
+                        _last_loss_bucket = "BROKE_NEIGHBOR" if _broke_nb else "FAILED_TARGET_TEST"
+                        _attempt_history.append({
+                            "round": _round_idx,
+                            "files": [_rel_f],
+                            "loss_bucket": _last_loss_bucket,
+                            "detail": f"primary_passed={nb.get('candidates_primary_passed')} rejected_by_neighbors={nb.get('candidates_rejected_by_neighbors')} neighbors={nb.get('neighbor_tests_discovered', [])}",
+                        })
+                        continue
+                    _dist = _distill_python_win(_orig_src, _cand_src, 2) if _rel_f.endswith(".py") else False
+                    if not used_builtin_proposer:
+                        _dist = bool(_record_distilled_hunks({_rel_f: _orig_src}, {_rel_f: _cand_src}) > 0) or _dist
+                    _record_memrl_outcome(True, f"{[_rel_f]} -> VERIFIED_PROPOSER_COW_V1")
+                    if apply_patch:
+                        (ws / _rel_f).write_text(_cand_src, encoding="utf-8")
+                    return {
+                        "schema": SCHEMA,
+                        "solved": True,
+                        "rung": 2,
+                        "method": "VERIFIED_PROPOSER_COW_V1",
+                        "loss_bucket": "SOLVED",
+                        "rounds_used": _rounds_run,
+                        "attempt_history": _attempt_history,
+                        "patched_files": {_rel_f: _cand_src},
+                        "neighbor_test_gate": nb,
+                        "distilled": _dist,
+                        "repograph_files": list(_repograph_slice.get("ranked_files") or ()),
+                        "repograph_nodes": len(_repograph_slice.get("ego_nodes") or ()),
+                        "jit_symbols_count": len(_jit_symbols),
+                        "memrl_recalled": len(_recalled_skills),
+                        "model_calls": model_calls,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    }
+                # Multi-file or ContainerExecBridge verified gate
+                import importlib.util as _iu_mf
+                import os as _os_mf
+                import shutil as _shutil_mf
+                import subprocess as _sp_mf
+                import sys as _sys_mf
+                import tempfile as _tf_mf
+                clean_pf: dict[str, str] = {}
+                for _rk, _rv in p_files.items():
+                    _rel = str(_rk)
+                    _cand = str(_rv)
+                    if not _rel or not (ws / _rel).is_file():
+                        clean_pf = {}
+                        break
+                    clean_pf[_rel] = _cand
+                if not clean_pf or all((ws / _rf_chk).read_text(encoding="utf-8", errors="replace") == _cs_chk for _rf_chk, _cs_chk in clean_pf.items()):
+                    _last_loss_bucket = "PATCH_APPLY_FAILED"
+                    _attempt_history.append({"round": _round_idx, "files": sorted(p_files.keys()), "loss_bucket": "PATCH_APPLY_FAILED", "detail": "missing file or no-op edit"})
+                    continue
+                try:
+                    from canonical.swe_kernel import container_exec_bridge_v1 as _ce_mf
+                    _bridge_mf = _ce_mf.get_active_bridge()
+                except Exception:
+                    _bridge_mf = None
+                _go_files = [rf for rf in clean_pf if rf.endswith(".go")]
+                _js_files = [rf for rf in clean_pf if rf.endswith((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"))]
+                if _bridge_mf is not None:
+                    import shlex as _shlex_mf
+                    _tc_mf = _bridge_mf.toolchain
+                    if _go_files and _tc_mf.go_exe:
+                        _pkg_dirs_b = sorted({
+                            ("./" if pathlib.PurePosixPath(rf).parent.as_posix() in ("", ".") else f"./{pathlib.PurePosixPath(rf).parent.as_posix()}")
+                            for rf in _go_files
+                        })
+                        _ov_pre_b: dict[str, str] = {}
+                        if repro_test:
+                            _rep_rel_b = (
+                                "zz_proposer_repro_test.go"
+                                if pathlib.PurePosixPath(_go_files[0]).parent.as_posix() in ("", ".")
+                                else f"{pathlib.PurePosixPath(_go_files[0]).parent.as_posix()}/zz_proposer_repro_test.go"
+                            )
+                            _ov_pre_b[_rep_rel_b] = repro_test
+                        _cmd_b = f"{_shlex_mf.quote(_tc_mf.go_exe)} test -count=1 " + " ".join(_shlex_mf.quote(d) for d in _pkg_dirs_b)
+                        _pre_rc_b, _, _ = _bridge_mf.run_cmd(_cmd_b, overlays=_ov_pre_b, timeout_s=min(25.0, float(max(5, timeout_s))))
+                        if _pre_rc_b == 0:
+                            _last_loss_bucket = "DID_NOT_FAIL_PREPATCH"
+                            _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "DID_NOT_FAIL_PREPATCH", "detail": "go test passed pre-patch"})
+                            continue
+                        _ov_post_b = dict(_ov_pre_b)
+                        _ov_post_b.update(clean_pf)
+                        _post_rc_b, _post_so_b, _post_se_b = _bridge_mf.run_cmd(_cmd_b, overlays=_ov_post_b, timeout_s=min(30.0, float(max(5, timeout_s))))
+                        if _post_rc_b != 0:
+                            _last_loss_bucket = "FAILED_TARGET_TEST"
+                            _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "FAILED_TARGET_TEST", "detail": f"{_post_so_b}\n{_post_se_b}"[-1000:]})
+                            continue
+                    elif _js_files and (_tc_mf.node_exe or _tc_mf.jest_bin or _tc_mf.vitest_bin):
+                        _runner_b = _tc_mf.jest_bin or _tc_mf.vitest_bin or _tc_mf.node_exe
+                        _has_js_fw = bool(_tc_mf.jest_bin or _tc_mf.vitest_bin)
+                        _js_test_exts = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx") if _has_js_fw else (".js", ".mjs", ".cjs")
+                        _ov_pre_j: dict[str, str] = {}
+                        if repro_test:
+                            _ov_pre_j["_proposer_repro.test.js"] = repro_test
+                            _js_cmd_b = f"{_shlex_mf.quote(_tc_mf.node_exe or _runner_b)} _proposer_repro.test.js"
+                        else:
+                            _loc_js_t = [t for t in test_files if t.endswith(_js_test_exts)]
+                            _glob_js_t = [
+                                str(p.relative_to(ws)) for p in sorted(ws.rglob("*"))
+                                if p.is_file() and p.name.endswith(_js_test_exts)
+                                and ".git" not in p.parts and "node_modules" not in p.parts
+                                and (any(k in p.name for k in (".test.", ".spec.")) or "test" in p.parts or "__tests__" in p.parts)
+                            ]
+                            _js_tests_b = list(dict.fromkeys([*_loc_js_t, *_glob_js_t]))[:8]
+                            if not _js_tests_b:
+                                _last_loss_bucket = "NO_TEST_TARGET"
+                                _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "NO_TEST_TARGET", "detail": "no JS/TS tests found"})
+                                continue
+                            _js_cmd_b = " && ".join(f"{_shlex_mf.quote(_runner_b)} {_shlex_mf.quote(jt)}" for jt in _js_tests_b)
+                        _pre_rc_j, _, _ = _bridge_mf.run_cmd(_js_cmd_b, overlays=_ov_pre_j, timeout_s=min(20.0, float(max(5, timeout_s))))
+                        if _pre_rc_j == 0:
+                            _last_loss_bucket = "DID_NOT_FAIL_PREPATCH"
+                            _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "DID_NOT_FAIL_PREPATCH", "detail": "JS tests passed pre-patch"})
+                            continue
+                        _ov_post_j = dict(_ov_pre_j)
+                        _ov_post_j.update(clean_pf)
+                        _post_rc_j, _post_so_j, _post_se_j = _bridge_mf.run_cmd(_js_cmd_b, overlays=_ov_post_j, timeout_s=min(25.0, float(max(5, timeout_s))))
+                        if _post_rc_j != 0:
+                            _last_loss_bucket = "FAILED_TARGET_TEST"
+                            _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "FAILED_TARGET_TEST", "detail": f"{_post_so_j}\n{_post_se_j}"[-1000:]})
+                            continue
+                    elif _tc_mf.python_exe:
+                        _glob_py_t = [str(p.relative_to(ws)) for p in sorted(ws.rglob("test_*.py")) if ".git" not in p.parts]
+                        _py_tests_b = list(dict.fromkeys([*py_test_files, *_glob_py_t]))[:12]
+                        _ov_pre_p: dict[str, str] = {}
+                        _targets_p = list(_py_tests_b)
+                        if repro_test:
+                            _ov_pre_p["_brain_proposer_repro_test.py"] = repro_test
+                            _targets_p = ["_brain_proposer_repro_test.py", *_py_tests_b]
+                        if not _targets_p:
+                            _last_loss_bucket = "NO_TEST_TARGET"
+                            _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "NO_TEST_TARGET", "detail": "no Python tests found"})
+                            continue
+                        if _tc_mf.has_pytest:
+                            _py_cmd_b = f"{_shlex_mf.quote(_tc_mf.python_exe)} -m pytest -q " + " ".join(_shlex_mf.quote(t) for t in _targets_p)
+                        else:
+                            _ut_mods = [t[:-3].replace("/", ".") for t in _targets_p if t.endswith(".py")][:6]
+                            _py_cmd_b = (
+                                f"{_shlex_mf.quote(_tc_mf.python_exe)} -m unittest " + " ".join(_shlex_mf.quote(m) for m in _ut_mods)
+                                if _ut_mods else f"{_shlex_mf.quote(_tc_mf.python_exe)} {_shlex_mf.quote(_targets_p[0])}"
+                            )
+                        _pre_rc_p, _, _ = _bridge_mf.run_cmd(_py_cmd_b, overlays=_ov_pre_p, timeout_s=min(20.0, float(max(5, timeout_s))))
+                        if _pre_rc_p == 0:
+                            _last_loss_bucket = "DID_NOT_FAIL_PREPATCH"
+                            _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "DID_NOT_FAIL_PREPATCH", "detail": "container Python tests passed pre-patch"})
+                            continue
+                        _ov_post_p = dict(_ov_pre_p)
+                        _ov_post_p.update(clean_pf)
+                        _post_rc_p, _post_so_p, _post_se_p = _bridge_mf.run_cmd(_py_cmd_b, overlays=_ov_post_p, timeout_s=min(25.0, float(max(5, timeout_s))))
+                        if _post_rc_p != 0:
+                            _last_loss_bucket = "FAILED_TARGET_TEST"
+                            _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "FAILED_TARGET_TEST", "detail": f"{_post_so_p}\n{_post_se_p}"[-1000:]})
+                            continue
+                    else:
+                        _last_loss_bucket = "UNSUPPORTED_LANGUAGE_OR_TOOLCHAIN"
+                        _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "UNSUPPORTED_LANGUAGE_OR_TOOLCHAIN", "detail": "no matching container toolchain executable"})
+                        continue
+                    _any_dist = False
+                    _orig_pf_b: dict[str, str] = {}
+                    for _rf, _csrc in clean_pf.items():
+                        _orig_f = (ws / _rf).read_text(encoding="utf-8", errors="replace")
+                        _orig_pf_b[_rf] = _orig_f
+                        if _rf.endswith(".py") and _distill_python_win(_orig_f, _csrc, 2):
+                            _any_dist = True
+                    if not used_builtin_proposer:
+                        _any_dist = bool(_record_distilled_hunks(_orig_pf_b, clean_pf) > 0) or _any_dist
+                    _record_memrl_outcome(True, f"{sorted(clean_pf)} -> VERIFIED_PROPOSER_CONTAINER_COW_V1")
+                    if apply_patch:
+                        for _rf, _csrc in clean_pf.items():
+                            (ws / _rf).write_text(_csrc, encoding="utf-8")
+                    return {
+                        "schema": SCHEMA,
+                        "solved": True,
+                        "rung": 2,
+                        "method": "VERIFIED_PROPOSER_CONTAINER_COW_V1",
+                        "loss_bucket": "SOLVED",
+                        "rounds_used": _rounds_run,
+                        "attempt_history": _attempt_history,
+                        "patched_files": clean_pf,
+                        "multifile": len(clean_pf) >= 2,
+                        "distilled": _any_dist,
+                        "repograph_files": list(_repograph_slice.get("ranked_files") or ()),
+                        "repograph_nodes": len(_repograph_slice.get("ego_nodes") or ()),
+                        "jit_symbols_count": len(_jit_symbols),
+                        "memrl_recalled": len(_recalled_skills),
+                        "model_calls": model_calls,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    }
+                with _tf_mf.TemporaryDirectory(prefix="spine_mf_prop_") as _td:
+                    _wt = pathlib.Path(_td) / "repo"
+                    _shutil_mf.copytree(ws, _wt, ignore=_shutil_mf.ignore_patterns(".git"), symlinks=True, ignore_dangling_symlinks=True)
+                    _sub_env = dict(_os_mf.environ)
+                    _pp = f"{_wt / 'src'}:{_wt}" if (_wt / "src").is_dir() else str(_wt)
+                    if _sub_env.get("PYTHONPATH"):
+                        _pp = f"{_pp}:{_sub_env['PYTHONPATH']}"
+                    _sub_env["PYTHONPATH"] = _pp
+                    _sub_env["PYTHONDONTWRITEBYTECODE"] = "1"
+                    _has_pyt = _iu_mf.find_spec("pytest") is not None
+                    _all_tests = [str(p.relative_to(_wt)) for p in sorted(_wt.rglob("test_*.py")) if ".git" not in p.parts][:12]
+                    _go_files = [rf for rf in clean_pf if rf.endswith(".go")]
+                    _js_files = [rf for rf in clean_pf if rf.endswith((".js", ".mjs", ".cjs", ".ts"))]
+                    if _go_files:
+                        _go_bin = _shutil_mf.which("go")
+                        if not _go_bin:
+                            _last_loss_bucket = "UNSUPPORTED_LANGUAGE_OR_TOOLCHAIN"
+                            continue
+                        _pkg_dirs = sorted({
+                            ("./" if pathlib.PurePosixPath(rf).parent.as_posix() in ("", ".") else f"./{pathlib.PurePosixPath(rf).parent.as_posix()}")
+                            for rf in _go_files
+                        })
+                        if repro_test:
+                            _rep_go = _wt / (pathlib.PurePosixPath(_go_files[0]).parent / "zz_proposer_repro_test.go")
+                            _rep_go.write_text(repro_test, encoding="utf-8")
+                            _pre_go = _sp_mf.run([_go_bin, "test", "-count=1", *_pkg_dirs], cwd=str(_wt), capture_output=True, timeout=min(20, int(max(5, timeout_s))))
+                            if _pre_go.returncode == 0:
+                                _last_loss_bucket = "DID_NOT_FAIL_PREPATCH"
+                                continue
+                        else:
+                            _pre_go = _sp_mf.run([_go_bin, "test", "-count=1", *_pkg_dirs], cwd=str(_wt), capture_output=True, timeout=min(20, int(max(5, timeout_s))))
+                            if _pre_go.returncode == 0:
+                                _last_loss_bucket = "DID_NOT_FAIL_PREPATCH"
+                                continue
+                        for _rf, _csrc in clean_pf.items():
+                            (_wt / _rf).write_text(_csrc, encoding="utf-8")
+                        _post_go = _sp_mf.run([_go_bin, "test", "-count=1", *_pkg_dirs], cwd=str(_wt), capture_output=True, text=True, timeout=min(25, int(max(5, timeout_s))))
+                        if _post_go.returncode != 0:
+                            _last_loss_bucket = "FAILED_TARGET_TEST"
+                            _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "FAILED_TARGET_TEST", "detail": f"{_post_go.stdout}\n{_post_go.stderr}"[-1000:]})
+                            continue
+                    elif _js_files:
+                        _node_bin = _shutil_mf.which("node")
+                        if not _node_bin:
+                            _last_loss_bucket = "UNSUPPORTED_LANGUAGE_OR_TOOLCHAIN"
+                            continue
+                        _loc_js_loc = [t for t in test_files if t.endswith((".js", ".mjs", ".cjs")) and (_wt / t).is_file()]
+                        _glob_js_loc = [
+                            str(p.relative_to(_wt)) for p in sorted(_wt.rglob("*.js"))
+                            if ".git" not in p.parts and "node_modules" not in p.parts
+                            and (p.name.endswith((".test.js", ".spec.js")) or "test" in p.parts)
+                        ]
+                        _js_tests = list(dict.fromkeys([*_loc_js_loc, *_glob_js_loc]))[:8]
+                        if repro_test:
+                            (_wt / "_proposer_repro.test.js").write_text(repro_test, encoding="utf-8")
+                            _pre_js = _sp_mf.run([_node_bin, "_proposer_repro.test.js"], cwd=str(_wt), capture_output=True, timeout=min(10, int(max(3, timeout_s))))
+                            if _pre_js.returncode == 0:
+                                _last_loss_bucket = "DID_NOT_FAIL_PREPATCH"
+                                continue
+                            _js_targets = ["_proposer_repro.test.js", *_js_tests]
+                        elif _js_tests:
+                            _pre_failed = any(
+                                _sp_mf.run([_node_bin, jt], cwd=str(_wt), capture_output=True, timeout=min(10, int(max(3, timeout_s)))).returncode != 0
+                                for jt in _js_tests
+                            )
+                            if not _pre_failed:
+                                _last_loss_bucket = "DID_NOT_FAIL_PREPATCH"
+                                continue
+                            _js_targets = list(_js_tests)
+                        else:
+                            _last_loss_bucket = "NO_TEST_TARGET"
+                            continue
+                        for _rf, _csrc in clean_pf.items():
+                            (_wt / _rf).write_text(_csrc, encoding="utf-8")
+                        _js_fail_msg = ""
+                        for jt in _js_targets:
+                            _jr = _sp_mf.run([_node_bin, jt], cwd=str(_wt), capture_output=True, text=True, timeout=min(10, int(max(3, timeout_s))))
+                            if _jr.returncode != 0:
+                                _js_fail_msg = f"{jt}: {_jr.stdout}\n{_jr.stderr}"[-1000:]
+                                break
+                        if _js_fail_msg:
+                            _last_loss_bucket = "FAILED_TARGET_TEST"
+                            _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "FAILED_TARGET_TEST", "detail": _js_fail_msg})
+                            continue
+                    else:
+                        if repro_test:
+                            _rep_path = _wt / "_brain_proposer_repro_test.py"
+                            _rep_path.write_text(repro_test, encoding="utf-8")
+                            _pre_cmd = [_sys_mf.executable, "-B", "-m", "pytest", "-q", "_brain_proposer_repro_test.py"] if _has_pyt else [_sys_mf.executable, "-B", "_brain_proposer_repro_test.py"]
+                            if _sp_mf.run(_pre_cmd, cwd=str(_wt), env=_sub_env, capture_output=True, timeout=min(10, int(max(2, timeout_s)))).returncode == 0:
+                                _last_loss_bucket = "DID_NOT_FAIL_PREPATCH"
+                                continue
+                            _run_targets = ["_brain_proposer_repro_test.py", *_all_tests]
+                        elif _all_tests:
+                            if _has_pyt:
+                                _pre_r = _sp_mf.run([_sys_mf.executable, "-B", "-m", "pytest", "-q", *_all_tests], cwd=str(_wt), env=_sub_env, capture_output=True, timeout=min(10, int(max(2, timeout_s))))
+                                if _pre_r.returncode == 0:
+                                    _last_loss_bucket = "DID_NOT_FAIL_PREPATCH"
+                                    continue
+                            _run_targets = list(_all_tests)
+                        else:
+                            _last_loss_bucket = "NO_TEST_TARGET"
+                            continue
+                        for _rf, _csrc in clean_pf.items():
+                            (_wt / _rf).write_text(_csrc, encoding="utf-8")
+                        if _has_pyt:
+                            _post_r = _sp_mf.run([_sys_mf.executable, "-B", "-m", "pytest", "-q", *_run_targets], cwd=str(_wt), env=_sub_env, capture_output=True, text=True, timeout=min(15, int(max(3, timeout_s))))
+                            _ok_mf = _post_r.returncode == 0
+                            _mf_err = f"{_post_r.stdout}\n{_post_r.stderr}"[-1000:]
+                        else:
+                            _runner = (
+                                "import runpy, sys\n"
+                                "for p in sys.argv[1:]:\n"
+                                "    ns = runpy.run_path(p, run_name='t')\n"
+                                "    for k, fn in list(ns.items()):\n"
+                                "        if k.startswith('test_') and callable(fn): fn()\n"
+                            )
+                            _post_r = _sp_mf.run([_sys_mf.executable, "-B", "-c", _runner, *_run_targets], cwd=str(_wt), env=_sub_env, capture_output=True, text=True, timeout=min(15, int(max(3, timeout_s))))
+                            _ok_mf = _post_r.returncode == 0
+                            _mf_err = f"{_post_r.stdout}\n{_post_r.stderr}"[-1000:]
+                        if not _ok_mf:
+                            _last_loss_bucket = "FAILED_TARGET_TEST"
+                            _attempt_history.append({"round": _round_idx, "files": sorted(clean_pf), "loss_bucket": "FAILED_TARGET_TEST", "detail": _mf_err})
+                            continue
+                    _any_dist = False
+                    _orig_pf_m: dict[str, str] = {}
+                    for _rf, _csrc in clean_pf.items():
+                        _orig_f = (ws / _rf).read_text(encoding="utf-8", errors="replace")
+                        _orig_pf_m[_rf] = _orig_f
+                        if _rf.endswith(".py") and _distill_python_win(_orig_f, _csrc, 2):
+                            _any_dist = True
+                    if not used_builtin_proposer:
+                        _dist = bool(_record_distilled_hunks(_orig_pf_m, clean_pf) > 0) or _any_dist
+                    _record_memrl_outcome(True, f"{sorted(clean_pf)} -> VERIFIED_PROPOSER_MULTIFILE_COW_V1")
+                    if apply_patch:
+                        for _rf, _csrc in clean_pf.items():
+                            (ws / _rf).write_text(_csrc, encoding="utf-8")
+                    return {
+                        "schema": SCHEMA,
+                        "solved": True,
+                        "rung": 2,
+                        "method": "VERIFIED_PROPOSER_MULTIFILE_COW_V1",
+                        "loss_bucket": "SOLVED",
+                        "rounds_used": _rounds_run,
+                        "attempt_history": _attempt_history,
+                        "patched_files": clean_pf,
+                        "multifile": len(clean_pf) >= 2,
+                        "distilled": _any_dist,
+                        "repograph_files": list(_repograph_slice.get("ranked_files") or ()),
+                        "repograph_nodes": len(_repograph_slice.get("ego_nodes") or ()),
+                        "jit_symbols_count": len(_jit_symbols),
+                        "memrl_recalled": len(_recalled_skills),
+                        "model_calls": model_calls,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    }
+
+            if used_builtin_proposer or (time.perf_counter() - t0) >= max(3.0, timeout_s * 0.85) or (not _round_had_eval and not _new_inspected):
+                break
+
+        _record_memrl_outcome(False, f"{src_files[:2]} -> {_last_loss_bucket}")
+        return {
+            "schema": SCHEMA,
+            "solved": False,
+            "rung": None,
+            "method": "PROPOSER_REJECTED_FAIL_CLOSED",
+            "loss_bucket": _last_loss_bucket,
+            "rounds_used": _rounds_run,
+            "attempt_history": _attempt_history,
+            "patched_files": {},
+            "repograph_files": list(_repograph_slice.get("ranked_files") or ()),
+            "repograph_nodes": len(_repograph_slice.get("ego_nodes") or ()),
+            "jit_symbols_count": len(_jit_symbols),
+            "memrl_recalled": len(_recalled_skills),
+            "model_calls": model_calls,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
     # ------------------------------------------------------------------
@@ -8110,9 +9701,31 @@ class UnifiedFastSpine:
                 if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))
             )
 
+        import importlib.util as _iu
         import os as _os
         import sys as _sys
 
+        _has_pytest = _iu.find_spec("pytest") is not None
+        _stdlib_runner_code = (
+            "import runpy, sys\n"
+            "for p in sys.argv[1:]:\n"
+            "    ns = runpy.run_path(p, run_name='test_mod')\n"
+            "    for k, fn in list(ns.items()):\n"
+            "        if k.startswith('test_') and callable(fn):\n"
+            "            fn()\n"
+        )
+
+        def _adapt_cmd(cmd: Sequence[str]) -> list[str]:
+            cmd_l = [str(x) for x in cmd]
+            if not _has_pytest and "pytest" in cmd_l:
+                py_files = [x for x in cmd_l if x.endswith(".py")]
+                if py_files:
+                    return [_sys.executable, "-B", "-c", _stdlib_runner_code, *py_files]
+            if cmd_l and pathlib.Path(cmd_l[0]).name.startswith("python") and "-B" not in cmd_l:
+                return [cmd_l[0], "-B", *cmd_l[1:]]
+            return cmd_l
+
+        _adapted_primary = _adapt_cmd(primary_test_cmd)
         evaluated: list[dict[str, Any]] = []
         best: dict[str, Any] | None = None
         sub_env = dict(_os.environ)
@@ -8124,18 +9737,28 @@ class UnifiedFastSpine:
         try:
             for ci, c_src in enumerate(candidate_sources):
                 tgt.write_text(c_src, encoding="utf-8")
-                try:
-                    p_res = _sp.run(
-                        list(primary_test_cmd),
-                        cwd=str(root),
-                        env=sub_env,
-                        capture_output=True,
-                        text=True,
-                        timeout=timeout_s,
-                    )
-                    primary_ok = p_res.returncode == 0
-                except Exception:
-                    primary_ok = False
+                _pyc_dir = tgt.parent / "__pycache__"
+                if _pyc_dir.is_dir():
+                    for _pyc in _pyc_dir.glob(f"{tgt.stem}.*.pyc"):
+                        try:
+                            _pyc.unlink()
+                        except OSError:
+                            pass
+                if not primary_test_cmd or any("__prose_repro__" in str(x) for x in primary_test_cmd):
+                    primary_ok = True
+                else:
+                    try:
+                        p_res = _sp.run(
+                            _adapted_primary,
+                            cwd=str(root),
+                            env=sub_env,
+                            capture_output=True,
+                            text=True,
+                            timeout=timeout_s,
+                        )
+                        primary_ok = p_res.returncode == 0
+                    except Exception:
+                        primary_ok = False
                 nb_pass = 0
                 nb_failed: list[str] = []
                 if primary_ok and neighbor_tests:
@@ -8143,7 +9766,7 @@ class UnifiedFastSpine:
                         try:
                             rel_nt = str(nt.relative_to(root))
                             n_res = _sp.run(
-                                [_sys.executable, "-m", "pytest", "-q", rel_nt],
+                                _adapt_cmd([_sys.executable, "-m", "pytest", "-q", rel_nt]),
                                 cwd=str(root),
                                 env=sub_env,
                                 capture_output=True,
@@ -8803,6 +10426,47 @@ class UnifiedFastSpine:
             "dark_registry_unique_modules": reg_probe["unique_modules_imported"],
             "model_calls": PRODUCER_MODEL_CALLS,
         }
+
+
+def record_distilled_hunks_to_store(
+    orig_map: Mapping[str, str],
+    new_map: Mapping[str, str],
+    distill_store_path: str | pathlib.Path | None,
+) -> int:
+    """Append verified replacement hunks across any stage winner into ``BRAIN_DISTILL_STORE``."""
+    import difflib
+    import json as _json
+
+    raw = str(distill_store_path or "").strip()
+    if not raw or not orig_map or not new_map:
+        return 0
+    store_p = pathlib.Path(raw).expanduser().resolve()
+    records: list[dict[str, Any]] = []
+    for rf, new_s in new_map.items():
+        old_s = orig_map.get(rf, "")
+        if not old_s or old_s == new_s:
+            continue
+        ext = pathlib.PurePosixPath(str(rf)).suffix.lower()
+        lang = "go" if ext == ".go" else ("js" if ext in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs") else "python")
+        ol = [ln.strip() for ln in old_s.splitlines()]
+        nl = [ln.strip() for ln in new_s.splitlines()]
+        sm = difflib.SequenceMatcher(None, ol, nl)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "replace":
+                dl = [x for x in ol[i1:i2] if x]
+                al = [x for x in nl[j1:j2] if x]
+                if dl and al:
+                    records.append({"dels": dl[:12], "adds": al[:12], "lang": lang})
+    if not records:
+        return 0
+    try:
+        store_p.parent.mkdir(parents=True, exist_ok=True)
+        with store_p.open("a", encoding="utf-8") as fh:
+            for rec in records:
+                fh.write(_json.dumps(rec) + "\n")
+        return len(records)
+    except Exception:
+        return 0
 
 
 def self_check() -> dict[str, Any]:

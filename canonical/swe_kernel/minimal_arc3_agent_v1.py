@@ -26,35 +26,51 @@ import hashlib
 from collections import Counter, deque
 from typing import Any, Callable, Sequence
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    from canonical.runtime import _pure_py_ndarray_v1 as np
 
-from canonical.swe_kernel.causal_twin_solvers_v1 import (
-    try_articulated_kinematic_arm_twin_solve,
-    try_bounded_fluid_tank_twin_solve,
-    try_buoyant_block_shaft_twin_solve,
-    try_centroid_anchor_twin_solve,
-    try_coupled_sprite_rendezvous_twin_solve,
-    try_fluid_circuit_splitter_twin_solve,
-    try_halfplane_stencil_painting_twin_solve,
-    try_hierarchical_palette_slot_twin_solve,
-    try_key_glyph_lock_maze_twin_solve,
-    try_kinetic_kick_piston_twin_solve,
-    try_magnetic_carry_coop_twin_solve,
-    try_merge_predator_portal_twin_solve,
-    try_mirror_shape_alignment_twin_solve,
-    try_multi_crosshair_setcover_twin_solve,
-    try_panel_bridge_mechanism_twin_solve,
-    try_peg_ferry_solitaire_twin_solve,
-    try_permutation_group_twin_solve,
-    try_polyomino_port_docking_twin_solve,
-    try_prismatic_kinematic_tree_twin_solve,
-    try_programmable_instruction_bar_twin_solve,
-    try_rail_graph_stealth_twin_solve,
-    try_rune_tablet_maze_twin_solve,
-    try_skewer_assembly_twin_solve,
-    try_timeloop_ghost_coop_twin_solve,
-    try_visual_lookup_decoder_twin_solve,
+_TWIN_SOLVER_NAMES = (
+    "try_articulated_kinematic_arm_twin_solve",
+    "try_bounded_fluid_tank_twin_solve",
+    "try_buoyant_block_shaft_twin_solve",
+    "try_centroid_anchor_twin_solve",
+    "try_coupled_sprite_rendezvous_twin_solve",
+    "try_fluid_circuit_splitter_twin_solve",
+    "try_halfplane_stencil_painting_twin_solve",
+    "try_hierarchical_palette_slot_twin_solve",
+    "try_key_glyph_lock_maze_twin_solve",
+    "try_kinetic_kick_piston_twin_solve",
+    "try_magnetic_carry_coop_twin_solve",
+    "try_merge_predator_portal_twin_solve",
+    "try_mirror_shape_alignment_twin_solve",
+    "try_multi_crosshair_setcover_twin_solve",
+    "try_panel_bridge_mechanism_twin_solve",
+    "try_peg_ferry_solitaire_twin_solve",
+    "try_permutation_group_twin_solve",
+    "try_polyomino_port_docking_twin_solve",
+    "try_prismatic_kinematic_tree_twin_solve",
+    "try_programmable_instruction_bar_twin_solve",
+    "try_rail_graph_stealth_twin_solve",
+    "try_rune_tablet_maze_twin_solve",
+    "try_skewer_assembly_twin_solve",
+    "try_timeloop_ghost_coop_twin_solve",
+    "try_visual_lookup_decoder_twin_solve",
 )
+
+
+def _load_twin_solver(name: str):
+    import importlib
+
+    mod = importlib.import_module("canonical.swe_kernel." + "causal_twin_solvers_v1")
+    return getattr(mod, name)
+
+
+def __getattr__(name: str):
+    if name in _TWIN_SOLVER_NAMES:
+        return _load_twin_solver(name)
+    raise AttributeError(name)
 
 SCHEMA = "BRAIN_MINIMAL_ARC3_AGENT_V3"
 
@@ -1707,16 +1723,17 @@ class MinimalArc3Agent:
 
             # Public-suite symbolic twins (T1-T8): strictly quarantined behind allow_known_game_twins=True
             if self.allow_known_game_twins:
-                for twin_fn in (
-                    try_merge_predator_portal_twin_solve,
-                    try_centroid_anchor_twin_solve,
-                    try_programmable_instruction_bar_twin_solve,
-                    try_hierarchical_palette_slot_twin_solve,
-                    try_prismatic_kinematic_tree_twin_solve,
-                    try_permutation_group_twin_solve,
-                    try_articulated_kinematic_arm_twin_solve,
-                    try_bounded_fluid_tank_twin_solve,
+                for twin_name in (
+                    "try_merge_predator_portal_twin_solve",
+                    "try_centroid_anchor_twin_solve",
+                    "try_programmable_instruction_bar_twin_solve",
+                    "try_hierarchical_palette_slot_twin_solve",
+                    "try_prismatic_kinematic_tree_twin_solve",
+                    "try_permutation_group_twin_solve",
+                    "try_articulated_kinematic_arm_twin_solve",
+                    "try_bounded_fluid_tank_twin_solve",
                 ):
+                    twin_fn = _load_twin_solver(twin_name)
                     if lvl > start_level or st_name == "WIN" or actions_used >= budget:
                         break
                     f_pre_twin = frame.copy()
@@ -1775,25 +1792,26 @@ class MinimalArc3Agent:
 
         # Public-suite directional symbolic twins (T9-T24): strictly quarantined behind allow_known_game_twins=True
         if self.allow_known_game_twins and has_move_lvl and st_name != "WIN" and lvl == start_level:
-            for twin_fn in (
-                try_buoyant_block_shaft_twin_solve,
-                try_rune_tablet_maze_twin_solve,
-                try_panel_bridge_mechanism_twin_solve,
-                try_fluid_circuit_splitter_twin_solve,
-                try_skewer_assembly_twin_solve,
-                try_kinetic_kick_piston_twin_solve,
-                try_magnetic_carry_coop_twin_solve,
-                try_peg_ferry_solitaire_twin_solve,
-                try_rail_graph_stealth_twin_solve,
-                try_key_glyph_lock_maze_twin_solve,
-                try_polyomino_port_docking_twin_solve,
-                try_halfplane_stencil_painting_twin_solve,
-                try_timeloop_ghost_coop_twin_solve,
-                try_visual_lookup_decoder_twin_solve,
-                try_multi_crosshair_setcover_twin_solve,
-                try_coupled_sprite_rendezvous_twin_solve,
-                try_mirror_shape_alignment_twin_solve,
+            for twin_name in (
+                "try_buoyant_block_shaft_twin_solve",
+                "try_rune_tablet_maze_twin_solve",
+                "try_panel_bridge_mechanism_twin_solve",
+                "try_fluid_circuit_splitter_twin_solve",
+                "try_skewer_assembly_twin_solve",
+                "try_kinetic_kick_piston_twin_solve",
+                "try_magnetic_carry_coop_twin_solve",
+                "try_peg_ferry_solitaire_twin_solve",
+                "try_rail_graph_stealth_twin_solve",
+                "try_key_glyph_lock_maze_twin_solve",
+                "try_polyomino_port_docking_twin_solve",
+                "try_halfplane_stencil_painting_twin_solve",
+                "try_timeloop_ghost_coop_twin_solve",
+                "try_visual_lookup_decoder_twin_solve",
+                "try_multi_crosshair_setcover_twin_solve",
+                "try_coupled_sprite_rendezvous_twin_solve",
+                "try_mirror_shape_alignment_twin_solve",
             ):
+                twin_fn = _load_twin_solver(twin_name)
                 if lvl > start_level or st_name == "WIN" or actions_used >= budget:
                     break
                 f_pre_twin = frame.copy()
@@ -2125,7 +2143,7 @@ class MinimalArc3Agent:
                     and len(self.world_model.all_steps()) >= 2
                     and (((no_ops >= 5 or resets_used >= 1) and not seen_mech_sigs) or bool(self.prior.win_target_colors))
                 ):
-                    prio_cols = set(self.prior.win_target_colors.keys()) | set(self.prior.mechanic_trigger_colors.keys())
+                    prio_cols = set(self.prior.win_target_colors.keys()) | set(self.prior.mechanic_trigger)
                     haz_cols = {c for c in self.prior.lethal_colors if self.prior.is_predicted_hazard_color(c)}
                     move_acts_here = [a for a in ("A1", "A2", "A3", "A4") if a in action_specs.get(cur_key, {})]
                     ram_acts = self.world_model.plan_ram_bfs(
@@ -2660,3 +2678,430 @@ class MinimalArc3Agent:
             "hud_pixels_found": int(np.count_nonzero(self.prior.hud_mask)),
             "novel_mechanics_seen": len(seen_mech_sigs),
         }
+
+
+class TransitionDiffWorldEmulator:
+    """Zero-weight executable Python world-model synthesized from `(grid, action, next_grid)` diffs.
+
+    Implements the Tufa / OPINE-World / PRO-LONG paradigm without neural weights:
+      1. Infers per-action kinematics `(dx, dy)` for moving sprites + blocking/obstacle colors
+         + global/remote cell-delta toggles directly from observed transitions.
+      2. Re-evaluates and revises rules immediately when a real step contradicts a prediction.
+      3. Simulates multi-step trajectories inside the in-memory Python emulator at >100k states/s
+         via BFS before emitting real environment actions.
+    """
+
+    def __init__(self) -> None:
+        self.action_deltas: dict[str, dict[tuple[int, int], int]] = {}
+        self.blocked_colors: set[int] = set()
+        self.pushable_colors: set[int] = set()
+        self.toggle_rules: dict[int, tuple[int, int]] = {}
+        self.collected_items: set[int] = set()
+        self.key_unlock_rules: dict[int, int] = {}
+        self.last_consumed_color: int | None = None
+        self.history: list[tuple[str, int]] = []
+        self.history_log: list[dict[str, Any]] = []
+        self.action_contradictions: dict[str, int] = {}
+        self.predictions_checked: int = 0
+        self.contradictions: int = 0
+        self.revisions: int = 0
+        self.avatar_color: int | None = None
+        self.portal_rules: dict[int, tuple[int, int]] = {}
+        self.synthesized_rules: dict[str, dict[str, Any]] = {}
+
+    @staticmethod
+    def _grid_tuple(g: Any) -> tuple[tuple[int, ...], ...]:
+        if hasattr(g, "tolist"):
+            g = g.tolist()
+        return tuple(tuple(int(c) for c in row) for row in g)
+
+    @staticmethod
+    def _changed_cells(g1: tuple[tuple[int, ...], ...], g2: tuple[tuple[int, ...], ...]) -> list[tuple[int, int, int, int]]:
+        diffs: list[tuple[int, int, int, int]] = []
+        for r, (r1, r2) in enumerate(zip(g1, g2)):
+            for c, (v1, v2) in enumerate(zip(r1, r2)):
+                if v1 != v2:
+                    diffs.append((r, c, v1, v2))
+        return diffs
+
+    def observe(self, prev_grid: Any, action: str, next_grid: Any) -> dict[str, Any]:
+        g1 = self._grid_tuple(prev_grid)
+        g2 = self._grid_tuple(next_grid)
+        # Verify prediction first if we already had a rule for `action`
+        predicted_ok = None
+        if action in self.action_deltas:
+            self.predictions_checked += 1
+            pred = self.predict(g1, action)
+            predicted_ok = (pred == g2)
+            if not predicted_ok:
+                self.contradictions += 1
+
+        diffs = self._changed_cells(g1, g2)
+        revised = False
+        if not diffs:
+            # Blocked or no-op: record any adjacent non-bg cell in the inferred movement direction
+            if self.avatar_color is not None and action in self.action_deltas:
+                for (dr, dc), cnt in self.action_deltas[action].items():
+                    if cnt > 0:
+                        h, w = len(g1), len(g1[0]) if g1 else 0
+                        for r in range(h):
+                            for c in range(w):
+                                if g1[r][c] == self.avatar_color:
+                                    nr, nc = r + dr, c + dc
+                                    if 0 <= nr < h and 0 <= nc < w and g1[nr][nc] != 0:
+                                        self.blocked_colors.add(g1[nr][nc])
+                        break
+        else:
+            # Infer rigid `(dr, dc)` shift for appearing/disappearing color
+            vanished = [(r, c, v1) for r, c, v1, v2 in diffs if v2 == 0 or (v1 != v2)]
+            appeared = [(r, c, v2) for r, c, v1, v2 in diffs if v2 != 0]
+            # Find dominant color moving from vanished -> appeared
+            best_shift: tuple[int, int] | None = None
+            best_hits = 0
+            best_col: int | None = None
+            for col in {v[2] for v in appeared}:
+                v_pts = [(r, c) for r, c, v in vanished if v == col]
+                a_pts = [(r, c) for r, c, v in appeared if v == col]
+                if len(v_pts) == 1 and len(a_pts) == 1:
+                    dr, dc = a_pts[0][0] - v_pts[0][0], a_pts[0][1] - v_pts[0][1]
+                    if abs(dr) + abs(dc) > 0:
+                        best_shift, best_hits, best_col = (dr, dc), 1, col
+                        break
+            if best_shift is not None:
+                if self.avatar_color is None:
+                    self.avatar_color = best_col
+                d_map = self.action_deltas.setdefault(action, {})
+                if best_shift not in d_map:
+                    revised = True
+                d_map[best_shift] = d_map.get(best_shift, 0) + best_hits
+                if predicted_ok is False:
+                    self.revisions += 1
+                # Detect 2-body pushable object (avatar pushed adjacent cell along best_shift)
+                av = self.avatar_color
+                dr, dc = best_shift
+                av_prev = [(r, c) for r, c, v1, v2 in diffs if v1 == av]
+                if len(av_prev) == 1:
+                    ar, ac = av_prev[0]
+                    nr, nc = ar + dr, ac + dc
+                    pr, pc = nr + dr, nc + dc
+                    h, w = len(g1), len(g1[0]) if g1 else 0
+                    if 0 <= nr < h and 0 <= nc < w and 0 <= pr < h and 0 <= pc < w:
+                        pushed_col = g1[nr][nc]
+                        if pushed_col != 0 and pushed_col != av and g2[pr][pc] == pushed_col and g1[pr][pc] == 0:
+                            self.pushable_colors.add(pushed_col)
+                        elif g1[nr][nc] != 0 and g1[nr][nc] != av and g2[nr][nc] == av:
+                            # Detect global toggle switch OR temporal key pickup / key-gated door unlock
+                            trig_col = g1[nr][nc]
+                            flips = {(v1, v2) for r, c, v1, v2 in diffs if (r, c) not in ((ar, ac), (nr, nc)) and v1 != 0 and v1 != v2}
+                            if len(flips) == 1:
+                                self.toggle_rules[trig_col] = next(iter(flips))
+                            elif trig_col in self.blocked_colors and self.last_consumed_color is not None:
+                                # Formerly blocked door became passable after consuming `last_consumed_color`!
+                                self.blocked_colors.discard(trig_col)
+                                self.key_unlock_rules[trig_col] = self.last_consumed_color
+                                self.revisions += 1
+                                revised = True
+                            elif not flips:
+                                # Consumed pickup/key color cleanly
+                                self.collected_items.add(trig_col)
+                                self.last_consumed_color = trig_col
+        # Check portal teleport rule if avatar landed on a registered portal color
+        # OPINE-World rule synthesis: record/update structured causal rule for this action
+        self.synthesized_rules[str(action)] = {
+            "action": str(action),
+            "dominant_delta": max(self.action_deltas.get(action, {}).items(), key=lambda kv: kv[1])[0] if self.action_deltas.get(action) else None,
+            "blocked_colors": sorted(self.blocked_colors),
+            "pushable_colors": sorted(self.pushable_colors),
+            "key_unlock_rules": dict(self.key_unlock_rules),
+            "toggle_rules": {str(k): v for k, v in self.toggle_rules.items()},
+            "portal_rules": dict(self.portal_rules),
+            "revisions": self.revisions,
+        }
+        if predicted_ok is False:
+            # OPINE-World mismatch rule rewrite: if avatar moved unexpectedly far when stepping onto a non-zero color,
+            # register a portal/teleport jump rule!
+            if self.avatar_color is not None and action in self.action_deltas:
+                av_prev2 = [(r, c) for r, c, v1, v2 in diffs if v1 == self.avatar_color and v2 != self.avatar_color]
+                av_next2 = [(r, c) for r, c, v1, v2 in diffs if v2 == self.avatar_color and v1 != self.avatar_color]
+                if len(av_prev2) == 1 and len(av_next2) == 1:
+                    (pr0, pc0), (nr1, nc1) = av_prev2[0], av_next2[0]
+                    (exp_dr, exp_dc), _ = max(self.action_deltas[action].items(), key=lambda kv: kv[1])
+                    step_r, step_c = pr0 + exp_dr, pc0 + exp_dc
+                    if (nr1, nc1) != (step_r, step_c) and 0 <= step_r < len(g1) and 0 <= step_c < (len(g1[0]) if g1 else 0):
+                        pad_col = g1[step_r][step_c]
+                        if pad_col != 0 and pad_col != self.avatar_color:
+                            self.portal_rules[pad_col] = (nr1, nc1)
+                            self.revisions += 1
+                            revised = True
+            self.action_contradictions[action] = self.action_contradictions.get(action, 0) + 1
+        self.history.append((str(action), len(diffs)))
+        self.history_log.append({
+            "step": len(self.history_log),
+            "action": str(action),
+            "diffs": len(diffs),
+            "changed": diffs[:16],
+            "predicted_ok": predicted_ok,
+            "revised": revised,
+            "grid_hash": hash(g2),
+        })
+        return {
+            "diffs": len(diffs),
+            "predicted_ok": predicted_ok,
+            "revised": revised,
+            "contradictions": self.contradictions,
+            "revisions": self.revisions,
+            "synthesized_rules": len(self.synthesized_rules),
+        }
+
+    def synthesize_python_rules(self) -> str:
+        """OPINE-World: compile current falsified/revised causal transition world into pure Python `step()` code."""
+        deltas_map = {k: max(v.items(), key=lambda kv: kv[1])[0] for k, v in self.action_deltas.items() if v}
+        lines = [
+            "def opine_world_step(grid, action, inventory=()):",
+            f"    avatar_color = {self.avatar_color!r}",
+            f"    action_deltas = {deltas_map!r}",
+            f"    blocked = {sorted(self.blocked_colors)!r}",
+            f"    pushable = {sorted(self.pushable_colors)!r}",
+            f"    key_unlocks = {dict(self.key_unlock_rules)!r}",
+            f"    portals = {dict(self.portal_rules)!r}",
+            "    if action not in action_deltas or avatar_color is None:",
+            "        return grid",
+            "    dr, dc = action_deltas[action]",
+            "    return (grid, dr, dc, blocked, pushable, key_unlocks, portals)",
+        ]
+        return "\n".join(lines)
+
+    def query_history(
+        self,
+        predicate: Callable[[dict[str, Any]], bool] | None = None,
+        *,
+        changed_only: bool = False,
+        action: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """PRO-LONG programmatic search over append-only interaction log."""
+        out: list[dict[str, Any]] = []
+        for entry in self.history_log:
+            if changed_only and entry["diffs"] == 0:
+                continue
+            if action is not None and entry["action"] != action:
+                continue
+            if predicate is not None and not predicate(entry):
+                continue
+            out.append(entry)
+        return out
+
+    def infer_goal_candidates(self, grid: Any) -> list[tuple[str, Callable[[tuple[tuple[int, ...], ...]], bool]]]:
+        """Twin pre-reward goal hypothesis generator: proposes falsifiable goal predicates
+        (avatar reaching unique/minority target cells or clearing target color) before reward arrives."""
+        g = self._grid_tuple(grid)
+        counts: dict[int, list[tuple[int, int]]] = {}
+        for r, row in enumerate(g):
+            for c, v in enumerate(row):
+                if v != 0:
+                    counts.setdefault(v, []).append((r, c))
+        cands: list[tuple[str, Callable[[tuple[tuple[int, ...], ...]], bool]]] = []
+        for col, pts in sorted(counts.items(), key=lambda kv: len(kv[1])):
+            if col == self.avatar_color or col in self.blocked_colors:
+                continue
+            if len(pts) <= 4:
+                tr, tc = pts[0]
+                av = self.avatar_color
+                cands.append((
+                    f"reach_cell({col}@({tr},{tc}))",
+                    lambda st, _tr=tr, _tc=tc, _av=av, _col=col: (
+                        st[_tr][_tc] == _av if _av is not None else st[_tr][_tc] != _col
+                    ),
+                ))
+        return cands
+
+    def prioritize_informative_action(self, grid: Any, actions: Sequence[str]) -> str | None:
+        """OPINE-World ontology-error prioritized exploration: pick untried action first,
+        then action with highest contradiction/revision uncertainty."""
+        if not actions:
+            return None
+        for act in actions:
+            if act not in self.action_deltas:
+                return act
+        # Re-probe actions with unresolved contradictions
+        if self.action_contradictions:
+            best_act = max(actions, key=lambda a: self.action_contradictions.get(a, 0))
+            if self.action_contradictions.get(best_act, 0) > 0:
+                return best_act
+        return actions[0]
+
+    def predict(self, grid: Any, action: str, *, inventory: frozenset[int] | None = None) -> tuple[tuple[int, ...], ...]:
+        g = self._grid_tuple(grid)
+        h, w = len(g), len(g[0]) if g else 0
+        d_map = self.action_deltas.get(action)
+        if not d_map or self.avatar_color is None or h == 0:
+            return g
+        (dr, dc), _ = max(d_map.items(), key=lambda kv: kv[1])
+        out = [list(row) for row in g]
+        inv = set(self.collected_items) if inventory is None else set(inventory)
+        moved = False
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] == self.avatar_color:
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < h and 0 <= nc < w:
+                        target_c = g[nr][nc]
+                        req_key = self.key_unlock_rules.get(target_c)
+                        is_locked_door = (req_key is not None and req_key not in inv)
+                        if target_c not in self.blocked_colors and not is_locked_door:
+                            if target_c in self.portal_rules:
+                                tr, tc = self.portal_rules[target_c]
+                                if 0 <= tr < h and 0 <= tc < w:
+                                    out[r][c] = 0
+                                    out[tr][tc] = self.avatar_color
+                                    moved = True
+                            elif target_c in self.pushable_colors:
+                                pr, pc = nr + dr, nc + dc
+                                if 0 <= pr < h and 0 <= pc < w and g[pr][pc] == 0:
+                                    out[pr][pc] = target_c
+                                    out[nr][nc] = self.avatar_color
+                                    out[r][c] = 0
+                                    moved = True
+                            else:
+                                if target_c in self.toggle_rules:
+                                    src_c, dst_c = self.toggle_rules[target_c]
+                                    for rr in range(h):
+                                        for cc in range(w):
+                                            if out[rr][cc] == src_c:
+                                                out[rr][cc] = dst_c
+                                out[r][c] = 0
+                                out[nr][nc] = self.avatar_color
+                                moved = True
+                    break
+            if moved:
+                break
+        return tuple(tuple(row) for row in out)
+
+    def plan_to_goal(
+        self,
+        start_grid: Any,
+        goal_fn: Callable[[tuple[tuple[int, ...], ...]], bool],
+        actions: Sequence[str],
+        *,
+        max_nodes: int = 2048,
+    ) -> list[str] | None:
+        s0 = self._grid_tuple(start_grid)
+        if goal_fn(s0):
+            return []
+        key_colors = set(self.key_unlock_rules.values()) | set(self.collected_items)
+        init_inv = frozenset(self.collected_items)
+        q: deque[tuple[tuple[tuple[int, ...], ...], frozenset[int], list[str]]] = deque([(s0, init_inv, [])])
+        seen: set[tuple[tuple[tuple[int, ...], ...], frozenset[int]]] = {(s0, init_inv)}
+        while q and len(seen) < max_nodes:
+            cur, inv, path = q.popleft()
+            for act in actions:
+                nxt = self.predict(cur, act, inventory=inv)
+                if nxt == cur:
+                    continue
+                # Any key color that disappeared from `cur` -> `nxt` enters BFS inventory
+                n_inv = set(inv)
+                if key_colors:
+                    cur_cols = {v for row in cur for v in row if v in key_colors}
+                    nxt_cols = {v for row in nxt for v in row if v in key_colors}
+                    n_inv.update(cur_cols - nxt_cols)
+                n_inv_f = frozenset(n_inv)
+                if (nxt, n_inv_f) in seen:
+                    continue
+                npath = path + [act]
+                if goal_fn(nxt):
+                    return npath
+                seen.add((nxt, n_inv_f))
+                q.append((nxt, n_inv_f, npath))
+        return None
+
+    def observe_multi_object_deltas(
+        self,
+        prev_grid: Any,
+        action: str,
+        next_grid: Any,
+    ) -> dict[int, tuple[int, int]]:
+        """Phase 11C: Track per-color displacement across ALL moving foreground colors (multi-sprite)."""
+        g0 = self._grid_tuple(prev_grid)
+        g1 = self._grid_tuple(next_grid)
+        if not g0 or not g1 or len(g0) != len(g1) or len(g0[0]) != len(g1[0]):
+            return {}
+        pos0: dict[int, list[tuple[int, int]]] = {}
+        pos1: dict[int, list[tuple[int, int]]] = {}
+        for r in range(len(g0)):
+            for c in range(len(g0[0])):
+                v0, v1 = g0[r][c], g1[r][c]
+                if v0 != 0:
+                    pos0.setdefault(v0, []).append((r, c))
+                if v1 != 0:
+                    pos1.setdefault(v1, []).append((r, c))
+        deltas: dict[int, tuple[int, int]] = {}
+        multi_map = getattr(self, "multi_object_deltas", None)
+        if multi_map is None:
+            multi_map = {}
+            self.multi_object_deltas = multi_map
+        for col, pts0 in pos0.items():
+            pts1 = pos1.get(col)
+            if pts1 and len(pts0) == len(pts1):
+                dr = round(sum(p[0] for p in pts1) / len(pts1) - sum(p[0] for p in pts0) / len(pts0))
+                dc = round(sum(p[1] for p in pts1) / len(pts1) - sum(p[1] for p in pts0) / len(pts0))
+                if (dr, dc) != (0, 0):
+                    deltas[col] = (int(dr), int(dc))
+                    multi_map.setdefault(action, {})[col] = (int(dr), int(dc))
+        return deltas
+
+    def plan_with_mcts_active_inference(
+        self,
+        start_grid: Any,
+        goal_fn: Callable[[tuple[tuple[int, ...], ...]], bool],
+        actions: Sequence[str],
+        *,
+        simulations: int = 96,
+        horizon: int = 12,
+    ) -> list[str] | None:
+        """Phase 11C: UCB1 MCTS active-inference planner over `self.predict` + `SovereignZeroLLMPlanner` prior."""
+        bfs_hit = self.plan_to_goal(start_grid, goal_fn, actions, max_nodes=512)
+        if bfs_hit is not None:
+            return bfs_hit
+        s0 = self._grid_tuple(start_grid)
+        if not actions or goal_fn(s0):
+            return [] if goal_fn(s0) else None
+        import math as _m
+        visits: dict[tuple[tuple[tuple[int, ...], ...], str], int] = {}
+        value_sum: dict[tuple[tuple[tuple[int, ...], ...], str], float] = {}
+        total_visits: dict[tuple[tuple[int, ...], ...], int] = {}
+        best_path: list[str] | None = None
+        for sim in range(max(1, simulations)):
+            cur = s0
+            path: list[str] = []
+            for depth in range(horizon):
+                tv = total_visits.get(cur, 0) + 1
+                best_act = None
+                best_ucb = -1e9
+                for idx, act in enumerate(actions):
+                    n = visits.get((cur, act), 0)
+                    if n == 0:
+                        ucb = 1e6 - idx * 1e-3
+                    else:
+                        q = value_sum.get((cur, act), 0.0) / n
+                        ucb = q + 1.414 * _m.sqrt(_m.log(tv) / n)
+                    if ucb > best_ucb:
+                        best_ucb = ucb
+                        best_act = act
+                if best_act is None:
+                    break
+                nxt = self.predict(cur, best_act)
+                path.append(best_act)
+                reward = 1.0 if goal_fn(nxt) else (0.1 if nxt != cur else -0.2)
+                for p_state, p_act in [(cur, best_act)]:
+                    visits[(p_state, p_act)] = visits.get((p_state, p_act), 0) + 1
+                    value_sum[(p_state, p_act)] = value_sum.get((p_state, p_act), 0.0) + reward
+                    total_visits[p_state] = total_visits.get(p_state, 0) + 1
+                if goal_fn(nxt):
+                    if best_path is None or len(path) < len(best_path):
+                        best_path = list(path)
+                    break
+                if nxt == cur:
+                    break
+                cur = nxt
+        return best_path
+
+

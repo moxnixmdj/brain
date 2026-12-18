@@ -569,6 +569,90 @@ def _concept_candidates(
     return cands
 
 
+def _synthesize_exact_affine_clamp(
+    names: Sequence[str],
+    examples: Sequence[tuple[tuple[Any, ...], Any]],
+) -> str | None:
+    """Exact O(N^2) algebraic affine-clamp recovery (`min(max(a*x+b, lo), hi)` / single-sided)."""
+    from fractions import Fraction
+
+    if len(names) != 1 or len(examples) < 4:
+        return None
+    pts: list[tuple[int, int]] = []
+    for args, y in examples:
+        if len(args) != 1:
+            return None
+        x = args[0]
+        if isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, int) or not isinstance(y, int):
+            return None
+        pts.append((x, y))
+    ys = [y for _, y in pts]
+    lo, hi = min(ys), max(ys)
+    if lo >= hi:
+        return None
+    interior = [(x, y) for x, y in pts if lo < y < hi]
+    if len(interior) >= len(pts):
+        return None
+    var = str(names[0])
+
+    def _fmt_affine(a: int, b: int) -> str:
+        core = var if a == 1 else (f"-{var}" if a == -1 else f"({var} * {a})")
+        if b > 0:
+            return f"({core} + {b})"
+        if b < 0:
+            return f"({core} - {-b})"
+        return core
+
+    def _check_ab(a: int, b: int) -> str | None:
+        if a == 0:
+            return None
+        lin_vals = [a * x + b for x, _ in pts]
+        hit_lo = any(lv <= lo for lv in lin_vals)
+        hit_hi = any(lv >= hi for lv in lin_vals)
+        aff = _fmt_affine(a, b)
+        if hit_lo and hit_hi and all(min(max(lv, lo), hi) == y for lv, (_, y) in zip(lin_vals, pts)):
+            return f"return min(max({aff}, {lo}), {hi})"
+        if hit_lo and not hit_hi and all(max(lv, lo) == y for lv, (_, y) in zip(lin_vals, pts)):
+            return f"return max({aff}, {lo})"
+        if hit_hi and not hit_lo and all(min(lv, hi) == y for lv, (_, y) in zip(lin_vals, pts)):
+            return f"return min({aff}, {hi})"
+        return None
+
+    if not interior:
+        for a_i in (1, -1, 2, -2, 3, -3, 4, -4):
+            got = _check_ab(a_i, 0)
+            if got is not None:
+                return got
+        return None
+
+    if len(interior) >= 2:
+        for i in range(len(interior)):
+            x1, y1 = interior[i]
+            for j in range(i + 1, len(interior)):
+                x2, y2 = interior[j]
+                if x1 == x2 or y1 == y2:
+                    continue
+                frac_a = Fraction(y2 - y1, x2 - x1)
+                if frac_a.denominator == 1:
+                    a_i = int(frac_a)
+                    b_i = y1 - a_i * x1
+                    got = _check_ab(a_i, b_i)
+                    if got is not None:
+                        return got
+    else:
+        x1, y1 = interior[0]
+        cands: list[tuple[int, str]] = []
+        for a_i in (1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8):
+            b_i = y1 - a_i * x1
+            got = _check_ab(a_i, b_i)
+            if got is not None:
+                cands.append((abs(a_i) + abs(b_i), got))
+        if cands:
+            cands.sort(key=lambda it: it[0])
+            return cands[0][1]
+    return None
+
+
 def synthesize_body_from_examples(
     arg_names: Sequence[str],
     examples: Sequence[tuple[tuple[Any, ...], Any]],
@@ -592,6 +676,9 @@ def synthesize_body_from_examples(
     if not examples or not arg_names:
         return None
     names = [str(a) for a in arg_names]
+    clamp_fast = _synthesize_exact_affine_clamp(names, examples)
+    if clamp_fast is not None:
+        return clamp_fast
     pairs: list[tuple[dict[str, Any], Any]] = []
     for args, expected in examples:
         if len(tuple(args)) != len(names):

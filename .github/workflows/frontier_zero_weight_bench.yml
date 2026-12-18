@@ -5,6 +5,18 @@ on:
     branches: [main]
     paths:
       - "canonical/runtime/unified_zero_weight_core_v1.py"
+      - "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py"
+      - "canonical/swe_kernel/unified_fast_spine_v1.py"
+      - "canonical/eval/harbor/swebench_pro_v2_agent.py"
+      - ".github/workflows/frontier_zero_weight_bench.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "canonical/runtime/unified_zero_weight_core_v1.py"
+      - "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py"
+      - "canonical/swe_kernel/unified_fast_spine_v1.py"
+      - "canonical/eval/harbor/swebench_pro_v2_agent.py"
+      - "canonical/tests/test_polyglot_proposer_e2e_v1.py"
       - ".github/workflows/frontier_zero_weight_bench.yml"
   workflow_dispatch:
     inputs:
@@ -114,6 +126,12 @@ jobs:
           print(f"REAL PUBLIC ARC-AGI ({len(files)} tasks): induced={induced}/{len(files)}, exact_pixel_test_solved={exact_test_solved}/{len(files)}, total_objects={total_objs}, elapsed={dt:.1f} ms, weights=0")
           assert induced == len(files) and exact_test_solved > 0
           PY
+      - name: Run Unified External Frontier + Track-C Futamura + Anti-Entropy Scorecard
+        env:
+          PYTHONPATH: .
+        run: |
+          python3 -m canonical.eval.frontier_scorecard_v1 --no-gestalt
+          python3 canonical/tools/prune_dead_surface_audit_v1.py
       - name: Run Real Live Headless Chromium CDP Bridge (OSWorld 2.0)
         env:
           PYTHONPATH: .
@@ -165,4 +183,4 @@ jobs:
           PYTHONPATH: .
         run: |
           pip install -q pytest
-          pytest -q canonical/tests/test_quixbugs_repair_solver_v1.py canonical/tests/test_quixbugs_one_fix_transfer_v1.py canonical/tests/test_retained_repair_boundary_v1.py canonical/tests/test_retained_repair_production_qualification_v1.py
+          pytest -q canonical/tests/test_polyglot_proposer_e2e_v1.py canonical/tests/test_quixbugs_repair_solver_v1.py canonical/tests/test_quixbugs_one_fix_transfer_v1.py canonical/tests/test_retained_repair_boundary_v1.py canonical/tests/test_retained_repair_production_qualification_v1.py

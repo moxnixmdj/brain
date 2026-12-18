@@ -24,7 +24,7 @@ from canonical.swe_kernel import minimal_subtree_transfer_v1 as _mst
 _CACHED_TRANSFER_STORE: _mst.MinimalSubtreeTransferStore | None = None
 
 _STDLIB_TEST_RUNNER = (
-    "import importlib.util, inspect, pathlib, sys, traceback\n"
+    "import ast, importlib.util, inspect, pathlib, sys, traceback\n"
     "failed = 0\n"
     "for p in sys.argv[1:]:\n"
     "  spec = importlib.util.spec_from_file_location('_t', p)\n"
@@ -33,6 +33,23 @@ _STDLIB_TEST_RUNNER = (
     "  for n, f in inspect.getmembers(mod, inspect.isfunction):\n"
     "    if n.startswith('test_'):\n"
     "      try: f()\n"
+    "      except AssertionError:\n"
+    "        failed += 1\n"
+    "        tb = traceback.extract_tb(sys.exc_info()[2])\n"
+    "        if tb:\n"
+    "          ln_s = (tb[-1].line or '').strip()\n"
+    "          try:\n"
+    "            nd = ast.parse(ln_s).body[0]\n"
+    "            if isinstance(nd, ast.Assert) and isinstance(nd.test, ast.Compare) and len(nd.test.comparators) == 1:\n"
+    "              fr = sys.exc_info()[2].tb_next\n"
+    "              while fr and fr.tb_next: fr = fr.tb_next\n"
+    "              if fr:\n"
+    "                gl, lc = fr.tb_frame.f_globals, fr.tb_frame.f_locals\n"
+    "                lv = eval(compile(ast.Expression(nd.test.left), p, 'eval'), gl, lc)\n"
+    "                rv = eval(compile(ast.Expression(nd.test.comparators[0]), p, 'eval'), gl, lc)\n"
+    "                print(f'E       assert {lv!r} == {rv!r}')\n"
+    "          except Exception: pass\n"
+    "        traceback.print_exc()\n"
     "      except Exception: failed += 1; traceback.print_exc()\n"
     "sys.exit(1 if failed else 0)\n"
 )
@@ -504,9 +521,9 @@ def solve_python_with_container_bridge(
     pp_expr = f"{bridge.workdir}/{python_src_root}:{bridge.workdir}" if python_src_root else bridge.workdir
     tf_args = " ".join(shlex.quote(t) for t in test_targets)
     if bridge.toolchain.has_pytest:
-        test_cmd = f"PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 {shlex.quote(py_c)} -m pytest -q --tb=short {tf_args}"
+        test_cmd = f"PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 {shlex.quote(py_c)} -m pytest -q --tb=short {tf_args}"
     else:
-        test_cmd = f"PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} {shlex.quote(py_c)} -c {shlex.quote(_STDLIB_TEST_RUNNER)} {tf_args}"
+        test_cmd = f"PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} {shlex.quote(py_c)} -c {shlex.quote(_STDLIB_TEST_RUNNER)} {tf_args}"
 
     # Base overlays include the temporary reproducer file(s) written into `ws`
     base_overlays = bridge.collect_modified_overlays(ws)
@@ -514,6 +531,11 @@ def solve_python_with_container_bridge(
     # Step 1: Run inside the real container to get the real traceback & fault sites!
     rc0, out0, err0 = bridge.run_cmd(test_cmd, overlays=base_overlays, timeout_s=min(20.0, timeout_s / 3.0))
     tb_text = (out0 or "") + "\n" + (err0 or "")
+    # Fall back to zero-dependency stdlib runner when target environment lacks pytest
+    if bridge.toolchain.has_pytest and "No module named pytest" in tb_text:
+        test_cmd = f"PYTHONDONTWRITEBYTECODE=1 PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} {shlex.quote(py_c)} -c {shlex.quote(_STDLIB_TEST_RUNNER)} {tf_args}"
+        rc0, out0, err0 = bridge.run_cmd(test_cmd, overlays=base_overlays, timeout_s=min(20.0, timeout_s / 3.0))
+        tb_text = (out0 or "") + "\n" + (err0 or "")
     # Bypass broken repo-root conftest.py hooks when the target test file doesn't need them!
     if bridge.toolchain.has_pytest and rc0 == 4 and "ImportError while loading conftest" in tb_text:
         test_cmd = f"PYTHONPATH={shlex.quote(pp_expr)}:${{PYTHONPATH:-}} PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 {shlex.quote(py_c)} -m pytest --noconftest -q --tb=short {tf_args}"

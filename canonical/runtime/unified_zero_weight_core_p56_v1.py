@@ -443,9 +443,16 @@ def expand_term(t: Term, macro_map: Dict[str, Term]) -> Term:
                 return _subst(mp, pc)
         return (ph, *pc) if pc else (ph,)
 
+    exp_memo: Dict[int, Tuple[Term, Term]] = {}
+    exp_get = exp_memo.get
+
     def _exp(node: Term) -> Term:
         if type(node) is not _tuple or not node:
             return node
+        nid = id(node)
+        hit = exp_get(nid)
+        if hit is not None and hit[0] is node:
+            return hit[1]
         head = node[0]
         ln = len(node)
         if ln > 1:
@@ -455,8 +462,12 @@ def expand_term(t: Term, macro_map: Dict[str, Term]) -> Term:
         if type(head) is _str:
             pat = mm_get(head)
             if pat is not None:
-                return _subst(pat, ec)
-        return (head, *ec) if ec else (head,)
+                res = _subst(pat, ec)
+                exp_memo[nid] = (node, res)
+                return res
+        res = (head, *ec) if ec else (head,)
+        exp_memo[nid] = (node, res)
+        return res
 
     return _exp(t)
 def _vertical_spine_anti_unify(
@@ -823,7 +834,7 @@ def _flexible_arity_slotted_pass(
     cur = list(terms)
     f_idx = 0
     for min_f in (6, 4, 3, 2):
-        for _ in range(16):
+        for _ in range(10):
             if f_idx >= max_macros:
                 return cur
             c_counts: Counter[Tuple[Any, ...]] = Counter()
@@ -1103,14 +1114,15 @@ def estitch_compress_corpus(
     true_depth_before = sum(unskewed_term_depth(t) for t in terms) / len(terms) if terms else 0.0
     macro_map: Dict[str, Term] = {m.name: m.pattern for m in learned}
     slot_counter = [0]
-    for zero_mdl, cap, depths in ((False, 1200, (3,) + (2,) * 8), (True, 3600, (2,) * 24)):
+    for zero_mdl, cap, depths in ((False, 1200, (3,) + (2,) * 6), (True, 3600, (3, 2) + (2,) * 10)):
         for sd in depths:
             if slot_counter[0] >= cap: break
             current, s_hits = _slotted_estitch_depth_pass(
                 current, macro_map, slot_counter, learned,
-                shell_depth=sd, max_batch=min(180, cap - slot_counter[0]), allow_zero_mdl=zero_mdl,
+                shell_depth=sd, max_batch=min(240, cap - slot_counter[0]), allow_zero_mdl=zero_mdl,
             )
-            if s_hits == 0: break
+            if s_hits == 0:
+                break
     spine_counter = [0]
     for _ in range(6):
         if spine_counter[0] >= 60: break

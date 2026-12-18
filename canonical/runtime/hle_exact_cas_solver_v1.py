@@ -579,6 +579,247 @@ def propose(
     return _abstain(task_id, "ABSTAIN__NOT_EXACT_CAS_QUERY")
 
 
+# ---------------------------------------------------------------------------
+# Compositional Extensions (Zero-Weight SI Dimensional Algebra, ODE/Recurrence,
+# Propositional Logic SAT/Entailment, Combinatorics)
+# ---------------------------------------------------------------------------
+_SI_BASE: dict[str, tuple[Fraction, tuple[int, ...]]] = {
+    "m": (Fraction(1), (1, 0, 0, 0, 0, 0, 0)),
+    "km": (Fraction(1000), (1, 0, 0, 0, 0, 0, 0)),
+    "cm": (Fraction(1, 100), (1, 0, 0, 0, 0, 0, 0)),
+    "mm": (Fraction(1, 1000), (1, 0, 0, 0, 0, 0, 0)),
+    "kg": (Fraction(1), (0, 1, 0, 0, 0, 0, 0)),
+    "g": (Fraction(1, 1000), (0, 1, 0, 0, 0, 0, 0)),
+    "mg": (Fraction(1, 1000000), (0, 1, 0, 0, 0, 0, 0)),
+    "s": (Fraction(1), (0, 0, 1, 0, 0, 0, 0)),
+    "ms": (Fraction(1, 1000), (0, 0, 1, 0, 0, 0, 0)),
+    "min": (Fraction(60), (0, 0, 1, 0, 0, 0, 0)),
+    "h": (Fraction(3600), (0, 0, 1, 0, 0, 0, 0)),
+    "hr": (Fraction(3600), (0, 0, 1, 0, 0, 0, 0)),
+    "A": (Fraction(1), (0, 0, 0, 1, 0, 0, 0)),
+    "mA": (Fraction(1, 1000), (0, 0, 0, 1, 0, 0, 0)),
+    "K": (Fraction(1), (0, 0, 0, 0, 1, 0, 0)),
+    "mol": (Fraction(1), (0, 0, 0, 0, 0, 1, 0)),
+    "cd": (Fraction(1), (0, 0, 0, 0, 0, 0, 1)),
+    "Hz": (Fraction(1), (0, 0, -1, 0, 0, 0, 0)),
+    "kHz": (Fraction(1000), (0, 0, -1, 0, 0, 0, 0)),
+    "MHz": (Fraction(1000000), (0, 0, -1, 0, 0, 0, 0)),
+    "N": (Fraction(1), (1, 1, -2, 0, 0, 0, 0)),
+    "kN": (Fraction(1000), (1, 1, -2, 0, 0, 0, 0)),
+    "J": (Fraction(1), (2, 1, -2, 0, 0, 0, 0)),
+    "kJ": (Fraction(1000), (2, 1, -2, 0, 0, 0, 0)),
+    "MJ": (Fraction(1000000), (2, 1, -2, 0, 0, 0, 0)),
+    "W": (Fraction(1), (2, 1, -3, 0, 0, 0, 0)),
+    "kW": (Fraction(1000), (2, 1, -3, 0, 0, 0, 0)),
+    "Pa": (Fraction(1), (-1, 1, -2, 0, 0, 0, 0)),
+    "kPa": (Fraction(1000), (-1, 1, -2, 0, 0, 0, 0)),
+    "C": (Fraction(1), (0, 0, 1, 1, 0, 0, 0)),
+    "V": (Fraction(1), (2, 1, -3, -1, 0, 0, 0)),
+    "mV": (Fraction(1, 1000), (2, 1, -3, -1, 0, 0, 0)),
+    "kV": (Fraction(1000), (2, 1, -3, -1, 0, 0, 0)),
+    "Ohm": (Fraction(1), (2, 1, -3, -2, 0, 0, 0)),
+    "kOhm": (Fraction(1000), (2, 1, -3, -2, 0, 0, 0)),
+    "F": (Fraction(1), (-2, -1, 4, 2, 0, 0, 0)),
+    "T": (Fraction(1), (0, 1, -2, -1, 0, 0, 0)),
+    "H": (Fraction(1), (2, 1, -2, -2, 0, 0, 0)),
+}
+
+
+def parse_si_unit(unit_expr: str) -> tuple[Fraction, tuple[int, ...]]:
+    """Parse compound SI unit expression e.g. 'kg*m^2/s^2' -> (scale, 7-dim exponent tuple)."""
+    s = unit_expr.strip().replace("·", "*")
+    tree = ast.parse(s.replace("^", "**"), mode="eval")
+
+    def _walk(nd: ast.AST) -> tuple[Fraction, tuple[int, ...]]:
+        if isinstance(nd, ast.Expression):
+            return _walk(nd.body)
+        if isinstance(nd, ast.Name):
+            if nd.id in _SI_BASE:
+                return _SI_BASE[nd.id]
+            raise ValueError(f"Unknown unit: {nd.id}")
+        if isinstance(nd, ast.BinOp):
+            sc1, d1 = _walk(nd.left)
+            if isinstance(nd.op, ast.Pow):
+                if isinstance(nd.right, ast.UnaryOp) and isinstance(nd.right.op, ast.USub) and isinstance(nd.right.operand, ast.Constant):
+                    exp = -int(nd.right.operand.value)
+                elif isinstance(nd.right, ast.Constant) and isinstance(nd.right.value, int):
+                    exp = int(nd.right.value)
+                else:
+                    raise ValueError("Non-integer unit exponent")
+                return sc1 ** exp, tuple(x * exp for x in d1)
+            sc2, d2 = _walk(nd.right)
+            if isinstance(nd.op, ast.Mult):
+                return sc1 * sc2, tuple(a + b for a, b in zip(d1, d2))
+            if isinstance(nd.op, ast.Div):
+                return sc1 / sc2, tuple(a - b for a, b in zip(d1, d2))
+        raise ValueError("Unsupported unit AST")
+
+    return _walk(tree)
+
+
+def convert_si_quantity(value: Fraction, from_unit: str, to_unit: str) -> Fraction | None:
+    sc1, d1 = parse_si_unit(from_unit)
+    sc2, d2 = parse_si_unit(to_unit)
+    if d1 != d2:
+        return None
+    return value * sc1 / sc2
+
+
+def solve_linear_recurrence_2nd(c1: Fraction, c2: Fraction, a0: Fraction, a1: Fraction, n: int) -> Fraction:
+    """Exact 2nd-order linear recurrence a_k = c1*a_{k-1} + c2*a_{k-2} via exact Fraction iteration / matrix exp."""
+    if n < 0 or n > 10000:
+        raise ValueError("recurrence n out of bounds")
+    if n == 0:
+        return a0
+    if n == 1:
+        return a1
+    x, y = a0, a1
+    for _ in range(2, n + 1):
+        x, y = y, c1 * y + c2 * x
+    return y
+
+
+def _derangement(n: int) -> int:
+    if n < 0 or n > 200:
+        raise ValueError("derangement range")
+    if n == 0:
+        return 1
+    if n == 1:
+        return 0
+    a, b = 1, 0
+    for k in range(2, n + 1):
+        a, b = b, (k - 1) * (a + b)
+    return b
+
+
+def _catalan(n: int) -> int:
+    if n < 0 or n > 200:
+        raise ValueError("catalan range")
+    return math.comb(2 * n, n) // (n + 1)
+
+
+_SAFE_FUNCS.update({
+    "derangement": lambda n: Fraction(_derangement(int(n))),
+    "catalan": lambda n: Fraction(_catalan(int(n))),
+})
+
+
+def check_propositional_entailment(premises: list[str], conclusion: str) -> dict[str, Any]:
+    """Exact truth-table / DPLL verifier for propositional formulas (supports &, |, ~, ->, <->)."""
+    def _norm(expr: str) -> str:
+        s = expr.strip()
+        s = s.replace("<->", " == ").replace("↔", " == ")
+        s = s.replace("&&", " and ").replace("||", " or ")
+        s = s.replace("∧", " and ").replace("∨", " or ").replace("¬", " not ").replace("~", " not ")
+        # Rewrite A -> B using exact binary implication parse if present
+        while "->" in s or "→" in s:
+            op = "->" if "->" in s else "→"
+            idx = s.find(op)
+            lhs = s[:idx].strip()
+            rhs = s[idx + len(op) :].strip()
+            s = f"((not ({lhs})) or ({rhs}))"
+        return s
+
+    all_exprs = [_norm(p) for p in premises] + [_norm(conclusion)]
+    trees = [ast.parse(e, mode="eval") for e in all_exprs]
+    vars_set: list[str] = []
+    for tr in trees:
+        for nd in ast.walk(tr):
+            if isinstance(nd, ast.Name) and nd.id not in vars_set:
+                vars_set.append(nd.id)
+    if len(vars_set) > 12:
+        raise ValueError("Too many propositional variables for exact enumeration")
+
+    def _ev(nd: ast.AST, env: dict[str, bool]) -> bool:
+        if isinstance(nd, ast.Expression):
+            return _ev(nd.body, env)
+        if isinstance(nd, ast.Name):
+            return env[nd.id]
+        if isinstance(nd, ast.Constant) and isinstance(nd.value, bool):
+            return nd.value
+        if isinstance(nd, ast.UnaryOp) and isinstance(nd.op, ast.Not):
+            return not _ev(nd.operand, env)
+        if isinstance(nd, ast.BoolOp):
+            if isinstance(nd.op, ast.And):
+                return all(_ev(v, env) for v in nd.values)
+            if isinstance(nd.op, ast.Or):
+                return any(_ev(v, env) for v in nd.values)
+        if isinstance(nd, ast.Compare) and len(nd.ops) == 1 and isinstance(nd.ops[0], ast.Eq):
+            return _ev(nd.left, env) == _ev(nd.comparators[0], env)
+        raise ValueError(f"Unsupported logic node: {type(nd).__name__}")
+
+    entails = True
+    countermodel: dict[str, bool] | None = None
+    conc_sat = False
+    for mask in range(1 << len(vars_set)):
+        env = {vars_set[i]: bool((mask >> i) & 1) for i in range(len(vars_set))}
+        prem_ok = all(_ev(tr, env) for tr in trees[:-1])
+        conc_ok = _ev(trees[-1], env)
+        if conc_ok:
+            conc_sat = True
+        if prem_ok and not conc_ok:
+            entails = False
+            if countermodel is None:
+                countermodel = env
+    return {
+        "entails": entails,
+        "conclusion_satisfiable": conc_sat,
+        "countermodel": countermodel,
+        "variables": vars_set,
+    }
+
+
+def propose_extended(
+    *,
+    task_id: str,
+    question: str,
+    has_nonempty_image_payload: bool = False,
+) -> dict[str, Any]:
+    """Compositional CAS + SI Dimensional Analysis + Recurrence + Propositional Entailment."""
+    base = propose(task_id=task_id, question=question, has_nonempty_image_payload=has_nonempty_image_payload)
+    if base.get("candidate_answer_authority"):
+        return base
+    q = str(question or "").strip()
+    if not q or has_nonempty_image_payload:
+        return base
+    # 1. SI Unit conversion: "convert <val> <u1> to <u2>"
+    m_u = re.match(r"^\s*convert\s+(-?\d+(?:/\d+)?(?:\.\d+)?)\s+([A-Za-z0-9*/^.-]+)\s+to\s+([A-Za-z0-9*/^.-]+)\s*[?.!]?$", q, flags=re.I)
+    if m_u:
+        try:
+            conv = convert_si_quantity(Fraction(m_u.group(1)), m_u.group(2), m_u.group(3))
+            if conv is not None:
+                return _ok(task_id, _fmt_frac(conv), "SI_UNIT_CONVERSION_EXACT", {"from": m_u.group(2), "to": m_u.group(3)})
+        except Exception:
+            pass
+    # 2. Linear recurrence: "a_n = c1*a_{n-1} + c2*a_{n-2}, a_0=..., a_1=..., find a_K"
+    m_rec = re.search(
+        r"a_n\s*=\s*(-?\d+(?:/\d+)?)\s*\*?\s*a_\{?n-1\}?\s*([+-]\s*\d+(?:/\d+)?)\s*\*?\s*a_\{?n-2\}?.*?a_0\s*=\s*(-?\d+(?:/\d+)?).*?a_1\s*=\s*(-?\d+(?:/\d+)?).*?a_(\d+)",
+        q.replace(" ", ""),
+        flags=re.I,
+    )
+    if m_rec:
+        try:
+            c1 = Fraction(m_rec.group(1))
+            c2 = Fraction(m_rec.group(2))
+            a0 = Fraction(m_rec.group(3))
+            a1 = Fraction(m_rec.group(4))
+            k = int(m_rec.group(5))
+            ans = solve_linear_recurrence_2nd(c1, c2, a0, a1, k)
+            return _ok(task_id, _fmt_frac(ans), "LINEAR_RECURRENCE_EXACT", {"k": k})
+        except Exception:
+            pass
+    # 3. Propositional entailment: "premises: ... |= conclusion"
+    if "|=" in q:
+        try:
+            lhs, rhs = q.split("|=", 1)
+            prems = [p.strip() for p in lhs.replace("premises:", "").split(";") if p.strip()]
+            res = check_propositional_entailment(prems, rhs.strip())
+            return _ok(task_id, "True" if res["entails"] else "False", "PROPOSITIONAL_ENTAILMENT_EXACT", res)
+        except Exception:
+            pass
+    return base
+
+
 def self_check() -> dict[str, Any]:
     cases = [
         ("c1", "What is 17 * 19?", "323"),

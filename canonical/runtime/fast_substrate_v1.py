@@ -102,6 +102,83 @@ def get_fast_c_lib() -> Optional[ctypes.CDLL]:
             ctypes.POINTER(ctypes.c_int32),
         ]
         lib.frame_motion_delta.restype = ctypes.c_int32
+        lib.hdc_bind_words.argtypes = [
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        lib.hdc_bind_words.restype = None
+        lib.hdc_batch_topk.argtypes = [
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.hdc_batch_topk.restype = ctypes.c_int32
+        lib.egraph_uf_batch_union.argtypes = [
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int32,
+        ]
+        lib.egraph_uf_batch_union.restype = ctypes.c_int32
+        lib.egraph_congruence_closure.argtypes = [
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.c_int32,
+        ]
+        lib.egraph_congruence_closure.restype = ctypes.c_int32
+        lib.obsequiv_dedup_hashes.argtypes = [
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.obsequiv_dedup_hashes.restype = ctypes.c_int32
+        lib.osworld_patch_sad_topk.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.osworld_patch_sad_topk.restype = ctypes.c_int32
+        lib.osworld_patch_norm_topk.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.osworld_patch_norm_topk.restype = ctypes.c_int32
+        lib.osworld_patch_edge_topk.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_int32),
+            ctypes.POINTER(ctypes.c_int32),
+        ]
+        lib.osworld_patch_edge_topk.restype = ctypes.c_int32
         _LIB_HANDLE = lib
         return lib
     except Exception:
@@ -899,3 +976,832 @@ class StructureMappingEngine:
             "matched_pairs": best_pairs,
             "inferences": inferences,
         }
+
+
+# ---------------------------------------------------------------------------
+# Phase B C11 Wrappers: 10k-bit HDC, Flat SSA E-Graph Congruence, ObsEquiv Dedup
+# ---------------------------------------------------------------------------
+
+
+def hdc_bind_words(a: Sequence[int], b: Sequence[int]) -> List[int]:
+    """XOR-bind two equal-length 64-bit word vectors (e.g. 160 words = 10,240 bits)."""
+    n = min(len(a), len(b))
+    if n <= 0:
+        return []
+    lib = get_fast_c_lib()
+    if lib is not None:
+        ca = (ctypes.c_uint64 * n)(*(int(x) & 0xFFFFFFFFFFFFFFFF for x in a[:n]))
+        cb = (ctypes.c_uint64 * n)(*(int(x) & 0xFFFFFFFFFFFFFFFF for x in b[:n]))
+        co = (ctypes.c_uint64 * n)()
+        lib.hdc_bind_words(ca, cb, n, co)
+        return [int(co[i]) for i in range(n)]
+    return [(int(a[i]) ^ int(b[i])) & 0xFFFFFFFFFFFFFFFF for i in range(n)]
+
+
+def hdc_batch_topk(
+    query: Sequence[int],
+    corpus: Sequence[Sequence[int]],
+    k: int = 5,
+) -> List[Tuple[int, int]]:
+    """Return top-k `(index, hamming_distance)` pairs over 64-bit word hypervectors."""
+    n_items = len(corpus)
+    n_words = len(query)
+    if n_items == 0 or n_words == 0 or k <= 0:
+        return []
+    k_eff = min(int(k), n_items)
+    lib = get_fast_c_lib()
+    if lib is not None:
+        cq = (ctypes.c_uint64 * n_words)(*(int(x) & 0xFFFFFFFFFFFFFFFF for x in query))
+        cc = (ctypes.c_uint64 * (n_items * n_words))()
+        idx = 0
+        for row in corpus:
+            for w in range(n_words):
+                cc[idx] = int(row[w]) & 0xFFFFFFFFFFFFFFFF if w < len(row) else 0
+                idx += 1
+        oidx = (ctypes.c_int32 * k_eff)()
+        odist = (ctypes.c_int32 * k_eff)()
+        got = int(lib.hdc_batch_topk(cq, cc, n_items, n_words, k_eff, oidx, odist))
+        return [(int(oidx[j]), int(odist[j])) for j in range(got) if oidx[j] >= 0]
+    scored = []
+    for i, row in enumerate(corpus):
+        d = sum((int(query[w]) ^ int(row[w] if w < len(row) else 0)).bit_count() for w in range(n_words))
+        scored.append((d, i))
+    scored.sort()
+    return [(i, d) for d, i in scored[:k_eff]]
+
+
+def egraph_congruence_closure(
+    enodes: Sequence[Tuple[int, int, int]],
+    unions: Sequence[Tuple[int, int]] = (),
+) -> Dict[str, Any]:
+    """Run C11 union-find + congruence closure over `(op_id, arg0, arg1)` E-nodes."""
+    n = len(enodes)
+    if n == 0:
+        return {"parents": [], "classes": 0, "merges": 0, "c11": False}
+    lib = get_fast_c_lib()
+    if lib is not None:
+        parent = (ctypes.c_int32 * n)(*range(n))
+        op = (ctypes.c_int32 * n)(*(int(e[0]) for e in enodes))
+        a0 = (ctypes.c_int32 * n)(*(int(e[1]) for e in enodes))
+        a1 = (ctypes.c_int32 * n)(*(int(e[2]) for e in enodes))
+        merges = 0
+        if unions:
+            up = (ctypes.c_int32 * (2 * len(unions)))()
+            for ui, (x, y) in enumerate(unions):
+                up[2 * ui] = int(x)
+                up[2 * ui + 1] = int(y)
+            merges += max(0, int(lib.egraph_uf_batch_union(parent, n, up, len(unions))))
+        cm = int(lib.egraph_congruence_closure(parent, op, a0, a1, n))
+        if cm >= 0:
+            merges += cm
+            p_list = [int(parent[i]) for i in range(n)]
+            return {"parents": p_list, "classes": len(set(p_list)), "merges": merges, "c11": True}
+    # Pure-Python fallback
+    par = list(range(n))
+
+    def _find(x: int) -> int:
+        while par[x] != x:
+            par[x] = par[par[x]]
+            x = par[x]
+        return x
+
+    def _union(x: int, y: int) -> int:
+        rx, ry = _find(x), _find(y)
+        if rx == ry:
+            return 0
+        if rx < ry:
+            par[ry] = rx
+        else:
+            par[rx] = ry
+        return 1
+
+    merges = sum(_union(x, y) for x, y in unions if 0 <= x < n and 0 <= y < n)
+    while True:
+        seen: Dict[Tuple[int, int, int], int] = {}
+        pm = 0
+        for i, (o, x, y) in enumerate(enodes):
+            key = (o, _find(x) if 0 <= x < n else x, _find(y) if 0 <= y < n else y)
+            if key in seen:
+                pm += _union(seen[key], i)
+            else:
+                seen[key] = i
+        merges += pm
+        if pm == 0:
+            break
+    p_list = [_find(i) for i in range(n)]
+    return {"parents": p_list, "classes": len(set(p_list)), "merges": merges, "c11": False}
+
+
+def obsequiv_dedup_hashes(hashes: Sequence[int]) -> List[int]:
+    """Return indices of first occurrences of unique 64-bit ObsEquiv trace hashes."""
+    n = len(hashes)
+    if n == 0:
+        return []
+    lib = get_fast_c_lib()
+    if lib is not None:
+        ch = (ctypes.c_uint64 * n)(*(int(h) & 0xFFFFFFFFFFFFFFFF for h in hashes))
+        keep = (ctypes.c_int32 * n)()
+        cnt = int(lib.obsequiv_dedup_hashes(ch, n, keep))
+        if cnt >= 0:
+            return [int(keep[i]) for i in range(cnt)]
+    seen: set[int] = set()
+    out: List[int] = []
+    for i, h in enumerate(hashes):
+        hv = int(h) & 0xFFFFFFFFFFFFFFFF
+        if hv not in seen:
+            seen.add(hv)
+            out.append(i)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Phase C/D: HyperSkill + KEEL Dual-Memory Claim Lifecycle (arXiv:2608.16114 & 2610.34043)
+# ---------------------------------------------------------------------------
+
+
+class HyperSkillMemory:
+    """Hypergraph experiential skill memory + KEEL claim-level Expertise & Lessons.
+
+    Implements dual-path retrieval (subtask-token + trajectory-level) with
+    co-occurrence skill ranking, quality-weighted pruning/merging, and KEEL
+    corrective lessons (`support`, `contradict`, `replace`, `retire` with
+    evidence provenance hashes).
+    """
+
+    def __init__(self, *, beta: float = 0.7, min_retrievals: int = 3, prune_tau: float = 0.2) -> None:
+        self.beta = float(beta)
+        self.min_retrievals = int(min_retrievals)
+        self.prune_tau = float(prune_tau)
+        self.skills: Dict[str, Dict[str, Any]] = {}
+        self.lessons: Dict[str, Dict[str, Any]] = {}
+        self.hyperedges: List[Dict[str, Any]] = []
+
+    @staticmethod
+    def _toks(text: str) -> set[str]:
+        return {t for t in re.findall(r"[a-zA-Z0-9_]{2,}", str(text).lower())}
+
+    def record_trajectory(
+        self,
+        goal: str,
+        subtasks: Sequence[str],
+        skills_used: Sequence[str],
+        *,
+        success: bool,
+        efficiency: float = 1.0,
+        macro_ast: str = "",
+        evidence_hash: str = "",
+    ) -> Dict[str, Any]:
+        eff = max(0.0, min(1.0, float(efficiency)))
+        rew = self.beta * (1.0 if success else 0.0) + (1.0 - self.beta) * eff
+        edge = {
+            "goal": str(goal),
+            "goal_toks": self._toks(goal) | set().union(*(self._toks(st) for st in subtasks)) if subtasks else self._toks(goal),
+            "subtasks": [str(s) for s in subtasks],
+            "skills": [str(s) for s in skills_used],
+            "success": bool(success),
+            "utility": round(rew, 4),
+            "evidence_hash": str(evidence_hash),
+        }
+        self.hyperedges.append(edge)
+        for sk in skills_used:
+            sk_s = str(sk)
+            rec = self.skills.setdefault(
+                sk_s,
+                {
+                    "skill_id": sk_s,
+                    "uses": 0,
+                    "retrievals": 0,
+                    "successes": 0,
+                    "supports": 0,
+                    "contradictions": 0,
+                    "status": "active",
+                    "utility_sum": 0.0,
+                    "utility": 0.5,
+                    "macro_ast": macro_ast,
+                    "provenance": [],
+                },
+            )
+            rec["uses"] += 1
+            if success:
+                rec["successes"] += 1
+                rec["supports"] += 1
+            else:
+                rec["contradictions"] += 1
+            rec["utility_sum"] += rew
+            rec["utility"] = round(rec["utility_sum"] / max(1, rec["uses"]), 4)
+            if evidence_hash and evidence_hash not in rec["provenance"]:
+                rec["provenance"].append(str(evidence_hash))
+            if macro_ast and not rec["macro_ast"]:
+                rec["macro_ast"] = macro_ast
+        return {"edges": len(self.hyperedges), "skills": len(self.skills), "trajectory_utility": edge["utility"]}
+
+    def record_lesson(
+        self,
+        lesson_id: str,
+        failure_sig: str,
+        violated_invariant: str,
+        recovery_action: str,
+        *,
+        evidence_hash: str = "",
+        tags: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """Record a KEEL corrective lesson (mistake -> invariant -> recovery) with provenance."""
+        lid = str(lesson_id)
+        toks = self._toks(failure_sig) | self._toks(violated_invariant) | {str(t).lower() for t in tags}
+        rec = self.lessons.get(lid)
+        if rec is None:
+            rec = {
+                "lesson_id": lid,
+                "failure_sig": str(failure_sig),
+                "violated_invariant": str(violated_invariant),
+                "recovery_action": str(recovery_action),
+                "tokens": toks,
+                "supports": 1,
+                "contradictions": 0,
+                "status": "active",
+                "replaced_by": "",
+                "provenance": [str(evidence_hash)] if evidence_hash else [],
+            }
+            self.lessons[lid] = rec
+        else:
+            rec["supports"] += 1
+            rec["tokens"] |= toks
+            if recovery_action:
+                rec["recovery_action"] = str(recovery_action)
+            if evidence_hash and evidence_hash not in rec["provenance"]:
+                rec["provenance"].append(str(evidence_hash))
+        return {"lesson_id": lid, "status": rec["status"], "supports": rec["supports"]}
+
+    def support_claim(self, claim_id: str, evidence_hash: str = "") -> Dict[str, Any]:
+        """KEEL claim support update across skills or lessons."""
+        cid = str(claim_id)
+        target = self.skills.get(cid) or self.lessons.get(cid)
+        if target is None:
+            return {"found": False, "claim_id": cid}
+        target["supports"] = int(target.get("supports", 0)) + 1
+        if "utility_sum" in target:
+            target["uses"] = int(target.get("uses", 0)) + 1
+            target["successes"] = int(target.get("successes", 0)) + 1
+            target["utility_sum"] += 1.0
+            target["utility"] = round(target["utility_sum"] / max(1, target["uses"]), 4)
+        if evidence_hash and evidence_hash not in target.get("provenance", []):
+            target.setdefault("provenance", []).append(str(evidence_hash))
+        return {"found": True, "claim_id": cid, "supports": target["supports"], "status": target.get("status", "active")}
+
+    def contradict_claim(self, claim_id: str, counterexample_hash: str = "") -> Dict[str, Any]:
+        """KEEL claim contradiction & automatic retirement when contradicted."""
+        cid = str(claim_id)
+        target = self.skills.get(cid) or self.lessons.get(cid)
+        if target is None:
+            return {"found": False, "claim_id": cid}
+        target["contradictions"] = int(target.get("contradictions", 0)) + 1
+        if "utility_sum" in target:
+            target["uses"] = int(target.get("uses", 0)) + 1
+            target["utility"] = round(target["utility_sum"] / max(1, target["uses"]), 4)
+        if counterexample_hash:
+            target.setdefault("provenance", []).append(f"contradict:{counterexample_hash}")
+        if target["contradictions"] > int(target.get("supports", 0)):
+            target["status"] = "retired"
+        return {
+            "found": True,
+            "claim_id": cid,
+            "contradictions": target["contradictions"],
+            "status": target.get("status", "active"),
+        }
+
+    def replace_claim(
+        self,
+        old_id: str,
+        new_id: str,
+        *,
+        recovery_action: str = "",
+        failure_sig: str = "",
+        violated_invariant: str = "",
+        evidence_hash: str = "",
+    ) -> Dict[str, Any]:
+        """KEEL claim replacement: retire `old_id` with explicit pointer to `new_id`."""
+        oid, nid = str(old_id), str(new_id)
+        if oid in self.lessons:
+            self.lessons[oid]["status"] = "replaced"
+            self.lessons[oid]["replaced_by"] = nid
+        elif oid in self.skills:
+            self.skills[oid]["status"] = "replaced"
+            self.skills[oid]["replaced_by"] = nid
+        if failure_sig or recovery_action:
+            self.record_lesson(
+                nid,
+                failure_sig or oid,
+                violated_invariant or "superseded_claim",
+                recovery_action or nid,
+                evidence_hash=evidence_hash,
+            )
+        return {"old_id": oid, "new_id": nid, "status": "replaced"}
+
+    def retrieve(self, query: str, subtasks: Sequence[str] = (), top_k: int = 5) -> List[Dict[str, Any]]:
+        qtoks = self._toks(query) | (set().union(*(self._toks(s) for s in subtasks)) if subtasks else set())
+        if not qtoks or not self.hyperedges:
+            return []
+        co_scores: Dict[str, float] = defaultdict(float)
+        for edge in self.hyperedges:
+            etoks = edge["goal_toks"]
+            if not etoks:
+                continue
+            jacc = len(qtoks & etoks) / max(1, len(qtoks | etoks))
+            if jacc <= 0.0:
+                continue
+            sub_match = 0.0
+            if subtasks and edge["subtasks"]:
+                st_q = set().union(*(self._toks(s) for s in subtasks))
+                st_e = set().union(*(self._toks(s) for s in edge["subtasks"]))
+                sub_match = len(st_q & st_e) / max(1, len(st_q | st_e))
+            w = (0.6 * jacc + 0.4 * sub_match) * (0.2 + float(edge["utility"]))
+            for sk in edge["skills"]:
+                rec = self.skills.get(sk)
+                if rec is not None and rec.get("status", "active") == "active":
+                    co_scores[sk] += w * (0.5 + float(rec["utility"]))
+        ranked = sorted(co_scores.items(), key=lambda kv: (-kv[1], kv[0]))[: max(1, int(top_k))]
+        out: List[Dict[str, Any]] = []
+        for sk, sc in ranked:
+            self.skills[sk]["retrievals"] += 1
+            out.append({"skill_id": sk, "score": round(sc, 4), "utility": self.skills[sk]["utility"], "macro_ast": self.skills[sk]["macro_ast"]})
+        return out
+
+    def retrieve_with_lessons(self, query: str, subtasks: Sequence[str] = (), top_k: int = 5) -> Dict[str, Any]:
+        """Return both ranked active Expertise skills and active KEEL corrective Lessons."""
+        expertise = self.retrieve(query, subtasks, top_k=top_k)
+        qtoks = self._toks(query) | (set().union(*(self._toks(s) for s in subtasks)) if subtasks else set())
+        lesson_hits: List[Tuple[float, Dict[str, Any]]] = []
+        for lid, lrec in self.lessons.items():
+            if lrec.get("status", "active") != "active":
+                continue
+            ltoks = lrec.get("tokens") or set()
+            if not ltoks or not qtoks:
+                continue
+            ov = len(qtoks & ltoks) / max(1, len(qtoks | ltoks))
+            if ov > 0.0:
+                conf = (1.0 + lrec.get("supports", 1)) / (1.0 + lrec.get("contradictions", 0))
+                lesson_hits.append((ov * conf, lrec))
+        lesson_hits.sort(key=lambda x: (-x[0], x[1]["lesson_id"]))
+        return {
+            "expertise": expertise,
+            "lessons": [
+                {
+                    "lesson_id": rec["lesson_id"],
+                    "score": round(sc, 4),
+                    "violated_invariant": rec["violated_invariant"],
+                    "recovery_action": rec["recovery_action"],
+                    "supports": rec["supports"],
+                    "contradictions": rec["contradictions"],
+                }
+                for sc, rec in lesson_hits[: max(1, int(top_k))]
+            ],
+        }
+
+    def maintain(self) -> Dict[str, int]:
+        """Prune consistently failing/contradicted skills & lessons and merge duplicate macro AST skills."""
+        to_prune = [
+            sk
+            for sk, rec in self.skills.items()
+            if rec.get("status") in ("retired", "replaced")
+            or (rec["retrievals"] >= self.min_retrievals and rec["utility"] < self.prune_tau)
+        ]
+        for sk in to_prune:
+            del self.skills[sk]
+        retired_lessons = [
+            lid for lid, rec in self.lessons.items() if rec.get("status") in ("retired", "replaced")
+        ]
+        for lid in retired_lessons:
+            del self.lessons[lid]
+        # Merge skills with identical non-empty macro_ast keeping highest utility
+        by_macro: Dict[str, str] = {}
+        merged = 0
+        for sk in sorted(list(self.skills.keys()), key=lambda s: -self.skills[s]["utility"]):
+            mast = self.skills[sk].get("macro_ast") or ""
+            if not mast:
+                continue
+            if mast in by_macro:
+                keeper = by_macro[mast]
+                self.skills[keeper]["uses"] += self.skills[sk]["uses"]
+                self.skills[keeper]["successes"] += self.skills[sk]["successes"]
+                del self.skills[sk]
+                merged += 1
+            else:
+                by_macro[mast] = sk
+        return {
+            "pruned": len(to_prune),
+            "retired_lessons": len(retired_lessons),
+            "merged": merged,
+            "remaining_skills": len(self.skills),
+            "remaining_lessons": len(self.lessons),
+        }
+
+
+# ---------------------------------------------------------------------------
+# OSWorld 2.1 Zero-Model Deterministic 5x7 Bitmap Glyph OCR & C11 Patch Matcher
+# ---------------------------------------------------------------------------
+
+_FONT_5X7: Dict[str, Tuple[int, ...]] = {
+    "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+    "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
+    "C": (0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E),
+    "D": (0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C),
+    "E": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F),
+    "F": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10),
+    "G": (0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F),
+    "H": (0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+    "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
+    "J": (0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C),
+    "K": (0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
+    "L": (0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
+    "M": (0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
+    "N": (0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11),
+    "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+    "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
+    "Q": (0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
+    "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
+    "S": (0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E),
+    "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
+    "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+    "V": (0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
+    "W": (0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11),
+    "X": (0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
+    "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
+    "Z": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
+    "0": (0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E),
+    "1": (0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E),
+    "2": (0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F),
+    "3": (0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E),
+    "4": (0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02),
+    "5": (0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E),
+    "6": (0x0E, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x0E),
+    "7": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08),
+    "8": (0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E),
+    "9": (0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E),
+    " ": (0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
+}
+
+
+def rasterize_text_5x7(
+    text: str,
+    *,
+    scale: int = 1,
+    fg: int = 255,
+    bg: int = 0,
+) -> Tuple[bytes, int, int]:
+    """Render ASCII text into an 8-bit grayscale bitmap template `(bytes, tw, th)`."""
+    s = max(1, min(4, int(scale)))
+    chars = [ch.upper() for ch in str(text or "") if ch.upper() in _FONT_5X7]
+    if not chars:
+        return b"", 0, 0
+    gw = len(chars) * 6 - 1
+    gh = 7
+    tw, th = gw * s, gh * s
+    buf = bytearray([bg] * (tw * th))
+    for ci, ch in enumerate(chars):
+        rows = _FONT_5X7[ch]
+        ox = ci * 6
+        for ry in range(7):
+            bits = rows[ry]
+            for rx in range(5):
+                if (bits >> (4 - rx)) & 1:
+                    for sy in range(s):
+                        row_off = (ry * s + sy) * tw
+                        for sx in range(s):
+                            buf[row_off + (ox + rx) * s + sx] = fg
+    return bytes(buf), tw, th
+
+
+def _bilinear_resample_gray(
+    gray: Sequence[int],
+    w: int,
+    h: int,
+    x0: int,
+    y0: int,
+    cw: int,
+    ch: int,
+    tw: int,
+    th: int,
+) -> bytearray:
+    """Fast integer-friendly bilinear crop normalization to `(tw, th)` for anti-aliased fonts."""
+    out = bytearray(tw * th)
+    if cw <= 0 or ch <= 0 or tw <= 0 or th <= 0:
+        return out
+    pmin, pmax = 255, 0
+    raw = [0] * (tw * th)
+    for ty in range(th):
+        sy_f = y0 + (ty + 0.5) * ch / float(th) - 0.5
+        sy0 = max(0, min(h - 1, int(sy_f)))
+        sy1 = max(0, min(h - 1, sy0 + 1))
+        fy = max(0.0, min(1.0, sy_f - sy0))
+        for tx in range(tw):
+            sx_f = x0 + (tx + 0.5) * cw / float(tw) - 0.5
+            sx0 = max(0, min(w - 1, int(sx_f)))
+            sx1 = max(0, min(w - 1, sx0 + 1))
+            fx = max(0.0, min(1.0, sx_f - sx0))
+            v00 = gray[sy0 * w + sx0]
+            v10 = gray[sy0 * w + sx1]
+            v01 = gray[sy1 * w + sx0]
+            v11 = gray[sy1 * w + sx1]
+            val = int(round((1.0 - fy) * ((1.0 - fx) * v00 + fx * v10) + fy * ((1.0 - fx) * v01 + fx * v11)))
+            raw[ty * tw + tx] = val
+            if val < pmin:
+                pmin = val
+            if val > pmax:
+                pmax = val
+    span = pmax - pmin
+    if span >= 18:
+        for i, val in enumerate(raw):
+            out[i] = ((val - pmin) * 255) // span
+    return out
+
+
+def osworld_match_text_regions(
+    rgb_grid: Sequence[Sequence[Tuple[int, int, int]]],
+    query_tokens: Sequence[str],
+    *,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    top_k: int = 3,
+) -> List[Dict[str, Any]]:
+    """Locate rendered or anti-aliased text labels in RGB grids via C11 SAD + contrast-normalized coarse-to-fine OCR."""
+    h = len(rgb_grid)
+    w = len(rgb_grid[0]) if h else 0
+    if h < 7 or w < 5 or not query_tokens:
+        return []
+    gray = bytearray(h * w)
+    inv_gray = bytearray(h * w)
+    flat_rgb = bytearray(h * w * 3)
+    for y, row in enumerate(rgb_grid):
+        off = y * w
+        for x, (r, g, b) in enumerate(row):
+            ri, gi, bi = int(r) & 0xFF, int(g) & 0xFF, int(b) & 0xFF
+            lum = (299 * ri + 587 * gi + 114 * bi) // 1000
+            gray[off + x] = lum & 0xFF
+            inv_gray[off + x] = (255 - lum) & 0xFF
+            p = (off + x) * 3
+            flat_rgb[p] = ri
+            flat_rgb[p + 1] = gi
+            flat_rgb[p + 2] = bi
+
+    lib = get_fast_c_lib()
+    hits: List[Dict[str, Any]] = []
+    img_buf = (ctypes.c_uint8 * (h * w)).from_buffer_copy(gray) if lib is not None else None
+    inv_buf = (ctypes.c_uint8 * (h * w)).from_buffer_copy(inv_gray) if lib is not None else None
+
+    # Coarse CC-box proposals for non-integer font scales (`GUI-Lens` style widget/text priming)
+    cc_boxes: List[Tuple[int, int, int, int]] = []
+    try:
+        bg_rgb = tuple(int(v) for v in rgb_grid[0][0])
+        _, stats, _ = fast_segment_rgb_cc(bytes(flat_rgb), h, w, quant_step=24, bg_rgb=(bg_rgb[0], bg_rgb[1], bg_rgb[2]), max_objs=256)
+        for st in stats:
+            bw = int(st["max_c"]) - int(st["min_c"]) + 1
+            bh = int(st["max_r"]) - int(st["min_r"]) + 1
+            if bw >= 8 and 5 <= bh <= max(28, h // 2):
+                cc_boxes.append((int(st["min_c"]), int(st["min_r"]), bw, bh))
+    except Exception:
+        pass
+
+    for tok in query_tokens:
+        clean = "".join(c for c in str(tok).upper() if c in _FONT_5X7)
+        if len(clean) < 2:
+            continue
+        for sc in (1, 2, 3):
+            tmpl_b, tw, th = rasterize_text_5x7(clean, scale=sc, fg=255, bg=0)
+            if tw <= 0 or th <= 0 or tw > w or th > h:
+                continue
+            area = tw * th
+            if lib is not None and img_buf is not None and inv_buf is not None:
+                t_buf = (ctypes.c_uint8 * area).from_buffer_copy(tmpl_b)
+                oxy = (ctypes.c_int32 * 4)()
+                osad = (ctypes.c_int32 * 2)()
+                for polarity, gbuf in (("light_on_dark", img_buf), ("dark_on_light", inv_buf)):
+                    # Exact pixel SAD pass
+                    got = int(lib.osworld_patch_sad_topk(gbuf, w, h, t_buf, tw, th, 1, 1, oxy, osad))
+                    if got > 0 and oxy[0] >= 0:
+                        norm_err = osad[0] / float(255 * area)
+                        if norm_err <= 0.36:
+                            cx = oxy[0] + tw * 0.5
+                            cy = oxy[1] + th * 0.5
+                            hits.append({
+                                "token": clean,
+                                "scale": sc,
+                                "polarity": polarity,
+                                "mode": "exact_sad",
+                                "score": round(1.0 - norm_err, 4),
+                                "screen_x": int(round(cx * scale_x)),
+                                "screen_y": int(round(cy * scale_y)),
+                                "bbox": (int(oxy[0]), int(oxy[1]), int(oxy[0] + tw), int(oxy[1] + th)),
+                            })
+                    # Contrast-normalized anti-aliased pass (arbitrary fg/bg intensity)
+                    got_n = int(lib.osworld_patch_norm_topk(gbuf, w, h, t_buf, tw, th, 1, 1, oxy, osad))
+                    if got_n > 0 and oxy[0] >= 0:
+                        norm_err = osad[0] / float(255 * area)
+                        if norm_err <= 0.38:
+                            cx = oxy[0] + tw * 0.5
+                            cy = oxy[1] + th * 0.5
+                            hits.append({
+                                "token": clean,
+                                "scale": sc,
+                                "polarity": polarity,
+                                "mode": "norm_aa_sad",
+                                "score": round(1.0 - norm_err, 4),
+                                "screen_x": int(round(cx * scale_x)),
+                                "screen_y": int(round(cy * scale_y)),
+                                "bbox": (int(oxy[0]), int(oxy[1]), int(oxy[0] + tw), int(oxy[1] + th)),
+                            })
+        # Coarse-to-fine CC-box rescaled OCR for non-integer / arbitrary anti-aliased font sizes
+        if cc_boxes:
+            tmpl1_b, tw1, th1 = rasterize_text_5x7(clean, scale=1, fg=255, bg=0)
+            if tw1 > 0 and th1 > 0:
+                t1_bytes = tmpl1_b
+                area1 = tw1 * th1
+                aspect_t = tw1 / float(th1)
+                for bx, by, bw, bh in cc_boxes[:48]:
+                    aspect_b = bw / float(bh)
+                    if not (0.65 * aspect_t <= aspect_b <= 1.55 * aspect_t):
+                        continue
+                    for polarity, gsrc in (("light_on_dark", gray), ("dark_on_light", inv_gray)):
+                        resamp = _bilinear_resample_gray(gsrc, w, h, bx, by, bw, bh, tw1, th1)
+                        sad_c = sum(abs(int(resamp[i]) - int(t1_bytes[i])) for i in range(area1))
+                        norm_err = sad_c / float(255 * area1)
+                        if norm_err <= 0.36:
+                            cx = bx + bw * 0.5
+                            cy = by + bh * 0.5
+                            hits.append({
+                                "token": clean,
+                                "scale": round(bh / float(th1), 2),
+                                "polarity": polarity,
+                                "mode": "cc_bilinear_coarse_to_fine",
+                                "score": round(1.0 - norm_err, 4),
+                                "screen_x": int(round(cx * scale_x)),
+                                "screen_y": int(round(cy * scale_y)),
+                                "bbox": (bx, by, bx + bw, by + bh),
+                            })
+    hits.sort(key=lambda d: (-d["score"], -len(d["token"])))
+    # Deduplicate overlapping bboxes for the same token keeping highest confidence
+    dedup: List[Dict[str, Any]] = []
+    for h_item in hits:
+        if any(
+            d["token"] == h_item["token"]
+            and abs(d["screen_x"] - h_item["screen_x"]) <= 4
+            and abs(d["screen_y"] - h_item["screen_y"]) <= 4
+            for d in dedup
+        ):
+            continue
+        dedup.append(h_item)
+        if len(dedup) >= max(1, int(top_k)):
+            break
+    return dedup
+
+
+_ICON_TEMPLATES_9X9: Dict[str, Tuple[str, ...]] = {
+    "close": (
+        "#.......#",
+        ".#.....#.",
+        "..#...#..",
+        "...#.#...",
+        "....#....",
+        "...#.#...",
+        "..#...#..",
+        ".#.....#.",
+        "#.......#",
+    ),
+    "add": (
+        "....#....",
+        "....#....",
+        "....#....",
+        "....#....",
+        "#########",
+        "....#....",
+        "....#....",
+        "....#....",
+        "....#....",
+    ),
+    "play": (
+        ".#.......",
+        ".###.....",
+        ".#####...",
+        ".#######.",
+        ".########",
+        ".#######.",
+        ".#####...",
+        ".###.....",
+        ".#.......",
+    ),
+    "search": (
+        "..####...",
+        ".#....#..",
+        "#......#.",
+        "#......#.",
+        ".#....#..",
+        "..####...",
+        ".....##..",
+        "......##.",
+        ".......##",
+    ),
+    "back": (
+        "....#....",
+        "...##....",
+        "..###....",
+        ".####....",
+        "#########",
+        ".####....",
+        "..###....",
+        "...##....",
+        "....#....",
+    ),
+    "next": (
+        "....#....",
+        "....##...",
+        "....###..",
+        "....####.",
+        "#########",
+        "....####.",
+        "....###..",
+        "....##...",
+        "....#....",
+    ),
+    "menu": (
+        "#########",
+        ".........",
+        ".........",
+        "#########",
+        ".........",
+        ".........",
+        "#########",
+        ".........",
+        ".........",
+    ),
+}
+
+
+def osworld_match_icon_regions(
+    rgb_grid: Sequence[Sequence[Tuple[int, int, int]]],
+    instruction: str,
+    *,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    top_k: int = 3,
+) -> List[Dict[str, Any]]:
+    """Locate label-free desktop icons via C11 Sobel edge-magnitude template matching."""
+    h = len(rgb_grid)
+    w = len(rgb_grid[0]) if h else 0
+    if h < 11 or w < 11 or not instruction:
+        return []
+    ilow = instruction.lower()
+    alias_map = {
+        "close": ("close", "dismiss", "exit", "cancel", "cross", "x button"),
+        "add": ("add", "new", "create", "plus", "+"),
+        "play": ("play", "start", "run", "resume"),
+        "search": ("search", "find", "magnify", "lookup"),
+        "back": ("back", "previous", "prev", "undo"),
+        "next": ("next", "forward", "continue"),
+        "menu": ("menu", "hamburger", "more", "options"),
+    }
+    targets = [k for k, words in alias_map.items() if any(wd in ilow for wd in words)]
+    if not targets:
+        return []
+    lib = get_fast_c_lib()
+    if lib is None or not hasattr(lib, "osworld_patch_edge_topk"):
+        return []
+    gray = bytearray(h * w)
+    for y, row in enumerate(rgb_grid):
+        off = y * w
+        for x, (r, g, b) in enumerate(row):
+            gray[off + x] = ((299 * int(r) + 587 * int(g) + 114 * int(b)) // 1000) & 0xFF
+    img_buf = (ctypes.c_uint8 * (h * w)).from_buffer_copy(gray)
+    hits: List[Dict[str, Any]] = []
+    for icon_name in targets:
+        pat = _ICON_TEMPLATES_9X9[icon_name]
+        th, tw = len(pat), len(pat[0])
+        # Compute identical Sobel edge magnitude on padded pattern so edges align 1:1 on center!
+        pw, ph = tw + 2, th + 2
+        p_gray = [[240 if (1 <= r <= th and 1 <= c <= tw and pat[r - 1][c - 1] == "#") else 20 for c in range(pw)] for r in range(ph)]
+        edge_vals: List[int] = []
+        for r in range(1, th + 1):
+            for c in range(1, tw + 1):
+                gx = -p_gray[r - 1][c - 1] + p_gray[r - 1][c + 1] - 2 * p_gray[r][c - 1] + 2 * p_gray[r][c + 1] - p_gray[r + 1][c - 1] + p_gray[r + 1][c + 1]
+                gy = -p_gray[r - 1][c - 1] - 2 * p_gray[r - 1][c] - p_gray[r - 1][c + 1] + p_gray[r + 1][c - 1] + 2 * p_gray[r + 1][c] + p_gray[r + 1][c + 1]
+                mag = min(255, (abs(gx) + abs(gy)) // 4)
+                edge_vals.append(mag)
+        t_edge = (ctypes.c_uint8 * (tw * th))(*edge_vals)
+        oxy = (ctypes.c_int32 * 4)()
+        osad = (ctypes.c_int32 * 2)()
+        got = int(lib.osworld_patch_edge_topk(img_buf, w, h, t_edge, tw, th, 1, 1, oxy, osad))
+        if got > 0 and oxy[0] >= 0:
+            norm_err = osad[0] / float(max(1, sum(edge_vals)))
+            if norm_err <= 0.45:
+                cx = oxy[0] + tw * 0.5
+                cy = oxy[1] + th * 0.5
+                hits.append({
+                    "icon": icon_name,
+                    "score": round(max(0.0, 1.0 - norm_err), 4),
+                    "screen_x": int(round(cx * scale_x)),
+                    "screen_y": int(round(cy * scale_y)),
+                    "bbox": (int(oxy[0]), int(oxy[1]), int(oxy[0] + tw), int(oxy[1] + th)),
+                })
+    hits.sort(key=lambda d: -d["score"])
+    return hits[: max(1, int(top_k))]
+
+
+

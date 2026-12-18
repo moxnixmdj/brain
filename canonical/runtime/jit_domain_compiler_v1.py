@@ -248,6 +248,7 @@ def compile_cli_help_jit(command: str, help_text: str) -> JITCompiledDomain:
     """Compile any unseen CLI tool's `--help` output into typed option productions."""
     t0 = time.perf_counter()
     options: List[CLIOptionProduction] = []
+    seen_flags: set[Tuple[str, ...]] = set()
     for line in help_text.splitlines():
         m = _CLI_OPT_RE.match(line)
         if not m:
@@ -256,6 +257,7 @@ def compile_cli_help_jit(command: str, help_text: str) -> JITCompiledDomain:
         flags = tuple(f.strip().rstrip(",") for f in re.split(r"[,\s]+", raw_flags) if f.startswith("-"))
         if not flags:
             continue
+        seen_flags.add(flags)
         options.append(
             CLIOptionProduction(
                 command=command,
@@ -265,6 +267,28 @@ def compile_cli_help_jit(command: str, help_text: str) -> JITCompiledDomain:
                 description=desc[:200],
             )
         )
+    # Fallback / augmentation via `tool_census_v1.parse_flags` for diverse GNU/BSD help layouts
+    try:
+        from canonical.runtime.tool_census_v1 import parse_flags as _tc_parse_flags
+
+        for row in _tc_parse_flags(help_text):
+            raw_fl = row.get("flags") or ([row["flag"]] if row.get("flag") else [])
+            flags_t = tuple(str(x).strip() for x in raw_fl if str(x).strip().startswith("-"))
+            if not flags_t or any(f in sf for f in flags_t for sf in seen_flags):
+                continue
+            seen_flags.add(flags_t)
+            ph = str(row.get("placeholder") or row.get("metavar") or "").strip()
+            options.append(
+                CLIOptionProduction(
+                    command=command,
+                    flags=flags_t,
+                    takes_value=bool(ph),
+                    metavar=ph,
+                    description=str(row.get("description") or "")[:200],
+                )
+            )
+    except Exception:
+        pass
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     return JITCompiledDomain(
         domain_name=f"cli:{command}",
@@ -439,7 +463,7 @@ def jit_compile_and_solve_math_prose(prose: str) -> Dict[str, object]:
 
     t0 = time.perf_counter()
     res = solve_math_prose_v2(prose)
-    if isinstance(res, dict):
+    if isinstance(res, dict) and "solved" in res:
         out = dict(res)
     else:
         out = {"solved": res is not None, "answer": res}
@@ -784,23 +808,27 @@ def jit_compile_and_compress_repo(
     max_functions: int = 40,
     rounds: int = 3,
 ) -> Dict[str, object]:
-    """One-shot JIT Repo Compilation + C99 Raw-AST E-Stitch Depth-Collapse."""
+    """One-shot JIT Repo Compilation + babble equational normalization + N-ary & MDL-gated E-Stitch."""
+    from canonical.runtime.nary_estitch_v1 import compress_ast_nodes as _nary_compress
     from canonical.runtime.unified_zero_weight_core_v1 import (
+        babble_canonicalize_ast,
         estitch_compress_hierarchical,
         python_ast_to_term,
     )
 
     dom = compile_repo_jit(Path(repo_dir), max_files=max_files)
+    fn_nodes: List[ast.AST] = []
     terms = []
     for py in sorted(Path(repo_dir).rglob("*.py"))[:max_files]:
         if "__pycache__" in py.parts:
             continue
         try:
-            tree = ast.parse(py.read_text(encoding="utf-8", errors="replace"))
+            tree = babble_canonicalize_ast(ast.parse(py.read_text(encoding="utf-8", errors="replace")))
         except SyntaxError:
             continue
         for node in tree.body:
             if isinstance(node, ast.FunctionDef):
+                fn_nodes.append(node)
                 terms.append(python_ast_to_term(node))
                 if len(terms) >= max_functions:
                     break
@@ -808,10 +836,18 @@ def jit_compile_and_compress_repo(
             break
 
     comp = (
-        estitch_compress_hierarchical(terms, rounds=rounds, max_macros_per_round=12, min_pattern_nodes=4, min_occurrences=2)
+        estitch_compress_hierarchical(
+            terms,
+            rounds=rounds,
+            max_macros_per_round=12,
+            min_pattern_nodes=4,
+            min_occurrences=2,
+            mdl_gated=True,
+        )
         if terms
         else {"raw_ast_depth_collapse_k": 1.0, "mdl_compression_ratio": 1.0, "total_macros": 0, "roundtrip_verified": True}
     )
+    nary_rep = _nary_compress(fn_nodes, max_macros=16, min_pattern_nodes=3) if fn_nodes else None
     return {
         "domain_name": dom.domain_name,
         "compile_ms": round(dom.compile_ms, 2),
@@ -819,8 +855,11 @@ def jit_compile_and_compress_repo(
         "symbols_compiled": len(dom.symbols),
         "functions_compressed": len(terms),
         "raw_ast_depth_collapse_k": comp.get("raw_ast_depth_collapse_k", 1.0),
+        "node_compression_ratio": comp.get("node_compression_ratio", 1.0),
         "mdl_compression_ratio": comp.get("mdl_compression_ratio", 1.0),
         "total_macros": comp.get("total_macros", 0),
+        "nary_macros": len(nary_rep.macros) if nary_rep is not None else 0,
+        "nary_node_ratio": nary_rep.node_compression_ratio if nary_rep is not None else 1.0,
         "roundtrip_verified": comp.get("roundtrip_verified", False),
         "c99_accelerated": dom.c99_accelerated,
         "weights": 0,

@@ -285,11 +285,13 @@ class TomographyAndJITCompiler:
         rules: Iterable[Mapping[str, Any]],
     ) -> "RelationMicroSimulator":
         memory = DependencyMemory()
-        materialized_facts = list(facts)
+        materialized_facts = [_as_triple(raw, f"FACT_{index}") for index, raw in enumerate(facts)]
         if len(materialized_facts) > MAX_RELATIONS:
             raise KernelInputError("RELATION_LIMIT_EXCEEDED")
-        for index, raw in enumerate(materialized_facts):
-            memory.assert_premise(*_as_triple(raw, f"FACT_{index}"))
+        for triple in materialized_facts:
+            memory.assert_premise(*triple)
+
+        parsed_rules: list[tuple[str, Triple, list[Triple]]] = []
         for index, raw_rule in enumerate(rules):
             if not isinstance(raw_rule, Mapping):
                 raise KernelInputError(f"RULE_{index}_MUST_BE_MAPPING")
@@ -299,7 +301,63 @@ class TomographyAndJITCompiler:
             if not isinstance(raw_body, (list, tuple)) or not raw_body:
                 raise KernelInputError(f"RULE_{index}_BODY_MUST_BE_NONEMPTY_LIST")
             body = [_as_triple(atom, f"RULE_{index}_BODY") for atom in raw_body]
-            memory.add_rule(rule_id, head, body)
+            parsed_rules.append((rule_id, head, body))
+
+        def _is_var(term: str) -> bool:
+            return len(term) >= 2 and term.startswith("?")
+
+        def _unify(pattern: Triple, fact: Triple, env: dict[str, str]) -> dict[str, str] | None:
+            nxt = dict(env)
+            for p_term, f_term in zip(pattern, fact):
+                if _is_var(p_term):
+                    bound = nxt.get(p_term)
+                    if bound is not None and bound != f_term:
+                        return None
+                    nxt[p_term] = f_term
+                elif p_term != f_term:
+                    return None
+            return nxt
+
+        def _ground_atom(atom: Triple, env: Mapping[str, str]) -> Triple:
+            return tuple(env.get(t, t) if _is_var(t) else t for t in atom)  # type: ignore[return-value]
+
+        known_facts: list[Triple] = list(dict.fromkeys(materialized_facts))
+        seen_facts: set[Triple] = set(known_facts)
+        instantiated_ids: set[str] = set()
+        for _round in range(8):
+            added_any = False
+            for rule_id, head, body in parsed_rules:
+                if not any(_is_var(t) for atom in (head, *body) for t in atom):
+                    if rule_id not in instantiated_ids:
+                        memory.add_rule(rule_id, head, body)
+                        instantiated_ids.add(rule_id)
+                    continue
+                envs: list[dict[str, str]] = [{}]
+                for pat in body:
+                    next_envs: list[dict[str, str]] = []
+                    for env in envs:
+                        for fact in known_facts:
+                            unified = _unify(pat, fact, env)
+                            if unified is not None:
+                                next_envs.append(unified)
+                    envs = next_envs
+                    if not envs:
+                        break
+                for idx, env in enumerate(envs):
+                    g_head = _ground_atom(head, env)
+                    g_body = [_ground_atom(pat, env) for pat in body]
+                    if any(_is_var(t) for t in g_head):
+                        continue
+                    g_id = f"{rule_id}__{_sha_text(repr((g_head, g_body)))[:12]}_{idx}"
+                    if g_id not in instantiated_ids:
+                        memory.add_rule(g_id, g_head, g_body)
+                        instantiated_ids.add(g_id)
+                    if g_head not in seen_facts:
+                        seen_facts.add(g_head)
+                        known_facts.append(g_head)
+                        added_any = True
+            if not added_any:
+                break
         return RelationMicroSimulator(memory)
 
 
@@ -617,6 +675,12 @@ class UnifiedInstantKernel:
             raise KernelInputError("GRID_TRAIN_AND_TEST_MUST_BE_LISTS")
         result = self.grid_solver.solve_task(train, test)
         return {"schema": SCHEMA, "operation": "GRID_ESTITCH", "result": result, "model_calls": 0}
+
+    def solve_with_unified_router(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Delegate general tasks directly through the single canonical UnifiedCapabilityRouter."""
+        from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import UnifiedCapabilityRouter
+
+        return UnifiedCapabilityRouter().solve(dict(payload))
 
     def dispatch(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         action = str(payload.get("action") or "self_check")

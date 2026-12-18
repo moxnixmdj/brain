@@ -80,7 +80,7 @@ def _ast_unleaf(t: Term) -> Any:
 _AST_LEAF_HEADS = frozenset({"None", "Bool", "Int", "Float", "Str", "Bytes", "Complex", "Ellipsis", "Obj"})
 
 
-def python_ast_to_nary_term(node: ast.AST) -> Term:
+def python_ast_to_nary_term(node: ast.AST, *, cons_seq: bool = False) -> Term:
     """Bijectively encode any `ast.AST` into an n-ary positional term.
 
     Nullary AST singleton children (`Load()`, `Add()`, `Eq()`, ...) and empty-list fields
@@ -88,6 +88,8 @@ def python_ast_to_nary_term(node: ast.AST) -> Term:
     folding them into the head as explicit `"field:Tag"` / `"field:[]"` entries deletes ~40%
     of codec nodes and prevents nullary tags from masquerading as repeated-variable holes.
     Every field name is explicit in the head, so decoding is exact for any AST class.
+    When `cons_seq=True`, non-empty lists use a right-nested `("Cons", head, tail)` / `("Nil",)`
+    spine so E-Stitch anti-unifies multi-statement AST blocks across functions of any length.
     """
     if isinstance(node, ast.Name):
         # Variable reference is ONE 0-child leaf with tuple head ('Name', 'Load'|'Store'|'Del', id).
@@ -107,10 +109,16 @@ def python_ast_to_nary_term(node: ast.AST) -> Term:
             if not val._fields:
                 folded.append(f"{fname}:{type(val).__name__}")
             else:
-                children.append(python_ast_to_nary_term(val))
+                children.append(python_ast_to_nary_term(val, cons_seq=cons_seq))
         elif isinstance(val, list):
             if not val:
                 folded.append(f"{fname}:[]")
+            elif cons_seq:
+                spine: Term = ("Nil",)
+                for x in reversed(val):
+                    elem = python_ast_to_nary_term(x, cons_seq=True) if isinstance(x, ast.AST) else ast_leaf(x)
+                    spine = ("Cons", elem, spine)
+                children.append(spine)
             else:
                 children.append(
                     ("Seq", *(python_ast_to_nary_term(x) if isinstance(x, ast.AST) else ast_leaf(x) for x in val))
@@ -141,6 +149,17 @@ def python_ast_from_nary_term(t: Term) -> Any:
             return _ast_unleaf(t)
         if h == "Seq":
             return [python_ast_from_nary_term(c) for c in t[1:]]
+        if h == "Nil":
+            return []
+        if h == "Cons" and len(t) == 3:
+            out_list = [python_ast_from_nary_term(t[1])]
+            cur = t[2]
+            while isinstance(cur, tuple) and cur and cur[0] == "Cons" and len(cur) == 3:
+                out_list.append(python_ast_from_nary_term(cur[1]))
+                cur = cur[2]
+            if not (isinstance(cur, tuple) and cur and cur[0] == "Nil"):
+                raise ValueError(f"malformed Cons spine tail: {cur!r}")
+            return out_list
         if h == "$var":
             return ast.Name(id=f"__hole_{t[1]}", ctx=ast.Load())
         cls = getattr(ast, h, None)
@@ -311,7 +330,7 @@ class NaryDag:
         self._memo_term[t] = nid
         return nid
 
-    def intern_ast_all(self, ast_nodes: Sequence[ast.AST]) -> List[int]:
+    def intern_ast_all(self, ast_nodes: Sequence[ast.AST], *, cons_seq: bool = False) -> List[int]:
         """Direct post-order `ast.AST -> integer enode` with integer shape keys + C attrgetters."""
         import operator
 
@@ -375,6 +394,40 @@ class NaryDag:
         id_get = id_map.get
         roots: List[int] = []
         seq_hid = head_id(("ctor", "Seq"))
+        cons_hid = head_id(("ctor", "Cons"))
+        nil_nid = -1
+        if cons_seq:
+            en_nil = (head_id(("ctor", "Nil")),)
+            nil_nid = interned.get(en_nil, -1)
+            if nil_nid < 0:
+                nil_nid = len(nodes)
+                interned[en_nil] = nil_nid
+                nodes.append(en_nil)
+                parents.append([])
+                self.node_keys.append((en_nil[0], 0))
+                sizes.append(1)
+                depths.append(1)
+
+        def _intern_enode_fast(en_t: Tuple[int, ...]) -> int:
+            hit = interned.get(en_t)
+            if hit is not None:
+                return hit
+            nid_new = len(nodes)
+            interned[en_t] = nid_new
+            nodes.append(en_t)
+            parents.append([])
+            self.node_keys.append((en_t[0], len(en_t) - 1))
+            sz_l = 1
+            dp_l = 1
+            for c_l in en_t[1:]:
+                sz_l += sizes[c_l]
+                dc_l = depths[c_l] + 1
+                if dc_l > dp_l:
+                    dp_l = dc_l
+                parents[c_l].append(nid_new)
+            sizes.append(sz_l)
+            depths.append(dp_l)
+            return nid_new
 
         for root in ast_nodes:
             if type(root) is ast.Name or type(root) is ast.Constant:
@@ -389,6 +442,13 @@ class NaryDag:
                     if prev is not None and prev >= 0:
                         continue
                     if type(obj) is list:
+                        if cons_seq:
+                            cur_nid = nil_nid
+                            for x in reversed(obj):
+                                elem_nid = id_get(id(x)) if isinstance(x, ast.AST) else leaf_nid(ast_leaf(x))
+                                cur_nid = _intern_enode_fast((cons_hid, elem_nid, cur_nid))
+                            id_map[oid] = cur_nid
+                            continue
                         en = (seq_hid, *(
                             id_get(id(x)) if isinstance(x, ast.AST) else leaf_nid(ast_leaf(x))
                             for x in obj
@@ -732,11 +792,12 @@ def compress_ast_nodes(
     verify_lossless: bool = True,
     materialize_terms: bool = True,
     enable_phase_b: bool = True,
+    block_spine: bool = False,
 ) -> NaryCompressionResult:
     """Compress Python AST nodes directly (no intermediate nested term allocation)."""
     t0 = time.perf_counter()
     dag = NaryDag()
-    orig_roots = dag.intern_ast_all(ast_nodes)
+    orig_roots = dag.intern_ast_all(ast_nodes, cons_seq=bool(block_spine))
     return _compress_dag(
         dag, orig_roots, t0, max_macros=max_macros, min_pattern_nodes=min_pattern_nodes,
         min_occurrences=min_occurrences, min_spm=min_spm,
@@ -780,7 +841,7 @@ def _compress_dag(
     scalar_heads = _AST_LEAF_HEADS - {"None"}
 
     def _col_gain(col: Sequence[int], weights: Sequence[int], depth: int = 2) -> int:
-        if depth == 2 and len(col) > 256:
+        if depth == 2 and len(col) > 128:
             depth = 1
         """Admissible max weighted gain from refining one hole column.
 

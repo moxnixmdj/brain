@@ -4,7 +4,66 @@ from collections import defaultdict, deque
 from pathlib import Path
 from statistics import median
 from typing import Any
-from PIL import Image
+
+try:
+    from PIL import Image  # type: ignore[import-not-found]
+except Exception:
+    Image = None  # type: ignore[assignment]
+
+
+class _PureRGBImage:
+    """Zero-dependency pure-Python RGB raster fallback when PIL is absent (supports PPM P6 & raw RGB buffers)."""
+
+    def __init__(self, width: int, height: int, pixels: bytes | bytearray) -> None:
+        self.width = int(width)
+        self.height = int(height)
+        self.size = (self.width, self.height)
+        self._pixels = bytes(pixels)
+
+    def convert(self, mode: str) -> "_PureRGBImage":
+        return self
+
+    def getpixel(self, xy: tuple[int, int]) -> tuple[int, int, int]:
+        x, y = int(xy[0]), int(xy[1])
+        idx = (y * self.width + x) * 3
+        if idx < 0 or idx + 2 >= len(self._pixels):
+            return (255, 255, 255)
+        return (self._pixels[idx], self._pixels[idx + 1], self._pixels[idx + 2])
+
+    def __enter__(self) -> "_PureRGBImage":
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        return None
+
+
+def _open_rgb_image(src: Path) -> Any:
+    if Image is not None:
+        return Image.open(src)
+    raw = src.read_bytes()
+    if raw.startswith(b"P6"):
+        # Parse binary PPM P6 header cleanly
+        pos = 2
+        tokens: list[bytes] = []
+        n = len(raw)
+        while len(tokens) < 3 and pos < n:
+            while pos < n and raw[pos] in b" \t\r\n":
+                pos += 1
+            if pos < n and raw[pos] == ord("#"):
+                while pos < n and raw[pos] != ord("\n"):
+                    pos += 1
+                continue
+            start = pos
+            while pos < n and raw[pos] not in b" \t\r\n#":
+                pos += 1
+            if start < pos:
+                tokens.append(raw[start:pos])
+        if len(tokens) == 3:
+            w, h, _maxv = int(tokens[0]), int(tokens[1]), int(tokens[2])
+            if pos < n and raw[pos] in b" \t\r\n":
+                pos += 1
+            return _PureRGBImage(w, h, raw[pos : pos + w * h * 3])
+    raise ChartSceneGraphError("PIL_NOT_INSTALLED_FOR_COMPRESSED_RASTER")
 
 CAPABILITY_ID = "chart.raster.scene_graph.v1"
 SCHEMA = "PROJECT_BRAIN_CHART_RASTER_SCENE_GRAPH_V1"
@@ -141,7 +200,7 @@ def color_polylines(image: Image.Image, box, min_columns=8):
 def build_scene_graph(image_path, x_ticks=None, y_ticks=None):
     src=Path(image_path)
     if not src.is_file(): raise ChartSceneGraphError("IMAGE_NOT_FOUND")
-    with Image.open(src) as raw: im=raw.convert("RGB")
+    with _open_rgb_image(src) as raw: im=raw.convert("RGB")
     box=detect_plot_box(im)
     axes={}; errors={}
     if x_ticks:

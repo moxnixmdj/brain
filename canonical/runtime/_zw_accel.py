@@ -555,6 +555,10 @@ def alpha_normalize_ast_tokens(node: ast.AST) -> Tuple[List[str], Dict[str, str]
     return out, var_map
 
 
+_SRC_AST_INDEX_CACHE: Dict[str, Tuple[List[Tuple[str, ...]], List[Tuple[Tuple[str, ...], str, Dict[str, str]]]]] = {}
+_FN_AST_INDEX_CACHE: Dict[str, Tuple[Tuple[str, ...], List[Tuple[Tuple[str, ...], str, Dict[str, str]]]]] = {}
+
+
 class ASTInfiniGramPrior:
     """Zero-weight unbounded n-gram suffix-array prior (C99 accelerated).
 
@@ -588,26 +592,78 @@ class ASTInfiniGramPrior:
     def index_python_sources(self, sources: Sequence[str]) -> int:
         """Index Python source texts into alpha-normalized AST token streams + donor statements."""
         indexed_stmts = 0
+        vocab = self.vocab
+        inv_vocab = self.inv_vocab
+        tokens = self.tokens
+        donor_append = self.donor_statements.append
+
+        def _push_seq(seq: Sequence[str]) -> None:
+            for tok in seq:
+                tid = vocab.get(tok)
+                if tid is None:
+                    tid = len(inv_vocab)
+                    vocab[tok] = tid
+                    inv_vocab.append(tok)
+                tokens.append(tid)
+            tokens.append(0)
+
         for src in sources:
+            src_key = hashlib.blake2b(src.encode("utf-8", errors="replace"), digest_size=16).hexdigest()
+            cached_src = _SRC_AST_INDEX_CACHE.get(src_key)
+            if cached_src is not None:
+                for fn_toks in cached_src[0]:
+                    _push_seq(fn_toks)
+                for d_item in cached_src[1]:
+                    donor_append(d_item)
+                    indexed_stmts += 1
+                continue
             try:
                 tree = ast.parse(src)
             except SyntaxError:
                 continue
+            src_lines = src.splitlines()
+            src_seqs: List[Tuple[str, ...]] = []
+            src_donors: List[Tuple[Tuple[str, ...], str, Dict[str, str]]] = []
             for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    toks, _ = alpha_normalize_ast_tokens(node)
-                    self.add_token_sequence(toks)
-                    for stmt in node.body:
-                        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
-                            continue
-                        stoks, vmap = alpha_normalize_ast_tokens(stmt)
-                        if 4 <= len(stoks) <= 80:
-                            try:
-                                rendered = ast.unparse(stmt)
-                            except Exception:
+                    ln0 = getattr(node, "lineno", 0)
+                    ln1 = getattr(node, "end_lineno", 0) or ln0
+                    fn_slice = "\n".join(src_lines[ln0 - 1 : ln1]) if ln0 >= 1 else ""
+                    fn_key = (
+                        hashlib.blake2b(fn_slice.encode("utf-8", errors="replace"), digest_size=16).hexdigest()
+                        if fn_slice
+                        else ""
+                    )
+                    cached_fn = _FN_AST_INDEX_CACHE.get(fn_key) if fn_key else None
+                    if cached_fn is not None:
+                        fn_toks_t, fn_donors = cached_fn
+                    else:
+                        toks, _ = alpha_normalize_ast_tokens(node)
+                        fn_toks_t = tuple(toks)
+                        fn_donors = []
+                        for stmt in node.body:
+                            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
                                 continue
-                            self.donor_statements.append((tuple(stoks), rendered, vmap))
-                            indexed_stmts += 1
+                            stoks, vmap = alpha_normalize_ast_tokens(stmt)
+                            if 4 <= len(stoks) <= 80:
+                                try:
+                                    rendered = ast.unparse(stmt)
+                                except Exception:
+                                    continue
+                                fn_donors.append((tuple(stoks), rendered, vmap))
+                        if fn_key:
+                            if len(_FN_AST_INDEX_CACHE) >= 2048:
+                                _FN_AST_INDEX_CACHE.pop(next(iter(_FN_AST_INDEX_CACHE)))
+                            _FN_AST_INDEX_CACHE[fn_key] = (fn_toks_t, fn_donors)
+                    src_seqs.append(fn_toks_t)
+                    _push_seq(fn_toks_t)
+                    for d_item in fn_donors:
+                        src_donors.append(d_item)
+                        donor_append(d_item)
+                        indexed_stmts += 1
+            if len(_SRC_AST_INDEX_CACHE) >= 256:
+                _SRC_AST_INDEX_CACHE.pop(next(iter(_SRC_AST_INDEX_CACHE)))
+            _SRC_AST_INDEX_CACHE[src_key] = (src_seqs, src_donors)
         self.build()
         return indexed_stmts
 

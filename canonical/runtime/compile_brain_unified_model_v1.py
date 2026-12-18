@@ -2137,7 +2137,7 @@ def _promotion_block(root: Path) -> dict[str, Any]:
     }
 
 
-def compile_model(root: str | Path | None = None) -> dict[str, Any]:
+def compile_model(root: str | Path | None = None, *, kb_pack: str | Path | None = None) -> dict[str, Any]:
     """Compile the model in memory. The caller decides whether to persist it."""
     base = Path(root or ROOT).resolve()
     cache = _DBSPCompileCache(base)
@@ -2149,6 +2149,37 @@ def compile_model(root: str | Path | None = None) -> dict[str, Any]:
     engines = _engine_rows(base)
     skills = _skill_rows(base)
     knowledge = _knowledge_rows(base, cache=cache, snapshot=snapshot)
+    if kb_pack:
+        kp = Path(kb_pack)
+        if kp.is_file():
+            try:
+                raw_txt = kp.read_text(encoding="utf-8", errors="replace")
+                pack_rows: list[dict[str, Any]] = []
+                if kp.suffix == ".jsonl":
+                    for ln in raw_txt.splitlines():
+                        if ln.strip():
+                            obj = json.loads(ln)
+                            if isinstance(obj, dict):
+                                pack_rows.append(obj)
+                else:
+                    loaded_k = json.loads(raw_txt)
+                    if isinstance(loaded_k, list):
+                        pack_rows = [r for r in loaded_k if isinstance(r, dict)]
+                for idx_k, row_k in enumerate(pack_rows):
+                    title_k = str(row_k.get("title") or row_k.get("id") or f"kb_pack_{idx_k}")
+                    text_k = str(row_k.get("text") or row_k.get("content") or row_k.get("abstract") or "")
+                    if not text_k:
+                        continue
+                    knowledge.append({
+                        "id": f"kb_pack.{idx_k}.{title_k[:48]}",
+                        "path": f"kb_pack/{kp.name}#{idx_k}",
+                        "sha256": hashlib.sha256(text_k.encode("utf-8", errors="replace")).hexdigest(),
+                        "title": title_k,
+                        "summary": text_k[:240],
+                        "tokens": sorted({w.lower() for w in text_k.split() if len(w) >= 3})[:32],
+                    })
+            except Exception:
+                pass
 
     # Modules the model can address but not execute. Kept out of `capabilities`
     # on purpose: see _source_index_rows.
@@ -2952,15 +2983,16 @@ def _prune_stale_untracked_sidecar_caches(
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = list(sys.argv[1:] if argv is None else argv)
-    output = DEFAULT_OUTPUT
-    if args:
-        if len(args) != 2 or args[0] != "--output":
-            print("usage: compile_brain_unified_model_v1.py [--output PATH]", file=sys.stderr)
-            return 2
-        output = args[1]
-    model = compile_model()
-    target = write_model(model, output)
+    import argparse as _ap_cb
+    parser = _ap_cb.ArgumentParser(description="Compile BRAIN_UNIFIED_MODEL_V1.json")
+    parser.add_argument("--output", default=str(DEFAULT_OUTPUT))
+    parser.add_argument("--kb-pack", default=None, help="Optional JSON/JSONL external knowledge pack to mount")
+    parsed, unknown = parser.parse_known_args(argv)
+    if unknown:
+        print("usage: compile_brain_unified_model_v1.py [--output PATH] [--kb-pack PATH]", file=sys.stderr)
+        return 2
+    model = compile_model(kb_pack=parsed.kb_pack)
+    target = write_model(model, parsed.output)
     reloaded = json.loads(target.read_text(encoding="utf-8"))
     recomputed = artifact_digest(reloaded)
     if recomputed != model["digest"]["value"]:

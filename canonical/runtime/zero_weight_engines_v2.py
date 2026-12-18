@@ -1738,22 +1738,31 @@ def _find_behavioral_diff_probe(
         return None
     except Exception:
         return None
-def _batch_verify_unittest_fork(repo_root: pathlib.Path, file_path: pathlib.Path, test_command: Sequence[str], candidates: Sequence[Tuple[str, str]], *, vs_cap: int = 3, per_cand_timeout_s: float = 1.0) -> Optional[Tuple[List[int], int]]:
-    """Fast CoW `os.fork()` batch verifier inside one warm Python subprocess (~15-30x faster)."""
-    if os.name != "posix" or not hasattr(os, "fork") or not candidates:
-        return None
+def _parse_python_test_invocation(test_command: Sequence[str]) -> Optional[Tuple[str, List[str]]]:
     cmd = list(test_command)
     if not cmd or "python" not in pathlib.Path(cmd[0]).name.lower():
         return None
     args = cmd[1:]
     while args and args[0] in ("-B", "-u", "-O", "-OO", "-s", "-S", "-E", "-I"):
         args = args[1:]
-    if not (len(args) >= 2 and args[0] == "-m" and args[1] == "unittest"):
+    if len(args) >= 2 and args[0] == "-m" and args[1] == "unittest":
+        return "unittest", [a for a in args[2:] if not a.startswith("-")]
+    if len(args) >= 1 and args[0].endswith(".py") and not args[0].startswith("-"):
+        return "script", args
+    return None
+
+
+def _batch_verify_unittest_fork(repo_root: pathlib.Path, file_path: pathlib.Path, test_command: Sequence[str], candidates: Sequence[Tuple[str, str]], *, vs_cap: int = 3, per_cand_timeout_s: float = 1.0) -> Optional[Tuple[List[int], int]]:
+    """Fast CoW `os.fork()` batch verifier inside one warm Python subprocess (~15-30x faster)."""
+    if os.name != "posix" or not hasattr(os, "fork") or not candidates:
         return None
-    targs = [a for a in args[2:] if not a.startswith("-")]
+    parsed = _parse_python_test_invocation(test_command)
+    if parsed is None:
+        return None
+    mode, targs = parsed
     worker = (
-        "import io,json,os,pathlib,signal,sys,time,unittest\n"
-        "rt,fp,ta,vc,pt=pathlib.Path(sys.argv[1]).resolve(),pathlib.Path(sys.argv[2]).resolve(),json.loads(sys.argv[3]),int(sys.argv[4]),float(sys.argv[5])\n"
+        "import io,json,os,pathlib,runpy,signal,sys,unittest\n"
+        "rt,fp,md,ta,vc,pt=pathlib.Path(sys.argv[1]).resolve(),pathlib.Path(sys.argv[2]).resolve(),sys.argv[3],json.loads(sys.argv[4]),int(sys.argv[5]),float(sys.argv[6])\n"
         "cs=json.loads(sys.stdin.read()); orig=fp.read_text(encoding='utf-8'); sys.dont_write_bytecode=True; sys.path.insert(0,str(rt))\n"
         "ps,ts=[],0\n"
         "try:\n"
@@ -1761,20 +1770,19 @@ def _batch_verify_unittest_fork(repo_root: pathlib.Path, file_path: pathlib.Path
         "  ts+=1; fp.write_text(src,encoding='utf-8'); pid=os.fork()\n"
         "  if pid==0:\n"
         "   try:\n"
-        "    signal.alarm(max(1,int(pt+0.99))); ld=unittest.TestLoader()\n"
-        "    st=ld.discover(str(rt)) if (not ta or ta[0]=='discover') else unittest.TestSuite([ld.loadTestsFromName(t[:-3].replace('/','.').replace('\\\\','.') if t.endswith('.py') else t) for t in ta])\n"
-        "    r=unittest.TextTestRunner(stream=io.StringIO(),verbosity=0,failfast=True).run(st)\n"
-        "    os._exit(0 if (r.wasSuccessful() and r.testsRun>0) else 1)\n"
+        "    signal.alarm(max(1,int(pt+0.99)))\n"
+        "    if md=='unittest':\n"
+        "     ld=unittest.TestLoader()\n"
+        "     st=ld.discover(str(rt)) if (not ta or ta[0]=='discover') else unittest.TestSuite([ld.loadTestsFromName(t[:-3].replace('/','.').replace('\\\\','.') if t.endswith('.py') else t) for t in ta])\n"
+        "     r=unittest.TextTestRunner(stream=io.StringIO(),verbosity=0,failfast=True).run(st)\n"
+        "     os._exit(0 if (r.wasSuccessful() and r.testsRun>0) else 1)\n"
+        "    else:\n"
+        "     sys.argv=list(ta); sp=str((rt/ta[0]).resolve())\n"
+        "     sys.stdout=io.StringIO(); sys.stderr=io.StringIO()\n"
+        "     runpy.run_path(sp,run_name='__main__'); os._exit(0)\n"
+        "   except SystemExit as se: os._exit(0 if (se.code in (None,0)) else 1)\n"
         "   except BaseException: os._exit(2)\n"
-        "  dl,rc=time.monotonic()+pt,1\n"
-        "  while True:\n"
-        "   wp,st=os.waitpid(pid,os.WNOHANG)\n"
-        "   if wp==pid: rc=os.waitstatus_to_exitcode(st); break\n"
-        "   if time.monotonic()>=dl:\n"
-        "    try: os.kill(pid,signal.SIGKILL)\n"
-        "    except OSError: pass\n"
-        "    os.waitpid(pid,0); rc=124; break\n"
-        "   time.sleep(0.002)\n"
+        "  _,st=os.waitpid(pid,0); rc=os.waitstatus_to_exitcode(st)\n"
         "  if rc==0:\n"
         "   ps.append(i)\n"
         "   if len(ps)>=vc: break\n"
@@ -1783,7 +1791,7 @@ def _batch_verify_unittest_fork(repo_root: pathlib.Path, file_path: pathlib.Path
     )
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     try:
-        p = subprocess.run([sys.executable, "-B", "-c", worker, str(repo_root), str(file_path), json.dumps(targs), str(vs_cap), str(per_cand_timeout_s)], input=json.dumps([s for _, s in candidates]), cwd=str(repo_root), env=env, capture_output=True, text=True, timeout=max(4.0, len(candidates) * 0.25 + 2.0))
+        p = subprocess.run([sys.executable, "-B", "-c", worker, str(repo_root), str(file_path), mode, json.dumps(targs), str(vs_cap), str(per_cand_timeout_s)], input=json.dumps([s for _, s in candidates]), cwd=str(repo_root), env=env, capture_output=True, text=True, timeout=max(4.0, len(candidates) * 0.25 + 2.0))
         if p.returncode != 0 or not p.stdout.strip():
             return None
         d = json.loads(p.stdout.strip().splitlines()[-1])
@@ -1796,30 +1804,19 @@ def bi_batch_cow_eval_python(
     test_command: Sequence[str],
     candidates: Sequence[Tuple[str, str]],
     *,
-    batch_size: int = 16,
+    batch_size: int = 64,
+    vs_cap: int = 0,
     per_cand_timeout_s: float = 1.0,
 ) -> Optional[Tuple[List[int], int]]:
-    """Batched 16-candidates/fork CoW zygote verifier.
-
-    Amortizes `os.fork()` cost by evaluating up to `batch_size` candidates inside a
-    SINGLE forked CoW child (each candidate verified in-process against the pre-compiled
-    test suite, with a per-candidate alarm). Read-only Python bytecode pages are shared
-    copy-on-write across the batch. Strictly fewer forks than the per-candidate path
-    for batches >= 2, with identical pass/fail semantics.
-    """
+    """Batched CoW zygote verifier inside one warm Python subprocess per chunk."""
     if os.name != "posix" or not hasattr(os, "fork") or not candidates:
         return None
-    cmd = list(test_command)
-    if not cmd or "python" not in pathlib.Path(cmd[0]).name.lower():
+    parsed = _parse_python_test_invocation(test_command)
+    if parsed is None:
         return None
-    args = cmd[1:]
-    while args and args[0] in ("-B", "-u", "-O", "-OO", "-s", "-S", "-E", "-I"):
-        args = args[1:]
-    if not (len(args) >= 2 and args[0] == "-m" and args[1] == "unittest"):
-        return None
-    targs = [a for a in args[2:] if not a.startswith("-")]
+    mode, targs = parsed
     worker = (
-        "import io,json,os,pathlib,signal,sys,time,unittest\nrt,fp,ta,pt=pathlib.Path(sys.argv[1]).resolve(),pathlib.Path(sys.argv[2]).resolve(),json.loads(sys.argv[3]),float(sys.argv[4])\ncs=json.loads(sys.stdin.read()); orig=fp.read_text(encoding='utf-8'); sys.dont_write_bytecode=True; sys.path.insert(0,str(rt))\nps,ts=[],0\ntry:\n for i,src in enumerate(cs):\n  ts+=1; fp.write_text(src,encoding='utf-8'); pid=os.fork()\n  if pid==0:\n   try:\n    signal.alarm(max(1,int(pt+0.99))); ld=unittest.TestLoader()\n    st=ld.discover(str(rt)) if (not ta or ta[0]=='discover') else unittest.TestSuite([ld.loadTestsFromName(t[:-3].replace('/','.').replace('\\\\','.') if t.endswith('.py') else t) for t in ta])\n    r=unittest.TextTestRunner(stream=io.StringIO(),verbosity=0,failfast=True).run(st)\n    os._exit(0 if (r.wasSuccessful() and r.testsRun>0) else 1)\n   except BaseException: os._exit(2)\n  dl,rc=time.monotonic()+pt,1\n  while True:\n   wp,st=os.waitpid(pid,os.WNOHANG)\n   if wp==pid: rc=os.waitstatus_to_exitcode(st); break\n   if time.monotonic()>=dl:\n    try: os.kill(pid,signal.SIGKILL)\n    except OSError: pass\n    os.waitpid(pid,0); rc=124; break\n   time.sleep(0.002)\n  if rc==0: ps.append(i)\nfinally: fp.write_text(orig,encoding='utf-8')\nprint(json.dumps({'passing':ps,'tested':ts}))"
+        "import io,json,os,pathlib,runpy,signal,sys,unittest\nrt,fp,md,ta,vc,pt=pathlib.Path(sys.argv[1]).resolve(),pathlib.Path(sys.argv[2]).resolve(),sys.argv[3],json.loads(sys.argv[4]),int(sys.argv[5]),float(sys.argv[6])\ncs=json.loads(sys.stdin.read()); orig=fp.read_text(encoding='utf-8'); sys.dont_write_bytecode=True; sys.path.insert(0,str(rt))\nps,ts=[],0\ntry:\n for i,src in enumerate(cs):\n  ts+=1; fp.write_text(src,encoding='utf-8'); pid=os.fork()\n  if pid==0:\n   try:\n    signal.alarm(max(1,int(pt+0.99)))\n    if md=='unittest':\n     ld=unittest.TestLoader()\n     st=ld.discover(str(rt)) if (not ta or ta[0]=='discover') else unittest.TestSuite([ld.loadTestsFromName(t[:-3].replace('/','.').replace('\\\\','.') if t.endswith('.py') else t) for t in ta])\n     r=unittest.TextTestRunner(stream=io.StringIO(),verbosity=0,failfast=True).run(st)\n     os._exit(0 if (r.wasSuccessful() and r.testsRun>0) else 1)\n    else:\n     sys.argv=list(ta); sp=str((rt/ta[0]).resolve()); sys.stdout=io.StringIO(); sys.stderr=io.StringIO(); runpy.run_path(sp,run_name='__main__'); os._exit(0)\n   except SystemExit as se: os._exit(0 if (se.code in (None,0)) else 1)\n   except BaseException: os._exit(2)\n  _,st=os.waitpid(pid,0); rc=os.waitstatus_to_exitcode(st)\n  if rc==0:\n   ps.append(i)\n   if vc>0 and len(ps)>=vc: break\nfinally: fp.write_text(orig,encoding='utf-8')\nprint(json.dumps({'passing':ps,'tested':ts}))"
     )
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     passing: List[int] = []
@@ -1827,9 +1824,12 @@ def bi_batch_cow_eval_python(
     sources = [s for _, s in candidates]
     try:
         for off in range(0, len(sources), batch_size):
+            if vs_cap > 0 and len(passing) >= vs_cap:
+                break
+            rem = (vs_cap - len(passing)) if vs_cap > 0 else 0
             batch = sources[off:off + batch_size]
             p = subprocess.run(
-                [sys.executable, "-B", "-c", worker, str(repo_root), str(file_path), json.dumps(targs), str(per_cand_timeout_s)],
+                [sys.executable, "-B", "-c", worker, str(repo_root), str(file_path), mode, json.dumps(targs), str(rem), str(per_cand_timeout_s)],
                 input=json.dumps(batch), cwd=str(repo_root), env=env, capture_output=True, text=True,
                 timeout=max(4.0, len(batch) * 0.25 + 2.0),
             )
@@ -1943,7 +1943,7 @@ def repair_single_file_with_oracle(
             # batches; per-candidate fork path used for small batches (< 16).
             if len(batch) >= 16:
                 fast_res = bi_batch_cow_eval_python(
-                    b_root, file_path, b_cmd, batch, batch_size=16, per_cand_timeout_s=b_to
+                    b_root, file_path, b_cmd, batch, batch_size=64, vs_cap=rem_cap, per_cand_timeout_s=b_to
                 )
             if fast_res is None:
                 fast_res = _batch_verify_unittest_fork(
@@ -2006,12 +2006,14 @@ def repair_single_file_with_oracle(
                             t_src = tp.read_text(encoding="utf-8", errors="replace"); break
                 if t_src:
                     abd = abduce_and_falsify_repair(orig, fn_name, t_src, use_trace_abduction=True)
+                    abd_batch: List[Tuple[str, str]] = []
                     for item in (abd.get("proposals") or ())[:12]:
                         a_src = item.get("source") if isinstance(item, Mapping) else (item if isinstance(item, str) else "")
                         if a_src and a_src not in seen_cands:
                             seen_cands.add(a_src)
-                            _eval_batch([("trace_abduction_organ", a_src)])
-                            if passing: break
+                            abd_batch.append(("trace_abduction_organ", a_src))
+                    if abd_batch:
+                        _eval_batch(abd_batch)
             except Exception:
                 pass
     finally:
@@ -2098,7 +2100,9 @@ def repair_polyglot_file(
     try:
         for i, line in enumerate(lines):
             st = line.lstrip()
-            if not st or st.startswith(("//", "/*", "*", "#")):
+            if not st or st.startswith(("//", "/*", "*", "#")) or any(
+                tok in st for tok in ("assert(", "assert ", "assert_eq!", "expect(", "TEST(", "check(")
+            ):
                 continue
             for src_op, dst_op in flips:
                 if src_op not in line:
@@ -2385,6 +2389,40 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
         except Exception:
             extracted_repro_path = None
     py_files = sorted(p for p in root.rglob("*.py") if ".git" not in p.parts and "__pycache__" not in p.parts and (extracted_repro_path is None or p.resolve() != extracted_repro_path.resolve()))
+    auto_c_bin: Optional[pathlib.Path] = None
+    if effective_cmd is None:
+        t_scripts = [p for p in py_files if p.name.startswith("test_") or p.name.endswith("_test.py")]
+        if t_scripts:
+            import importlib.util as _iu
+            t0_txt = t_scripts[0].read_text(encoding="utf-8", errors="replace")
+            if _iu.find_spec("pytest") is not None and ("def test_" in t0_txt or "class Test" in t0_txt or "unittest" in t0_txt):
+                effective_cmd = [sys.executable, "-B", "-m", "pytest", "-q"]
+            elif "unittest" in t0_txt:
+                effective_cmd = [sys.executable, "-B", "-m", "unittest", "-v"] + [str(p.relative_to(root)) for p in t_scripts]
+            elif "def test_" in t0_txt and "if __name__" not in t0_txt:
+                rel_paths = [str(p.relative_to(root)) for p in t_scripts]
+                runner_code = (
+                    "import importlib.util, pathlib, sys\n"
+                    f"paths = {rel_paths!r}\n"
+                    "for rp in paths:\n"
+                    "    spec = importlib.util.spec_from_file_location('tmod', rp)\n"
+                    "    mod = importlib.util.module_from_spec(spec)\n"
+                    "    spec.loader.exec_module(mod)\n"
+                    "    for k, fn in list(vars(mod).items()):\n"
+                    "        if k.startswith('test_') and callable(fn):\n"
+                    "            fn()\n"
+                )
+                effective_cmd = [sys.executable, "-B", "-c", runner_code]
+            else:
+                effective_cmd = [sys.executable, "-B", str(t_scripts[0].relative_to(root))]
+        else:
+            c_files = sorted(p for p in root.rglob("*.c") if ".git" not in p.parts)
+            if c_files and shutil.which("gcc"):
+                tf_bin = tempfile.NamedTemporaryFile(prefix="zw_c_", delete=False)
+                tf_bin.close()
+                auto_c_bin = pathlib.Path(tf_bin.name)
+                c_rel = " ".join(f'"{p.relative_to(root)}"' for p in c_files)
+                effective_cmd = ["sh", "-c", f"gcc -O0 {c_rel} -lm -o '{auto_c_bin}' && '{auto_c_bin}'"]
     try:
         idiom_profile = None
         if use_habitation_profile and py_files and len(py_files) <= 40:
@@ -2393,6 +2431,8 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                 idiom_profile = mine_repo_idiom_profile(root)
             except Exception:
                 idiom_profile = None
+        if not isinstance(instruction, str):
+            instruction = " ".join(str(x) for x in instruction) if isinstance(instruction, (list, tuple)) else str(instruction or "")
         wanted_syms = [a or b for a, b in re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`|\bdef\s+([A-Za-z_][A-Za-z0-9_]*)", instruction) if (a or b)]
         if effective_cmd and py_files:
             baseline_timed_out, baseline_output = False, ""
@@ -2410,20 +2450,12 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                     return {**sr, "engine": "cross_file_symbol_resolver", "git_prior_used": git_prior is not None, "reproducer_extracted": extracted_repro_path is not None, "elapsed_ms": ms()}
             pcto = min(0.35, test_timeout_s) if baseline_timed_out else test_timeout_s
             _cdcl_failed_hashes: Set[str] = set()
-            _is_pytest_cmd = (
-                hasattr(os, "fork")
-                and len(effective_cmd) >= 3
-                and effective_cmd[1] == "-m"
-                and effective_cmd[2] == "pytest"
-            )
-            _pytest_mod = None
-            _pytest_args: List[str] = []
-            if _is_pytest_cmd:
-                try:
-                    import pytest as _pytest_mod  # pre-import once for CoW fork zygote
-                    _pytest_args = list(effective_cmd[3:])
-                except Exception:
-                    _pytest_mod = None
+            _cow_runner = None
+            try:
+                from canonical.runtime._zw_repograph_and_jit_kb_v1 import InstantJITKnowledgeEngine as _ZWRKB_RUN
+                _cow_runner = _ZWRKB_RUN.cow_fork_run_test_cmd
+            except Exception:
+                _cow_runner = None
             def _run_cmd(_fp: pathlib.Path) -> bool:
                 try:
                     _h = hashlib.sha256(_fp.read_bytes()).hexdigest()[:16]
@@ -2431,35 +2463,12 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                         return False
                 except Exception:
                     _h = ""
-                if _pytest_mod is not None:
-                    r_fd, w_fd = os.pipe()
-                    pid = os.fork()
-                    if pid == 0:
-                        try:
-                            import signal as _sig
-                            _sig.alarm(max(1, int(pcto) + 1))
-                            os.chdir(str(root))
-                            if str(root) not in sys.path:
-                                sys.path.insert(0, str(root))
-                            devnull = os.open(os.devnull, os.O_WRONLY)
-                            os.dup2(devnull, 1)
-                            os.dup2(devnull, 2)
-                            os.close(devnull)
-                            rc = int(_pytest_mod.main(_pytest_args))
-                            os.write(w_fd, b"1" if rc == 0 else b"0")
-                        except Exception:
-                            os.write(w_fd, b"0")
-                        finally:
-                            os._exit(0)
-                    else:
-                        os.close(w_fd)
-                        data = os.read(r_fd, 4)
-                        os.close(r_fd)
-                        os.waitpid(pid, 0)
-                        ok = data == b"1"
-                        if not ok and _h:
+                if _cow_runner is not None:
+                    _cow_ok = _cow_runner(root, effective_cmd, py_files, timeout_s=pcto)
+                    if _cow_ok is not None:
+                        if not _cow_ok and _h:
                             _cdcl_failed_hashes.add(_h)
-                        return ok
+                        return _cow_ok
                 try:
                     ok = subprocess.run(effective_cmd, cwd=str(root), env=npenv, capture_output=True, text=True, timeout=pcto).returncode == 0
                     if not ok and _h:
@@ -2537,7 +2546,7 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                                 if (_rel2, _n2.name) not in _seen_ft:
                                     _seen_ft.add((_rel2, _n2.name))
                                     _fast_targets.append((_pf2, _n2.name))
-            if _fast_targets and not baseline_timed_out:
+            if _fast_targets and not baseline_timed_out and not require_unique_vs:
                 _rel_swaps = {ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Lt: ast.LtE, ast.LtE: ast.Lt}
                 for _pf, _fn_name in _fast_targets[:8]:
                     if not _pf.exists() or _pf.name.startswith("test_"):
@@ -2605,6 +2614,19 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
                             if not apply_patch:
                                 _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
                     _pf.write_text(_orig, encoding="utf-8"); _purge_pyc_for(_pf)
+            if not baseline_timed_out and not require_unique_vs and len(py_files) <= 32:
+                try:
+                    from canonical.runtime._zw_repograph_and_jit_kb_v1 import InstantJITKnowledgeEngine as _ZWRKB
+                    _tb_map = {str(p.relative_to(root)): p.read_text(encoding="utf-8", errors="replace") for p in py_files}
+                    _tb_fast = _ZWRKB.trace_and_blame_guard_repair(_tb_map)
+                    if isinstance(_tb_fast, dict) and _tb_fast.get("repaired"):
+                        if apply_patch:
+                            for _rel, _new_txt in (_tb_fast.get("patched_files") or {}).items():
+                                (root / _rel).write_text(_new_txt, encoding="utf-8")
+                                _purge_pyc_for(root / _rel)
+                        return {**_tb_fast, "git_prior_used": git_prior is not None, "elapsed_ms": ms()}
+                except Exception:
+                    pass
             ochiai_rows = dynamic_ochiai_localize(root, effective_cmd, timeout_s=max(2.0, test_timeout_s * 2.0)) if (use_dynamic_ochiai and not baseline_timed_out) else []
             hot_by_key = {(r["rel_path"], r["fn_name"]): list(r.get("hot_lines") or ()) for r in ochiai_rows}
             target_queue: List[Tuple[pathlib.Path, str, List[int]]] = []
@@ -2657,14 +2679,19 @@ def unified_mega_organ_repair(repo_root: pathlib.Path, instruction: str, *, test
             for ext in ("*.js", "*.ts", "*.cpp", "*.c"):
                 for f in sorted(root.rglob(ext))[:10]:
                     if "node_modules" in f.parts or ".git" in f.parts: continue
+                    orig_poly = f.read_text(encoding="utf-8", errors="replace")
                     rp = repair_polyglot_file(f, effective_cmd, cwd=root)
+                    if not apply_patch or not rp.get("repaired"):
+                        f.write_text(orig_poly, encoding="utf-8")
                     if rp.get("repaired"):
-                        if apply_patch: f.write_text(rp["patched_source"], encoding="utf-8")
                         return {"repaired": True, "engine": "polyglot_repair", "operator": rp["operator"], "language": rp["language"], "patched_files": {str(f.relative_to(root)): rp["patched_source"]}, "elapsed_ms": ms()}
         return {"repaired": False, "engine": "unified_mega_organ_repair", "git_prior_used": git_prior is not None, "habitation_profiled": idiom_profile is not None, "elapsed_ms": ms()}
     finally:
         if extracted_repro_path is not None:
             try: extracted_repro_path.unlink(missing_ok=True)
+            except Exception: pass
+        if auto_c_bin is not None:
+            try: auto_c_bin.unlink(missing_ok=True)
             except Exception: pass
 # 5. Structured DevOps Diagnostics + SIGIL Typed AG-IR Workflow Compiler (Gap 3)
 _EXIT_CODE_HINTS: Dict[int, Tuple[str, str]] = {
@@ -4093,19 +4120,23 @@ def _verify_js_node_batch(node_bin: str, candidates: Sequence[Tuple[str, str]], 
         "  return v;\n"
         "}\n"
         "const passed = [], argSrc = data.fn ? extractCallArgs(data.asserts[0] || '', data.fn) : null;\n"
+        "const _runFast = (src, body, extra) => {\n"
+        "  const fn = new Function('assert','JSON','Math','Set','Map','Array','Object','Number','String','Boolean','_pt', '\"use strict\";\\n' + src + '\\n' + body);\n"
+        "  return fn(assert, JSON, Math, Set, Map, Array, Object, Number, String, Boolean, extra);\n"
+        "};\n"
         "for (let i = 0; i < data.cands.length; i++) {\n"
         "  const src = data.cands[i][1];\n"
-        "  const code = src + '\\n' + data.asserts.map(a => `assert.ok(${a});`).join('\\n');\n"
+        "  const body = data.asserts.map(a => `assert.ok(${a});`).join('\\n');\n"
         "  try {\n"
-        "    vm.runInNewContext(code, env(), { timeout: 150 });\n"
+        "    _runFast(src, body, null);\n"
         "    if (argSrc) {\n"
-        "      const chk = src + '\\nconst _args = [' + argSrc + '];\\n'\n"
+        "      const chk = 'const _args = [' + argSrc + '];\\n'\n"
         "        + 'if (typeof ' + data.fn + ' === \"function\" && ' + data.fn + '.length > 0 && _args.length !== ' + data.fn + '.length) throw new Error(\"arity\");\\n'\n"
         "        + (data.guard ? 'if (_args.length === 1 && _args[0] && typeof _args[0] === \"object\" && !Array.isArray(_args[0])) {\\n'\n"
         "        + '  const _inp = _args[0]; const _hasArr = Object.values(_inp).some(v => Array.isArray(v) && v.length > 0);\\n'\n"
         "        + '  if (_hasArr) { const _w = {}; for (const k of Object.keys(_inp)) _w[k] = Array.isArray(_inp[k]) ? [] : _inp[k];\\n'\n"
         "        + '    if (JSON.stringify(' + data.fn + '(_inp)) === JSON.stringify(' + data.fn + '(_w))) throw new Error(\"dead_val\"); }}\\n' : '');\n"
-        "      vm.runInNewContext(chk, env(), { timeout: 150 });\n"
+        "      _runFast(src, chk, null);\n"
         "    }\n"
         "    passed.push(i);\n"
         "    if (passed.length >= 6 || (!data.guard && !data.uniq)) break;\n"
@@ -4115,11 +4146,11 @@ def _verify_js_node_batch(node_bin: str, candidates: Sequence[Tuple[str, str]], 
         "  const sigs = new Set();\n"
         "  for (const idx of passed) {\n"
         "    const src = data.cands[idx][1];\n"
-        "    const pcode = src + '\\nconst _base = [' + argSrc + '];\\n'\n"
+        "    const pcode = 'const _base = [' + argSrc + '];\\n'\n"
         "      + 'const _outs = []; for (let k = 0; k < 3; k++) {\\n'\n"
         "      + '  try { const _pa = _base.map(a => typeof a === \"function\" ? a : _pt(a, k)); _outs.push(JSON.stringify(' + data.fn + '(..._pa))); }\\n'\n"
-        "      + '  catch (e) { _outs.push(\"ERR:\" + e.name); } } _outs.join(\"|\");';\n"
-        "    try { sigs.add(String(vm.runInNewContext(pcode, Object.assign(env(), { _pt: perturb }), { timeout: 150 }))); } catch (_) {}\n"
+        "      + '  catch (e) { _outs.push(\"ERR:\" + e.name); } } return _outs.join(\"|\");';\n"
+        "    try { sigs.add(String(_runFast(src, pcode, perturb))); } catch (_) {}\n"
         "  }\n"
         "  if (sigs.size > 1) { process.stdout.write(JSON.stringify({ ambiguous: true, vs_beh: sigs.size, passed })); process.exit(2); }\n"
         "}\n"
