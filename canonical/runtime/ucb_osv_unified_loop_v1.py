@@ -874,6 +874,16 @@ class UnifiedComputedBasisClosedLoop:
             "self_patch_firewall": ("canonical.swe_kernel.recursive_self_architect_v1", "SelfPatchFirewall"),
             "js_causal_cegis": ("canonical.swe_kernel.js_causal_cegis_repair_v1", "repair_js_repo_causal_cegis"),
             "dbsp_discourse_memory": ("canonical.runtime.zero_weight_engines_v2", "DBSPDiscourseMemory"),
+            "composer_router": ("canonical.runtime.composer_route_v1", "route"),
+            "federated_engine_runner": ("canonical.runtime.unified_hidden_capability_federation_v1", "run_federated_engine"),
+            "cross_disciplinary_resolver": ("canonical.runtime.unified_hidden_capability_federation_v1", "resolve_cross_disciplinary_concept"),
+            "goal_decomposer": ("canonical.runtime.goal_compiler", "decompose_goal"),
+            "causal_swe_worktree": ("canonical.swe_kernel.causal_swe_repair_v1", "repair_worktree"),
+            "polyglot_cpp_ci": ("canonical.swe_kernel.polyglot_build_ci_engine_v1", "cpp_transform_and_verify"),
+            "polyglot_go_ci": ("canonical.swe_kernel.polyglot_build_ci_engine_v1", "go_repair_and_verify"),
+            "polyglot_ts_ci": ("canonical.swe_kernel.polyglot_build_ci_engine_v1", "ts_repair_and_verify"),
+            "canonical_swe_spine": ("canonical.swe_kernel.canonical_swe_spine_v1", "multi_file_causal_localize_and_repair"),
+            "computer_env_grounder": ("canonical.runtime.computer_env_v1", "ground_dom_or_browser_surface"),
         }
         import importlib
 
@@ -1922,14 +1932,22 @@ class UnifiedComputedBasisClosedLoop:
                 "weights": 0,
             }
 
-        # Rank candidates using Wave48FrontierLeapfrogUnifier utility prior + heuristic score
+        # Rank candidates using Wave48FrontierLeapfrogUnifier + R2E-Gym execution-free parsimony prior
         try:
             from canonical.runtime.wave48_frontier_leapfrog_unifier_v1 import Wave48FrontierLeapfrogUnifier
 
             if getattr(self, "_wave48", None) is None:
                 self._wave48 = Wave48FrontierLeapfrogUnifier()
             _w48_ranks = dict(self._wave48.rank_candidates([desc for _, desc, _ in cands]))
-            cands.sort(key=lambda x: (x[2] + 0.1 * float(_w48_ranks.get(x[1], 0.0))), reverse=True)
+            _n_orig_l = len(source.splitlines())
+            cands.sort(
+                key=lambda x: (
+                    x[2]
+                    + 0.1 * float(_w48_ranks.get(x[1], 0.0))
+                    + 0.05 / (1.0 + abs(len(x[0].splitlines()) - _n_orig_l))
+                ),
+                reverse=True,
+            )
         except Exception:
             pass
 
@@ -2443,6 +2461,23 @@ class UnifiedComputedBasisClosedLoop:
                     from canonical.swe_kernel.js_causal_cegis_repair_v1 import repair_js_repo_causal_cegis
 
                     return {**dict(repair_js_repo_causal_cegis(str(payload["repo_dir"]), str(payload.get("test_cmd") or "node test.js"))), "weights": 0}
+                except Exception:
+                    pass
+            if _lang_sw in ("cpp", "c++", "go", "ts", "typescript", "rust") and payload.get("repo_dir"):
+                try:
+                    import pathlib as _pl_pg
+                    from canonical.swe_kernel import polyglot_build_ci_engine_v1 as _pg_ci
+
+                    _pg_goal = str(payload.get("issue") or payload.get("goal") or payload.get("problem_statement") or "repair")
+                    _pg_fn = {
+                        "cpp": _pg_ci.cpp_transform_and_verify,
+                        "c++": _pg_ci.cpp_transform_and_verify,
+                        "go": _pg_ci.go_repair_and_verify,
+                        "ts": _pg_ci.ts_repair_and_verify,
+                        "typescript": _pg_ci.ts_repair_and_verify,
+                        "rust": _pg_ci.rust_repair_and_verify,
+                    }[_lang_sw]
+                    return {**dict(_pg_fn(_pl_pg.Path(str(payload["repo_dir"])), _pg_goal)), "weights": 0}
                 except Exception:
                     pass
             test_cmd_s = str(payload.get("test_cmd") or "").strip()
@@ -2965,6 +3000,17 @@ class UnifiedComputedBasisClosedLoop:
                                 sections = list(_m_hits)
                         except Exception:
                             pass
+                    if not sections and payload.get("mmap_packed"):
+                        try:
+                            _mkb_p = getattr(self, "_mmap_kb", None)
+                            if _mkb_p is None:
+                                self.build_packed_open_science_mmap()
+                                _mkb_p = self._mmap_kb
+                            _mp_hits = _mkb_p.query(raw_q, top_k=int(payload.get("top_k", 4)))
+                            if _mp_hits:
+                                sections = list(_mp_hits)
+                        except Exception:
+                            pass
                     if not sections and payload.get("documents"):
                         try:
                             from canonical.runtime.zero_weight_engines_v2 import BinaryHDCIndex
@@ -3159,6 +3205,50 @@ class UnifiedComputedBasisClosedLoop:
             "pairs_distilled": mined,
             "wake_sleep": ws_report,
             "cdcl_nogoods": len(getattr(self, "_cdcl_nogoods", ()) or ()),
+            "weights": 0,
+        }
+
+    def build_packed_open_science_mmap(
+        self,
+        *,
+        docs: Optional[Mapping[str, str]] = None,
+        name: str = "open_science",
+    ) -> Dict[str, Any]:
+        """Pack BRAIN_UNIFIED_MODEL_V1 knowledge docs + optional supplied docs into MmapDiskKnowledgeStore + BinaryHDCIndex."""
+        import json as _json_mm
+        import pathlib as _pl_mm
+        from canonical.runtime.zero_weight_engines_v2 import BinaryHDCIndex, MmapDiskKnowledgeStore
+
+        merged: Dict[str, str] = {}
+        um_path = _pl_mm.Path("canonical/unified_model/BRAIN_UNIFIED_MODEL_V1.json")
+        if um_path.is_file():
+            try:
+                raw_um = _json_mm.loads(um_path.read_text(encoding="utf-8"))
+                for idx_k, kd in enumerate(raw_um.get("knowledge") or ()):
+                    if isinstance(kd, Mapping):
+                        k_id = str(kd.get("id") or kd.get("topic") or f"kb_{idx_k}")
+                        k_txt = str(kd.get("content") or kd.get("summary") or kd.get("text") or kd.get("title") or "")
+                        if k_txt.strip():
+                            merged[k_id] = k_txt
+            except Exception:
+                pass
+        if docs:
+            for dk, dv in docs.items():
+                if str(dv).strip():
+                    merged[str(dk)] = str(dv)
+        mkb = getattr(self, "_mmap_kb", None)
+        if mkb is None:
+            mkb = MmapDiskKnowledgeStore()
+            self._mmap_kb = mkb
+        packed_n = mkb.build_from_documents(merged, name=name)
+        hdc = BinaryHDCIndex()
+        for dk, dv in list(merged.items())[:2048]:
+            hdc.add(dk, dv)
+        self._hdc_kb = hdc
+        return {
+            "docs_merged": len(merged),
+            "mmap_docs_indexed": packed_n,
+            "hdc_docs_indexed": min(len(merged), 2048),
             "weights": 0,
         }
 

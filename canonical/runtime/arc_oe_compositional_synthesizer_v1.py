@@ -2242,6 +2242,71 @@ def _induce_arcgraph_object_rank_ops(train_pairs: Sequence[Tuple[Grid, Grid]]) -
     return None
 
 
+def _induce_arcgraph_vsa_object_recolor_map(train_pairs: Sequence[Tuple[Grid, Grid]]) -> Optional[Tuple[str, GridOp]]:
+    """Two-stage ARC-VSA object-relational synthesis: invariant object-shape matching & conditional recolor."""
+    if not train_pairs:
+        return None
+    pairs = [
+        (tuple(tuple(int(v) for v in r) for r in x), tuple(tuple(int(v) for v in r) for r in y))
+        for x, y in train_pairs
+    ]
+    if any(_dims(x) != _dims(y) for x, y in pairs):
+        return None
+
+    # Predicate-conditioned object recoloring: touches_border vs interior
+    border_cols: set[int] = set()
+    interior_cols: set[int] = set()
+    for x, y in pairs:
+        bg = _bg_color(x)
+        h, w = _dims(x)
+        for obj in _extract_components(x, bg=bg, diag=False, same_color=True):
+            r0, c0, r1, c1 = obj["bbox"]
+            touches = r0 == 0 or c0 == 0 or r1 == h - 1 or c1 == w - 1
+            out_cols = {int(y[rr][cc]) for rr, cc, _ in obj["cells"]}
+            if len(out_cols) != 1:
+                border_cols.add(-1)
+                break
+            oc = next(iter(out_cols))
+            (border_cols if touches else interior_cols).add(oc)
+    if -1 not in border_cols and len(border_cols) == 1 and len(interior_cols) == 1 and border_cols != interior_cols:
+        bc, ic = next(iter(border_cols)), next(iter(interior_cols))
+
+        def _apply_bi(g: Grid, _bc: int = bc, _ic: int = ic) -> Grid:
+            bg = _bg_color(g)
+            h, w = _dims(g)
+            out = [list(r) for r in g]
+            for obj in _extract_components(g, bg=bg, diag=False, same_color=True):
+                r0, c0, r1, c1 = obj["bbox"]
+                touches = r0 == 0 or c0 == 0 or r1 == h - 1 or c1 == w - 1
+                col = _bc if touches else _ic
+                for rr, cc, _ in obj["cells"]:
+                    out[rr][cc] = col
+            return tuple(tuple(r) for r in out)
+
+        if all(_apply_bi(x) == y for x, y in pairs):
+            return f"arcgraph_vsa_border_interior:{bc}:{ic}", _apply_bi
+
+    # Deterministic input-color -> output-color global map (excluding bg)
+    cmap: Dict[int, int] = {}
+    for x, y in pairs:
+        bg = _bg_color(x)
+        h, w = _dims(x)
+        for r in range(h):
+            for c in range(w):
+                xv, yv = int(x[r][c]), int(y[r][c])
+                if xv != bg:
+                    if xv in cmap and cmap[xv] != yv:
+                        return None
+                    cmap[xv] = yv
+    if cmap and any(k != v for k, v in cmap.items()):
+        def _apply_cmap(g: Grid, _cm: Dict[int, int] = dict(cmap)) -> Grid:
+            return tuple(tuple(_cm.get(int(v), int(v)) for v in r) for r in g)
+
+        if all(_apply_cmap(x) == y for x, y in pairs):
+            return "arcgraph_vsa_color_map", _apply_cmap
+    return None
+
+
 def synthesize_arc_oe_program(
     train_pairs: Sequence[Tuple[Sequence[Sequence[int]], Sequence[Sequence[int]]]],
     *,
@@ -2268,6 +2333,7 @@ def synthesize_arc_oe_program(
         _induce_arcgraph_raycast_or_spawn,
         _induce_arcgraph_inverse_diff_vsa,
         _induce_arcgraph_object_rank_ops,
+        _induce_arcgraph_vsa_object_recolor_map,
         _induce_cell_tree_rule,
     ):
         if time.perf_counter() > deadline:

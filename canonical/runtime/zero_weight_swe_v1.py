@@ -2205,6 +2205,18 @@ class GetafixASTMiner:
                                 for j in t_sorted:
                                     nls_sp[j - 1] = re.sub(rf"\b{re.escape(_old_p)}\b", _new_p, nls_sp[j - 1])
                                 _try_emit("".join(nls_sp), f"multihunk_sig_param:{_old_p}->{_new_p}", 2.30)
+            # Coordinated `if X:` -> `if X is not None:` across >=2 target lines
+            if sum(1 for i in t_sorted if re.match(r"^\s*(?:el)?if\s+[A-Za-z_][A-Za-z0-9_.]*\s*:\s*$", lines[i - 1])) >= 2:
+                nls_nn = list(lines)
+                for i in t_sorted:
+                    nls_nn[i - 1] = re.sub(r"^(\s*(?:el)?if\s+)([A-Za-z_][A-Za-z0-9_.]*)(\s*:\s*)$", r"\1\2 is not None\3", nls_nn[i - 1])
+                _try_emit("".join(nls_nn), "multihunk_guard_not_none", 2.30)
+            # Coordinated `return None` -> `raise ValueError(...)` across >=2 target lines
+            if sum(1 for i in t_sorted if re.match(r"^\s*return\s+None\s*$", lines[i - 1])) >= 2:
+                nls_rr = list(lines)
+                for i in t_sorted:
+                    nls_rr[i - 1] = re.sub(r"^(\s*)return\s+None\s*$", r'\1raise ValueError("invalid value")\n', nls_rr[i - 1])
+                _try_emit("".join(nls_rr), "multihunk_return_to_raise", 2.25)
             for old_o, new_o, cnt in op_pairs[:16]:
                 if sum(1 for i in t_sorted if f" {old_o} " in lines[i - 1]) >= 2:
                     nls = list(lines)

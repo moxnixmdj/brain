@@ -836,6 +836,51 @@ def test_139_organs_cdcl_dream_object_rank_and_local_stratum() -> None:
     assert g_res["actions"][0]["x_norm_1000"] == 500 and g_res["actions"][0]["y_norm_1000"] == 500
 
 
+def test_149_organs_polyglot_r2e_rerank_vsa_recolor_and_mmap_pack() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 149
+    for k in (
+        "composer_router", "federated_engine_runner", "cross_disciplinary_resolver",
+        "goal_decomposer", "causal_swe_worktree", "polyglot_cpp_ci", "polyglot_go_ci",
+        "polyglot_ts_ci", "canonical_swe_spine", "computer_env_grounder",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. Two-stage ARC-VSA border vs interior conditional object recolor
+    vsa_res = loop.run_unified_task("arc", {
+        "train": [
+            (
+                [[2, 2, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 2, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]],
+                [[8, 8, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 4, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]],
+            ),
+            (
+                [[0, 0, 0, 0, 0], [0, 5, 5, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 5], [0, 0, 0, 0, 0]],
+                [[0, 0, 0, 0, 0], [0, 4, 4, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 8], [0, 0, 0, 0, 0]],
+            ),
+        ],
+        "test": [
+            [[0, 3, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 3, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]],
+        ],
+    })
+    assert vsa_res["solved_train"] is True
+    assert vsa_res["predictions"][0][0][1] == 8 and vsa_res["predictions"][0][2][2] == 4
+
+    # 2. Multi-hunk `if x:` -> `if x is not None:`
+    from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+    miner = GetafixASTMiner()
+    src_nn = "def f(a, b):\n    if a:\n        pass\n    if b:\n        pass\n    return a, b\n"
+    cands_nn = miner.generate_candidates(src_nn, target_lines=[2, 4], max_candidates=60)
+    assert any("if a is not None:" in cs and "if b is not None:" in cs for cs, _, _ in cands_nn)
+
+    # 3. Packed MmapDiskKnowledgeStore + BinaryHDCIndex open-science pack + HLE lookup
+    pack_meta = loop.build_packed_open_science_mmap(docs={"custom_rattle": "Rattle uses AnTT cubical dependent types for MIR verification."})
+    assert pack_meta["docs_merged"] >= 1 and pack_meta["mmap_docs_indexed"] >= 1
+    hle_m = loop.run_unified_task("hle", {"query": "AnTT cubical dependent types MIR verification", "mmap_packed": True})
+    assert hle_m["weights"] == 0 and hle_m["sections"]
+
+
 
 
 
