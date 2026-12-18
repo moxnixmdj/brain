@@ -881,6 +881,50 @@ def test_149_organs_polyglot_r2e_rerank_vsa_recolor_and_mmap_pack() -> None:
     assert hle_m["weights"] == 0 and hle_m["sections"]
 
 
+def test_159_organs_triehi_l0_l1_l2_residual_walls_git_miner_and_cu_transducer() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 159
+    for k in (
+        "angelic_version_space_swe", "abductive_refusal_autobinder", "zero_pixel_shadow_cu",
+        "sheaf_srmu_memory", "cow_angelic_differential", "epistemic_issue_repro",
+        "residual_wall_closers", "arise_def_use_slicer", "safe_transfer_estitch_bus",
+        "edit_by_example_inducer",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. TrieHI L0/L1/L2 progressive directory-scoped retrieval
+    pack = loop.build_packed_open_science_mmap(docs={
+        "physics/quantum_hall": "Fractional quantum Hall topological invariant Chern number",
+        "systems/openviking_triehi": "OpenViking TrieHI hierarchical L0 L1 L2 directory memory pruning",
+    })
+    assert pack["triehi_dirs"] >= 2
+    th_res = loop.run_unified_task("hle", {"query": "TrieHI hierarchical directory memory", "triehi": True, "dir_scope": "systems"})
+    assert th_res["weights"] == 0 and any("openviking_triehi" in str(s.get("doc_id")) for s in th_res["sections"])
+
+    # 2. ResidualWallClosers live SWE repair (`assert x > 0` -> ValueError / `if x is None:` -> truthiness)
+    src_wall = "def check_pos(x):\n    assert x > 0, 'must be positive'\n    return x\n"
+    swe_wall = loop.run_unified_task("swe", {
+        "source": src_wall,
+        "test_cases": [
+            "assert check_pos(3) == 3\ntry:\n    check_pos(0)\n    assert False\nexcept ValueError:\n    pass\n",
+        ],
+    })
+    assert swe_wall["status"] == "REPAIRED" and "ValueError" in swe_wall["patched_source"]
+
+    # 3. Zero-pixel CU shadow transducer via unified front door
+    cu_zpt = loop.run_unified_task("cu", {
+        "goal": "complete workflow",
+        "trace_1": [{"op": "open_menu", "target": "file"}, {"op": "click", "target": "save"}],
+        "trace_2": [{"op": "open_menu", "target": "edit"}, {"op": "click", "target": "save"}],
+    })
+    assert cu_zpt["weights"] == 0 and "zero_pixel_transducer" in cu_zpt
+
+    # 4. Automated local git-diff Getafix + E-Stitch miner
+    mine_res = loop.run_unified_task("auto_mine", {"max_commits": 4, "scope": "iter5_auto"})
+    assert mine_res["weights"] == 0 and mine_res["commits_scanned"] >= 1
+
+
 
 
 

@@ -884,6 +884,16 @@ class UnifiedComputedBasisClosedLoop:
             "polyglot_ts_ci": ("canonical.swe_kernel.polyglot_build_ci_engine_v1", "ts_repair_and_verify"),
             "canonical_swe_spine": ("canonical.swe_kernel.canonical_swe_spine_v1", "multi_file_causal_localize_and_repair"),
             "computer_env_grounder": ("canonical.runtime.computer_env_v1", "ground_dom_or_browser_surface"),
+            "angelic_version_space_swe": ("canonical.runtime.asymmetric_frontier_leapfrog_v1", "angelic_zygote_version_space_swe"),
+            "abductive_refusal_autobinder": ("canonical.runtime.asymmetric_frontier_leapfrog_v1", "abductive_refusal_contract_autobinder"),
+            "zero_pixel_shadow_cu": ("canonical.runtime.asymmetric_frontier_leapfrog_v1", "zero_pixel_shadow_transducer_cu"),
+            "sheaf_srmu_memory": ("canonical.runtime.asymmetric_frontier_leapfrog_v1", "AlgebraicSheafSRMUMemory"),
+            "cow_angelic_differential": ("canonical.swe_kernel.cow_angelic_zygote_v1", "synthesize_algebraic_differential_repairs"),
+            "epistemic_issue_repro": ("canonical.runtime.epistemic_issue_reproducer_v1", "solve_issue_from_description"),
+            "residual_wall_closers": ("canonical.swe_kernel.residual_wall_closers_v1", "NoneGuardToTruthiness"),
+            "arise_def_use_slicer": ("canonical.runtime.wave51_52_sliced_structural_swe_and_stranded_treasury_v1", "AriseDefUseSlicerKernel"),
+            "safe_transfer_estitch_bus": ("canonical.runtime.wave53_54_unified_capability_bus_and_leapfrog_v1", "SafeTransferEStitchStrataEngine"),
+            "edit_by_example_inducer": ("canonical.swe_kernel.taught_actions.edit_by_example_v1", "edit_by_example"),
         }
         import importlib
 
@@ -948,6 +958,24 @@ class UnifiedComputedBasisClosedLoop:
             for tc in test_cases or ():
                 if str(tc).strip():
                     norm_tests.append(str(tc))
+        if not norm_tests and issue_text.strip():
+            try:
+                from canonical.swe_kernel.cow_angelic_zygote_v1 import extract_inline_issue_reproducer
+
+                _repro_s = extract_inline_issue_reproducer(issue_text)
+                if _repro_s and _repro_s.strip():
+                    norm_tests.append(_repro_s)
+            except Exception:
+                pass
+            if not norm_tests and repo_dir:
+                try:
+                    from canonical.runtime.epistemic_issue_reproducer_v1 import solve_issue_from_description
+
+                    _eir = solve_issue_from_description(_Path(str(repo_dir)), issue_text, timeout_s=12.0)
+                    if isinstance(_eir, Mapping) and _eir.get("repaired"):
+                        return {**dict(_eir), "status": "REPAIRED", "repair_mode": "epistemic_issue_reproducer", "weights": 0}
+                except Exception:
+                    pass
 
         # Graphify neighbor-test regression slicing + instruction_contract_for_code + procedure_memory lookup
         neighbor_test_files: List[str] = []
@@ -1858,6 +1886,44 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
+        # H. Residual wall closers (`residual_wall_closers_v1`) + Angelic version-space SWE (`asymmetric_frontier_leapfrog_v1`)
+        if len(cands) < max_candidates:
+            try:
+                from canonical.swe_kernel import residual_wall_closers_v1 as _rwc
+
+                _fn_nms: List[str] = []
+                try:
+                    _fn_nms = [nd.name for nd in _ast.walk(_ast.parse(source)) if isinstance(nd, (_ast.FunctionDef, _ast.AsyncFunctionDef))][:4]
+                except SyntaxError:
+                    pass
+                for _wcls in (
+                    _rwc.NoneGuardToTruthiness,
+                    _rwc.UnionStrSequenceFormatCompletion,
+                    _rwc.AssertContractToTypedRaise,
+                    _rwc.OptionalTupleShapeCompletion,
+                    _rwc.DocstringDefaultUngating,
+                ):
+                    _wi = _wcls()
+                    for _fnm in _fn_nms:
+                        for _wc in _wi.mine(source, _fnm)[:3]:
+                            if getattr(_wc, "patched_module_source", ""):
+                                _push(_wc.patched_module_source, f"residual_wall:{_wc.mechanism}@L{_wc.lineno}", 3.52)
+            except Exception:
+                pass
+        if len(cands) < max_candidates and norm_tests:
+            try:
+                from canonical.runtime.asymmetric_frontier_leapfrog_v1 import angelic_zygote_version_space_swe
+
+                _az = angelic_zygote_version_space_swe(
+                    source_text=source,
+                    issue_text=issue_text,
+                    timeout_s=2.0,
+                )
+                if isinstance(_az, Mapping) and isinstance(_az.get("patched_source"), str):
+                    _push(_az["patched_source"], f"angelic_vs:{_az.get('strategy', 'zygote')}", 3.50)
+            except Exception:
+                pass
+
         # Code-JEPA structural AST effect re-ranking before execution
         try:
             from canonical.runtime.symbolic_hjepa_v1 import score_code_edit_jepa
@@ -2752,13 +2818,33 @@ class UnifiedComputedBasisClosedLoop:
             if postconds:
                 res["postconditions_satisfied"] = all(_hc_satisfied(pc) for pc in postconds)
             return {**res, "weights": 0}
-        if dom in ("gui", "hcu", "osworld"):
+        if dom in ("cu", "gui", "hcu", "osworld"):
             from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
 
             gui_payload = dict(payload)
             if "instruction" not in gui_payload and gui_payload.get("goal"):
                 gui_payload["instruction"] = gui_payload["goal"]
             gui_res = HybridComputerUseController().decide_hybrid(gui_payload)
+            if any(payload.get(k) is not None for k in ("trace_1", "trace_2", "petri_edges", "mealy_oracle")):
+                try:
+                    from canonical.runtime.asymmetric_frontier_leapfrog_v1 import zero_pixel_shadow_transducer_cu
+
+                    _zpt = zero_pixel_shadow_transducer_cu(
+                        goal=str(gui_payload.get("instruction") or ""),
+                        dom_snapshot=payload.get("dom_snapshot") or payload.get("dom"),
+                        trace_1=payload.get("trace_1"),
+                        trace_2=payload.get("trace_2"),
+                        outcome_oracle=payload.get("outcome_oracle"),
+                        petri_edges=payload.get("petri_edges"),
+                        start_node=str(payload.get("start_node") or "start"),
+                        goal_node=str(payload.get("goal_node") or "done"),
+                        mealy_oracle=payload.get("mealy_oracle"),
+                        mealy_alphabet=payload.get("mealy_alphabet") or (),
+                    )
+                    if isinstance(gui_res, dict):
+                        gui_res = {**gui_res, "zero_pixel_transducer": _zpt}
+                except Exception:
+                    pass
             # MAI-UI hybrid GUI + CLI batched bypass + AgentCPM-GUI normalized [0,1000] coord option
             instr_g = str(gui_payload.get("instruction") or "").lower()
             if isinstance(gui_res, dict) and payload.get("coord_scale") == 1000 and gui_res.get("actions"):
@@ -2984,6 +3070,18 @@ class UnifiedComputedBasisClosedLoop:
                                 math_sol = {**sp_ms, "solved": True}
                         except Exception:
                             pass
+                if payload.get("triehi") or payload.get("dir_scope"):
+                    try:
+                        _th_hits = self.query_triehi_scoped(
+                            raw_q,
+                            dir_scope=payload.get("dir_scope"),
+                            top_dirs=int(payload.get("top_dirs", 2)),
+                            top_k=int(payload.get("top_k", 4)),
+                        )
+                        if _th_hits:
+                            sections = list(_th_hits) + list(sections)
+                    except Exception:
+                        pass
                 if dom == "hle" and not sections and not derived and math_sol is None:
                     if payload.get("jit_jsonl_corpus"):
                         try:
@@ -3020,7 +3118,7 @@ class UnifiedComputedBasisClosedLoop:
                                 _hdc.add(str(_dk), str(_dv))
                             _h_hits = _hdc.search(raw_q, top_k=int(payload.get("top_k", 4)))
                             if _h_hits:
-                                sections = [{"doc_id": k, "score": s} for k, s in _h_hits]
+                                sections = [{"doc_id": row_h[1], "score": row_h[0]} for row_h in _h_hits]
                         except Exception:
                             pass
                     try:
@@ -3132,6 +3230,11 @@ class UnifiedComputedBasisClosedLoop:
                 "babble_libs": len(res_b.get("libs_learned") or ()),
                 "weights": 0,
             }
+        if dom in ("auto_mine", "mine_git"):
+            return self.auto_mine_repo_git_grammar(
+                max_commits=int(payload.get("max_commits", 12)),
+                scope=str(payload.get("scope") or "git_history"),
+            )
         if dom in ("inventory", "status"):
             return self.unified_organ_inventory()
         return {"status": "UNSUPPORTED_DOMAIN", "domain": dom, "weights": 0}
@@ -3219,19 +3322,23 @@ class UnifiedComputedBasisClosedLoop:
         import pathlib as _pl_mm
         from canonical.runtime.zero_weight_engines_v2 import BinaryHDCIndex, MmapDiskKnowledgeStore
 
-        merged: Dict[str, str] = {}
-        um_path = _pl_mm.Path("canonical/unified_model/BRAIN_UNIFIED_MODEL_V1.json")
-        if um_path.is_file():
-            try:
-                raw_um = _json_mm.loads(um_path.read_text(encoding="utf-8"))
-                for idx_k, kd in enumerate(raw_um.get("knowledge") or ()):
-                    if isinstance(kd, Mapping):
-                        k_id = str(kd.get("id") or kd.get("topic") or f"kb_{idx_k}")
-                        k_txt = str(kd.get("content") or kd.get("summary") or kd.get("text") or kd.get("title") or "")
-                        if k_txt.strip():
-                            merged[k_id] = k_txt
-            except Exception:
-                pass
+        global _CACHED_UM_KB_DOCS
+        if _CACHED_UM_KB_DOCS is None:
+            um_merged: Dict[str, str] = {}
+            um_path = _pl_mm.Path("canonical/unified_model/BRAIN_UNIFIED_MODEL_V1.json")
+            if um_path.is_file():
+                try:
+                    raw_um = _json_mm.loads(um_path.read_text(encoding="utf-8"))
+                    for idx_k, kd in enumerate(raw_um.get("knowledge") or ()):
+                        if isinstance(kd, Mapping):
+                            k_id = str(kd.get("id") or kd.get("topic") or f"kb_{idx_k}")
+                            k_txt = str(kd.get("content") or kd.get("summary") or kd.get("text") or kd.get("title") or "")
+                            if k_txt.strip():
+                                um_merged[k_id] = k_txt
+                except Exception:
+                    pass
+            _CACHED_UM_KB_DOCS = um_merged
+        merged: Dict[str, str] = dict(_CACHED_UM_KB_DOCS)
         if docs:
             for dk, dv in docs.items():
                 if str(dv).strip():
@@ -3241,18 +3348,141 @@ class UnifiedComputedBasisClosedLoop:
             mkb = MmapDiskKnowledgeStore()
             self._mmap_kb = mkb
         packed_n = mkb.build_from_documents(merged, name=name)
-        hdc = BinaryHDCIndex()
-        for dk, dv in list(merged.items())[:2048]:
-            hdc.add(dk, dv)
-        self._hdc_kb = hdc
+        self._hdc_kb = getattr(mkb, "_hdc", None) or BinaryHDCIndex()
+
+        # OpenViking / TrieHI L0/L1/L2 progressive directory hierarchy (arXiv:2606.16903)
+        import re as _re_th
+
+        triehi_dirs: Dict[str, Dict[str, Any]] = {}
+        for dk, dv in merged.items():
+            parts_d = [p for p in str(dk).replace(":", "/").replace(".", "/").split("/") if p]
+            d_key = f"viking://{name}/{parts_d[0] if parts_d else 'root'}/"
+            bucket = triehi_dirs.setdefault(d_key, {"l0_parts": [], "l1_terms": set(), "l2_docs": {}})
+            bucket["l2_docs"][dk] = dv
+            if len(bucket["l0_parts"]) < 4:
+                bucket["l0_parts"].append(f"{dk}: {dv[:90].strip()}")
+            for w_t in _re_th.findall(r"[A-Za-z0-9_]{3,}", f"{dk} {dv[:240].lower()}"):
+                if len(bucket["l1_terms"]) < 64:
+                    bucket["l1_terms"].add(w_t.lower())
+        for d_key, bkt in triehi_dirs.items():
+            bkt["l0"] = " | ".join(bkt.pop("l0_parts"))
+            bkt["l1"] = " ".join(sorted(bkt.pop("l1_terms")))
+        self._triehi_dirs = triehi_dirs
+        self._triehi_docs = merged
         return {
             "docs_merged": len(merged),
             "mmap_docs_indexed": packed_n,
             "hdc_docs_indexed": min(len(merged), 2048),
+            "triehi_dirs": len(triehi_dirs),
+            "weights": 0,
+        }
+
+    def query_triehi_scoped(
+        self,
+        query: str,
+        *,
+        dir_scope: Optional[str] = None,
+        top_dirs: int = 2,
+        top_k: int = 4,
+    ) -> List[Dict[str, Any]]:
+        """TrieHI L0/L1 directory pruning -> scoped L2 BinaryHDC + token retrieval (OpenViking style)."""
+        import re as _re_qs
+        from canonical.runtime.zero_weight_engines_v2 import BinaryHDCIndex
+
+        if not getattr(self, "_triehi_dirs", None):
+            self.build_packed_open_science_mmap()
+        q_toks = {t.lower() for t in _re_qs.findall(r"[A-Za-z0-9_]{2,}", str(query))}
+        dir_scores: List[Tuple[float, str]] = []
+        for d_uri, bkt in (getattr(self, "_triehi_dirs", None) or {}).items():
+            if dir_scope and str(dir_scope) not in d_uri:
+                continue
+            l01_toks = set(_re_qs.findall(r"[A-Za-z0-9_]{2,}", f"{d_uri} {bkt.get('l0', '')} {bkt.get('l1', '')}".lower()))
+            ov = len(q_toks & l01_toks)
+            dir_scores.append((float(ov), d_uri))
+        dir_scores.sort(reverse=True)
+        chosen_dirs = [d for _, d in dir_scores[: max(1, int(top_dirs))]]
+        sub_hdc = BinaryHDCIndex()
+        scoped_docs: Dict[str, str] = {}
+        for d_uri in chosen_dirs:
+            for dk, dv in (self._triehi_dirs[d_uri].get("l2_docs") or {}).items():
+                scoped_docs[dk] = dv
+                sub_hdc.add(dk, dv)
+        hits = sub_hdc.search(str(query), top_k=max(1, int(top_k))) if scoped_docs else []
+        out: List[Dict[str, Any]] = []
+        for hit in hits:
+            score = float(hit[0])
+            doc_id = str(hit[1])
+            txt = scoped_docs.get(doc_id, "")
+            d_toks = {t.lower() for t in _re_qs.findall(r"[A-Za-z0-9_]{2,}", f"{doc_id} {txt}".lower())}
+            lex = len(q_toks & d_toks)
+            out.append({"doc_id": doc_id, "score": round(score + 0.1 * lex, 4), "text": txt[:280], "chosen_dirs": chosen_dirs})
+        out.sort(key=lambda r: r["score"], reverse=True)
+        return out[: max(1, int(top_k))]
+
+    def auto_mine_repo_git_grammar(
+        self,
+        *,
+        max_commits: int = 12,
+        scope: str = "git_history",
+    ) -> Dict[str, Any]:
+        """Automatically mine real small AST-valid Python git diffs into Getafix + WakeSleep + E-Stitch macros."""
+        import ast as _ast_gm
+        import subprocess as _sp_gm
+        from canonical.runtime.nary_estitch_v1 import compress_terms_hierarchical, python_ast_to_nary_term
+
+        log_r = _sp_gm.run(
+            ["git", "log", f"-n{max(1, int(max_commits))}", "--pretty=format:%H"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        shas = [ln.strip() for ln in (log_r.stdout or "").splitlines() if ln.strip()]
+        pairs: List[Tuple[str, str]] = []
+        nary_terms: List[Any] = []
+        for sha in shas:
+            if len(pairs) >= 16:
+                break
+            st_r = _sp_gm.run(
+                ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", sha],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            py_files = [fn.strip() for fn in (st_r.stdout or "").splitlines() if fn.strip().endswith(".py")]
+            for rel_py in py_files[:2]:
+                b_r = _sp_gm.run(["git", "show", f"{sha}^:{rel_py}"], capture_output=True, text=True, timeout=6)
+                a_r = _sp_gm.run(["git", "show", f"{sha}:{rel_py}"], capture_output=True, text=True, timeout=6)
+                if b_r.returncode != 0 or a_r.returncode != 0:
+                    continue
+                bef, aft = b_r.stdout, a_r.stdout
+                if not bef.strip() or not aft.strip() or bef == aft or len(aft) > 18000:
+                    continue
+                try:
+                    _ast_gm.parse(bef)
+                    t_aft = _ast_gm.parse(aft)
+                except SyntaxError:
+                    continue
+                pairs.append((bef, aft))
+                if len(nary_terms) < 6:
+                    nary_terms.append(python_ast_to_nary_term(t_aft))
+        dc_res = self.dream_consolidate(pairs, scope=scope) if pairs else {"pairs_distilled": 0}
+        est_ratio = 1.0
+        if len(nary_terms) >= 2:
+            try:
+                est_res = compress_terms_hierarchical(nary_terms, rounds=2, ac_canon=False)
+                est_ratio = float(est_res.node_compression_ratio)
+            except Exception:
+                pass
+        return {
+            "commits_scanned": len(shas),
+            "pairs_mined": len(pairs),
+            "estitch_ratio": round(est_ratio, 3),
+            "dream": dc_res,
             "weights": 0,
         }
 
 
+_CACHED_UM_KB_DOCS: Optional[Dict[str, str]] = None
 _SINGLETON_LOOP: Optional[UnifiedComputedBasisClosedLoop] = None
 
 

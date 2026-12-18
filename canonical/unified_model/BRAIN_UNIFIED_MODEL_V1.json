@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "55733db8972791487d342e5a97f10f26292b7facf7ccc0fdda08b502878a5d6a"
+  "value": "2c0b808783a06ad837fbda28bdae8364b4acc59ad32ae3ab877fed08e879de3c"
  },
  "engines": [
   {
@@ -43501,7 +43501,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "9bd13dc40cb67ba24073be618628507941b51838e4c7b6ae9e67e687e0704fc9"
+    "source_sha256": "48e2f34eff97ab0e1e71039040f1bcfc20eb050ad14244a84043f55be99408d8"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -180404,7 +180404,7 @@
   "included_source_count": 2871,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "ac075c872dcd25873e7919cdbb25303d7cbcfcc78bdefcebd7ef1b3f19911d09"
+  "source_tree_digest": "dec9f7a8f179c51e3ce0c79b3dbf136d0b2438f71a39c84501cf99c7629fb33d"
  },
  "research_index": [
   {
@@ -454217,7 +454217,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "9bd13dc40cb67ba24073be618628507941b51838e4c7b6ae9e67e687e0704fc9",
+   "sha256": "48e2f34eff97ab0e1e71039040f1bcfc20eb050ad14244a84043f55be99408d8",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [
