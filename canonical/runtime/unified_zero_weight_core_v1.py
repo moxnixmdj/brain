@@ -11565,6 +11565,26 @@ class UnifiedZeroWeightCoreV1(metaclass=_UnifiedCoreMeta):
         except Exception:
             pass
         if not out.get("solved_train"):
+            try:
+                from canonical.runtime.arc_oe_compositional_synthesizer_v1 import (
+                    _to_grid,
+                    _to_list,
+                    synthesize_arc_oe_program,
+                )
+
+                oe = synthesize_arc_oe_program(
+                    [(tp["input"], tp["output"]) for tp in train_pairs],
+                    budget_ms=120.0,
+                )
+                if oe is not None:
+                    nm, fn_op, _ = oe
+                    out["solved_train"] = True
+                    out["predictions"] = [_to_list(fn_op(_to_grid(tp["input"]))) for tp in test_pairs]
+                    out["program"] = f"oe:{nm}"
+                    out["backend"] = "oe_mitm"
+            except Exception:
+                pass
+        if not out.get("solved_train"):
             res = self._arc_gestalt_solver.solve_task(train_pairs, test_pairs, learn_macros=learn_macros)
             out = {
                 **dict(res),

@@ -799,7 +799,41 @@ static int op_sym_inpaint(const Grid *in, Grid *out, int mask_col, int sym_kind,
     return 1;
 }
 
-/* Shifted reflection axis inpaint (handles off-center H/V mirrors automatically) */
+/* SIMD-friendly 10-color bitboard representation + ZBDD-style canonical row hash */
+typedef struct {
+    int h, w;
+    uint32_t col_mask[10][MAX_DIM];
+} BBGrid;
+
+static inline void bb_pack(const Grid *g, BBGrid *bb) {
+    bb->h = g->h;
+    bb->w = g->w;
+    memset(bb->col_mask, 0, sizeof(bb->col_mask));
+    for (int r = 0; r < g->h; r++) {
+        const uint8_t *row = g->c + r * g->w;
+        for (int c = 0; c < g->w; c++) {
+            uint8_t v = row[c];
+            if (v < 10) bb->col_mask[v][r] |= (1u << c);
+        }
+    }
+}
+
+static inline uint64_t bb_zbdd_hash(const BBGrid *bb) {
+    uint64_t h = 14695981039346656037ULL;
+    h ^= (uint64_t)bb->h * 0x9E3779B97F4A7C15ULL;
+    h ^= (uint64_t)bb->w * 0xBF58476D1CE4E5B9ULL;
+    for (int col = 0; col < 10; col++) {
+        uint64_t ch = 0;
+        for (int r = 0; r < bb->h; r++) {
+            uint32_t m = bb->col_mask[col][r];
+            if (m) ch = (ch * 1315423911ULL) ^ (((uint64_t)r << 32) | (uint64_t)m);
+        }
+        h = (h ^ ch) * 1099511628211ULL;
+    }
+    return h;
+}
+
+/* Joint multi-axis shifted reflection & diagonal closure inpaint (handles off-center H+V+D4 quilts!) */
 static int op_shifted_sym_inpaint(const Grid *in, Grid *out, int mask_col, int crop_mask) {
     int h = in->h, w = in->w;
     int r0 = h, c0 = w, r1 = -1, c1 = -1, n_mask = 0;
@@ -811,39 +845,110 @@ static int op_shifted_sym_inpaint(const Grid *in, Grid *out, int mask_col, int c
                 if (c < c0) c0 = c; if (c > c1) c1 = c;
             }
     if (n_mask == 0 || n_mask == h * w) return 0;
-    int best_sc = -1, best_is_r = 0, best_s = 0;
-    for (int is_r = 0; is_r < 2; is_r++) {
-        int lim = is_r ? (2 * h - 2) : (2 * w - 2);
-        for (int s = 1; s < lim; s++) {
-            int agree = 0, clash = 0;
-            for (int r = 0; r < h && !clash; r++) {
-                for (int c = 0; c < w; c++) {
-                    int mr = is_r ? (s - r) : r;
-                    int mc = is_r ? c : (s - c);
-                    if (mr < 0 || mr >= h || mc < 0 || mc >= w) continue;
-                    uint8_t a = g_at(in, r, c), b = g_at(in, mr, mc);
-                    if (a == mask_col || b == mask_col) continue;
-                    if (a == b) agree++; else { clash = 1; break; }
+    if (crop_mask && (r1 - r0 + 1) * (c1 - c0 + 1) > MAX_CELLS) return 0;
+
+    int best_sr_sc = -1, best_sr = -1;
+    int best_sc_sc = -1, best_sc = -1;
+    int best_sd_sc = -1, best_sd = 0;
+    int best_sa_sc = -1, best_sa = 0;
+
+    for (int s = 1; s < 2 * h - 1; s++) {
+        int agree = 0, clash = 0;
+        for (int r = 0; r < h && clash <= 2; r++) {
+            int mr = s - r;
+            if (mr < 0 || mr >= h || mr == r) continue;
+            for (int c = 0; c < w; c++) {
+                uint8_t a = g_at(in, r, c), b = g_at(in, mr, c);
+                if (a == mask_col || b == mask_col) continue;
+                if (a == b) agree++; else { clash++; if (clash > 2) break; }
+            }
+        }
+        if (clash == 0 && agree >= 6 && agree > best_sr_sc) { best_sr_sc = agree; best_sr = s; }
+    }
+    for (int s = 1; s < 2 * w - 1; s++) {
+        int agree = 0, clash = 0;
+        for (int r = 0; r < h && clash <= 2; r++) {
+            for (int c = 0; c < w; c++) {
+                int mc = s - c;
+                if (mc < 0 || mc >= w || mc == c) continue;
+                uint8_t a = g_at(in, r, c), b = g_at(in, r, mc);
+                if (a == mask_col || b == mask_col) continue;
+                if (a == b) agree++; else { clash++; if (clash > 2) break; }
+            }
+        }
+        if (clash == 0 && agree >= 6 && agree > best_sc_sc) { best_sc_sc = agree; best_sc = s; }
+    }
+    /* Diagonal r - c = sd  <=> (r, c) <-> (c + sd, r - sd) */
+    for (int sd = -(w - 2); sd <= h - 2; sd++) {
+        int agree = 0, clash = 0;
+        for (int r = 0; r < h && !clash; r++) {
+            for (int c = 0; c < w; c++) {
+                int mr = c + sd, mc = r - sd;
+                if (mr < 0 || mr >= h || mc < 0 || mc >= w || (mr == r && mc == c)) continue;
+                uint8_t a = g_at(in, r, c), b = g_at(in, mr, mc);
+                if (a == mask_col || b == mask_col) continue;
+                if (a == b) agree++; else { clash = 1; break; }
+            }
+        }
+        if (!clash && agree >= 8 && agree > best_sd_sc) { best_sd_sc = agree; best_sd = sd; }
+    }
+    /* Anti-diagonal r + c = sa <=> (r, c) <-> (sa - c, sa - r) */
+    for (int sa = 1; sa <= h + w - 3; sa++) {
+        int agree = 0, clash = 0;
+        for (int r = 0; r < h && !clash; r++) {
+            for (int c = 0; c < w; c++) {
+                int mr = sa - c, mc = sa - r;
+                if (mr < 0 || mr >= h || mc < 0 || mc >= w || (mr == r && mc == c)) continue;
+                uint8_t a = g_at(in, r, c), b = g_at(in, mr, mc);
+                if (a == mask_col || b == mask_col) continue;
+                if (a == b) agree++; else { clash = 1; break; }
+            }
+        }
+        if (!clash && agree >= 8 && agree > best_sa_sc) { best_sa_sc = agree; best_sa = sa; }
+    }
+
+    if (best_sr < 0 && best_sc < 0 && best_sd_sc < 0 && best_sa_sc < 0) return 0;
+
+    Grid rep = *in;
+    for (int pass = 0; pass < 4; pass++) {
+        int changed = 0;
+        for (int r = 0; r < h; r++) {
+            for (int c = 0; c < w; c++) {
+                if (g_at(&rep, r, c) != mask_col) continue;
+                int cnt[10] = {0};
+                if (best_sr >= 0) {
+                    int mr = best_sr - r;
+                    if (mr >= 0 && mr < h) { uint8_t v = g_at(&rep, mr, c); if (v != mask_col) cnt[v] += 2; }
+                }
+                if (best_sc >= 0) {
+                    int mc = best_sc - c;
+                    if (mc >= 0 && mc < w) { uint8_t v = g_at(&rep, r, mc); if (v != mask_col) cnt[v] += 2; }
+                }
+                if (best_sr >= 0 && best_sc >= 0) {
+                    int mr = best_sr - r, mc = best_sc - c;
+                    if (mr >= 0 && mr < h && mc >= 0 && mc < w) { uint8_t v = g_at(&rep, mr, mc); if (v != mask_col) cnt[v] += 1; }
+                }
+                if (best_sd_sc >= 0) {
+                    int mr = c + best_sd, mc = r - best_sd;
+                    if (mr >= 0 && mr < h && mc >= 0 && mc < w) { uint8_t v = g_at(&rep, mr, mc); if (v != mask_col) cnt[v] += 2; }
+                }
+                if (best_sa_sc >= 0) {
+                    int mr = best_sa - c, mc = best_sa - r;
+                    if (mr >= 0 && mr < h && mc >= 0 && mc < w) { uint8_t v = g_at(&rep, mr, mc); if (v != mask_col) cnt[v] += 2; }
+                }
+                int best = -1, bn = 0;
+                for (int col = 0; col < 10; col++) if (cnt[col] > bn) { bn = cnt[col]; best = col; }
+                if (best >= 0) {
+                    g_set(&rep, r, c, (uint8_t)best);
+                    changed = 1;
                 }
             }
-            if (!clash && agree > best_sc && agree >= 6) {
-                best_sc = agree; best_is_r = is_r; best_s = s;
-            }
         }
+        if (!changed) break;
     }
-    if (best_sc < 0) return 0;
-    Grid rep = *in;
-    for (int r = 0; r < h; r++) {
-        for (int c = 0; c < w; c++) {
-            if (g_at(in, r, c) != mask_col) continue;
-            int mr = best_is_r ? (best_s - r) : r;
-            int mc = best_is_r ? c : (best_s - c);
-            if (mr < 0 || mr >= h || mc < 0 || mc >= w) return 0;
-            uint8_t b = g_at(in, mr, mc);
-            if (b == mask_col) return 0;
-            g_set(&rep, r, c, b);
-        }
-    }
+    for (int r = 0; r < h; r++)
+        for (int c = 0; c < w; c++)
+            if (g_at(&rep, r, c) == mask_col) return 0;
     if (crop_mask) return op_crop_bbox(&rep, out, r0, c0, r1, c1);
     *out = rep;
     return 1;
@@ -6935,6 +7040,424 @@ static void try_universal_wave4(Task *T, const GridSet *base) {
 }
 
 /* --------------------- Mirror Line, Shift, Lattice Collapse, Histograms --------------------- */
+/* Panel / framed-strip 1D & 2D periodic denoising & repair */
+static int op_panel_periodic_repair(const Grid *in, Grid *out, int per_row_mode) {
+    int h = in->h, w = in->w;
+    Grid rep = *in;
+    int any_repaired = 0;
+
+    /* Find framed rectangular panels (r0..r1, c0..c1) with uniform border color bcol */
+    int found_panel = 0;
+    for (int r0 = 0; r0 + 2 < h; r0++) {
+        for (int c0 = 0; c0 + 4 < w; c0++) {
+            uint8_t bcol = g_at(in, r0, c0);
+            /* Walk right along top border */
+            int c1 = c0;
+            while (c1 + 1 < w && g_at(in, r0, c1 + 1) == bcol) c1++;
+            if (c1 - c0 < 4) continue;
+            /* Check if top border row is immediately above interior (avoid matching inside solid blocks) */
+            if (r0 > 0 && g_at(in, r0 - 1, c0 + 1) == bcol && g_at(in, r0, c0 + 1) == bcol) {
+                /* Only skip if previous row also had full bcol across c0..c1 */
+                int prev_all = 1;
+                for (int c = c0; c <= c1; c++) if (g_at(in, r0 - 1, c) != bcol) { prev_all = 0; break; }
+                if (prev_all) continue;
+            }
+            int r1 = r0 + 1;
+            while (r1 < h && g_at(in, r1, c0) == bcol && g_at(in, r1, c1) == bcol) {
+                /* Stop at the first bottom-closing full-bcol row after at least 1 interior row */
+                if (r1 - r0 >= 2) {
+                    int all_b = 1;
+                    for (int c = c0; c <= c1; c++) if (g_at(in, r1, c) != bcol) { all_b = 0; break; }
+                    if (all_b) break;
+                }
+                r1++;
+            }
+            if (r1 >= h || r1 - r0 < 2) continue;
+            int ok_bot = 1;
+            for (int c = c0; c <= c1; c++) if (g_at(in, r1, c) != bcol) { ok_bot = 0; break; }
+            if (!ok_bot) continue;
+            if (r0 > 0 && c0 > 0 && g_at(in, r0 - 1, c0) == bcol && g_at(in, r0, c0 - 1) == bcol) continue;
+            int ir0 = r0 + 1, ic0 = c0 + 1, ir1 = r1 - 1, ic1 = c1 - 1;
+            int ih = ir1 - ir0 + 1, iw = ic1 - ic0 + 1;
+            if (ih < 1 || iw < 3) continue;
+            /* Skip if interior is uniformly solid bcol */
+            int has_diff = 0;
+            for (int r = ir0; r <= ir1 && !has_diff; r++)
+                for (int c = ic0; c <= ic1; c++)
+                    if (g_at(in, r, c) != bcol) { has_diff = 1; break; }
+            if (!has_diff) continue;
+            /* If an entire inner 1-px border of another color `pad` frames the interior, let that inner frame handle it */
+            if (ir1 - ir0 >= 2 && ic1 - ic0 >= 4) {
+                uint8_t pad = g_at(in, ir0, ic0);
+                if (pad != bcol) {
+                    int all_pad = 1;
+                    for (int c = ic0; c <= ic1 && all_pad; c++)
+                        if (g_at(in, ir0, c) != pad || g_at(in, ir1, c) != pad) all_pad = 0;
+                    for (int r = ir0; r <= ir1 && all_pad; r++)
+                        if (g_at(in, r, ic0) != pad || g_at(in, r, ic1) != pad) all_pad = 0;
+                    if (all_pad) continue;
+                }
+            }
+            found_panel = 1;
+            if (per_row_mode) {
+                for (int r = ir0; r <= ir1; r++) {
+                    int best_p = 0, best_err = 9999;
+                    uint8_t best_pat[12] = {0};
+                    int maxp = iw / 2; if (maxp > 10) maxp = 10;
+                    for (int pc = 1; pc <= maxp; pc++) {
+                        uint8_t pat[12];
+                        int err = 0;
+                        for (int k = 0; k < pc; k++) {
+                            int cnt[10] = {0};
+                            for (int c = ic0 + k; c <= ic1; c += pc) cnt[g_at(in, r, c)]++;
+                            int mc = 0, mn = -1;
+                            for (int col = 0; col < 10; col++) if (cnt[col] > mn) { mn = cnt[col]; mc = col; }
+                            pat[k] = (uint8_t)mc;
+                            for (int c = ic0 + k; c <= ic1; c += pc) if (g_at(in, r, c) != pat[k]) err++;
+                        }
+                        if (err > 0 && err <= (iw / 4 + 1) && err < best_err) {
+                            best_err = err; best_p = pc;
+                            memcpy(best_pat, pat, (size_t)pc);
+                        }
+                    }
+                    if (best_p > 0) {
+                        for (int c = ic0; c <= ic1; c++) {
+                            uint8_t v = best_pat[(c - ic0) % best_p];
+                            if (g_at(&rep, r, c) != v) { g_set(&rep, r, c, v); any_repaired = 1; }
+                        }
+                    }
+                }
+            } else {
+                int best_area = 9999, best_err = 9999, bpr = 0, bpc = 0;
+                uint8_t bpat[64] = {0};
+                int max_pr = ih < 7 ? ih : 7, max_pc = iw < 7 ? iw : 7;
+                for (int pr = 1; pr <= max_pr; pr++) {
+                    for (int pc = 1; pc <= max_pc; pc++) {
+                        if (pr == ih && pc == iw) continue;
+                        if (pr * pc > 48) continue;
+                        uint8_t pat[64];
+                        int err = 0;
+                        for (int rr = 0; rr < pr; rr++) {
+                            for (int cc = 0; cc < pc; cc++) {
+                                int cnt[10] = {0};
+                                for (int r = ir0 + rr; r <= ir1; r += pr)
+                                    for (int c = ic0 + cc; c <= ic1; c += pc) cnt[g_at(in, r, c)]++;
+                                int mc = 0, mn = -1;
+                                for (int col = 0; col < 10; col++) if (cnt[col] > mn) { mn = cnt[col]; mc = col; }
+                                pat[rr * pc + cc] = (uint8_t)mc;
+                                for (int r = ir0 + rr; r <= ir1; r += pr)
+                                    for (int c = ic0 + cc; c <= ic1; c += pc)
+                                        if (g_at(in, r, c) != (uint8_t)mc) err++;
+                            }
+                        }
+                        if (err > 0 && err <= ((ih * iw) / 5 + 1)) {
+                            int area = pr * pc;
+                            if (err < best_err || (err == best_err && area < best_area)) {
+                                best_err = err; best_area = area; bpr = pr; bpc = pc;
+                                memcpy(bpat, pat, (size_t)area);
+                            }
+                        }
+                    }
+                }
+                if (bpr > 0) {
+                    for (int r = ir0; r <= ir1; r++)
+                        for (int c = ic0; c <= ic1; c++) {
+                            uint8_t v = bpat[((r - ir0) % bpr) * bpc + ((c - ic0) % bpc)];
+                            if (g_at(&rep, r, c) != v) { g_set(&rep, r, c, v); any_repaired = 1; }
+                        }
+                }
+            }
+        }
+    }
+    if (!found_panel && !per_row_mode && h >= 4 && w >= 4) {
+        int best_err = 9999, bpr = 0, bpc = 0;
+        uint8_t bpat[64] = {0};
+        for (int pr = 1; pr <= (h < 7 ? h : 7); pr++) {
+            for (int pc = 1; pc <= (w < 7 ? w : 7); pc++) {
+                if (pr * pc > 48 || (pr == h && pc == w)) continue;
+                uint8_t pat[64]; int err = 0;
+                for (int rr = 0; rr < pr; rr++)
+                    for (int cc = 0; cc < pc; cc++) {
+                        int cnt[10] = {0};
+                        for (int r = rr; r < h; r += pr)
+                            for (int c = cc; c < w; c += pc) cnt[g_at(in, r, c)]++;
+                        int mc = 0, mn = -1;
+                        for (int col = 0; col < 10; col++) if (cnt[col] > mn) { mn = cnt[col]; mc = col; }
+                        pat[rr * pc + cc] = (uint8_t)mc;
+                        for (int r = rr; r < h; r += pr)
+                            for (int c = cc; c < w; c += pc)
+                                if (g_at(in, r, c) != (uint8_t)mc) err++;
+                    }
+                if (err > 0 && err <= ((h * w) / 8 + 1) && err < best_err) {
+                    best_err = err; bpr = pr; bpc = pc; memcpy(bpat, pat, (size_t)(pr * pc));
+                }
+            }
+        }
+        if (bpr > 0) {
+            for (int r = 0; r < h; r++)
+                for (int c = 0; c < w; c++) {
+                    uint8_t v = bpat[(r % bpr) * bpc + (c % bpc)];
+                    if (g_at(&rep, r, c) != v) { g_set(&rep, r, c, v); any_repaired = 1; }
+                }
+        }
+    }
+    if (!any_repaired) return 0;
+    *out = rep;
+    return 1;
+}
+
+/* SIMD bitboard structural motif recolor: +, X, 3x3-solid, and neighbor-degree predicates */
+static void op_bb_motif_recolor(const Grid *in, Grid *out, uint8_t src_col, uint8_t dst_col, int motif_kind) {
+    BBGrid bb;
+    bb_pack(in, &bb);
+    *out = *in;
+    int h = in->h, w = in->w;
+    const uint32_t *m = bb.col_mask[src_col];
+    uint32_t mark[MAX_DIM];
+    memset(mark, 0, sizeof(mark));
+    for (int r = 0; r < h; r++) {
+        uint32_t row_m = m[r];
+        if (!row_m) continue;
+        uint32_t up = (r > 0) ? m[r - 1] : 0u;
+        uint32_t dn = (r + 1 < h) ? m[r + 1] : 0u;
+        uint32_t lf = (row_m << 1);
+        uint32_t rt = (row_m >> 1);
+        if (motif_kind == 0 || motif_kind == 1) {
+            /* Plus-cross (+) center: all 4 cardinal neighbors == src_col */
+            uint32_t ctr = row_m & up & dn & lf & rt;
+            mark[r] |= ctr;
+            if (motif_kind == 0 && ctr) {
+                if (r > 0) mark[r - 1] |= ctr;
+                if (r + 1 < h) mark[r + 1] |= ctr;
+                mark[r] |= (ctr << 1) | (ctr >> 1);
+            }
+        } else if (motif_kind == 2 || motif_kind == 3) {
+            /* Diagonal X center: all 4 diagonal neighbors == src_col */
+            uint32_t ctr = row_m & (up << 1) & (up >> 1) & (dn << 1) & (dn >> 1);
+            mark[r] |= ctr;
+            if (motif_kind == 2 && ctr) {
+                if (r > 0) mark[r - 1] |= (ctr << 1) | (ctr >> 1);
+                if (r + 1 < h) mark[r + 1] |= (ctr << 1) | (ctr >> 1);
+            }
+        } else if (motif_kind == 4) {
+            /* 3x3 solid block center */
+            uint32_t u3 = up & (up << 1) & (up >> 1);
+            uint32_t m3 = row_m & lf & rt;
+            uint32_t d3 = dn & (dn << 1) & (dn >> 1);
+            mark[r] |= (u3 & m3 & d3);
+        } else {
+            /* Exact cardinal degree == (motif_kind - 5) in 0..3 */
+            int target_deg = motif_kind - 5;
+            for (int c = 0; c < w; c++) {
+                if (!(row_m & (1u << c))) continue;
+                int deg = ((up >> c) & 1u) + ((dn >> c) & 1u) + ((lf >> c) & 1u) + ((rt >> c) & 1u);
+                if (deg == target_deg) mark[r] |= (1u << c);
+            }
+        }
+    }
+    for (int r = 0; r < h; r++) {
+        uint32_t mk = mark[r];
+        while (mk) {
+            int c = __builtin_ctz(mk);
+            mk &= mk - 1u;
+            if (c < w) g_set(out, r, c, dst_col);
+        }
+    }
+}
+
+static inline void _d4_transform(const Grid *src, Grid *dst, int k) {
+    int h = src->h, w = src->w;
+    if (k < 4) {
+        if (k == 0) { *dst = *src; return; }
+        if (k == 1) { /* flip_h */
+            dst->h = h; dst->w = w;
+            for (int r = 0; r < h; r++)
+                for (int c = 0; c < w; c++) g_set(dst, r, c, g_at(src, r, w - 1 - c));
+            return;
+        }
+        if (k == 2) { /* rot90 */
+            dst->h = w; dst->w = h;
+            for (int r = 0; r < w; r++)
+                for (int c = 0; c < h; c++) g_set(dst, r, c, g_at(src, h - 1 - c, r));
+            return;
+        }
+        /* rot180 */
+        dst->h = h; dst->w = w;
+        for (int r = 0; r < h; r++)
+            for (int c = 0; c < w; c++) g_set(dst, r, c, g_at(src, h - 1 - r, w - 1 - c));
+        return;
+    }
+    if (k == 4) { /* flip_v */
+        dst->h = h; dst->w = w;
+        for (int r = 0; r < h; r++)
+            for (int c = 0; c < w; c++) g_set(dst, r, c, g_at(src, h - 1 - r, c));
+        return;
+    }
+    if (k == 5) { /* rot270 */
+        dst->h = w; dst->w = h;
+        for (int r = 0; r < w; r++)
+            for (int c = 0; c < h; c++) g_set(dst, r, c, g_at(src, c, w - 1 - r));
+        return;
+    }
+    if (k == 6) { /* transpose */
+        dst->h = w; dst->w = h;
+        for (int r = 0; r < w; r++)
+            for (int c = 0; c < h; c++) g_set(dst, r, c, g_at(src, c, r));
+        return;
+    }
+    /* anti-transpose */
+    dst->h = w; dst->w = h;
+    for (int r = 0; r < w; r++)
+        for (int c = 0; c < h; c++) g_set(dst, r, c, g_at(src, h - 1 - c, w - 1 - r));
+}
+
+/* 1-pixel Halo D4 Self-Similarity Inpainting (occluded patch recovery from non-mask halo) */
+static int op_halo_d4_inpaint(const Grid *in, Grid *out, int mask_col, int crop_mask) {
+    int h = in->h, w = in->w;
+    int r0 = h, c0 = w, r1 = -1, c1 = -1, n_mask = 0;
+    for (int r = 0; r < h; r++)
+        for (int c = 0; c < w; c++)
+            if (g_at(in, r, c) == mask_col) {
+                n_mask++;
+                if (r < r0) r0 = r; if (r > r1) r1 = r;
+                if (c < c0) c0 = c; if (c > c1) c1 = c;
+            }
+    if (n_mask == 0 || n_mask == h * w) return 0;
+    /* Ensure mask is mostly compact (rectangular occlusion) */
+    int mh = r1 - r0 + 1, mw = c1 - c0 + 1;
+    if (n_mask < (mh * mw) / 2) return 0;
+
+    int hr0 = r0 > 0 ? r0 - 1 : 0;
+    int hr1 = r1 + 1 < h ? r1 + 1 : h - 1;
+    int hc0 = c0 > 0 ? c0 - 1 : 0;
+    int hc1 = c1 + 1 < w ? c1 + 1 : w - 1;
+    Grid win;
+    if (!op_crop_bbox(in, &win, hr0, hc0, hr1, hc1)) return 0;
+
+    int best_halo = -1;
+    Grid best_patch;
+    memset(&best_patch, 0, sizeof(best_patch));
+
+    for (int k = 0; k < 8; k++) {
+        Grid dw;
+        _d4_transform(&win, &dw, k);
+        int dh = dw.h, dww = dw.w;
+        for (int rr = 0; rr + dh <= h; rr++) {
+            for (int cc = 0; cc + dww <= w; cc++) {
+                int ok = 1, halo_n = 0;
+                for (int dr = 0; dr < dh && ok; dr++) {
+                    for (int dc = 0; dc < dww; dc++) {
+                        uint8_t vs = g_at(in, rr + dr, cc + dc);
+                        uint8_t vw = g_at(&dw, dr, dc);
+                        if ((int)vs == mask_col) { ok = 0; break; }
+                        if ((int)vw != mask_col) {
+                            if (vs != vw) { ok = 0; break; }
+                            halo_n++;
+                        }
+                    }
+                }
+                if (ok && halo_n >= 6 && halo_n > best_halo) {
+                    Grid src_patch;
+                    if (!op_crop_bbox(in, &src_patch, rr, cc, rr + dh - 1, cc + dww - 1)) continue;
+                    for (int km = 0; km < 8; km++) {
+                        Grid dm;
+                        _d4_transform(&src_patch, &dm, km);
+                        if (dm.h != win.h || dm.w != win.w) continue;
+                        int m_ok = 1;
+                        for (int a = 0; a < win.h && m_ok; a++)
+                            for (int b = 0; b < win.w; b++) {
+                                uint8_t vw = g_at(&win, a, b);
+                                if ((int)vw != mask_col && vw != g_at(&dm, a, b)) { m_ok = 0; break; }
+                            }
+                        if (m_ok) {
+                            best_halo = halo_n;
+                            best_patch = dm;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (best_halo < 0) return 0;
+    Grid rep = *in;
+    for (int r = r0; r <= r1; r++)
+        for (int c = c0; c <= c1; c++)
+            if (g_at(&rep, r, c) == mask_col)
+                g_set(&rep, r, c, g_at(&best_patch, r - hr0, c - hc0));
+    if (crop_mask) return op_crop_bbox(&rep, out, r0, c0, r1, c1);
+    *out = rep;
+    return 1;
+}
+
+static void try_arc2_motif_and_panel_algebra(Task *T, const GridSet *base) {
+    /* 0. Halo-D4 self-similarity patch inpaint (full or occluded bbox crop) */
+    for (int crop = 0; crop < 2; crop++) {
+        for (int mc = 0; mc < 10; mc++) {
+            int ok_dim = 1;
+            for (int i = 0; i < T->n_tr; i++) {
+                int r0 = 99, c0 = 99, r1 = -1, c1 = -1;
+                for (int r = 0; r < base->tr[i].h; r++)
+                    for (int c = 0; c < base->tr[i].w; c++)
+                        if (g_at(&base->tr[i], r, c) == mc) {
+                            if (r < r0) r0 = r; if (r > r1) r1 = r;
+                            if (c < c0) c0 = c; if (c > c1) c1 = c;
+                        }
+                if (r1 < 0) { ok_dim = 0; break; }
+                int eh = crop ? (r1 - r0 + 1) : base->tr[i].h;
+                int ew = crop ? (c1 - c0 + 1) : base->tr[i].w;
+                if (eh != T->tr_out[i].h || ew != T->tr_out[i].w) { ok_dim = 0; break; }
+            }
+            if (!ok_dim) continue;
+            GridSet gs; gs.valid = 1;
+            for (int i = 0; i < T->n_tr; i++)
+                if (!op_halo_d4_inpaint(&base->tr[i], &gs.tr[i], mc, crop)) { gs.valid = 0; break; }
+            for (int i = 0; i < T->n_te && gs.valid; i++)
+                if (!op_halo_d4_inpaint(&base->te[i], &gs.te[i], mc, crop)) { gs.valid = 0; break; }
+            if (gs.valid) {
+                char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "halo_d4(m%d,c%d)", mc, crop);
+                check_and_record(T, &gs, 11 + crop, nm, 0, 1);
+            }
+        }
+    }
+    /* 1. Framed-panel & grid 1D/2D periodic denoising/repair */
+    for (int prm = 0; prm < 2; prm++) {
+        GridSet gs; gs.valid = 1;
+        for (int i = 0; i < T->n_tr; i++)
+            if (!op_panel_periodic_repair(&base->tr[i], &gs.tr[i], prm)) { gs.valid = 0; break; }
+        for (int i = 0; i < T->n_te && gs.valid; i++)
+            if (!op_panel_periodic_repair(&base->te[i], &gs.te[i], prm)) { gs.valid = 0; break; }
+        if (gs.valid) {
+            char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "panel_per_rep(m%d)", prm);
+            check_and_record(T, &gs, 11, nm, 0, 1);
+        }
+    }
+    /* 2. Bitboard structural motif recolor (induced from train0 changed color pairs) */
+    if (T->all_same_dim) {
+        int seen_pair[10][10];
+        memset(seen_pair, 0, sizeof(seen_pair));
+        for (int r = 0; r < base->tr[0].h; r++) {
+            for (int c = 0; c < base->tr[0].w; c++) {
+                uint8_t a = g_at(&base->tr[0], r, c), b = g_at(&T->tr_out[0], r, c);
+                if (a != b && a < 10 && b < 10) seen_pair[a][b] = 1;
+            }
+        }
+        for (int sc = 0; sc < 10; sc++) {
+            for (int dc = 0; dc < 10; dc++) {
+                if (!seen_pair[sc][dc]) continue;
+                for (int mk = 0; mk < 9; mk++) {
+                    GridSet gs; gs.valid = 1;
+                    for (int i = 0; i < T->n_tr; i++) op_bb_motif_recolor(&base->tr[i], &gs.tr[i], (uint8_t)sc, (uint8_t)dc, mk);
+                    for (int i = 0; i < T->n_te; i++) op_bb_motif_recolor(&base->te[i], &gs.te[i], (uint8_t)sc, (uint8_t)dc, mk);
+                    char nm[NAME_STRIDE]; snprintf(nm, NAME_STRIDE, "bb_motif(%d->%d,k%d)", sc, dc, mk);
+                    check_and_record(T, &gs, 10, nm, 0, 1);
+                }
+            }
+        }
+    }
+}
+
+
 static void try_special_families(Task *T, const GridSet *base) {
     try_object_filter_and_inplace(T, base);
     try_template_analogy_and_stamp(T, base);
@@ -7281,6 +7804,7 @@ static void try_special_families(Task *T, const GridSet *base) {
         }
         if (gs.valid) check_and_record(T, &gs, 12, "periodic_extrap", 0, 1);
     }
+    try_arc2_motif_and_panel_algebra(T, base);
 }
 
 /* Apply base op ID `oid` (0..95) to a single Grid */
