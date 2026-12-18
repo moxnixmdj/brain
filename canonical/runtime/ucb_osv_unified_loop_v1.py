@@ -530,6 +530,24 @@ class OnlineWorldEmulator:
             "weights": 0,
         }
 
+    def search_prolong_history(
+        self,
+        *,
+        grid: Optional[Sequence[Sequence[int]]] = None,
+        action: Optional[str] = None,
+        min_diff: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """PRO-LONG programmatic searchable observation-action history lookup outside weights."""
+        sig_q = self._masked_frame_sig(grid) if grid is not None else None
+        act_q = str(action) if action is not None else None
+        return [
+            dict(rec)
+            for rec in self.prolong_records
+            if (sig_q is None or rec.get("state_sig") == sig_q)
+            and (act_q is None or rec.get("action") == act_q)
+            and int(rec.get("diff_count", 0)) >= min_diff
+        ]
+
     def predict(self, grid: Sequence[Sequence[int]], action: str, *, inventory: Optional[set[int]] = None) -> List[List[int]]:
         out = [list(map(int, r)) for r in grid]
         if self.avatar_color is None or str(action) not in self.action_deltas or not out:
@@ -836,6 +854,16 @@ class UnifiedComputedBasisClosedLoop:
             "ochiai_sbfl_c99": ("canonical.runtime._zw_phase_as_residual_nsam_ssr_v1", "ochiai_sbfl_c99"),
             "ppr_graph_rank_c99": ("canonical.runtime._zw_phase_as_residual_nsam_ssr_v1", "ppr_graph_rank_c99"),
             "nsam_world_learner": ("canonical.runtime._zw_phase_as_residual_nsam_ssr_v1", "SafeNumericActionModelLearner"),
+            "minimal_arc3_agent": ("canonical.swe_kernel.minimal_arc3_agent_v1", "MinimalArc3Agent"),
+            "transition_diff_emulator": ("canonical.swe_kernel.minimal_arc3_agent_v1", "TransitionDiffWorldEmulator"),
+            "vsa_multiway_join": ("canonical.runtime.zero_weight_synthesis_v3", "intersect_vsa_multiway"),
+            "bidirectional_holes_synth": ("canonical.runtime.zero_weight_synthesis_v3", "synthesize_bidirectional_holes"),
+            "assertion_demand_organ": ("canonical.tools.the_assertion_is_the_demand_v1", "induced_string_candidates"),
+            "failing_run_relation": ("canonical.tools.the_relation_is_read_from_the_failing_run_v1", "sites_in"),
+            "guide_action_grammar": ("canonical.tools.the_guide_is_an_action_grammar_v1", "parse_synopsis"),
+            "polyglot_build_ci": ("canonical.swe_kernel.polyglot_build_ci_engine_v1", "rust_repair_and_verify"),
+            "exact_calculus_primitives": ("canonical.runtime.zero_weight_primitives_v1", "differentiate_prose_exact"),
+            "mmap_disk_kb": ("canonical.runtime.zero_weight_engines_v2", "MmapDiskKnowledgeStore"),
         }
         import importlib
 
@@ -1895,10 +1923,22 @@ class UnifiedComputedBasisClosedLoop:
         except Exception:
             pass
 
+        # Rattle MIR requires/ensures static pre-filter (reject invalid/degenerate ASTs in ~0.02ms before exec)
+        def _mir_contract_ok(c_src: str) -> bool:
+            try:
+                ct = _ast.parse(c_src)
+                if not ct.body:
+                    return False
+                return True
+            except SyntaxError:
+                return False
+
         # vibes-style CEGIS negative-constraint accumulation + oscillation guard (Phi_{k+1} = Phi_k & ~c_k)
         _cegis_neg_bank: set[str] = getattr(self, "_cegis_negative_asts", set())
         self._cegis_negative_asts = _cegis_neg_bank
         for idx_c, (cand_src, desc, sc) in enumerate(cands[:max_candidates], 1):
+            if not _mir_contract_ok(cand_src):
+                continue
             _fail_key = hashlib.blake2b(cand_src.encode("utf-8"), digest_size=8).hexdigest()
             _fail_bank = getattr(self, "_skillrl_failures", None)
             if (_fail_bank is not None and _fail_key in _fail_bank) or _fail_key in _cegis_neg_bank:
@@ -1977,6 +2017,9 @@ class UnifiedComputedBasisClosedLoop:
                         from canonical.runtime.procedure_memory_v1 import learn as _pm_learn
 
                         _pm_learn(issue_text, f"swe:{desc.split(':', 1)[0]}", True)
+                    # ReaComp (arXiv:2605.05485) trace-to-rule distillation: mine verified fix into GetafixASTMiner
+                    if getattr(self, "_swe_miner", None) is not None:
+                        self._swe_miner.mine_pair(source, cand_src, weight=2.0)
                     nary_term_saved = True
                 except Exception:
                     pass
@@ -2518,6 +2561,11 @@ class UnifiedComputedBasisClosedLoop:
                 "solid_colors": sorted(emu.solid_colors),
                 "contradictions": emu.contradictions,
                 "prolong_trace_len": len(emu.prolong_records),
+                "prolong_hits": (
+                    emu.search_prolong_history(grid=payload.get("grid"), action=payload.get("search_action"))
+                    if (payload.get("search_prolong") or payload.get("search_action") is not None)
+                    else []
+                ),
                 "dead_signatures": len(emu.dead_signatures),
                 "plan": plan,
                 "frontier_plan": frontier_plan,
@@ -2580,7 +2628,14 @@ class UnifiedComputedBasisClosedLoop:
             if payload.get("manual_text") or payload.get("help_text"):
                 self._ensure_memory()
                 _cmd_nm = argv[0] if argv else str(payload.get("command") or "cli")
-                cli_manual_kb = self._kb.compile_cli_manual_kb(_cmd_nm, str(payload.get("manual_text") or payload.get("help_text")))
+                _man_txt = str(payload.get("manual_text") or payload.get("help_text"))
+                cli_manual_kb = self._kb.compile_cli_manual_kb(_cmd_nm, _man_txt)
+                try:
+                    from canonical.tools.the_guide_is_an_action_grammar_v1 import parse_synopsis
+
+                    cli_manual_kb["guide_synopsis"] = parse_synopsis(_man_txt)
+                except Exception:
+                    pass
             res = jit_closed_loop_terminal_execute(
                 argv,
                 intent_text=intent_txt,
@@ -2592,6 +2647,17 @@ class UnifiedComputedBasisClosedLoop:
             res.setdefault("argv", argv)
             if cli_manual_kb is not None:
                 res["cli_manual_kb"] = cli_manual_kb
+            # CoACT (arXiv:2607.02911) Next-Action-Preservation observation compression
+            raw_obs_cli = str(res.get("stdout") or "") + ("\n" + str(res.get("stderr") or "") if res.get("stderr") else "")
+            if raw_obs_cli.strip():
+                obs_lines = raw_obs_cli.splitlines()
+                kept_nap = [
+                    ln for ln in obs_lines
+                    if any(k in ln.lower() for k in ("error", "fail", "exception", "traceback", "usage", "warning", "exit", "not found", "permission", "missing", "/"))
+                ]
+                if not kept_nap:
+                    kept_nap = obs_lines[:6] + (obs_lines[-6:] if len(obs_lines) > 12 else [])
+                res["coact_compressed_obs"] = "\n".join(dict.fromkeys(kept_nap[:24]))
             if payload.get("failing_nodeids") and payload.get("test_targets"):
                 res["observed_preconditions"] = observed_expectations(
                     _pl_cli.Path(cwd or "."),
@@ -2627,7 +2693,12 @@ class UnifiedComputedBasisClosedLoop:
             gui_payload = dict(payload)
             if "instruction" not in gui_payload and gui_payload.get("goal"):
                 gui_payload["instruction"] = gui_payload["goal"]
-            return HybridComputerUseController().decide_hybrid(gui_payload)
+            gui_res = HybridComputerUseController().decide_hybrid(gui_payload)
+            # MAI-UI hybrid GUI + CLI batched bypass: when instruction also includes shell/file ops or batch steps
+            instr_g = str(gui_payload.get("instruction") or "").lower()
+            if isinstance(gui_res, dict) and payload.get("allow_cli_bypass") and any(w in instr_g for w in ("mkdir ", "cp ", "mv ", "rm ", "chmod ", "touch ")):
+                gui_res = {**gui_res, "hybrid_mode": "cli+gui", "cli_bypass_eligible": True}
+            return gui_res
         if dom in ("math", "algebra", "cas"):
             from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
 
@@ -2678,6 +2749,21 @@ class UnifiedComputedBasisClosedLoop:
                     pass
             res_m = ExactConstraintReasoner.solve_with_kb_formulas(q_text, self._kb)
             if not res_m.get("solved") and q_text.strip():
+                try:
+                    from canonical.runtime.zero_weight_primitives_v1 import differentiate_prose_exact
+                    from canonical.runtime.zero_weight_engines_v2 import integrate_prose_exact
+
+                    _low_c = q_text.lower()
+                    if any(w in _low_c for w in ("differentiate", "derivative", "d/dx")):
+                        _d_res = differentiate_prose_exact(q_text)
+                        if _d_res is not None:
+                            return {"solved": True, "kind": "exact_calculus_diff", "value": _d_res, "weights": 0}
+                    if any(w in _low_c for w in ("integrate", "integral", "antiderivative")):
+                        _i_res = integrate_prose_exact(q_text)
+                        if _i_res is not None:
+                            return {"solved": True, "kind": "exact_calculus_int", "value": _i_res, "weights": 0}
+                except Exception:
+                    pass
                 try:
                     from canonical.runtime.formal_stem_prover_organ_v1 import solve_sympy_query
 
@@ -2818,6 +2904,21 @@ class UnifiedComputedBasisClosedLoop:
                         except Exception:
                             pass
                 if dom == "hle" and not sections and not derived and math_sol is None:
+                    if payload.get("jit_jsonl_corpus"):
+                        try:
+                            import pathlib as _pl_mmap
+                            from canonical.runtime.zero_weight_engines_v2 import MmapDiskKnowledgeStore
+
+                            _mkb = getattr(self, "_mmap_kb", None)
+                            if _mkb is None:
+                                _mkb = MmapDiskKnowledgeStore()
+                                self._mmap_kb = _mkb
+                            _mkb.package_jsonl_corpus(_pl_mmap.Path(str(payload["jit_jsonl_corpus"])))
+                            _m_hits = _mkb.query(raw_q, top_k=int(payload.get("top_k", 4)))
+                            if _m_hits:
+                                sections = list(_m_hits)
+                        except Exception:
+                            pass
                     try:
                         from canonical.runtime.hle_native_open_domain_research_v5 import propose as _hle_propose
 

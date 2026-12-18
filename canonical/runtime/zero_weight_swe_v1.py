@@ -1882,6 +1882,12 @@ class GetafixASTMiner:
                     _cand_set_ln = orig_ln[: _m_set_in.start(1)] + _new_set + orig_ln[_m_set_in.end(1) :]
                     _try_emit("".join(lines[: idx - 1] + [_cand_set_ln] + lines[idx:]), f"set_lit_extend:{_ll_s}@L{idx}", 2.20)
 
+            # 11e. SWELSP Exception Return-to-Raise (`return ...` inside guard -> `raise <InScopeExc>(...)`)
+            if stripped.startswith("return ") and swelsp_exceptions and idx >= 2 and lines[idx - 2].strip().startswith("if "):
+                for _ex_nm in swelsp_exceptions[:3]:
+                    _cand_rr = f'{indent}raise {_ex_nm}("invalid input")\n'
+                    _try_emit("".join(lines[: idx - 1] + [_cand_rr] + lines[idx:]), f"swelsp_ret_to_raise:{_ex_nm}@L{idx}", 1.95)
+
             # 12. Universal Python boolean/membership/None/dict.get micro-repairs
             for old_kw, new_kw, sc_kw in (
                 (" and ", " or ", 1.05),
@@ -1920,7 +1926,25 @@ class GetafixASTMiner:
                 cand_ln = re.sub(r"'(\{[^}]*!r\})'", r"\1", cand_ln)
                 if cand_ln != orig_ln:
                     _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"fstr_repr_unquote@L{idx}", 2.15)
-            # 12b. General Python regex string-literal safety (unanchored regex -> \Z, [^ \t]+ -> \S+)
+            # 12b. Builtin exception base-class swap on `class X(Base):` + normalizing comprehension wrap
+            if stripped.startswith("class ") and "(" in stripped and "):" in stripped:
+                _m_cls = re.match(r"^(\s*class\s+[A-Za-z_][A-Za-z0-9_]*\s*\()([A-Za-z_][A-Za-z0-9_]*)(\)\s*:.*)$", orig_ln)
+                _exc_bases = ("ValueError", "KeyError", "TypeError", "LookupError", "RuntimeError", "OSError")
+                if _m_cls and _m_cls.group(2) in _exc_bases:
+                    for _eb in _exc_bases:
+                        if _eb != _m_cls.group(2):
+                            cand_ln = _m_cls.group(1) + _eb + _m_cls.group(3) + "\n"
+                            _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"exc_base:{_m_cls.group(2)}->{_eb}@L{idx}", 2.25)
+            for _norm_fn in re.findall(r"(?m)^\s*def\s+((?:canonicalize|normalize)_[A-Za-z0-9_]+)\s*\(|from\s+\S+\s+import\s+[^\n]*\b((?:canonicalize|normalize)_[A-Za-z0-9_]+)\b", before_src):
+                _nfn = _norm_fn[0] or _norm_fn[1]
+                if _nfn and "frozenset(" in orig_ln:
+                    _m_fs = re.search(r"\bfrozenset\(([A-Za-z_][A-Za-z0-9_.]*)\)", orig_ln)
+                    if _m_fs and _nfn not in orig_ln:
+                        _arg_fs = _m_fs.group(1)
+                        cand_ln = orig_ln[: _m_fs.start()] + f"frozenset({_nfn}(e) for e in {_arg_fs})" + orig_ln[_m_fs.end() :]
+                        _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"norm_wrap:{_nfn}@{idx}", 2.10)
+
+            # 12b-re. General Python regex string-literal safety (unanchored regex -> \Z, [^ \t]+ -> \S+)
             if "re.compile(" in orig_ln:
                 m_rc = re.search(r'(re\.compile\(\s*r?["\'])([^"\']+)(["\'])', orig_ln)
                 if m_rc:
@@ -2136,6 +2160,24 @@ class GetafixASTMiner:
 
             for (old_a, new_a), cnt in self.attr_rewrites.most_common(12):
                 pat = rf"\.{re.escape(old_a)}\b"
+            # Coordinated assert-to-raise across >=2 target lines (e.g. dual payload/bpayload guards)
+            if sum(1 for i in t_sorted if lines[i - 1].lstrip().startswith("assert ")) >= 2:
+                nls_ar = list(lines)
+                for i in reversed(t_sorted):
+                    ln_a = nls_ar[i - 1]
+                    st_a = ln_a.lstrip()
+                    if st_a.startswith("assert "):
+                        ind_a = ln_a[: len(ln_a) - len(st_a)]
+                        ac = st_a[7:].split(",", 1)[0].strip()
+                        nc = ac[4:].strip() if ac.startswith("not ") else f"not {ac}"
+                        nls_ar[i - 1 : i] = [f"{ind_a}if {nc}:\n", f'{ind_a}    raise ValueError("assertion failed")\n']
+                _try_emit("".join(nls_ar), "multihunk_assert_to_raise", 2.45)
+            # Coordinated dict.get across >=2 target lines
+            if sum(1 for i in t_sorted if "[" in lines[i - 1] and "=" not in lines[i - 1].split("[", 1)[0]) >= 2:
+                nls_dg = list(lines)
+                for i in t_sorted:
+                    nls_dg[i - 1] = re.sub(r"\b([a-z_][a-z0-9_]*)\[([^\[\]\n:]+)\]", r"\1.get(\2)", nls_dg[i - 1], count=1)
+                _try_emit("".join(nls_dg), "multihunk_dict_get", 2.25)
                 if sum(1 for i in t_sorted if re.search(pat, lines[i - 1])) >= 2:
                     nls = list(lines)
                     for i in t_sorted:

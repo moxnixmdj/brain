@@ -3572,6 +3572,22 @@ class UnifiedAddSynthesizer:
                             aux_cands.append((_ws, _wnm[0], _wd["origin"], 2, 1.05))
             except Exception:
                 pass
+            # Subexpression hoist (`expr.split(...)[idx]` -> `parts = expr.split(...)`) & in-file Exception catch
+            try:
+                _tl_txt = all_lines[max(0, min(n_lines - 1, t_list[0] - 1))].strip()
+                _m_sp = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*\.split\([^()\n]*\))\[[0-9-]+\]", _tl_txt)
+                if _m_sp:
+                    _hoist_s = f"{_m_sp.group(1).split('.')[0]}_parts = {_m_sp.group(1)}"
+                    _hnm = self._norm_cached(_hoist_s)
+                    if _hnm is not None:
+                        aux_cands.append((_hoist_s, _hnm[0], "subexpr_hoist", 2, 1.15))
+                for _m_ex_imp in re.finditer(r"(?m)^from\s+\S+\s+import\s+[^\n]*\b([A-Za-z_][A-Za-z0-9]*(?:Error|Exception|Invalid[A-Za-z0-9]*))\b", source):
+                    _ex_s = f"except {_m_ex_imp.group(1)} as e:"
+                    _enm = self._norm_cached(_ex_s)
+                    if _enm is not None:
+                        aux_cands.append((_ex_s, _enm[0], "infile_exc_catch", 2, 1.08))
+            except Exception:
+                pass
 
         # 5. Within-channel C99 LZ78 universal SPA scoring + principled stratified minimax portfolio
         #    (prevents high global train counts from drowning out local same-file sibling idioms!).
@@ -6388,6 +6404,12 @@ class BipartiteGetafixEditBank:
                     _c_opt = _re_opt.sub(r"Optional\[([^\[\]]+)\]", r"\1 | None", d)
                     if _c_opt != d and (validator is None or validator(_c_opt)):
                         scored.append((-4.4, _c_opt, ("pep604_optional", _c_opt), 1, 2))
+                if isinstance(_nd_d, _ast_g.Assign) and len(_nd_d.targets) == 1 and isinstance(_nd_d.targets[0], _ast_g.Name):
+                    _lhs_nm = _nd_d.targets[0].id
+                    if isinstance(_nd_d.value, _ast_g.Call) and isinstance(_nd_d.value.func, _ast_g.Attribute) and _nd_d.value.func.attr in ("get", "pop"):
+                        _c_ng = f"if {_lhs_nm}:"
+                        if validator is None or validator(_c_ng):
+                            scored.append((-4.1, _c_ng, ("null_guard", _c_ng), 1, 2))
                 for _sub_n in _ast_g.walk(_nd_d):
                     if isinstance(_sub_n, _ast_g.List) and len(_sub_n.elts) >= 2:
                         _orig_l = _ast_g.get_source_segment(_d_for_ast, _sub_n) or _ast_g.unparse(_sub_n)

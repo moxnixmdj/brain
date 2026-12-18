@@ -726,6 +726,68 @@ def test_swelsp_memgovern_rsi_raycast_and_119_organs() -> None:
     assert w_res["card_admitted"] is True and "up" in w_res["verified_actions"]
 
 
+def test_129_organs_inverse_diff_vsa_coact_calculus_and_multihunk() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 129
+    for k in (
+        "minimal_arc3_agent", "transition_diff_emulator", "vsa_multiway_join",
+        "bidirectional_holes_synth", "assertion_demand_organ", "failing_run_relation",
+        "guide_action_grammar", "polyglot_build_ci", "exact_calculus_primitives", "mmap_disk_kb",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. ARC-AGI-2 Inverse-Diff VSA: enclosed hole fill + Kronecker self-fractal
+    hole_res = loop.run_unified_task("arc", {
+        "train": [
+            (
+                [[0, 0, 0, 0, 0], [0, 3, 3, 3, 0], [0, 3, 0, 3, 0], [0, 3, 3, 3, 0], [0, 0, 0, 0, 0]],
+                [[0, 0, 0, 0, 0], [0, 3, 3, 3, 0], [0, 3, 3, 3, 0], [0, 3, 3, 3, 0], [0, 0, 0, 0, 0]],
+            ),
+            (
+                [[0, 0, 0, 0, 0], [0, 5, 5, 5, 0], [0, 5, 0, 5, 0], [0, 5, 5, 5, 0], [0, 0, 0, 0, 0]],
+                [[0, 0, 0, 0, 0], [0, 5, 5, 5, 0], [0, 5, 5, 5, 0], [0, 5, 5, 5, 0], [0, 0, 0, 0, 0]],
+            ),
+        ],
+        "test": [
+            [[0, 0, 0, 0, 0], [0, 7, 7, 7, 0], [0, 7, 0, 7, 0], [0, 7, 7, 7, 0], [0, 0, 0, 0, 0]],
+        ],
+    })
+    assert hole_res["solved_train"] is True
+    assert hole_res["predictions"][0][2][2] == 7
+
+    kron_res = loop.run_unified_task("arc", {
+        "train": [
+            (
+                [[1, 0], [1, 1]],
+                [[1, 0, 0, 0], [1, 1, 0, 0], [1, 0, 1, 0], [1, 1, 1, 1]],
+            ),
+        ],
+        "test": [
+            [[0, 2], [2, 2]],
+        ],
+    })
+    assert kron_res["solved_train"] is True
+    assert kron_res["predictions"][0] == [[0, 0, 0, 2], [0, 0, 2, 2], [0, 2, 0, 2], [2, 2, 2, 2]]
+
+    # 2. Multi-hunk simultaneous assert-to-raise AST repair
+    from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+    miner = GetafixASTMiner()
+    src_mh = "def f(a, b):\n    assert isinstance(a, str)\n    assert isinstance(b, bytes)\n    return a, b\n"
+    cands_mh = miner.generate_candidates(src_mh, target_lines=[2, 3], max_candidates=60)
+    assert any(cs.count("raise ValueError") == 2 and "assert " not in cs for cs, _, _ in cands_mh)
+
+    # 3. Exact calculus + CoACT NAP observation compression
+    d_res = loop.run_unified_task("math", {"prompt": "differentiate 3*x**4 - 5*x**2 + 2*x"})
+    assert d_res["solved"] is True and "12" in str(d_res["value"])
+    cli_res = loop.run_unified_task("cli", {
+        "argv": ["python3", "-c", "print('line1\\nerror: missing config\\nline3')"],
+    })
+    assert "error: missing config" in cli_res.get("coact_compressed_obs", "")
+
+
+
 
 
 

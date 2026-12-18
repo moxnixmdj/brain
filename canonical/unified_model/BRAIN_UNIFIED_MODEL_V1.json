@@ -33056,7 +33056,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "0d09a8163276b394d2d8de58fee62e996db27d0ba99d144e8aff3034a6fde8d7"
+  "value": "c5966763d2f4e2dd668780d5fb9941b07a9704316768671a6a76272bfd36616d"
  },
  "engines": [
   {
@@ -43501,7 +43501,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "2d601d37578fa9cedf97d820c1b7cb9e9a8916951d116ad24a07c991ab8fc81c"
+    "source_sha256": "6ee13ba68dbbd57e0fc0c994f56e58dbae3cf407284b7bd9cc0375db63833782"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -61340,7 +61340,7 @@
    "classification": "ENTRY_POINT",
    "executable_entry_point": true,
    "id": "ext_source:canonical/tools/the_guide_is_an_action_grammar_v1.py",
-   "imported_by_count": 4,
+   "imported_by_count": 5,
    "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/tools/the_guide_is_an_action_grammar_v1.py",
    "sha256": "dcd14d0e0bb8e1cbdad557cea7ecc18c911f5b14ee42589f101663430d4d1e16",
@@ -180404,7 +180404,7 @@
   "included_source_count": 2871,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "3eaf0305e184e77a793eb7b82d5c19172ffc478218d9218f521fc5df8ae3a33d"
+  "source_tree_digest": "31de8c5b5abd5b9ff1e8a6738f3d0dc0cf9f2daf0b4f8580ffbdefb08f35feb6"
  },
  "research_index": [
   {
@@ -362086,7 +362086,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "4eab46be4a0e646de71968529525499399442391e9d5a931de45563d8c1eeef1",
+   "sha256": "0a131f627f36de34fcc7877a87b180aa13ce72a164c80eb834ac77dcbfbafcbb",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 138,
    "symbols": [
@@ -365483,9 +365483,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "7e33a19e060f240b689109a8216f6fa63b7e08bd871db2fc276d6587961340c6",
+   "sha256": "8176a860844d56a11b61a7420413f0453e9fdafd70d00cb01df68d55cbd442ba",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
-   "symbol_count": 29,
+   "symbol_count": 30,
    "symbols": [
     "_apply_cmap",
     "_bg_color",
@@ -365494,6 +365494,7 @@
     "_dims",
     "_extract_components",
     "_gridset_digest",
+    "_induce_arcgraph_inverse_diff_vsa",
     "_induce_arcgraph_object_relational",
     "_induce_arcgraph_raycast_or_spawn",
     "_induce_arcgraph_relational_anchor_move",
@@ -365509,8 +365510,7 @@
     "_minimal_row_period",
     "_oe_score",
     "_register_wake_sleep_chain",
-    "_tile_alt_cols_flip_v",
-    "_tile_alt_rows_flip_h"
+    "_tile_alt_cols_flip_v"
    ],
    "terms": {
     "apply_cmap": 1,
@@ -454217,7 +454217,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "2d601d37578fa9cedf97d820c1b7cb9e9a8916951d116ad24a07c991ab8fc81c",
+   "sha256": "6ee13ba68dbbd57e0fc0c994f56e58dbae3cf407284b7bd9cc0375db63833782",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [
@@ -460980,7 +460980,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/zero_weight_swe_v1.py",
-   "sha256": "e544c3027ff2f33eacfc36d4fbaa1661200d523cfd9093e6bfbed38f43ff4426",
+   "sha256": "de2f30f14651381ab90c65921401897f2c29b0188a2f7e93106c2b3126ee426f",
    "summary": "Zero-Weight Multi-File SWE Localizer, Getafix Plastic-Surgery Miner,",
    "symbol_count": 23,
    "symbols": [
