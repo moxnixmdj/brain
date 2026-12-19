@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "f02cdceb366633ac66580dee7d1ef76fda98404688e135f017e6ab0e4ee670a3"
+  "value": "8e9baebb97ab0696aea0fbab6cfc28b9858359c3868a0e4ddf8b88160edb05d6"
  },
  "engines": [
   {
@@ -32633,7 +32633,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "solve_arc_task_c99",
     "source_path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
-    "source_sha256": "0d36f3aeaf245dfdd10c229205628607a644f604697a487ed32d2eee7a1643fe"
+    "source_sha256": "a53cf62403d7a25611d561636c36548456b0dadfa6b263ec8d4f90b8d6b42ece"
    },
    "summary": "Compiled C99 co-evolved multigraph + Bongard object physics + 6-island ARC solver.",
    "triggers": [
@@ -42318,7 +42318,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "34463765419ecb3c2921f3cb15f22e4bfbc3fd8acc9f3b33b18d1d71c2d3cc8a"
+    "source_sha256": "be7c75e40481507e19c94a42adf953c3fa1e42cb7fb78c2ac1ea4c0781534ffd"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -161003,7 +161003,7 @@
   "included_source_count": 2510,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "c43ab953941df80e75c4892b8948fe6712631ae9afb99612cc2d45dbef8f8c74"
+  "source_tree_digest": "7645646a136fde9ca13373d1e1370be4b2a35b828caafb429bd2efeacab98586"
  },
  "research_index": [
   {
@@ -342096,7 +342096,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_arc_relational_v1.py",
-   "sha256": "f101154a2a5f6ab54d4775e92ca42c1bc2202d5dd52c4122254ab1bd692ca194",
+   "sha256": "060207e65a883a373aca749efe68dec030e31d8b0af80e2f04b4e3a4fb80caee",
    "summary": "Zero-Weight Compositional Object-Relational & MDL ARC-AGI Synthesizers.",
    "symbol_count": 25,
    "symbols": [
@@ -342731,7 +342731,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_symbolic_math.py",
-   "sha256": "86f1130c382f9ab73cffb680a0a715111f6fe7fadac70538f3f3cdef9ab1c8e2",
+   "sha256": "499ccb76f4d01b9f33c51f6738c3135ef3ed7d3ad4062cea7ed515897bd9f0db",
    "summary": "Zero-weight compositional Pratt Math/LaTeX Parser, Symbolic Calculus & Word-Problem CAS.",
    "symbol_count": 82,
    "symbols": [
@@ -422311,7 +422311,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "34463765419ecb3c2921f3cb15f22e4bfbc3fd8acc9f3b33b18d1d71c2d3cc8a",
+   "sha256": "be7c75e40481507e19c94a42adf953c3fa1e42cb7fb78c2ac1ea4c0781534ffd",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [
@@ -428486,15 +428486,16 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
-   "sha256": "0d36f3aeaf245dfdd10c229205628607a644f604697a487ed32d2eee7a1643fe",
+   "sha256": "a53cf62403d7a25611d561636c36548456b0dadfa6b263ec8d4f90b8d6b42ece",
    "summary": "Pure C99 `FairlySymbolic`-style Co-Evolved Multigraph ARC Solver Wrapper (0 weights, 0 `-lm`).",
-   "symbol_count": 8,
+   "symbol_count": 9,
    "symbols": [
     "_extract_op_sequence",
     "_load_lib",
     "_pack_grids",
     "fit_arc_bigram_prior_from_programs",
     "induce_bidirectional_arc_program",
+    "induce_hypergraph_relational_rules",
     "induce_object_conditional_and_band_generator",
     "reset_arc_bigram_prior",
     "solve_arc_task_c99"
@@ -428508,6 +428509,7 @@
     "fairlysymbolic": 1,
     "fit_arc_bigram_prior_from_programs": 1,
     "induce_bidirectional_arc_program": 1,
+    "induce_hypergraph_relational_rules": 1,
     "induce_object_conditional_and_band_generator": 1,
     "lm": 1,
     "load_lib": 1,

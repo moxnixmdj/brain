@@ -747,6 +747,56 @@ class TestUCBOSVIteration7(unittest.TestCase):
             self.assertEqual(swe_r["status"], "REPAIRED")
             self.assertTrue(swe_r["verdict_axioms"]["non_vacuity_mutation"]["non_vacuous"])
 
+    def test_iteration30_plan_d_counterexample_ode2_cli_cu_hypergraph(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from canonical.runtime.ucb_osv_unified_loop_v1 import UnifiedComputedBasisClosedLoop
+        from canonical.runtime._zw_arc_relational_v1 import induce_hypergraph_relational_rules
+
+        loop = UnifiedComputedBasisClosedLoop()
+
+        # 1. SWE 3-file clamp repair avoids `hi % v` overfitting
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            (p / "helper.py").write_text("def clamp(v, lo, hi):\n    return lo if v < lo else v\n", encoding="utf-8")
+            (p / "main.py").write_text("from helper import clamp\ndef norm_pct(x):\n    return clamp(x, 0, 100)\n", encoding="utf-8")
+            (p / "test_all.py").write_text(
+                "from helper import clamp\nfrom main import norm_pct\n"
+                "def test_both():\n"
+                "    assert clamp(15, 0, 10) == 10\n"
+                "    assert norm_pct(-5) == 0\n"
+                "    assert norm_pct(150) == 100\n",
+                encoding="utf-8",
+            )
+            r_swe = loop.run_unified_task("swe", {"repo_dir": str(p)})
+            self.assertEqual(r_swe["status"], "REPAIRED")
+            self.assertNotIn("%", r_swe["patched_source"])
+            self.assertIn("hi if v > hi else v", r_swe["patched_source"])
+
+        # 2. 2nd-order ODE IVP point evaluation
+        r_ode2 = loop.run_unified_task("math", {"prompt": "Find y(1) for y'' - 5*y' + 6*y = 0 with y(0)=2, y'(0)=5"})
+        self.assertTrue(r_ode2["solved"])
+        self.assertAlmostEqual(float(r_ode2["value"]), 27.47459302, places=5)
+
+        # 3. Diagnostic CLI refusal-to-DAG + OSWorld hybrid bypass + MLA hypergraph INSIDE/CAVITY
+        r_cli = loop.run_unified_task("cli", {"prompt": "sqlite3 database is locked when running analytics.py; diagnose pids"})
+        self.assertTrue(r_cli["ok"])
+        self.assertTrue(any("PRAGMA" in s for s in r_cli["plan_steps"]))
+
+        r_cu = loop.run_unified_task("cu", {"instruction": "Open LibreOffice Calc, sort column B descending, and export as PDF"})
+        self.assertEqual(r_cu.get("hybrid_mode"), "cli+shortcut+gui")
+        self.assertNotEqual(r_cu["actions"], [{"type": "WAIT"}])
+
+        fn_hg = induce_hypergraph_relational_rules([
+            (((0,0,0,0,0),(0,1,1,1,0),(0,1,0,1,0),(0,1,1,1,0),(0,0,0,0,0)),
+             ((0,0,0,0,0),(0,1,1,1,0),(0,1,3,1,0),(0,1,1,1,0),(0,0,0,0,0))),
+        ])
+        self.assertIsNotNone(fn_hg)
+        self.assertEqual(
+            fn_hg(((0,0,0,0,0),(0,4,4,4,0),(0,4,0,4,0),(0,4,4,4,0),(0,0,0,0,0)))[2][2],
+            3,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

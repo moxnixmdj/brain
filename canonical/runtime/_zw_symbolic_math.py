@@ -3243,6 +3243,26 @@ def _solve_higher_math_and_physics(text: str) -> Any:
                 disc = b * b - 4.0 * a * c
                 v_y0 = _scan_ivp_val(t, "y(0)")
                 v_yp0 = _scan_ivp_val(t, "y'(0)")
+                eval_x2: Optional[float] = None
+                for _ek in ("evaluate y(", "find y(", "compute y(", "what is y(", "value of y("):
+                    _ei = tl.find(_ek)
+                    if _ei != -1:
+                        _ej = _ei + len(_ek)
+                        _ek_end = tl.find(")", _ej)
+                        if _ek_end != -1:
+                            try:
+                                eval_x2 = float(tl[_ej:_ek_end].strip())
+                            except Exception:
+                                pass
+                            break
+                if eval_x2 is None and "at x" in tl:
+                    _ax = tl.find("at x")
+                    _eqa = tl.find("=", _ax)
+                    if _eqa != -1:
+                        try:
+                            eval_x2 = float(tl[_eqa + 1 :].strip().split()[0].rstrip(",;.?!"))
+                        except Exception:
+                            pass
                 suffix = f" + {yp_str}" if yp_str else ""
                 if disc > 1e-10:
                     sd = math.sqrt(disc)
@@ -3251,6 +3271,9 @@ def _solve_higher_math_and_physics(text: str) -> Any:
                         y0, yp_iv = v_y0 - yp0, v_yp0 - ypp0
                         c2 = (yp_iv - r1 * y0) / (r2 - r1)
                         c1 = y0 - c2
+                        if eval_x2 is not None and not yp_str:
+                            _v_ev = c1 * math.exp(r1 * eval_x2) + c2 * math.exp(r2 * eval_x2)
+                            return int(round(_v_ev)) if abs(_v_ev - round(_v_ev)) < 1e-10 else round(_v_ev, 8)
                         return f"y(x) = {_fmt_ode_num(c1)}*{_fmt_ode_exp(r1)} + {_fmt_ode_num(c2)}*{_fmt_ode_exp(r2)}{suffix}"
                     return f"y(x) = C1*{_fmt_ode_exp(r1)} + C2*{_fmt_ode_exp(r2)}{suffix}"
                 elif abs(disc) <= 1e-10:
@@ -3258,6 +3281,9 @@ def _solve_higher_math_and_physics(text: str) -> Any:
                     if v_y0 is not None and v_yp0 is not None:
                         y0, yp_iv = v_y0 - yp0, v_yp0 - ypp0
                         c1, c2 = y0, yp_iv - r0 * y0
+                        if eval_x2 is not None and not yp_str:
+                            _v_ev = (c1 + c2 * eval_x2) * math.exp(r0 * eval_x2)
+                            return int(round(_v_ev)) if abs(_v_ev - round(_v_ev)) < 1e-10 else round(_v_ev, 8)
                         return f"y(x) = ({_fmt_ode_num(c1)} + {_fmt_ode_num(c2)}*x)*{_fmt_ode_exp(r0)}{suffix}"
                     return f"y(x) = (C1 + C2*x)*{_fmt_ode_exp(r0)}{suffix}"
                 else:
@@ -3268,6 +3294,9 @@ def _solve_higher_math_and_physics(text: str) -> Any:
                         y0, yp_iv = v_y0 - yp0, v_yp0 - ypp0
                         c1 = y0
                         c2 = (yp_iv - alpha * c1) / beta
+                        if eval_x2 is not None and not yp_str:
+                            _v_ev = math.exp(alpha * eval_x2) * (c1 * math.cos(beta * eval_x2) + c2 * math.sin(beta * eval_x2))
+                            return int(round(_v_ev)) if abs(_v_ev - round(_v_ev)) < 1e-10 else round(_v_ev, 8)
                         osc = f"({_fmt_ode_num(c1)}*cos({_fmt_ode_num(beta)}x) + {_fmt_ode_num(c2)}*sin({_fmt_ode_num(beta)}x))"
                     if abs(alpha) < 1e-10:
                         return f"y(x) = {osc}{suffix}"

@@ -670,3 +670,123 @@ def fit_arc_bigram_prior_from_programs(programs: Sequence[str], *, max_bonus: in
         lib.arc_fs_set_bigram_prior(int(prev_op), int(next_op), int(bonus))
     return len(counts)
 
+
+def induce_hypergraph_relational_rules(train_pairs: Sequence[tuple]) -> Optional[Callable]:
+    """MLA-Learning v4.1 relational hypergraph lifting: INSIDE containment, CAVITY holes, & rank-size recolor."""
+    from collections import Counter, deque
+
+    if not train_pairs or any(len(x) != len(y) or len(x[0]) != len(y[0]) for x, y in train_pairs):
+        return None
+
+    def _bg_c(g):
+        return Counter(v for r in g for v in r).most_common(1)[0][0]
+
+    def _comps(g, b):
+        h, w = len(g), len(g[0])
+        vis = [[False] * w for _ in range(h)]
+        out = []
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] == b or vis[r][c]:
+                    continue
+                col = g[r][c]
+                cp = []
+                q = deque([(r, c)])
+                vis[r][c] = True
+                while q:
+                    cr, cc = q.popleft()
+                    cp.append((cr, cc))
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == col:
+                            vis[nr][nc] = True
+                            q.append((nr, nc))
+                out.append(cp)
+        return out
+
+    def _enclosed_cavities(g):
+        h, w = len(g), len(g[0])
+        b = _bg_c(g)
+        ext = [[False] * w for _ in range(h)]
+        q = deque()
+        for r in range(h):
+            for c in (0, w - 1):
+                if g[r][c] == b and not ext[r][c]:
+                    ext[r][c] = True
+                    q.append((r, c))
+        for c in range(w):
+            for r in (0, h - 1):
+                if g[r][c] == b and not ext[r][c]:
+                    ext[r][c] = True
+                    q.append((r, c))
+        while q:
+            cr, cc = q.popleft()
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = cr + dr, cc + dc
+                if 0 <= nr < h and 0 <= nc < w and not ext[nr][nc] and g[nr][nc] == b:
+                    ext[nr][nc] = True
+                    q.append((nr, nc))
+        return [(r, c) for r in range(h) for c in range(w) if g[r][c] == b and not ext[r][c]]
+
+    x0, y0 = train_pairs[0]
+    b0 = _bg_c(x0)
+    fg_y = sorted({v for row in y0 for v in row if v != b0})
+    new_colors = sorted({v for _, y in train_pairs for row in y for v in row if v != b0})
+
+    for fc in new_colors[:5]:
+        def _fill_all_cavities(g, _fc: int = fc):
+            cavs = _enclosed_cavities(g)
+            if not cavs:
+                return g
+            out = [list(row) for row in g]
+            for r, c in cavs:
+                out[r][c] = _fc
+            return tuple(tuple(row) for row in out)
+
+        if all(_fill_all_cavities(x) == y for x, y in train_pairs):
+            return _fill_all_cavities
+
+    for mode in ("parent_color", *(f"const:{c}" for c in fg_y[:4])):
+        def _recolor_inside(g, _mode: str = mode):
+            b = _bg_c(g)
+            comps = _comps(g, b)
+            if len(comps) < 2:
+                return g
+            bboxes = [(min(r for r, _ in cp), max(r for r, _ in cp), min(c for _, c in cp), max(c for _, c in cp)) for cp in comps]
+            out = [list(row) for row in g]
+            for i, cp in enumerate(comps):
+                r0, r1, c0, c1 = bboxes[i]
+                for j, ocp in enumerate(comps):
+                    if i == j or len(ocp) <= len(cp):
+                        continue
+                    or0, or1, oc0, oc1 = bboxes[j]
+                    if or0 < r0 and r1 < or1 and oc0 < c0 and c1 < oc1:
+                        nc = g[ocp[0][0]][ocp[0][1]] if _mode == "parent_color" else int(_mode.split(":")[1])
+                        for pr, pc in cp:
+                            out[pr][pc] = nc
+                        break
+            return tuple(tuple(row) for row in out)
+
+        if all(_recolor_inside(x) == y for x, y in train_pairs):
+            return _recolor_inside
+
+    for target in ("largest", "smallest"):
+        for paint in ("comp_count", *(f"const:{c}" for c in new_colors[:4])):
+            def _recolor_extremum(g, _tgt: str = target, _pt: str = paint):
+                b = _bg_c(g)
+                comps = _comps(g, b)
+                if not comps:
+                    return g
+                chosen = max(comps, key=len) if _tgt == "largest" else min(comps, key=len)
+                nc = (len(comps) % 10) if _pt == "comp_count" else int(_pt.split(":")[1])
+                out = [list(row) for row in g]
+                for r, c in chosen:
+                    out[r][c] = nc
+                return tuple(tuple(row) for row in out)
+
+            if all(_recolor_extremum(x) == y for x, y in train_pairs):
+                return _recolor_extremum
+
+    return None
+
+

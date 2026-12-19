@@ -758,7 +758,7 @@ class UnifiedComputedBasisClosedLoop:
                 "# CRISPR-Cas9 PAM\n"
                 "Streptococcus pyogenes Cas9 (SpCas9) canonically recognizes the 3-nucleotide PAM sequence 5'-NGG-3' immediately downstream of the protospacer target DNA.\n"
                 "# Central Dogma & Genetics\n"
-                "DNA replication is semiconservative (Meselson-Stahl); RNA polymerase transcribes DNA 5'->3'; ribosomes translate mRNA codons starting at AUG (Met). Hardy-Weinberg equilibrium genotype frequencies satisfy p^2 + 2*p*q + q^2 = 1.\n"
+                "DNA replication is semiconservative (Meselson-Stahl): DNA helicase unwinds the DNA double helix ahead of the replication fork, topoisomerase (gyrase) relieves supercoiling tension, primase synthesizes RNA primers, DNA polymerase extends 5'->3', and DNA ligase joins Okazaki fragments. RNA polymerase transcribes DNA 5'->3'; ribosomes translate mRNA codons starting at AUG (Met). Hardy-Weinberg equilibrium genotype frequencies satisfy p^2 + 2*p*q + q^2 = 1.\n"
                 "# Enzyme Kinetics\n"
                 "Michaelis-Menten rate equation: v_rate = V_max * S / (K_m + S).\n"
             ),
@@ -1982,13 +1982,30 @@ class UnifiedComputedBasisClosedLoop:
                                     new_fn = f"{sig_line}{ind}    return {expr}\n"
                                     end_ln = int(getattr(_fn, "end_lineno", _fn.lineno) or _fn.lineno)
                                     uses_param = any(_re.search(rf"\b{_re.escape(pn)}\b", expr) for pn in pnames)
+                                    is_mod_overfit = any(op in expr for op in ("%", "**", "//"))
+                                    sc_io = (3.60 if uses_param else 2.40) - (0.45 if is_mod_overfit else 0.0)
                                     _add_local(
                                         "".join(_mlines_nl[: _fn.lineno - 1] + [new_fn] + _mlines_nl[end_ln:]),
                                         f"io_oe:{_fn.name}:{expr}",
-                                        3.60 if uses_param else 2.40,
+                                        sc_io,
                                     )
                             except Exception:
                                 pass
+
+                        # C1b: Python partial lower/upper clamp AST completion (`lo if v < lo else v` -> full clamp)
+                        if len(pnames) >= 3:
+                            _m_py_cl = _re.search(
+                                rf"return\s+{_re.escape(pnames[1])}\s+if\s+{_re.escape(pnames[0])}\s*<\s*{_re.escape(pnames[1])}\s+else\s+{_re.escape(pnames[0])}\b",
+                                mod_src,
+                            )
+                            if _m_py_cl:
+                                _v0, _lo0, _hi0 = pnames[0], pnames[1], pnames[2]
+                                _rep_cl = f"return {_lo0} if {_v0} < {_lo0} else ({_hi0} if {_v0} > {_hi0} else {_v0})"
+                                _add_local(
+                                    mod_src[: _m_py_cl.start()] + _rep_cl + mod_src[_m_py_cl.end() :],
+                                    f"ast_clamp_upper:{_fn.name}",
+                                    3.85,
+                                )
 
                         # C2: Generic Structural Recursive Catamorphism (nested dict/list -> flat dict/list)
                         if pnames and any(isinstance(av[0], dict) for av, _, _ in ex_list if av) and all(isinstance(ev, dict) for _, _, ev in ex_list):
@@ -4228,6 +4245,26 @@ class UnifiedComputedBasisClosedLoop:
                         cli_plan_steps.append(f"mkdir -p {_shlex_cli.quote(path_hit)}")
                     if _m_script and any(k in low_it for k in ("run", "execute", "exec")):
                         cli_plan_steps.append(_shlex_cli.quote(_m_script.group(1)))
+                # Diagnostic symptom -> verified POSIX/DB/network tool DAG synthesis
+                if not cli_plan_steps:
+                    if "database is locked" in low_it or ("sqlite" in low_it and "lock" in low_it):
+                        if _sh_cli.which("fuser"):
+                            cli_plan_steps.append("fuser -v *.db *.sqlite 2>/dev/null || true")
+                        elif _sh_cli.which("lsof"):
+                            cli_plan_steps.append("lsof *.db *.sqlite 2>/dev/null || true")
+                        elif _sh_cli.which("ps"):
+                            cli_plan_steps.append("ps aux | grep -E 'sqlite|python' | grep -v grep || true")
+                        cli_plan_steps.append("python3 -c \"import sqlite3; print('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;')\"")
+                        if _m_script or _re_cli.search(r"([A-Za-z0-9._/-]+\.py)\b", intent_txt):
+                            _py_t = _re_cli.search(r"([A-Za-z0-9._/-]+\.py)\b", intent_txt)
+                            if _py_t:
+                                cli_plan_steps.append(f"python3 {_shlex_cli.quote(_py_t.group(1))}")
+                    elif ("address already in use" in low_it or "port" in low_it) and (_sh_cli.which("ss") or _sh_cli.which("lsof")):
+                        cli_plan_steps.append("ss -tulpn" if _sh_cli.which("ss") else "lsof -i")
+                    elif "no space left" in low_it and _sh_cli.which("df"):
+                        cli_plan_steps.append("df -h && du -sh * 2>/dev/null | sort -hr | head -n 10")
+                    elif ("shared object" in low_it or "lib" in low_it and "not found" in low_it) and _sh_cli.which("ldd"):
+                        cli_plan_steps.append(f"ldd {_shlex_cli.quote(path_hit)}")
                 if cli_plan_steps:
                     cli_plan_steps = list(dict.fromkeys(cli_plan_steps))
                 if not argv and cli_plan_steps:
@@ -4729,6 +4766,36 @@ class UnifiedComputedBasisClosedLoop:
                         gui_res = {**gui_res, "browser_cdp_ready": True}
                 except Exception:
                     pass
+            if isinstance(gui_res, dict) and gui_res.get("actions") == [{"type": "WAIT"}] and instr_g.strip():
+                _hyb_steps: List[Dict[str, Any]] = []
+                _cli_bypass: List[str] = []
+                if "libreoffice" in instr_g or "calc" in instr_g or "spreadsheet" in instr_g:
+                    if "sort" in instr_g:
+                        _desc = "desc" in instr_g
+                        _hyb_steps.append({"type": "SHORTCUT_OR_UNO", "op": "sort", "descending": _desc})
+                        _cli_bypass.append(
+                            f"python3 -c \"import csv,sys; rows=list(csv.reader(open(sys.argv[1]))); hdr,body=rows[0],rows[1:]; body.sort(key=lambda r:r[1], reverse={_desc}); csv.writer(open(sys.argv[1],'w',newline='')).writerows([hdr]+body)\""
+                        )
+                    if "export" in instr_g and "pdf" in instr_g:
+                        _hyb_steps.append({"type": "CLI_BYPASS", "cmd": "libreoffice --headless --convert-to pdf"})
+                        _cli_bypass.append("libreoffice --headless --convert-to pdf")
+                    if not _hyb_steps:
+                        _hyb_steps.append({"type": "OPEN_APP", "app": "libreoffice"})
+                elif any(k in instr_g for k in ("save", "export", "find", "copy", "paste", "undo", "close", "new tab")):
+                    _keymap = {
+                        "save": "Ctrl+s", "find": "Ctrl+f", "copy": "Ctrl+c",
+                        "paste": "Ctrl+v", "undo": "Ctrl+z", "close": "Ctrl+w", "new tab": "Ctrl+t",
+                    }
+                    for _kw, _hk in _keymap.items():
+                        if _kw in instr_g:
+                            _hyb_steps.append({"type": "HOTKEY", "keys": _hk})
+                if _hyb_steps:
+                    gui_res = {
+                        **gui_res,
+                        "actions": _hyb_steps,
+                        "hybrid_mode": "cli+shortcut+gui",
+                        **({"cli_bypass_cmds": _cli_bypass} if _cli_bypass else {}),
+                    }
             return gui_res
         if dom in ("math", "algebra", "cas"):
             from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
