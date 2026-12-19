@@ -8866,6 +8866,54 @@ def _dispatch_kernel(mode: str, inputs: Mapping[str, Any], goal: str) -> dict[st
         inv = loop.unified_organ_inventory()
         return _ok(mode, "UCB_OSV_UNIFIED_READY", inv)
 
+    if mode == "CREATURE_RUNTIME_V1":
+        from canonical.runtime.creature_runtime_v1 import Creature
+
+        cr_obj = Creature(
+            identity=str(inputs.get("identity") or "federated_creature"),
+            root=Path(str(inputs.get("root") or ".")),
+            life_grant=float(inputs.get("life_grant", 1.0)),
+        )
+        return _ok(mode, "CREATURE_RUNTIME_READY", {"creature": type(cr_obj).__name__, "identity": cr_obj.identity})
+
+    if mode == "HARBOR_SCIENCE_AGENT_V10":
+        from canonical.runtime.harbor_science_agent_v10 import HarborScienceAgent
+
+        hsa = HarborScienceAgent()
+        return _ok(mode, "HARBOR_SCIENCE_AGENT_READY", {"agent": type(hsa).__name__})
+
+    if mode == "CAPABILITY_DISCOVERY_V1":
+        from canonical.runtime.capability_discovery import search_all
+
+        if inputs.get("effect"):
+            hits = search_all(str(inputs["effect"]), limit_per_source=int(inputs.get("limit_per_source", 4)))
+            return _ok(mode, "CAPABILITY_DISCOVERY_SEARCHED", {"effect": str(inputs["effect"]), "hits": len(hits)})
+        return _ok(mode, "CAPABILITY_DISCOVERY_READY", {"entrypoint": "search_all"})
+
+    if mode == "FUTAMURA_TOMOGRAPHY_CRYSTALLIZER_V1":
+        from canonical.runtime.wave47_48_futamura_tomography_egraph_crystallizer_v1 import (
+            FiveTimescaleSleepCrystallizerCSRMemoryEngine,
+        )
+
+        eng = FiveTimescaleSleepCrystallizerCSRMemoryEngine()
+        return _ok(mode, "FUTAMURA_CRYSTALLIZER_READY", {"engine": type(eng).__name__})
+
+    if mode == "RUNG3_JITRL_FLYWHEEL_V1":
+        from canonical.runtime.wave41_rung3_proposer_jitrl_continual_flywheel_v1 import (
+            FutamuraCompileAwayFlywheelKernel,
+        )
+
+        fk = FutamuraCompileAwayFlywheelKernel()
+        return _ok(mode, "RUNG3_FLYWHEEL_READY", {"kernel": type(fk).__name__})
+
+    if mode == "ESTITCH_SEMANTIC_GENERALIZER_V1":
+        from canonical.swe_kernel.e_stitch_semantic_generalizer_v1 import anti_unify_semantic_witnesses
+
+        if inputs.get("w1") is not None and inputs.get("w2") is not None:
+            rule = anti_unify_semantic_witnesses(inputs["w1"], inputs["w2"])
+            return _ok(mode, "ESTITCH_GENERALIZED", {"rule_created": rule is not None})
+        return _ok(mode, "ESTITCH_GENERALIZER_READY", {"entrypoint": "anti_unify_semantic_witnesses"})
+
     return _fail(mode, f"UNKNOWN_FEDERATED_ENGINE_MODE:{mode}")
 
 

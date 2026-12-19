@@ -1788,6 +1788,21 @@ class ExactConstraintReasoner:
                 "electron", "configuration", "atomic number",
             )
         ):
+            if any(dw in raw.lower() for dw in ("km/h", "mph", "average speed", "travels", "runs")):
+                try:
+                    from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_solve_dimensional_word_problem
+
+                    _dim_early = be_solve_dimensional_word_problem(raw)
+                    if _dim_early is not None:
+                        return {
+                            "solved": True,
+                            "kind": "dimensional_word_problem",
+                            "value": _dim_early,
+                            "solution": {"result": _dim_early},
+                            "weights": 0,
+                        }
+                except Exception:
+                    pass
             try:
                 from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain
 
@@ -2056,6 +2071,20 @@ class ExactConstraintReasoner:
             return {"solved": True, "kind": "cas_eval", "value": val, "solution": {"result": val}, "weights": 0}
         except Exception:
             try:
+                from canonical.swe_kernel.phase_be_flywheel_and_world_v1 import be_solve_dimensional_word_problem
+
+                _dim_ans = be_solve_dimensional_word_problem(raw)
+                if _dim_ans is not None:
+                    return {
+                        "solved": True,
+                        "kind": "dimensional_word_problem",
+                        "value": _dim_ans,
+                        "solution": {"result": _dim_ans},
+                        "weights": 0,
+                    }
+            except Exception:
+                pass
+            try:
                 from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain
 
                 cas_res = solve_math_verified_or_abstain(raw)
@@ -2094,6 +2123,28 @@ class ExactConstraintReasoner:
         for m_nv in re.finditer(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", q):
             named_vals[m_nv.group(1)] = float(m_nv.group(2))
 
+        # 1b. Symbolic ratio bindings in query (e.g. `[A-] = 2*[HA]` or `A = 2 * B`)
+        ratio_bindings: List[Tuple[str, float, str]] = []
+        for m_rat in re.finditer(r"\[?([A-Za-z][A-Za-z0-9_+-]*)\]?\s*=\s*(\d+(?:\.\d+)?)\s*\*?\s*\[?([A-Za-z][A-Za-z0-9_+-]*)\]?", q):
+            ratio_bindings.append((m_rat.group(1).lower(), float(m_rat.group(2)), m_rat.group(3).lower()))
+
+        # 1c. Contextual entity constants in retrieved KB text (e.g. `Acetic acid (CH3COOH) has pKa = 4.76`)
+        # Never split decimals like `4.76` at `.`; rank by highest word overlap with query so `formic acid` beats `acetic acid`.
+        kb_entity_consts: Dict[str, float] = {}
+        kb_entity_scores: Dict[str, int] = {}
+        _q_ent_words = set(re.findall(r"[a-z]{4,}", q_low)) - {"what", "when", "with", "from", "that", "this", "have"}
+        for sec in secs:
+            _stxt = f"{sec.get('snippet', '')} {sec.get('l0_abstract', '')}"
+            for sent in re.split(r"(?<!\d)\.(?!\d)|[;\n]+", _stxt):
+                s_low = sent.lower()
+                for m_ec in re.finditer(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", sent):
+                    prefix_words = set(re.findall(r"[a-z]{4,}", s_low[:m_ec.start()])) - {"what", "when", "with", "from", "that", "this", "have"}
+                    ov = len(prefix_words & _q_ent_words)
+                    var_n = m_ec.group(1)
+                    if ov >= 1 and ov > kb_entity_scores.get(var_n, 0):
+                        kb_entity_scores[var_n] = ov
+                        kb_entity_consts[var_n] = float(m_ec.group(2))
+
         # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`)
         # Never capture dimension tags (`1D`, `3D`) or subscript indices (`E_1`) as scalar inputs!
         num_units: List[Tuple[float, str]] = []
@@ -2122,7 +2173,7 @@ class ExactConstraintReasoner:
         eq_pat = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=[.;,\n]|$)")
         seen_eqs: set[str] = set()
         q_words = set(re.findall(r"[a-z0-9_]{2,}", q_low))
-        _cand_eqs: List[Tuple[int, str, str, str, Dict[str, Any]]] = []
+        _cand_eqs: List[Tuple[int, str, str, str, Dict[str, Any], set[str]]] = []
         for sec in secs:
             txt = f"{sec.get('snippet', '')}\n{sec.get('l0_abstract', '')}"
             for m_eq in eq_pat.finditer(txt):
@@ -2142,9 +2193,9 @@ class ExactConstraintReasoner:
                 _score = len(q_words & _local_words) * 3 + len(q_words & sec_words)
                 if lhs.lower() in q_low or lhs.split("_")[0].lower() in q_words:
                     _score += 5
-                _cand_eqs.append((_score, lhs, rhs_raw, txt, sec))
+                _cand_eqs.append((_score, lhs, rhs_raw, txt, sec, _local_words))
         _cand_eqs.sort(key=lambda it: -it[0])
-        for _, lhs, rhs_raw, txt, sec in _cand_eqs:
+        for _, lhs, rhs_raw, txt, sec, _local_words in _cand_eqs:
             eq_sig = f"{lhs}={rhs_raw}"
             try:
                 tree = ast.parse(rhs_raw, mode="eval")
@@ -2160,16 +2211,30 @@ class ExactConstraintReasoner:
             for fv in free_vars:
                 if fv in named_vals:
                     env[fv] = named_vals[fv]
+                elif fv in kb_entity_consts:
+                    env[fv] = kb_entity_consts[fv]
+            # Bind ratio expressions (e.g. `A_conc / HA_conc` from `[A-] = 2*[HA]`)
+            if ratio_bindings:
+                for sub_n in ast.walk(tree):
+                    if isinstance(sub_n, ast.BinOp) and isinstance(sub_n.op, ast.Div) and isinstance(sub_n.left, ast.Name) and isinstance(sub_n.right, ast.Name):
+                        ln, rn = sub_n.left.id, sub_n.right.id
+                        if ln not in env and rn not in env:
+                            for r_lhs, r_fac, r_rhs in ratio_bindings:
+                                if (ln.lower()[0] == r_lhs[0] and rn.lower()[0] == r_rhs[0]) or len(ratio_bindings) == 1:
+                                    env[ln] = r_fac
+                                    env[rn] = 1.0
+                                    break
             missing = [fv for fv in free_vars if fv not in env]
             _is_sym_query = ("in terms of" in q_low) or ("formula" in q_low) or ("commutator" in q_low)
-            if missing and not _is_sym_query:
+            _eq_relevant = bool(_local_words & q_words) or (lhs.lower() in q_low) or (lhs.split("_")[0].lower() in q_words)
+            if missing and not _is_sym_query and _eq_relevant:
                 # Physical temperature pairing invariant: T_c <= T_h
                 if set(missing) == {"T_c", "T_h"} and len(num_units) >= 2:
                     t_vals = [v + 273.15 if u.endswith("C") else v for v, u in num_units[:2]]
                     env["T_c"] = min(t_vals)
                     env["T_h"] = max(t_vals)
                     missing = []
-                elif len(missing) == len(num_units) and len(num_units) > 0:
+                elif len(missing) == len(num_units) and len(num_units) > 0 and not ratio_bindings:
                     for fv, (nv, _) in zip(missing, num_units):
                         env[fv] = nv
                     missing = []
@@ -2217,10 +2282,12 @@ class ExactConstraintReasoner:
             try:
                 val = eval(compile(tree, "<kb_formula>", "eval"), {"__builtins__": {}}, env)
                 if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
-                    if abs(val - round(val)) < 1e-9:
+                    if val == 0 or (abs(val) >= 1e-6 and abs(val - round(val)) < 1e-9):
                         val = int(round(val))
-                    else:
+                    elif abs(val) >= 1e-4:
                         val = round(float(val), 6)
+                    else:
+                        val = float(val)
                     return {
                         "solved": True,
                         "kind": "kb_formula_cas",
