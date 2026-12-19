@@ -309,14 +309,24 @@ def jit_repair_cli_from_refusal(
     intent_text: str = "",
     *,
     help_text: Optional[str] = None,
+    cwd: Optional[Union[str, Path]] = None,
 ) -> Dict[str, object]:
     """Compile `<command> --help` JIT on refusal and propose a repaired CLI invocation."""
     import subprocess
 
     t0 = time.perf_counter()
     if help_text is None:
-        proc = subprocess.run([command, "--help"], capture_output=True, text=True, check=False)
-        help_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        try:
+            proc = subprocess.run(
+                [command, "--help"],
+                cwd=str(cwd) if cwd is not None else None,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            help_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        except OSError:
+            help_text = ""
     dom = compile_cli_help_jit(command, help_text)
 
     bad_match = _BAD_FLAG_RE.search(stderr_text or "")
@@ -373,7 +383,7 @@ def jit_closed_loop_terminal_execute(
     cur_env = dict(os.environ)
     history: List[Dict[str, object]] = []
     repairs_applied: List[str] = []
-    _env_re = re.compile(r"(?:KeyError:\s*['\"]|missing\s+(?:env(?:ironment)?\s+)?(?:var(?:iable)?\s+)?|unset\s+)([A-Z][A-Z0-9_]{2,})|\b([A-Z][A-Z0-9_]{2,})\s+(?:is\s+not\s+set|not\s+set|required)", re.I)
+    _env_re = re.compile(r"(?:KeyError:\s*['\"]|missing\s+(?:env(?:ironment)?\s+)?(?:var(?:iable)?\s+)?|unset\s+)([A-Z][A-Z0-9_]{2,})|\b([A-Z][A-Z0-9_]{2,})\s+(?:is\s+not\s+set|not\s+set|required)|\b([A-Z][A-Z0-9_]{2,}):\s*(?:unset|not\s+set|unbound\s+variable|parameter\s+null\s+or\s+not\s+set)", re.I)
 
     for attempt in range(1, max_repairs + 2):
         try:
@@ -389,6 +399,8 @@ def jit_closed_loop_terminal_execute(
             rc, out, err = proc.returncode, proc.stdout, proc.stderr
         except PermissionError as exc:
             rc, out, err = 126, "", f"Permission denied: {exc}"
+        except FileNotFoundError as exc:
+            rc, out, err = 127, "", f"No such file or directory: {exc}"
 
         history.append({"attempt": attempt, "argv": list(cur_argv), "returncode": rc})
         if rc == 0:
@@ -430,14 +442,14 @@ def jit_closed_loop_terminal_execute(
         # Stateful Repair 2: Missing env var -> inject from env_overrides
         env_m = _env_re.search(combined_err)
         if env_m and env_overrides:
-            var_name = env_m.group(1) or env_m.group(2)
+            var_name = env_m.group(1) or env_m.group(2) or env_m.group(3)
             if var_name and var_name in env_overrides and cur_env.get(var_name) != env_overrides[var_name]:
                 cur_env[var_name] = env_overrides[var_name]
                 repairs_applied.append(f"env:{var_name}")
                 continue
 
         # Stateful Repair 3: Unknown CLI flag -> JIT `--help` compilation
-        rep = jit_repair_cli_from_refusal(cur_argv[0], cur_argv[1:], err or "", intent_text=intent_text)
+        rep = jit_repair_cli_from_refusal(cur_argv[0], cur_argv[1:], err or "", intent_text=intent_text, cwd=cwd)
         next_argv = list(rep["repaired_argv"])
         if next_argv == cur_argv:
             return {
@@ -1936,6 +1948,7 @@ class ExactConstraintReasoner:
             all_vars: set[str] = set()
             quad_eq: Optional[Tuple[str, Fraction, Fraction, Fraction]] = None
             parse_ok = True
+            _trivial_single_assign = False
 
             def _eval_linear_ast(node: ast.AST) -> Optional[Tuple[Dict[str, Fraction], Fraction]]:
                 if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
@@ -1992,6 +2005,12 @@ class ExactConstraintReasoner:
                 lv = _eval_linear_ast(lt)
                 rv = _eval_linear_ast(rt)
                 if lv is not None and rv is not None:
+                    if (
+                        len(eq_parts) == 1
+                        and isinstance(lt, ast.Name)
+                        and (isinstance(rt, ast.Constant) or (isinstance(rt, ast.UnaryOp) and isinstance(rt.operand, ast.Constant)))
+                    ):
+                        _trivial_single_assign = True
                     coeffs: Dict[str, Fraction] = {}
                     for k, v in lv[0].items():
                         coeffs[k] = coeffs.get(k, Fraction(0)) + v
@@ -2036,7 +2055,7 @@ class ExactConstraintReasoner:
                     r2 = (-float(b_c) - sd) / (2.0 * float(a_c))
                     roots = sorted({int(r) if abs(r - round(r)) < 1e-9 else round(r, 6) for r in (r1, r2)})
                     return {"solved": True, "kind": "quadratic", "solution": {vn: roots}, "roots": roots, "weights": 0}
-            if parse_ok and lin_eqs and all_vars:
+            if parse_ok and lin_eqs and all_vars and not (_trivial_single_assign and len(raw.split()) > 3):
                 res = ExactConstraintReasoner.solve_linear_system(lin_eqs)
                 if res.get("solved"):
                     return {**res, "kind": "linear_system"}
@@ -2115,16 +2134,56 @@ class ExactConstraintReasoner:
         q = str(query).strip()
         q_low = q.lower()
         secs = kb.retrieve_hipporag_ppr(q, top_k=5) + kb.retrieve_viking_l0_l1_l2(q, top_k=5)
+        try:
+            _seen_dids = {str(s.get("doc_id")) for s in secs if isinstance(s, Mapping)}
+            for _edoc, _esc in kb.retrieve_engram_o1(q, top_k=3):
+                if str(_edoc) not in _seen_dids:
+                    _seen_dids.add(str(_edoc))
+                    for (_cdoc, _cidx), (_csp, _cbody) in getattr(kb, "_chunks", {}).items():
+                        if str(_cdoc) == str(_edoc):
+                            secs.append({
+                                "doc_id": _cdoc,
+                                "section_path": _csp,
+                                "score": _esc,
+                                "snippet": _cbody[:360],
+                                "retrieval": "engram_o1",
+                            })
+        except Exception:
+            pass
         if not secs:
             return {"solved": False, "reason": "no_kb_hits", "weights": 0}
 
         # 1. Explicit named assignments in query (`T_h = 600`, `pKa = 4.76`, `[S] = 15`, `delta_H = -50000`, etc.)
         named_vals: Dict[str, float] = {}
-        for m_nv in re.finditer(r"(?:\[([A-Za-z][A-Za-z0-9_+-]*)\]|\b([A-Za-z][A-Za-z0-9_]*))\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", q):
+        _nv_val_spans: List[Tuple[int, int]] = []
+        _SI_UNIT_SCALE: Dict[str, Tuple[float, str]] = {
+            "kHz": (1e3, "Hz"),
+            "MHz": (1e6, "Hz"),
+            "GHz": (1e9, "Hz"),
+            "km": (1e3, "m"),
+            "cm": (1e-2, "m"),
+            "mm": (1e-3, "m"),
+            "ms": (1e-3, "s"),
+            "mF": (1e-3, "F"),
+            "uF": (1e-6, "F"),
+            "nF": (1e-9, "F"),
+            "kW": (1e3, "W"),
+            "MW": (1e6, "W"),
+            "kJ": (1e3, "J"),
+            "kPa": (1e3, "Pa"),
+            "mV": (1e-3, "V"),
+            "mA": (1e-3, "A"),
+            "kohm": (1e3, "ohm"),
+        }
+        for m_nv in re.finditer(r"(?:\[([A-Za-z][A-Za-z0-9_+-]*)\]|\b([A-Za-z][A-Za-z0-9_]*))\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:\s*(kHz|MHz|GHz|km|cm|mm|ms|mF|uF|nF|kW|MW|kJ|kPa|mV|mA|kohm))?", q):
             _vname = (m_nv.group(1) or m_nv.group(2) or "").strip()
             _vval = float(m_nv.group(3))
+            _vunit = (m_nv.group(4) or "").strip()
+            if _vunit in _SI_UNIT_SCALE:
+                _vval *= _SI_UNIT_SCALE[_vunit][0]
             if not _vname:
                 continue
+            _nv_val_spans.append(m_nv.span(3))
             named_vals[_vname] = _vval
             if m_nv.group(1):
                 _clean_b = re.sub(r"[+-]+$", "", _vname)
@@ -2158,12 +2217,33 @@ class ExactConstraintReasoner:
                         kb_entity_scores[var_n] = ov
                         kb_entity_consts[var_n] = float(m_ec.group(2))
 
-        # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`, `0.002 F`)
-        # Never capture dimension tags (`1D`, `3D`) or subscript indices (`E_1`) as scalar inputs!
+        # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`, `0.002 F`, `1000 Hz`, `5 km`)
+        # Never capture dimension tags (`1D`, `3D`), subscript indices (`E_1`), or already-bound `named_vals` RHS values!
         num_units: List[Tuple[float, str]] = []
-        for m_nu in re.finditer(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|Hz|mol|M|V|A|ohm|F|H|Pa|atm|bar)?(?![A-Za-z0-9_])", q):
-            num_units.append((float(m_nu.group(1)), (m_nu.group(2) or "").strip()))
+        for m_nu in re.finditer(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(kHz|MHz|GHz|Hz|km|cm|mm|ms|mF|uF|nF|kW|MW|kJ|kPa|mV|mA|kohm|K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|mol|M|V|A|ohm|F|H|Pa|atm|bar)?(?![A-Za-z0-9_])", q):
+            _s0, _s1 = m_nu.span(1)
+            if any(a <= _s0 and _s1 <= b for a, b in _nv_val_spans):
+                continue
+            _uv_raw = float(m_nu.group(1))
+            _us_raw = (m_nu.group(2) or "").strip()
+            if _us_raw in _SI_UNIT_SCALE:
+                _sc_f, _us_raw = _SI_UNIT_SCALE[_us_raw]
+                _uv_raw *= _sc_f
+            num_units.append((_uv_raw, _us_raw))
 
+        math_funcs: Dict[str, Any] = {
+            "log10": math.log10,
+            "log2": math.log2,
+            "log": math.log,
+            "ln": math.log,
+            "sqrt": math.sqrt,
+            "exp": math.exp,
+            "abs": abs,
+            "sin": math.sin,
+            "cos": math.cos,
+            "tan": math.tan,
+            "radians": math.radians,
+        }
         phys_consts: Dict[str, float] = {
             "pi": math.pi,
             "e": math.e,
@@ -2174,18 +2254,25 @@ class ExactConstraintReasoner:
             "k_B": 1.380649e-23,
             "N_A": 6.02214076e23,
             "ln2": math.log(2.0),
-            "log10": math.log10,  # type: ignore[dict-item]
-            "log": math.log,      # type: ignore[dict-item]
-            "ln": math.log,       # type: ignore[dict-item]
-            "sqrt": math.sqrt,    # type: ignore[dict-item]
-            "exp": math.exp,      # type: ignore[dict-item]
-            "abs": abs,           # type: ignore[dict-item]
+            "G_grav": 6.67430e-11,
+            "sigma": 5.670374419e-8,
+            "sigma_sb": 5.670374419e-8,
+            "mu_0": 1.25663706212e-6,
+            "eps_0": 8.8541878128e-12,
+            "F_faraday": 96485.33212,
+            "k_e": 8.9875517923e9,
+            "g_acc": 9.80665,
+            "e_charge": 1.602176634e-19,
+            "m_e": 9.1093837015e-31,
+            "m_p": 1.67262192369e-27,
         }
 
         # 2. Scan retrieved formula equations (`lhs = rhs`) ranked by local context overlap with query
         eq_pat = re.compile(r"(?<![*/+\-\w])([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=[.;,\n]|$)")
         seen_eqs: set[str] = set()
+        _STOP_Q = {"what", "when", "where", "which", "with", "from", "that", "this", "have", "for", "and", "the", "are", "was", "is", "in", "of", "to", "by", "on", "at", "an", "as", "calculate", "compute", "find", "determine", "given"}
         q_words = set(re.findall(r"[a-z0-9_]{2,}", q_low))
+        q_content_words = q_words - _STOP_Q
         _cand_eqs: List[Tuple[int, str, str, str, Dict[str, Any], set[str]]] = []
         for sec in secs:
             txt = f"{sec.get('snippet', '')}\n{sec.get('l0_abstract', '')}"
@@ -2201,7 +2288,7 @@ class ExactConstraintReasoner:
                 _local_ctx = txt[_sent_start: m_eq.end()].lower()
                 _local_words = set(re.findall(r"[a-z0-9_]{2,}", _local_ctx))
                 sec_words = set(re.findall(r"[a-z]{3,}", (str(sec.get("section_path") or "") + " " + txt).lower()))
-                if not (q_words & sec_words):
+                if not (q_content_words & sec_words) and not (q_words & sec_words):
                     continue
                 _rhs_names = set(re.findall(r"\b[A-Za-z][A-Za-z0-9_]*\b", rhs_raw))
                 _nv_overlap = sum(1 for _vn in _rhs_names if _vn in named_vals)
@@ -2209,10 +2296,13 @@ class ExactConstraintReasoner:
                 for _uv, _us in num_units:
                     if _us == "F" and "C_farad" in _rhs_names: _unit_bonus += 4
                     elif _us == "ohm" and "R_ohm" in _rhs_names: _unit_bonus += 4
+                    elif _us == "Hz" and (_rhs_names & {"B_hz", "f_max", "f_res", "nu"}): _unit_bonus += 4
+                    elif _us == "kg" and (_rhs_names & {"M_body", "M_central", "M_bh", "m", "m_0"}): _unit_bonus += 3
+                    elif _us == "m" and (_rhs_names & {"r_body", "L", "L_char", "h_height", "r", "a_semi", "dx"}): _unit_bonus += 3
                     elif _us == "mol" and ("n_mol" in _rhs_names or "n" in _rhs_names): _unit_bonus += 4
                     elif _us in ("K", "C", "°C") and ("T" in _rhs_names or "T_c" in _rhs_names or "T_h" in _rhs_names): _unit_bonus += 3
-                _score = len(q_words & _local_words) * 3 + len(q_words & sec_words) + _nv_overlap * 4 + _unit_bonus
-                if lhs.lower() in q_low or lhs.split("_")[0].lower() in q_words:
+                _score = len(q_content_words & _local_words) * 4 + len(q_content_words & sec_words) + _nv_overlap * 5 + _unit_bonus
+                if lhs.lower() in q_low or lhs.split("_")[0].lower() in q_content_words:
                     _score += 5
                 _cand_eqs.append((_score, lhs, rhs_raw, txt, sec, _local_words))
         _cand_eqs.sort(key=lambda it: -it[0])
@@ -2224,11 +2314,11 @@ class ExactConstraintReasoner:
                 continue
             free_vars = []
             for n in ast.walk(tree):
-                if isinstance(n, ast.Name) and n.id not in phys_consts and n.id not in free_vars:
+                if isinstance(n, ast.Name) and n.id not in math_funcs and (n.id not in phys_consts or n.id in named_vals) and n.id not in free_vars:
                     free_vars.append(n.id)
             if not free_vars:
                 continue
-            env: Dict[str, Any] = dict(phys_consts)
+            env: Dict[str, Any] = {**phys_consts, **math_funcs}
             for fv in free_vars:
                 if fv in named_vals:
                     env[fv] = named_vals[fv]
@@ -2245,15 +2335,25 @@ class ExactConstraintReasoner:
                                     env[ln] = r_fac
                                     env[rn] = 1.0
                                     break
-            # Unit-typed binding for remaining physical quantities (`2 mol` -> `n_mol`, `300 K` -> `T`, `0.002 F` -> `C_farad`, `500 ohm` -> `R_ohm`)
+            # Unit-typed binding for remaining physical quantities (`2 mol` -> `n_mol`, `300 K` -> `T`, `1000 Hz` -> `B_hz`, `5.972e24 kg` -> `M_body`, etc.)
             _UNIT_VAR_MAP = {
                 "mol": ("n_mol", "n"),
                 "K": ("T",),
                 "C": ("T",),
                 "°C": ("T",),
-                "ohm": ("R_ohm",),
-                "F": ("C_farad",),
-                "H": ("L_h",),
+                "ohm": ("R_ohm", "R1", "R2"),
+                "F": ("C_farad", "C1", "C2"),
+                "H": ("L_h", "L1", "L2"),
+                "Hz": ("B_hz", "f_max", "f_res", "nu"),
+                "m": ("r_body", "L", "L_char", "h_height", "r", "a_semi", "dx"),
+                "kg": ("M_body", "M_central", "M_bh", "m", "m_0"),
+                "s": ("t_elapsed", "t_half", "T_orb", "dt"),
+                "m/s": ("v", "v_esc"),
+                "V": ("V", "E_ion"),
+                "A": ("I",),
+                "Pa": ("P", "P_gas"),
+                "W": ("P_rad",),
+                "J": ("dG", "dH", "E_a", "K_kin", "W_iso"),
             }
             _bound_nu_idx: set[int] = set()
             for _nu_i, (_u_val, _u_sym) in enumerate(num_units):
@@ -2266,7 +2366,7 @@ class ExactConstraintReasoner:
             _rem_nu = [nu for _nu_i, nu in enumerate(num_units) if _nu_i not in _bound_nu_idx]
             missing = [fv for fv in free_vars if fv not in env]
             _is_sym_query = ("in terms of" in q_low) or ("formula" in q_low) or ("commutator" in q_low)
-            _eq_relevant = bool(_local_words & q_words) or (lhs.lower() in q_low) or (lhs.split("_")[0].lower() in q_words)
+            _eq_relevant = bool(_local_words & q_content_words) or (lhs.lower() in q_low) or (lhs.split("_")[0].lower() in q_content_words)
             if missing and not _is_sym_query and _eq_relevant:
                 # Physical temperature pairing invariant: T_c <= T_h (only dimensionless or K/C units!)
                 if set(missing) == {"T_c", "T_h"} and sum(1 for _, u in _rem_nu if u in ("", "K", "C", "°C")) >= 2:
@@ -2276,9 +2376,10 @@ class ExactConstraintReasoner:
                     env["T_h"] = max(t_vals)
                     missing = []
                 elif len(missing) == len(_rem_nu) and len(_rem_nu) > 0 and not ratio_bindings:
-                    for fv, (nv, _) in zip(missing, _rem_nu):
-                        env[fv] = nv
-                    missing = []
+                    if all((u == "" or u not in _UNIT_VAR_MAP or any(fv.lower().startswith(c.lower().split("_")[0]) for c in _UNIT_VAR_MAP[u])) for fv, (_, u) in zip(missing, _rem_nu)):
+                        for fv, (nv, _) in zip(missing, _rem_nu):
+                            env[fv] = nv
+                        missing = []
             if missing:
                 # Symbolic derivation mode: e.g. "ground state energy E_1 in terms of hbar, m, and L", "[x, p_x]", "harmonic oscillator"
                 _m_sub = re.search(r"\b([A-Za-z]+)_(\d+)\b", q)

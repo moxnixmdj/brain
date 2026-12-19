@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "95f06405a485f5ba5f795e72e74778a72a8ef8849e76d5bef6775a0ed25b569d"
+  "value": "3c251636854fd0b127a9dd0c427c6a8d892951d0e90ffd5c8567ef17dfc86e15"
  },
  "engines": [
   {
@@ -32636,7 +32636,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "solve_arc_task_c99",
     "source_path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
-    "source_sha256": "d7737234f699b371e40483211fc5b14013e40a0d75bee7e8b3dc6ca00cf4648c"
+    "source_sha256": "262069d3f9f7c46232db955c8709bdfca237dee27335d2126e2a6fa436b7f929"
    },
    "summary": "Compiled C99 co-evolved multigraph + Bongard object physics + 6-island ARC solver.",
    "triggers": [
@@ -36123,7 +36123,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "compile_repo_jit",
     "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
-    "source_sha256": "61e2ed09a49ec735262d40d747f6854af44455e742d1f25ab47b6274701d13dd"
+    "source_sha256": "a7268116fb9650d224e7bf6b2fa256ce7fa5f8e4d9bf911a61149b8ae00c5847"
    },
    "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
    "triggers": [
@@ -42330,7 +42330,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "f4e9de8c821750b5f42ab3f60afda0a45ee06e1355ad9a4a068f7b8f5591308d"
+    "source_sha256": "2048f302d5a8d03d5e33d29246459bfbf382c6a5923c00858a031b15856ba506"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -90817,7 +90817,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "2c6fb2f6a1b8d056722c29918a853408863dd2f7759f2850117a855075e05be7",
+   "sha256": "e2e097a92b30e49c330e75a4db6b1256e1c9d061b2335f21e059a1a44bb1a99e",
    "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
    "triggers": [
     "phase",
@@ -161247,7 +161247,7 @@
   "included_source_count": 2510,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "d827a5e428c6e38b1122c7afc2cbc543e17186b5d9fe6a1ef877377d7f637205"
+  "source_tree_digest": "5b4bdf1e07e223d08b2c7118c3595c4d6752c12062caadf59bb734d4e7a48b49"
  },
  "research_index": [
   {
@@ -345623,7 +345623,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/arc_oe_compositional_synthesizer_v1.py",
-   "sha256": "5a5be53a60fa21efe07c835a2824d062404d0f2960ecff4a9d37386b115ab94f",
+   "sha256": "066904640b5a80c3c035ca30ae444206216cce8f7ec9104701aad7ed478b17db",
    "summary": "Zero-Weight Bottom-Up Observational Equivalence (OE) & Computed-Basis ARC Synthesizer.",
    "symbol_count": 32,
    "symbols": [
@@ -382576,7 +382576,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "61e2ed09a49ec735262d40d747f6854af44455e742d1f25ab47b6274701d13dd",
+   "sha256": "a7268116fb9650d224e7bf6b2fa256ce7fa5f8e4d9bf911a61149b8ae00c5847",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
    "symbol_count": 23,
    "symbols": [
@@ -422569,7 +422569,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "f4e9de8c821750b5f42ab3f60afda0a45ee06e1355ad9a4a068f7b8f5591308d",
+   "sha256": "2048f302d5a8d03d5e33d29246459bfbf382c6a5923c00858a031b15856ba506",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [
@@ -428744,13 +428744,14 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
-   "sha256": "d7737234f699b371e40483211fc5b14013e40a0d75bee7e8b3dc6ca00cf4648c",
+   "sha256": "262069d3f9f7c46232db955c8709bdfca237dee27335d2126e2a6fa436b7f929",
    "summary": "Pure C99 `FairlySymbolic`-style Co-Evolved Multigraph ARC Solver Wrapper (0 weights, 0 `-lm`).",
-   "symbol_count": 9,
+   "symbol_count": 10,
    "symbols": [
     "_extract_op_sequence",
     "_load_lib",
     "_pack_grids",
+    "build_hypergraph_relational_ops",
     "fit_arc_bigram_prior_from_programs",
     "induce_bidirectional_arc_program",
     "induce_hypergraph_relational_rules",
@@ -428760,6 +428761,7 @@
    ],
    "terms": {
     "arc": 2,
+    "build_hypergraph_relational_ops": 1,
     "c99": 1,
     "co-evolved": 1,
     "extract_op_sequence": 1,
@@ -435963,15 +435965,16 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
-   "sha256": "2c6fb2f6a1b8d056722c29918a853408863dd2f7759f2850117a855075e05be7",
+   "sha256": "e2e097a92b30e49c330e75a4db6b1256e1c9d061b2335f21e059a1a44bb1a99e",
    "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
-   "symbol_count": 29,
+   "symbol_count": 30,
    "symbols": [
     "_CandTimeoutErr",
     "_bd_apply_child_rlimit_as",
     "_bd_compile_test_cases",
     "_bd_ecta_compose",
     "_bd_mphf_dedup",
+    "_bd_obsegraph_compose_catas",
     "_bd_run_compiled_tests",
     "_canon_prop_clause",
     "_disj_stem",
@@ -435989,8 +435992,7 @@
     "_strip_punct",
     "_synth_stateful_class_adt",
     "_toks_plain",
-    "bd_diagnose_cli_multi",
-    "bd_fork_verify_batch"
+    "bd_diagnose_cli_multi"
    ],
    "terms": {
     "bd": 2,
@@ -435998,8 +436000,8 @@
     "bd_compile_test_cases": 1,
     "bd_diagnose_cli_multi": 1,
     "bd_ecta_compose": 1,
-    "bd_fork_verify_one": 1,
     "bd_mphf_dedup": 1,
+    "bd_obsegraph_compose_catas": 1,
     "bd_reason_fol_universal": 1,
     "bd_run_compiled_tests": 1,
     "bd_synthesize_compositional_oe_adt": 1,

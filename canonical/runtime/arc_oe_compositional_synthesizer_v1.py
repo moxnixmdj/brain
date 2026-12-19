@@ -2563,6 +2563,14 @@ def synthesize_arc_oe_program(
         for k, fn in _ARC_WAKE_SLEEP_MACROS.items():
             if k not in base_ops:
                 base_ops[k] = fn
+    try:
+        from canonical.swe_kernel.arc_fairly_symbolic_v1 import build_hypergraph_relational_ops
+
+        for k, fn in build_hypergraph_relational_ops(pairs).items():
+            if k not in base_ops:
+                base_ops[k] = fn
+    except Exception:
+        pass
     if extra_ops:
         for k, fn in extra_ops.items():
             if k not in base_ops and k != "id":

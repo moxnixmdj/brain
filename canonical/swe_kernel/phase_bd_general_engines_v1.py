@@ -1377,6 +1377,95 @@ def _synth_stateful_class_adt(
     return None
 
 
+def _bd_obsegraph_compose_catas(
+    fn: ast.FunctionDef,
+    test_cases: Sequence[str],
+) -> List[Tuple[str, str]]:
+    """ObsEGraph compositional chaining of depth-1 container catamorphisms (2-step pipelines)."""
+    args = [a.arg for a in fn.args.args]
+    if len(args) != 1:
+        return []
+    fname = fn.name
+    p0 = args[0]
+    sig_src = ast.unparse(fn.args)
+    header = f"def {fname}({sig_src}):\n"
+    # Extract concrete sample inputs from test_cases calls `fname(lit)`
+    samples: List[Any] = []
+    for tc in test_cases:
+        try:
+            tt = ast.parse(str(tc))
+        except SyntaxError:
+            continue
+        for nd in ast.walk(tt):
+            if isinstance(nd, ast.Call) and isinstance(nd.func, ast.Name) and nd.func.id == fname and len(nd.args) == 1:
+                try:
+                    samples.append(ast.literal_eval(nd.args[0]))
+                except Exception:
+                    pass
+    unary_ops: List[Tuple[str, Callable[[Any], Any], str]] = [
+        ("flatten", lambda xs: [y for x in xs for y in (x if isinstance(x, (list, tuple)) else [x])], "[y for x in _t for y in (x if isinstance(x, (list, tuple)) else [x])]"),
+        ("dedup", lambda xs: list(dict.fromkeys(xs)), "list(dict.fromkeys(_t))"),
+        ("sorted_asc", lambda xs: sorted(xs), "sorted(_t)"),
+        ("sorted_desc", lambda xs: sorted(xs, reverse=True), "sorted(_t, reverse=True)"),
+        ("reversed", lambda xs: list(reversed(xs)), "list(reversed(_t))"),
+        ("prefix_sum", lambda xs: [sum(xs[: i + 1]) for i in range(len(xs))], "[sum(_t[:_i + 1]) for _i in range(len(_t))]"),
+        ("pos_only", lambda xs: [x for x in xs if x > 0], "[x for x in _t if x > 0]"),
+        ("nonzero", lambda xs: [x for x in xs if x], "[x for x in _t if x]"),
+        ("sum_val", lambda xs: sum(xs), "sum(_t)"),
+        ("len_val", lambda xs: len(xs), "len(_t)"),
+        ("freq_map", lambda xs: {k: list(xs).count(k) for k in dict.fromkeys(xs)}, "{_k: list(_t).count(_k) for _k in dict.fromkeys(_t)}"),
+        ("keys_list", lambda d: list(d.keys()), "list(_t.keys())"),
+        ("vals_list", lambda d: list(d.values()), "list(_t.values())"),
+    ]
+    # ObsEGraph cvec quotienting on stage-1 outputs when samples exist
+    seen_cvecs: Set[str] = set()
+    stage1: List[Tuple[str, Callable[[Any], Any], str, List[Any]]] = []
+    for nm, op_fn, expr in unary_ops:
+        outs: List[Any] = []
+        ok = True
+        for s in samples[:4]:
+            try:
+                outs.append(op_fn(s))
+            except Exception:
+                ok = False
+                break
+        if not ok:
+            continue
+        if samples:
+            cv = repr(outs)
+            if cv in seen_cvecs:
+                continue
+            seen_cvecs.add(cv)
+        stage1.append((nm, op_fn, expr, outs))
+
+    out: List[Tuple[str, str]] = []
+    seen_2: Set[str] = set(seen_cvecs)
+    for n1, _f1, e1, outs1 in stage1:
+        for n2, f2, e2 in unary_ops:
+            if n1 == n2:
+                continue
+            if samples:
+                outs2: List[Any] = []
+                ok2 = True
+                for v1 in outs1:
+                    try:
+                        outs2.append(f2(v1))
+                    except Exception:
+                        ok2 = False
+                        break
+                if not ok2:
+                    continue
+                cv2 = repr(outs2)
+                if cv2 in seen_2:
+                    continue
+                seen_2.add(cv2)
+            body = f"    _t = {e1.replace('_t', p0)}\n    return {e2}\n"
+            out.append((f"obsegraph_chain:{n1}>>{n2}", header + body))
+            if len(out) >= 48:
+                return out
+    return out
+
+
 def bd_synthesize_compositional_oe_adt(
     source: str,
     verify_fn: Callable[[str], bool],
@@ -1398,6 +1487,13 @@ def bd_synthesize_compositional_oe_adt(
             l0 = int(node.lineno) - 1
             l1 = int(getattr(node, "end_lineno", node.lineno))
             for tag, fn_src in _gen_func_catamorphisms(node):
+                if time.perf_counter() >= dl:
+                    break
+                cand = "".join(src_lines[:l0]) + fn_src + "".join(src_lines[l1:])
+                if verify_fn(cand):
+                    return {"patched_source": cand, "repair_mode": tag, "target": node.name}
+            # ObsEGraph compositional 2-step container pipeline chaining
+            for tag, fn_src in _bd_obsegraph_compose_catas(node, test_cases):
                 if time.perf_counter() >= dl:
                     break
                 cand = "".join(src_lines[:l0]) + fn_src + "".join(src_lines[l1:])
@@ -1453,11 +1549,18 @@ def bd_diagnose_cli_multi(
             return
         key = (kind, sym)
         if key in seen:
+            sc_new = str(d.get("suggested_command") or d.get("fix") or d.get("remediation") or "").strip()
+            if sc_new:
+                for prev_d in diags:
+                    if (str(prev_d.get("kind") or ""), str(prev_d.get("symbol") or "")) == key:
+                        if not str(prev_d.get("suggested_command") or prev_d.get("fix") or prev_d.get("remediation") or "").strip():
+                            prev_d["suggested_command"] = sc_new
+                        break
             return
         seen.add(key)
         diags.append(dict(d))
 
-    if out.get("kind"):
+    if out.get("kind") and out.get("kind") != "unknown":
         _add_diag(out)
 
     for raw_ln in stderr.splitlines():
@@ -1468,7 +1571,7 @@ def bd_diagnose_cli_multi(
         sub = core.diagnose_cli_error_v2(ln, returncode=returncode, detailed=True)
         if isinstance(sub, Mapping) and sub.get("kind") and sub.get("kind") != "unknown":
             _add_diag(sub)
-        if "permission denied" in low:
+        if "permission denied" in low or "eacces" in low:
             # e.g. `bash: ./deploy.sh: Permission denied`
             parts = [p.strip() for p in ln.split(":")]
             sym = parts[-2] if len(parts) >= 2 else ""
@@ -1489,14 +1592,23 @@ def bd_diagnose_cli_multi(
                 "symbol": key_nm,
                 "suggested_command": f"export {key_nm}=<value>" if is_env else f"check dict key {key_nm!r}",
             })
-        elif "modulenotfounderror:" in low or "no module named" in low:
-            mod = _extract_quoted_token(ln, "No module named")
+        elif "modulenotfounderror:" in low or "no module named" in low or "importerror:" in low:
+            mod = _extract_quoted_token(ln, "No module named") or _extract_quoted_token(ln, "cannot import name")
             _add_diag({
                 "tool": "python",
                 "kind": "missing_module",
                 "severity": "error",
                 "symbol": mod,
                 "suggested_command": f"pip install {mod}" if mod else "install missing package",
+            })
+        elif "cannot find module" in low:
+            mod = _extract_quoted_token(ln, "Cannot find module") or _extract_quoted_token(ln, "cannot find module")
+            _add_diag({
+                "tool": "node",
+                "kind": "missing_module",
+                "severity": "error",
+                "symbol": mod,
+                "suggested_command": f"npm install {mod}" if mod else "npm install",
             })
         elif "command not found" in low:
             parts = [p.strip() for p in ln.split(":")]
@@ -1508,16 +1620,63 @@ def bd_diagnose_cli_multi(
                 "symbol": cmd,
                 "suggested_command": f"install or add {cmd} to PATH",
             })
-        elif "no such file or directory" in low:
-            parts = [p.strip() for p in ln.split(":")]
-            fp = parts[-2] if len(parts) >= 2 else ""
+        elif "no such file or directory" in low or "filenotfounderror:" in low or "enoent" in low:
+            fp = _extract_quoted_token(ln, "No such file or directory:")
+            if not fp:
+                parts = [p.strip() for p in ln.split(":")]
+                fp = parts[-2] if len(parts) >= 2 else ""
             _add_diag({
                 "tool": "posix",
                 "kind": "file_not_found",
                 "severity": "error",
                 "symbol": fp,
-                "suggested_command": f"create or verify path {fp}",
+                "suggested_command": f"mkdir -p {fp}" if (fp and "." not in fp.split("/")[-1]) else (f"create or verify path {fp}" if fp else "create or verify missing path"),
             })
+        elif "address already in use" in low or "eaddrinuse" in low:
+            _add_diag({
+                "tool": "posix",
+                "kind": "port_in_use",
+                "severity": "error",
+                "symbol": ln,
+                "suggested_command": "free occupied port or bind alternate port",
+            })
+        elif "nameerror:" in low:
+            sym = _extract_quoted_token(ln, "name")
+            _add_diag({
+                "tool": "python",
+                "kind": "name_error",
+                "severity": "error",
+                "symbol": sym,
+                "suggested_command": f"import or define {sym}" if sym else "define missing symbol",
+            })
+        elif "syntaxerror:" in low:
+            _add_diag({
+                "tool": "python",
+                "kind": "syntax_error",
+                "severity": "error",
+                "symbol": ln,
+                "suggested_command": "repair Python syntax at reported line",
+            })
+        elif ": unset" in low or "unbound variable" in low or "parameter null or not set" in low or "is not set" in low:
+            # e.g. `./run_job.sh: 2: JOB_TAG: unset` or `bash: API_KEY: unbound variable`
+            _env_sym = ""
+            for _pt in reversed([p.strip() for p in ln.split(":")]):
+                if _pt and _pt[0].isalpha() and _pt.isupper() and all(c.isalnum() or c == "_" for c in _pt):
+                    _env_sym = _pt
+                    break
+            if not _env_sym:
+                for _wt in ln.replace(":", " ").split():
+                    if len(_wt) >= 2 and _wt[0].isalpha() and _wt.isupper() and all(c.isalnum() or c == "_" for c in _wt):
+                        _env_sym = _wt
+                        break
+            if _env_sym:
+                _add_diag({
+                    "tool": "posix",
+                    "kind": "missing_env_var",
+                    "severity": "error",
+                    "symbol": _env_sym,
+                    "suggested_command": f"export {_env_sym}=<value>",
+                })
 
     # Attach suggested command to primary permission_denied if missing
     plan_steps: List[str] = []

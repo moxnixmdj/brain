@@ -1769,25 +1769,27 @@ class UnifiedComputedBasisClosedLoop:
                 assertion_demands = list(extract_assertion_demands("\n".join(norm_tests[:6])) or ())
             except Exception:
                 pass
-        if not loc_lines:
+        if source.strip() and (repo_files or not loc_lines):
             try:
                 from canonical.runtime._zw_repograph_and_jit_kb_v1 import build_repograph
 
                 rg_map = dict(repo_files or {})
                 rg_map.setdefault("__target__.py", source)
                 rg = build_repograph(rg_map)
-                # Extract failing function / variable tokens from traceback or test_cases
+                # Extract failing function / variable tokens from traceback, test_cases, and called helpers
                 probe_txt = f"{traceback_text}\n" + "\n".join(str(t) for t in test_cases)
                 sym_toks = _re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", probe_txt)
+                for _c_tok in _re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", source):
+                    if _c_tok not in ("def", "if", "for", "while", "return", "len", "range", "int", "str", "list", "dict", "set", "print") and _c_tok not in sym_toks:
+                        sym_toks.append(_c_tok)
                 # Also match line numbers from traceback if present
                 for m_ln in _re.finditer(r"line\s+(\d+)", traceback_text):
                     ln_i = int(m_ln.group(1))
                     if ln_i not in loc_lines:
                         loc_lines.append(ln_i)
-                # ARISE statement-level intra-procedural def-use slice around candidate lines & symbols
+                # ARISE statement-level intra-procedural def-use slice + RepoMaster cross-file ego-slice
                 du_targets: List[Any] = list(loc_lines)
-                for fn_name in sym_toks[:3]:
-                    # Also seed from return/assignment lines inside matching function body
+                for fn_name in sym_toks[:6]:
                     try:
                         _ptree = _ast.parse(source)
                         for _nd in _ast.walk(_ptree):
@@ -1797,18 +1799,38 @@ class UnifiedComputedBasisClosedLoop:
                                         du_targets.append(int(_st.lineno))
                     except SyntaxError:
                         pass
-                    # SynFix 1-hop RelationGraph neighbors across repo_files + ARISE cross-file def-use propagation
                     if repo_files:
-                        ego = rg.k_hop_ego_slice([f"__target__.py::{fn_name}"], hops=2, max_nodes=12)
-                        for nid in ego.get("nodes") or ():
-                            if isinstance(nid, str) and not nid.startswith("__target__.py"):
-                                relation_neighbors.append(nid)
-                                _nf = nid.split("::", 1)[0]
-                                if _nf in rg_map and _nf not in crossfile_def_use:
-                                    _ndu = rg.def_use_slice(rg_map[_nf], fn_name, direction="both")
-                                    _nlines = [int(x) for x in (_ndu.get("lines") or ()) if isinstance(x, int)]
-                                    if _nlines:
-                                        crossfile_def_use[_nf] = _nlines[:12]
+                        ego = rg.k_hop_ego_slice([fn_name], hops=2, max_nodes=12)
+                        for _eno in ego.get("nodes") or ():
+                            if isinstance(_eno, Mapping):
+                                _nf = str(_eno.get("file") or "")
+                                _nsym = str(_eno.get("name") or fn_name)
+                                _nid = str(_eno.get("node_id") or f"{_nf}::{_nsym}")
+                                _nkind = str(_eno.get("kind") or "")
+                                _ln0 = int(_eno.get("lineno") or 0)
+                                _ln1 = int(_eno.get("end_lineno") or _ln0)
+                            elif isinstance(_eno, str):
+                                _nid = _eno
+                                _nf = _eno.split(":", 1)[0]
+                                _nsym = fn_name
+                                _nkind = ""
+                                _ln0 = _ln1 = 0
+                            else:
+                                continue
+                            if not _nf or _nf == "__target__.py":
+                                continue
+                            if _nid not in relation_neighbors:
+                                relation_neighbors.append(_nid)
+                            if _nf in rg_map and _nkind != "module":
+                                _ndu = rg.def_use_slice(rg_map[_nf], _ln0 if _ln0 > 0 else _nsym, direction="both")
+                                _nlines = [int(x) for x in (_ndu.get("lines") or ()) if isinstance(x, int)]
+                                if not _nlines and _ln0 > 0:
+                                    _nlines = list(range(_ln0, min(_ln1, _ln0 + 11) + 1))
+                                if _nlines:
+                                    _prev_lns = crossfile_def_use.setdefault(_nf, [])
+                                    for _nl in _nlines:
+                                        if _nl not in _prev_lns and len(_prev_lns) < 16:
+                                            _prev_lns.append(_nl)
                 if not du_targets:
                     du_targets.extend([t for t in _re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", source) if t not in ("def", "return", "if", "else", "for", "in")][:6])
                 for dtgt in du_targets[:8]:
@@ -3676,6 +3698,7 @@ class UnifiedComputedBasisClosedLoop:
                             "candidates_evaluated": eval_count,
                             "prior_skill_hits": len(prior_hits),
                             "def_use_lines": def_use_lines,
+                            "crossfile_def_use": crossfile_def_use,
                             "relation_neighbors": relation_neighbors,
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                             "weights": 0,
@@ -3705,6 +3728,7 @@ class UnifiedComputedBasisClosedLoop:
                                 "candidates_evaluated": eval_count,
                                 "prior_skill_hits": len(prior_hits),
                                 "def_use_lines": def_use_lines,
+                                "crossfile_def_use": crossfile_def_use,
                                 "relation_neighbors": relation_neighbors,
                                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                                 "weights": 0,
@@ -3725,6 +3749,7 @@ class UnifiedComputedBasisClosedLoop:
                             "candidates_evaluated": eval_count,
                             "prior_skill_hits": len(prior_hits),
                             "def_use_lines": def_use_lines,
+                            "crossfile_def_use": crossfile_def_use,
                             "relation_neighbors": relation_neighbors,
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                             "weights": 0,
@@ -3747,6 +3772,7 @@ class UnifiedComputedBasisClosedLoop:
                                 "candidates_evaluated": eval_count,
                                 "prior_skill_hits": len(prior_hits),
                                 "def_use_lines": def_use_lines,
+                                "crossfile_def_use": crossfile_def_use,
                                 "relation_neighbors": relation_neighbors,
                                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
                                 "weights": 0,
@@ -4544,12 +4570,22 @@ class UnifiedComputedBasisClosedLoop:
                 {"input": _to_list(t["input"] if isinstance(t, Mapping) else t)}
                 for t in raw_te
             ]
+            def _finalize_arc_out(_arc_d: Dict[str, Any]) -> Dict[str, Any]:
+                _preds_f = list(_arc_d.get("predictions") or _arc_d.get("test_predictions") or ())
+                _arc_d["predictions"] = _preds_f
+                _arc_d["test_predictions"] = _preds_f
+                if not _arc_d.get("program") and _arc_d.get("solutions"):
+                    _s0 = _arc_d["solutions"][0]
+                    if isinstance(_s0, Mapping) and _s0.get("program"):
+                        _arc_d["program"] = f"c99:{_s0['program']}"
+                return _arc_d
+
             c99 = solve_arc_task_c99(tr, te, budget_ms=int(payload.get("budget_ms", 140)))
             pairs = [(p["input"], p["output"]) if isinstance(p, Mapping) else (p[0], p[1]) for p in tr]
             if c99.get("solved_train"):
                 _top_mdl = min((int(s.get("mdl_cost", 0)) for s in (c99.get("solutions") or ()) if isinstance(s, Mapping)), default=0)
                 if _top_mdl <= 12:
-                    return c99
+                    return _finalize_arc_out(dict(c99))
                 # High-MDL C99 program (e.g. coordinate-wrapping obj_rc): prefer low-MDL relational/count laws first
                 try:
                     from canonical.swe_kernel.arc_fairly_symbolic_v1 import induce_hypergraph_relational_rules
@@ -4557,15 +4593,15 @@ class UnifiedComputedBasisClosedLoop:
                     _rel_arc = induce_hypergraph_relational_rules([(_to_grid(x), _to_grid(y)) for x, y in pairs])
                     if _rel_arc is not None:
                         _r_preds = [_to_list(_rel_arc(_to_grid(t["input"] if isinstance(t, Mapping) else t))) for t in te]
-                        return {"solved_train": True, "program": "relational_hypergraph_low_mdl", "predictions": _r_preds, "weights": 0}
+                        return _finalize_arc_out({"solved_train": True, "program": "relational_hypergraph_low_mdl", "predictions": _r_preds, "weights": 0})
                 except Exception:
                     pass
-                return c99
+                return _finalize_arc_out(dict(c99))
             oe = synthesize_arc_oe_program(pairs, budget_ms=float(payload.get("budget_ms", 200)))
             if oe is not None:
                 nm, fn, _ = oe
                 preds = [_to_list(fn(_to_grid(t["input"] if isinstance(t, Mapping) else t))) for t in te]
-                return {"solved_train": True, "program": f"oe:{nm}", "predictions": preds, "weights": 0}
+                return _finalize_arc_out({"solved_train": True, "program": f"oe:{nm}", "predictions": preds, "weights": 0})
             try:
                 from canonical.runtime._zw_arc_relational_v1 import induce_relational_arc_program
 
@@ -4573,7 +4609,7 @@ class UnifiedComputedBasisClosedLoop:
                 if rel_res is not None:
                     r_nm, r_fn = rel_res
                     preds = [_to_list(r_fn(_to_grid(t["input"] if isinstance(t, Mapping) else t))) for t in te]
-                    return {"solved_train": True, "program": f"rel:{r_nm}", "predictions": preds, "weights": 0}
+                    return _finalize_arc_out({"solved_train": True, "program": f"rel:{r_nm}", "predictions": preds, "weights": 0})
             except Exception:
                 pass
             # Unify UnifiedZeroWeightCoreV1 fast grid solver (eliminates ARC-1 93/400 vs 76/400 split-brain)
@@ -4595,7 +4631,7 @@ class UnifiedComputedBasisClosedLoop:
                     c_prog = cr.get("program") or cr.get("rule") or "core_fast"
                     c_preds.append(_to_list(cr["prediction"]))
                 if c_preds:
-                    return {"solved_train": True, "program": f"core:{c_prog}", "predictions": c_preds, "weights": 0}
+                    return _finalize_arc_out({"solved_train": True, "program": f"core:{c_prog}", "predictions": c_preds, "weights": 0})
             except Exception:
                 pass
             # Iteration 7: Compositional relational ARC nest program invention adapter
@@ -4604,12 +4640,12 @@ class UnifiedComputedBasisClosedLoop:
 
                 _anr = solve_task_arc_nest_relational({"train": tr, "test": te})
                 if isinstance(_anr, Mapping) and _anr.get("solved_train") and _anr.get("predictions"):
-                    return {
+                    return _finalize_arc_out({
                         "solved_train": True,
                         "program": f"arc_nest:{_anr.get('program', 'relational')}",
                         "predictions": list(_anr.get("predictions") or ()),
                         "weights": 0,
-                    }
+                    })
             except Exception:
                 pass
             # Iteration 17: Global extrapolation grid-delta rule induction
@@ -4621,12 +4657,12 @@ class UnifiedComputedBasisClosedLoop:
                     test_grids=[_to_list(_to_grid(t["input"] if isinstance(t, Mapping) else t)) for t in te],
                 )
                 if isinstance(_gd, Mapping) and _gd.get("solved_train") and _gd.get("predictions"):
-                    return {
+                    return _finalize_arc_out({
                         "solved_train": True,
                         "program": f"global_delta:{_gd.get('rule_kind', 'grid_delta')}",
                         "predictions": list(_gd.get("predictions") or ()),
                         "weights": 0,
-                    }
+                    })
             except Exception:
                 pass
             if payload.get("use_gestalt", False) or float(payload.get("budget_ms", 200)) >= 250.0:
@@ -4640,15 +4676,15 @@ class UnifiedComputedBasisClosedLoop:
                         time_budget_s=max(0.05, float(payload.get("budget_ms", 200)) / 1000.0),
                     )
                     if gr.get("solved_train"):
-                        return {
+                        return _finalize_arc_out({
                             "solved_train": True,
                             "program": f"gestalt:{gr.get('program') or gr.get('family') or 'estitch'}",
                             "predictions": list(gr.get("predictions") or ()),
                             "weights": 0,
-                        }
+                        })
                 except Exception:
                     pass
-            return {"solved_train": False, "program": None, "predictions": [], "weights": 0}
+            return {"solved_train": False, "program": None, "predictions": [], "test_predictions": [], "weights": 0}
         if dom in ("arc3", "world_emulator", "emulator"):
             wid = str(payload.get("world_id") or "default")
             emu = self._emulators.setdefault(wid, OnlineWorldEmulator())
@@ -5230,8 +5266,9 @@ class UnifiedComputedBasisClosedLoop:
                     payload["witness_asked"],
                     payload.get("witness_pool"),
                 )
-            if res.get("returncode", 0) != 0 and res.get("stderr"):
-                _err_s = str(res.get("stderr") or "")
+            _live_err_s = str(res.get("stderr") or "").strip()
+            _diag_err_s = _live_err_s or stderr_in.strip()
+            if _diag_err_s and ((res.get("returncode", 0) != 0) or bool(stderr_in.strip())):
                 try:
                     from canonical.runtime.a_refusal_is_a_specification_v1 import read_refusal
                     from canonical.runtime._zw_swe_terminal_ui import diagnose_cli_error_v2
@@ -5240,69 +5277,99 @@ class UnifiedComputedBasisClosedLoop:
                     from canonical.tools.the_refusal_is_the_curriculum_v1 import read_demand as _read_refusal_demand
                     from types import SimpleNamespace as _SNS_cli
 
-                    res["refusal_spec"] = read_refusal(_err_s)
-                    res["refusal_demand"] = _read_refusal_demand(_err_s.splitlines()[0] if _err_s.splitlines() else _err_s)
+                    _diag_rc = res.get("returncode") if _live_err_s else payload.get("returncode", 1)
+                    res["refusal_spec"] = read_refusal(_diag_err_s)
+                    res["refusal_demand"] = _read_refusal_demand(_diag_err_s.splitlines()[0] if _diag_err_s.splitlines() else _diag_err_s)
                     res["cli_diagnostic_v2"] = diagnose_cli_error_v2(
-                        _err_s,
+                        _diag_err_s,
                         detailed=True,
-                        returncode=res.get("returncode"),
+                        returncode=_diag_rc,
                     )
-                    res["compiled_refusal_spec"] = compile_refusal_specification(_err_s, base_argv=argv)
-                    res["bd_cli_diag"] = bd_diagnose_cli_multi(
+                    res["compiled_refusal_spec"] = compile_refusal_specification(_diag_err_s, base_argv=argv)
+                    _bd_diag = bd_diagnose_cli_multi(
                         _SNS_cli(diagnose_cli_error_v2=diagnose_cli_error_v2),
-                        _err_s,
-                        returncode=res.get("returncode"),
+                        _diag_err_s,
+                        returncode=_diag_rc,
                     )
+                    res["bd_cli_diag"] = _bd_diag
+                    if isinstance(_bd_diag, Mapping):
+                        res["diagnostics"] = list(_bd_diag.get("diagnostics") or ())
+                        res["error_count"] = int(_bd_diag.get("error_count") or len(res["diagnostics"]))
+                        res["repair_plan"] = list(_bd_diag.get("repair_plan") or ())
                 except Exception:
                     pass
                 res["warp_revised_plan"] = {
                     "reason": "cli_refusal_observed",
                     "refusal_kind": res["refusal_spec"].get("kind") if isinstance(res.get("refusal_spec"), Mapping) else "unknown",
+                    "error_count": res.get("error_count", 0),
+                    "repair_plan": res.get("repair_plan", []),
                     "next_action": "revise_argv_or_env_from_compiled_refusal",
                 }
-                # Multi-turn live cwd closed-loop repair: act on live stderr refusal and re-verify
-                if cwd and _pl_cli.Path(str(cwd)).is_dir() and bool(payload.get("auto_repair", True)) and argv:
+                # Multi-turn live cwd closed-loop repair: act on ALL diagnosed stderr refusals via iterative CoW/cwd repair & re-verify
+                if res.get("returncode", 0) != 0 and _live_err_s and cwd and _pl_cli.Path(str(cwd)).is_dir() and bool(payload.get("auto_repair", True)) and argv:
                     _max_cli_turns = max(1, min(4, int(payload.get("max_turns", 3))))
                     _rep_turns: List[Dict[str, Any]] = []
                     _cur_env = dict(payload.get("env_overrides") or {})
                     _cur_argv = list(argv)
                     for _turn_i in range(_max_cli_turns):
-                        _err_low = str(res.get("stderr") or "").lower()
-                        _pre_fix: Optional[List[str]] = None
+                        _turn_err = str(res.get("stderr") or "")
+                        _err_low = _turn_err.lower()
+                        _pre_fixes: List[List[str]] = []
+                        _added_e = False
+                        try:
+                            from canonical.runtime._zw_swe_terminal_ui import diagnose_cli_error_v2 as _d_cli_v2
+                            from canonical.swe_kernel.phase_bd_general_engines_v1 import bd_diagnose_cli_multi as _bd_multi_turn
+                            from types import SimpleNamespace as _SNS_turn
+
+                            _tdiag = _bd_multi_turn(_SNS_turn(diagnose_cli_error_v2=_d_cli_v2), _turn_err, returncode=res.get("returncode"))
+                            for _d_item in (_tdiag.get("diagnostics") or ()):
+                                _dk = str(_d_item.get("kind") or "")
+                                _ds = str(_d_item.get("symbol") or "").strip()
+                                if _dk == "permission_denied" and _ds:
+                                    _pre_fixes.append(["chmod", "+x", _ds])
+                                elif _dk == "file_not_found" and _ds:
+                                    _par_d = str(_pl_cli.Path(_ds).parent)
+                                    if _par_d and _par_d != ".":
+                                        _pre_fixes.append(["mkdir", "-p", _par_d])
+                                elif _dk == "missing_env_var" and _ds and _ds not in _cur_env:
+                                    _mv_t = _re_cli.search(rf"\b{_re_cli.escape(_ds)}\s*=\s*([^\s,;]+)", intent_txt)
+                                    if _mv_t:
+                                        _cur_env[_ds] = _mv_t.group(1)
+                                        _added_e = True
+                        except Exception:
+                            pass
                         _rk_now = str((res.get("refusal_spec") or {}).get("kind") or "")
                         _cli_fixes = getattr(self, "_cli_learned_fixes", None)
-                        if _rk_now and _cli_fixes and _rk_now in _cli_fixes and self._token_worth(f"cli_fix:{_rk_now}") > 0.2:
-                            _pre_fix = list(_cli_fixes[_rk_now])
-                        elif "permission denied" in _err_low:
-                            _m_perm = _re_cli.search(r"([./A-Za-z0-9_-]+\.(?:sh|py|bin))\b", str(res.get("stderr") or "") + " " + " ".join(_cur_argv))
+                        if not _pre_fixes and _rk_now and _cli_fixes and _rk_now in _cli_fixes and self._token_worth(f"cli_fix:{_rk_now}") > 0.2:
+                            _pre_fixes.append(list(_cli_fixes[_rk_now]))
+                        if not _pre_fixes and "permission denied" in _err_low:
+                            _m_perm = _re_cli.search(r"([./A-Za-z0-9_-]+\.(?:sh|py|bin))\b", _turn_err + " " + " ".join(_cur_argv))
                             if _m_perm:
-                                _pre_fix = ["chmod", "+x", _m_perm.group(1)]
-                        elif "no such file or directory" in _err_low or "directory nonexistent" in _err_low:
-                            _m_nsf = _re_cli.search(r"([./A-Za-z0-9_-]+(?:/[A-Za-z0-9._-]+)+)", str(res.get("stderr") or ""))
-                            if _m_nsf:
+                                _pre_fixes.append(["chmod", "+x", _m_perm.group(1)])
+                        if not _pre_fixes and ("no such file or directory" in _err_low or "directory nonexistent" in _err_low):
+                            for _m_nsf in _re_cli.finditer(r"([./A-Za-z0-9_-]+(?:/[A-Za-z0-9._-]+)+)", _turn_err):
                                 _par = str(_pl_cli.Path(_m_nsf.group(1)).parent)
                                 if _par and _par != ".":
-                                    _pre_fix = ["mkdir", "-p", _par]
-                        elif any(k in _err_low for k in ("missing", "unset", "not set", "required")):
-                            _env_k = _re_cli.findall(r"\b([A-Z][A-Z0-9_]{2,})\b", str(res.get("stderr") or ""))
-                            _added_e = False
+                                    _pre_fixes.append(["mkdir", "-p", _par])
+                                    break
+                        _added_e = _added_e or bool(_pre_fixes)
+                        if any(k in _err_low for k in ("missing", "unset", "not set", "required")):
+                            _env_k = _re_cli.findall(r"\b([A-Z][A-Z0-9_]{2,})\b", _turn_err)
                             for _ek in _env_k:
                                 if _ek not in _cur_env:
                                     _m_val = _re_cli.search(rf"\b{_re_cli.escape(_ek)}\s*=\s*([^\s,;]+)", intent_txt)
                                     if _m_val:
                                         _cur_env[_ek] = _m_val.group(1)
                                         _added_e = True
-                            if not _added_e:
-                                break
-                        else:
+                        if not _pre_fixes and not _added_e:
                             _crs = res.get("compiled_refusal_spec")
                             if isinstance(_crs, Mapping) and isinstance(_crs.get("suggested_argv"), (list, tuple)) and _crs["suggested_argv"]:
                                 _cur_argv = [str(x) for x in _crs["suggested_argv"]]
                             else:
                                 break
-                        if _pre_fix is not None:
-                            _fx_r = jit_closed_loop_terminal_execute(_pre_fix, cwd=cwd, env_overrides=_cur_env, max_repairs=1)
-                            _rep_turns.append({"turn": _turn_i + 1, "fix_argv": _pre_fix, "fix_rc": _fx_r.get("returncode")})
+                        for _pf_argv in _pre_fixes:
+                            _fx_r = jit_closed_loop_terminal_execute(_pf_argv, cwd=cwd, env_overrides=_cur_env or None, max_repairs=1)
+                            _rep_turns.append({"turn": _turn_i + 1, "fix_argv": _pf_argv, "fix_rc": _fx_r.get("returncode")})
                         _re_r = jit_closed_loop_terminal_execute(
                             _cur_argv,
                             intent_text=intent_txt,
@@ -5323,8 +5390,8 @@ class UnifiedComputedBasisClosedLoop:
                                 if _cli_fixes is None:
                                     _cli_fixes = {}
                                     self._cli_learned_fixes = _cli_fixes
-                                if _pre_fix is not None:
-                                    _cli_fixes[_rk_cli] = list(_pre_fix)
+                                if _pre_fixes:
+                                    _cli_fixes[_rk_cli] = list(_pre_fixes[0])
                                     self._save_flywheel_state()
                             except Exception:
                                 pass
@@ -6384,7 +6451,13 @@ class UnifiedComputedBasisClosedLoop:
                 ):
                     from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
 
+                    if payload.get("bulk_stem") or payload.get("jit_jsonl_corpus"):
+                        _jps = [str(payload["jit_jsonl_corpus"])] if payload.get("jit_jsonl_corpus") else ()
+                        self.ingest_bulk_stem_to_engram_mmap(docs=payload.get("documents"), jsonl_paths=_jps)
                     ms = ExactConstraintReasoner.solve_with_kb_formulas(raw_q, self._kb)
+                    if not ms.get("solved") and not getattr(self, "_bulk_stem_ingested", False):
+                        self.ingest_bulk_stem_to_engram_mmap()
+                        ms = ExactConstraintReasoner.solve_with_kb_formulas(raw_q, self._kb)
                     if ms.get("solved"):
                         math_sol = ms
                     elif (
@@ -6730,6 +6803,12 @@ class UnifiedComputedBasisClosedLoop:
                 "residual_classification": residual_cls,
                 "weights": 0,
             }
+        if dom in ("bulk_stem_ingest", "stem_ingest"):
+            return self.ingest_bulk_stem_to_engram_mmap(
+                docs=payload.get("docs") or payload.get("documents"),
+                jsonl_paths=list(payload.get("jsonl_paths") or ([payload["jit_jsonl_corpus"]] if payload.get("jit_jsonl_corpus") else ())),
+                max_docs=int(payload.get("max_docs", 4000)),
+            )
         if dom in ("discover_organs", "census"):
             return self.discover_hidden_organs(
                 min_bytes=int(payload.get("min_bytes", 40000)),
@@ -7484,6 +7563,86 @@ class UnifiedComputedBasisClosedLoop:
             "mmap_docs_indexed": packed_n,
             "hdc_docs_indexed": min(len(merged), 2048),
             "triehi_dirs": len(triehi_dirs),
+            "weights": 0,
+        }
+
+    def ingest_bulk_stem_to_engram_mmap(
+        self,
+        *,
+        docs: Optional[Mapping[str, str]] = None,
+        jsonl_paths: Sequence[str] = (),
+        max_docs: int = 4000,
+    ) -> Dict[str, Any]:
+        """Bulk offline STEM Engram + MmapDiskKnowledgeStore + DatalogProvenanceKB ingestion (0 weights)."""
+        import json as _json_bs
+        import pathlib as _pl_bs
+        from canonical.runtime._zw_repograph_and_jit_kb_v1 import EngramMemoryTable
+
+        self._ensure_memory()
+        self._seed_open_science_kb()
+        pack_rep = self.build_packed_open_science_mmap(docs=docs)
+        engram_tbl = getattr(self, "_engram_table", None)
+        if engram_tbl is None:
+            engram_tbl = EngramMemoryTable()
+            self._engram_table = engram_tbl
+
+        ingested = 0
+        bulk_docs: Dict[str, str] = {}
+        for dk, dv in (getattr(self, "_triehi_docs", None) or {}).items():
+            if len(bulk_docs) >= max_docs:
+                break
+            if str(dk).startswith("kb_") and "=" in str(dv):
+                bulk_docs[str(dk)] = str(dv)
+        for jp in jsonl_paths:
+            p = _pl_bs.Path(str(jp))
+            if not p.is_file():
+                continue
+            try:
+                getattr(self, "_mmap_kb", None) and self._mmap_kb.package_jsonl_corpus(p)
+            except Exception:
+                pass
+            try:
+                with p.open("r", encoding="utf-8", errors="ignore") as _fh:
+                    for _li, _raw_ln in enumerate(_fh):
+                        if len(bulk_docs) >= max_docs:
+                            break
+                        _raw_ln = _raw_ln.strip()
+                        if not _raw_ln:
+                            continue
+                        try:
+                            _rec = _json_bs.loads(_raw_ln)
+                        except Exception:
+                            _rec = {"text": _raw_ln}
+                        if isinstance(_rec, Mapping):
+                            _did = str(_rec.get("id") or _rec.get("doc_id") or f"{p.stem}#{_li}")
+                            _dtxt = str(_rec.get("text") or _rec.get("content") or _rec.get("formula") or _rec.get("body") or "")
+                            if _dtxt.strip():
+                                bulk_docs[_did] = _dtxt
+            except Exception:
+                pass
+        if docs:
+            for dk, dv in docs.items():
+                if str(dv).strip():
+                    bulk_docs[str(dk)] = str(dv)
+
+        already = getattr(self, "_bulk_stem_ids", None)
+        if already is None:
+            already = set()
+            self._bulk_stem_ids = already
+        for dk, dv in bulk_docs.items():
+            if dk in already:
+                continue
+            already.add(dk)
+            engram_tbl.index_document(f"viking://stem/bulk/{dk}", dv)
+            if dk not in self._kb.doc_uris:
+                self._kb.index_document_tree(dk, dv, directory_uri=f"viking://stem/bulk/{dk}")
+            ingested += 1
+        self._bulk_stem_ingested = True
+        return {
+            "ingested_new": ingested,
+            "total_stem_docs": len(already),
+            "mmap_docs_indexed": pack_rep.get("mmap_docs_indexed", 0),
+            "triehi_dirs": pack_rep.get("triehi_dirs", 0),
             "weights": 0,
         }
 

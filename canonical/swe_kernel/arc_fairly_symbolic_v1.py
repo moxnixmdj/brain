@@ -927,6 +927,202 @@ def induce_hypergraph_relational_rules(train_pairs: Sequence[tuple]) -> Optional
             if all(_frame_objects(x) == y for x, y in train_pairs):
                 return _frame_objects
 
+        # 4) MLA-Learning v4 ADJACENT relation: recolor objects touching another object (4/8-conn)
+        for diag_adj in (False, True):
+            adj_map: Dict[bool, int] = {}
+            ok_adj = True
+            for x, y in train_pairs:
+                bx = _bg_c(x)
+                comps_x = _comps(x, bx)
+                if len(comps_x) < 2:
+                    continue
+                cell_owner = {pt: ci for ci, cp in enumerate(comps_x) for pt in cp}
+                nbr_ds = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)) if diag_adj else ((-1, 0), (1, 0), (0, -1), (0, 1))
+                for ci, cp in enumerate(comps_x):
+                    touches_other = any(
+                        cell_owner.get((r + dr, c + dc), ci) != ci
+                        for r, c in cp
+                        for dr, dc in nbr_ds
+                    )
+                    y_cols = {y[r][c] for r, c in cp}
+                    if len(y_cols) != 1:
+                        ok_adj = False
+                        break
+                    yc = next(iter(y_cols))
+                    if touches_other in adj_map and adj_map[touches_other] != yc:
+                        ok_adj = False
+                        break
+                    adj_map[touches_other] = yc
+                if not ok_adj:
+                    break
+            if ok_adj and len(adj_map) == 2 and len(set(adj_map.values())) == 2:
+                def _recolor_adjacent(g, _da: bool = diag_adj, _mp: Dict[bool, int] = dict(adj_map)):
+                    bx = _bg_c(g)
+                    comps_g = _comps(g, bx)
+                    cell_owner = {pt: ci for ci, cp in enumerate(comps_g) for pt in cp}
+                    nbr_ds = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)) if _da else ((-1, 0), (1, 0), (0, -1), (0, 1))
+                    out = [list(row) for row in g]
+                    for ci, cp in enumerate(comps_g):
+                        touches_other = any(
+                            cell_owner.get((r + dr, c + dc), ci) != ci
+                            for r, c in cp
+                            for dr, dc in nbr_ds
+                        )
+                        nc = _mp.get(touches_other)
+                        if nc is not None:
+                            for r, c in cp:
+                                out[r][c] = nc
+                    return tuple(tuple(row) for row in out)
+
+                if all(_recolor_adjacent(x) == y for x, y in train_pairs):
+                    return _recolor_adjacent
+
+        # 5) MLA-Learning v4 CAVITY_COUNT / NEST_DEPTH topological recolor
+        def _obj_cavity_count(g, cp, bx):
+            r0, r1 = min(r for r, _ in cp), max(r for r, _ in cp)
+            c0, c1 = min(c for _, c in cp), max(c for _, c in cp)
+            sub_h, sub_w = r1 - r0 + 3, c1 - c0 + 3
+            cp_set = set(cp)
+            sub = [[0] * sub_w for _ in range(sub_h)]
+            for r, c in cp:
+                sub[r - r0 + 1][c - c0 + 1] = 1
+            ext = [[False] * sub_w for _ in range(sub_h)]
+            q = deque([(0, 0)])
+            ext[0][0] = True
+            while q:
+                cr, cc = q.popleft()
+                for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    nr, nc = cr + dr, cc + dc
+                    if 0 <= nr < sub_h and 0 <= nc < sub_w and not ext[nr][nc] and sub[nr][nc] == 0:
+                        ext[nr][nc] = True
+                        q.append((nr, nc))
+            holes = 0
+            for sr in range(1, sub_h - 1):
+                for sc in range(1, sub_w - 1):
+                    if sub[sr][sc] == 0 and not ext[sr][sc]:
+                        holes += 1
+                        hq = deque([(sr, sc)])
+                        ext[sr][sc] = True
+                        while hq:
+                            hr, hc = hq.popleft()
+                            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                                nr, nc = hr + dr, hc + dc
+                                if 0 <= nr < sub_h and 0 <= nc < sub_w and not ext[nr][nc] and sub[nr][nc] == 0:
+                                    ext[nr][nc] = True
+                                    hq.append((nr, nc))
+            return holes
+
+        cav_map: Dict[int, int] = {}
+        ok_cav = True
+        for x, y in train_pairs:
+            bx = _bg_c(x)
+            comps_x = _comps(x, bx)
+            for cp in comps_x:
+                hc = _obj_cavity_count(x, cp, bx)
+                y_cols = {y[r][c] for r, c in cp}
+                if len(y_cols) != 1:
+                    ok_cav = False
+                    break
+                yc = next(iter(y_cols))
+                if hc in cav_map and cav_map[hc] != yc:
+                    ok_cav = False
+                    break
+                cav_map[hc] = yc
+            if not ok_cav:
+                break
+        if ok_cav and len(cav_map) >= 2 and len(set(cav_map.values())) >= 2:
+            def _recolor_by_cavity_count(g, _mp: Dict[int, int] = dict(cav_map)):
+                bx = _bg_c(g)
+                out = [list(row) for row in g]
+                for cp in _comps(g, bx):
+                    hc = _obj_cavity_count(g, cp, bx)
+                    if hc in _mp:
+                        nc = _mp[hc]
+                        for r, c in cp:
+                            out[r][c] = nc
+                return tuple(tuple(row) for row in out)
+
+            if all(_recolor_by_cavity_count(x) == y for x, y in train_pairs):
+                return _recolor_by_cavity_count
+
     return None
+
+
+def build_hypergraph_relational_ops(train_pairs: Sequence[tuple]) -> Dict[str, Callable]:
+    """Export MLA-Learning v4 relational hypergraph operators as composable ObsEGraph primitives."""
+    from collections import Counter, deque
+
+    if not train_pairs:
+        return {}
+
+    def _bg_c(g):
+        return Counter(v for r in g for v in r).most_common(1)[0][0]
+
+    def _comps(g, b):
+        h, w = len(g), len(g[0])
+        vis = [[False] * w for _ in range(h)]
+        out = []
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] == b or vis[r][c]:
+                    continue
+                col = g[r][c]
+                cp = []
+                q = deque([(r, c)])
+                vis[r][c] = True
+                while q:
+                    cr, cc = q.popleft()
+                    cp.append((cr, cc))
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == col:
+                            vis[nr][nc] = True
+                            q.append((nr, nc))
+                out.append(cp)
+        return out
+
+    ops: Dict[str, Callable] = {}
+    all_colors = sorted({v for _, y in train_pairs for row in y for v in row})
+    b0 = _bg_c(train_pairs[0][0])
+    fg_cols = [c for c in all_colors if c != b0][:3]
+
+    def _recolor_inside_parent(g):
+        b = _bg_c(g)
+        comps = _comps(g, b)
+        if len(comps) < 2:
+            return g
+        bboxes = [(min(r for r, _ in cp), max(r for r, _ in cp), min(c for _, c in cp), max(c for _, c in cp)) for cp in comps]
+        out = [list(row) for row in g]
+        for i, cp in enumerate(comps):
+            r0, r1, c0, c1 = bboxes[i]
+            for j, ocp in enumerate(comps):
+                if i == j or len(ocp) <= len(cp):
+                    continue
+                or0, or1, oc0, oc1 = bboxes[j]
+                if or0 < r0 and r1 < or1 and oc0 < c0 and c1 < oc1:
+                    nc = g[ocp[0][0]][ocp[0][1]]
+                    for pr, pc in cp:
+                        out[pr][pc] = nc
+                    break
+        return tuple(tuple(row) for row in out)
+
+    ops["hg_inside_parent"] = _recolor_inside_parent
+    for fc in fg_cols:
+        def _frame_c(g, _fc: int = fc):
+            bx = _bg_c(g)
+            h, w = len(g), len(g[0])
+            out = [list(row) for row in g]
+            for cp in _comps(g, bx):
+                r0, r1 = max(0, min(r for r, _ in cp) - 1), min(h - 1, max(r for r, _ in cp) + 1)
+                c0, c1 = max(0, min(c for _, c in cp) - 1), min(w - 1, max(c for _, c in cp) + 1)
+                for rr in range(r0, r1 + 1):
+                    for cc in range(c0, c1 + 1):
+                        if (rr in (r0, r1) or cc in (c0, c1)) and out[rr][cc] == bx:
+                            out[rr][cc] = _fc
+            return tuple(tuple(row) for row in out)
+
+        ops[f"hg_frame_{fc}"] = _frame_c
+    return ops
+
 
 
