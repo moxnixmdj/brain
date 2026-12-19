@@ -797,6 +797,88 @@ class TestUCBOSVIteration7(unittest.TestCase):
             3,
         )
 
+    def test_iteration31_wave1_to_3_greenfield_coax_hle_mem_cli_cu_fox(self) -> None:
+        from canonical.runtime.ucb_osv_unified_loop_v1 import UnifiedComputedBasisClosedLoop
+        from canonical.swe_kernel.slotted_versioned_egraph_v1 import CoaxBoundedBitvectorProver
+
+        loop = UnifiedComputedBasisClosedLoop()
+
+        # 1. Compositional stateful class (MinStack) & 2D DP (edit_distance) greenfield synthesis
+        r_ms = loop.run_unified_task(
+            "swe",
+            {
+                "task": "Synthesize MinStack class with O(1) push, pop, top, getMin",
+                "tests": [
+                    "s=MinStack(); s.push(-2); s.push(0); s.push(-3); assert s.getMin()==-3; s.pop(); assert s.top()==0; assert s.getMin()==-2",
+                ],
+            },
+        )
+        self.assertEqual(r_ms["status"], "SYNTHESIZED")
+        self.assertTrue(r_ms["non_vacuity_mutation"]["non_vacuous"])
+
+        r_ed = loop.run_unified_task(
+            "swe",
+            {
+                "task": "Implement edit_distance(a, b)",
+                "tests": [
+                    "assert edit_distance('kitten', 'sitting') == 3",
+                    "assert edit_distance('intention', 'execution') == 5",
+                ],
+            },
+        )
+        self.assertEqual(r_ed["status"], "SYNTHESIZED")
+        self.assertEqual(r_ed["kind"], "2d_dp_recurrence_oe")
+
+        # 2. Coax QF_UFBV + Omega + CC prover: proves valid clamp & finds counterexample on buggy clamp
+        prover = CoaxBoundedBitvectorProver(bitwidth=16)
+        good_clamp = "def clamp(v, lo, hi):\n    return lo if v < lo else (hi if v > hi else v)\n"
+        bad_clamp = "def clamp(v, lo, hi):\n    return lo if v < lo else v\n"
+        post = lambda args, out: (args[1] > args[2]) or (args[1] <= out <= args[2])
+        self.assertEqual(prover.prove_or_counterexample(good_clamp, "clamp", ("v", "lo", "hi"), post)["status"], "PROVED")
+        ce_res = prover.prove_or_counterexample(bad_clamp, "clamp", ("v", "lo", "hi"), post)
+        self.assertEqual(ce_res["status"], "COUNTEREXAMPLE")
+        self.assertIsNotNone(ce_res["counterexample"])
+
+        # 3. HLE symbolic quantum formula + Memory universal quantifier + CLI goal+missing env + CU pixels_only + ARC3 Fox history
+        r_hle = loop.run_unified_task(
+            "hle",
+            {"prompt": "In a 1D infinite square well of width L, what is the ground state energy E_1 in terms of hbar, m, and L?"},
+        )
+        self.assertTrue(r_hle["math_solution"]["solved"])
+        self.assertIn("hbar**2", r_hle["math_solution"]["formula"])
+
+        r_mem = loop.run_unified_task(
+            "memory",
+            {"turns": ["Nobody on the Berlin team works on Fridays.", "Lukas is on the Berlin team.", "Does Lukas work on Fridays?"]},
+        )
+        self.assertFalse(r_mem["answer"])
+
+        r_cli = loop.run_unified_task(
+            "cli",
+            {"goal": "Fix permission denied and missing API_KEY when running ./deploy.sh", "stderr": "bash: ./deploy.sh: Permission denied"},
+        )
+        self.assertTrue(any("chmod +x" in s for s in r_cli["plan_steps"]))
+        self.assertIn("API_KEY", r_cli["missing_env_vars"])
+
+        r_cu = loop.run_unified_task(
+            "cu",
+            {"goal": "Crop image in GIMP canvas to 400x300 without a11y tree", "obs": {"pixels_only": True, "width": 1280, "height": 800}},
+        )
+        self.assertEqual(r_cu["hybrid_mode"], "pixel+shortcut+cli")
+        self.assertNotEqual(r_cu["actions"], [{"type": "WAIT"}])
+
+        r_a3 = loop.run_unified_task(
+            "arc3",
+            {
+                "world_id": "fox_hist_test",
+                "transitions": [
+                    ([[0, 0, 0], [0, 5, 0], [0, 0, 0]], "right", [[0, 0, 0], [0, 0, 5], [0, 0, 0]]),
+                ],
+                "fox_predicate": lambda rec: rec["action"] == "right" and rec["diff_count"] >= 2,
+            },
+        )
+        self.assertEqual(len(r_a3["fox_history_hits"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

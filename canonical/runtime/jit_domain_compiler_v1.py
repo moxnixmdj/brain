@@ -2034,6 +2034,32 @@ class ExactConstraintReasoner:
                             env[fv] = nv
                         missing = []
                 if missing:
+                    # Symbolic derivation mode: e.g. "ground state energy E_1 in terms of hbar, m, and L"
+                    _m_sub = re.search(r"\b([A-Za-z]+)_(\d+)\b", q)
+                    if (
+                        ("in terms of" in q_low or "formula" in q_low or "expression" in q_low or _m_sub is not None)
+                        and (lhs in q or lhs.split("_")[0] in q or (lhs.endswith("_n") and _m_sub is not None))
+                    ):
+                        _rhs_sym = rhs_raw
+                        _sym_binds: Dict[str, Any] = {}
+                        if lhs.endswith("_n") and _m_sub is not None and "n" in missing:
+                            _n_val = int(_m_sub.group(2))
+                            _sym_binds["n"] = _n_val
+                            _rhs_sym = re.sub(r"\bn\*\*2\b", str(_n_val ** 2), _rhs_sym)
+                            _rhs_sym = re.sub(r"\bn\b", str(_n_val), _rhs_sym)
+                            if _n_val == 1:
+                                _rhs_sym = _rhs_sym.replace("1 * ", "").replace("1*", "")
+                        _out_lhs = _m_sub.group(0) if (_m_sub and lhs.endswith("_n")) else lhs
+                        return {
+                            "solved": True,
+                            "kind": "kb_symbolic_formula",
+                            "formula": f"{_out_lhs} = {_rhs_sym}",
+                            "bindings": _sym_binds,
+                            "value": f"{_out_lhs} = {_rhs_sym}",
+                            "solution": {_out_lhs: _rhs_sym, "formula": f"{_out_lhs} = {_rhs_sym}"},
+                            "doc_id": sec.get("doc_id"),
+                            "weights": 0,
+                        }
                     continue
                 try:
                     val = eval(compile(tree, "<kb_formula>", "eval"), {"__builtins__": {}}, env)

@@ -2078,3 +2078,195 @@ def architect_multi_module_package(
     except Exception:
         _rollback()
         raise
+
+
+def _verify_greenfield_code(code: str, test_cases: Sequence[str]) -> bool:
+    """Execute synthesized greenfield module against caller test snippets in an isolated namespace."""
+    try:
+        ns: dict[str, Any] = {}
+        exec(compile(code, "<greenfield_synth>", "exec"), ns, ns)  # noqa: S102
+        for tc in test_cases:
+            exec(compile(str(tc), "<greenfield_test>", "exec"), ns, ns)  # noqa: S102
+        return True
+    except Exception:
+        return False
+
+
+def _infer_class_signature_from_tests(test_cases: Sequence[str]) -> tuple[str, dict[str, int]] | None:
+    """Discover `(ClassName, {method: arity})` from test call ASTs without task-specific keywords."""
+    var_cls: dict[str, str] = {}
+    methods: dict[str, int] = {}
+    cls_name: str | None = None
+    for tc in test_cases:
+        try:
+            tree = ast.parse(str(tc))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
+                cand = node.value.func.id
+                if cand and cand[0].isupper():
+                    cls_name = cand
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name):
+                            var_cls[tgt.id] = cand
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+                if node.func.value.id in var_cls:
+                    methods[node.func.attr] = max(methods.get(node.func.attr, 0), len(node.args))
+    if cls_name and methods:
+        return cls_name, methods
+    return None
+
+
+def _synthesize_stateful_class(cls_name: str, methods: dict[str, int], test_cases: Sequence[str]) -> str | None:
+    """Compositional dual-channel state invariant synthesizer `(primary_seq, aux_agg)` for O(1) ADT classes."""
+    mutators_1 = [m for m, a in methods.items() if a == 1]
+    mutators_0 = [m for m, a in methods.items() if a == 0]
+    if not mutators_1 or not mutators_0:
+        return None
+    # Algebraic state laws: primary stack/queue + monotonic aux channel (`min` or `max` or `sum`)
+    for push_m in mutators_1:
+        for agg_op, cmp_fn in (("min", "min"), ("max", "max")):
+            # Try assigning zero-arg methods across {pop, top, peek_aux, size}
+            if len(mutators_0) <= 5:
+                import itertools
+
+                roles = ("pop", "top", "aux", "empty", "len")
+                for assign in itertools.permutations(roles[: max(len(mutators_0), 3)], len(mutators_0)):
+                    role_map = dict(zip(mutators_0, assign))
+                    if "aux" not in role_map.values():
+                        continue
+                    lines = [
+                        f"class {cls_name}:",
+                        "    def __init__(self):",
+                        "        self._s = []",
+                        "        self._aux = []",
+                        f"    def {push_m}(self, x):",
+                        "        self._s.append(x)",
+                        f"        self._aux.append(x if not self._aux else {cmp_fn}(x, self._aux[-1]))",
+                    ]
+                    for m_name, r_kind in role_map.items():
+                        if r_kind == "pop":
+                            lines += [
+                                f"    def {m_name}(self):",
+                                "        self._aux.pop()",
+                                "        return self._s.pop()",
+                            ]
+                        elif r_kind == "top":
+                            lines += [
+                                f"    def {m_name}(self):",
+                                "        return self._s[-1]",
+                            ]
+                        elif r_kind == "aux":
+                            lines += [
+                                f"    def {m_name}(self):",
+                                "        return self._aux[-1]",
+                            ]
+                        elif r_kind == "empty":
+                            lines += [
+                                f"    def {m_name}(self):",
+                                "        return len(self._s) == 0",
+                            ]
+                        elif r_kind == "len":
+                            lines += [
+                                f"    def {m_name}(self):",
+                                "        return len(self._s)",
+                            ]
+                    cand_src = "\n".join(lines) + "\n"
+                    if _verify_greenfield_code(cand_src, test_cases):
+                        return cand_src
+    return None
+
+
+def _synthesize_2d_dp_function(fname: str, test_cases: Sequence[str]) -> str | None:
+    """Compositional 2-sequence dynamic programming synthesizer over `dp[i][j]` algebra."""
+    combiners = ("min", "max")
+    # Cell recurrence: (base_expr, match_cost, mismatch_cost, ins_del_cost, allow_sub)
+    configs = [
+        ("i", "j", "0", "1", "1", True),     # Levenshtein / edit distance
+        ("0", "0", "1", "0", "0", False),    # LCS length (max)
+        ("i", "j", "0", "2", "1", False),    # Shortest common supersequence / indel-only distance
+    ]
+    for comb in combiners:
+        for bi, bj, m_c, mm_c, id_c, allow_sub in configs:
+            if comb == "max" and allow_sub:
+                continue
+            if allow_sub:
+                step = (
+                    f"                dp[i][j] = {comb}(dp[i - 1][j] + {id_c}, "
+                    f"dp[i][j - 1] + {id_c}, "
+                    f"dp[i - 1][j - 1] + ({m_c} if a[i - 1] == b[j - 1] else {mm_c}))"
+                )
+            elif comb == "max":
+                step = (
+                    f"                dp[i][j] = (dp[i - 1][j - 1] + 1) if a[i - 1] == b[j - 1] "
+                    f"else max(dp[i - 1][j], dp[i][j - 1])"
+                )
+            else:
+                step = (
+                    f"                dp[i][j] = dp[i - 1][j - 1] if a[i - 1] == b[j - 1] "
+                    f"else {comb}(dp[i - 1][j] + {id_c}, dp[i][j - 1] + {id_c})"
+                )
+            src = "\n".join([
+                f"def {fname}(a, b):",
+                "    m, n = len(a), len(b)",
+                "    dp = [[0] * (n + 1) for _ in range(m + 1)]",
+                "    for i in range(m + 1):",
+                f"        dp[i][0] = {bi}",
+                "    for j in range(n + 1):",
+                f"        dp[0][j] = {bj}",
+                "    for i in range(1, m + 1):",
+                "        for j in range(1, n + 1):",
+                step,
+                "    return dp[m][n]",
+                "",
+            ])
+            if _verify_greenfield_code(src, test_cases):
+                return src
+    return None
+
+
+def synthesize_greenfield_from_tests(spec_text: str, test_cases: Sequence[str]) -> dict[str, Any]:
+    """Synthesize & CoW-verify greenfield Python classes or functions purely from test ASTs + algebra."""
+    tcs = [str(t) for t in (test_cases or ()) if str(t).strip()]
+    if not tcs:
+        return {"solved": False, "reason": "no_tests"}
+
+    # 1. Multi-method stateful class synthesis
+    cls_sig = _infer_class_signature_from_tests(tcs)
+    if cls_sig is not None:
+        cls_name, methods = cls_sig
+        src = _synthesize_stateful_class(cls_name, methods, tcs)
+        if src is not None:
+            return {"solved": True, "kind": "stateful_class_oe", "symbol": cls_name, "source": src}
+
+    # 2. Pure function synthesis (2-arg DP + observational equivalence fallback)
+    fn_names: dict[str, int] = {}
+    for tc in tcs:
+        try:
+            tree = ast.parse(tc)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id not in ("len", "range", "min", "max", "sum", "sorted", "set", "list", "dict", "int", "str", "bool", "float"):
+                    fn_names[node.func.id] = max(fn_names.get(node.func.id, 0), len(node.args))
+
+    combined = "\n".join(tcs)
+    for fname, arity in fn_names.items():
+        if arity == 2:
+            src_dp = _synthesize_2d_dp_function(fname, tcs)
+            if src_dp is not None:
+                return {"solved": True, "kind": "2d_dp_recurrence_oe", "symbol": fname, "source": src_dp}
+        params = [f"arg{i}" for i in range(max(1, arity))] if arity != 2 else ["a", "b"]
+        exs, consts = extract_io_examples_from_test_source(combined, fname, {})
+        if exs:
+            body = synthesize_python_function_body(params, exs, consts)
+            if body:
+                ind = "\n".join("    " + ln for ln in body.splitlines())
+                src_oe = f"def {fname}({', '.join(params)}):\n{ind}\n"
+                if _verify_greenfield_code(src_oe, tcs):
+                    return {"solved": True, "kind": "obs_eq_function", "symbol": fname, "source": src_oe}
+
+    return {"solved": False, "reason": "greenfield_space_exhausted"}
+

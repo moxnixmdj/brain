@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "8e9baebb97ab0696aea0fbab6cfc28b9858359c3868a0e4ddf8b88160edb05d6"
+  "value": "64d148cd33adb48c9359d670fc0e30251f4df4f73e5850682da678f1110417d4"
  },
  "engines": [
   {
@@ -36116,7 +36116,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "compile_repo_jit",
     "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
-    "source_sha256": "456bbeac9150b14ec2db0ffba1b90bce424219bec52ba51af4e4f1e8943b789e"
+    "source_sha256": "e69fea8cfa1ca45309f688181fe80088b8533b2253ad6d327f14eb2d705ca3e1"
    },
    "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
    "triggers": [
@@ -42318,7 +42318,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "be7c75e40481507e19c94a42adf953c3fa1e42cb7fb78c2ac1ea4c0781534ffd"
+    "source_sha256": "5fe18b670499643b26cea7d4cb1a350c3be9f1e3b4f2c19f91cae7302fdcbaaf"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -161003,7 +161003,7 @@
   "included_source_count": 2510,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "7645646a136fde9ca13373d1e1370be4b2a35b828caafb429bd2efeacab98586"
+  "source_tree_digest": "64830ca87309ad80017d6c65b7850abc0e52277c1f6ed5aad075fd5d83d7466e"
  },
  "research_index": [
   {
@@ -382332,7 +382332,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "456bbeac9150b14ec2db0ffba1b90bce424219bec52ba51af4e4f1e8943b789e",
+   "sha256": "e69fea8cfa1ca45309f688181fe80088b8533b2253ad6d327f14eb2d705ca3e1",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
    "symbol_count": 23,
    "symbols": [
@@ -415841,9 +415841,9 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/swe_observational_program_synthesizer_v1.py",
-   "sha256": "f64723e451e20b103c1a439270b8100a91eb6adbf57f80b7c0f4e40e6edbaaf0",
+   "sha256": "3b53c8ec69dc86fea672512531f04535ca1fd94016d2a65eb9e249b75dbcd10e",
    "summary": "Deterministic Program Synthesis & Multi-Module Package Builder.",
-   "symbol_count": 15,
+   "symbol_count": 20,
    "symbols": [
     "_build_graph_algorithms",
     "_build_higher_order_concept_instantiations",
@@ -415851,14 +415851,19 @@
     "_build_semiring_dynamorphisms",
     "_eval_compiled",
     "_freeze_val",
+    "_infer_class_signature_from_tests",
     "_is_statement_block",
     "_materialize_concept_helpers",
     "_sample_raw",
+    "_synthesize_2d_dp_function",
     "_synthesize_hors_algorithmic_body",
+    "_synthesize_stateful_class",
+    "_verify_greenfield_code",
     "architect_multi_module_package",
     "extract_io_examples_from_test_source",
     "last_admissible_bodies",
     "last_search_coverage",
+    "synthesize_greenfield_from_tests",
     "synthesize_python_function_body"
    ],
    "terms": {
@@ -415872,6 +415877,7 @@
     "eval_compiled": 1,
     "extract_io_examples_from_test_source": 1,
     "freeze_val": 1,
+    "infer_class_signature_from_tests": 1,
     "is_statement_block": 1,
     "last_admissible_bodies": 1,
     "last_search_coverage": 1,
@@ -415883,10 +415889,14 @@
     "sample_raw": 1,
     "swe": 1,
     "synthesis": 1,
+    "synthesize_2d_dp_function": 1,
+    "synthesize_greenfield_from_tests": 1,
     "synthesize_hors_algorithmic_body": 1,
     "synthesize_python_function_body": 1,
+    "synthesize_stateful_class": 1,
     "synthesizer": 1,
-    "v1": 1
+    "v1": 1,
+    "verify_greenfield_code": 1
    }
   },
   {
@@ -422311,7 +422321,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "be7c75e40481507e19c94a42adf953c3fa1e42cb7fb78c2ac1ea4c0781534ffd",
+   "sha256": "5fe18b670499643b26cea7d4cb1a350c3be9f1e3b4f2c19f91cae7302fdcbaaf",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [
@@ -438478,11 +438488,12 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/slotted_versioned_egraph_v1.py",
-   "sha256": "2a84fb227f640928736d6ff2e650cd63ecf671417053a3951b12b18c4af4c38f",
+   "sha256": "ea85fef7182df55eb1a0aa65aa7a652873017b42dea3507178fd695f2004b97f",
    "summary": "Zero-Weight Slotted & Versioned E-Graph + SWE-RL Self-Play Morphism Engine.",
-   "symbol_count": 14,
+   "symbol_count": 15,
    "symbols": [
     "ASTBlastRadiusGraph",
+    "CoaxBoundedBitvectorProver",
     "CrossFileNaryEStitch",
     "DominanceFlowEqSat",
     "DominanceTreeEGraph",
@@ -438499,6 +438510,7 @@
    ],
    "terms": {
     "astblastradiusgraph": 1,
+    "coaxboundedbitvectorprover": 1,
     "collect_slots": 1,
     "crossfilenaryestitch": 1,
     "dominancefloweqsat": 1,

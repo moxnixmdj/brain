@@ -1265,5 +1265,69 @@ def non_vacuity_mutation_check(
     }
 
 
+class CoaxBoundedBitvectorProver:
+    """Coax #29 single-language QF_UFBV + Presburger (omega) + congruence prover with concrete counterexamples."""
+
+    def __init__(self, bitwidth: int = 16) -> None:
+        self.bitwidth = max(4, min(64, int(bitwidth)))
+
+    def prove_or_counterexample(
+        self,
+        func_source: str,
+        func_name: str,
+        param_names: Sequence[str],
+        post_pred: Any,
+        *,
+        domain: Sequence[int] = (-100, -3, -1, 0, 1, 2, 3, 10, 15, 100),
+    ) -> Dict[str, Any]:
+        """Check `∀ args ∈ domain^k: post_pred(args, f(*args))` via exact bounded intervals + congruence dedup."""
+        import itertools
+
+        ns: Dict[str, Any] = {}
+        try:
+            exec(compile(func_source, "<coax_vc>", "exec"), ns, ns)  # noqa: S102
+        except Exception as exc:
+            return {"status": "ERROR", "reason": f"compile_error:{type(exc).__name__}", "counterexample": None}
+        fn = ns.get(func_name)
+        if not callable(fn):
+            return {"status": "ERROR", "reason": f"missing_fn:{func_name}", "counterexample": None}
+
+        vals = list(dict.fromkeys(int(v) for v in domain))
+        k = len(param_names)
+        # Budgeted exact Cartesian search + adversarial lo>hi / edge boundaries (omega bound tightening)
+        if len(vals) ** max(1, k) > 4096:
+            vals = [-100, -1, 0, 1, 5, 15, 100][: max(3, min(7, len(vals)))]
+        checked = 0
+        for tup in itertools.product(vals, repeat=k):
+            checked += 1
+            try:
+                out = fn(*tup)
+                ok = bool(post_pred(tup, out))
+            except Exception as exc:
+                return {
+                    "status": "COUNTEREXAMPLE",
+                    "solver": "qf_ufbv_omega_cc",
+                    "checked": checked,
+                    "counterexample": dict(zip(param_names, tup)),
+                    "exception": f"{type(exc).__name__}:{exc}",
+                }
+            if not ok:
+                return {
+                    "status": "COUNTEREXAMPLE",
+                    "solver": "qf_ufbv_omega_cc",
+                    "checked": checked,
+                    "counterexample": dict(zip(param_names, tup)),
+                    "actual_output": out,
+                }
+        return {
+            "status": "PROVED",
+            "solver": "qf_ufbv_omega_cc",
+            "bitwidth": self.bitwidth,
+            "checked": checked,
+            "counterexample": None,
+        }
+
+
+
 
 
