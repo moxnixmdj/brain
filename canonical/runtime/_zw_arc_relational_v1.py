@@ -3790,7 +3790,10 @@ def induce_object_docking_and_ray_bounce(train_pairs: Sequence[tuple[Grid, Grid]
     return None
 
 
-from canonical.swe_kernel.arc_fairly_symbolic_v1 import induce_object_conditional_and_band_generator
+from canonical.swe_kernel.arc_fairly_symbolic_v1 import (
+    induce_bidirectional_arc_program,
+    induce_object_conditional_and_band_generator,
+)
 
 
 def induce_relational_arc_program(train_pairs: Sequence[tuple[Grid, Grid]]) -> Optional[tuple[str, Callable[[Grid], Grid]]]:
@@ -3801,6 +3804,7 @@ def induce_relational_arc_program(train_pairs: Sequence[tuple[Grid, Grid]]) -> O
         ("PANEL_BOOLEAN_OVERLAY", induce_panel_boolean_overlay),
         ("CELL_TREE_LOCAL_RULE", induce_cell_tree_local_rules),
         ("OBJECT_CONDITIONAL_BAND", induce_object_conditional_and_band_generator),
+        ("BIDIRECTIONAL_OBJECT_COMPOSE", induce_bidirectional_arc_program),
         ("OBJECT_DOCKING_RAY", induce_object_docking_and_ray_bounce),
         ("COLOR_SORT_OR_HISTOGRAM", induce_color_sort_or_histogram),
         ("KRONECKER_OR_D4_TILING", induce_kronecker_and_tiling_rules),

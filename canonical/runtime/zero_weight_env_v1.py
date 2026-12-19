@@ -31,6 +31,7 @@ Part 3 & 4 of the Unified Zero-Weight Intelligence Core (0 neural weights):
 
 from __future__ import annotations
 
+import hashlib
 import heapq
 import html.parser
 import importlib
@@ -1146,6 +1147,102 @@ def ground_ui_action_v2(instruction: str, dom_or_elements: Any) -> Optional[Dict
         "is_leaf": win["is_leaf"],
         "strictly_interactive": win["strictly_interactive"],
         "compression_ratio": compressed["retention_ratio"],
+    }
+
+
+def _split_ui_clauses(instruction: str) -> List[str]:
+    """Split multi-step UI instructions on sequential connectives outside quotes."""
+    parts: List[str] = []
+    cur: List[str] = []
+    in_sq = False
+    in_dq = False
+    i = 0
+    s = str(instruction or "").strip()
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            cur.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            cur.append(ch)
+            i += 1
+            continue
+        if not in_sq and not in_dq:
+            rem = s[i:]
+            m = re.match(r"^(?:;\s*|,\s*then\s+|\s+and\s+then\s+|\s+then\s+|\n+|\s+and\s+(?=(?:click|type|enter|fill|select|check|open|press|submit)\b))", rem, re.I)
+            if m:
+                seg = "".join(cur).strip()
+                if seg:
+                    parts.append(seg)
+                cur = []
+                i += len(m.group(0))
+                continue
+        cur.append(ch)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail:
+        parts.append(tail)
+    return parts or ([s] if s else [])
+
+
+def synthesize_ui_interface_macro(
+    instruction: str,
+    dom_or_elements: Any,
+    *,
+    macro_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Agent S4-style zero-weight UI interface macro synthesizer.
+
+    Decomposes multi-step UI goals into grounded leaf steps, infers a reusable
+    typed interface (`params -> grounded_steps`), and flags Petri cut-vertices
+    on irreversible/submit actions for `CheckpointedWorkflowExecutor`.
+    """
+    clauses = _split_ui_clauses(instruction)
+    steps: List[Dict[str, Any]] = []
+    params: List[Dict[str, str]] = []
+    has_cut_vertex = False
+    for idx, cl in enumerate(clauses):
+        g = ground_ui_action_v2(cl, dom_or_elements)
+        if g is None:
+            continue
+        is_cut = bool(_IRREVERSIBLE_RE.search(cl) or _IRREVERSIBLE_RE.search(str(g.get("text") or "")))
+        has_cut_vertex = has_cut_vertex or is_cut
+        step_rec = {
+            "step_index": idx,
+            "clause": cl,
+            "action": g["action"],
+            "target_id": g["id"],
+            "selector": g["selector"],
+            "tag": g["tag"],
+            "value": g["value"],
+            "score": g["score"],
+            "cut_vertex": is_cut,
+        }
+        steps.append(step_rec)
+        if g["action"] == "type":
+            params.append({"param": f"arg_{len(params)}", "target_id": g["id"], "default": g["value"]})
+    # Also surface compressed interactive form signature for higher-level interface synthesis
+    comp = compress_a11y_tree(dom_or_elements)
+    interactive_targets = [
+        {"id": e["id"], "tag": e["tag"], "role": e["role"], "label": e["text"] or e["label"] or e["placeholder"]}
+        for e in comp.get("elements", ())
+        if e.get("strictly_interactive")
+    ][:12]
+    m_name = macro_name or f"ui_macro_{hashlib.blake2b(instruction.encode('utf-8'), digest_size=4).hexdigest()}"
+    return {
+        "macro_name": m_name,
+        "clauses": clauses,
+        "steps": steps,
+        "step_count": len(steps),
+        "all_clauses_grounded": bool(clauses) and len(steps) == len(clauses),
+        "params": params,
+        "has_cut_vertex": has_cut_vertex,
+        "interactive_surface": interactive_targets,
+        "weights": 0,
     }
 
 

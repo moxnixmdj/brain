@@ -11,6 +11,7 @@ Synthesizes ideas from:
 from __future__ import annotations
 
 import ast
+import difflib
 import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -164,6 +165,29 @@ def _match_ast_against_ir(
             and _match_ast_against_ir(node.body, ir[2], env)
             and _match_ast_against_ir(node.orelse, ir[3], env)
         )
+    if len(ir) == 2 and isinstance(ir[1], tuple) and isinstance(node, ast.AST) and type(node).__name__ == tag:
+        fmap = dict(ir[1])
+        for fname, fval in ast.iter_fields(node):
+            if fname == "ctx":
+                continue
+            if fname not in fmap:
+                return False
+            exp_v = fmap[fname]
+            if isinstance(fval, list):
+                if not isinstance(exp_v, tuple) or len(fval) != len(exp_v):
+                    return False
+                for x, xi in zip(fval, exp_v):
+                    if isinstance(x, ast.AST):
+                        if not _match_ast_against_ir(x, xi, env):
+                            return False
+                    elif x != xi:
+                        return False
+            elif isinstance(fval, ast.AST):
+                if not _match_ast_against_ir(fval, exp_v, env):
+                    return False
+            elif fval != exp_v:
+                return False
+        return True
     return False
 
 
@@ -223,6 +247,30 @@ def _ir_to_ast(ir: Any, env: Mapping[str, ast.AST]) -> Optional[ast.AST]:
         b = _ir_to_ast(ir[2], env)
         e = _ir_to_ast(ir[3], env)
         return ast.IfExp(test=t, body=b, orelse=e) if isinstance(t, ast.expr) and isinstance(b, ast.expr) and isinstance(e, ast.expr) else None
+    cls = getattr(ast, tag, None)
+    if cls is not None and issubclass(cls, ast.AST) and len(ir) == 2 and isinstance(ir[1], tuple):
+        kwargs: Dict[str, Any] = {}
+        for fname, exp_v in ir[1]:
+            if isinstance(exp_v, tuple) and (not exp_v or not isinstance(exp_v[0], str)):
+                items = []
+                for xi in exp_v:
+                    m = _ir_to_ast(xi, env) if isinstance(xi, tuple) else xi
+                    if isinstance(xi, tuple) and m is None:
+                        return None
+                    items.append(m)
+                kwargs[fname] = items
+            elif isinstance(exp_v, tuple):
+                m = _ir_to_ast(exp_v, env)
+                if m is None:
+                    return None
+                kwargs[fname] = m
+            else:
+                kwargs[fname] = exp_v
+        try:
+            node = cls(**kwargs)
+            return ast.fix_missing_locations(node)
+        except Exception:
+            return None
     return None
 
 
@@ -285,8 +333,28 @@ class SlottedVersionedEGraph:
         self.version_unions[version][hi] = lo
         return lo
 
+    def _record_morphism(self, version: int, lhs_node: ast.AST, rhs_node: ast.AST, kind: str) -> int:
+        lhs_ir, lmap = _slot_canonical_ir(lhs_node)
+        rhs_ir, _ = _slot_canonical_ir(rhs_node, slot_map=dict(lmap))
+        if lhs_ir == rhs_ir:
+            return 0
+        rhs_slots = {x for x in _collect_slots(rhs_ir) if not x.startswith("B:")}
+        lhs_slots = {x for x in _collect_slots(lhs_ir) if not x.startswith("B:")}
+        if not rhs_slots.issubset(lhs_slots):
+            return 0
+        id_l, _, _ = self.intern_ast(lhs_node)
+        id_r, _, _ = self.intern_ast(rhs_node)
+        self.union(version, id_l, id_r)
+        rid = hashlib.blake2b(repr((kind, lhs_ir, rhs_ir)).encode("utf-8"), digest_size=6).hexdigest()
+        if rid in self.morphisms:
+            prev = self.morphisms[rid]
+            self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, prev.count + 1, prev.kind)
+        else:
+            self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, 1, kind)
+        return 1
+
     def learn_pair(self, before_src: str, after_src: str, version: int = 0) -> int:
-        """Extract slot-canonical expression/condition morphisms from a `(before, after)` pair."""
+        """Extract slot-canonical expression and statement morphisms from a `(before, after)` pair."""
         try:
             tb = ast.parse(before_src)
             ta = ast.parse(after_src)
@@ -297,35 +365,24 @@ class SlottedVersionedEGraph:
         a_fns = {n.name: n for n in ast.walk(ta) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
         for fname, bfn in b_fns.items():
             afn = a_fns.get(fname)
-            if afn is None or len(bfn.body) != len(afn.body):
+            if afn is None:
                 continue
-            for bs, as_ in zip(bfn.body, afn.body):
-                if ast.dump(bs, include_attributes=False) == ast.dump(as_, include_attributes=False):
+            b_dumps = [ast.dump(s, include_attributes=False) for s in bfn.body]
+            a_dumps = [ast.dump(s, include_attributes=False) for s in afn.body]
+            sm = difflib.SequenceMatcher(None, b_dumps, a_dumps, autojunk=False)
+            for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                if tag != "replace":
                     continue
-                b_exprs = [n for n in ast.walk(bs) if isinstance(n, ast.expr) and not isinstance(n, (ast.Name, ast.Constant))]
-                a_exprs = [n for n in ast.walk(as_) if isinstance(n, ast.expr) and not isinstance(n, (ast.Name, ast.Constant))]
-                if not b_exprs or not a_exprs:
-                    continue
-                lhs_node, rhs_node = b_exprs[0], a_exprs[0]
-                lhs_ir, lmap = _slot_canonical_ir(lhs_node)
-                rhs_ir, _ = _slot_canonical_ir(rhs_node, slot_map=dict(lmap))
-                if lhs_ir == rhs_ir:
-                    continue
-                # Ensure every non-builtin slot in rhs_ir comes from lhs_ir
-                rhs_slots = {x for x in _collect_slots(rhs_ir) if not x.startswith("B:")}
-                lhs_slots = {x for x in _collect_slots(lhs_ir) if not x.startswith("B:")}
-                if not rhs_slots.issubset(lhs_slots):
-                    continue
-                id_l, _, _ = self.intern_ast(lhs_node)
-                id_r, _, _ = self.intern_ast(rhs_node)
-                self.union(version, id_l, id_r)
-                rid = hashlib.blake2b(repr((lhs_ir, rhs_ir)).encode("utf-8"), digest_size=6).hexdigest()
-                if rid in self.morphisms:
-                    prev = self.morphisms[rid]
-                    self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, prev.count + 1, prev.kind)
-                else:
-                    self.morphisms[rid] = SlottedMorphism(rid, lhs_ir, rhs_ir, 1, "expr")
-                added += 1
+                if (i2 - i1) == (j2 - j1):
+                    for bs, as_ in zip(bfn.body[i1:i2], afn.body[j1:j2]):
+                        added += self._record_morphism(version, bs, as_, "stmt")
+                        b_exprs = [n for n in ast.walk(bs) if isinstance(n, ast.expr) and not isinstance(n, (ast.Name, ast.Constant))]
+                        a_exprs = [n for n in ast.walk(as_) if isinstance(n, ast.expr) and not isinstance(n, (ast.Name, ast.Constant))]
+                        if b_exprs and a_exprs:
+                            added += self._record_morphism(version, b_exprs[0], a_exprs[0], "expr")
+                elif (i2 - i1) == 1 and 1 <= (j2 - j1) <= 3:
+                    # 1-stmt -> small sequence via Module/If or matching head stmt
+                    added += self._record_morphism(version, bfn.body[i1], afn.body[j1], "stmt")
         return added
 
     def propose_multi_hunk_rewrites(
@@ -335,23 +392,28 @@ class SlottedVersionedEGraph:
         focus_lines: Optional[Set[int]] = None,
         max_candidates: int = 16,
     ) -> List[Tuple[str, str, float]]:
-        """Apply learned slotted morphisms uniformly across all matching sites (multi-hunk) and per-site."""
+        """Apply learned slotted expr & stmt morphisms across all matching sites (multi-hunk) and per-site."""
         try:
             tree = ast.parse(source)
         except SyntaxError:
             return []
         src_lines = source.splitlines(keepends=True)
-        ranked = sorted(self.morphisms.values(), key=lambda m: -m.count)[:24]
+        ranked = sorted(self.morphisms.values(), key=lambda m: -m.count)[:28]
         out: List[Tuple[str, str, float]] = []
         seen: Set[str] = {source}
 
         for m in ranked:
-            hits: List[Tuple[int, int, int, int, str]] = []
+            hits: List[Tuple[int, int, int, int, int, str]] = []  # (lo, hi, c0, c1, count, repl)
+            want_stmt = m.kind == "stmt"
             for node in ast.walk(tree):
-                if not isinstance(node, ast.expr):
+                if want_stmt:
+                    if not isinstance(node, ast.stmt):
+                        continue
+                elif not isinstance(node, ast.expr):
                     continue
-                ln = int(getattr(node, "lineno", 0))
-                if focus_lines and ln not in focus_lines:
+                lo = int(getattr(node, "lineno", 0))
+                hi = int(getattr(node, "end_lineno", lo) or lo)
+                if focus_lines and not any(ln in focus_lines for ln in range(lo, hi + 1)):
                     continue
                 env: Dict[str, ast.AST] = {}
                 if _match_ast_against_ir(node, m.lhs_ir, env):
@@ -359,35 +421,54 @@ class SlottedVersionedEGraph:
                     if new_ast is not None:
                         try:
                             repl = ast.unparse(new_ast)
-                            lo = int(getattr(node, "lineno", 0))
-                            hi = int(getattr(node, "end_lineno", lo) or lo)
                             c0 = int(getattr(node, "col_offset", 0))
                             c1 = int(getattr(node, "end_col_offset", c0) or c0)
-                            if lo == hi and 1 <= lo <= len(src_lines):
-                                hits.append((lo, c0, c1, m.count, repl))
+                            if want_stmt and 1 <= lo <= hi <= len(src_lines):
+                                indent = " " * c0
+                                indented = "\n".join(indent + rln if rln else "" for rln in repl.splitlines())
+                                if src_lines[hi - 1].endswith("\n"):
+                                    indented += "\n"
+                                hits.append((lo, hi, 0, len(src_lines[hi - 1]), m.count, indented))
+                            elif (not want_stmt) and lo == hi and 1 <= lo <= len(src_lines):
+                                hits.append((lo, lo, c0, c1, m.count, repl))
                         except Exception:
                             continue
             if not hits:
                 continue
-            # Emit simultaneous multi-hunk rewrite if >=2 sites match, plus single-site rewrites
+
+            def _apply_hits(sel: Sequence[Tuple[int, int, int, int, int, str]]) -> Optional[str]:
+                patched = list(src_lines)
+                for lo, hi, c0, c1, _, repl in sorted(sel, key=lambda h: (h[0], h[2]), reverse=True):
+                    if lo == hi:
+                        ln_s = patched[lo - 1]
+                        patched[lo - 1] = ln_s[:c0] + repl + ln_s[c1:]
+                    else:
+                        patched[lo - 1 : hi] = [repl]
+                cand = "".join(patched)
+                try:
+                    ast.parse(cand)
+                    return cand
+                except SyntaxError:
+                    return None
+
             if len(hits) >= 2:
-                patched_lines = list(src_lines)
-                # Apply right-to-left per line so column offsets stay valid
-                for lo, c0, c1, _, repl in sorted(hits, key=lambda h: (h[0], h[1]), reverse=True):
-                    ln_s = patched_lines[lo - 1]
-                    patched_lines[lo - 1] = ln_s[:c0] + repl + ln_s[c1:]
-                cand_multi = "".join(patched_lines)
-                if cand_multi not in seen:
-                    seen.add(cand_multi)
-                    out.append((cand_multi, f"slotted_multi:{m.rule_id}x{len(hits)}", 2.35 + 0.05 * min(10, m.count)))
-            for lo, c0, c1, _, repl in hits[:3]:
-                patched_lines = list(src_lines)
-                ln_s = patched_lines[lo - 1]
-                patched_lines[lo - 1] = ln_s[:c0] + repl + ln_s[c1:]
-                cand_one = "".join(patched_lines)
-                if cand_one not in seen:
+                # Filter non-overlapping line spans
+                non_ov: List[Tuple[int, int, int, int, int, str]] = []
+                last_hi = 0
+                for h_item in sorted(hits, key=lambda h: (h[0], h[1])):
+                    if h_item[0] > last_hi:
+                        non_ov.append(h_item)
+                        last_hi = h_item[1]
+                if len(non_ov) >= 2:
+                    cand_multi = _apply_hits(non_ov)
+                    if cand_multi and cand_multi not in seen:
+                        seen.add(cand_multi)
+                        out.append((cand_multi, f"slotted_multi:{m.kind}:{m.rule_id}x{len(non_ov)}", 2.38 + 0.05 * min(10, m.count)))
+            for h_one in hits[:3]:
+                cand_one = _apply_hits([h_one])
+                if cand_one and cand_one not in seen:
                     seen.add(cand_one)
-                    out.append((cand_one, f"slotted:{m.rule_id}@L{lo}", 2.15 + 0.05 * min(10, m.count)))
+                    out.append((cand_one, f"slotted:{m.kind}:{m.rule_id}@L{h_one[0]}", 2.18 + 0.05 * min(10, m.count)))
             if len(out) >= max_candidates:
                 break
         return out[:max_candidates]
@@ -448,3 +529,453 @@ class SWERLSelfPlayMiner:
                     except SyntaxError:
                         continue
         return eg, pairs
+
+
+class DominanceTreeEGraph:
+    """Flow-sensitive equality saturation over a control-flow dominance hierarchy (arXiv:2612.00698).
+
+    Each basic block / AST `If` branch receives a child version in `SlottedVersionedEGraph`
+    inheriting all equalities from its dominating parent version, enabling detection of
+    dominated redundant checks and branch-local constant/null simplifications.
+    """
+
+    def __init__(self, egraph: Optional[SlottedVersionedEGraph] = None) -> None:
+        self.egraph = egraph or SlottedVersionedEGraph()
+        self.none_id, _, _ = self.egraph.intern_ast(ast.Constant(value=None))
+        self.true_id, _, _ = self.egraph.intern_ast(ast.Constant(value=True))
+        self.false_id, _, _ = self.egraph.intern_ast(ast.Constant(value=False))
+
+    def _extract_test_equalities(self, test: ast.expr) -> Tuple[List[Tuple[ast.expr, ast.expr]], List[Tuple[ast.expr, ast.expr]]]:
+        """Return (then_equalities, else_equalities) implied by `test`."""
+        then_eqs: List[Tuple[ast.expr, ast.expr]] = []
+        else_eqs: List[Tuple[ast.expr, ast.expr]] = []
+        if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+            op = test.ops[0]
+            lhs, rhs = test.left, test.comparators[0]
+            if isinstance(op, (ast.Eq, ast.Is)):
+                then_eqs.append((lhs, rhs))
+            elif isinstance(op, (ast.NotEq, ast.IsNot)):
+                else_eqs.append((lhs, rhs))
+        elif isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+            for val in test.values:
+                te, _ = self._extract_test_equalities(val)
+                then_eqs.extend(te)
+        elif isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+            for val in test.values:
+                _, ee = self._extract_test_equalities(val)
+                else_eqs.extend(ee)
+        return then_eqs, else_eqs
+
+    def analyze_function(self, fn_node: ast.FunctionDef) -> Dict[str, Any]:
+        """Walk the dominance tree of `fn_node` and return branch versions + redundant dominated checks."""
+        redundant_checks: List[Dict[str, Any]] = []
+        branch_versions: Dict[int, int] = {}
+
+        def _intern_expr(e: ast.expr) -> int:
+            cid, _, _ = self.egraph.intern_ast(e)
+            return cid
+
+        def _walk_stmts(stmts: Sequence[ast.stmt], cur_v: int) -> None:
+            v = cur_v
+            for st in stmts:
+                ln = int(getattr(st, "lineno", 0))
+                branch_versions[ln] = v
+                if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                    v = self.egraph.branch_version(v)
+                    self.egraph.union(v, _intern_expr(st.targets[0]), _intern_expr(st.value))
+                elif isinstance(st, ast.If):
+                    # Check if test compares two expressions already equivalent in dominating version `v`
+                    if isinstance(st.test, ast.Compare) and len(st.test.ops) == 1 and len(st.test.comparators) == 1:
+                        l_id = self.egraph.find(v, _intern_expr(st.test.left))
+                        r_id = self.egraph.find(v, _intern_expr(st.test.comparators[0]))
+                        if l_id == r_id:
+                            redundant_checks.append({
+                                "line": ln,
+                                "test": ast.unparse(st.test),
+                                "kind": "always_true" if isinstance(st.test.ops[0], (ast.Eq, ast.Is)) else "always_false",
+                                "version": v,
+                            })
+                    then_eqs, else_eqs = self._extract_test_equalities(st.test)
+                    v_then = self.egraph.branch_version(v)
+                    for lhs, rhs in then_eqs:
+                        self.egraph.union(v_then, _intern_expr(lhs), _intern_expr(rhs))
+                    _walk_stmts(st.body, v_then)
+
+                    v_else = self.egraph.branch_version(v)
+                    for lhs, rhs in else_eqs:
+                        self.egraph.union(v_else, _intern_expr(lhs), _intern_expr(rhs))
+                    if st.orelse:
+                        _walk_stmts(st.orelse, v_else)
+
+                    # If `then` body unconditionally exits (Return/Raise), `else` equalities dominate subsequent stmts!
+                    if st.body and isinstance(st.body[-1], (ast.Return, ast.Raise)) and else_eqs:
+                        v = v_else
+                elif isinstance(st, (ast.For, ast.While, ast.With)):
+                    _walk_stmts(st.body, self.egraph.branch_version(v))
+                    if getattr(st, "orelse", None):
+                        _walk_stmts(st.orelse, self.egraph.branch_version(v))
+
+        _walk_stmts(fn_node.body, 0)
+        return {
+            "function": fn_node.name,
+            "versions_created": len(self.egraph.version_parents),
+            "redundant_checks": redundant_checks,
+            "branch_versions": branch_versions,
+        }
+
+    def analyze_source(self, source: str) -> Dict[str, Any]:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return {"functions": [], "redundant_checks": []}
+        fn_reports: List[Dict[str, Any]] = []
+        all_redundant: List[Dict[str, Any]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                rep = self.analyze_function(node)
+                fn_reports.append(rep)
+                for rc in rep["redundant_checks"]:
+                    all_redundant.append({"function": node.name, **rc})
+        return {"functions": fn_reports, "redundant_checks": all_redundant}
+
+    def propose_dominance_rewrites(
+        self,
+        source: str,
+        *,
+        focus_lines: Optional[Set[int]] = None,
+        max_candidates: int = 12,
+    ) -> List[Tuple[str, str, float]]:
+        """Synthesize flow-sensitive dominance, early-exit, and guard-insertion rewrites."""
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
+        src_lines = source.splitlines(keepends=True)
+        out: List[Tuple[str, str, float]] = []
+        seen: Set[str] = {source}
+
+        def _emit(cand: str, desc: str, score: float) -> None:
+            if cand not in seen and len(out) < max_candidates:
+                try:
+                    ast.parse(cand)
+                    seen.add(cand)
+                    out.append((cand, desc, score))
+                except SyntaxError:
+                    pass
+
+        # Collect in-scope custom/stdlib exception names raised anywhere in the file
+        exc_names: List[str] = []
+        for nd in ast.walk(tree):
+            if isinstance(nd, ast.Raise) and isinstance(nd.exc, ast.Call) and isinstance(nd.exc.func, ast.Name):
+                if nd.exc.func.id not in exc_names:
+                    exc_names.append(nd.exc.func.id)
+            elif isinstance(nd, ast.ClassDef) and any(
+                (isinstance(b, ast.Name) and ("Error" in b.id or "Exception" in b.id)) for b in nd.bases
+            ):
+                if nd.name not in exc_names:
+                    exc_names.append(nd.name)
+        if "ValueError" not in exc_names:
+            exc_names.append("ValueError")
+
+        # 1. Dominated redundant check elimination
+        analysis = self.analyze_source(source)
+        redundant_lines = {int(rc["line"]): rc for rc in analysis.get("redundant_checks", ())}
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.If):
+                lo = int(getattr(node, "lineno", 0))
+                hi = int(getattr(node, "end_lineno", lo) or lo)
+                if focus_lines and not any(ln in focus_lines for ln in range(lo, hi + 1)):
+                    continue
+                if not (1 <= lo <= hi <= len(src_lines)):
+                    continue
+                indent = " " * int(getattr(node, "col_offset", 0))
+                # 1a. Dominated always-true / always-false simplification
+                if lo in redundant_lines:
+                    kind = redundant_lines[lo]["kind"]
+                    chosen = node.body if kind == "always_true" else node.orelse
+                    if chosen:
+                        repl = "\n".join(
+                            indent + ln if ln else ""
+                            for st in chosen
+                            for ln in ast.unparse(st).splitlines()
+                        )
+                        if src_lines[hi - 1].endswith("\n"):
+                            repl += "\n"
+                        _emit("".join(src_lines[: lo - 1] + [repl] + src_lines[hi:]), f"dom_elim:{kind}@L{lo}", 2.25)
+
+                # 1b. Early-return / raise-guard dominance flattening (`if c: raise/return else: B` -> `if c: raise/return; B`)
+                if node.body and node.orelse and isinstance(node.body[-1], (ast.Return, ast.Raise)):
+                    head = f"{indent}if {ast.unparse(node.test)}:\n"
+                    b_txt = "\n".join(f"{indent}    {ln}" for st in node.body for ln in ast.unparse(st).splitlines()) + "\n"
+                    e_txt = "\n".join(f"{indent}{ln}" for st in node.orelse for ln in ast.unparse(st).splitlines())
+                    if src_lines[hi - 1].endswith("\n"):
+                        e_txt += "\n"
+                    _emit("".join(src_lines[: lo - 1] + [head + b_txt + e_txt] + src_lines[hi:]), f"dom_flatten_else@L{lo}", 2.12)
+
+                # 1c. Replace dominated branch-return with in-scope typed Raise guard
+                if node.body and isinstance(node.body[-1], ast.Return) and len(node.body) == 1:
+                    for ename in exc_names[:2]:
+                        head = f"{indent}if {ast.unparse(node.test)}:\n{indent}    raise {ename}({ast.unparse(node.test)!r})\n"
+                        if node.orelse:
+                            e_txt = "\n".join(f"{indent}{ln}" for st in node.orelse for ln in ast.unparse(st).splitlines())
+                            if src_lines[hi - 1].endswith("\n"):
+                                e_txt += "\n"
+                            _emit("".join(src_lines[: lo - 1] + [head + e_txt] + src_lines[hi:]), f"dom_raise_guard:{ename}@L{lo}", 2.16)
+                        else:
+                            _emit("".join(src_lines[: lo - 1] + [head] + src_lines[hi:]), f"dom_raise_guard:{ename}@L{lo}", 2.08)
+
+            # 2. Assert -> explicit dominance guard `if not <test>: raise <Exc>(...)`
+            elif isinstance(node, ast.Assert):
+                lo = int(getattr(node, "lineno", 0))
+                hi = int(getattr(node, "end_lineno", lo) or lo)
+                if focus_lines and not any(ln in focus_lines for ln in range(lo, hi + 1)):
+                    continue
+                if not (1 <= lo <= hi <= len(src_lines)):
+                    continue
+                indent = " " * int(getattr(node, "col_offset", 0))
+                msg_arg = ast.unparse(node.msg) if node.msg is not None else repr(f"Failed: {ast.unparse(node.test)}")
+                for ename in exc_names[:2]:
+                    repl = f"{indent}if not ({ast.unparse(node.test)}):\n{indent}    raise {ename}({msg_arg})\n"
+                    _emit("".join(src_lines[: lo - 1] + [repl] + src_lines[hi:]), f"dom_assert_to_raise:{ename}@L{lo}", 2.22)
+
+            # 3. Context-manager wrapping (`with <in_scope_ctx>(...): stmt`)
+            elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
+                lo = int(getattr(node, "lineno", 0))
+                hi = int(getattr(node, "end_lineno", lo) or lo)
+                if focus_lines and not any(ln in focus_lines for ln in range(lo, hi + 1)):
+                    continue
+                if not (1 <= lo <= hi <= len(src_lines)):
+                    continue
+                indent = " " * int(getattr(node, "col_offset", 0))
+                # Find any `with <expr>:` context manager pattern in the file
+                for wnd in ast.walk(tree):
+                    if isinstance(wnd, ast.With) and wnd.items:
+                        ctx_str = ast.unparse(wnd.items[0].context_expr)
+                        stmt_str = ast.unparse(node)
+                        repl = f"{indent}with {ctx_str}:\n{indent}    {stmt_str}\n"
+                        _emit("".join(src_lines[: lo - 1] + [repl] + src_lines[hi:]), f"dom_wrap_with@L{lo}", 2.04)
+                        break
+
+        return out[:max_candidates]
+
+
+class ASTBlastRadiusGraph:
+    """Zero-LLM deterministic AST knowledge & blast-radius graph (Graphify / code-review-graph pattern).
+
+    Tags direct syntactic relationships as `EXTRACTED` and cross-scope symbol name matches
+    as `INFERRED` so downstream repair & localization can compute exact k-hop blast radii.
+    """
+
+    def __init__(self) -> None:
+        self.nodes: Dict[str, Dict[str, Any]] = {}
+        self.edges: List[Dict[str, str]] = []
+        self._adj: Dict[str, List[Tuple[str, str, str]]] = {}
+        self._rev: Dict[str, List[Tuple[str, str, str]]] = {}
+
+    def _add_edge(self, src: str, dst: str, rel: str, confidence: str) -> None:
+        edge = {"src": src, "dst": dst, "rel": rel, "confidence": confidence}
+        self.edges.append(edge)
+        self._adj.setdefault(src, []).append((dst, rel, confidence))
+        self._rev.setdefault(dst, []).append((src, rel, confidence))
+
+    @classmethod
+    def from_files(cls, files: Dict[str, str]) -> "ASTBlastRadiusGraph":
+        g = cls()
+        defs_by_short: Dict[str, List[str]] = {}
+        pending_calls: List[Tuple[str, str]] = []
+
+        for path, src in files.items():
+            file_id = f"file:{path}"
+            g.nodes[file_id] = {"kind": "file", "path": path}
+            try:
+                tree = ast.parse(src)
+            except SyntaxError:
+                continue
+            local_defs: Dict[str, str] = {}
+
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    qname = f"{path}::{node.name}"
+                    g.nodes[qname] = {
+                        "kind": "class" if isinstance(node, ast.ClassDef) else "function",
+                        "path": path,
+                        "name": node.name,
+                        "lineno": int(getattr(node, "lineno", 1)),
+                    }
+                    g._add_edge(file_id, qname, "defines", "EXTRACTED")
+                    local_defs[node.name] = qname
+                    defs_by_short.setdefault(node.name, []).append(qname)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    g._add_edge(file_id, f"mod:{node.module}", "imports", "EXTRACTED")
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        g._add_edge(file_id, f"mod:{alias.name}", "imports", "EXTRACTED")
+
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    src_q = f"{path}::{node.name}"
+                    for sub in ast.walk(node):
+                        if isinstance(sub, ast.Call):
+                            callee: Optional[str] = None
+                            if isinstance(sub.func, ast.Name):
+                                callee = sub.func.id
+                            elif isinstance(sub.func, ast.Attribute):
+                                callee = sub.func.attr
+                            if callee:
+                                if callee in local_defs:
+                                    g._add_edge(src_q, local_defs[callee], "calls", "EXTRACTED")
+                                else:
+                                    pending_calls.append((src_q, callee))
+
+        for src_q, callee in pending_calls:
+            targets = defs_by_short.get(callee, ())
+            if len(targets) == 1:
+                g._add_edge(src_q, targets[0], "calls", "INFERRED")
+            else:
+                for tgt in targets[:4]:
+                    g._add_edge(src_q, tgt, "calls", "INFERRED")
+        return g
+
+    def blast_radius(self, target: str, max_hops: int = 2) -> Dict[str, Any]:
+        """Return k-hop upstream callers and downstream callees with edge confidence tags."""
+        seeds = [
+            nid
+            for nid, meta in self.nodes.items()
+            if nid == target or meta.get("name") == target or meta.get("path") == target or nid.endswith(f"::{target}")
+        ]
+        visited_up: Dict[str, int] = {s: 0 for s in seeds}
+        visited_down: Dict[str, int] = {s: 0 for s in seeds}
+        edge_trace: List[Dict[str, str]] = []
+
+        q_up = list(seeds)
+        while q_up:
+            cur = q_up.pop(0)
+            d = visited_up[cur]
+            if d >= max_hops:
+                continue
+            for nxt, rel, conf in self._rev.get(cur, ()):
+                edge_trace.append({"src": nxt, "dst": cur, "rel": rel, "confidence": conf})
+                if nxt not in visited_up:
+                    visited_up[nxt] = d + 1
+                    q_up.append(nxt)
+
+        q_dn = list(seeds)
+        while q_dn:
+            cur = q_dn.pop(0)
+            d = visited_down[cur]
+            if d >= max_hops:
+                continue
+            for nxt, rel, conf in self._adj.get(cur, ()):
+                edge_trace.append({"src": cur, "dst": nxt, "rel": rel, "confidence": conf})
+                if nxt not in visited_down:
+                    visited_down[nxt] = d + 1
+                    q_dn.append(nxt)
+
+        impacted_files = sorted(
+            {
+                self.nodes[nid]["path"]
+                for nid in (set(visited_up) | set(visited_down))
+                if nid in self.nodes and "path" in self.nodes[nid]
+            }
+        )
+        return {
+            "seeds": seeds,
+            "upstream": sorted(visited_up.keys()),
+            "downstream": sorted(visited_down.keys()),
+            "impacted_files": impacted_files,
+            "edges": edge_trace[:48],
+        }
+
+    @classmethod
+    def correlated_focus_lines(
+        cls,
+        source: str,
+        seed_lines: Set[int],
+        *,
+        path: str = "<target>",
+        max_hops: int = 1,
+    ) -> Set[int]:
+        """Return lines in `source` belonging to functions in the k-hop blast radius of `seed_lines`."""
+        if not seed_lines:
+            return set()
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return set(seed_lines)
+        g = cls.from_files({path: source})
+        seed_fns: List[str] = []
+        fn_spans: Dict[str, Tuple[int, int]] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                lo = int(getattr(node, "lineno", 1))
+                hi = int(getattr(node, "end_lineno", lo) or lo)
+                qn = f"{path}::{node.name}"
+                fn_spans[qn] = (lo, hi)
+                if any(lo <= ln <= hi for ln in seed_lines):
+                    seed_fns.append(qn)
+        out = set(seed_lines)
+        for sfn in seed_fns[:4]:
+            br = g.blast_radius(sfn, max_hops=max_hops)
+            for nid in br["upstream"] + br["downstream"]:
+                if nid in fn_spans:
+                    lo, hi = fn_spans[nid]
+                    # Add call/def header lines for correlated signature checks
+                    out.add(lo)
+        return out
+
+    @staticmethod
+    def propose_callsite_signature_sync(
+        source: str,
+        *,
+        focus_lines: Optional[Set[int]] = None,
+        max_candidates: int = 8,
+    ) -> List[Tuple[str, str, float]]:
+        """Sync call-sites with `FunctionDef` arity/keyword defaults across EXTRACTED call edges."""
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
+        src_lines = source.splitlines(keepends=True)
+        defs: Dict[str, ast.FunctionDef] = {}
+        for nd in ast.walk(tree):
+            if isinstance(nd, ast.FunctionDef):
+                defs[nd.name] = nd
+        out: List[Tuple[str, str, float]] = []
+        seen: Set[str] = {source}
+        for nd in ast.walk(tree):
+            if not isinstance(nd, ast.Call):
+                continue
+            lo = int(getattr(nd, "lineno", 0))
+            hi = int(getattr(nd, "end_lineno", lo) or lo)
+            if lo != hi or not (1 <= lo <= len(src_lines)):
+                continue
+            if focus_lines and lo not in focus_lines:
+                continue
+            cname = nd.func.id if isinstance(nd.func, ast.Name) else (nd.func.attr if isinstance(nd.func, ast.Attribute) else None)
+            if not cname or cname not in defs:
+                continue
+            fdef = defs[cname]
+            min_pos = len([a for a in fdef.args.args if a.arg not in ("self", "cls")]) - len(fdef.args.defaults)
+            max_pos = len([a for a in fdef.args.args if a.arg not in ("self", "cls")])
+            if len(nd.args) < min_pos and max_pos - len(nd.args) == 1 and not nd.keywords:
+                c0 = int(getattr(nd, "col_offset", 0))
+                c1 = int(getattr(nd, "end_col_offset", c0) or c0)
+                call_txt = ast.unparse(nd)
+                if call_txt.endswith(")"):
+                    for fill in ("set()", "None", "{}", "[]", "False"):
+                        ncall = call_txt[:-1] + (", " if nd.args else "") + fill + ")"
+                        ln_s = src_lines[lo - 1]
+                        cand = "".join(src_lines[: lo - 1] + [ln_s[:c0] + ncall + ln_s[c1:]] + src_lines[lo:])
+                        if cand not in seen:
+                            try:
+                                ast.parse(cand)
+                                seen.add(cand)
+                                out.append((cand, f"blast_sig_sync:{cname}:{fill}@L{lo}", 2.06))
+                                if len(out) >= max_candidates:
+                                    return out
+                            except SyntaxError:
+                                pass
+        return out[:max_candidates]
+
+

@@ -252,6 +252,8 @@ def _extract_op_sequence(program_name: str) -> List[int]:
 
 def induce_object_conditional_and_band_generator(
     train_pairs: Sequence[tuple],
+    *,
+    bg_color: Optional[int] = None,
 ) -> Optional[Any]:
     """Example-parameterized object-conditional local edits + 2D periodic band completion."""
     if not train_pairs:
@@ -261,6 +263,8 @@ def induce_object_conditional_and_band_generator(
         return (len(g), len(g[0]) if g else 0)
 
     def _bg(g):
+        if bg_color is not None:
+            return bg_color
         counts: Dict[int, int] = {}
         for row in g:
             for v in row:
@@ -414,6 +418,128 @@ def induce_object_conditional_and_band_generator(
 
         if all(_complete_2d_period(x) == y for x, y in train_pairs):
             return _complete_2d_period
+
+    return None
+
+
+def induce_bidirectional_arc_program(train_pairs: Sequence[tuple]) -> Optional[Any]:
+    """Bidirectional meet-in-the-middle ARC-AGI-2 synthesizer: forward abstraction Phi_1 -> local Phi_2."""
+    if not train_pairs:
+        return None
+
+    def _dims(g):
+        return (len(g), len(g[0]) if g else 0)
+
+    def _bg(g):
+        counts: Dict[int, int] = {}
+        for row in g:
+            for v in row:
+                counts[v] = counts.get(v, 0) + 1
+        return max(counts, key=counts.get) if counts else 0
+
+    def _crop_pts(g, pts):
+        if not pts:
+            return g
+        r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+        c0, c1 = min(c for _, c in pts), max(c for _, c in pts)
+        bg = _bg(g)
+        pset = set(pts)
+        return tuple(
+            tuple(g[r][c] if (r, c) in pset else bg for c in range(c0, c1 + 1))
+            for r in range(r0, r1 + 1)
+        )
+
+    def _crop_non_bg(g):
+        bg = _bg(g)
+        h, w = _dims(g)
+        pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] != bg]
+        if not pts:
+            return g
+        r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+        c0, c1 = min(c for _, c in pts), max(c for _, c in pts)
+        return tuple(tuple(g[r][c] for c in range(c0, c1 + 1)) for r in range(r0, r1 + 1))
+
+    def _comps(g):
+        h, w = _dims(g)
+        bg = _bg(g)
+        vis = [[False] * w for _ in range(h)]
+        out = []
+        for r in range(h):
+            for c in range(w):
+                v0 = g[r][c]
+                if v0 == bg or vis[r][c]:
+                    continue
+                q = [(r, c)]
+                vis[r][c] = True
+                i = 0
+                while i < len(q):
+                    cr, cc = q[i]
+                    i += 1
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == v0:
+                            vis[nr][nc] = True
+                            q.append((nr, nc))
+                out.append(q)
+        return out
+
+    def _extract_largest(g):
+        cs = _comps(g)
+        return _crop_pts(g, max(cs, key=len)) if cs else g
+
+    def _extract_smallest(g):
+        cs = _comps(g)
+        return _crop_pts(g, min(cs, key=len)) if cs else g
+
+    def _rot90(g):
+        h, w = _dims(g)
+        return tuple(tuple(g[h - 1 - r][c] for r in range(h)) for c in range(w))
+
+    def _flip_h(g):
+        return tuple(tuple(reversed(row)) for row in g)
+
+    def _flip_v(g):
+        return tuple(reversed(g))
+
+    phi1_ops = [
+        ("crop_non_bg", _crop_non_bg),
+        ("extract_largest", _extract_largest),
+        ("extract_smallest", _extract_smallest),
+        ("rot90", _rot90),
+        ("rot180", lambda g: _rot90(_rot90(g))),
+        ("flip_h", _flip_h),
+        ("flip_v", _flip_v),
+    ]
+
+    for _, f1 in phi1_ops:
+        mid_pairs = [(f1(x), y) for x, y in train_pairs]
+        if all(mx == y for mx, y in mid_pairs):
+            return f1
+        if all(_dims(mx) == _dims(y) for mx, y in mid_pairs):
+            orig_bgs = {_bg(x) for x, _ in train_pairs}
+            shared_bg = next(iter(orig_bgs)) if len(orig_bgs) == 1 else None
+            f2 = induce_object_conditional_and_band_generator(mid_pairs, bg_color=shared_bg)
+            if f2 is not None:
+                return lambda g, _a=f1, _b=f2: _b(_a(g))
+            for _, g2 in phi1_ops[3:]:
+                if all(g2(mx) == y for mx, y in mid_pairs):
+                    return lambda g, _a=f1, _b=g2: _b(_a(g))
+            # Exact bijective pixel color map after structural extraction
+            cmap: Dict[int, int] = {}
+            ok_c = True
+            for mx, y in mid_pairs:
+                for mr, yr in zip(mx, y):
+                    for mv, yv in zip(mr, yr):
+                        if mv in cmap and cmap[mv] != yv:
+                            ok_c = False
+                            break
+                        cmap[mv] = yv
+                    if not ok_c:
+                        break
+                if not ok_c:
+                    break
+            if ok_c and cmap:
+                return lambda g, _a=f1, _cm=dict(cmap): tuple(tuple(_cm.get(v, v) for v in row) for row in _a(g))
 
     return None
 

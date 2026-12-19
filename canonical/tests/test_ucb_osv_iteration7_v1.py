@@ -294,6 +294,203 @@ class TestUCBOSVIteration7(unittest.TestCase):
         self.assertEqual(ik["weights"], 0)
         self.assertIn("instant_knowledge", ik)
 
+    def test_iteration26_dominance_egraph_blast_radius_bidirectional_arc_non_vacuity(self) -> None:
+        from canonical.swe_kernel.arc_fairly_symbolic_v1 import induce_bidirectional_arc_program
+
+        loop = get_ucb_osv_loop()
+        inv = loop.unified_organ_inventory()
+        self.assertEqual(inv["ready_count"], inv["total_organs"])
+        self.assertGreaterEqual(inv["total_organs"], 321)
+
+        # 1. DominanceTreeEGraph + ASTBlastRadiusGraph via unified loop
+        br_res = loop.run_unified_task(
+            "blast_radius",
+            {
+                "files": {
+                    "a.py": "def helper(x):\n    return x + 1\n",
+                    "b.py": "def caller(y):\n    return helper(y)\n",
+                },
+                "target": "helper",
+                "source": (
+                    "def check(x):\n"
+                    "    if x is None:\n"
+                    "        if x is None:\n"
+                    "            return 0\n"
+                    "    return 1\n"
+                ),
+            },
+        )
+        self.assertIn("a.py", br_res["blast_radius"]["impacted_files"])
+        self.assertIn("b.py", br_res["blast_radius"]["impacted_files"])
+        self.assertEqual(len(br_res["dominance_egraph"]["redundant_checks"]), 1)
+        self.assertEqual(br_res["dominance_egraph"]["redundant_checks"][0]["kind"], "always_true")
+
+        # 2. Bidirectional Meet-in-the-Middle ARC-AGI-2 Composition (crop_non_bg -> recolor largest)
+        t_in = (
+            (0, 0, 0, 0, 0),
+            (0, 1, 1, 2, 0),
+            (0, 1, 1, 0, 0),
+            (0, 0, 0, 0, 0),
+        )
+        t_out = (
+            (7, 7, 2),
+            (7, 7, 0),
+        )
+        t2_in = (
+            (0, 0, 0, 0, 0),
+            (0, 3, 0, 4, 0),
+            (0, 0, 4, 4, 0),
+            (0, 0, 0, 0, 0),
+        )
+        t2_out = (
+            (3, 0, 7),
+            (0, 7, 7),
+        )
+        fn_bi = induce_bidirectional_arc_program([(t_in, t_out), (t2_in, t2_out)])
+        self.assertIsNotNone(fn_bi)
+        self.assertEqual(
+            fn_bi(((0, 0, 0, 0), (0, 5, 5, 6), (0, 5, 0, 0), (0, 0, 0, 0))),
+            ((7, 7, 6), (7, 0, 0)),
+        )
+
+        # 3. Rattle / coax#21 Commit-Path Non-Vacuity Gate
+        vac = loop.run_unified_task(
+            "skill_evolve",
+            {"name": "abort_only_skill", "code": "def f(x):\n    raise RuntimeError('always abort')\n"},
+        )
+        self.assertEqual(vac["skill"]["mode"], "VACUOUS_REJECTED")
+        self.assertFalse(vac["skill"]["verified"])
+
+    def test_iteration27_dominance_swe_cosmolang_ui_macro_foresight_stem(self) -> None:
+        from canonical.runtime.ucb_osv_unified_loop_v1 import get_ucb_osv_loop
+        from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+        from canonical.swe_kernel.slotted_versioned_egraph_v1 import (
+            ASTBlastRadiusGraph,
+            DominanceTreeEGraph,
+            SlottedVersionedEGraph,
+        )
+
+        loop = get_ucb_osv_loop()
+
+        # 1. Statement-level SlottedVersionedEGraph + DominanceTreeEGraph + ASTBlastRadiusGraph in GetafixASTMiner
+        seg = SlottedVersionedEGraph()
+        bef_stmt = "def chk(a):\n    assert isinstance(a, str), 'bad'\n    return a\n"
+        aft_stmt = "def chk(a):\n    if not isinstance(a, str):\n        raise ValueError('bad')\n    return a\n"
+        self.assertGreaterEqual(seg.learn_pair(bef_stmt, aft_stmt), 1)
+        miner = GetafixASTMiner()
+        miner.fit([(bef_stmt, aft_stmt)])
+        target_assert = "class CustomErr(Exception):\n    pass\n\ndef parse_val(val):\n    assert isinstance(val, int), 'need int'\n    return val + 1\n"
+        cands = miner.generate_candidates(target_assert, target_lines=[5], max_candidates=80)
+        self.assertTrue(any("if not" in c and "raise" in c for c, _, _ in cands))
+
+        dom_cands = DominanceTreeEGraph().propose_dominance_rewrites(
+            "def f(x):\n    if x is None:\n        if x is None:\n            return 0\n    return 1\n",
+            focus_lines={3},
+        )
+        self.assertTrue(any("dom_elim:always_true" in d for _, d, _ in dom_cands))
+
+        sig_cands = ASTBlastRadiusGraph.propose_callsite_signature_sync(
+            "def step(x, seen):\n    return len(seen)\n\ndef entry(x):\n    return step(x)\n",
+            focus_lines={5},
+        )
+        self.assertTrue(any("step(x, set())" in c for c, _, _ in sig_cands))
+
+        # 2. CosmoLang O(1) active transition-bijection probing on ARC-3
+        g0 = [
+            [0, 0, 0, 0],
+            [0, 5, 0, 0],
+            [0, 0, 0, 0],
+        ]
+        g_right = [
+            [0, 0, 0, 0],
+            [0, 0, 5, 0],
+            [0, 0, 0, 0],
+        ]
+        g_down = [
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+            [0, 0, 5, 0],
+        ]
+        a3_1 = loop.run_unified_task(
+            "arc3",
+            {
+                "world_id": "cosmo_biject_test",
+                "grid": g_right,
+                "transitions": [(g0, "right", g_right)],
+                "candidate_actions": ("up", "down", "left", "right"),
+            },
+        )
+        self.assertEqual(a3_1["next_probe"]["action"], "left")
+        self.assertEqual(a3_1["next_probe"]["reason"], "cosmolang_o1_inverse_bijection")
+        a3_2 = loop.run_unified_task(
+            "arc3",
+            {
+                "world_id": "cosmo_biject_test",
+                "grid": g0,
+                "transitions": [(g_right, "left", g0), (g_right, "down", g_down)],
+                "candidate_actions": ("up", "down", "left", "right"),
+            },
+        )
+        self.assertEqual(a3_2["inverse_actions"].get("right"), "left")
+        self.assertEqual(a3_2["inverse_actions"].get("left"), "right")
+        self.assertIn("0,1", a3_2["bijection_o1_table"])
+
+        # 3. Agent S4 UI macro synthesis with Petri cut-vertex tagging
+        form_html = """
+        <html><body>
+          <label for="email">Email</label>
+          <input id="email" type="text" placeholder="you@site.org"/>
+          <button id="submit_btn">Submit Order</button>
+        </body></html>
+        """
+        gui_out = loop.run_unified_task(
+            "gui",
+            {
+                "instruction": "type 'a@b.org' into 'Email' then click 'Submit Order'",
+                "dom": form_html,
+                "synthesize_macro": True,
+                "promote_macro": True,
+            },
+        )
+        self.assertIn("ui_macro", gui_out)
+        self.assertTrue(gui_out["ui_macro"]["all_clauses_grounded"])
+        self.assertEqual(gui_out["ui_macro"]["step_count"], 2)
+        self.assertTrue(gui_out["ui_macro"]["has_cut_vertex"])
+        self.assertEqual(gui_out["ui_macro"]["steps"][0]["target_id"], "email")
+        self.assertEqual(gui_out["ui_macro"]["steps"][1]["target_id"], "submit_btn")
+
+        # 4. Foresight background memory prefetch + bigram prediction
+        fs1 = loop.run_unified_task("foresight", {"goal": "Michaelis-Menten enzyme kinetics"})
+        self.assertGreaterEqual(fs1["prefetched_count"], 1)
+        fs2 = loop.run_unified_task("foresight", {"goal": "Henderson-Hasselbalch pKa buffer"})
+        fs3 = loop.run_unified_task("foresight", {"goal": "Michaelis-Menten enzyme kinetics"})
+        self.assertTrue(fs3["cache_hit"])
+        self.assertGreaterEqual(fs2["cache_size"], 1)
+
+        # 5. JIT STEM schema indexing + CAS verification
+        stem_out = loop.run_unified_task(
+            "stem",
+            {
+                "stem_domain": "physics",
+                "schemas": {
+                    "lorentz_gamma": {
+                        "formula": "gamma = 1 / sqrt(1 - v^2 / c^2)",
+                        "description": "Special relativity Lorentz factor",
+                    }
+                },
+                "query": "What is the remainder when 5^2027 is divided by 11?",
+            },
+        )
+        self.assertEqual(stem_out["indexed"], 1)
+        self.assertEqual(stem_out["math_answer"], pow(5, 2027, 11))
+        stem_rec = loop.run_unified_task("stem", {"query": "Lorentz factor special relativity"})
+        self.assertTrue(
+            any(
+                "lorentz" in f"{h.get('doc_id', '')} {h.get('snippet', '')} {h.get('l0_abstract', '')}".lower()
+                for h in stem_rec["hits"]
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

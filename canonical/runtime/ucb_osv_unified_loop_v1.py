@@ -132,6 +132,11 @@ class OnlineWorldEmulator:
         self.dead_click_counts: Dict[Tuple[int, int, int], int] = {}
         self.dead_click_banned: set[Tuple[int, int, int]] = set()
         self.animation_bursts: int = 0
+        # CosmoLang O(1) active transition-bijection table & incremental avatar coordinates
+        self._delta_to_action: Dict[Tuple[int, int], str] = {}
+        self._inverse_actions: Dict[str, str] = {}
+        self._avatar_pos: Optional[Tuple[int, int]] = None
+        self._bijection_probes: int = 0
         self._opine = None
         try:
             from canonical.runtime.arc_gestalt_estitch_organ_v1 import OPINEWorldRuleSynthesizer
@@ -256,6 +261,10 @@ class OnlineWorldEmulator:
         self.dead_click_counts.clear()
         self.dead_click_banned.clear()
         self.animation_bursts = 0
+        self._delta_to_action.clear()
+        self._inverse_actions.clear()
+        self._avatar_pos = None
+        self._bijection_probes = 0
         if self._hjepa is not None:
             from canonical.runtime.symbolic_hjepa_v1 import SymbolicHJEPAPredictor
 
@@ -264,8 +273,17 @@ class OnlineWorldEmulator:
             self.observe(g0, act, g1)
         return {"reabstracted": len(saved), "contradictions": self.contradictions, "action_deltas": len(self.action_deltas), "weights": 0}
 
+    def _register_bijection_o1(self, act: str, dr: int, dc: int, av_pos: Optional[Tuple[int, int]] = None) -> None:
+        self._delta_to_action[(dr, dc)] = act
+        inv = self._delta_to_action.get((-dr, -dc))
+        if inv is not None and inv != act:
+            self._inverse_actions[act] = inv
+            self._inverse_actions[inv] = act
+        if av_pos is not None:
+            self._avatar_pos = av_pos
+
     def suggest_active_probe(self, grid: Sequence[Sequence[int]], candidate_actions: Sequence[str] = ("up", "down", "left", "right")) -> Dict[str, Any]:
-        """CosmoLang/OPINE + H-JEPA + deadsig active probing: minimize ontology & latent prediction error."""
+        """CosmoLang O(1) transition-bijection + OPINE + H-JEPA active probing."""
         cur_sig = self._masked_frame_sig(grid)
         live_cands = [
             str(a)
@@ -274,14 +292,29 @@ class OnlineWorldEmulator:
         ] or [str(a) for a in candidate_actions]
         unexplored = [a for a in live_cands if a not in self.action_deltas]
         if unexplored:
+            # CosmoLang O(1) inverse-bijection priority: if a known action lacks its (-dr,-dc) inverse,
+            # probe the opposite-named candidate first (or orthogonal axis) in O(1)
+            _opp_hints = {"up": "down", "down": "up", "left": "right", "right": "left", "w": "s", "s": "w", "a": "d", "d": "a", "n": "s", "e": "w"}
+            for known_a, (dr, dc) in self.action_deltas.items():
+                if (-dr, -dc) not in self._delta_to_action:
+                    hint = _opp_hints.get(known_a.lower())
+                    cand_pick = next((u for u in unexplored if hint and u.lower() == hint), None)
+                    if cand_pick is not None:
+                        self._bijection_probes += 1
+                        return {"action": cand_pick, "reason": "cosmolang_o1_inverse_bijection", "ontology_error_eta": 0.9, "weights": 0}
             if self._hjepa is not None:
                 ranked = self._hjepa.rank_epistemic_probes(grid, unexplored)
                 if ranked:
+                    self._bijection_probes += 1
                     return {"action": ranked[0][0], "reason": "hjepa_epistemic_undiscovered_bijection", "ontology_error_eta": 1.0, "weights": 0}
+            self._bijection_probes += 1
             return {"action": unexplored[0], "reason": "undiscovered_action_bijection", "ontology_error_eta": 1.0, "weights": 0}
         if self.avatar_color is not None:
             h, w = len(grid), len(grid[0]) if grid else 0
-            av = next(((r, c) for r in range(h) for c in range(w) if int(grid[r][c]) == self.avatar_color), None)
+            av = self._avatar_pos if (self._avatar_pos and 0 <= self._avatar_pos[0] < h and 0 <= self._avatar_pos[1] < w and int(grid[self._avatar_pos[0]][self._avatar_pos[1]]) == self.avatar_color) else None
+            if av is None:
+                av = next(((r, c) for r in range(h) for c in range(w) if int(grid[r][c]) == self.avatar_color), None)
+                self._avatar_pos = av
             if av is not None:
                 for act, (dr, dc) in self.action_deltas.items():
                     if (cur_sig, act) in self.dead_signatures:
@@ -377,6 +410,7 @@ class OnlineWorldEmulator:
             if av >= 0:
                 self.avatar_color = av
                 self.action_deltas[act] = (dst_r - src_r, dst_c - src_c)
+                self._register_bijection_o1(act, dst_r - src_r, dst_c - src_c, (dst_r, dst_c))
                 if old_dst != self.bg_color:
                     # Detect collectible pickup (old_dst disappeared without being pushed elsewhere)
                     before_cnt = sum(1 for r in grid_before for v in r if int(v) == old_dst)
@@ -1075,6 +1109,13 @@ class UnifiedComputedBasisClosedLoop:
             "capability_law": ("canonical.swe_kernel.capability_law_v1", "compose"),
             "gradient_free_law_consolidation": ("canonical.runtime.gradient_free_law_consolidation_v2", "ast_to_cons_term"),
             "applicability": ("canonical.runtime.applicability_v1", "Boundary"),
+            # Iteration 26: +6 >=30KB exploration / lesson / environment / discovery / receipt engines (315 -> 321)
+            "systematic_exploration": ("canonical.runtime.systematic_exploration_v1", "explore_to_goal"),
+            "verified_lesson_pipeline": ("canonical.swe_kernel.verified_lesson_pipeline_v1", "trace_project_target"),
+            "environment_fit": ("canonical.runtime.environment_fit_v1", "declared"),
+            "capability_discovery": ("canonical.runtime.capability_discovery", "effect_queries"),
+            "capability_receipt_lane": ("canonical.runtime.capability_receipt_lane_v1", "sha256_canonical"),
+            "module_invocation_evidence": ("canonical.runtime.module_invocation_evidence_v1", "inventory_paths"),
         }
         import importlib
         import importlib.util
@@ -1423,6 +1464,21 @@ class UnifiedComputedBasisClosedLoop:
         for dl in def_use_lines:
             if dl not in loc_lines:
                 loc_lines.append(dl)
+        try:
+            from canonical.swe_kernel.slotted_versioned_egraph_v1 import ASTBlastRadiusGraph
+
+            if loc_lines and source.strip():
+                for _bl in sorted(ASTBlastRadiusGraph.correlated_focus_lines(source, set(loc_lines), max_hops=1)):
+                    if _bl not in loc_lines:
+                        loc_lines.append(_bl)
+            if repo_files and not relation_neighbors:
+                _br_g = ASTBlastRadiusGraph.from_files({**dict(repo_files), "__target__.py": source})
+                _br_rep = _br_g.blast_radius("__target__.py", max_hops=2)
+                for _impf in _br_rep.get("impacted_files", ())[:6]:
+                    if _impf != "__target__.py":
+                        relation_neighbors.append(_impf)
+        except Exception:
+            pass
         if not loc_lines:
             loc_lines = list(range(1, min(len(source.splitlines()) + 1, 60)))
 
@@ -1457,7 +1513,10 @@ class UnifiedComputedBasisClosedLoop:
         try:
             from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
 
-            miner = GetafixASTMiner()
+            miner = getattr(self, "_swe_miner", None)
+            if miner is None:
+                miner = GetafixASTMiner()
+                self._swe_miner = miner
             for c_src, desc, sc in miner.generate_candidates(source, target_lines=loc_lines, max_candidates=max_candidates):
                 _push(c_src, f"getafix:{desc}", sc)
         except Exception:
@@ -3404,6 +3463,17 @@ class UnifiedComputedBasisClosedLoop:
             _ik_res = _cik(_facts, _links) if (_facts or _links) else {}
             _iv_res = _di(_goal_spec, _facts) if _goal_spec is not None else []
             return {"instant_knowledge": _ik_res, "interventions": _iv_res, "weights": 0}
+        if dom in ("blast_radius", "dominance_egraph"):
+            from canonical.swe_kernel.slotted_versioned_egraph_v1 import ASTBlastRadiusGraph, DominanceTreeEGraph
+
+            _files_br = dict(payload.get("files") or {})
+            _src_de = str(payload.get("source") or "")
+            _br_res = {}
+            if _files_br:
+                _graph = ASTBlastRadiusGraph.from_files(_files_br)
+                _br_res = _graph.blast_radius(str(payload.get("target") or ""), max_hops=int(payload.get("max_hops", 2)))
+            _de_res = DominanceTreeEGraph().analyze_source(_src_de) if _src_de else {}
+            return {"blast_radius": _br_res, "dominance_egraph": _de_res, "weights": 0}
         if dom in ("swe", "repair", "code"):
             import re as _re_sw
             import shlex as _shlex_sw
@@ -3779,6 +3849,9 @@ class UnifiedComputedBasisClosedLoop:
                 "observations": obs_reports,
                 "avatar_color": emu.avatar_color,
                 "action_deltas": dict(emu.action_deltas),
+                "bijection_o1_table": {f"{k[0]},{k[1]}": v for k, v in emu._delta_to_action.items()},
+                "inverse_actions": dict(emu._inverse_actions),
+                "bijection_probes": emu._bijection_probes,
                 "dynamics_discovered_ratio": dyn_ratio,
                 "pushable_colors": sorted(emu.pushable_colors),
                 "solid_colors": sorted(emu.solid_colors),
@@ -4194,12 +4267,29 @@ class UnifiedComputedBasisClosedLoop:
                     pass
             if gui_payload.get("instruction") and (payload.get("elements") is not None or payload.get("dom") is not None):
                 try:
-                    from canonical.runtime.zero_weight_env_v1 import ground_ui_action_v2
+                    from canonical.runtime.zero_weight_env_v1 import ground_ui_action_v2, synthesize_ui_interface_macro
 
                     _dom_in = payload.get("elements") if payload.get("elements") is not None else payload.get("dom")
                     _g_v2 = ground_ui_action_v2(str(gui_payload["instruction"]), _dom_in)
                     if isinstance(gui_res, dict) and _g_v2 is not None:
                         gui_res = {**gui_res, "ui_grounded_v2": _g_v2}
+                    if payload.get("synthesize_macro") or any(
+                        sep in str(gui_payload["instruction"]).lower() for sep in (" then ", ";", " and click ", " and type ")
+                    ):
+                        _ui_macro = synthesize_ui_interface_macro(
+                            str(gui_payload["instruction"]),
+                            _dom_in,
+                            macro_name=payload.get("macro_name"),
+                        )
+                        if isinstance(gui_res, dict):
+                            gui_res = {**gui_res, "ui_macro": _ui_macro}
+                        if payload.get("promote_macro") and _ui_macro.get("all_clauses_grounded"):
+                            self._ensure_memory()
+                            self._kb.index_document_tree(
+                                f"ui_macro:{_ui_macro['macro_name']}",
+                                f"{gui_payload['instruction']}\nsteps={_ui_macro['steps']}",
+                                directory_uri=f"viking://ui/macros/{_ui_macro['macro_name']}",
+                            )
                 except Exception:
                     pass
             if payload.get("petri_supervisor") or payload.get("state_alias_path"):
@@ -5098,9 +5188,34 @@ class UnifiedComputedBasisClosedLoop:
                     out_rec = {"viking_uri": rec.get("viking_uri"), "l0_signature": rec.get("l0_signature"), "l1_contract": rec.get("l1_contract"), "multi_key": rec.get("multi_key")}
                 return {"hit": True, "stale_invalidated": False, "tier": tier, "prior_failed": prior_failed, "skill": out_rec, "weights": 0}
             verified = bool(payload.get("verified", True))
+            # Rattle / coax#21 commit-path non-vacuity gate: reject abort/raise-only bodies when verify_non_vacuous=True
+            non_vacuous = True
+            if code_txt and bool(payload.get("verify_non_vacuous", True)):
+                try:
+                    import ast as _ast_nv
+
+                    _nv_tree = _ast_nv.parse(code_txt)
+                    _nv_fns = [n for n in _nv_tree.body if isinstance(n, (_ast_nv.FunctionDef, _ast_nv.AsyncFunctionDef))]
+                    if _nv_fns:
+                        for _fn in _nv_fns:
+                            _has_real_commit = any(
+                                isinstance(s, (_ast_nv.Return, _ast_nv.Yield, _ast_nv.YieldFrom))
+                                and not (isinstance(s, _ast_nv.Return) and isinstance(s.value, _ast_nv.Constant) and s.value.value is None)
+                                for s in _ast_nv.walk(_fn)
+                            )
+                            _has_raise = any(isinstance(s, _ast_nv.Raise) for s in _ast_nv.walk(_fn))
+                            if _has_raise and not _has_real_commit:
+                                non_vacuous = False
+                                break
+                except SyntaxError:
+                    pass
+            if not non_vacuous:
+                verified = False
             existing_global = ledger.get((name, "global", repo_sig, contract_dig)) or ledger.get((name, "global", "*", "default"))
             existing_ctx = ledger.get(key)
-            if not verified:
+            if not non_vacuous:
+                mode = "VACUOUS_REJECTED"
+            elif not verified:
                 mode = "FIX"
             elif existing_ctx is not None:
                 mode = "FIX" if existing_ctx["code_digest"] != code_dig else "CAPTURED"
@@ -5124,6 +5239,7 @@ class UnifiedComputedBasisClosedLoop:
                 "input_digest": inp_dig,
                 "verdict_axioms": axioms,
                 "dependencies": deps,
+                "non_vacuous": non_vacuous,
                 "verified": verified,
             }
             if payload.get("verify_r3"):
@@ -5166,6 +5282,20 @@ class UnifiedComputedBasisClosedLoop:
                     directory_uri=f"viking://skills/{name}/{ctx}/{repo_sig}",
                 )
             return {"status": mode, "skill": dict(rec), "total_skills": len(ledger), "weights": 0}
+        if dom in ("foresight", "prefetch"):
+            return self.foresight_prefetch(
+                str(payload.get("goal") or payload.get("query") or payload.get("context_uri") or ""),
+                scope=payload.get("scope"),
+                max_prefetch=int(payload.get("max_prefetch", 8)),
+                next_queries=list(payload.get("next_queries") or ()),
+            )
+        if dom in ("stem", "science", "jit_stem"):
+            return self.jit_index_stem_schemas(
+                schemas=payload.get("schemas") or payload.get("formulas"),
+                query=payload.get("query") or payload.get("goal"),
+                domain=str(payload.get("stem_domain") or "general"),
+                top_k=int(payload.get("top_k", 4)),
+            )
         if dom in ("inventory", "status"):
             return self.unified_organ_inventory()
         return {"status": "UNSUPPORTED_DOMAIN", "domain": dom, "weights": 0}
@@ -5847,6 +5977,131 @@ class UnifiedComputedBasisClosedLoop:
             written += 1
         (root / "MEMORY.md").write_text("".join(index_lines), encoding="utf-8")
         return {"memfs_dir": str(root), "files_written": written + 1, "weights": 0}
+
+    def foresight_prefetch(
+        self,
+        context_uri_or_goal: str,
+        *,
+        scope: Optional[str] = None,
+        max_prefetch: int = 8,
+        next_queries: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """Foresight-style (arXiv:2611.00779) predictive zero-weight L0/L1/L2 memory prefetch.
+
+        Tracks transition bigrams across goals/URIs, combines `schedule_memcubes` priority
+        with `DatalogProvenanceKB.retrieve_viking_l0_l1_l2` and `TrieHI` directory pruning,
+        and warms `_foresight_cache` in RAM for O(1) subsequent recall.
+        """
+        self._ensure_memory()
+        self._seed_open_science_kb()
+        cache: Dict[str, Dict[str, Any]] = getattr(self, "_foresight_cache", None) or {}
+        self._foresight_cache = cache
+        bigrams: Dict[str, Dict[str, int]] = getattr(self, "_foresight_bigrams", None) or {}
+        self._foresight_bigrams = bigrams
+        ctx_str = str(context_uri_or_goal or "").strip()
+        prev_ctx = getattr(self, "_foresight_prev_ctx", None)
+        if prev_ctx and ctx_str and prev_ctx != ctx_str:
+            bkt = bigrams.setdefault(prev_ctx, {})
+            bkt[ctx_str] = bkt.get(ctx_str, 0) + 1
+        if ctx_str:
+            self._foresight_prev_ctx = ctx_str
+
+        cache_hit = bool(ctx_str and ctx_str in cache)
+        predicted_queries: List[str] = list(next_queries)
+        if ctx_str and ctx_str in bigrams:
+            for nxt_q, _ in sorted(bigrams[ctx_str].items(), key=lambda kv: -kv[1])[:4]:
+                if nxt_q not in predicted_queries:
+                    predicted_queries.append(nxt_q)
+        if ctx_str and ctx_str not in predicted_queries:
+            predicted_queries.append(ctx_str)
+
+        prefetched: List[Dict[str, Any]] = []
+        seen_uris: set[str] = set()
+        for pq in predicted_queries[:4]:
+            hits = self._kb.retrieve_viking_l0_l1_l2(pq, top_k=max(1, min(4, int(max_prefetch))))
+            for h in hits:
+                uri = str(self._kb.doc_uris.get(str(h.get("doc_id") or ""), f"viking://resources/{h.get('doc_id')}"))
+                if uri not in seen_uris:
+                    seen_uris.add(uri)
+                    rec = {
+                        "viking_uri": uri,
+                        "doc_id": h.get("doc_id"),
+                        "section_path": h.get("section_path"),
+                        "snippet": str(h.get("snippet") or h.get("text") or h.get("l0_abstract") or "")[:240],
+                    }
+                    prefetched.append(rec)
+                    cache[pq] = rec
+            if len(prefetched) >= max_prefetch:
+                break
+        sched = self.schedule_memcubes(scope=scope, max_cubes=max(1, int(max_prefetch)))
+        for mc in sched.get("scheduled", ()):
+            cid = str(mc.get("cube_id") or "")
+            if cid and cid not in seen_uris and len(prefetched) < max_prefetch:
+                seen_uris.add(cid)
+                cache[cid] = mc
+                prefetched.append({"viking_uri": cid, "cube_type": mc.get("cube_type"), "priority": mc.get("priority")})
+        return {
+            "context": ctx_str,
+            "cache_hit": cache_hit,
+            "cache_size": len(cache),
+            "prefetched_count": len(prefetched),
+            "prefetched": prefetched[:max_prefetch],
+            "weights": 0,
+        }
+
+    def jit_index_stem_schemas(
+        self,
+        *,
+        schemas: Optional[Mapping[str, Any]] = None,
+        query: Optional[str] = None,
+        domain: str = "general",
+        top_k: int = 4,
+    ) -> Dict[str, Any]:
+        """JIT STEM schema indexing (`viking://stem/<domain>/<id>`) + zero-weight CAS/PPR recall."""
+        self._ensure_memory()
+        self._seed_open_science_kb()
+        stem_reg: Dict[str, Dict[str, Any]] = getattr(self, "_stem_schemas", None) or {}
+        self._stem_schemas = stem_reg
+        indexed = 0
+        if isinstance(schemas, Mapping):
+            for sid, spec in schemas.items():
+                if isinstance(spec, Mapping):
+                    formula = str(spec.get("formula") or spec.get("equation") or spec.get("law") or "")
+                    desc = str(spec.get("description") or spec.get("summary") or "")
+                    dom_tag = str(spec.get("domain") or domain or "general")
+                    txt = f"# {sid} ({dom_tag})\n{desc}\nFormula: {formula}\n".strip()
+                else:
+                    dom_tag = domain or "general"
+                    txt = f"# {sid} ({dom_tag})\n{spec}".strip()
+                uri = f"viking://stem/{dom_tag}/{sid}"
+                self._kb.index_document_tree(f"stem:{dom_tag}:{sid}", txt, directory_uri=uri)
+                stem_reg[str(sid)] = {"viking_uri": uri, "domain": dom_tag, "text": txt}
+                indexed += 1
+        q_str = str(query or "").strip()
+        hits: List[Dict[str, Any]] = []
+        math_ans: Any = None
+        if q_str:
+            hits = self._kb.retrieve_viking_l0_l1_l2(q_str, top_k=max(1, int(top_k)))
+            if not hits:
+                hits = self._kb.retrieve_sections(q_str, top_k=max(1, int(top_k)))
+            try:
+                from canonical.runtime.unified_zero_weight_core_v1 import UnifiedZeroWeightCoreV1
+
+                core_s = getattr(self, "_core_arc", None)
+                if core_s is None:
+                    core_s = UnifiedZeroWeightCoreV1()
+                    self._core_arc = core_s
+                math_ans = core_s.solve_math(q_str)
+            except Exception:
+                math_ans = None
+        return {
+            "indexed": indexed,
+            "total_custom_schemas": len(stem_reg),
+            "query": q_str,
+            "hits": hits,
+            "math_answer": math_ans,
+            "weights": 0,
+        }
 
 
 _CACHED_UM_KB_DOCS: Optional[Dict[str, str]] = None
