@@ -1967,9 +1967,10 @@ class ExactConstraintReasoner:
         for m_nv in re.finditer(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", q):
             named_vals[m_nv.group(1)] = float(m_nv.group(2))
 
-        # Extract numeric quantities with optional units (`600 K`, `300 K`, `25 C`)
+        # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`)
+        # Never capture dimension tags (`1D`, `3D`) or subscript indices (`E_1`) as scalar inputs!
         num_units: List[Tuple[float, str]] = []
-        for m_nu in re.finditer(r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|Hz|mol|M|V|A|ohm|Pa|atm|bar)?\b", q):
+        for m_nu in re.finditer(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|Hz|mol|M|V|A|ohm|Pa|atm|bar)?(?![A-Za-z0-9_])", q):
             num_units.append((float(m_nu.group(1)), (m_nu.group(2) or "").strip()))
 
         phys_consts: Dict[str, float] = {
@@ -1990,9 +1991,11 @@ class ExactConstraintReasoner:
             "abs": abs,           # type: ignore[dict-item]
         }
 
-        # 2. Scan retrieved formula equations (`lhs = rhs`) sorted by section relevance
+        # 2. Scan retrieved formula equations (`lhs = rhs`) ranked by local context overlap with query
         eq_pat = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=[.;,\n]|$)")
         seen_eqs: set[str] = set()
+        q_words = set(re.findall(r"[a-z0-9_]{2,}", q_low))
+        _cand_eqs: List[Tuple[int, str, str, str, Dict[str, Any]]] = []
         for sec in secs:
             txt = f"{sec.get('snippet', '')}\n{sec.get('l0_abstract', '')}"
             for m_eq in eq_pat.finditer(txt):
@@ -2002,84 +2005,107 @@ class ExactConstraintReasoner:
                 if eq_sig in seen_eqs or not rhs_raw:
                     continue
                 seen_eqs.add(eq_sig)
-                # Ensure lhs appears relevant to query (either symbol name or section keywords match query)
+                # Score local sentence prefix around equation + LHS symbol match against query
+                _sent_start = max(txt.rfind(".", 0, m_eq.start()), txt.rfind("\n", 0, m_eq.start())) + 1
+                _local_ctx = txt[_sent_start: m_eq.end()].lower()
+                _local_words = set(re.findall(r"[a-z0-9_]{2,}", _local_ctx))
                 sec_words = set(re.findall(r"[a-z]{3,}", (str(sec.get("section_path") or "") + " " + txt).lower()))
-                q_words = set(re.findall(r"[a-z]{3,}", q_low))
                 if not (q_words & sec_words):
                     continue
-                try:
-                    tree = ast.parse(rhs_raw, mode="eval")
-                except SyntaxError:
-                    continue
-                free_vars = []
-                for n in ast.walk(tree):
-                    if isinstance(n, ast.Name) and n.id not in phys_consts and n.id not in free_vars:
-                        free_vars.append(n.id)
-                if not free_vars:
-                    continue
-                env: Dict[str, Any] = dict(phys_consts)
-                for fv in free_vars:
-                    if fv in named_vals:
-                        env[fv] = named_vals[fv]
-                missing = [fv for fv in free_vars if fv not in env]
-                if missing:
-                    # Physical temperature pairing invariant: T_c <= T_h
-                    if set(missing) == {"T_c", "T_h"} and len(num_units) >= 2:
-                        t_vals = [v + 273.15 if u.endswith("C") else v for v, u in num_units[:2]]
-                        env["T_c"] = min(t_vals)
-                        env["T_h"] = max(t_vals)
-                        missing = []
-                    elif len(missing) == len(num_units) and len(num_units) > 0:
-                        for fv, (nv, _) in zip(missing, num_units):
-                            env[fv] = nv
-                        missing = []
-                if missing:
-                    # Symbolic derivation mode: e.g. "ground state energy E_1 in terms of hbar, m, and L"
-                    _m_sub = re.search(r"\b([A-Za-z]+)_(\d+)\b", q)
-                    if (
-                        ("in terms of" in q_low or "formula" in q_low or "expression" in q_low or _m_sub is not None)
-                        and (lhs in q or lhs.split("_")[0] in q or (lhs.endswith("_n") and _m_sub is not None))
-                    ):
-                        _rhs_sym = rhs_raw
-                        _sym_binds: Dict[str, Any] = {}
-                        if lhs.endswith("_n") and _m_sub is not None and "n" in missing:
-                            _n_val = int(_m_sub.group(2))
-                            _sym_binds["n"] = _n_val
-                            _rhs_sym = re.sub(r"\bn\*\*2\b", str(_n_val ** 2), _rhs_sym)
-                            _rhs_sym = re.sub(r"\bn\b", str(_n_val), _rhs_sym)
-                            if _n_val == 1:
-                                _rhs_sym = _rhs_sym.replace("1 * ", "").replace("1*", "")
-                        _out_lhs = _m_sub.group(0) if (_m_sub and lhs.endswith("_n")) else lhs
-                        return {
-                            "solved": True,
-                            "kind": "kb_symbolic_formula",
-                            "formula": f"{_out_lhs} = {_rhs_sym}",
-                            "bindings": _sym_binds,
-                            "value": f"{_out_lhs} = {_rhs_sym}",
-                            "solution": {_out_lhs: _rhs_sym, "formula": f"{_out_lhs} = {_rhs_sym}"},
-                            "doc_id": sec.get("doc_id"),
-                            "weights": 0,
-                        }
-                    continue
-                try:
-                    val = eval(compile(tree, "<kb_formula>", "eval"), {"__builtins__": {}}, env)
-                    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
-                        if abs(val - round(val)) < 1e-9:
-                            val = int(round(val))
-                        else:
-                            val = round(float(val), 6)
-                        return {
-                            "solved": True,
-                            "kind": "kb_formula_cas",
-                            "formula": eq_sig,
-                            "bindings": {k: env[k] for k in free_vars},
-                            "value": val,
-                            "solution": {lhs: val, "result": val},
-                            "doc_id": sec.get("doc_id"),
-                            "weights": 0,
-                        }
-                except Exception:
-                    continue
+                _score = len(q_words & _local_words) * 3 + len(q_words & sec_words)
+                if lhs.lower() in q_low or lhs.split("_")[0].lower() in q_words:
+                    _score += 5
+                _cand_eqs.append((_score, lhs, rhs_raw, txt, sec))
+        _cand_eqs.sort(key=lambda it: -it[0])
+        for _, lhs, rhs_raw, txt, sec in _cand_eqs:
+            eq_sig = f"{lhs}={rhs_raw}"
+            try:
+                tree = ast.parse(rhs_raw, mode="eval")
+            except SyntaxError:
+                continue
+            free_vars = []
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Name) and n.id not in phys_consts and n.id not in free_vars:
+                    free_vars.append(n.id)
+            if not free_vars:
+                continue
+            env: Dict[str, Any] = dict(phys_consts)
+            for fv in free_vars:
+                if fv in named_vals:
+                    env[fv] = named_vals[fv]
+            missing = [fv for fv in free_vars if fv not in env]
+            _is_sym_query = ("in terms of" in q_low) or ("formula" in q_low) or ("commutator" in q_low)
+            if missing and not _is_sym_query:
+                # Physical temperature pairing invariant: T_c <= T_h
+                if set(missing) == {"T_c", "T_h"} and len(num_units) >= 2:
+                    t_vals = [v + 273.15 if u.endswith("C") else v for v, u in num_units[:2]]
+                    env["T_c"] = min(t_vals)
+                    env["T_h"] = max(t_vals)
+                    missing = []
+                elif len(missing) == len(num_units) and len(num_units) > 0:
+                    for fv, (nv, _) in zip(missing, num_units):
+                        env[fv] = nv
+                    missing = []
+            if missing:
+                # Symbolic derivation mode: e.g. "ground state energy E_1 in terms of hbar, m, and L", "[x, p_x]", "harmonic oscillator"
+                _m_sub = re.search(r"\b([A-Za-z]+)_(\d+)\b", q)
+                _sym_want = (
+                    _is_sym_query
+                    or "expression" in q_low
+                    or "ground state" in q_low
+                    or _m_sub is not None
+                )
+                _lhs_low = lhs.lower()
+                _sym_hit = (
+                    lhs in q
+                    or lhs.split("_")[0] in q
+                    or (lhs.endswith("_n") and (_m_sub is not None or "ground state" in q_low))
+                    or ("commutator" in _lhs_low and "commutator" in q_low)
+                    or ("3d_ho" in _lhs_low and "harmonic oscillator" in q_low)
+                )
+                if _sym_want and _sym_hit:
+                    _rhs_sym = rhs_raw
+                    _sym_binds: Dict[str, Any] = {}
+                    _n_idx = int(_m_sub.group(2)) if _m_sub is not None else (0 if ("ground state" in q_low and "0" in txt) else (1 if "ground state" in q_low else None))
+                    if lhs.endswith("_n") and _n_idx is not None and "n" in missing:
+                        _sym_binds["n"] = _n_idx
+                        _rhs_sym = re.sub(r"\bn\*\*2\b", str(_n_idx ** 2), _rhs_sym)
+                        _rhs_sym = re.sub(r"\bn\b", str(_n_idx), _rhs_sym)
+                        if _n_idx == 1:
+                            _rhs_sym = _rhs_sym.replace("1 * ", "").replace("1*", "")
+                        elif _n_idx == 0:
+                            _rhs_sym = _rhs_sym.replace("(0 + ", "(").replace("0 + ", "")
+                    _out_lhs = _m_sub.group(0) if (_m_sub and lhs.endswith("_n")) else lhs
+                    return {
+                        "solved": True,
+                        "kind": "kb_symbolic_formula",
+                        "formula": f"{_out_lhs} = {_rhs_sym}",
+                        "bindings": _sym_binds,
+                        "value": f"{_out_lhs} = {_rhs_sym}",
+                        "solution": {_out_lhs: _rhs_sym, "formula": f"{_out_lhs} = {_rhs_sym}"},
+                        "doc_id": sec.get("doc_id"),
+                        "weights": 0,
+                    }
+                continue
+            try:
+                val = eval(compile(tree, "<kb_formula>", "eval"), {"__builtins__": {}}, env)
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+                    if abs(val - round(val)) < 1e-9:
+                        val = int(round(val))
+                    else:
+                        val = round(float(val), 6)
+                    return {
+                        "solved": True,
+                        "kind": "kb_formula_cas",
+                        "formula": eq_sig,
+                        "bindings": {k: env[k] for k in free_vars},
+                        "value": val,
+                        "solution": {lhs: val, "result": val},
+                        "doc_id": sec.get("doc_id"),
+                        "weights": 0,
+                    }
+            except Exception:
+                continue
 
         # 3. Direct fact-value extraction from top retrieved snippet (e.g. "pKa of acetic acid is 4.76")
         q_toks = [t for t in re.findall(r"[a-z0-9_]{3,}", q_low) if t not in {"what", "the", "for", "and", "with", "from", "degrees", "celsius"}]

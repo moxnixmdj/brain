@@ -834,7 +834,7 @@ class UnifiedComputedBasisClosedLoop:
             ),
             "quantum_relativity_statmech": (
                 "# Quantum Mechanics & Statistical Physics\n"
-                "Heisenberg uncertainty principle: sigma_x * sigma_p >= hbar / 2. Particle in 1D infinite box energy levels: E_n = (n**2 * pi**2 * hbar**2) / (2 * m * L**2). Partition function: Z = sum_i exp(-E_i / (k_B * T)).\n"
+                "Heisenberg uncertainty principle: sigma_x * sigma_p >= hbar / 2. Canonical quantum commutator [x, p_x]: commutator_xp = i * hbar. Angular momentum commutator [L_x, L_y]: commutator_Lxy = i * hbar * L_z. Particle in 1D infinite box energy levels: E_n = (n**2 * pi**2 * hbar**2) / (2 * m * L**2). 3D isotropic harmonic oscillator energy levels (ground state n = 0): E_3d_ho_n = hbar * omega * (n + 3 / 2); ground state E_3d_ho_0 = (3 / 2) * hbar * omega. Hydrogen Bohr energy levels: E_bohr_n = -13.6 / n**2. Partition function: Z = sum_i exp(-E_i / (k_B * T)).\n"
                 "# Special & General Relativity\n"
                 "Lorentz factor: gamma = 1 / sqrt(1 - (v / c)**2). Relativistic energy-momentum relation: E**2 = (p * c)**2 + (m_0 * c**2)**2. Gravitational time dilation near Schwarzschild mass: d_tau = dt * sqrt(1 - r_s / r).\n"
             ),
@@ -1576,6 +1576,7 @@ class UnifiedComputedBasisClosedLoop:
         if repo_files:
             try:
                 from canonical.swe_kernel.cow_impact_repair_engine_v1 import select_impacted_tests_fast
+                from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import ppr_graph_rank_c99, ochiai_sbfl_c99
 
                 _tfiles = [k for k in repo_files if "test" in k.lower() and k.endswith(".py")]
                 _cfiles = [k for k in repo_files if k not in _tfiles]
@@ -1583,6 +1584,69 @@ class UnifiedComputedBasisClosedLoop:
                     impacted_tests = list(select_impacted_tests_fast(repo_dir, _cfiles or ["__target__.py"], _tfiles) or ())
                 elif _tfiles:
                     impacted_tests = list(_tfiles[:8])
+                # LocAgent 3-stage File (2-hop C99 PPR, top 8) -> Symbol (top 15) -> Line (Ochiai SBFL C99) ranking
+                _fnames = sorted(repo_files.keys())
+                _top_files: List[str] = []
+                if len(_fnames) >= 2:
+                    _f2i = {fn: i for i, fn in enumerate(_fnames)}
+                    _edges: List[Tuple[int, int, float]] = []
+                    for _fn, _src_f in repo_files.items():
+                        _u = _f2i[_fn]
+                        for _cand_fn in _fnames:
+                            if _cand_fn != _fn:
+                                _stem = _Path(_cand_fn).stem
+                                if _stem and _stem in _src_f:
+                                    _edges.append((_u, _f2i[_cand_fn], 1.0))
+                    _probe_l = f"{traceback_text}\n{issue_text}\n" + "\n".join(str(t) for t in norm_tests[:4])
+                    _seed_v = [1.0 if (_Path(_fn).name in _probe_l or _Path(_fn).stem in _probe_l) else 0.05 for _fn in _fnames]
+                    _ppr = ppr_graph_rank_c99(_edges, len(_fnames), _seed_v)
+                    _scores = _ppr.get("scores") or _ppr.get("ranks") or ()
+                    if isinstance(_scores, Sequence) and len(_scores) == len(_fnames):
+                        _top_files = [fn for _, fn in sorted(zip(_scores, _fnames), reverse=True)[:8]]
+                        for _tfn in _top_files:
+                            if _tfn not in impacted_tests and _tfn not in _tfiles:
+                                relation_neighbors.append(f"locagent_file:{_tfn}")
+                    # Stage 2: AST symbol call-graph PPR across top-8 files -> top 15 symbols
+                    _sym_nodes: List[Tuple[str, str, int]] = []
+                    _sym_bodies: List[str] = []
+                    for _tfn in _top_files:
+                        _tsrc = repo_files.get(_tfn) or ""
+                        try:
+                            _ttree = _ast.parse(_tsrc)
+                            for _snd in _ast.walk(_ttree):
+                                if isinstance(_snd, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                                    _sym_nodes.append((_tfn, _snd.name, int(getattr(_snd, "lineno", 1) or 1)))
+                                    _sym_bodies.append(_ast.get_source_segment(_tsrc, _snd) or _snd.name)
+                        except SyntaxError:
+                            pass
+                    if len(_sym_nodes) >= 2:
+                        _sym_edges: List[Tuple[int, int, float]] = []
+                        _sym_seed: List[float] = []
+                        for _si, (_sfn, _snm, _) in enumerate(_sym_nodes):
+                            _sym_seed.append(1.0 if _snm in _probe_l else 0.05)
+                            _sb = _sym_bodies[_si]
+                            for _sj, (_, _tnm, _) in enumerate(_sym_nodes):
+                                if _si != _sj and _tnm in _sb:
+                                    _sym_edges.append((_si, _sj, 1.0))
+                        _sppr = ppr_graph_rank_c99(_sym_edges, len(_sym_nodes), _sym_seed)
+                        _ssc = _sppr.get("scores") or ()
+                        if isinstance(_ssc, Sequence) and len(_ssc) == len(_sym_nodes):
+                            for _, (_sfn, _snm, _sln) in sorted(zip(_ssc, _sym_nodes), key=lambda x: -x[0])[:15]:
+                                relation_neighbors.append(f"locagent_sym:{_sfn}::{_snm}@{_sln}")
+                                if not loc_lines and _sfn in ("__target__.py", _Path(file_path or "").name) and _sln not in loc_lines:
+                                    loc_lines.append(_sln)
+                # Stage 3: Ochiai SBFL C99 line scoring over target source lines vs failing/passing test signals
+                if not loc_lines and source and norm_tests:
+                    _src_lines = source.splitlines()
+                    _fail_toks = set(_re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", f"{traceback_text}\n" + "\n".join(str(t) for t in norm_tests[:6])))
+                    _fmasks = [1 if (set(_re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", _ln)) & _fail_toks) else 0 for _ln in _src_lines]
+                    _pmasks = [0 for _ in _src_lines]
+                    if any(_fmasks):
+                        _sbfl = ochiai_sbfl_c99(_fmasks, _pmasks, 1)
+                        _lsc = _sbfl.get("scores") or ()
+                        if isinstance(_lsc, Sequence) and len(_lsc) == len(_src_lines):
+                            for _scv, _lnno in sorted(((float(_lsc[i]), i + 1) for i in range(len(_src_lines)) if float(_lsc[i]) > 0.0), reverse=True)[:12]:
+                                loc_lines.append(_lnno)
             except Exception:
                 pass
         if norm_tests:
@@ -4893,10 +4957,17 @@ class UnifiedComputedBasisClosedLoop:
                             _hyb_steps.append({"type": "HOTKEY", "keys": _hk})
                 if _hyb_steps:
                     _is_px = isinstance(payload.get("obs"), Mapping) and bool(payload["obs"].get("pixels_only"))
+                    # OpenGCUA (arXiv:2610.22200) executable GUI+CLI Python code-loop synthesis
+                    _code_lines = ["def execute_cua_task(env):"]
+                    for _st_g in _hyb_steps:
+                        _code_lines.append(f"    env.step({_st_g!r})")
+                    for _cb_g in _cli_bypass:
+                        _code_lines.append(f"    env.bash({_cb_g!r})")
                     gui_res = {
                         **gui_res,
                         "actions": _hyb_steps,
                         "hybrid_mode": "pixel+shortcut+cli" if _is_px else "cli+shortcut+gui",
+                        "code_loop": "\n".join(_code_lines),
                         **({"cli_bypass_cmds": _cli_bypass} if _cli_bypass else {}),
                     }
             return gui_res

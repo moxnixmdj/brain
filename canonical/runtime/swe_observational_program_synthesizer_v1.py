@@ -2092,11 +2092,12 @@ def _verify_greenfield_code(code: str, test_cases: Sequence[str]) -> bool:
         return False
 
 
-def _infer_class_signature_from_tests(test_cases: Sequence[str]) -> tuple[str, dict[str, int]] | None:
-    """Discover `(ClassName, {method: arity})` from test call ASTs without task-specific keywords."""
+def _infer_class_signature_from_tests(test_cases: Sequence[str]) -> tuple[str, int, dict[str, int]] | None:
+    """Discover `(ClassName, init_arity, {method: arity})` from test call ASTs without task-specific keywords."""
     var_cls: dict[str, str] = {}
     methods: dict[str, int] = {}
     cls_name: str | None = None
+    init_arity = 0
     for tc in test_cases:
         try:
             tree = ast.parse(str(tc))
@@ -2107,6 +2108,7 @@ def _infer_class_signature_from_tests(test_cases: Sequence[str]) -> tuple[str, d
                 cand = node.value.func.id
                 if cand and cand[0].isupper():
                     cls_name = cand
+                    init_arity = max(init_arity, len(node.value.args))
                     for tgt in node.targets:
                         if isinstance(tgt, ast.Name):
                             var_cls[tgt.id] = cand
@@ -2114,7 +2116,7 @@ def _infer_class_signature_from_tests(test_cases: Sequence[str]) -> tuple[str, d
                 if node.func.value.id in var_cls:
                     methods[node.func.attr] = max(methods.get(node.func.attr, 0), len(node.args))
     if cls_name and methods:
-        return cls_name, methods
+        return cls_name, init_arity, methods
     return None
 
 
@@ -2232,15 +2234,38 @@ def synthesize_greenfield_from_tests(spec_text: str, test_cases: Sequence[str]) 
     if not tcs:
         return {"solved": False, "reason": "no_tests"}
 
-    # 1. Multi-method stateful class synthesis
+    try:
+        from canonical.swe_kernel.phase_bd_general_engines_v1 import bd_synthesize_compositional_oe_adt
+    except Exception:
+        bd_synthesize_compositional_oe_adt = None  # type: ignore[assignment]
+
+    # 1. Multi-method stateful class synthesis (universal Phase-BD ADT algebras + dual-channel invariant)
     cls_sig = _infer_class_signature_from_tests(tcs)
     if cls_sig is not None:
-        cls_name, methods = cls_sig
+        cls_name, init_arity, methods = cls_sig
+        if bd_synthesize_compositional_oe_adt is not None:
+            init_params = ", ".join(["self"] + [f"a{i}" for i in range(init_arity)])
+            stub_lines = [f"class {cls_name}:", f"    def __init__({init_params}):", "        pass"]
+            for mn, ma in methods.items():
+                mparams = ", ".join(["self"] + [f"x{i}" for i in range(ma)])
+                stub_lines += [f"    def {mn}({mparams}):", "        pass"]
+            bd_res = bd_synthesize_compositional_oe_adt(
+                "\n".join(stub_lines) + "\n",
+                lambda cand_s: _verify_greenfield_code(cand_s, tcs),
+                test_cases=tcs,
+            )
+            if isinstance(bd_res, dict) and bd_res.get("patched_source"):
+                return {
+                    "solved": True,
+                    "kind": str(bd_res.get("repair_mode") or "adt_oe"),
+                    "symbol": cls_name,
+                    "source": str(bd_res["patched_source"]),
+                }
         src = _synthesize_stateful_class(cls_name, methods, tcs)
         if src is not None:
             return {"solved": True, "kind": "stateful_class_oe", "symbol": cls_name, "source": src}
 
-    # 2. Pure function synthesis (2-arg DP + observational equivalence fallback)
+    # 2. Pure function synthesis (Phase-BD container catamorphisms + ECTA + 2D DP + OE fallback)
     fn_names: dict[str, int] = {}
     for tc in tcs:
         try:
@@ -2254,6 +2279,21 @@ def synthesize_greenfield_from_tests(spec_text: str, test_cases: Sequence[str]) 
 
     combined = "\n".join(tcs)
     for fname, arity in fn_names.items():
+        if bd_synthesize_compositional_oe_adt is not None:
+            fn_params = ", ".join(f"a{i}" for i in range(max(1, arity)))
+            stub_fn = f"def {fname}({fn_params}):\n    pass\n"
+            bd_fn = bd_synthesize_compositional_oe_adt(
+                stub_fn,
+                lambda cand_s: _verify_greenfield_code(cand_s, tcs),
+                test_cases=tcs,
+            )
+            if isinstance(bd_fn, dict) and bd_fn.get("patched_source"):
+                return {
+                    "solved": True,
+                    "kind": str(bd_fn.get("repair_mode") or "catamorphism_oe"),
+                    "symbol": fname,
+                    "source": str(bd_fn["patched_source"]),
+                }
         if arity == 2:
             src_dp = _synthesize_2d_dp_function(fname, tcs)
             if src_dp is not None:

@@ -88,8 +88,16 @@ def _lemma_noun_phrase(toks: Sequence[str]) -> str:
     return " ".join(cleaned)
 
 
+_TEMPORAL_ADVERBS: Set[str] = {"anymore", "longer", "now", "today", "currently", "still", "yet"}
+
+
 def _norm_vp(toks: Sequence[str]) -> str:
     ts = [t.lower() for t in toks if t]
+    while ts and ts[-1] in _TEMPORAL_ADVERBS:
+        if len(ts) >= 2 and ts[-2] == "any" and ts[-1] == "longer":
+            ts = ts[:-2]
+        else:
+            ts = ts[:-1]
     if not ts:
         return ""
     if ts[0] in ("can", "could", "will", "would", "must", "may", "should") and len(ts) >= 2:
@@ -375,7 +383,7 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
             pos_facts.setdefault(el, set()).discard(pred)
             neg_facts.setdefault(el, set()).add(pred)
 
-    def _add_rule(ant: str, cons_raw: str, outer_sign: bool) -> None:
+    def _add_rule(ant: str, cons_raw: str, outer_sign: bool, *, retract_prior: bool = False) -> None:
         if not ant or not cons_raw:
             return
         sign = outer_sign
@@ -384,6 +392,9 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
             cons = cons[4:]
             sign = not sign
         if ant and cons:
+            if retract_prior:
+                rules[:] = [r for r in rules if not (r[0] == ant and r[1] == cons and r[2] != sign)]
+                conj_rules[:] = [cr for cr in conj_rules if not ((cr[0] == ant or cr[1] == ant) and cr[2] == cons and cr[3] != sign)]
             rules.append((ant, cons, sign))
 
     for sent in _split_sentences_plain(context):
@@ -391,6 +402,7 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
         if len(toks) < 3:
             continue
         lows = [t.lower() for t in toks]
+        _is_retract = ("anymore" in lows) or ("no" in lows and "longer" in lows) or ("any" in lows and "longer" in lows)
         w0 = lows[0]
 
         # Negative universal quantifiers: Nobody / No one / None / No <NP>
@@ -418,7 +430,7 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
             if rl and rl[0] in _PREP_LOC and len(rl) >= 3:
                 sp = _split_group_and_vp(neg_quant_rest[1:])
                 if sp:
-                    _add_rule(sp[0], sp[1], False)
+                    _add_rule(sp[0], sp[1], False, retract_prior=_is_retract)
                 continue
 
         # Positive universal quantifiers: Everyone / Everybody / Anyone / Anybody / Whoever

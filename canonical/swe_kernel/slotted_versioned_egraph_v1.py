@@ -1328,6 +1328,118 @@ class CoaxBoundedBitvectorProver:
         }
 
 
+class DeferredRebuildObsEGraph:
+    """Blake2b 16-byte Observational E-Graph with egg-style deferred amortized `rebuild()`."""
+
+    def __init__(self) -> None:
+        self.parent: Dict[int, int] = {}
+        self.nodes: Dict[Tuple[str, Tuple[int, ...]], int] = {}
+        self.obs_digests: Dict[bytes, int] = {}
+        self.pending: List[int] = []
+        self._next_id = 0
+
+    def find(self, eid: int) -> int:
+        r = eid
+        while self.parent.get(r, r) != r:
+            r = self.parent[r]
+        while self.parent.get(eid, eid) != r:
+            nxt = self.parent[eid]
+            self.parent[eid] = r
+            eid = nxt
+        return r
+
+    def add(self, op: str, children: Sequence[int] = (), obs_values: Optional[Sequence[Any]] = None) -> int:
+        cids = tuple(self.find(c) for c in children)
+        key = (op, cids)
+        if key in self.nodes:
+            eid = self.find(self.nodes[key])
+        else:
+            eid = self._next_id
+            self._next_id += 1
+            self.parent[eid] = eid
+            self.nodes[key] = eid
+        if obs_values is not None:
+            sig = hashlib.blake2b(repr(tuple(obs_values)).encode("utf-8", errors="replace"), digest_size=16).digest()
+            prev = self.obs_digests.get(sig)
+            if prev is not None and self.find(prev) != self.find(eid):
+                self.merge(prev, eid)
+            else:
+                self.obs_digests[sig] = self.find(eid)
+        return self.find(eid)
+
+    def merge(self, a: int, b: int) -> int:
+        ra, rb = self.find(a), self.find(b)
+        if ra == rb:
+            return ra
+        if ra > rb:
+            ra, rb = rb, ra
+        self.parent[rb] = ra
+        self.pending.append(ra)
+        return ra
+
+    def rebuild(self) -> int:
+        """Amortized congruence restoration after batched merges (88x-pattern from `egg`)."""
+        merges = 0
+        while self.pending:
+            self.pending.clear()
+            new_nodes: Dict[Tuple[str, Tuple[int, ...]], int] = {}
+            for (op, ch), eid in list(self.nodes.items()):
+                canon_key = (op, tuple(self.find(c) for c in ch))
+                ce = self.find(eid)
+                if canon_key in new_nodes:
+                    other = self.find(new_nodes[canon_key])
+                    if other != ce:
+                        self.merge(other, ce)
+                        merges += 1
+                else:
+                    new_nodes[canon_key] = ce
+            self.nodes = new_nodes
+        return merges
+
+
+def analyze_c_stack_bounds(c_source: str, *, max_bytes: int = 4096) -> Dict[str, Any]:
+    """Coax #23 target-ABI `#stack_bound`: compile with `gcc -fstack-usage` and check call-DAG frame bytes."""
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    gcc = shutil.which("gcc")
+    if not gcc:
+        return {"ok": False, "reason": "gcc_unavailable", "max_total_bytes": None}
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td)
+        cf = p / "unit.c"
+        of = p / "unit.o"
+        suf = p / "unit.su"
+        cf.write_text(c_source, encoding="utf-8")
+        proc = subprocess.run([gcc, "-O2", "-c", "-fstack-usage", str(cf), "-o", str(of)], capture_output=True, text=True, timeout=10)
+        if proc.returncode != 0 or not suf.exists():
+            return {"ok": False, "reason": "compile_failed", "stderr": proc.stderr[:300]}
+        frames: Dict[str, int] = {}
+        dynamic_fns: List[str] = []
+        for ln in suf.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = ln.split("\t")
+            if len(parts) >= 3:
+                loc, b_str, qual = parts[0], parts[1], parts[2]
+                fn_nm = loc.rsplit(":", 1)[-1]
+                try:
+                    frames[fn_nm] = int(b_str)
+                except ValueError:
+                    pass
+                if "dynamic" in qual:
+                    dynamic_fns.append(fn_nm)
+        worst = max(frames.values(), default=0)
+        return {
+            "ok": (not dynamic_fns) and worst <= max_bytes,
+            "frames": frames,
+            "dynamic_fns": dynamic_fns,
+            "max_frame_bytes": worst,
+            "bound_bytes": max_bytes,
+        }
+
+
+
 
 
 

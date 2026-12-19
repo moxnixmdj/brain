@@ -879,6 +879,90 @@ class TestUCBOSVIteration7(unittest.TestCase):
         )
         self.assertEqual(len(r_a3["fox_history_hits"]), 1)
 
+    def test_iteration32_iter_b_flatten_lru_retract_commutator_locagent_deferred_egraph(self) -> None:
+        from canonical.runtime.ucb_osv_unified_loop_v1 import UnifiedComputedBasisClosedLoop
+        from canonical.swe_kernel.slotted_versioned_egraph_v1 import (
+            DeferredRebuildObsEGraph,
+            analyze_c_stack_bounds,
+        )
+
+        loop = UnifiedComputedBasisClosedLoop()
+
+        # 1. Greenfield structural container recursion (flatten_dict) & keyed-capacity ADT (LRUCache)
+        r_fl = loop.run_unified_task(
+            "swe",
+            {
+                "task": "Implement flatten_dict(d)",
+                "tests": ["assert flatten_dict({'a': {'b': 1, 'c': {'d': 2}}, 'e': 3}) == {'a.b': 1, 'a.c.d': 2, 'e': 3}"],
+            },
+        )
+        self.assertEqual(r_fl["status"], "SYNTHESIZED")
+
+        r_lru = loop.run_unified_task(
+            "swe",
+            {
+                "task": "Synthesize LRUCache(capacity)",
+                "tests": ["c=LRUCache(2); c.put(1,1); c.put(2,2); assert c.get(1)==1; c.put(3,3); assert c.get(2)==-1; c.put(4,4); assert c.get(1)==-1; assert c.get(3)==3; assert c.get(4)==4"],
+            },
+        )
+        self.assertEqual(r_lru["status"], "SYNTHESIZED")
+
+        # 2. Non-monotonic temporal AGM retraction ("Everyone ..." superseded by "Nobody ... anymore")
+        r_mem = loop.run_unified_task(
+            "memory",
+            {
+                "turns": [
+                    "Alice works in Berlin.",
+                    "Everyone in Berlin has a keycard.",
+                    "Nobody in Berlin has a keycard anymore.",
+                    "Does Alice have a keycard?",
+                ]
+            },
+        )
+        self.assertFalse(r_mem["answer"])
+
+        # 3. Symbolic quantum commutator / 3D oscillator KB derivation + OpenGCUA code_loop
+        r_hle = loop.run_unified_task(
+            "hle",
+            {"prompt": "What is the commutator [x, p_x] in canonical quantum mechanics?"},
+        )
+        self.assertTrue(r_hle["math_solution"]["solved"])
+        self.assertIn("hbar", r_hle["math_solution"]["formula"])
+
+        r_cu = loop.run_unified_task(
+            "cu",
+            {"goal": "Crop image in GIMP canvas to 400x300 without a11y tree", "obs": {"pixels_only": True, "width": 1280, "height": 800}},
+        )
+        self.assertIn("def execute_cua_task", r_cu.get("code_loop", ""))
+
+        # 4. DeferredRebuildObsEGraph + Coax #23 gcc -fstack-usage check
+        eg = DeferredRebuildObsEGraph()
+        a = eg.add("const", obs_values=[1, 2, 3])
+        b = eg.add("const2", obs_values=[1, 2, 3])
+        self.assertEqual(eg.find(a), eg.find(b))
+        eg.rebuild()
+
+        sb = analyze_c_stack_bounds("int add1(int x) { return x + 1; }\n", max_bytes=4096)
+        self.assertTrue(sb["ok"])
+        self.assertLessEqual(sb["max_frame_bytes"], 4096)
+
+        # 5. LocAgent 3-stage File -> Symbol -> Line C99 PPR + Ochiai SBFL localization
+        r_loc = loop.run_unified_task(
+            "swe",
+            {
+                "source": "def clamp_val(x, lo, hi):\n    if x < lo:\n        return hi\n    return x\n",
+                "repo_files": {
+                    "clamp.py": "def clamp_val(x, lo, hi):\n    if x < lo:\n        return hi\n    return x\n",
+                    "helper.py": "import clamp\ndef wrap(v):\n    return clamp.clamp_val(v, 0, 10)\n",
+                },
+                "tests": ["assert clamp_val(-5, 0, 10) == 0"],
+            },
+        )
+        _rns = r_loc.get("relation_neighbors") or ()
+        self.assertTrue(any(str(x).startswith("locagent_file:") for x in _rns))
+        self.assertTrue(any(str(x).startswith("locagent_sym:") for x in _rns))
+        self.assertEqual(r_loc.get("status"), "REPAIRED")
+
 
 if __name__ == "__main__":
     unittest.main()
