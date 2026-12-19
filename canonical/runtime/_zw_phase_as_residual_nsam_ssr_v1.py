@@ -6255,39 +6255,40 @@ class BipartiteGetafixEditBank:
             f_lit = f"f{qch}{''.join(out_parts)}{qch}"
             return stmt_txt[:m_fmt.start()] + f_lit + stmt_txt[m_fmt.end():]
 
-        for raw_ln in pre_lines[:12]:
+        for _line_idx, raw_ln in enumerate(pre_lines[:12]):
             d = raw_ln.strip()
             if not d:
                 continue
+            _idx_pen = 0.12 * _line_idx
             # Schema 0a: Universal `.format(...)` -> `f"..."` AST lowering
             if ".format(" in d:
                 f_cand = _format_to_fstring(d)
                 if f_cand and f_cand != d and (validator is None or validator(f_cand)):
-                    scored.append((-7.5, f_cand, ("__FMT__", "fstr"), 1, 2))
+                    scored.append((-7.5 + _idx_pen, f_cand, ("__FMT__", "fstr"), 1, 2))
             # Schema 0b: Universal PEP 3134 exception chaining (`except E:` + `raise R()` -> `as e` / `from e`)
             if has_except_line and has_raise_line:
                 if d.startswith("except ") and " as " not in d and d.endswith(":"):
                     cand_ex = d[:-1].rstrip() + " as e:"
                     if validator is None or validator(cand_ex):
-                        scored.append((-7.0, cand_ex, ("__EXC__", "as e"), 1, 2))
+                        scored.append((-7.0 + _idx_pen, cand_ex, ("__EXC__", "as e"), 1, 2))
                 if d.startswith("raise ") and " from " not in d:
                     cand_rs = d + " from e"
                     if validator is None or validator(cand_rs):
-                        scored.append((-7.0, cand_rs, ("__EXC__", "from e"), 1, 2))
+                        scored.append((-7.0 + _idx_pen, cand_rs, ("__EXC__", "from e"), 1, 2))
             # Schema 0c: Universal PEP 484 explicit re-export (`from M import S` -> `from M import S as S`)
             if self.reexport_evidence >= 1 or not cross_repo_only:
                 m_reexp = _re.match(r"^(from\s+\S+\s+import\s+)([A-Za-z_][A-Za-z0-9_]*)$", d)
                 if m_reexp:
                     cand_re = f"{m_reexp.group(1)}{m_reexp.group(2)} as {m_reexp.group(2)}"
                     if validator is None or validator(cand_re):
-                        scored.append((-6.8, cand_re, ("__REEXP__", "as"), 1, max(1, self.reexport_evidence)))
+                        scored.append((-6.8 + _idx_pen, cand_re, ("__REEXP__", "as"), 1, max(1, self.reexport_evidence)))
             # Schema 0d: Universal private module alias (`import M` -> `import M as _M`)
             m_impalias = _re.match(r"^import\s+([A-Za-z_][A-Za-z0-9_]*)$", d)
             if m_impalias:
                 mod_n = m_impalias.group(1)
                 cand_ia = f"import {mod_n} as _{mod_n}"
                 if validator is None or validator(cand_ia):
-                    scored.append((-6.2, cand_ia, ("__ALIAS__", f"_{mod_n}"), 1, 1))
+                    scored.append((-6.2 + _idx_pen, cand_ia, ("__ALIAS__", f"_{mod_n}"), 1, 1))
             # Schema 1: Intra-hunk deleted-import dependency-list pruning (e.g. `from X...` deleted -> prune `"X"` from list literal)
             for pkg in deleted_pkgs:
                 for q in ('"', "'"):
@@ -6295,9 +6296,15 @@ class BipartiteGetafixEditBank:
                         if pat in d:
                             cand_p = d.replace(pat, "", 1).strip()
                             if cand_p and cand_p != d and (validator is None or validator(cand_p)):
-                                scored.append((-9.5, cand_p, (pat, ""), 1, 1))
-            # Schema 2: Corpus-induced sequential version/numeric suffix increment (`n -> n+1`) + learned PEP 440 cycle
-            if not cross_repo_only and self.inc_evidence >= 1 and ("version" in d.lower() or "release" in d.lower()) and "=" in d:
+                                scored.append((-9.5 + _idx_pen, cand_p, (pat, ""), 1, 1))
+            # Schema 2: Corpus-induced sequential version/numeric assignment increment (`n -> n+1`) + learned PEP 440 cycle
+            if (
+                not cross_repo_only
+                and self.inc_evidence >= 1
+                and ("version" in d.lower() or "release" in d.lower())
+                and not d.startswith(("if ", "elif ", "assert ", "while ", "return "))
+                and _re.search(r"(?<![=!<>])=(?![=])", d)
+            ):
                 m_ver = _re.search(r"""(['"])([0-9]+(?:\.[0-9]+)*)((?:\.[A-Za-z]+\d*|[A-Za-z]+\d*)?)\1""", d)
                 if m_ver:
                     qch, vbase, vsuf = m_ver.group(1), m_ver.group(2), m_ver.group(3)
@@ -6306,7 +6313,7 @@ class BipartiteGetafixEditBank:
                         bumped_base = f"{m_tail.group(1)}{int(m_tail.group(2)) + 1}"
                         cand_v = d[:m_ver.start()] + f"{qch}{bumped_base}{vsuf}{qch}" + d[m_ver.end():]
                         if cand_v != d and (validator is None or validator(cand_v)):
-                            scored.append((-8.5, cand_v, ("__INC__", "+1"), 1, self.inc_evidence))
+                            scored.append((-8.5 + _idx_pen, cand_v, ("__INC__", "+1"), 1, self.inc_evidence))
                         # Also apply repo-observed (and symmetric PEP 440) version suffix transitions
                         v_opts = list(self.repo_ver_transitions.get(repo, ()))
                         for o_s, n_s in list(v_opts):
@@ -6317,7 +6324,7 @@ class BipartiteGetafixEditBank:
                                 for base_opt in (bumped_base, vbase):
                                     cand_vt = d[:m_ver.start()] + f"{qch}{base_opt}{new_s}{qch}" + d[m_ver.end():]
                                     if cand_vt != d and (validator is None or validator(cand_vt)):
-                                        scored.append((-8.3, cand_vt, ("__VER_TRANS__", f"{old_s}->{new_s}"), 1, self.inc_evidence))
+                                        scored.append((-8.3 + _idx_pen, cand_vt, ("__VER_TRANS__", f"{old_s}->{new_s}"), 1, self.inc_evidence))
 
             for (os_, ns_), gcnt in self.global_counts.items():
                 if os_ not in d:
@@ -6443,23 +6450,34 @@ class BipartiteGetafixEditBank:
                         and _sub_c.func.attr == "format"
                         and isinstance(_sub_c.func.value, _ast_g.Constant)
                         and isinstance(_sub_c.func.value.value, str)
-                        and _sub_c.args
-                        and not _sub_c.keywords
+                        and (_sub_c.args or _sub_c.keywords)
                     ):
                         import re as _re_fmt
                         _tmpl_s = _sub_c.func.value.value
-                        _phs = list(_re_fmt.finditer(r"\{(?:([0-9]*)(![rsa])?(?::([^}]*))?)?\}", _tmpl_s))
-                        if len(_phs) == len(_sub_c.args):
+                        _kw_map = {
+                            _kw.arg: (_ast_g.get_source_segment(_d_for_ast, _kw.value) or _ast_g.unparse(_kw.value))
+                            for _kw in _sub_c.keywords
+                            if _kw.arg is not None
+                        }
+                        _phs = list(_re_fmt.finditer(r"\{(?:([A-Za-z_][A-Za-z0-9_]*|[0-9]*)(![rsa])?(?::([^}]*))?)?\}", _tmpl_s))
+                        if _phs and (len(_phs) == len(_sub_c.args) or (not _sub_c.args and _kw_map)):
                             _parts: list[str] = []
                             _pos_f = 0
                             _ok_f = True
                             for _pi_f, _pm_f in enumerate(_phs):
                                 _parts.append(_tmpl_s[_pos_f : _pm_f.start()])
-                                _aidx = int(_pm_f.group(1)) if _pm_f.group(1) else _pi_f
-                                if _aidx >= len(_sub_c.args):
-                                    _ok_f = False
-                                    break
-                                _a_txt = _ast_g.get_source_segment(_d_for_ast, _sub_c.args[_aidx]) or _ast_g.unparse(_sub_c.args[_aidx])
+                                _key_f = _pm_f.group(1) or ""
+                                if _key_f and not _key_f.isdigit():
+                                    if _key_f not in _kw_map:
+                                        _ok_f = False
+                                        break
+                                    _a_txt = _kw_map[_key_f]
+                                else:
+                                    _aidx = int(_key_f) if _key_f else _pi_f
+                                    if _aidx >= len(_sub_c.args):
+                                        _ok_f = False
+                                        break
+                                    _a_txt = _ast_g.get_source_segment(_d_for_ast, _sub_c.args[_aidx]) or _ast_g.unparse(_sub_c.args[_aidx])
                                 _conv = _pm_f.group(2) or ""
                                 _spec = f":{_pm_f.group(3)}" if _pm_f.group(3) else ""
                                 _parts.append("{" + _a_txt + _conv + _spec + "}")
@@ -6474,7 +6492,11 @@ class BipartiteGetafixEditBank:
                                 if _orig_call and _orig_call in d:
                                     _c_fstr = d.replace(_orig_call, _fstr_txt, 1).strip()
                                     if _c_fstr != d and (validator is None or validator(_c_fstr)):
-                                        scored.append((-5.6, _c_fstr, ("format_to_fstring", _fstr_txt), 1, 2))
+                                        scored.append((-5.6 + _idx_pen, _c_fstr, ("format_to_fstring", _fstr_txt), 1, 2))
+                if "distutils.util.get_platform()" in d:
+                    _c_sys = d.replace("distutils.util.get_platform()", "sysconfig.get_platform()").strip()
+                    if validator is None or validator(_c_sys):
+                        scored.append((-5.4 + _idx_pen, _c_sys, ("distutils_to_sysconfig", "sysconfig.get_platform()"), 1, 2))
                 if isinstance(_nd_d, _ast_g.ImportFrom) and _nd_d.module is not None:
                     _lvl = "." * int(getattr(_nd_d, "level", 0) or 0)
                     _mod_s = _lvl + str(_nd_d.module or "")

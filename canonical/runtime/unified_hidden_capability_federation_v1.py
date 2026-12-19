@@ -1734,7 +1734,7 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "entrypoint": "learn_with_acquisition",
         "summary": "Sub-millisecond Angluin L* active Mealy automata learner with automatic distinguishing suffix synthesis plus executable-question pre-state disambiguation (ask_instead_of_stare_v1 + the_pre_state_is_the_missing_part_v1).",
         "triggers": ["active_mealy_question_learner", "angluin lstar active mealy distinguishing suffix"],
-        "required_inputs": [],
+        "required_inputs": ["oracle_fn", "alphabet"],
         "declared_dependencies": [],
     },
     "DBSP_BITEMPORAL_CAPABILITY_FORGE": {
@@ -1743,7 +1743,7 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "entrypoint": "forge_function",
         "summary": "Sub-10-microsecond DBSP Abelian Z-set (+1/-1) bi-temporal incremental view maintenance + ForwardPush local PPR (zero CL-Bench stale-belief drift) + adversarial mutant-killing dormant capability forge.",
         "triggers": ["dbsp_bitemporal_capability_forge", "dbsp abelian zset bitemporal mutant forge"],
-        "required_inputs": [],
+        "required_inputs": ["forge_entry"],
         "declared_dependencies": [],
     },
     "GROUNDED_COMPUTER_INSPECTOR": {
@@ -2038,7 +2038,7 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
             "fca galois concept lattice",
             "unified_five_pillar_frontier_kernel",
         ],
-        "required_inputs": [],
+        "required_inputs": ["action_space", "probe_fn"],
         "declared_dependencies": [],
     },
     "LEAPFROG_W39_LENS_STANDING_FACT_CU": {
@@ -3096,7 +3096,7 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "entrypoint": "compress_ast_nodes",
         "summary": "N-ary integer hash-consed Term DAG and top-down branch-and-bound E-Stitch library learning compressor.",
         "triggers": ["nary estitch", "compress ast nodes", "library learning egraph"],
-        "required_inputs": [],
+        "required_inputs": ["ast_nodes"],
         "declared_dependencies": [],
     },
     "INSTANT_SWE_SKILL_STORE_V1": {
@@ -3123,7 +3123,7 @@ FEDERATED_KERNEL_DESCRIPTORS: dict[str, dict[str, Any]] = {
         "entrypoint": "solve_with_epistemic_world_model",
         "summary": "Online symbolic transition world model G=(V,E) with dynamic precondition discovery and pre-execution safety simulation.",
         "triggers": ["epistemic world model", "causal precondition discovery", "a11y http world planner"],
-        "required_inputs": [],
+        "required_inputs": ["adapter"],
         "declared_dependencies": [],
     },
     "AUTONOMOUS_VERIFIED_SELF_IMPROVEMENT_V1": {

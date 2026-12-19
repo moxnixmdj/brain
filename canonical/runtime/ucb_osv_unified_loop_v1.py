@@ -6377,15 +6377,19 @@ class UnifiedComputedBasisClosedLoop:
                         pass
                 if dom in ("hle", "knowledge", "semantic") and (
                     dom == "hle"
-                    or any(ch in raw_q for ch in ("=", "≡", "^", "!"))
-                    or any(kw in raw_q.lower() for kw in ("ph", "ka=", "ka =", "kb=", "kb =", "ode", "dy/dx", "integral", "eigen", "molar", "atm", "kelvin", "ideal gas"))
+                    or any(ch in raw_q for ch in ("=", "≡", "^", "!", "/", "*", "%"))
+                    or any(ch.isdigit() for ch in raw_q)
                 ):
                     from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
 
                     ms = ExactConstraintReasoner.solve_with_kb_formulas(raw_q, self._kb)
                     if ms.get("solved"):
                         math_sol = ms
-                    else:
+                    elif (
+                        dom == "hle"
+                        or any(ch in raw_q for ch in ("=", "≡", "^", "!"))
+                        or any(kw in raw_q.lower() for kw in ("ph", "ka=", "ka =", "kb=", "kb =", "ode", "dy/dx", "integral", "eigen", "molar", "atm", "kelvin", "ideal gas"))
+                    ):
                         try:
                             from canonical.runtime._zw_symbolic_math import solve_math_verified_or_abstain as _zw_sm_v
 
@@ -7747,18 +7751,32 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
             if admitted_5g:
-                try:
-                    self._evolib.govern_experience_card(
-                        f"session_skill:{sid}",
-                        scope=tr_scope,
-                        root_cause=root_cause,
-                        edit_schema=f"{evo_mode}:{schema}",
-                        validation_cue=f"session_compressor_v3:{evo_mode}:verified",
-                        verified_fail_to_pass=True,
-                    )
-                    cards_promoted += 1
-                except Exception:
-                    pass
+                # Rattle lesson: uncached (`--no-cache`) fresh semantic/verifier recheck before skill promotion
+                _nocache_ok = True
+                if isinstance(bef, str) and isinstance(aft, str) and bef.strip() and aft.strip() and str(tr.get("language") or "python").lower() in ("python", "py"):
+                    try:
+                        if _ast_sc.dump(_ast_sc.parse(bef)) == _ast_sc.dump(_ast_sc.parse(aft)) and not tr.get("allow_format_only"):
+                            _nocache_ok = False
+                    except Exception:
+                        _nocache_ok = False
+                if _nocache_ok and callable(tr.get("verify_fn")):
+                    try:
+                        _nocache_ok = bool(tr["verify_fn"](aft))
+                    except Exception:
+                        _nocache_ok = False
+                if _nocache_ok:
+                    try:
+                        self._evolib.govern_experience_card(
+                            f"session_skill:{sid}",
+                            scope=tr_scope,
+                            root_cause=root_cause,
+                            edit_schema=f"{evo_mode}:{schema}",
+                            validation_cue=f"session_compressor_v3:{evo_mode}:verified_nocache",
+                            verified_fail_to_pass=True,
+                        )
+                        cards_promoted += 1
+                    except Exception:
+                        pass
         dc_res = self.dream_consolidate(pairs, scope=scope) if pairs else {"pairs_distilled": 0}
         est_ratio = 1.0
         if len(nary_terms) >= 2:
