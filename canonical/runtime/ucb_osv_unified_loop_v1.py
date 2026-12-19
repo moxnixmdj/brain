@@ -2105,6 +2105,47 @@ class UnifiedComputedBasisClosedLoop:
                             _s_old, _s_new = _op_swaps[type(_nd.op)]
                             if f" {_s_old} " in _ol_bo:
                                 _add_local("".join(_blines[: ln_bo - 1] + [_ol_bo.replace(f" {_s_old} ", f" {_s_new} ", 1)] + _blines[ln_bo:]), f"ast_binop_swap:{_s_old}->{_s_new}@L{ln_bo}", 3.82)
+                    elif isinstance(_nd, _ast.Call) and isinstance(_nd.func, _ast.Name) and _nd.func.id == "range" and _nd.args:
+                        # General algebraic loop-bound symmetry: range(stop) / range(start, stop) -> ± 1
+                        ln_rg = int(getattr(_nd, "lineno", 0) or 0)
+                        _end_rg = int(getattr(_nd, "end_lineno", ln_rg) or ln_rg)
+                        if 1 <= ln_rg <= len(_blines) and _end_rg == ln_rg:
+                            _ol_rg = _blines[ln_rg - 1]
+                            for _arg_idx in (0, 1) if len(_nd.args) >= 2 else (0,):
+                                _ag = _nd.args[_arg_idx]
+                                _c0 = getattr(_ag, "col_offset", None)
+                                _c1 = getattr(_ag, "end_col_offset", None)
+                                if _c0 is not None and _c1 is not None and 0 <= _c0 < _c1 <= len(_ol_rg):
+                                    _orig_ag = _ol_rg[_c0:_c1]
+                                    for _delta_s in ("+ 1", "- 1"):
+                                        _new_ag = f"({_orig_ag}) {_delta_s}" if any(ch in _orig_ag for ch in "+-*/") and not (_orig_ag.startswith("(") and _orig_ag.endswith(")")) else f"{_orig_ag} {_delta_s}"
+                                        if _orig_ag.endswith(" + 1") and _delta_s == "- 1":
+                                            _new_ag = _orig_ag[:-4]
+                                        elif _orig_ag.endswith(" - 1") and _delta_s == "+ 1":
+                                            _new_ag = _orig_ag[:-4]
+                                        _rep_rg = _ol_rg[:_c0] + _new_ag + _ol_rg[_c1:]
+                                        _add_local("".join(_blines[: ln_rg - 1] + [_rep_rg] + _blines[ln_rg:]), f"ast_range_bound:{_delta_s.replace(' ', '')}@L{ln_rg}", 3.86)
+                    elif isinstance(_nd, _ast.Subscript) and isinstance(_nd.slice, _ast.Slice):
+                        # General slice lower/upper ± 1 boundary symmetry
+                        ln_sl = int(getattr(_nd, "lineno", 0) or 0)
+                        _end_sl = int(getattr(_nd, "end_lineno", ln_sl) or ln_sl)
+                        if 1 <= ln_sl <= len(_blines) and _end_sl == ln_sl:
+                            _ol_sl = _blines[ln_sl - 1]
+                            for _bound_nd in (_nd.slice.lower, _nd.slice.upper):
+                                if _bound_nd is None:
+                                    continue
+                                _c0 = getattr(_bound_nd, "col_offset", None)
+                                _c1 = getattr(_bound_nd, "end_col_offset", None)
+                                if _c0 is not None and _c1 is not None and 0 <= _c0 < _c1 <= len(_ol_sl):
+                                    _orig_b = _ol_sl[_c0:_c1]
+                                    for _delta_s in ("+ 1", "- 1"):
+                                        _new_b = f"{_orig_b} {_delta_s}"
+                                        if _orig_b.endswith(" + 1") and _delta_s == "- 1":
+                                            _new_b = _orig_b[:-4]
+                                        elif _orig_b.endswith(" - 1") and _delta_s == "+ 1":
+                                            _new_b = _orig_b[:-4]
+                                        _rep_sl = _ol_sl[:_c0] + _new_b + _ol_sl[_c1:]
+                                        _add_local("".join(_blines[: ln_sl - 1] + [_rep_sl] + _blines[ln_sl:]), f"ast_slice_bound:{_delta_s.replace(' ', '')}@L{ln_sl}", 3.83)
                     elif isinstance(_nd, _ast.BoolOp):
                         ln_b = int(getattr(_nd, "lineno", 0) or 0)
                         if 1 <= ln_b <= len(_blines):
@@ -3983,12 +4024,67 @@ class UnifiedComputedBasisClosedLoop:
         res = compile_witness(prompt, response) if response else compile_witness(prompt)
         return {**dict(res), "weights": 0} if isinstance(res, Mapping) else {"result": res, "weights": 0}
 
+    def _close_fallback_notes(self, domain: str, payload: Mapping[str, Any], res: Dict[str, Any]) -> Dict[str, Any]:
+        """Coax #24 unified fallback closure: resolve missing knowledge/bridges on misses without overhead on hits."""
+        notes = res.get("fallback_notes")
+        if not isinstance(res, dict) or not notes:
+            return res
+        q_hint = str(
+            payload.get("query")
+            or payload.get("prompt")
+            or payload.get("goal")
+            or payload.get("intent_text")
+            or payload.get("issue")
+            or payload.get("stderr")
+            or ""
+        ).strip()
+        if not q_hint:
+            q_hint = f"{domain} " + " ".join(str(n.get("reason") or "") for n in notes if isinstance(n, Mapping))
+        jit_rec: Dict[str, Any] = {"query": q_hint[:160], "bridges": [], "mmap_hits": []}
+        try:
+            from canonical.swe_kernel.verified_capability_bridge_index_v1 import find_phrase_matched_capabilities
+            from canonical.runtime.brain_unified_model_v1 import load_unified_model
+
+            _caps = load_unified_model().capabilities
+            _br = find_phrase_matched_capabilities(q_hint, _caps)
+            if _br:
+                jit_rec["bridges"] = [getattr(b, "id", b.get("id") if isinstance(b, Mapping) else str(b)) for b in list(_br)[:4]]
+        except Exception:
+            pass
+        try:
+            _mkb = getattr(self, "_mmap_kb", None)
+            if _mkb is not None:
+                _mh = _mkb.query(q_hint, top_k=3)
+                if _mh:
+                    jit_rec["mmap_hits"] = [str(m.get("doc_id") or m.get("id") or "") for m in _mh if isinstance(m, Mapping)]
+        except Exception:
+            pass
+        if payload.get("jit_urls") or payload.get("jit_resolve"):
+            try:
+                from canonical.runtime.jit_knowledge_v1 import resolve as _jit_resolve
+
+                jit_rec["jit_resolved"] = _jit_resolve(q_hint, urls=list(payload.get("jit_urls") or ()))
+            except Exception:
+                pass
+        return {**res, "jit_recovery": jit_rec}
+
     def run_unified_task(
         self,
         domain: str,
         payload: Mapping[str, Any],
     ) -> Dict[str, Any]:
         """Single unified front door across ARC, ARC-3, SWE, GUI/HCU, Datalog/CSP, Basis, NL, and Harvested."""
+        res = self._run_unified_task_impl(domain, payload)
+        if isinstance(res, dict) and res.get("fallback_notes") and "jit_recovery" not in res:
+            res = self._close_fallback_notes(domain, payload, res)
+        return res
+
+    def _run_unified_task_impl(
+        self,
+        domain: str,
+        payload: Mapping[str, Any],
+    ) -> Dict[str, Any]:
+        """Internal unified front-door dispatch."""
         dom = str(domain or "").strip().lower()
         if dom in ("live_admission", "route_admission"):
             from canonical.runtime.live_brain_route_admission_v1 import solve_or_learn as _live_solve_or_learn
@@ -4926,6 +5022,61 @@ class UnifiedComputedBasisClosedLoop:
                     "refusal_kind": res["refusal_spec"].get("kind") if isinstance(res.get("refusal_spec"), Mapping) else "unknown",
                     "next_action": "revise_argv_or_env_from_compiled_refusal",
                 }
+                # Multi-turn live cwd closed-loop repair: act on live stderr refusal and re-verify
+                if cwd and _pl_cli.Path(str(cwd)).is_dir() and bool(payload.get("auto_repair", True)) and argv:
+                    _max_cli_turns = max(1, min(4, int(payload.get("max_turns", 3))))
+                    _rep_turns: List[Dict[str, Any]] = []
+                    _cur_env = dict(payload.get("env_overrides") or {})
+                    _cur_argv = list(argv)
+                    for _turn_i in range(_max_cli_turns):
+                        _err_low = str(res.get("stderr") or "").lower()
+                        _pre_fix: Optional[List[str]] = None
+                        if "permission denied" in _err_low:
+                            _m_perm = _re_cli.search(r"([./A-Za-z0-9_-]+\.(?:sh|py|bin))\b", str(res.get("stderr") or "") + " " + " ".join(_cur_argv))
+                            if _m_perm:
+                                _pre_fix = ["chmod", "+x", _m_perm.group(1)]
+                        elif "no such file or directory" in _err_low:
+                            _m_nsf = _re_cli.search(r"([./A-Za-z0-9_-]+(?:/[A-Za-z0-9._-]+)+)", str(res.get("stderr") or ""))
+                            if _m_nsf:
+                                _par = str(_pl_cli.Path(_m_nsf.group(1)).parent)
+                                if _par and _par != ".":
+                                    _pre_fix = ["mkdir", "-p", _par]
+                        elif any(k in _err_low for k in ("missing", "unset", "not set", "required")):
+                            _env_k = _re_cli.findall(r"\b([A-Z][A-Z0-9_]{2,})\b", str(res.get("stderr") or ""))
+                            _added_e = False
+                            for _ek in _env_k:
+                                if _ek not in _cur_env:
+                                    _m_val = _re_cli.search(rf"\b{_re_cli.escape(_ek)}\s*=\s*([^\s,;]+)", intent_txt)
+                                    if _m_val:
+                                        _cur_env[_ek] = _m_val.group(1)
+                                        _added_e = True
+                            if not _added_e:
+                                break
+                        else:
+                            _crs = res.get("compiled_refusal_spec")
+                            if isinstance(_crs, Mapping) and isinstance(_crs.get("suggested_argv"), (list, tuple)) and _crs["suggested_argv"]:
+                                _cur_argv = [str(x) for x in _crs["suggested_argv"]]
+                            else:
+                                break
+                        if _pre_fix is not None:
+                            _fx_r = jit_closed_loop_terminal_execute(_pre_fix, cwd=cwd, env_overrides=_cur_env, max_repairs=1)
+                            _rep_turns.append({"turn": _turn_i + 1, "fix_argv": _pre_fix, "fix_rc": _fx_r.get("returncode")})
+                        _re_r = jit_closed_loop_terminal_execute(
+                            _cur_argv,
+                            intent_text=intent_txt,
+                            stdin_text=payload.get("stdin_text"),
+                            cwd=cwd,
+                            env_overrides=_cur_env or None,
+                            max_repairs=1,
+                        )
+                        _rep_turns.append({"turn": _turn_i + 1, "argv": list(_cur_argv), "returncode": _re_r.get("returncode")})
+                        res.update(_re_r)
+                        res["ok"] = bool(res.get("ok") or res.get("returncode", 1) == 0)
+                        if res.get("ok"):
+                            res["recovered_live"] = True
+                            break
+                    if _rep_turns:
+                        res["repair_turns"] = _rep_turns
             if payload.get("help_text"):
                 try:
                     from canonical.runtime.tool_census_v1 import parse_contract as _tc_parse_contract
@@ -5127,6 +5278,14 @@ class UnifiedComputedBasisClosedLoop:
             if isinstance(gui_res, dict) and _a11y_cur and isinstance(_a11y_cur, (list, tuple)) and len(_a11y_cur) >= 2 and gui_payload.get("instruction"):
                 import re as _re_gcu
                 _raw_instr = str(gui_payload["instruction"])
+                # GUI-AiF (arXiv:2601.20732): infer viewport hull for resolution-invariant [0..1] relative anchors
+                _hull_w = float(gui_payload.get("screen_w") or gui_payload.get("width") or 0)
+                _hull_h = float(gui_payload.get("screen_h") or gui_payload.get("height") or 0)
+                if _hull_w <= 0 or _hull_h <= 0:
+                    _max_x2 = max((float(_el["bbox"][2]) for _el in _a11y_cur if isinstance(_el, Mapping) and isinstance(_el.get("bbox"), (list, tuple)) and len(_el["bbox"]) == 4), default=1280.0)
+                    _max_y2 = max((float(_el["bbox"][3]) for _el in _a11y_cur if isinstance(_el, Mapping) and isinstance(_el.get("bbox"), (list, tuple)) and len(_el["bbox"]) == 4), default=800.0)
+                    _hull_w = max(1.0, _hull_w or _max_x2)
+                    _hull_h = max(1.0, _hull_h or _max_y2)
                 _clauses_g = [c.strip() for c in _re_gcu.split(r"(?:,|->|;|\bthen\b|\band\b)", _raw_instr, flags=_re_gcu.I) if c.strip()]
                 if len(_clauses_g) >= 2:
                     _seq_acts: List[Dict[str, Any]] = []
@@ -5144,7 +5303,7 @@ class UnifiedComputedBasisClosedLoop:
                             _sub_parts = _re_gcu.split(r"(?=\b(?:host|port|user|pass|name|url|path|radio|manual)\b)", _cl_s, flags=_re_gcu.I)
                         for _sp_c in [s.strip() for s in _sub_parts if s.strip()]:
                             _sp_l = _sp_c.lower()
-                            _sp_words = set(_re_gcu.findall(r"[a-z0-9]+", _sp_l)) - {"open", "navigate", "to", "set", "and", "the", "a", "an", "click", "press", "select", "enter", "type", "in", "into"}
+                            _sp_words = set(_re_gcu.findall(r"[a-z0-9]+", _sp_l)) - {"open", "navigate", "to", "set", "and", "the", "a", "an", "click", "press", "select", "enter", "type", "in", "into", "top", "bottom", "left", "right"}
                             _best_el, _best_sc, _best_i = None, 0.0, -1
                             for _ei, _el in enumerate(_a11y_cur):
                                 if not isinstance(_el, Mapping) or _ei in _used_idx:
@@ -5159,6 +5318,18 @@ class UnifiedComputedBasisClosedLoop:
                                 _sc_e = _ov + (0.5 if _ename in _sp_l else 0.0) + (0.2 if _erole in ("textbox", "input", "button", "menuitem", "tab", "radio") else 0.0)
                                 if _ov == 0 and _sp_vals_chk and _erole in ("textbox", "input", "textarea", "combobox"):
                                     _sc_e = 0.25
+                                _bb_e = _el.get("bbox")
+                                if isinstance(_bb_e, (list, tuple)) and len(_bb_e) == 4:
+                                    _xr_e = ((float(_bb_e[0]) + float(_bb_e[2])) / 2.0) / _hull_w
+                                    _yr_e = ((float(_bb_e[1]) + float(_bb_e[3])) / 2.0) / _hull_h
+                                    if "top" in _sp_l and _yr_e < 0.4:
+                                        _sc_e += 0.15
+                                    if "bottom" in _sp_l and _yr_e > 0.6:
+                                        _sc_e += 0.15
+                                    if "left" in _sp_l and _xr_e < 0.4:
+                                        _sc_e += 0.15
+                                    if "right" in _sp_l and _xr_e > 0.6:
+                                        _sc_e += 0.15
                                 if _sc_e > _best_sc:
                                     _best_sc, _best_el, _best_i = _sc_e, _el, _ei
                             if _best_el is not None and _best_i >= 0:
@@ -5169,13 +5340,32 @@ class UnifiedComputedBasisClosedLoop:
                                 else:
                                     _cx, _cy = int(_best_el.get("x") or 0), int(_best_el.get("y") or 0)
                                 _erole = str(_best_el.get("role") or _best_el.get("tag") or "").lower()
-                                _seq_acts.append({"type": "CLICK", "x": _cx, "y": _cy, "target": str(_best_el.get("name") or "")})
+                                _seq_acts.append({
+                                    "type": "CLICK",
+                                    "x": _cx,
+                                    "y": _cy,
+                                    "x_rel": round(float(_cx) / _hull_w, 4),
+                                    "y_rel": round(float(_cy) / _hull_h, 4),
+                                    "target": str(_best_el.get("name") or ""),
+                                })
                                 if _erole in ("textbox", "input", "textarea", "combobox"):
                                     _sp_vals = _re_gcu.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{2,5}\b", _sp_c)
                                     if _sp_vals:
                                         _seq_acts.append({"type": "TYPE", "text": _sp_vals[0], "target": str(_best_el.get("name") or "")})
                     if len(_seq_acts) >= 2:
-                        gui_res = {**gui_res, "actions": _seq_acts, "trajectory_steps": len(_seq_acts)}
+                        gui_res = {**gui_res, "actions": _seq_acts, "trajectory_steps": len(_seq_acts), "anchor_hull": [int(_hull_w), int(_hull_h)]}
+                        if bool(payload.get("learn_skill", True)):
+                            try:
+                                import hashlib as _hl_sk
+                                self._ensure_memory()
+                                _sk_sig = _hl_sk.sha256(_raw_instr.encode("utf-8")).hexdigest()[:12]
+                                self._kb.index_document_tree(
+                                    f"cgl_ui_skill:{_sk_sig}",
+                                    f"{_raw_instr}\nanchors={[(a.get('type'), a.get('target'), a.get('x_rel'), a.get('y_rel')) for a in _seq_acts]}",
+                                    directory_uri=f"viking://ui/skills/{_sk_sig}",
+                                )
+                            except Exception:
+                                pass
             if isinstance(gui_res, dict) and gui_res.get("actions") and "code_loop" not in gui_res:
                 _acts_cl = gui_res["actions"]
                 if _acts_cl != [{"type": "WAIT"}]:
