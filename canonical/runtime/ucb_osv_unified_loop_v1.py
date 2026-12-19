@@ -5597,13 +5597,117 @@ class UnifiedComputedBasisClosedLoop:
                                     "x_rel": round(float(_cx) / max(1.0, float(_pw)), 4),
                                     "y_rel": round(float(_cy) / max(1.0, float(_ph)), 4),
                                     "area": len(_pts),
+                                    "avg_rgb": _avg_rgb,
                                     "color": _color_tag(_avg_rgb),
                                     "role": _shape_role,
                                 })
+                    # Remove tiny interior ink subcomponents nested strictly inside a larger widget bbox
+                    _widgets = [
+                        _w for _w in _widgets
+                        if not any(
+                            _w is not _o
+                            and _o["area"] > _w["area"] * 2
+                            and _o["bbox"][0] <= _w["bbox"][0]
+                            and _w["bbox"][2] <= _o["bbox"][2]
+                            and _o["bbox"][1] <= _w["bbox"][1]
+                            and _w["bbox"][3] <= _o["bbox"][3]
+                            for _o in _widgets
+                        )
+                    ]
                     if _widgets:
+                        # Zero-weight deterministic 5x7 bitmap glyph pixel-OCR over contrasting interior ink
+                        _FONT_5X7 = {
+                            "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+                            "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
+                            "C": (0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E),
+                            "D": (0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C),
+                            "E": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F),
+                            "F": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10),
+                            "G": (0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F),
+                            "H": (0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
+                            "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
+                            "J": (0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C),
+                            "K": (0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
+                            "L": (0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
+                            "M": (0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
+                            "N": (0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11),
+                            "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+                            "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
+                            "Q": (0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
+                            "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
+                            "S": (0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E),
+                            "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
+                            "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
+                            "V": (0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
+                            "W": (0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11),
+                            "X": (0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
+                            "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
+                            "Z": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
+                            "0": (0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E),
+                            "1": (0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E),
+                            "2": (0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F),
+                            "3": (0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E),
+                            "4": (0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02),
+                            "5": (0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E),
+                            "6": (0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E),
+                            "7": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08),
+                            "8": (0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E),
+                            "9": (0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C),
+                        }
+                        def _ocr_widget(_w: Dict[str, Any]) -> str:
+                            bx0, by0, bx1, by1 = _w["bbox"]
+                            w_avg = _w["avg_rgb"]
+                            # Collect contrasting interior pixels per column
+                            ink_cols: List[bool] = []
+                            for cc in range(bx0, bx1):
+                                has_ink = any(not _col_near(_px_rgb(rr, cc), w_avg, tol=60) for rr in range(by0, by1))
+                                ink_cols.append(has_ink)
+                            spans: List[Tuple[int, int]] = []
+                            cur_s: Optional[int] = None
+                            for ci, flg in enumerate(ink_cols):
+                                if flg and cur_s is None:
+                                    cur_s = bx0 + ci
+                                elif not flg and cur_s is not None:
+                                    spans.append((cur_s, bx0 + ci))
+                                    cur_s = None
+                            if cur_s is not None:
+                                spans.append((cur_s, bx1))
+                            chars: List[str] = []
+                            for sc0, sc1 in spans:
+                                if sc1 - sc0 < 2:
+                                    continue
+                                r_hits = [rr for rr in range(by0, by1) if any(not _col_near(_px_rgb(rr, cc), w_avg, tol=60) for cc in range(sc0, sc1))]
+                                if not r_hits:
+                                    continue
+                                sr0, sr1 = min(r_hits), max(r_hits) + 1
+                                if sr1 - sr0 < 4:
+                                    continue
+                                # Resample [sr0..sr1, sc0..sc1] to 5x7 rows
+                                pat: List[int] = []
+                                for gr in range(7):
+                                    rr = sr0 + min(sr1 - sr0 - 1, (gr * (sr1 - sr0)) // 7)
+                                    rmask = 0
+                                    for gc in range(5):
+                                        cc = sc0 + min(sc1 - sc0 - 1, (gc * (sc1 - sc0)) // 5)
+                                        if not _col_near(_px_rgb(rr, cc), w_avg, tol=60):
+                                            rmask |= (1 << (4 - gc))
+                                    pat.append(rmask)
+                                best_ch, best_d = "", 99
+                                for ch, fpat in _FONT_5X7.items():
+                                    dist = sum((pat[ri] ^ fpat[ri]).bit_count() for ri in range(7))
+                                    if dist < best_d:
+                                        best_d, best_ch = dist, ch
+                                if best_d <= 5:
+                                    chars.append(best_ch)
+                            return "".join(chars)
+                        for _w in _widgets:
+                            _w["ocr_text"] = _ocr_widget(_w)
                         _ilow = str(gui_payload.get("instruction") or "").lower()
                         def _score_px_widget(_w: Dict[str, Any]) -> float:
                             _sc_w = 0.0
+                            _ot = str(_w.get("ocr_text") or "").lower()
+                            if _ot and len(_ot) >= 2 and _ot in _ilow:
+                                _sc_w += 6.0
                             if _w["color"] in _ilow:
                                 _sc_w += 3.0
                             if _w["role"] in _ilow or ("textbox" in _ilow and _w["role"] == "input"):
@@ -5622,8 +5726,15 @@ class UnifiedComputedBasisClosedLoop:
                                 _sc_w -= _w["area"] / float(max(1, _ph * _pw)) * 4.0
                             return _sc_w
                         _best_w = max(_widgets, key=_score_px_widget)
-                        _px_act = {"type": "CLICK", "x": _best_w["x"], "y": _best_w["y"], "x_rel": _best_w["x_rel"], "y_rel": _best_w["y_rel"], "target": f"pixel_{_best_w['color']}_{_best_w['role']}"}
-                        gui_res = {**(gui_res if isinstance(gui_res, dict) else {}), "actions": [_px_act], "pixel_widgets_detected": len(_widgets), "pixel_grounded": True}
+                        _px_act = {
+                            "type": "CLICK",
+                            "x": _best_w["x"],
+                            "y": _best_w["y"],
+                            "x_rel": _best_w["x_rel"],
+                            "y_rel": _best_w["y_rel"],
+                            "target": f"pixel_{_best_w['color']}_{_best_w['role']}" + (f":{_best_w['ocr_text']}" if _best_w.get("ocr_text") else ""),
+                        }
+                        gui_res = {**(gui_res if isinstance(gui_res, dict) else {}), "actions": [_px_act], "pixel_widgets_detected": len(_widgets), "pixel_grounded": True, "pixel_ocr_labels": [_w.get("ocr_text") for _w in _widgets if _w.get("ocr_text")]}
                 except Exception:
                     pass
             if isinstance(gui_res, dict) and gui_res.get("actions") and "code_loop" not in gui_res:
@@ -7922,8 +8033,10 @@ class UnifiedComputedBasisClosedLoop:
         bkt.append(cell)
         doc_txt = f"# Scene {scene}\n{cell['episode']}\nFacts: {'; '.join(cell['facts'])}\nForesight: {'; '.join(str(p) for p in foresight)}"
         self._kb.index_document_tree(f"memcell:{scene}:{len(bkt)}", doc_txt, directory_uri=f"viking://memscenes/{scene}")
+        scene_meta = self._kb.consolidate_memscene(cell["episode"], facts=cell["facts"], scope=str(scene or "default"))
         return {
             "scene": str(scene or "default"),
+            "scene_id": scene_meta.get("scene_id"),
             "scene_cells": len(bkt),
             "total_scenes": len(scenes),
             "weights": 0,

@@ -1180,6 +1180,9 @@ class DatalogProvenanceKB:
         self._chunk_entities: Dict[Tuple[str, int], set[str]] = {}
         self._entity_chunks: Dict[str, set[Tuple[str, int]]] = {}
         self._chunks: Dict[Tuple[str, int], Tuple[str, str]] = {}
+        # DeepSeek Engram O(1) 4-head deterministic N-gram hash conditional memory + EverMemOS MemScenes
+        self.engram_tables: Tuple[Dict[int, set[str]], Dict[int, set[str]], Dict[int, set[str]], Dict[int, set[str]]] = ({}, {}, {}, {})
+        self.memscenes: Dict[str, Dict[str, Any]] = {}
 
     _FUNCTIONAL_ATTRS = frozenset({
         "version", "price", "port", "status", "count", "value", "owner", "role", "state", "team", "in_team",
@@ -1307,7 +1310,73 @@ class DatalogProvenanceKB:
             self._chunk_entities[ck] = ents
             for e in ents:
                 self._entity_chunks.setdefault(e, set()).add(ck)
+            self._index_engram_text(str(doc_id), f"{sp} {body}")
         return len(sections)
+
+    @staticmethod
+    def _engram_hashes(tokens: Sequence[str]) -> List[Tuple[int, int]]:
+        """DeepSeek Engram (arXiv:2601.07372) deterministic 4-head bigram/trigram hashes for O(1) lookup."""
+        out: List[Tuple[int, int]] = []
+        n = len(tokens)
+        primes = (1315423911, 2654435761, 2246822519, 3266489917)
+        for i in range(n):
+            for span in (2, 3):
+                if i + span <= n:
+                    gram = " ".join(tokens[i : i + span])
+                    base = hash(gram)
+                    for h_idx, pm in enumerate(primes):
+                        out.append((h_idx, (base ^ (pm * (h_idx + 1))) & 0xFFFFFFFF))
+        return out
+
+    def _index_engram_text(self, doc_id: str, text: str) -> None:
+        toks = [t for t in re.findall(r"[a-z0-9_]+", text.lower()) if len(t) >= 2]
+        if len(toks) < 2:
+            return
+        for h_idx, h_val in self._engram_hashes(toks[:240]):
+            self.engram_tables[h_idx].setdefault(h_val, set()).add(doc_id)
+
+    def retrieve_engram_o1(self, query: str, *, top_k: int = 4, scope_prefix: Optional[str] = None) -> List[Tuple[str, float]]:
+        """O(1) multi-head N-gram hash lookup across arbitrarily many documents (zero weights)."""
+        toks = [t for t in re.findall(r"[a-z0-9_]+", query.lower()) if len(t) >= 2]
+        if len(toks) < 2:
+            return []
+        scope = str(scope_prefix or "")
+        doc_votes: Dict[str, int] = {}
+        for h_idx, h_val in self._engram_hashes(toks):
+            for doc_id in self.engram_tables[h_idx].get(h_val, ()):
+                if scope:
+                    uri = self.doc_uris.get(doc_id, f"viking://resources/{doc_id}")
+                    if not (uri.startswith(scope) or doc_id.startswith(scope)):
+                        continue
+                doc_votes[doc_id] = doc_votes.get(doc_id, 0) + 1
+        ranked = sorted(doc_votes.items(), key=lambda kv: (-kv[1], kv[0]))[:top_k]
+        denom = float(max(1, len(toks) * 4))
+        return [(d, round(v / denom, 4)) for d, v in ranked]
+
+    def consolidate_memscene(self, cell_text: str, *, facts: Sequence[str] = (), scope: str = "general") -> Dict[str, Any]:
+        """EverMemOS (arXiv:2601.02163) incremental MemCell -> MemScene semantic consolidation."""
+        toks = {t for t in re.findall(r"[a-z0-9_]{3,}", cell_text.lower()) if t not in {"the", "and", "for", "with", "that", "this", "from", "into"}}
+        best_sid, best_ov = None, 0
+        for sid, sc in self.memscenes.items():
+            if sc.get("scope") != scope:
+                continue
+            ov = len(toks & sc.get("tokens", set()))
+            if ov >= 2 and ov > best_ov:
+                best_sid, best_ov = sid, ov
+        if best_sid is None:
+            best_sid = f"{scope}_{len(self.memscenes)}"
+            self.memscenes[best_sid] = {"scope": scope, "tokens": set(toks), "cells": [], "facts": []}
+        scene = self.memscenes[best_sid]
+        scene["tokens"].update(toks)
+        scene["cells"].append(str(cell_text))
+        for f in facts:
+            if str(f) not in scene["facts"]:
+                scene["facts"].append(str(f))
+        scene_doc = f"# MemScene {best_sid}\n" + "\n".join(scene["cells"][-16:])
+        if scene["facts"]:
+            scene_doc += "\n## Consolidated Facts\n" + "\n".join(scene["facts"][-16:])
+        self.index_document_tree(f"memscene:{best_sid}", scene_doc, directory_uri=f"viking://scenes/{scope}/{best_sid}")
+        return {"scene_id": best_sid, "cell_count": len(scene["cells"]), "merged": best_ov >= 2, "weights": 0}
 
     def retrieve_minirag(self, query: str, *, top_k: int = 4) -> List[Dict[str, Any]]:
         """MiniRAG-style 2-hop heterogeneous entity-chunk graph retrieval (zero embeddings)."""
@@ -1400,6 +1469,7 @@ class DatalogProvenanceKB:
         cached_trace = self._retrieval_traces.get(trace_key)
         if cached_trace is not None:
             return [dict(row, trace_reused=True) for row in cached_trace[:top_k]]
+        engram_boost = dict(self.retrieve_engram_o1(query, top_k=max(6, top_k * 2), scope_prefix=scope_prefix))
         doc_scores: List[Tuple[float, str]] = []
         for doc_id in self.pages:
             if scope:
@@ -1408,7 +1478,7 @@ class DatalogProvenanceKB:
                     continue
             l0_toks = set(re.findall(r"[A-Za-z0-9_]+", self.viking_l0.get(doc_id, "").lower()))
             l1_toks = set(re.findall(r"[A-Za-z0-9_]+", self.viking_l1.get(doc_id, "").lower()))
-            sc = 2.0 * len(q_toks & l0_toks) + 1.2 * len(q_toks & l1_toks)
+            sc = 2.0 * len(q_toks & l0_toks) + 1.2 * len(q_toks & l1_toks) + 1.5 * engram_boost.get(doc_id, 0.0)
             if sc > 0:
                 doc_scores.append((sc / len(q_toks), doc_id))
         doc_scores.sort(key=lambda x: -x[0])

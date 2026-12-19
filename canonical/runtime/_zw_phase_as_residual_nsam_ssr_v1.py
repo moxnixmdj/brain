@@ -6507,17 +6507,17 @@ class BipartiteGetafixEditBank:
                     _c_un = _re_un.sub(r"(?:(?:_?t|typing)\.)?Union\[([^,\[\]]+),\s*([^,\[\]]+)\]", r"\1 | \2", d)
                     if _c_un != d and (validator is None or validator(_c_un)):
                         scored.append((-4.6, _c_un, ("pep604_union", _c_un), 1, 2))
-                if ".format(" in d:
-                    import re as _re_fmt
-                    _m_fm = _re_fmt.search(r'"([^"{}]*)\{([^}]*)\}([^"{}]*)"\.format\(([^()]+)\)', d)
-                    if _m_fm and "," not in _m_fm.group(4):
-                        _fmt_spec = _m_fm.group(2)
-                        _f_arg = _m_fm.group(4).strip()
-                        if _f_arg.startswith("str(") and _f_arg.endswith(")"):
-                            _f_arg = _f_arg[4:-1].strip()
-                        _c_fm = d[: _m_fm.start()] + f'f"{_m_fm.group(1)}{{{_f_arg}{_fmt_spec}}}{_m_fm.group(3)}"' + d[_m_fm.end() :]
-                        if _c_fm != d and (validator is None or validator(_c_fm)):
-                            scored.append((-4.7, _c_fm, ("format_to_fstring", _c_fm), 1, 2))
+                for _g_old in ("Tuple", "List", "Dict", "Set", "FrozenSet", "Type"):
+                    if f"{_g_old}[" in d:
+                        import re as _re_g5
+                        _c_g5 = _re_g5.sub(rf"(?:(?:_?t|typing)\.)?{_g_old}\[", f"{_g_old.lower()}[", d)
+                        if _c_g5 != d and (validator is None or validator(_c_g5)):
+                            scored.append((-4.5, _c_g5, ("pep585_generic", _g_old), 1, 2))
+                if "isinstance(" in d:
+                    import re as _re_isi
+                    _c_isi = _re_isi.sub(r"isinstance\(([^,]+),\s*\(([^()]+,\s*[^()]+)\)\)", lambda m: f"isinstance({m.group(1)}, {' | '.join(x.strip() for x in m.group(2).split(','))})", d)
+                    if _c_isi != d and (validator is None or validator(_c_isi)):
+                        scored.append((-4.4, _c_isi, ("pep604_isinstance", _c_isi), 1, 2))
                 if "from six.moves.urllib import " in d:
                     _c_six = d.replace("from six.moves.urllib import ", "from urllib import ")
                     if validator is None or validator(_c_six):
