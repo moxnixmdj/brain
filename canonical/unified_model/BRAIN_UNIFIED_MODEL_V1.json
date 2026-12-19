@@ -31854,7 +31854,7 @@
   "bound_capabilities": 153,
   "capabilities": 444,
   "engines": 338,
-  "extended_source_index_modules": 413,
+  "extended_source_index_modules": 414,
   "federated_kernel_engines": 312,
   "harvested_admitted": 0,
   "harvested_capabilities": 614,
@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "2f42a4f9c61fff92105c204ec98af59e4e9efc489f63012c13557dbc2c1e62d1"
+  "value": "f02cdceb366633ac66580dee7d1ef76fda98404688e135f017e6ab0e4ee670a3"
  },
  "engines": [
   {
@@ -59999,6 +59999,38 @@
     "merge": 1,
     "recursive": 1,
     "serialize": 1
+   },
+   "tree": "canonical/capabilities"
+  },
+  {
+   "capability": false,
+   "classification": "ENTRY_POINT",
+   "executable_entry_point": true,
+   "id": "ext_source:canonical/capabilities/internalized/software_engineering/mini_swe_superpowers_v1/build_overlay.py",
+   "imported_by_count": 0,
+   "kind": "EXTENDED_SOURCE_ADDRESSABLE_MODULE",
+   "path": "canonical/capabilities/internalized/software_engineering/mini_swe_superpowers_v1/build_overlay.py",
+   "sha256": "cd5509f7f2cda9b202d5fa305baae3c5a50174bf9c94da1ced2d1c07e2d44fcc",
+   "summary": "",
+   "symbol_count": 5,
+   "symbols": [
+    "blob_sha",
+    "build",
+    "checked",
+    "indent_block",
+    "main"
+   ],
+   "terms": {
+    "blob": 1,
+    "block": 1,
+    "build": 2,
+    "canonical": 1,
+    "capabilities": 1,
+    "checked": 1,
+    "indent": 1,
+    "main": 1,
+    "overlay": 1,
+    "sha": 1
    },
    "tree": "canonical/capabilities"
   },
