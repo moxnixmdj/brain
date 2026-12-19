@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "56337e5238428e7dd2633ff90a53308c8e4d828e1256ac829155f62d9b946f4f"
+  "value": "1b3c372f899a904c4abae7df262c85f4e1bf0d2bc19d157956c0f6bb664cb70d"
  },
  "engines": [
   {
@@ -90805,7 +90805,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "f1722cd2e12a3003517dc417bfe059ba20b4bae933487a645383142b6793c039",
+   "sha256": "b011f27f2e17c85515e9b4c102faf4644bf1059ef08cd4efe875ad08ea572156",
    "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
    "triggers": [
     "phase",
@@ -161235,7 +161235,7 @@
   "included_source_count": 2510,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "91393fab2eb9a0db6e727b4b2af468757fb0fa936ccff6aa32466146af1f310d"
+  "source_tree_digest": "9af7a8e9883ddaa783d4a3be5ce657dbacff3f9e9452f4b6402b19f0c6d41d60"
  },
  "research_index": [
   {
@@ -435951,7 +435951,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
-   "sha256": "f1722cd2e12a3003517dc417bfe059ba20b4bae933487a645383142b6793c039",
+   "sha256": "b011f27f2e17c85515e9b4c102faf4644bf1059ef08cd4efe875ad08ea572156",
    "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
    "symbol_count": 29,
    "symbols": [

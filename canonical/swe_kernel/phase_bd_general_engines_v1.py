@@ -665,6 +665,26 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
                     _add_fact(ent, f"grp:{_new_grp}", True, t_year=effective_year)
                     _add_fact(ent, f"vp:work in {_new_grp}", True, t_year=effective_year)
                 continue
+        if len(toks) >= 3 and lows[1] in ("became", "becomes", "become"):
+            # State transition `<Ent> became [a/an/the] <Role> [<PREP> <Group>]`: retract prior role/group at effective_year
+            _retract_role_or_group(ent, "is:", t_year=effective_year)
+            _retract_role_or_group(ent, "grp:", t_year=effective_year)
+            np_b = _lemma_noun_phrase(toks[2:])
+            if np_b:
+                _add_fact(ent, f"is:{np_b}", True, t_year=effective_year)
+                _add_fact(ent, f"grp:{np_b}", True, t_year=effective_year)
+            for _pi_b in range(3, len(lows) - 1):
+                if lows[_pi_b] in _PREP_LOC:
+                    _role_b = _lemma_noun_phrase(toks[2:_pi_b])
+                    _grp_b = _lemma_noun_phrase(toks[_pi_b + 1 :])
+                    if _role_b:
+                        _add_fact(ent, f"is:{_role_b}", True, t_year=effective_year)
+                    if _grp_b:
+                        _add_fact(ent, f"grp:{_grp_b}", True, t_year=effective_year)
+                    if _role_b and _grp_b:
+                        _add_fact(ent, f"vp:{_role_b} {_grp_b}", True, t_year=effective_year)
+                    break
+            continue
         if len(toks) >= 4 and lows[1] in ("is", "are", "was", "were"):
             if lows[2] == "not":
                 if lows[3] in _PREP_LOC and len(toks) >= 5:
