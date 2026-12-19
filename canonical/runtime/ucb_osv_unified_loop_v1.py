@@ -2543,9 +2543,18 @@ class UnifiedComputedBasisClosedLoop:
             try:
                 from canonical.swe_kernel.verified_skill_crystallizer_v1 import iter_crystallized_code_rule_candidates
 
-                for cr_rule in list(crystallized_rules)[-12:]:
+                ranked_cr = sorted(
+                    list(crystallized_rules),
+                    key=lambda cr: self._token_worth(f"crystallized_rule:{cr.get('error_class', 'GENERIC')}"),
+                    reverse=True,
+                )[:12]
+                for cr_rule in ranked_cr:
+                    _cr_tag = f"crystallized_rule:{cr_rule.get('error_class', 'GENERIC')}"
+                    _tw_sc = self._token_worth(_cr_tag)
+                    if _tw_sc < 0.05:
+                        continue
                     for cr_src in iter_crystallized_code_rule_candidates(source, cr_rule)[:4]:
-                        _push(cr_src, f"crystallized_rule:{cr_rule.get('error_class', 'GENERIC')}", 3.76)
+                        _push(cr_src, _cr_tag, 3.60 + 0.30 * min(1.0, _tw_sc))
             except Exception:
                 pass
         if expected_values and env_snapshots:
@@ -3357,6 +3366,8 @@ class UnifiedComputedBasisClosedLoop:
                     if cr_new:
                         self._crystallized_code_rules = getattr(self, "_crystallized_code_rules", [])
                         self._crystallized_code_rules.append(cr_new)
+                        self._record_token_worth(f"crystallized_rule:{desc.split(':', 1)[0]}", True)
+                    self._record_token_worth(desc, True)
                     if issue_text:
                         from canonical.runtime.procedure_memory_v1 import learn as _pm_learn
 
@@ -3439,7 +3450,8 @@ class UnifiedComputedBasisClosedLoop:
                     "weights": 0,
                 }
             else:
-                if desc.startswith(("skill:", "prior_skill:", "crystallized:", "sri_learned_rule")):
+                if desc.startswith(("skill:", "prior_skill:", "crystallized", "sri_learned_rule")):
+                    self._record_token_worth(desc, False)
                     _st_r = _ratchet_stats.setdefault(desc, [0, 0])
                     _st_r[1] += 1
                     if _st_r[1] >= 4 and (_st_r[0] / _st_r[1]) < 0.25:
@@ -3544,6 +3556,49 @@ class UnifiedComputedBasisClosedLoop:
                         ordered_repo_items.sort(key=lambda kv: wl_pos.get(str(kv[0]), len(ordered_repo_items)) + rank_pos.get(str(kv[0]), len(ordered_repo_items)))
                     except Exception:
                         pass
+
+            # GraphRAG PCST-style 2-hop AST import/symbol culprit subgraph ranker (even without issue_text)
+            if len(ordered_repo_items) > 1:
+                try:
+                    _seed_blobs = "\n".join([source, traceback_text, issue_text, *(str(tc) for tc in test_cases)])
+                    _seed_mods = set(_re.findall(r"(?:from|import)\s+([A-Za-z0-9_.]+)", _seed_blobs))
+                    _seed_syms = set(_re.findall(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\b", _seed_blobs))
+                    _mod_by_stem = {
+                        str(rf)[:-3].replace("/", "."): str(rf)
+                        for rf, _ in ordered_repo_items
+                        if str(rf).endswith(".py")
+                    }
+                    _prizes: Dict[str, float] = {}
+                    _adj: Dict[str, List[str]] = {}
+                    for rf, rsrc in ordered_repo_items:
+                        rfs = str(rf)
+                        r_txt = str(rsrc)
+                        stem = rfs[:-3].replace("/", ".") if rfs.endswith(".py") else rfs
+                        pz = 0.0
+                        if any(stem == sm or stem.endswith("." + sm.split(".")[0]) or sm.split(".")[0] == stem.split(".")[0] for sm in _seed_mods):
+                            pz += 4.0
+                        if rfs in traceback_text or stem.split(".")[-1] in _seed_syms:
+                            pz += 2.5
+                        _defs = set(_re.findall(r"def\s+([A-Za-z_][A-Za-z0-9_]*)", r_txt))
+                        pz += 0.6 * len(_defs & _seed_syms)
+                        _prizes[rfs] = pz
+                        _imps = set(_re.findall(r"(?:from|import)\s+([A-Za-z0-9_.]+)", r_txt))
+                        _adj[rfs] = [_mod_by_stem[im] for im in _imps if im in _mod_by_stem and _mod_by_stem[im] != rfs]
+                    # Propagate 2nd-hop Steiner bridge bonus along import edges
+                    _pcst_scores = dict(_prizes)
+                    for rfs, pz in _prizes.items():
+                        if pz > 0.5:
+                            for nb in _adj.get(rfs, ()):
+                                _pcst_scores[nb] = _pcst_scores.get(nb, 0.0) + 0.5 * pz
+                    ordered_repo_items.sort(key=lambda kv: _pcst_scores.get(str(kv[0]), 0.0), reverse=True)
+                    _pos_pcst = [kv for kv in ordered_repo_items if _pcst_scores.get(str(kv[0]), 0.0) > 0.0]
+                    if _pos_pcst:
+                        _zero_pcst = [kv for kv in ordered_repo_items if _pcst_scores.get(str(kv[0]), 0.0) <= 0.0]
+                        ordered_repo_items = _pos_pcst[:10] + _zero_pcst[:2]
+                    else:
+                        ordered_repo_items = ordered_repo_items[:12]
+                except Exception:
+                    pass
 
             # Cross-file Joint Beam Zipper: pair top `source` candidates x top `repo_files` module candidates
             # (handles simultaneous multi-file bugs even when neither single-file edit improves partial score alone)
@@ -4023,6 +4078,30 @@ class UnifiedComputedBasisClosedLoop:
 
         res = compile_witness(prompt, response) if response else compile_witness(prompt)
         return {**dict(res), "weights": 0} if isinstance(res, Mapping) else {"result": res, "weights": 0}
+
+    def _record_token_worth(self, key: str, passed: bool) -> float:
+        """TokenWorth (arXiv:2610.26453) bounded sparse-feedback memory worth gating (capacity 64)."""
+        tw = getattr(self, "_token_worth_table", None)
+        if tw is None:
+            tw = {}
+            self._token_worth_table = tw
+        p_n, f_n = tw.get(key, [0, 0])
+        if passed:
+            p_n += 1
+        else:
+            f_n += 1
+        tw[key] = [p_n, f_n]
+        if len(tw) > 64:
+            worst_k = min(tw.keys(), key=lambda k: (tw[k][0] + 0.5) / (tw[k][0] + tw[k][1] + 1.0) - 0.1 * tw[k][1])
+            tw.pop(worst_k, None)
+        return (p_n + 0.5) / (p_n + f_n + 1.0) - 0.1 * f_n
+
+    def _token_worth(self, key: str) -> float:
+        tw = getattr(self, "_token_worth_table", None)
+        if not tw or key not in tw:
+            return 0.5
+        p_n, f_n = tw[key]
+        return (p_n + 0.5) / (p_n + f_n + 1.0) - 0.1 * f_n
 
     def _close_fallback_notes(self, domain: str, payload: Mapping[str, Any], res: Dict[str, Any]) -> Dict[str, Any]:
         """Coax #24 unified fallback closure: resolve missing knowledge/bridges on misses without overhead on hits."""
@@ -5031,11 +5110,15 @@ class UnifiedComputedBasisClosedLoop:
                     for _turn_i in range(_max_cli_turns):
                         _err_low = str(res.get("stderr") or "").lower()
                         _pre_fix: Optional[List[str]] = None
-                        if "permission denied" in _err_low:
+                        _rk_now = str((res.get("refusal_spec") or {}).get("kind") or "")
+                        _cli_fixes = getattr(self, "_cli_learned_fixes", None)
+                        if _rk_now and _cli_fixes and _rk_now in _cli_fixes and self._token_worth(f"cli_fix:{_rk_now}") > 0.2:
+                            _pre_fix = list(_cli_fixes[_rk_now])
+                        elif "permission denied" in _err_low:
                             _m_perm = _re_cli.search(r"([./A-Za-z0-9_-]+\.(?:sh|py|bin))\b", str(res.get("stderr") or "") + " " + " ".join(_cur_argv))
                             if _m_perm:
                                 _pre_fix = ["chmod", "+x", _m_perm.group(1)]
-                        elif "no such file or directory" in _err_low:
+                        elif "no such file or directory" in _err_low or "directory nonexistent" in _err_low:
                             _m_nsf = _re_cli.search(r"([./A-Za-z0-9_-]+(?:/[A-Za-z0-9._-]+)+)", str(res.get("stderr") or ""))
                             if _m_nsf:
                                 _par = str(_pl_cli.Path(_m_nsf.group(1)).parent)
@@ -5074,6 +5157,17 @@ class UnifiedComputedBasisClosedLoop:
                         res["ok"] = bool(res.get("ok") or res.get("returncode", 1) == 0)
                         if res.get("ok"):
                             res["recovered_live"] = True
+                            try:
+                                _rk_cli = str((res.get("refusal_spec") or {}).get("kind") or "generic_refusal")
+                                self._record_token_worth(f"cli_fix:{_rk_cli}", True)
+                                _cli_fixes = getattr(self, "_cli_learned_fixes", None)
+                                if _cli_fixes is None:
+                                    _cli_fixes = {}
+                                    self._cli_learned_fixes = _cli_fixes
+                                if _pre_fix is not None:
+                                    _cli_fixes[_rk_cli] = list(_pre_fix)
+                            except Exception:
+                                pass
                             break
                     if _rep_turns:
                         res["repair_turns"] = _rep_turns

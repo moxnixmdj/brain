@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "1b3c372f899a904c4abae7df262c85f4e1bf0d2bc19d157956c0f6bb664cb70d"
+  "value": "520ac684c1b32618eb88a93210993c09a66b184fdffae913c4b2107d1de7de13"
  },
  "engines": [
   {
@@ -32633,7 +32633,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "solve_arc_task_c99",
     "source_path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
-    "source_sha256": "a5b8aa7a629f2451ca126ddad33f20165b9af2fed3f19a26b6c22cc28aa2cce7"
+    "source_sha256": "d7737234f699b371e40483211fc5b14013e40a0d75bee7e8b3dc6ca00cf4648c"
    },
    "summary": "Compiled C99 co-evolved multigraph + Bongard object physics + 6-island ARC solver.",
    "triggers": [
@@ -42318,7 +42318,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "52d2b440d9314d1c79034d05d3e9d6102693d52da1e589b04c6041f4df1c6a5e"
+    "source_sha256": "8d75b0daa6366b20b503577bea351808cb71075bf0180505b1fff9e9041ddfa2"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -161235,7 +161235,7 @@
   "included_source_count": 2510,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "9af7a8e9883ddaa783d4a3be5ce657dbacff3f9e9452f4b6402b19f0c6d41d60"
+  "source_tree_digest": "642f780f783a010591d0d2457b0cb8d21996e0372c0f2e5a4eea2f85f1e928c4"
  },
  "research_index": [
   {
@@ -422557,7 +422557,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "52d2b440d9314d1c79034d05d3e9d6102693d52da1e589b04c6041f4df1c6a5e",
+   "sha256": "8d75b0daa6366b20b503577bea351808cb71075bf0180505b1fff9e9041ddfa2",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [
@@ -428732,7 +428732,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/arc_fairly_symbolic_v1.py",
-   "sha256": "a5b8aa7a629f2451ca126ddad33f20165b9af2fed3f19a26b6c22cc28aa2cce7",
+   "sha256": "d7737234f699b371e40483211fc5b14013e40a0d75bee7e8b3dc6ca00cf4648c",
    "summary": "Pure C99 `FairlySymbolic`-style Co-Evolved Multigraph ARC Solver Wrapper (0 weights, 0 `-lm`).",
    "symbol_count": 9,
    "symbols": [

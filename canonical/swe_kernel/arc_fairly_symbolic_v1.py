@@ -812,6 +812,121 @@ def induce_hypergraph_relational_rules(train_pairs: Sequence[tuple]) -> Optional
                 if all(_count_to_bar(x) == y for x, y in train_pairs):
                     return _count_to_bar
 
+    # Example-parameterized object-relational combinators (induced directly from train_pairs, zero hardcoded tasks):
+    # 1) Object property -> color map inferred from (x_i, y_i)
+    if all(len(x) == len(y) and len(x[0]) == len(y[0]) for x, y in train_pairs):
+        for prop_name in ("is_square", "rank_area", "has_hole"):
+            prop_to_col: Dict[Any, int] = {}
+            consistent = True
+            for x, y in train_pairs:
+                bx = _bg_c(x)
+                comps_x = _comps(x, bx)
+                if not comps_x:
+                    continue
+                areas_sorted = sorted(range(len(comps_x)), key=lambda i: len(comps_x[i]))
+                rank_of = {idx: rk for rk, idx in enumerate(areas_sorted)}
+                for ci, cp in enumerate(comps_x):
+                    r0, r1 = min(r for r, _ in cp), max(r for r, _ in cp)
+                    c0, c1 = min(c for _, c in cp), max(c for _, c in cp)
+                    bh, bw = r1 - r0 + 1, c1 - c0 + 1
+                    if prop_name == "is_square":
+                        pv: Any = (bh == bw and len(cp) == bh * bw)
+                    elif prop_name == "rank_area":
+                        pv = 0 if rank_of[ci] == 0 else (-1 if rank_of[ci] == len(comps_x) - 1 else 1)
+                    else:
+                        pv = len(cp) < bh * bw
+                    y_cols = {y[r][c] for r, c in cp}
+                    if len(y_cols) != 1:
+                        consistent = False
+                        break
+                    yc = next(iter(y_cols))
+                    if pv in prop_to_col and prop_to_col[pv] != yc:
+                        consistent = False
+                        break
+                    prop_to_col[pv] = yc
+                if not consistent:
+                    break
+            if consistent and len(prop_to_col) >= 1:
+                def _apply_prop_recolor(g, _pn: str = prop_name, _mp: Dict[Any, int] = dict(prop_to_col)):
+                    bx = _bg_c(g)
+                    comps_g = _comps(g, bx)
+                    if not comps_g:
+                        return g
+                    areas_sorted = sorted(range(len(comps_g)), key=lambda i: len(comps_g[i]))
+                    rank_of = {idx: rk for rk, idx in enumerate(areas_sorted)}
+                    out = [list(row) for row in g]
+                    for ci, cp in enumerate(comps_g):
+                        r0, r1 = min(r for r, _ in cp), max(r for r, _ in cp)
+                        c0, c1 = min(c for _, c in cp), max(c for _, c in cp)
+                        bh, bw = r1 - r0 + 1, c1 - c0 + 1
+                        if _pn == "is_square":
+                            pv: Any = (bh == bw and len(cp) == bh * bw)
+                        elif _pn == "rank_area":
+                            pv = 0 if rank_of[ci] == 0 else (-1 if rank_of[ci] == len(comps_g) - 1 else 1)
+                        else:
+                            pv = len(cp) < bh * bw
+                        if pv in _mp:
+                            nc = _mp[pv]
+                            for r, c in cp:
+                                out[r][c] = nc
+                    return tuple(tuple(row) for row in out)
+
+                if all(_apply_prop_recolor(x) == y for x, y in train_pairs):
+                    return _apply_prop_recolor
+
+        # 2) Same-color aligned object connector (horizontal/vertical bridge between matching components)
+        for bridge_mode in ("same", *(f"const:{c}" for c in new_colors[:4])):
+            def _connect_aligned(g, _bm: str = bridge_mode):
+                bx = _bg_c(g)
+                h, w = len(g), len(g[0])
+                comps_g = _comps(g, bx)
+                out = [list(row) for row in g]
+                for i in range(len(comps_g)):
+                    ci_col = g[comps_g[i][0][0]][comps_g[i][0][1]]
+                    rows_i = {r for r, _ in comps_g[i]}
+                    cols_i = {c for _, c in comps_g[i]}
+                    for j in range(i + 1, len(comps_g)):
+                        cj_col = g[comps_g[j][0][0]][comps_g[j][0][1]]
+                        if ci_col != cj_col:
+                            continue
+                        fill_c = ci_col if _bm == "same" else int(_bm.split(":")[1])
+                        rows_j = {r for r, _ in comps_g[j]}
+                        cols_j = {c for _, c in comps_g[j]}
+                        for r in rows_i & rows_j:
+                            cs = [c for rr, c in comps_g[i] if rr == r] + [c for rr, c in comps_g[j] if rr == r]
+                            for cc in range(min(cs), max(cs) + 1):
+                                if out[r][cc] == bx:
+                                    out[r][cc] = fill_c
+                        for c in cols_i & cols_j:
+                            rs = [r for r, cc in comps_g[i] if cc == c] + [r for r, cc in comps_g[j] if cc == c]
+                            for rr in range(min(rs), max(rs) + 1):
+                                if out[rr][c] == bx:
+                                    out[rr][c] = fill_c
+                return tuple(tuple(row) for row in out)
+
+            if all(_connect_aligned(x) == y for x, y in train_pairs):
+                return _connect_aligned
+
+        # 3) Per-object 1px bounding-box frame
+        for frame_col in new_colors[:4]:
+            def _frame_objects(g, _fc: int = frame_col):
+                bx = _bg_c(g)
+                h, w = len(g), len(g[0])
+                comps_g = _comps(g, bx)
+                out = [list(row) for row in g]
+                for cp in comps_g:
+                    r0, r1 = max(0, min(r for r, _ in cp) - 1), min(h - 1, max(r for r, _ in cp) + 1)
+                    c0, c1 = max(0, min(c for _, c in cp) - 1), min(w - 1, max(c for _, c in cp) + 1)
+                    for rr in range(r0, r1 + 1):
+                        for cc in range(c0, c1 + 1):
+                            if rr in (r0, r1) or cc in (c0, c1):
+                                if out[rr][cc] == bx:
+                                    out[rr][cc] = _fc
+                return tuple(tuple(row) for row in out)
+
+            if all(_frame_objects(x) == y for x, y in train_pairs):
+                return _frame_objects
+
     return None
 
 
