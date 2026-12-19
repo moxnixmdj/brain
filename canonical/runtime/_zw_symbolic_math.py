@@ -6227,6 +6227,140 @@ def _solve_extended_algebra_limits_q(text: str) -> Any:
     if rec_sol is not None:
         return rec_sol
 
+    # 12. First-order linear ODE IVP (`dy/dx + a*y = b*e^(k*x) + d`, `y(x0)=y0`, `y(x1)`)
+    ode_sol = _solve_first_order_linear_ode_q(s)
+    if ode_sol is not None:
+        return ode_sol
+
+    # 13. Aqueous acid-base equilibrium (`Ka`/`Kb`/`pKa`/`pH`, Henderson-Hasselbalch, Ideal Gas PV=nRT)
+    eq_sol = _solve_chem_equilibrium_q(s)
+    if eq_sol is not None:
+        return eq_sol
+
+    return None
+
+
+def _solve_first_order_linear_ode_q(text: str) -> Any:
+    """Solve 1st-order linear ODE IVPs `dy/dx + a*y = b*e^(k*x) + d` with `y(x0)=y0`."""
+    import math as _m_ode
+    import re as _re_ode
+
+    low = text.strip().lower()
+    if "dy/dx" not in low and "y'" not in low:
+        return None
+    m_ode = _re_ode.search(
+        r"(?:dy/dx|y')\s*([+-])\s*(?:(\d+(?:\.\d+)?)\s*\*?\s*)?y\s*=\s*([^\n,;]+?)(?:\s+(?:with|where|given)\b|,|;|$)",
+        low,
+    )
+    if not m_ode:
+        return None
+    sgn_a = 1.0 if m_ode.group(1) == "+" else -1.0
+    a = sgn_a * float(m_ode.group(2) or "1")
+    rhs = m_ode.group(3).strip().replace(" ", "")
+
+    # Parse RHS sum of `b*e^(k*x)` and constant `d`
+    exp_terms: List[Tuple[float, float]] = []
+    const_d = 0.0
+    if rhs.startswith(("+", "-")):
+        rhs_toks = _re_ode.findall(r"[+-][^+-]+", rhs)
+    else:
+        rhs_toks = _re_ode.findall(r"[+-]?[^+-]+", rhs)
+    # Re-join exponent signs split inside `e^(-x)` or `e^(2x)`
+    merged_toks: List[str] = []
+    for tk in rhs_toks:
+        if merged_toks and merged_toks[-1].count("(") > merged_toks[-1].count(")"):
+            merged_toks[-1] += tk
+        else:
+            merged_toks.append(tk)
+    for tk in merged_toks:
+        m_ex = _re_ode.fullmatch(r"([+-]?(?:\d+(?:\.\d+)?)?)?\*?e\^\(?([+-]?(?:\d+(?:\.\d+)?)?)\*?x\)?", tk)
+        if m_ex:
+            b_s = m_ex.group(1) or ""
+            b_v = 1.0 if b_s in ("", "+") else (-1.0 if b_s == "-" else float(b_s))
+            k_s = m_ex.group(2) or ""
+            k_v = 1.0 if k_s in ("", "+") else (-1.0 if k_s == "-" else float(k_s))
+            exp_terms.append((b_v, k_v))
+            continue
+        try:
+            const_d += float(tk)
+        except Exception:
+            return None
+
+    m_iv = _re_ode.search(r"y\(\s*([+-]?\d+(?:\.\d+)?)\s*\)\s*=\s*([+-]?\d+(?:\.\d+)?)", low)
+    if not m_iv:
+        return None
+    x0, y0 = float(m_iv.group(1)), float(m_iv.group(2))
+
+    def _yp(x: float) -> float:
+        val = (const_d / a) if abs(a) > 1e-12 else (const_d * x)
+        for bv, kv in exp_terms:
+            if abs(a + kv) > 1e-12:
+                val += (bv / (a + kv)) * _m_ode.exp(kv * x)
+            else:
+                val += bv * x * _m_ode.exp(kv * x)
+        return val
+
+    c_const = (y0 - _yp(x0)) * _m_ode.exp(a * x0)
+    m_eval = _re_ode.search(r"(?:evaluate|find|compute|what\s+is)\s+y\(\s*([+-]?\d+(?:\.\d+)?)\s*\)", low)
+    if m_eval:
+        x1 = float(m_eval.group(1))
+        ans_v = c_const * _m_ode.exp(-a * x1) + _yp(x1)
+        return round(ans_v, 8)
+    # Symbolic closed form string
+    parts = [f"{c_const:g}*e^({-a:g}*x)"]
+    for bv, kv in exp_terms:
+        coef = (bv / (a + kv)) if abs(a + kv) > 1e-12 else bv
+        parts.append(f"{coef:g}*e^({kv:g}*x)" if abs(a + kv) > 1e-12 else f"{coef:g}*x*e^({kv:g}*x)")
+    if abs(const_d) > 1e-12:
+        parts.append(f"{(const_d / a if abs(a) > 1e-12 else const_d):g}")
+    return " + ".join(parts)
+
+
+def _solve_chem_equilibrium_q(text: str) -> Any:
+    """Solve weak acid/base Ka/Kb -> pH, Henderson-Hasselbalch buffers, and Ideal Gas PV=nRT."""
+    import math as _m_eq
+    import re as _re_eq
+
+    low = text.lower()
+    # 1) Weak acid/base equilibrium: concentration C M and Ka / Kb / pKa
+    m_conc = _re_eq.search(r"(\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*(?:m\b|mol/l|molar)", low)
+    m_ka = _re_eq.search(r"\bka\s*=\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)", low)
+    m_kb = _re_eq.search(r"\bkb\s*=\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)", low)
+    m_pka = _re_eq.search(r"\bpka\s*=\s*(\d+(?:\.\d+)?)", low)
+    if m_conc and (m_ka or m_kb or m_pka) and ("ph" in low or "poh" in low):
+        conc = float(m_conc.group(1))
+        if conc <= 0:
+            return None
+        if m_ka or m_pka:
+            ka = float(m_ka.group(1)) if m_ka else (10.0 ** (-float(m_pka.group(1))))
+            h_plus = (-ka + _m_eq.sqrt(ka * ka + 4.0 * ka * conc)) / 2.0
+            if h_plus <= 0:
+                return None
+            ph = -_m_eq.log10(h_plus)
+            return round(14.0 - ph if "poh" in low and "ph" not in low else ph, 4)
+        if m_kb:
+            kb = float(m_kb.group(1))
+            oh_minus = (-kb + _m_eq.sqrt(kb * kb + 4.0 * kb * conc)) / 2.0
+            if oh_minus <= 0:
+                return None
+            poh = -_m_eq.log10(oh_minus)
+            return round(poh if "poh" in low and "ph" not in low else (14.0 - poh), 4)
+    # 2) Ideal Gas PV = nRT (R = 0.082057 L*atm/(mol*K))
+    if ("ideal gas" in low or "pv=nrt" in low.replace(" ", "")) and any(u in low for u in ("atm", "kelvin", " k ", "mol", "liter", " l ")):
+        R = 0.082057366
+        m_p = _re_eq.search(r"(\d+(?:\.\d+)?)\s*atm\b", low)
+        m_v = _re_eq.search(r"(\d+(?:\.\d+)?)\s*(?:l\b|liter|liters)", low)
+        m_n = _re_eq.search(r"(\d+(?:\.\d+)?)\s*(?:mol\b|moles)", low)
+        m_t = _re_eq.search(r"(\d+(?:\.\d+)?)\s*(?:k\b|kelvin)", low)
+        vals = {"P": float(m_p.group(1)) if m_p else None, "V": float(m_v.group(1)) if m_v else None,
+                "n": float(m_n.group(1)) if m_n else None, "T": float(m_t.group(1)) if m_t else None}
+        missing = [k for k, v in vals.items() if v is None]
+        if len(missing) == 1:
+            mk = missing[0]
+            if mk == "P" and vals["V"]: return round(vals["n"] * R * vals["T"] / vals["V"], 4)
+            if mk == "V" and vals["P"]: return round(vals["n"] * R * vals["T"] / vals["P"], 4)
+            if mk == "n" and vals["T"]: return round(vals["P"] * vals["V"] / (R * vals["T"]), 4)
+            if mk == "T" and vals["n"]: return round(vals["P"] * vals["V"] / (vals["n"] * R), 4)
     return None
 
 

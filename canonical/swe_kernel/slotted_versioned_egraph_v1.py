@@ -1143,4 +1143,127 @@ class RQGMEvaluatorEpoch:
         return self.epoch_id
 
 
+class DominanceFlowEqSat:
+    """Flow-sensitive dominance-versioned EqSat (arXiv:2612.00698) over imperative Python ASTs.
+
+    Maintains a dominance hierarchy of branch versions (`If`/`While` guards) so symbolic
+    equalities (`x == const`, `x == y`) proved in a dominating guard propagate flow-sensitively
+    into dominated basic blocks without leaking across sibling branches.
+    """
+
+    def analyze_and_simplify(self, source: str, *, max_candidates: int = 8) -> Dict[str, Any]:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return {"ok": False, "reason": "syntax_error", "equalities": [], "candidates": []}
+
+        equalities: List[Dict[str, Any]] = []
+        candidates: List[Tuple[str, str, float]] = []
+        lines = source.splitlines(keepends=True)
+
+        def _extract_guard_eq(test: ast.AST) -> List[Tuple[str, str]]:
+            out: List[Tuple[str, str]] = []
+            if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+                if isinstance(test.ops[0], (ast.Eq, ast.Is)) and isinstance(test.left, ast.Name):
+                    out.append((test.left.id, ast.unparse(test.comparators[0])))
+            elif isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+                for v in test.values:
+                    out.extend(_extract_guard_eq(v))
+            return out
+
+        def _walk_block(stmts: Sequence[ast.stmt], env: Dict[str, str], depth: int) -> None:
+            cur = dict(env)
+            for st in stmts:
+                if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                    rhs_s = ast.unparse(st.value)
+                    cur[st.targets[0].id] = cur.get(rhs_s, rhs_s)
+                elif isinstance(st, ast.AugAssign) and isinstance(st.target, ast.Name):
+                    cur.pop(st.target.id, None)
+                elif isinstance(st, ast.If):
+                    g_eqs = _extract_guard_eq(st.test)
+                    br_env = dict(cur)
+                    for k, v in g_eqs:
+                        br_env[k] = v
+                        equalities.append({"line": int(getattr(st, "lineno", 1)), "var": k, "rhs": v, "depth": depth})
+                    # Detect constant/tautological dead comparison under dominated equalities
+                    if isinstance(st.test, ast.Compare) and isinstance(st.test.left, ast.Name) and st.test.left.id in cur:
+                        known = cur[st.test.left.id]
+                        for node in ast.walk(st.body[0]) if st.body else ():
+                            _ = node
+                        equalities.append({"line": int(getattr(st, "lineno", 1)), "var": st.test.left.id, "known": known, "depth": depth})
+                    _walk_block(st.body, br_env, depth + 1)
+                    _walk_block(st.orelse, dict(cur), depth + 1)
+                elif isinstance(st, ast.Return) and st.value is not None and cur:
+                    ln = int(getattr(st, "lineno", 0) or 0)
+                    if 1 <= ln <= len(lines) and isinstance(st.value, ast.Name) and st.value.id in cur:
+                        known_v = cur[st.value.id]
+                        if known_v in ("None", "0", "True", "False", "[]", "{}"):
+                            ol = lines[ln - 1]
+                            ind = ol[: len(ol) - len(ol.lstrip())]
+                            rep = "".join(lines[: ln - 1] + [f"{ind}return {known_v}\n"] + lines[ln:])
+                            if rep != source:
+                                candidates.append((rep, f"dom_flow_eqsat:prop_{st.value.id}={known_v}@L{ln}", 2.25))
+
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _walk_block(node.body, {}, 0)
+
+        return {
+            "ok": True,
+            "equalities": equalities[:32],
+            "candidates": candidates[:max_candidates],
+        }
+
+
+def non_vacuity_mutation_check(
+    before_src: str,
+    after_src: str,
+    test_fn: Any,
+) -> Dict[str, Any]:
+    """Coax #21 / Rattle commit-path non-vacuity gate: ensure body mutants are killed by `test_fn`."""
+    if not after_src or after_src == before_src:
+        return {"non_vacuous": False, "reason": "noop", "mutants_tested": 0, "mutants_killed": 0}
+    try:
+        tree = ast.parse(after_src)
+    except SyntaxError:
+        return {"non_vacuous": False, "reason": "syntax_error", "mutants_tested": 0, "mutants_killed": 0}
+    if not test_fn(after_src):
+        return {"non_vacuous": False, "reason": "candidate_failed", "mutants_tested": 0, "mutants_killed": 0}
+
+    lines = after_src.splitlines(keepends=True)
+    mutants: List[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Return) and node.value is not None:
+            ln = int(getattr(node, "lineno", 0) or 0)
+            if 1 <= ln <= len(lines):
+                ol = lines[ln - 1]
+                ind = ol[: len(ol) - len(ol.lstrip())]
+                for sentinel in ("None", "0"):
+                    if f"return {sentinel}" not in ol:
+                        mutants.append("".join(lines[: ln - 1] + [f"{ind}return {sentinel}\n"] + lines[ln:]))
+                        break
+        elif isinstance(node, ast.Compare) and len(node.ops) == 1:
+            ln = int(getattr(node, "lineno", 0) or 0)
+            if 1 <= ln <= len(lines):
+                ol = lines[ln - 1]
+                for a, b in (("==", "!="), ("<", ">="), ("<=", ">"), (">", "<=")):
+                    if a in ol:
+                        mutants.append("".join(lines[: ln - 1] + [ol.replace(a, b, 1)] + lines[ln:]))
+                        break
+        if len(mutants) >= 4:
+            break
+
+    if not mutants:
+        return {"non_vacuous": True, "reason": "no_trivial_mutant", "mutants_tested": 0, "mutants_killed": 0}
+
+    killed = sum(1 for ms in mutants if not test_fn(ms))
+    return {
+        "non_vacuous": killed > 0,
+        "reason": "killed" if killed > 0 else "all_mutants_survived_vacuous",
+        "mutants_tested": len(mutants),
+        "mutants_killed": killed,
+    }
+
+
+
 

@@ -317,6 +317,54 @@ def induce_ray_and_line_rules(train_pairs: Sequence[tuple[Grid, Grid]]) -> Calla
                     return _apply_halo_with_comps(g, comps, _hm, _fc)
                 return _halo
 
+    # Mode C: Directional / Diagonal Ray Extension & Collision Deflection toward/from marker color
+    x0 = train_pairs[0][0]
+    b0 = _bg(x0)
+    fg0 = sorted({v for row in x0 for v in row if v != b0})
+    if len(fg0) >= 2:
+        for mc in fg0[:6]:
+            for reflect_on_hit in (False, True):
+                for fc in fill_cands[:3]:
+                    def _ray_toward_marker(g: Grid, _mc: int = mc, _refl: bool = reflect_on_hit, _fc: Optional[int] = fc) -> Grid:
+                        h, w = _dims(g)
+                        b = _bg(g)
+                        out = [list(row) for row in g]
+                        markers = [(r, c) for r in range(h) for c in range(w) if g[r][c] == _mc]
+                        if not markers:
+                            return g
+                        seeds = [(r, c, g[r][c]) for r in range(h) for c in range(w) if g[r][c] not in (b, _mc)]
+                        for sr, sc, col_v in seeds:
+                            mr, mc_c = min(markers, key=lambda m: abs(m[0] - sr) + abs(m[1] - sc))
+                            dr = (1 if mr > sr else (-1 if mr < sr else 0))
+                            dc = (1 if mc_c > sc else (-1 if mc_c < sc else 0))
+                            if dr == 0 and dc == 0:
+                                continue
+                            paint = col_v if _fc is None else _fc
+                            cr, cc = sr + dr, sc + dc
+                            steps = 0
+                            while 0 <= cr < h and 0 <= cc < w and steps < h * w:
+                                steps += 1
+                                if g[cr][cc] == _mc:
+                                    if not _refl:
+                                        break
+                                    if 0 <= cr - dr < h and 0 <= cc + dc < w and g[cr - dr][cc + dc] != _mc:
+                                        dr = -dr
+                                    elif 0 <= cr + dr < h and 0 <= cc - dc < w and g[cr + dr][cc - dc] != _mc:
+                                        dc = -dc
+                                    else:
+                                        break
+                                    cr += dr
+                                    cc += dc
+                                    continue
+                                if out[cr][cc] == b:
+                                    out[cr][cc] = paint
+                                cr += dr
+                                cc += dc
+                        return tuple(tuple(row) for row in out)
+
+                    if all(_ray_toward_marker(x) == y for x, y in train_pairs):
+                        return _ray_toward_marker
+
     return None
 
 

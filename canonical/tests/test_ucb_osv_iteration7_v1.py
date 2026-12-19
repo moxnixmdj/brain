@@ -672,6 +672,81 @@ class TestUCBOSVIteration7(unittest.TestCase):
         ob_out = loop.run_unified_task("obligations", {"done": {"passed": True, "changed": False}})
         self.assertGreaterEqual(len(ob_out["cheat_worlds"]), 1)
 
+    def test_iteration29_plan_c_wave1_to_3_gates(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from canonical.runtime.ucb_osv_unified_loop_v1 import UnifiedComputedBasisClosedLoop
+        from canonical.swe_kernel.slotted_versioned_egraph_v1 import DominanceFlowEqSat, non_vacuity_mutation_check
+
+        loop = UnifiedComputedBasisClosedLoop()
+        inv = loop.unified_organ_inventory()
+        self.assertEqual(inv["weights"], 0)
+        self.assertGreaterEqual(inv["total_organs"], 345)
+        self.assertEqual(inv["ready_count"], inv["total_organs"])
+
+        # 1. DominanceFlowEqSat + non-vacuity mutation gate
+        df = DominanceFlowEqSat().analyze_and_simplify(
+            "def f(x):\n    if x == 0:\n        y = x\n        return y\n    return 1\n"
+        )
+        self.assertTrue(df["ok"])
+        self.assertTrue(any("return 0" in c[0] for c in df["candidates"]))
+
+        # 2. ARC-2 diagonal ray toward marker color
+        arc_r = loop.run_unified_task(
+            "arc",
+            {
+                "train": [
+                    {
+                        "input": [[0, 0, 0, 0, 0], [0, 2, 0, 0, 0], [0, 0, 0, 5, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]],
+                        "output": [[0, 0, 0, 0, 0], [0, 2, 0, 0, 0], [0, 0, 2, 5, 0], [0, 0, 0, 2, 0], [0, 0, 0, 0, 2]],
+                    },
+                    {
+                        "input": [[0, 0, 0, 0, 0], [0, 0, 3, 0, 0], [0, 0, 0, 0, 0], [0, 5, 0, 0, 0], [0, 0, 0, 0, 0]],
+                        "output": [[0, 0, 0, 0, 0], [0, 0, 3, 0, 0], [0, 3, 0, 0, 0], [3, 5, 0, 0, 0], [0, 0, 0, 0, 0]],
+                    },
+                ],
+                "test": [{"input": [[0, 0, 0, 0, 0], [0, 4, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 5, 0], [0, 0, 0, 0, 0]]}],
+            },
+        )
+        self.assertTrue(arc_r["solved_train"])
+        self.assertEqual(arc_r["predictions"][0][2][2], 4)
+
+        # 3. 1st-order linear ODE IVP + weak acid Ka -> pH CAS via knowledge route
+        ode_r = loop.run_unified_task("knowledge", {"query": "dy/dx + 2*y = e^(-x) with y(0) = 3, evaluate y(1)"})
+        self.assertTrue(ode_r["math_solution"]["solved"])
+        self.assertAlmostEqual(float(ode_r["math_solution"]["value"]), 0.63855001, places=5)
+
+        chem_r = loop.run_unified_task("knowledge", {"query": "Find the pH of 0.1 M acetic acid with Ka=1.8e-5"})
+        self.assertTrue(chem_r["math_solution"]["solved"])
+        self.assertAlmostEqual(float(chem_r["math_solution"]["value"]), 2.8753, places=3)
+
+        # 4. CLI multi-step NL -> shell DAG
+        cli_r = loop.run_unified_task(
+            "cli",
+            {
+                "prompt": "Script ./run.sh fails with Permission denied and missing DATA_DIR=/tmp/data; make it executable, set DATA_DIR=/tmp/data, and run",
+                "stderr": "./run.sh: Permission denied",
+            },
+        )
+        self.assertTrue(cli_r["ok"])
+        self.assertEqual(cli_r["plan_steps"], ["chmod +x ./run.sh", "export DATA_DIR=/tmp/data", "./run.sh"])
+
+        # 5. SWE repo_dir auto-discovery + typed_seq_oe + Coax non-vacuity mutation gate
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            (p / "intervals.py").write_text("def merge_intervals(spans):\n    return spans\n", encoding="utf-8")
+            (p / "test_intervals.py").write_text(
+                "from intervals import merge_intervals\n"
+                "def test_merge():\n"
+                "    assert merge_intervals([[1,3],[2,6],[8,10]]) == [[1,6],[8,10]]\n"
+                "    assert merge_intervals([[1,4],[4,5]]) == [[1,5]]\n"
+                "    assert merge_intervals([]) == []\n",
+                encoding="utf-8",
+            )
+            swe_r = loop.run_unified_task("swe", {"repo_dir": str(p)})
+            self.assertEqual(swe_r["status"], "REPAIRED")
+            self.assertTrue(swe_r["verdict_axioms"]["non_vacuity_mutation"]["non_vacuous"])
+
 
 if __name__ == "__main__":
     unittest.main()
