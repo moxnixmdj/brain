@@ -799,6 +799,8 @@ class GetafixASTMiner:
         self.basis_keys: Set[Tuple[Any, ...]] = set()
         self.egraph_rules: List[Tuple[Tuple[Any, ...], Tuple[Any, ...], int]] = []
         self.mst_store: Any = None
+        self.ekl_lessons: Any = None
+        self.slotted_egraph: Any = None
         self.advantage = JitRLAdvantageTable()
 
     def induce_eclass_rules(self, pairs: Sequence[Tuple[str, str]], *, max_rules: int = 24) -> int:
@@ -1252,20 +1254,50 @@ class GetafixASTMiner:
             try:
                 from canonical.swe_kernel.induced_edit_basis_v1 import induce_templates
 
-                ts = induce_templates(parseable_triples, context_depth=1)
-                self.basis_templates = [t for t in ts if t.executable]
-                self.basis_keys = {t.key(1) for t in self.basis_templates}
+                ts = [t for t in induce_templates(parseable_triples, context_depth=1) if t.executable]
+                if self.basis_templates:
+                    seen_bk = set(self.basis_keys)
+                    for t in ts:
+                        tk = t.key(1)
+                        if tk not in seen_bk:
+                            seen_bk.add(tk)
+                            self.basis_templates.append(t)
+                    self.basis_keys = seen_bk
+                else:
+                    self.basis_templates = ts
+                    self.basis_keys = {t.key(1) for t in ts}
             except Exception:
                 pass
             try:
                 from canonical.swe_kernel.minimal_subtree_transfer_v1 import MinimalSubtreeTransferStore
 
-                mst = MinimalSubtreeTransferStore()
+                mst = self.mst_store if self.mst_store is not None else MinimalSubtreeTransferStore()
                 for _, bs, as_ in parseable_triples[:48]:
                     mst.learn_from_file_pair(bs, as_)
                 self.mst_store = mst
             except Exception:
-                self.mst_store = None
+                pass
+            try:
+                from canonical.runtime.edit_kind_learning_v1 import Lessons as _EKLLessons
+
+                ekl = self.ekl_lessons if self.ekl_lessons is not None else _EKLLessons()
+                for nm_e, bs, as_ in parseable_triples[:24]:
+                    if len(bs) <= 8000 and len(as_) <= 8000:
+                        ekl.learn(nm_e, bs, as_)
+                self.ekl_lessons = ekl if ekl.operators else None
+            except Exception:
+                pass
+            try:
+                from canonical.swe_kernel.slotted_versioned_egraph_v1 import SlottedVersionedEGraph, SWERLSelfPlayMiner
+
+                seg = self.slotted_egraph if self.slotted_egraph is not None else SlottedVersionedEGraph()
+                for _, bs, as_ in parseable_triples[:48]:
+                    seg.learn_pair(bs, as_)
+                if len(seg.morphisms) < 16:
+                    SWERLSelfPlayMiner.inject_and_mine([as_ for _, _, as_ in parseable_triples[:16]], seg, max_pairs=20)
+                self.slotted_egraph = seg
+            except Exception:
+                pass
         self.induce_eclass_rules(pairs)
         pruned = self.zip_on_write_prune(max_templates=480)
         return {
@@ -1604,7 +1636,7 @@ class GetafixASTMiner:
             c_lo, c_hi = pre + 1, n_old - suf
             delta = n_new - n_old
             for f_lo, f_hi in _fn_spans:
-                if f_lo <= c_lo and c_hi <= f_hi and (f_hi - f_lo) <= 180 and (f_hi + delta) <= n_new:
+                if f_lo <= c_lo and c_hi <= f_hi and (f_hi - f_lo) <= 420 and (f_hi + delta) <= n_new:
                     head_ln = lines[f_lo - 1]
                     base_ind = head_ln[: len(head_ln) - len(head_ln.lstrip())]
                     chunk = clines[f_lo - 1 : f_hi + delta]
@@ -2445,17 +2477,36 @@ class GetafixASTMiner:
                     if all(lines[j - 1].startswith(_ind_tw) for j in range(_first_i, _last_i + 1)):
                         _wrapped = [f"{_ind_tw}try:\n"] + [f"    {lines[j - 1]}" for j in range(_first_i, _last_i + 1)] + [f"{_ind_tw}except Exception:\n", f"{_ind_tw}    return None\n"]
                         _try_emit("".join(lines[: _first_i - 1] + _wrapped + lines[_last_i:]), "multihunk_try_except_wrap", 1.95)
-        # 14b. Operator generalization (`operator_generalization_v1`) + repo operand mining (`operand_invention_v1`)
-        if len(valid_out) < emit_cap:
+        # 14b. Function-scoped Edit-Kind Learning (`edit_kind_learning_v1`) multi-openness operators
+        if self.ekl_lessons is not None and _ftree is not None and len(valid_out) < emit_cap:
             try:
-                from canonical.swe_kernel.operator_generalization_v1 import derive_operator_swap
-                from canonical.swe_kernel.operand_invention_v1 import operands as _inv_operands
-
-                _ops_avail = _inv_operands(before_src, cap=24)
-                for _op_a, _op_b in (("<", "<="), ("<=", "<"), (">", ">="), (">=", ">"), ("==", "!=")):
-                    _sw_d = derive_operator_swap({"lhs_op": _op_a, "rhs_op": _op_b})
-                    if _sw_d and _ops_avail:
+                _ekl_checked = 0
+                for _fn_e in ast.walk(_ftree):
+                    if _ekl_checked >= 2:
                         break
+                    if not isinstance(_fn_e, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        continue
+                    _elo = int(getattr(_fn_e, "lineno", 1))
+                    _ehi = int(getattr(_fn_e, "end_lineno", _elo) or _elo)
+                    if not (1 <= _elo <= _ehi <= len(lines)) or (_ehi - _elo) > 80:
+                        continue
+                    if not any(_elo <= ln <= _ehi for ln in line_set):
+                        continue
+                    _ekl_checked += 1
+                    _fchunk = lines[_elo - 1 : _ehi]
+                    _ind_e = _fchunk[0][: len(_fchunk[0]) - len(_fchunk[0].lstrip())]
+                    _ind_n = len(_ind_e)
+                    _dedent_fn = "".join((s[_ind_n:] if s.strip() else "\n") for s in _fchunk)
+                    for _pr_e in self.ekl_lessons.proposals(_dedent_fn, limit=4):
+                        _psrc = str(_pr_e.get("source") or "")
+                        if not _psrc:
+                            continue
+                        _reind = [(_ind_e + gl if gl.strip() else "") + "\n" for gl in _psrc.splitlines()]
+                        _try_emit(
+                            "".join(lines[: _elo - 1] + _reind + lines[_ehi:]),
+                            f"ekl:{_pr_e.get('openness', 'op')}@L{_elo}",
+                            2.05 + 0.1 * min(5.0, float(_pr_e.get("score", 0.0))),
+                        )
             except Exception:
                 pass
 
@@ -2625,7 +2676,7 @@ class GetafixASTMiner:
                 from canonical.swe_kernel.history_induced_edit_grammar_v1 import localized_candidates as _hist_loc_cands
 
                 fn_ln = min(line_set) if line_set else None
-                for hc in _hist_loc_cands(before_src, self.basis_templates[:48], fn_ln, cap=24):
+                for hc in _hist_loc_cands(before_src, self.basis_templates[:48], fn_ln, cap=24, focus_lines=line_set):
                     c_src = hc.get("source", "")
                     if c_src and c_src not in seen:
                         seen.add(c_src)
@@ -2655,12 +2706,20 @@ class GetafixASTMiner:
             except Exception:
                 pass
 
-        # 16b. Minimal-Subtree Transfer rewrites + Multi-Hunk non-overlapping composition
+        # 16b. Minimal-Subtree Transfer rewrites + Slotted/Versioned E-Graph Multi-Hunk Morphisms
         if self.mst_store is not None:
             try:
                 for rw in self.mst_store.propose_source_rewrites(before_src, focus_lines=line_set, max_candidates=12):
                     if isinstance(rw, dict) and rw.get("source"):
                         _try_emit(str(rw["source"]), f"mst:{rw.get('rule', 'subtree')}", 2.05)
+            except Exception:
+                pass
+        if self.slotted_egraph is not None and len(valid_out) < emit_cap:
+            try:
+                for s_src, s_desc, s_sc in self.slotted_egraph.propose_multi_hunk_rewrites(
+                    before_src, focus_lines=line_set, max_candidates=12
+                ):
+                    _try_emit(s_src, s_desc, s_sc)
             except Exception:
                 pass
         if len(base_ls) >= 2 and valid_out:
@@ -2671,22 +2730,33 @@ class GetafixASTMiner:
                     clusters[-1].append(ln)
                 else:
                     clusters.append([ln])
-            if 2 <= len(clusters) <= 4:
-                # General non-overlapping multi-hunk composition (supports both 1-line and multi-line hunks)
+            if 2 <= len(clusters) <= 6:
+                # General O(N) non-overlapping multi-hunk composition (supports both 1-line and multi-line hunks)
                 hunk_patches: List[Tuple[int, int, List[str], float, int]] = []  # (i1, i2, repl_lines, score, cluster_idx)
                 top_sorted = sorted(valid_out, key=lambda x: -x[2])[:48]
+                n_old_l = len(lines)
+                parsed_ops: List[Tuple[int, int, List[str], float, Set[int]]] = []
+                for c_src, c_desc, c_sc in top_sorted:
+                    c_lines = c_src.splitlines(keepends=True)
+                    n_new_l = len(c_lines)
+                    m_len_l = min(n_old_l, n_new_l)
+                    pre_l = 0
+                    while pre_l < m_len_l and lines[pre_l] == c_lines[pre_l]:
+                        pre_l += 1
+                    suf_l = 0
+                    while suf_l < (n_old_l - pre_l) and suf_l < (n_new_l - pre_l) and lines[n_old_l - 1 - suf_l] == c_lines[n_new_l - 1 - suf_l]:
+                        suf_l += 1
+                    i1, i2 = pre_l, n_old_l - suf_l
+                    j1, j2 = pre_l, n_new_l - suf_l
+                    if i1 < i2 or j1 < j2:
+                        span_lines = set(range(i1 + 1, max(i1 + 1, i2) + 1))
+                        parsed_ops.append((i1, i2, c_lines[j1:j2], c_sc, span_lines))
                 for cl_idx, cl in enumerate(clusters):
                     cl_set = set(cl)
-                    for c_src, c_desc, c_sc in top_sorted:
-                        c_lines = c_src.splitlines(keepends=True)
-                        sm_h = difflib.SequenceMatcher(None, lines, c_lines, autojunk=False)
-                        ops_h = [op for op in sm_h.get_opcodes() if op[0] != "equal"]
-                        if len(ops_h) == 1:
-                            _, i1, i2, j1, j2 = ops_h[0]
-                            span_lines = set(range(i1 + 1, max(i1 + 1, i2) + 1))
-                            if span_lines & cl_set:
-                                hunk_patches.append((i1, i2, c_lines[j1:j2], c_sc, cl_idx))
-                                break
+                    for i1, i2, repl_l, c_sc, span_lines in parsed_ops:
+                        if span_lines & cl_set:
+                            hunk_patches.append((i1, i2, repl_l, c_sc, cl_idx))
+                            break
                 if len(hunk_patches) >= 2:
                     # Apply from bottom to top so earlier line indices remain valid
                     hunk_patches.sort(key=lambda x: x[0], reverse=True)
@@ -2701,6 +2771,18 @@ class GetafixASTMiner:
                         for i1, i2, repl_l, _, _ in non_overlap:
                             merged[i1:i2] = repl_l
                         _try_emit("".join(merged), f"multi_hunk_compose:{len(non_overlap)}", max(x[3] for x in non_overlap) + 0.35)
+
+        # 16c. Submodular family-diversity decay (Diminishing marginal return per edit family)
+        if len(valid_out) > 1:
+            valid_out.sort(key=lambda x: -x[2])
+            _fam_counts: Dict[str, int] = {}
+            _reweighted: List[Tuple[str, str, float]] = []
+            for c_src, c_desc, c_sc in valid_out:
+                _fam_key = ":".join(c_desc.split("@", 1)[0].split(":")[:2])
+                _k = _fam_counts.get(_fam_key, 0)
+                _fam_counts[_fam_key] = _k + 1
+                _reweighted.append((c_src, c_desc, c_sc - 0.25 * min(_k, 8)))
+            valid_out = _reweighted
 
         # 17. C11 observational-equivalence AST-fingerprint deduplication (`obsequiv_dedup_hashes`)
         if len(valid_out) > 1:
@@ -3381,6 +3463,7 @@ def _run_selected_upstream_test_forked(
     code_obj = compiled_test if compiled_test is not None else _compile_selected_upstream_test(upstream_test_path, selected_test)
 
     def _exec_in_current_proc() -> Tuple[bool, int, str]:
+        sys.dont_write_bytecode = True
         sys.path.insert(0, pkg_root)
         ns: Dict[str, Any] = {"__name__": "_upstream_selected_test", "__file__": upstream_test_path}
         exec(code_obj, ns)

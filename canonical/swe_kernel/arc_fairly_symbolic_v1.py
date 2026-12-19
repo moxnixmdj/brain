@@ -250,6 +250,174 @@ def _extract_op_sequence(program_name: str) -> List[int]:
     return ops
 
 
+def induce_object_conditional_and_band_generator(
+    train_pairs: Sequence[tuple],
+) -> Optional[Any]:
+    """Example-parameterized object-conditional local edits + 2D periodic band completion."""
+    if not train_pairs:
+        return None
+
+    def _dims(g):
+        return (len(g), len(g[0]) if g else 0)
+
+    def _bg(g):
+        counts: Dict[int, int] = {}
+        for row in g:
+            for v in row:
+                counts[v] = counts.get(v, 0) + 1
+        return max(counts, key=counts.get) if counts else 0
+
+    def _comp_cells(g, bg: int) -> List[List[tuple]]:
+        h, w = _dims(g)
+        vis = [[False] * w for _ in range(h)]
+        comps: List[List[tuple]] = []
+        for r in range(h):
+            for c in range(w):
+                v0 = g[r][c]
+                if v0 == bg or vis[r][c]:
+                    continue
+                q = [(r, c)]
+                vis[r][c] = True
+                i = 0
+                while i < len(q):
+                    cr, cc = q[i]
+                    i += 1
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == v0:
+                            vis[nr][nc] = True
+                            q.append((nr, nc))
+                comps.append(q)
+        return comps
+
+    if all(_dims(x) == _dims(y) for x, y in train_pairs):
+        preds = ("is_largest", "is_smallest", "has_hole", "is_solid", "touches_border", "is_square")
+
+        def _obj_feats(g):
+            h, w = _dims(g)
+            bg = _bg(g)
+            comps = _comp_cells(g, bg)
+            feats: List[Dict[str, Any]] = []
+            areas = [len(cs) for cs in comps]
+            max_a = max(areas) if areas else 0
+            min_a = min(areas) if areas else 0
+            for cs in comps:
+                cset = set(cs)
+                rs = [r for r, _ in cs]
+                cs_x = [c for _, c in cs]
+                r0, r1, c0, c1 = min(rs), max(rs), min(cs_x), max(cs_x)
+                bh, bw = r1 - r0 + 1, c1 - c0 + 1
+                outer_bg = set()
+                q_h = []
+                for rr in range(r0, r1 + 1):
+                    for cc in (c0, c1):
+                        if (rr, cc) not in cset and (rr, cc) not in outer_bg:
+                            outer_bg.add((rr, cc))
+                            q_h.append((rr, cc))
+                for cc in range(c0, c1 + 1):
+                    for rr in (r0, r1):
+                        if (rr, cc) not in cset and (rr, cc) not in outer_bg:
+                            outer_bg.add((rr, cc))
+                            q_h.append((rr, cc))
+                while q_h:
+                    qr, qc = q_h.pop()
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = qr + dr, qc + dc
+                        if r0 <= nr <= r1 and c0 <= nc <= c1 and (nr, nc) not in cset and (nr, nc) not in outer_bg:
+                            outer_bg.add((nr, nc))
+                            q_h.append((nr, nc))
+                holes = [
+                    (rr, cc)
+                    for rr in range(r0, r1 + 1)
+                    for cc in range(c0, c1 + 1)
+                    if (rr, cc) not in cset and (rr, cc) not in outer_bg
+                ]
+                feats.append({
+                    "cells": cs,
+                    "holes": holes,
+                    "is_largest": len(cs) == max_a and areas.count(max_a) == 1,
+                    "is_smallest": len(cs) == min_a and areas.count(min_a) == 1,
+                    "has_hole": len(holes) > 0,
+                    "is_solid": len(holes) == 0,
+                    "touches_border": r0 == 0 or c0 == 0 or r1 == h - 1 or c1 == w - 1,
+                    "is_square": bh == bw and len(cs) == bh * bw,
+                })
+            return bg, feats
+
+        for pred in preds:
+            for op_kind in ("recolor", "fill_holes", "erase"):
+                inferred_col: Optional[int] = None
+                possible = True
+                for x, y in train_pairs:
+                    bg, feats = _obj_feats(x)
+                    matched = [f for f in feats if f[pred]]
+                    if not matched:
+                        continue
+                    for f in matched:
+                        pts = f["holes"] if op_kind == "fill_holes" else f["cells"]
+                        if not pts:
+                            continue
+                        cols = {y[r][c] for r, c in pts}
+                        if len(cols) != 1:
+                            possible = False
+                            break
+                        cval = bg if op_kind == "erase" else next(iter(cols))
+                        if inferred_col is None:
+                            inferred_col = cval
+                        elif inferred_col != cval:
+                            possible = False
+                            break
+                    if not possible:
+                        break
+                if not possible or inferred_col is None:
+                    continue
+
+                def _apply_obj_cond(g, _p: str = pred, _op: str = op_kind, _col: int = inferred_col):
+                    bg, feats = _obj_feats(g)
+                    out = [list(r) for r in g]
+                    for f in feats:
+                        if not f[_p]:
+                            continue
+                        pts = f["holes"] if _op == "fill_holes" else f["cells"]
+                        target_c = bg if _op == "erase" else _col
+                        for r, c in pts:
+                            out[r][c] = target_c
+                    return tuple(tuple(r) for r in out)
+
+                if all(_apply_obj_cond(x) == y for x, y in train_pairs):
+                    return _apply_obj_cond
+
+        def _complete_2d_period(g):
+            h, w = _dims(g)
+            bg = _bg(g)
+            for pr in range(1, max(2, h // 2 + 1)):
+                for pc in range(1, max(2, w // 2 + 1)):
+                    if pr == 1 and pc == 1:
+                        continue
+                    tile: Dict[tuple, int] = {}
+                    ok = True
+                    for r in range(h):
+                        for c in range(w):
+                            v = g[r][c]
+                            if v == bg:
+                                continue
+                            key = (r % pr, c % pc)
+                            if key in tile and tile[key] != v:
+                                ok = False
+                                break
+                            tile[key] = v
+                        if not ok:
+                            break
+                    if ok and len(tile) >= 2:
+                        return tuple(tuple(tile.get((r % pr, c % pc), bg) for c in range(w)) for r in range(h))
+            return g
+
+        if all(_complete_2d_period(x) == y for x, y in train_pairs):
+            return _complete_2d_period
+
+    return None
+
+
 def fit_arc_bigram_prior_from_programs(programs: Sequence[str], *, max_bonus: int = 24) -> int:
     """Populate the discrete integer op-bigram table from *training-only* solved programs."""
     lib = _load_lib()

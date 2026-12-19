@@ -237,7 +237,7 @@ def generate_compositional_ast_candidates(
         c_lo, c_hi = pre + 1, n_old - suf
         delta = n_new - n_old
         for f_lo, f_hi in _fn_spans:
-            if f_lo <= c_lo and c_hi <= f_hi and (f_hi - f_lo) <= 180 and (f_hi + delta) <= n_new:
+            if f_lo <= c_lo and c_hi <= f_hi and (f_hi - f_lo) <= 500 and (f_hi + delta) <= n_new:
                 head_ln = lines[f_lo - 1]
                 base_ind = head_ln[: len(head_ln) - len(head_ln.lstrip())]
                 chunk = clines[f_lo - 1 : f_hi + delta]
@@ -282,6 +282,39 @@ def generate_compositional_ast_candidates(
     repo_idents: Counter[str] = getattr(repo, "all_idents", Counter()) if repo is not None else Counter()
     _file_ctx = _collect_file_scope_ctx(tree)
     inv_cache: Dict[int, Dict[str, Any]] = {}
+
+    # Pre-index file-wide signatures, local exceptions, and receiver attributes ONCE before line loop
+    _fn_sigs: Dict[str, List[str]] = {}
+    for _nd_sig in _file_ctx["fn_nodes"]:
+        _fn_sigs[_nd_sig.name] = [
+            _a.arg for _a in (*getattr(_nd_sig.args, "posonlyargs", ()), *_nd_sig.args.args, *_nd_sig.args.kwonlyargs)
+            if _a.arg not in ("self", "cls")
+        ]
+    _local_raise_excs: List[str] = []
+    for _nd_cls in _file_ctx["cls_nodes"]:
+        if any(
+            ("Error" in (_unparse_safe(b) or "") or "Exception" in (_unparse_safe(b) or "") or "Invalid" in _nd_cls.name or "Undefined" in _nd_cls.name)
+            for b in _nd_cls.bases
+        ):
+            if _nd_cls.name not in _local_raise_excs:
+                _local_raise_excs.append(_nd_cls.name)
+    _recv_attrs: Dict[str, List[str]] = {}
+    for _nd_all in ast.walk(tree):
+        if isinstance(_nd_all, ast.Raise) and isinstance(_nd_all.exc, ast.Call) and isinstance(_nd_all.exc.func, ast.Name):
+            if _nd_all.exc.func.id not in _local_raise_excs:
+                _local_raise_excs.append(_nd_all.exc.func.id)
+        elif isinstance(_nd_all, ast.Attribute) and isinstance(_nd_all.value, (ast.Name, ast.Call)):
+            _rk = _unparse_safe(_nd_all.value)
+            if _rk:
+                _lst_r = _recv_attrs.setdefault(_rk, [])
+                if _nd_all.attr not in _lst_r:
+                    _lst_r.append(_nd_all.attr)
+    _catch_excs_base: List[str] = [
+        _im_sym for _im_sym in sorted(_file_ctx["imports"])
+        if any(tag in _im_sym for tag in ("Error", "Exception", "Invalid", "Undefined"))
+    ]
+    if "ValueError" not in _catch_excs_base:
+        _catch_excs_base.append("ValueError")
 
     for ln in sorted(line_set):
         if not (1 <= ln <= len(lines)):
@@ -448,13 +481,6 @@ def generate_compositional_ast_candidates(
 
         # 3d-bis. Enclosing-parameter forwarding (`callee(x)` -> `callee(x, param=param)`)
         if inv["r1_params"]:
-            _fn_sigs: Dict[str, List[str]] = {}
-            for _nd_sig in ast.walk(tree):
-                if isinstance(_nd_sig, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    _fn_sigs[_nd_sig.name] = [
-                        _a.arg for _a in (*getattr(_nd_sig.args, "posonlyargs", ()), *_nd_sig.args.args, *_nd_sig.args.kwonlyargs)
-                        if _a.arg not in ("self", "cls")
-                    ]
             for node in ln_nodes:
                 if isinstance(node, ast.Call):
                     callee_nm = ""
@@ -471,30 +497,17 @@ def generate_compositional_ast_candidates(
                             if p_idx < len(node.args) and ep in (_unparse_safe(node.args[p_idx]) or ""):
                                 continue
                             if ep not in pos_names:
-                                new_call = copy.deepcopy(node)
-                                new_call.keywords.append(ast.keyword(arg=ep, value=ast.Name(id=ep, ctx=ast.Load())))
+                                new_call = ast.Call(
+                                    func=node.func,
+                                    args=node.args,
+                                    keywords=list(node.keywords) + [ast.keyword(arg=ep, value=ast.Name(id=ep, ctx=ast.Load()))],
+                                )
                                 cs = _unparse_safe(new_call)
                                 if cs:
                                     _emit(_replace_ast_span_with_expr(lines, node, cs), f"kwarg_fwd:{callee_nm}+={ep}@L{ln}", 2.55, prevalidated=True)
 
         # 3d-ter. Scoped `try / except` exception-translation & `assert` -> `if not ...: raise ...`
-        _local_raise_excs: List[str] = []
-        _catch_excs: List[str] = []
-        for _nd_ex in ast.walk(tree):
-            if isinstance(_nd_ex, ast.ClassDef) and any(
-                ("Error" in _unparse_safe(b) or "Exception" in _unparse_safe(b) or "Invalid" in _nd_ex.name or "Undefined" in _nd_ex.name)
-                for b in _nd_ex.bases
-            ):
-                if _nd_ex.name not in _local_raise_excs:
-                    _local_raise_excs.append(_nd_ex.name)
-            elif isinstance(_nd_ex, ast.Raise) and isinstance(_nd_ex.exc, ast.Call) and isinstance(_nd_ex.exc.func, ast.Name):
-                if _nd_ex.exc.func.id not in _local_raise_excs:
-                    _local_raise_excs.append(_nd_ex.exc.func.id)
-        for _im_sym in sorted(inv["imports"]):
-            if any(tag in _im_sym for tag in ("Error", "Exception", "Invalid", "Undefined")) and _im_sym not in _catch_excs:
-                _catch_excs.append(_im_sym)
-        if "ValueError" not in _catch_excs:
-            _catch_excs.append("ValueError")
+        _catch_excs = _catch_excs_base
         if indent and not stripped.startswith(("def ", "class ", "if ", "elif ", "else:", "try:", "except ", "finally:", "for ", "while ", "with ", "@", "#")):
             # Only wrap statement lines with calls or subscripts
             if "(" in stripped and _local_raise_excs:
@@ -594,14 +607,6 @@ def generate_compositional_ast_candidates(
                     _emit("".join(lines[: ln - 1] + [f"{indent}if isinstance({v}, str):\n", f"{indent}    raise {_rexc_g}(f'invalid {{{v}!r}}')\n", orig_ln] + lines[ln:]), f"guard_is_str_exc:{_rexc_g}@L{ln}", 2.05)
 
         # 5b. Multi-line & single-line BoolOp clause extension using same-receiver sibling attributes/methods
-        _recv_attrs: Dict[str, List[str]] = {}
-        for _nd_a in ast.walk(tree):
-            if isinstance(_nd_a, ast.Attribute) and isinstance(_nd_a.value, (ast.Name, ast.Call)):
-                _rk = _unparse_safe(_nd_a.value)
-                if _rk:
-                    _recv_attrs.setdefault(_rk, [])
-                    if _nd_a.attr not in _recv_attrs[_rk]:
-                        _recv_attrs[_rk].append(_nd_a.attr)
         for _nd_b in ln_nodes:
             if isinstance(_nd_b, ast.Attribute) and isinstance(_nd_b.value, (ast.Name, ast.Call)):
                 _rk = _unparse_safe(_nd_b.value)

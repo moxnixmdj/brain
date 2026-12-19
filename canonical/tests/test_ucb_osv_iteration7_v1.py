@@ -118,6 +118,182 @@ class TestUCBOSVIteration7(unittest.TestCase):
         self.assertTrue(plan["planned"])
         self.assertEqual(plan["actions"], ["right", "right"])
 
+    def test_iteration23_7_goldmine_organs_and_rattle_cache(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        loop = get_ucb_osv_loop()
+        inv = loop.unified_organ_inventory()
+        self.assertEqual(inv["ready_count"], inv["total_organs"])
+        self.assertGreaterEqual(inv["total_organs"], 301)
+
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "app.py").write_text("def hello():\n    return 1\n", encoding="utf-8")
+            r_au = loop.run_unified_task("autonomous_goal", {"goal": "how many functions are in app.py", "root": td})
+            self.assertEqual(r_au["route"], "inspect")
+            self.assertIn("functions", r_au["goal_tokens"])
+
+        r_as = loop.run_unified_task(
+            "answer_shape",
+            {
+                "goal": "list the functions in app.py",
+                "result": {"execution": [{"capability_id": "ast", "result": {"functions": ["f1", "f2"]}}]},
+            },
+        )
+        self.assertEqual(r_as["shape"]["noun"], "function")
+        self.assertEqual(r_as["result"]["answer"]["value"], ["f1", "f2"])
+
+        r_ek = loop.run_unified_task(
+            "edit_kind",
+            {
+                "before": "def f(x):\n    return x\n",
+                "after": "def f(x):\n    if x is None:\n        return 0\n    return x\n",
+                "target": "def g(y):\n    return y\n",
+            },
+        )
+        self.assertGreater(r_ek["learned_operators"], 0)
+        self.assertTrue(r_ek["proposals"])
+
+        r_fc = loop.run_unified_task("fast_cascade", {})
+        self.assertEqual(r_fc["rung_name"], "FAIL_CLOSED_ABSTAIN")
+
+        r_vg = loop.run_unified_task("vocabulary_growth", {"record": {}, "states": {}})
+        self.assertEqual(r_vg["diagnosis"]["outcome"], "BEYOND_THIS_OBSERVABLE")
+
+        r_cv = loop.run_unified_task("compose_verify", {"steps": [], "intended_goal": []})
+        self.assertEqual(r_cv["sense"]["status"], "REFUSED__COMPOSITION_FAILED")
+
+        r_dc = loop.run_unified_task("domain_cert", {"source_text": "hello", "predicate_id": "p"})
+        self.assertEqual(r_dc["status"], "FAIL_CLOSED")
+
+        r_se = loop.run_unified_task(
+            "skill_evolve",
+            {
+                "name": "rattle_test_skill",
+                "code": "def f(): return 1",
+                "solver_options": "z3:timeout=5",
+                "lemma_digest": "lem123",
+                "rlimit": 50000,
+            },
+        )
+        self.assertIn(":50000:", r_se["skill"]["multi_key"])
+
+    def test_iteration24_slotted_egraph_swerl_arc2_and_rattle_invalidation(self) -> None:
+        from canonical.runtime._zw_arc_relational_v1 import induce_object_conditional_and_band_generator
+        from canonical.swe_kernel.slotted_versioned_egraph_v1 import SlottedVersionedEGraph, SWERLSelfPlayMiner
+
+        loop = get_ucb_osv_loop()
+        inv = loop.unified_organ_inventory()
+        self.assertEqual(inv["ready_count"], inv["total_organs"])
+        self.assertGreaterEqual(inv["total_organs"], 309)
+
+        # 1. Slotted + Versioned E-Graph: alpha + commutative equivalence & multi-hunk morphism
+        eg = SlottedVersionedEGraph()
+        id_ab, _, _ = eg.intern_ast(__import__("ast").parse("x + y", mode="eval").body)
+        id_cd, _, _ = eg.intern_ast(__import__("ast").parse("b + a", mode="eval").body)
+        self.assertEqual(id_ab, id_cd)
+        v1 = eg.branch_version(0)
+        eg.union(v1, id_ab, 999)
+        self.assertEqual(eg.find(v1, id_ab), eg.find(v1, 999))
+        self.assertNotEqual(eg.find(0, id_ab), eg.find(0, 999))
+
+        learned = eg.learn_pair(
+            "def f(a, b):\n    return a <= b\n",
+            "def f(a, b):\n    return a < b\n",
+        )
+        self.assertGreater(learned, 0)
+        props = eg.propose_multi_hunk_rewrites(
+            "def g(p, q, r):\n    x = p <= q\n    y = q <= r\n    return x and y\n"
+        )
+        self.assertTrue(any("slotted_multi:" in desc and "p < q" in src and "q < r" in src for src, desc, _ in props))
+
+        # 2. SWE-RL zero-weight self-play bug-injector/solver
+        _, sp_pairs = SWERLSelfPlayMiner.inject_and_mine(
+            ["def safe_get(d, k):\n    v = d.get(k, 0)\n    if v is not None:\n        return v\n    return 0\n"]
+        )
+        self.assertGreater(len(sp_pairs), 0)
+
+        # 3. ARC-AGI-2 Object-Conditional Local Edit + 2D Periodic Band Completion
+        # Task A: recolor only the largest component to color 7
+        t_in1 = ((1, 1, 0, 2), (1, 1, 0, 0), (0, 0, 0, 3))
+        t_out1 = ((7, 7, 0, 2), (7, 7, 0, 0), (0, 0, 0, 3))
+        t_in2 = ((4, 0, 5, 5), (0, 0, 5, 5), (0, 0, 5, 0))
+        t_out2 = ((4, 0, 7, 7), (0, 0, 7, 7), (0, 0, 7, 0))
+        fn_obj = induce_object_conditional_and_band_generator([(t_in1, t_out1), (t_in2, t_out2)])
+        self.assertIsNotNone(fn_obj)
+        self.assertEqual(
+            fn_obj(((6, 6, 0, 0), (6, 0, 0, 8), (0, 0, 0, 0))),
+            ((7, 7, 0, 0), (7, 0, 0, 8), (0, 0, 0, 0)),
+        )
+
+        # Task B: complete 2D periodic tile from partial seed observations
+        p_in = ((1, 2, 0, 0), (3, 4, 0, 0), (0, 0, 1, 2), (0, 0, 3, 4))
+        p_out = ((1, 2, 1, 2), (3, 4, 3, 4), (1, 2, 1, 2), (3, 4, 3, 4))
+        fn_band = induce_object_conditional_and_band_generator([(p_in, p_out)])
+        self.assertIsNotNone(fn_band)
+        self.assertEqual(fn_band(((5, 0, 0, 6), (0, 7, 8, 0), (0, 0, 0, 0), (0, 0, 0, 0))), ((5, 6, 5, 6), (8, 7, 8, 7), (5, 6, 5, 6), (8, 7, 8, 7)))
+
+        # 4. Rattle-strict transitive dependency invalidation
+        loop.run_unified_task("skill_evolve", {"name": "base_lemma", "code": "def l(): return 1"})
+        loop.run_unified_task(
+            "skill_evolve",
+            {"name": "derived_skill", "code": "def d(): return 2", "dependencies": ["base_lemma"]},
+        )
+        inv_res = loop.run_unified_task("skill_evolve", {"action": "invalidate_dependency", "dependency": "base_lemma"})
+        self.assertIn("derived_skill", inv_res["invalidated"])
+        lk = loop.run_unified_task("skill_evolve", {"action": "lookup", "name": "derived_skill"})
+        self.assertTrue(lk["stale_invalidated"])
+
+    def test_iteration25_projectmem_openviking_instant_knowledge_and_315_organs(self) -> None:
+        loop = get_ucb_osv_loop()
+        inv = loop.unified_organ_inventory()
+        self.assertEqual(inv["ready_count"], inv["total_organs"])
+        self.assertGreaterEqual(inv["total_organs"], 315)
+
+        # 1. projectmem per-scope failed/worked attempts surfaced in lookup
+        rec_f = loop.run_unified_task(
+            "skill_evolve",
+            {
+                "action": "record_attempt",
+                "repo_signature": "repo_x",
+                "scope": "pkg/mod.py",
+                "attempt": "op:<-><=@L10",
+                "code": "x <= 1",
+                "worked": False,
+                "reason": "still fails test_edge",
+            },
+        )
+        self.assertEqual(rec_f["failed_count"], 1)
+
+        # 2. OpenViking L0/L1/L2 tiered directory-scoped recall + prior_failed surfacing
+        loop.run_unified_task(
+            "skill_evolve",
+            {
+                "name": "edge_fix",
+                "repo_signature": "repo_x",
+                "context_key": "pkg/mod.py",
+                "input_spec": "x",
+                "contract": "edge >= 1",
+                "code": "def f(x): return x >= 1",
+            },
+        )
+        l0 = loop.run_unified_task(
+            "skill_evolve",
+            {"action": "lookup", "name": "edge_fix", "repo_signature": "repo_x", "context_key": "pkg/mod.py", "tier": "L0"},
+        )
+        self.assertTrue(l0["hit"])
+        self.assertEqual(l0["skill"]["viking_uri"], "viking://repo_x/pkg/mod.py/edge_fix")
+        self.assertNotIn("code", l0["skill"])
+        self.assertEqual(len(l0["prior_failed"]), 1)
+
+        # 3. Instant knowledge + causal intervention route
+        ik = loop.run_unified_task(
+            "instant_knowledge",
+            {"facts": {"speed": 10}, "links": [("speed", "latency", -1)]},
+        )
+        self.assertEqual(ik["weights"], 0)
+        self.assertIn("instant_knowledge", ik)
+
 
 if __name__ == "__main__":
     unittest.main()

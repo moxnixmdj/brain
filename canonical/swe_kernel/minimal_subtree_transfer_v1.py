@@ -987,11 +987,22 @@ class MinimalSubtreeTransferStore:
             return []
 
         file_attrs = collect_file_attrs(tree)
+        src_lines = source.splitlines(keepends=True)
+        use_splice = len(src_lines) > 120
+        top_by_fn: dict[int, ast.stmt] = {}
+        for top_st in tree.body:
+            if isinstance(top_st, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                top_by_fn[id(top_st)] = top_st
+            elif isinstance(top_st, ast.ClassDef):
+                for item in top_st.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        top_by_fn[id(item)] = top_st
+
         # Collect (priority, fn_scope, expr_node_path) for expression sites inside functions
         candidates: list[dict[str, Any]] = []
         seen_src: set[str] = {source}
 
-        def walk_fn(fn_node: ast.AST, scope: list[str], attrs: list[str]) -> None:
+        def walk_fn(fn_node: ast.AST, scope: list[str], attrs: list[str], top_stmt: ast.stmt | None = None) -> None:
             # Find parent->(field, idx, expr) sites inside fn_node
             sites: list[tuple[int, int, ast.AST, str, int | None, ast.expr]] = []
 
@@ -1019,6 +1030,17 @@ class MinimalSubtreeTransferStore:
 
             collect(fn_node)
             sites.sort(key=lambda s: (s[0], s[1]))
+            t_lo = getattr(top_stmt, "lineno", None) if top_stmt is not None else None
+            t_hi = getattr(top_stmt, "end_lineno", None) if top_stmt is not None else None
+            can_splice = (
+                use_splice
+                and top_stmt is not None
+                and t_lo is not None
+                and t_hi is not None
+                and getattr(top_stmt, "col_offset", 0) == 0
+                and not getattr(top_stmt, "decorator_list", ())
+                and 1 <= t_lo <= t_hi <= len(src_lines)
+            )
             for _, _, parent, field, idx, expr_node in sites:
                 if len(candidates) >= max_candidates:
                     return
@@ -1045,7 +1067,11 @@ class MinimalSubtreeTransferStore:
                             setattr(parent, field, new_expr)
                         else:
                             old_val[idx] = new_expr
-                        new_src = ast.unparse(tree)
+                        if can_splice:
+                            seg = ast.unparse(top_stmt) + "\n"
+                            new_src = "".join(src_lines[: t_lo - 1] + [seg] + src_lines[t_hi:])
+                        else:
+                            new_src = ast.unparse(tree)
                     except Exception:
                         new_src = ""
                     finally:
@@ -1065,12 +1091,22 @@ class MinimalSubtreeTransferStore:
                             "line": ln_val,
                         })
 
-        for fn_nm, fn in _collect_functions(tree).items():
+        fn_items = list(_collect_functions(tree).items())
+        if focus_lines:
+            fn_items.sort(
+                key=lambda kv: 0
+                if any(
+                    getattr(kv[1], "lineno", 0) <= fl <= (getattr(kv[1], "end_lineno", None) or getattr(kv[1], "lineno", 0))
+                    for fl in focus_lines
+                )
+                else 1
+            )
+        for fn_nm, fn in fn_items:
             if len(candidates) >= max_candidates:
                 break
             cls_attrs = collect_class_attrs(tree, fn_nm)
             merged_attrs = list(dict.fromkeys(cls_attrs + file_attrs))
-            walk_fn(fn, collect_function_scope(fn), merged_attrs)
+            walk_fn(fn, collect_function_scope(fn), merged_attrs, top_stmt=top_by_fn.get(id(fn)))
         # Phase AN1 fix: also propose rewrites on module-level statements (assignments, calls,
         # expressions, class headers) previously skipped when `_collect_functions(tree)` was empty!
         if len(candidates) < max_candidates:
@@ -1083,7 +1119,7 @@ class MinimalSubtreeTransferStore:
                 for st in top_stmts:
                     if len(candidates) >= max_candidates:
                         break
-                    walk_fn(st, mod_scope, file_attrs)
+                    walk_fn(st, mod_scope, file_attrs, top_stmt=st)
         return candidates
 
     def evaluate_heldout_pairs(self, heldout_pairs: Sequence[tuple[str, str]]) -> dict[str, Any]:

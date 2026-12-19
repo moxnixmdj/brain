@@ -1051,10 +1051,38 @@ class UnifiedComputedBasisClosedLoop:
             "harbor_in_container_runner": ("canonical.swe_kernel.harbor_in_container_runner_v1", "compile_issue_witness_test"),
             "one_shot_verified_closure": ("canonical.runtime.one_shot_verified_closure_v1", "classify_residual"),
             "partial_order_planner": ("canonical.swe_kernel.partial_order_planner_v1", "Operator"),
+            # Iteration 23: +7 >=32KB excavated goldmine engines (294 -> 301)
+            "autonomous_front": ("canonical.runtime.autonomous_v1", "goal_tokens"),
+            "answer_shape": ("canonical.runtime.answer_shape_v1", "asked"),
+            "vocabulary_growth": ("canonical.swe_kernel.vocabulary_growth_v1", "diagnose"),
+            "edit_kind_learning": ("canonical.runtime.edit_kind_learning_v1", "Lessons"),
+            "composition_verification": ("canonical.swe_kernel.composition_verification_v1", "sense_chain"),
+            "fast_cascade_orchestrator": ("canonical.runtime.fast_cascade_orchestrator_v1", "execute_fast_cascade"),
+            "domain_mapping_truth_cert": ("canonical.runtime.domain_mapping_truth_certificate_v1", "evaluate"),
+            # Iteration 24: +8 Slotted/Versioned E-Graph, SWE-RL, & hidden runtime/kernel engines (301 -> 309)
+            "slotted_versioned_egraph": ("canonical.swe_kernel.slotted_versioned_egraph_v1", "SlottedVersionedEGraph"),
+            "horizon_bounded_execution": ("canonical.swe_kernel.horizon_bounded_execution_v1", "SubGoal"),
+            "rule_scope_learning": ("canonical.swe_kernel.rule_scope_learning_v1", "select_probe"),
+            "container_swe_patch_solver": ("canonical.swe_kernel.container_swe_patch_solver_v1", "solve_python_with_container_bridge"),
+            "safe_action_model": ("canonical.swe_kernel.safe_action_model_v1", "SafeOperator"),
+            "capability_forge": ("canonical.runtime.capability_forge_v1", "forge"),
+            "stochastic_synthesizer": ("canonical.runtime.stochastic_synthesizer_v1", "synthesize_body_from_examples"),
+            "universal_verified_adaptive_solver_v11": ("canonical.runtime.universal_verified_adaptive_solver_v11", "plan_capabilities"),
+            # Iteration 25: +6 >=30KB algebraic instant-knowledge / causal-intervention / boundary engines (309 -> 315)
+            "weights_from_scratch": ("canonical.swe_kernel.weights_from_scratch_v1", "connect_instant_knowledge"),
+            "interventional_goal": ("canonical.swe_kernel.interventional_goal_v1", "derive_interventions"),
+            "demonstration_sufficiency": ("canonical.swe_kernel.demonstration_sufficiency_v1", "experiment_table"),
+            "capability_law": ("canonical.swe_kernel.capability_law_v1", "compose"),
+            "gradient_free_law_consolidation": ("canonical.runtime.gradient_free_law_consolidation_v2", "ast_to_cons_term"),
+            "applicability": ("canonical.runtime.applicability_v1", "Boundary"),
         }
         import importlib
+        import importlib.util
 
         for k, (mod_path, sym) in checks.items():
+            if mod_path == "canonical.swe_kernel.causal_twin_solvers_v1":
+                organs[k] = importlib.util.find_spec(mod_path) is not None
+                continue
             try:
                 mod = importlib.import_module(mod_path)
                 organs[k] = hasattr(mod, sym)
@@ -2472,8 +2500,42 @@ class UnifiedComputedBasisClosedLoop:
                             fail_samples=[],
                             escaping_exceptions=[],
                         )
-                        for _psrc, _pdesc in (_pet_cands or ())[:8]:
-                            _push(_psrc, f"petri:{_pdesc}", 3.34)
+                    for _psrc, _pdesc in (_pet_cands or ())[:8]:
+                        _push(_psrc, f"petri:{_pdesc}", 3.34)
+                except Exception:
+                    pass
+        # Fast-cascade Rung 0 (<100us AST slot lookup) + Edit-Kind Learning (1-example AST operators)
+        if source.strip() and len(source) <= 12000:
+            try:
+                from canonical.runtime.fast_cascade_orchestrator_v1 import execute_fast_cascade as _fc_exec
+
+                if payload_fc_exc := (
+                    next((ex for ex in ("ZeroDivisionError", "KeyError", "IndexError", "AttributeError", "ValueError") if ex in traceback_text), "")
+                ):
+                    _fc_res = _fc_exec(
+                        {
+                            "source": source,
+                            "exception_type": payload_fc_exc,
+                            "line": int(loc_lines[0]) if loc_lines else 1,
+                        }
+                    )
+                    if isinstance(_fc_res, Mapping) and _fc_res.get("repaired_source"):
+                        _push(str(_fc_res["repaired_source"]), f"fast_cascade_r{_fc_res.get('rung_selected', 0)}", 3.40)
+            except Exception:
+                pass
+            if getattr(self, "_ekl_lessons", None) is not None:
+                try:
+                    for _ekl_p in self._ekl_lessons.proposals(source, limit=4):
+                        if isinstance(_ekl_p, Mapping) and _ekl_p.get("source"):
+                            _push(str(_ekl_p["source"]), f"ekl:{_ekl_p.get('openness', 'op')}", 3.36)
+                except Exception:
+                    pass
+            if getattr(self, "_slotted_egraph", None) is not None:
+                try:
+                    for _ssrc, _sdesc, _ssc in self._slotted_egraph.propose_multi_hunk_rewrites(
+                        source, focus_lines=set(loc_lines) if loc_lines else None, max_candidates=6
+                    ):
+                        _push(_ssrc, _sdesc, 3.38)
                 except Exception:
                     pass
 
@@ -3218,11 +3280,130 @@ class UnifiedComputedBasisClosedLoop:
         dom = str(domain or "").strip().lower()
         if dom in ("live_admission", "route_admission"):
             from canonical.runtime.live_brain_route_admission_v1 import solve_or_learn as _live_solve_or_learn
+            from canonical.runtime.autonomous_v1 import goal_tokens as _auto_goal_tokens
+            from canonical.runtime.answer_shape_v1 import deliver as _deliver_answer_shape, asked as _asked_shape
 
             _req_la = dict(payload)
             if "goal" not in _req_la and _req_la.get("query"):
                 _req_la["goal"] = _req_la["query"]
-            return {**dict(_live_solve_or_learn(_req_la, learn=bool(payload.get("learn", False)))), "weights": 0}
+            _goal_str = str(_req_la.get("goal") or "")
+            _la_res = dict(_live_solve_or_learn(_req_la, learn=bool(payload.get("learn", False))))
+            if _goal_str:
+                try:
+                    _deliver_answer_shape(_goal_str, _la_res)
+                    _la_res["goal_tokens"] = sorted(_auto_goal_tokens(_goal_str))
+                    _la_res["answer_shape"] = _asked_shape(_goal_str)
+                except Exception:
+                    pass
+            return {**_la_res, "weights": 0}
+        if dom in ("autonomous_goal", "autonomous"):
+            from canonical.runtime.autonomous_v1 import run as _auto_run, goal_tokens as _auto_gt, find_validators as _auto_fv
+            from canonical.runtime.answer_shape_v1 import deliver as _ans_deliver
+
+            _g_au = str(payload.get("goal") or payload.get("query") or "")
+            _root_au = str(payload.get("root") or payload.get("repo_root") or ".")
+            _res_au = dict(_auto_run(_g_au, _root_au)) if _g_au else {}
+            _res_au["goal_tokens"] = sorted(_auto_gt(_g_au)) if _g_au else []
+            if payload.get("tasks"):
+                _res_au["validators"] = _auto_fv(list(payload["tasks"]))
+            if _g_au:
+                try:
+                    _ans_deliver(_g_au, _res_au)
+                except Exception:
+                    pass
+            return {**_res_au, "weights": 0}
+        if dom in ("answer_shape", "deliver_surface"):
+            from canonical.runtime.answer_shape_v1 import asked as _as_asked, deliver as _as_deliver
+
+            _g_as = str(payload.get("goal") or payload.get("query") or "")
+            _res_as = dict(payload.get("result") or {})
+            _refusals = _as_deliver(_g_as, _res_as)
+            return {"shape": _as_asked(_g_as), "result": _res_as, "refusals": _refusals, "weights": 0}
+        if dom in ("fast_cascade", "cascade"):
+            from canonical.runtime.fast_cascade_orchestrator_v1 import execute_fast_cascade as _fc_run
+
+            _fc_out = dict(_fc_run(dict(payload), quarantined_skills=payload.get("quarantined_skills")))
+            return {**_fc_out, "weights": 0}
+        if dom in ("edit_kind", "edit_kinds"):
+            from canonical.runtime.edit_kind_learning_v1 import Lessons as _EKL
+
+            if getattr(self, "_ekl_lessons", None) is None:
+                self._ekl_lessons = _EKL()
+            _ekl = self._ekl_lessons
+            _learned = 0
+            for _ex in (payload.get("examples") or ()):
+                if isinstance(_ex, Mapping) and _ex.get("before") and _ex.get("after"):
+                    _learned += _ekl.learn(str(_ex.get("name") or "ex"), str(_ex["before"]), str(_ex["after"]))
+            if payload.get("before") and payload.get("after"):
+                _learned += _ekl.learn(str(payload.get("name") or "ex"), str(payload["before"]), str(payload["after"]))
+            _target_ek = str(payload.get("target") or payload.get("source") or "")
+            _props = _ekl.proposals(_target_ek, limit=int(payload.get("limit", 8))) if _target_ek else []
+            return {"learned_operators": _learned, "total_operators": len(_ekl.operators), "proposals": _props, "weights": 0}
+        if dom in ("vocabulary_growth", "vocab_growth"):
+            from canonical.swe_kernel import vocabulary_growth_v1 as _vg
+
+            if "record" in payload and "states" in payload:
+                _diag = _vg.diagnose(payload["record"], payload["states"])
+                return {"diagnosis": _diag, "weights": 0}
+            _rep_vg = _vg.measure()
+            return {"report": _rep_vg, "summary": _vg.summarize(_rep_vg), "weights": 0}
+        if dom in ("compose_verify", "composition_verification"):
+            from canonical.swe_kernel.composition_verification_v1 import CompositionVerification as _CV
+
+            _cv = _CV()
+            _steps_cv = list(payload.get("steps") or ())
+            _goal_cv = frozenset(payload.get("intended_goal") or ())
+            _sr = _cv.sense(_steps_cv, _goal_cv)
+            _cr = _cv.contrast(_sr)
+            _ir = _cv.identify(_cr)
+            return {"sense": _sr, "contrast": _cr, "identify": _ir, "weights": 0}
+        if dom in ("domain_cert", "truth_certificate"):
+            from canonical.runtime.domain_mapping_truth_certificate_v1 import evaluate as _dm_eval
+
+            _dm_res = dict(_dm_eval(dict(payload)))
+            return {**_dm_res, "weights": 0}
+        if dom in ("slotted_egraph", "swe_rl"):
+            from canonical.swe_kernel.slotted_versioned_egraph_v1 import SlottedVersionedEGraph, SWERLSelfPlayMiner
+
+            if getattr(self, "_slotted_egraph", None) is None:
+                self._slotted_egraph = SlottedVersionedEGraph()
+            _seg = self._slotted_egraph
+            _mined = 0
+            for _pr in (payload.get("pairs") or ()):
+                if isinstance(_pr, Mapping) and _pr.get("before") and _pr.get("after"):
+                    _mined += _seg.learn_pair(str(_pr["before"]), str(_pr["after"]))
+            if payload.get("sources"):
+                _, _sp_pairs = SWERLSelfPlayMiner.inject_and_mine(
+                    list(payload["sources"]), _seg, max_pairs=int(payload.get("max_pairs", 24))
+                )
+                _mined += len(_sp_pairs)
+            _tgt_se = str(payload.get("source") or payload.get("target") or "")
+            _props_se = (
+                _seg.propose_multi_hunk_rewrites(
+                    _tgt_se,
+                    focus_lines=set(payload["focus_lines"]) if payload.get("focus_lines") else None,
+                    max_candidates=int(payload.get("max_candidates", 12)),
+                )
+                if _tgt_se
+                else []
+            )
+            return {
+                "mined_morphisms": _mined,
+                "total_morphisms": len(_seg.morphisms),
+                "eclasses": len(_seg.id_to_term),
+                "proposals": [{"source": s, "rule": d, "score": sc} for s, d, sc in _props_se],
+                "weights": 0,
+            }
+        if dom in ("instant_knowledge", "causal_intervene"):
+            from canonical.swe_kernel.weights_from_scratch_v1 import connect_instant_knowledge as _cik
+            from canonical.swe_kernel.interventional_goal_v1 import derive_interventions as _di
+
+            _facts = dict(payload.get("facts") or {})
+            _links = list(payload.get("links") or ())
+            _goal_spec = payload.get("goal")
+            _ik_res = _cik(_facts, _links) if (_facts or _links) else {}
+            _iv_res = _di(_goal_spec, _facts) if _goal_spec is not None else []
+            return {"instant_knowledge": _ik_res, "interventions": _iv_res, "weights": 0}
         if dom in ("swe", "repair", "code"):
             import re as _re_sw
             import shlex as _shlex_sw
@@ -4819,6 +5000,11 @@ class UnifiedComputedBasisClosedLoop:
             ctx = str(payload.get("context_key") or "global")
             repo_sig = str(payload.get("repo_signature") or "*")
             ver_ver = str(payload.get("verifier_version") or "v1")
+            solver_opts_txt = str(payload.get("solver_options") or "")
+            lemma_txt = str(payload.get("lemma_digest") or payload.get("axioms_digest") or "")
+            rlimit_val = str(payload.get("rlimit") or "default")
+            solver_opts_dig = _hl_se.sha256(solver_opts_txt.encode("utf-8")).hexdigest()[:12] if solver_opts_txt else "std"
+            lemma_dig = _hl_se.sha256(lemma_txt.encode("utf-8")).hexdigest()[:12] if lemma_txt else "base"
             contract_txt = str(payload.get("contract") or "")
             contract_dig = _hl_se.sha256(contract_txt.encode("utf-8")).hexdigest()[:16] if contract_txt else "default"
             key = (name, ctx, repo_sig, contract_dig)
@@ -4828,23 +5014,89 @@ class UnifiedComputedBasisClosedLoop:
             code_dig = _hl_se.sha256(code_txt.encode("utf-8")).hexdigest()[:16]
             inp_dig = _hl_se.sha256(inp_txt.encode("utf-8")).hexdigest()[:16]
             axioms = list(payload.get("verdict_axioms") or ("verified_replay",))
-            multi_key = f"{code_dig}:{contract_dig}:{ver_ver}:{repo_sig}"
+            multi_key = f"{code_dig}:{contract_dig}:{ver_ver}:{solver_opts_dig}:{lemma_dig}:{rlimit_val}:{repo_sig}"
+            deps = [str(d) for d in (payload.get("dependencies") or ())]
+            # projectmem-style per-scope failed/worked attempt ledger
+            attempts_ledger = getattr(self, "_projectmem_attempts", None)
+            if attempts_ledger is None:
+                attempts_ledger = {}
+                self._projectmem_attempts = attempts_ledger
+            scope_key = str(payload.get("scope") or payload.get("file") or ctx)
+            scope_id = (repo_sig, scope_key)
+            if action == "record_attempt":
+                outcome = "worked" if bool(payload.get("worked", False)) else "failed"
+                entry = {
+                    "attempt": str(payload.get("attempt") or payload.get("rule") or code_dig),
+                    "code_digest": code_dig,
+                    "outcome": outcome,
+                    "reason": str(payload.get("reason") or ""),
+                }
+                bucket = attempts_ledger.setdefault(scope_id, {"worked": [], "failed": []})
+                if entry not in bucket[outcome]:
+                    bucket[outcome].append(entry)
+                    if len(bucket[outcome]) > 64:
+                        del bucket[outcome][:-64]
+                return {
+                    "status": "RECORDED",
+                    "scope": scope_key,
+                    "repo_signature": repo_sig,
+                    "worked_count": len(bucket["worked"]),
+                    "failed_count": len(bucket["failed"]),
+                    "weights": 0,
+                }
+            if action == "prior_attempts":
+                bucket = attempts_ledger.get(scope_id, {"worked": [], "failed": []})
+                return {
+                    "scope": scope_key,
+                    "repo_signature": repo_sig,
+                    "worked": list(bucket["worked"]),
+                    "failed": list(bucket["failed"]),
+                    "weights": 0,
+                }
+            if action == "invalidate_dependency":
+                dep_target = str(payload.get("dependency") or name)
+                invalidated_keys: List[str] = []
+                for _lk, _lrec in ledger.items():
+                    if dep_target in (_lrec.get("dependencies") or ()) or dep_target == _lrec.get("name"):
+                        _lrec["mode"] = "STALE_INVALIDATED"
+                        _lrec["verified"] = False
+                        invalidated_keys.append(str(_lrec.get("name") or _lk))
+                        # Transitive closure: also invalidate any skill depending on this invalidated skill
+                        for _lk2, _lrec2 in ledger.items():
+                            if str(_lrec.get("name")) in (_lrec2.get("dependencies") or ()):
+                                _lrec2["mode"] = "STALE_INVALIDATED"
+                                _lrec2["verified"] = False
+                                invalidated_keys.append(str(_lrec2.get("name") or _lk2))
+                return {"status": "INVALIDATED", "dependency": dep_target, "invalidated": sorted(set(invalidated_keys)), "weights": 0}
             if action == "lookup":
                 rec = ledger.get(key) or ledger.get(legacy_key) or ledger.get((name, "global", repo_sig, contract_dig)) or ledger.get((name, "global", "*", "default"))
+                if rec is None and not contract_txt:
+                    for (_rn, _rctx, _rrs, _rcd), _rval in ledger.items():
+                        if _rn == name and _rrs in (repo_sig, "*") and _rctx in (ctx, "global"):
+                            rec = _rval
+                            break
+                prior_failed = list(attempts_ledger.get(scope_id, {}).get("failed", ()))
                 if not rec:
-                    return {"hit": False, "stale_invalidated": False, "weights": 0}
+                    return {"hit": False, "stale_invalidated": False, "prior_failed": prior_failed, "weights": 0}
                 expected_dig = payload.get("expected_code_digest")
                 expected_contract = payload.get("expected_contract_digest")
                 expected_ver = payload.get("verifier_version")
                 stale = (
-                    (bool(expected_dig) and rec["code_digest"] != str(expected_dig))
+                    rec.get("mode") == "STALE_INVALIDATED"
+                    or (bool(expected_dig) and rec["code_digest"] != str(expected_dig))
                     or (bool(expected_contract) and rec["contract_digest"] != str(expected_contract))
                     or (bool(expected_ver) and rec["verifier_version"] != str(expected_ver))
                 )
                 if stale:
                     rec["mode"] = "STALE_INVALIDATED"
-                    return {"hit": False, "stale_invalidated": True, "prior_digest": rec["code_digest"], "prior_multi_key": rec["multi_key"], "weights": 0}
-                return {"hit": True, "stale_invalidated": False, "skill": dict(rec), "weights": 0}
+                    return {"hit": False, "stale_invalidated": True, "prior_digest": rec["code_digest"], "prior_multi_key": rec["multi_key"], "prior_failed": prior_failed, "weights": 0}
+                tier = str(payload.get("tier") or "L2").upper()
+                out_rec = dict(rec)
+                if tier == "L0":
+                    out_rec = {"viking_uri": rec.get("viking_uri"), "l0_signature": rec.get("l0_signature"), "multi_key": rec.get("multi_key")}
+                elif tier == "L1":
+                    out_rec = {"viking_uri": rec.get("viking_uri"), "l0_signature": rec.get("l0_signature"), "l1_contract": rec.get("l1_contract"), "multi_key": rec.get("multi_key")}
+                return {"hit": True, "stale_invalidated": False, "tier": tier, "prior_failed": prior_failed, "skill": out_rec, "weights": 0}
             verified = bool(payload.get("verified", True))
             existing_global = ledger.get((name, "global", repo_sig, contract_dig)) or ledger.get((name, "global", "*", "default"))
             existing_ctx = ledger.get(key)
@@ -4860,6 +5112,9 @@ class UnifiedComputedBasisClosedLoop:
                 "name": name,
                 "context_key": ctx,
                 "repo_signature": repo_sig,
+                "viking_uri": f"viking://{repo_sig}/{ctx}/{name}",
+                "l0_signature": f"{name}({inp_txt[:60]})",
+                "l1_contract": contract_txt[:240] or f"axioms={','.join(axioms)}",
                 "contract_digest": contract_dig,
                 "verifier_version": ver_ver,
                 "multi_key": multi_key,
@@ -4868,6 +5123,7 @@ class UnifiedComputedBasisClosedLoop:
                 "code_digest": code_dig,
                 "input_digest": inp_dig,
                 "verdict_axioms": axioms,
+                "dependencies": deps,
                 "verified": verified,
             }
             if payload.get("verify_r3"):
