@@ -2088,6 +2088,23 @@ class UnifiedComputedBasisClosedLoop:
                                         f"ast_cmp_swap:{cur_op}->{alt_op}@L{ln_c}",
                                         3.85,
                                     )
+                    elif isinstance(_nd, _ast.IfExp) and isinstance(_nd.orelse, _ast.Name):
+                        ln_ie = int(getattr(_nd, "lineno", 0) or 0)
+                        if 1 <= ln_ie <= len(_blines):
+                            _c0 = int(getattr(_nd.orelse, "col_offset", 0))
+                            _e0 = int(getattr(_nd.orelse, "end_col_offset", _c0 + len(_nd.orelse.id)))
+                            _ol_ie = _blines[ln_ie - 1]
+                            for _alt_ie in ("0", "1", "None", f"-{_nd.orelse.id}"):
+                                _rep_ie = _ol_ie[:_c0] + _alt_ie + _ol_ie[_e0:]
+                                _add_local("".join(_blines[: ln_ie - 1] + [_rep_ie] + _blines[ln_ie:]), f"ast_ifexp_orelse:{_alt_ie}@L{ln_ie}", 3.82)
+                    elif isinstance(_nd, _ast.BinOp) and isinstance(_nd.op, (_ast.Add, _ast.Sub, _ast.Mult, _ast.Div)):
+                        ln_bo = int(getattr(_nd, "lineno", 0) or 0)
+                        if 1 <= ln_bo <= len(_blines):
+                            _ol_bo = _blines[ln_bo - 1]
+                            _op_swaps = {_ast.Add: ("+", "-"), _ast.Sub: ("-", "+"), _ast.Mult: ("*", "//"), _ast.Div: ("/", "//")}
+                            _s_old, _s_new = _op_swaps[type(_nd.op)]
+                            if f" {_s_old} " in _ol_bo:
+                                _add_local("".join(_blines[: ln_bo - 1] + [_ol_bo.replace(f" {_s_old} ", f" {_s_new} ", 1)] + _blines[ln_bo:]), f"ast_binop_swap:{_s_old}->{_s_new}@L{ln_bo}", 3.82)
                     elif isinstance(_nd, _ast.BoolOp):
                         ln_b = int(getattr(_nd, "lineno", 0) or 0)
                         if 1 <= ln_b <= len(_blines):
@@ -2719,11 +2736,28 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
-        # In-scope AST Name RHS swap (`Assign.value` / `Return.value`) for variable-misuse & coupled multi-hunk repair
+        # In-scope AST Name RHS swap + BinOp/IfExp swaps for variable-misuse & cross-file/multi-hunk repair
         if source.strip():
             try:
                 _pt_sw = _ast.parse(source)
                 _lns_sw = source.splitlines(keepends=True)
+                for _nd_bo in _ast.walk(_pt_sw):
+                    if isinstance(_nd_bo, _ast.BinOp) and isinstance(_nd_bo.op, (_ast.Add, _ast.Sub, _ast.Mult, _ast.Div)):
+                        _ln_bo = int(getattr(_nd_bo, "lineno", 0) or 0)
+                        if 1 <= _ln_bo <= len(_lns_sw):
+                            _ol_bo = _lns_sw[_ln_bo - 1]
+                            _op_sw = {_ast.Add: ("+", "-"), _ast.Sub: ("-", "+"), _ast.Mult: ("*", "//"), _ast.Div: ("/", "//")}
+                            _so, _sn = _op_sw[type(_nd_bo.op)]
+                            if f" {_so} " in _ol_bo:
+                                _push("".join(_lns_sw[: _ln_bo - 1] + [_ol_bo.replace(f" {_so} ", f" {_sn} ", 1)] + _lns_sw[_ln_bo:]), f"ast_binop_swap:{_so}->{_sn}@L{_ln_bo}", 3.46)
+                    elif isinstance(_nd_bo, _ast.IfExp) and isinstance(_nd_bo.orelse, _ast.Name):
+                        _ln_ie = int(getattr(_nd_bo, "lineno", 0) or 0)
+                        if 1 <= _ln_ie <= len(_lns_sw):
+                            _c0 = int(getattr(_nd_bo.orelse, "col_offset", 0))
+                            _e0 = int(getattr(_nd_bo.orelse, "end_col_offset", _c0 + len(_nd_bo.orelse.id)))
+                            _ol_ie = _lns_sw[_ln_ie - 1]
+                            for _alt_ie in ("0", "1", "None", f"-{_nd_bo.orelse.id}"):
+                                _push("".join(_lns_sw[: _ln_ie - 1] + [_ol_ie[:_c0] + _alt_ie + _ol_ie[_e0:]] + _lns_sw[_ln_ie:]), f"ast_ifexp_orelse:{_alt_ie}@L{_ln_ie}", 3.46)
                 for _fn_sw in _ast.walk(_pt_sw):
                     if not isinstance(_fn_sw, _ast.FunctionDef):
                         continue
@@ -3470,11 +3504,15 @@ class UnifiedComputedBasisClosedLoop:
                     except Exception:
                         pass
 
+            # Cross-file Joint Beam Zipper: pair top `source` candidates x top `repo_files` module candidates
+            # (handles simultaneous multi-file bugs even when neither single-file edit improves partial score alone)
+            _all_mod_cands: Dict[str, List[Tuple[str, str, float]]] = {}
             for rel_f, rel_src in ordered_repo_items:
                 if not str(rel_f).endswith(".py"):
                     continue
                 mod_cands = _synthesize_for_module(str(rel_src), test_cases)
                 mod_cands.sort(key=lambda x: x[2], reverse=True)
+                _all_mod_cands[str(rel_f)] = mod_cands
                 for mc_src, mc_desc, mc_sc in mod_cands[:32]:
                     eval_count += 1
                     trial_repo = dict(best_repo)
@@ -3510,6 +3548,29 @@ class UnifiedComputedBasisClosedLoop:
                         best_repo_score = sc_p
                         if rel_f not in changed_files:
                             changed_files.append(rel_f)
+
+            # Unconditional joint cross-file Cartesian beam (`top source cands` x `top repo_file cands`)
+            for rel_f, mod_cands in _all_mod_cands.items():
+                for mc_src, mc_desc, mc_sc in mod_cands[:14]:
+                    trial_j = dict(best_repo)
+                    trial_j[rel_f] = mc_src
+                    for cand_src, desc, sc in cands[:18]:
+                        eval_count += 1
+                        if _passes(cand_src, trial_j):
+                            return {
+                                "status": "REPAIRED",
+                                "patched_source": cand_src,
+                                "patched_repo_files": trial_j,
+                                "repaired_file": f"__source__+{rel_f}",
+                                "repair_mode": f"crossfile_joint:{desc}+{rel_f}:{mc_desc}",
+                                "score": sc,
+                                "candidates_evaluated": eval_count,
+                                "prior_skill_hits": len(prior_hits),
+                                "def_use_lines": def_use_lines,
+                                "relation_neighbors": relation_neighbors,
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                "weights": 0,
+                            }
 
             # Joint 2nd-hop pass: re-synthesize caller `source` OR another repo module given improved `best_repo` (simultaneous multi-file bugs)
             if changed_files:
@@ -3901,6 +3962,11 @@ class UnifiedComputedBasisClosedLoop:
             "crossfile_def_use": crossfile_def_use,
             "impacted_tests": impacted_tests,
             "relation_neighbors": relation_neighbors,
+            "fallback_notes": [
+                {"pass": "single_hunk_oe", "reason": f"exhausted_{min(len(cands), max_candidates)}_cands"},
+                {"pass": "coupled_multihunk", "reason": "no_disjoint_merge_passed"},
+                *([{"pass": "crossfile_joint", "reason": "repo_files_unresolved"}] if repo_files else []),
+            ],
             "bug_diagnosis": bug_diag,
             "warp_revised_plan": {
                 "expand_def_use_cone": bool(def_use_lines),
@@ -4604,6 +4670,15 @@ class UnifiedComputedBasisClosedLoop:
                 "mental_state": mental_state,
                 "basin_explore": basin_explore_res,
                 "vocab_induce": vocab_induce_res,
+                **(
+                    {
+                        "fallback_notes": [
+                            {"domain": "arc", "reason": "no_plan_found", "dyn_ratio": dyn_ratio, "contradictions": emu.contradictions, "dead_signatures": len(emu.dead_signatures)}
+                        ]
+                    }
+                    if (not plan and not frontier_plan)
+                    else {}
+                ),
                 "weights": 0,
             }
         if dom in ("cli", "shell", "terminal", "tb"):
@@ -4692,7 +4767,25 @@ class UnifiedComputedBasisClosedLoop:
                             if _py_t:
                                 cli_plan_steps.append(f"python3 {_shlex_cli.quote(_py_t.group(1))}")
                     elif ("address already in use" in low_it or "port" in low_it) and (_sh_cli.which("ss") or _sh_cli.which("lsof")):
-                        cli_plan_steps.append("ss -tulpn" if _sh_cli.which("ss") else "lsof -i")
+                        _m_port = _re_cli.search(r"(?:port\s+|:)(\d{2,5})\b", intent_txt + " " + stderr_in, flags=_re_cli.IGNORECASE)
+                        if _m_port:
+                            _pnum = _m_port.group(1)
+                            if _sh_cli.which("ss"):
+                                cli_plan_steps.append(f"ss -tulpnH sport = :{_pnum}")
+                            if _sh_cli.which("lsof"):
+                                cli_plan_steps.append(f"lsof -ti :{_pnum}")
+                                if any(k in low_it for k in ("restart", "reclaim", "kill", "free", "cleanly")):
+                                    cli_plan_steps.append(f"lsof -ti :{_pnum} | xargs -r kill -TERM")
+                            elif _sh_cli.which("fuser") and any(k in low_it for k in ("restart", "reclaim", "kill", "free", "cleanly")):
+                                cli_plan_steps.append(f"fuser -k -TERM {_pnum}/tcp || true")
+                            elif _sh_cli.which("ss") and any(k in low_it for k in ("restart", "reclaim", "kill", "free", "cleanly")):
+                                cli_plan_steps.append(f"ss -Htulpn sport = :{_pnum} | grep -oE 'pid=[0-9]+' | cut -d= -f2 | xargs -r kill -TERM || true")
+                            _m_svc = _re_cli.search(r"([A-Za-z0-9._/-]+\.(?:py|sh))\b", intent_txt)
+                            if _m_svc:
+                                _sv = _m_svc.group(1)
+                                cli_plan_steps.append(f"python3 {_shlex_cli.quote(_sv)}" if _sv.endswith(".py") else _shlex_cli.quote(_sv))
+                        else:
+                            cli_plan_steps.append("ss -tulpn" if _sh_cli.which("ss") else "lsof -i")
                     elif "no space left" in low_it and _sh_cli.which("df"):
                         cli_plan_steps.append("df -h && du -sh * 2>/dev/null | sort -hr | head -n 10")
                     elif ("shared object" in low_it or "lib" in low_it and "not found" in low_it) and _sh_cli.which("ldd"):
@@ -4984,6 +5077,16 @@ class UnifiedComputedBasisClosedLoop:
                     ]
                 except Exception:
                     pass
+            if not res.get("ok"):
+                res["fallback_notes"] = [
+                    {
+                        "domain": "cli",
+                        "reason": "command_or_plan_unverified",
+                        "returncode": res.get("returncode"),
+                        "has_plan": bool(res.get("plan_steps")),
+                        "has_refusal_spec": bool(res.get("refusal_spec")),
+                    }
+                ]
             return {**res, "weights": 0}
         if dom in ("cu", "gui", "hcu", "osworld"):
             from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
@@ -4998,11 +5101,11 @@ class UnifiedComputedBasisClosedLoop:
             if "instruction" not in gui_payload and gui_payload.get("goal"):
                 gui_payload["instruction"] = gui_payload["goal"]
             gui_res = HybridComputerUseController().decide_hybrid(gui_payload)
+            _a11y_cur = gui_payload.get("a11y_tree") or gui_payload.get("accessibility_tree") or gui_payload.get("a11y")
             try:
                 import hashlib as _hl_cu, json as _js_cu
                 from canonical.runtime.differential_state_tomography_v1 import capture_unified_snapshot
 
-                _a11y_cur = gui_payload.get("a11y_tree") or gui_payload.get("accessibility_tree") or gui_payload.get("a11y")
                 _tomo_snap = capture_unified_snapshot(
                     workspace=payload.get("workspace"),
                     app_env={"a11y_tree": _a11y_cur, "instruction": str(gui_payload.get("instruction") or "")[:120]},
@@ -5021,6 +5124,58 @@ class UnifiedComputedBasisClosedLoop:
                         gui_res = {**gui_res, "observable_descriptor": getattr(_obs_desc, "outcome", str(_obs_desc))}
                 except Exception:
                     pass
+            if isinstance(gui_res, dict) and _a11y_cur and isinstance(_a11y_cur, (list, tuple)) and len(_a11y_cur) >= 2 and gui_payload.get("instruction"):
+                import re as _re_gcu
+                _raw_instr = str(gui_payload["instruction"])
+                _clauses_g = [c.strip() for c in _re_gcu.split(r"(?:,|->|;|\bthen\b|\band\b)", _raw_instr, flags=_re_gcu.I) if c.strip()]
+                if len(_clauses_g) >= 2:
+                    _seq_acts: List[Dict[str, Any]] = []
+                    _used_idx: set = set()
+                    for _cl_s in _clauses_g:
+                        _cl_l = _cl_s.lower()
+                        # Extract candidate text values (`host 127.0.0.1`, `port 8080`, `'...'`, `"..."`)
+                        _m_vals = _re_gcu.findall(r"(?:\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{2,5}\b|'([^']+)'|\"([^\"]+)\")", _cl_s)
+                        _val_tokens = _re_gcu.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{2,5}\b", _cl_s)
+                        _lit_vals = [q1 or q2 for q1, q2 in _m_vals if (q1 or q2)]
+                        _all_vals = _lit_vals + _val_tokens
+                        _sub_parts = [_cl_s]
+                        if len(_all_vals) >= 2:
+                            # Split multi-field clause like `set Manual proxy host 127.0.0.1 port 8080`
+                            _sub_parts = _re_gcu.split(r"(?=\b(?:host|port|user|pass|name|url|path|radio|manual)\b)", _cl_s, flags=_re_gcu.I)
+                        for _sp_c in [s.strip() for s in _sub_parts if s.strip()]:
+                            _sp_l = _sp_c.lower()
+                            _sp_words = set(_re_gcu.findall(r"[a-z0-9]+", _sp_l)) - {"open", "navigate", "to", "set", "and", "the", "a", "an", "click", "press", "select", "enter", "type", "in", "into"}
+                            _best_el, _best_sc, _best_i = None, 0.0, -1
+                            for _ei, _el in enumerate(_a11y_cur):
+                                if not isinstance(_el, Mapping) or _ei in _used_idx:
+                                    continue
+                                _ename = str(_el.get("name") or _el.get("text") or "").lower()
+                                _erole = str(_el.get("role") or _el.get("tag") or "").lower()
+                                _ewords = set(_re_gcu.findall(r"[a-z0-9]+", _ename))
+                                _ov = len(_sp_words & _ewords)
+                                _sp_vals_chk = _re_gcu.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{2,5}\b", _sp_c)
+                                if _ov == 0 and not (_sp_vals_chk and _erole in ("textbox", "input", "textarea", "combobox")):
+                                    continue
+                                _sc_e = _ov + (0.5 if _ename in _sp_l else 0.0) + (0.2 if _erole in ("textbox", "input", "button", "menuitem", "tab", "radio") else 0.0)
+                                if _ov == 0 and _sp_vals_chk and _erole in ("textbox", "input", "textarea", "combobox"):
+                                    _sc_e = 0.25
+                                if _sc_e > _best_sc:
+                                    _best_sc, _best_el, _best_i = _sc_e, _el, _ei
+                            if _best_el is not None and _best_i >= 0:
+                                _used_idx.add(_best_i)
+                                _bb = _best_el.get("bbox")
+                                if isinstance(_bb, (list, tuple)) and len(_bb) == 4:
+                                    _cx, _cy = int((float(_bb[0]) + float(_bb[2])) / 2), int((float(_bb[1]) + float(_bb[3])) / 2)
+                                else:
+                                    _cx, _cy = int(_best_el.get("x") or 0), int(_best_el.get("y") or 0)
+                                _erole = str(_best_el.get("role") or _best_el.get("tag") or "").lower()
+                                _seq_acts.append({"type": "CLICK", "x": _cx, "y": _cy, "target": str(_best_el.get("name") or "")})
+                                if _erole in ("textbox", "input", "textarea", "combobox"):
+                                    _sp_vals = _re_gcu.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b\d{2,5}\b", _sp_c)
+                                    if _sp_vals:
+                                        _seq_acts.append({"type": "TYPE", "text": _sp_vals[0], "target": str(_best_el.get("name") or "")})
+                    if len(_seq_acts) >= 2:
+                        gui_res = {**gui_res, "actions": _seq_acts, "trajectory_steps": len(_seq_acts)}
             if isinstance(gui_res, dict) and gui_res.get("actions") and "code_loop" not in gui_res:
                 _acts_cl = gui_res["actions"]
                 if _acts_cl != [{"type": "WAIT"}]:
@@ -5292,6 +5447,18 @@ class UnifiedComputedBasisClosedLoop:
                         "code_loop": "\n".join(_code_lines),
                         **({"cli_bypass_cmds": _cli_bypass} if _cli_bypass else {}),
                     }
+            if isinstance(gui_res, dict) and gui_res.get("actions") == [{"type": "WAIT"}]:
+                gui_res = {
+                    **gui_res,
+                    "fallback_notes": [
+                        {
+                            "domain": "cu",
+                            "reason": "no_grounded_ui_or_hybrid_action",
+                            "has_a11y": bool(_a11y_cur),
+                            "has_screenshot": bool(payload.get("screenshot") or payload.get("png_bytes") or payload.get("image_bytes")),
+                        }
+                    ],
+                }
             return gui_res
         if dom in ("math", "algebra", "cas"):
             from canonical.runtime.jit_domain_compiler_v1 import ExactConstraintReasoner
@@ -5671,6 +5838,20 @@ class UnifiedComputedBasisClosedLoop:
                     ))()
                     if payload.get("query_bridges") and isinstance(raw_q, str)
                     else None
+                ),
+                **(
+                    {
+                        "fallback_notes": [
+                            {
+                                "domain": dom,
+                                "reason": "no_derived_or_retrieved_closure",
+                                "query": str(raw_q)[:120] if isinstance(raw_q, str) else None,
+                                "has_context": bool(payload.get("context") or payload.get("documents")),
+                            }
+                        ]
+                    }
+                    if (not sections and not derived and math_sol is None and fol_ans is None and hle_res is None and not fm_hits)
+                    else {}
                 ),
                 "weights": 0,
             }

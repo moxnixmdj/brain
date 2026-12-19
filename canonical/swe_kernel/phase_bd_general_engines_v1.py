@@ -367,21 +367,46 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
         return None
     pos_facts: Dict[str, Set[str]] = {}
     neg_facts: Dict[str, Set[str]] = {}
+    # Zero-Mem / Graphiti temporal validity ledger: (ent, pred) -> list[(t_start, t_end, sign)]
+    temporal_facts: Dict[Tuple[str, str], List[Tuple[Optional[int], Optional[int], bool]]] = {}
+    max_observed_year: Optional[int] = None
     # Rules: (ant_pred, cons_pred, cons_sign: bool)  meaning ant -> cons (True) or ant -> !cons (False)
     rules: List[Tuple[str, str, bool]] = []
     # Conjunctive rules: (a1, a2, cons, sign) meaning (a1 ∧ a2) -> cons / !cons (+ sound contrapositives)
     conj_rules: List[Tuple[str, str, str, bool]] = []
 
-    def _add_fact(ent: str, pred: str, sign: bool) -> None:
+    def _add_fact(ent: str, pred: str, sign: bool, *, t_year: Optional[int] = None) -> None:
         el = ent.lower().strip()
         if not el or not pred:
             return
+        # Record validity interval; close prior open interval for conflicting sign if t_year advances
+        t_list = temporal_facts.setdefault((el, pred), [])
+        if t_year is not None and t_list:
+            for idx_t in range(len(t_list) - 1, -1, -1):
+                ts0, te0, s0 = t_list[idx_t]
+                if te0 is None and s0 != sign:
+                    t_list[idx_t] = (ts0, t_year, s0)
+                    break
+        t_list.append((t_year, None, sign))
         if sign:
             neg_facts.setdefault(el, set()).discard(pred)
             pos_facts.setdefault(el, set()).add(pred)
         else:
             pos_facts.setdefault(el, set()).discard(pred)
             neg_facts.setdefault(el, set()).add(pred)
+
+    def _retract_role_or_group(ent: str, pred_prefix: str, *, t_year: Optional[int] = None) -> None:
+        el = ent.lower().strip()
+        for _pf in list(pos_facts.get(el, ())):
+            if _pf.startswith(pred_prefix):
+                pos_facts[el].discard(_pf)
+                neg_facts.setdefault(el, set()).add(_pf)
+                t_list = temporal_facts.get((el, _pf), [])
+                for idx_t in range(len(t_list) - 1, -1, -1):
+                    ts0, te0, s0 = t_list[idx_t]
+                    if te0 is None and s0:
+                        t_list[idx_t] = (ts0, t_year, s0)
+                t_list.append((t_year, None, False))
 
     def _add_rule(ant: str, cons_raw: str, outer_sign: bool, *, retract_prior: bool = False) -> None:
         if not ant or not cons_raw:
@@ -402,8 +427,44 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
         if len(toks) < 3:
             continue
         lows = [t.lower() for t in toks]
+        # Temporal prefix extraction (`In 2024, ...`, `Since 2025, ...`, `Currently, ...`, `Previously, ...`)
+        sent_year: Optional[int] = None
+        if len(toks) >= 5 and lows[0] in ("in", "since", "by", "during", "after", "from") and lows[1].isdigit() and len(lows[1]) == 4:
+            sent_year = int(lows[1])
+            max_observed_year = sent_year if max_observed_year is None else max(max_observed_year, sent_year)
+            toks = toks[2:]
+            lows = lows[2:]
+        elif len(toks) >= 4 and lows[0] in ("currently", "now", "previously", "formerly"):
+            toks = toks[1:]
+            lows = lows[1:]
+        effective_year: Optional[int] = sent_year if sent_year is not None else max_observed_year
+        if len(toks) < 3:
+            continue
         _is_retract = ("anymore" in lows) or ("no" in lows and "longer" in lows) or ("any" in lows and "longer" in lows)
         w0 = lows[0]
+        # `<A> replaced <B> as [the] <Role>` -> invalidate <B>'s role at effective_year and assert <A>'s role
+        if len(toks) >= 5 and lows[1] in ("replaced", "replaces", "succeeded", "succeeds"):
+            _new_ent, _old_ent = toks[0], toks[2]
+            if "as" in lows[3:]:
+                _as_i = lows.index("as", 3)
+                _role_toks = toks[_as_i + 1 :]
+                _role_np = _lemma_noun_phrase(_role_toks)
+                if _role_np:
+                    _retract_role_or_group(_old_ent, f"is:{_role_np}", t_year=effective_year)
+                    _retract_role_or_group(_old_ent, f"grp:{_role_np}", t_year=effective_year)
+                    _add_fact(_new_ent, f"is:{_role_np}", True, t_year=effective_year)
+                    _add_fact(_new_ent, f"grp:{_role_np}", True, t_year=effective_year)
+                    _rl_role = [t.lower() for t in _role_toks]
+                    if len(_rl_role) >= 3 and "of" in _rl_role[1:-1]:
+                        _oi = _rl_role.index("of", 1)
+                        _r_head = _lemma_noun_phrase(_role_toks[:_oi])
+                        _r_grp = _lemma_noun_phrase(_role_toks[_oi + 1 :])
+                        if _r_head and _r_grp:
+                            _retract_role_or_group(_old_ent, f"vp:{_r_head} {_r_grp}", t_year=effective_year)
+                            _retract_role_or_group(_old_ent, f"grp:{_r_grp}", t_year=effective_year)
+                            _add_fact(_new_ent, f"vp:{_r_head} {_r_grp}", True, t_year=effective_year)
+                            _add_fact(_new_ent, f"grp:{_r_grp}", True, t_year=effective_year)
+            continue
 
         # Negative universal quantifiers: Nobody / No one / None / No <NP>
         neg_quant_rest: Optional[Sequence[str]] = None
@@ -432,6 +493,23 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
                 if sp:
                     _add_rule(sp[0], sp[1], False, retract_prior=_is_retract)
                 continue
+            if rl and len(rl) >= 3 and rl[0].endswith("ing"):
+                sp = _split_group_and_vp(neg_quant_rest)
+                if sp and sp[0].startswith("grp:"):
+                    _ant_rest = sp[0][4:]
+                    _ant_parts = _ant_rest.split(None, 1)
+                    if _ant_parts:
+                        _raw_ing = _ant_parts[0]
+                        _stem = _lemma_verb(_raw_ing)
+                        if _stem == _raw_ing and _raw_ing.endswith("ing") and len(_raw_ing) > 4:
+                            _stem = _raw_ing[:-3]
+                        _obj = _ant_parts[1] if len(_ant_parts) > 1 else ""
+                        _add_rule(sp[0], sp[1], False, retract_prior=_is_retract)
+                        for _st_cand in {_stem, _stem + "e"}:
+                            _add_rule(f"vp:{_st_cand} {_obj}".strip(), sp[1], False, retract_prior=_is_retract)
+                            if _obj:
+                                _add_rule(f"is:{_st_cand} of {_obj}", sp[1], False, retract_prior=_is_retract)
+                    continue
 
         # Positive universal quantifiers: Everyone / Everybody / Anyone / Anybody / Whoever
         if w0 in ("everyone", "everybody", "anyone", "anybody"):
@@ -454,6 +532,23 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
                 if sp:
                     _add_rule(sp[0], sp[1], True)
                 continue
+            if rl and len(rl) >= 3 and rl[0].endswith("ing"):
+                sp = _split_group_and_vp(rest)
+                if sp and sp[0].startswith("grp:"):
+                    _ant_rest = sp[0][4:]
+                    _ant_parts = _ant_rest.split(None, 1)
+                    if _ant_parts:
+                        _raw_ing = _ant_parts[0]
+                        _stem = _lemma_verb(_raw_ing)
+                        if _stem == _raw_ing and _raw_ing.endswith("ing") and len(_raw_ing) > 4:
+                            _stem = _raw_ing[:-3]
+                        _obj = _ant_parts[1] if len(_ant_parts) > 1 else ""
+                        _add_rule(sp[0], sp[1], True)
+                        for _st_cand in {_stem, _stem + "e"}:
+                            _add_rule(f"vp:{_st_cand} {_obj}".strip(), sp[1], True)
+                            if _obj:
+                                _add_rule(f"is:{_st_cand} of {_obj}", sp[1], True)
+                    continue
         if w0 == "whoever" and len(toks) >= 4:
             sp = _parse_group_after_who(toks[1:])
             if sp:
@@ -560,73 +655,70 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
                     _new_grp = _lemma_noun_phrase(toks[_ti + 1 :])
                 el = ent.lower().strip()
                 if _old_grp:
-                    pos_facts.setdefault(el, set()).discard(f"grp:{_old_grp}")
-                    for _pf in list(pos_facts.get(el, ())):
-                        if _old_grp in _pf:
-                            pos_facts[el].discard(_pf)
-                    _add_fact(ent, f"grp:{_old_grp}", False)
+                    _retract_role_or_group(ent, f"grp:{_old_grp}", t_year=effective_year)
                 else:
                     # Retract prior group/department/role memberships upon unconditional transfer `<Ent> moved to <New>`
-                    for _pf in list(pos_facts.get(el, ())):
-                        if _pf.startswith("grp:") or _pf.startswith("vp:work ") or _pf.startswith("is:"):
-                            pos_facts[el].discard(_pf)
-                            neg_facts.setdefault(el, set()).add(_pf)
+                    _retract_role_or_group(ent, "grp:", t_year=effective_year)
+                    _retract_role_or_group(ent, "vp:work ", t_year=effective_year)
+                    _retract_role_or_group(ent, "is:", t_year=effective_year)
                 if _new_grp:
-                    _add_fact(ent, f"grp:{_new_grp}", True)
-                    _add_fact(ent, f"vp:work in {_new_grp}", True)
+                    _add_fact(ent, f"grp:{_new_grp}", True, t_year=effective_year)
+                    _add_fact(ent, f"vp:work in {_new_grp}", True, t_year=effective_year)
                 continue
         if len(toks) >= 4 and lows[1] in ("is", "are", "was", "were"):
             if lows[2] == "not":
                 if lows[3] in _PREP_LOC and len(toks) >= 5:
-                    _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[4:])}", False)
+                    _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[4:])}", False, t_year=effective_year)
                 else:
-                    _add_fact(ent, f"is:{_lemma_noun_phrase(toks[3:])}", False)
+                    _add_fact(ent, f"is:{_lemma_noun_phrase(toks[3:])}", False, t_year=effective_year)
             elif lows[2] in _PREP_LOC:
-                _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[3:])}", True)
+                _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[3:])}", True, t_year=effective_year)
             else:
                 # `Alice is a member of the Berlin team` or `Carol is an engineer in the security group`
                 if len(toks) >= 6 and lows[2] in _DET_WORDS and lows[3] in _GENERIC_GROUP_NOUNS and lows[4] in _PREP_LOC:
-                    _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[5:])}", True)
+                    _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[5:])}", True, t_year=effective_year)
                 else:
                     np_s = _lemma_noun_phrase(toks[2:])
-                    _add_fact(ent, f"is:{np_s}", True)
-                    _add_fact(ent, f"grp:{np_s}", True)
-                    # Decompose `<Role> <PREP> <Group>` into `is:<Role>` + `grp:<Group>`!
+                    _add_fact(ent, f"is:{np_s}", True, t_year=effective_year)
+                    _add_fact(ent, f"grp:{np_s}", True, t_year=effective_year)
+                    # Decompose `<Role> <PREP> <Group>` into `is:<Role>` + `grp:<Group>` + `vp:<Role> <Group>`!
                     for _pi in range(3, len(lows) - 1):
                         if lows[_pi] in _PREP_LOC:
                             _role_p = _lemma_noun_phrase(toks[2:_pi])
                             _grp_p = _lemma_noun_phrase(toks[_pi + 1 :])
                             if _role_p:
-                                _add_fact(ent, f"is:{_role_p}", True)
+                                _add_fact(ent, f"is:{_role_p}", True, t_year=effective_year)
                             if _grp_p:
-                                _add_fact(ent, f"grp:{_grp_p}", True)
+                                _add_fact(ent, f"grp:{_grp_p}", True, t_year=effective_year)
+                            if _role_p and _grp_p:
+                                _add_fact(ent, f"vp:{_role_p} {_grp_p}", True, t_year=effective_year)
                             break
             continue
         if len(toks) == 3 and lows[1] in ("is", "was"):
             np_s = _lemma_noun_phrase(toks[2:])
-            _add_fact(ent, f"is:{np_s}", True)
-            _add_fact(ent, f"grp:{np_s}", True)
+            _add_fact(ent, f"is:{np_s}", True, t_year=effective_year)
+            _add_fact(ent, f"grp:{np_s}", True, t_year=effective_year)
             continue
         if len(toks) >= 4 and lows[1] in ("does", "do", "can", "did") and lows[2] == "not":
             if _lemma_verb(lows[3]) in _MEM_VERBS and len(toks) >= 6 and lows[4] in _PREP_LOC:
-                _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[5:])}", False)
+                _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[5:])}", False, t_year=effective_year)
             else:
-                _add_fact(ent, f"vp:{_norm_vp(toks[3:])}", False)
+                _add_fact(ent, f"vp:{_norm_vp(toks[3:])}", False, t_year=effective_year)
             continue
         if len(toks) >= 3 and lows[1] == "never":
-            _add_fact(ent, f"vp:{_norm_vp(toks[2:])}", False)
+            _add_fact(ent, f"vp:{_norm_vp(toks[2:])}", False, t_year=effective_year)
             continue
         if len(toks) >= 4 and _lemma_verb(lows[1]) in _MEM_VERBS and lows[2] in _PREP_LOC:
-            _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[3:])}", True)
-            _add_fact(ent, f"vp:{_norm_vp(toks[1:])}", True)
+            _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[3:])}", True, t_year=effective_year)
+            _add_fact(ent, f"vp:{_norm_vp(toks[1:])}", True, t_year=effective_year)
             continue
         if len(toks) >= 3 and _lemma_verb(lows[1]) == "join":
-            _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[2:])}", True)
+            _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[2:])}", True, t_year=effective_year)
             continue
         if len(toks) >= 3:
-            _add_fact(ent, f"vp:{_norm_vp(toks[1:])}", True)
+            _add_fact(ent, f"vp:{_norm_vp(toks[1:])}", True, t_year=effective_year)
 
-    if not rules and not conj_rules:
+    if not rules and not conj_rules and not temporal_facts:
         return _reason_disjunctive_syllogism(context, question)
 
     # Morphological dept <-> role stem bridge (`grp:marketing` <-> `is:marketer`, `grp:engineering` <-> `is:engineer`)
@@ -705,14 +797,46 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
                         en.add(a1)
                         changed = True
 
-    # Parse yes/no question
+    # Parse yes/no question (including optional `In YYYY, ...` historical point-in-time query)
     qt = _toks_plain(question)
     if len(qt) < 3:
         return None
     ql = [t.lower() for t in qt]
+    query_year: Optional[int] = None
+    if len(qt) >= 5 and ql[0] in ("in", "during", "by", "as") and ql[1].isdigit() and len(ql[1]) == 4:
+        query_year = int(ql[1])
+        qt = qt[2:]
+        ql = ql[2:]
+    if query_year is not None and temporal_facts:
+        # Reconstruct point-in-time pos/neg snapshot for query_year and re-run fixed-point closure
+        pit_pos: Dict[str, Set[str]] = {}
+        pit_neg: Dict[str, Set[str]] = {}
+        for (el_t, pr_t), ivs in temporal_facts.items():
+            chosen_sign: Optional[bool] = None
+            for ts_t, te_t, sg_t in ivs:
+                if (ts_t is None or ts_t <= query_year) and (te_t is None or query_year < te_t):
+                    chosen_sign = sg_t
+            if chosen_sign is True:
+                pit_pos.setdefault(el_t, set()).add(pr_t)
+            elif chosen_sign is False:
+                pit_neg.setdefault(el_t, set()).add(pr_t)
+        all_ents_pit = set(pit_pos.keys()) | set(pit_neg.keys())
+        derived_pos = {e: set(pit_pos.get(e, ())) for e in all_ents_pit}
+        derived_neg = {e: set(pit_neg.get(e, ())) for e in all_ents_pit}
+        for _ in range(16):
+            ch_p = False
+            for e in all_ents_pit:
+                ep_p, en_p = derived_pos[e], derived_neg[e]
+                for ant, cons, sign in rules:
+                    if sign and ant in ep_p and cons not in ep_p:
+                        ep_p.add(cons); ch_p = True
+                    elif not sign and ant in ep_p and cons not in en_p:
+                        en_p.add(cons); ch_p = True
+            if not ch_p:
+                break
     target_ent = ""
     target_preds: List[str] = []
-    if ql[0] in ("does", "do", "can", "did") and len(qt) >= 3:
+    if ql[0] in ("does", "do", "can", "could", "did", "would") and len(qt) >= 3:
         target_ent = ql[1]
         if len(qt) >= 5 and _lemma_verb(ql[2]) in _MEM_VERBS and ql[3] in _PREP_LOC:
             target_preds.append(f"grp:{_lemma_noun_phrase(qt[4:])}")
