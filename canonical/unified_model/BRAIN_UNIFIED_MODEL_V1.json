@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "a49e346f5a07e9ebf4b9632624e86d86ac14d94f71aaf1998ad2bae5a5694c0e"
+  "value": "95f06405a485f5ba5f795e72e74778a72a8ef8849e76d5bef6775a0ed25b569d"
  },
  "engines": [
   {
@@ -36123,7 +36123,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "compile_repo_jit",
     "source_path": "canonical/runtime/jit_domain_compiler_v1.py",
-    "source_sha256": "ace5b9d36c58b90fb99387cd21f651b10ded6d2357f82a47c4781335ce3b090e"
+    "source_sha256": "61e2ed09a49ec735262d40d747f6854af44455e742d1f25ab47b6274701d13dd"
    },
    "summary": "Live JIT compiler for repo symbol grammars, CLI --help operators, A11y UI actions, and math prose.",
    "triggers": [
@@ -42330,7 +42330,7 @@
     "carrier_sha256": "c7f4ee2973070ac4b1c19bd9710f018f10f9f48f3bfc2e63a5431f166af75a1f",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "074f9ba79d84ab8880b3ca47ec39d349a4f600bde61652820bb23ae727d13b13"
+    "source_sha256": "f4e9de8c821750b5f42ab3f60afda0a45ee06e1355ad9a4a068f7b8f5591308d"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -90817,7 +90817,7 @@
    "kind": "HARVESTED_EXECUTABLE_SURFACE",
    "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
    "route": "canonical/runtime/harvested_capability_runtime_v1.py",
-   "sha256": "b011f27f2e17c85515e9b4c102faf4644bf1059ef08cd4efe875ad08ea572156",
+   "sha256": "2c6fb2f6a1b8d056722c29918a853408863dd2f7759f2850117a855075e05be7",
    "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
    "triggers": [
     "phase",
@@ -161247,7 +161247,7 @@
   "included_source_count": 2510,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "0ae3b609129ed91941febed06f4e91d149dae97298005e6e1cc7ea5c089bdcdd"
+  "source_tree_digest": "d827a5e428c6e38b1122c7afc2cbc543e17186b5d9fe6a1ef877377d7f637205"
  },
  "research_index": [
   {
@@ -382576,7 +382576,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/jit_domain_compiler_v1.py",
-   "sha256": "ace5b9d36c58b90fb99387cd21f651b10ded6d2357f82a47c4781335ce3b090e",
+   "sha256": "61e2ed09a49ec735262d40d747f6854af44455e742d1f25ab47b6274701d13dd",
    "summary": "JIT Domain Compiler (V1): Instant Repo & CLI-Help-to-Grammar Compilation.",
    "symbol_count": 23,
    "symbols": [
@@ -422569,7 +422569,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "074f9ba79d84ab8880b3ca47ec39d349a4f600bde61652820bb23ae727d13b13",
+   "sha256": "f4e9de8c821750b5f42ab3f60afda0a45ee06e1355ad9a4a068f7b8f5591308d",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [
@@ -435963,7 +435963,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/swe_kernel/phase_bd_general_engines_v1.py",
-   "sha256": "b011f27f2e17c85515e9b4c102faf4644bf1059ef08cd4efe875ad08ea572156",
+   "sha256": "2c6fb2f6a1b8d056722c29918a853408863dd2f7759f2850117a855075e05be7",
    "summary": "Phase BD Universal Zero-Weight Compositional Engines (no weights, no templates, no `re`).",
    "symbol_count": 29,
    "symbols": [

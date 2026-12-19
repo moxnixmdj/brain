@@ -996,6 +996,13 @@ def _gen_func_catamorphisms(fn: ast.FunctionDef) -> List[Tuple[str, str]]:
             ("cata_chunk_seq", header + f"    if {p1} <= 0: raise ValueError('chunk size must be positive')\n    return [{p0}[_i:_i+{p1}] for _i in range(0, len({p0}), {p1})]\n"),
             ("cata_dict_unflat", header + f"    _out = {{}}\n    for _k, _v in {p0}.items():\n        _cur = _out\n        _parts = str(_k).split({p1})\n        for _p in _parts[:-1]:\n            _cur = _cur.setdefault(_p, {{}})\n        _cur[_parts[-1]] = _v\n    return _out\n"),
             ("cata_deep_get", header + f"    _cur = {p0}\n    for _p in ({p1}.split('.') if isinstance({p1}, str) else {p1}):\n        if isinstance(_cur, dict) and _p in _cur:\n            _cur = _cur[_p]\n        else:\n            return None\n    return _cur\n"),
+            ("cata_topk_freq_asc", header + f"    _cnt = {{}}\n    for _x in {p0}:\n        _cnt[_x] = _cnt.get(_x, 0) + 1\n    return sorted(_cnt, key=lambda _k: (-_cnt[_k], _k))[:{p1}]\n"),
+            ("cata_topk_freq_order", header + f"    _cnt = {{}}\n    for _x in {p0}:\n        _cnt[_x] = _cnt.get(_x, 0) + 1\n    return sorted(_cnt, key=lambda _k: -_cnt[_k])[:{p1}]\n"),
+            ("cata_kth_largest", header + f"    return sorted({p0}, reverse=True)[{p1} - 1]\n"),
+            ("cata_kth_smallest", header + f"    return sorted({p0})[{p1} - 1]\n"),
+            ("cata_sliding_window", header + f"    if {p1} <= 0: return []\n    return [{p0}[_i:_i + {p1}] for _i in range(max(0, len({p0}) - {p1} + 1))]\n"),
+            ("cata_rotate_right", header + f"    if not {p0}: return []\n    _r = {p1} % len({p0})\n    return list({p0}[-_r:]) + list({p0}[:-_r]) if _r else list({p0})\n"),
+            ("cata_seq_intersect", header + f"    _s = set({p1})\n    return [_x for _x in {p0} if _x in _s]\n"),
         ])
     if len(args) == 1:
         out.extend([

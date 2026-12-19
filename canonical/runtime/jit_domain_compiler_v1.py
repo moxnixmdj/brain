@@ -2118,10 +2118,23 @@ class ExactConstraintReasoner:
         if not secs:
             return {"solved": False, "reason": "no_kb_hits", "weights": 0}
 
-        # 1. Explicit named assignments in query (`T_h = 600`, `pKa = 4.76`, etc.)
+        # 1. Explicit named assignments in query (`T_h = 600`, `pKa = 4.76`, `[S] = 15`, `delta_H = -50000`, etc.)
         named_vals: Dict[str, float] = {}
-        for m_nv in re.finditer(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", q):
-            named_vals[m_nv.group(1)] = float(m_nv.group(2))
+        for m_nv in re.finditer(r"(?:\[([A-Za-z][A-Za-z0-9_+-]*)\]|\b([A-Za-z][A-Za-z0-9_]*))\s*=\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)", q):
+            _vname = (m_nv.group(1) or m_nv.group(2) or "").strip()
+            _vval = float(m_nv.group(3))
+            if not _vname:
+                continue
+            named_vals[_vname] = _vval
+            if m_nv.group(1):
+                _clean_b = re.sub(r"[+-]+$", "", _vname)
+                if _clean_b:
+                    named_vals.setdefault(_clean_b, _vval)
+                    named_vals.setdefault(f"{_clean_b}_conc", _vval)
+            if _vname.startswith("delta_") and len(_vname) > 6:
+                named_vals.setdefault("d" + _vname[6:], _vval)
+            elif len(_vname) == 2 and _vname.startswith("d") and _vname[1].isupper():
+                named_vals.setdefault("delta_" + _vname[1], _vval)
 
         # 1b. Symbolic ratio bindings in query (e.g. `[A-] = 2*[HA]` or `A = 2 * B`)
         ratio_bindings: List[Tuple[str, float, str]] = []
@@ -2145,10 +2158,10 @@ class ExactConstraintReasoner:
                         kb_entity_scores[var_n] = ov
                         kb_entity_consts[var_n] = float(m_ec.group(2))
 
-        # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`)
+        # Extract standalone numeric quantities with optional units (`600 K`, `300 K`, `25 C`, `0.002 F`)
         # Never capture dimension tags (`1D`, `3D`) or subscript indices (`E_1`) as scalar inputs!
         num_units: List[Tuple[float, str]] = []
-        for m_nu in re.finditer(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|Hz|mol|M|V|A|ohm|Pa|atm|bar)?(?![A-Za-z0-9_])", q):
+        for m_nu in re.finditer(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(K|°?C|kg|g|m/s\^?2|m/s|m|s|J|W|Hz|mol|M|V|A|ohm|F|H|Pa|atm|bar)?(?![A-Za-z0-9_])", q):
             num_units.append((float(m_nu.group(1)), (m_nu.group(2) or "").strip()))
 
         phys_consts: Dict[str, float] = {
@@ -2170,7 +2183,7 @@ class ExactConstraintReasoner:
         }
 
         # 2. Scan retrieved formula equations (`lhs = rhs`) ranked by local context overlap with query
-        eq_pat = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=[.;,\n]|$)")
+        eq_pat = re.compile(r"(?<![*/+\-\w])([A-Za-z][A-Za-z0-9_]*)\s*=\s*([A-Za-z0-9_.*+/^()\s-]+?)(?=[.;,\n]|$)")
         seen_eqs: set[str] = set()
         q_words = set(re.findall(r"[a-z0-9_]{2,}", q_low))
         _cand_eqs: List[Tuple[int, str, str, str, Dict[str, Any], set[str]]] = []
@@ -2183,14 +2196,22 @@ class ExactConstraintReasoner:
                 if eq_sig in seen_eqs or not rhs_raw:
                     continue
                 seen_eqs.add(eq_sig)
-                # Score local sentence prefix around equation + LHS symbol match against query
+                # Score local sentence prefix around equation + LHS symbol + bound-variable overlap
                 _sent_start = max(txt.rfind(".", 0, m_eq.start()), txt.rfind("\n", 0, m_eq.start())) + 1
                 _local_ctx = txt[_sent_start: m_eq.end()].lower()
                 _local_words = set(re.findall(r"[a-z0-9_]{2,}", _local_ctx))
                 sec_words = set(re.findall(r"[a-z]{3,}", (str(sec.get("section_path") or "") + " " + txt).lower()))
                 if not (q_words & sec_words):
                     continue
-                _score = len(q_words & _local_words) * 3 + len(q_words & sec_words)
+                _rhs_names = set(re.findall(r"\b[A-Za-z][A-Za-z0-9_]*\b", rhs_raw))
+                _nv_overlap = sum(1 for _vn in _rhs_names if _vn in named_vals)
+                _unit_bonus = 0
+                for _uv, _us in num_units:
+                    if _us == "F" and "C_farad" in _rhs_names: _unit_bonus += 4
+                    elif _us == "ohm" and "R_ohm" in _rhs_names: _unit_bonus += 4
+                    elif _us == "mol" and ("n_mol" in _rhs_names or "n" in _rhs_names): _unit_bonus += 4
+                    elif _us in ("K", "C", "°C") and ("T" in _rhs_names or "T_c" in _rhs_names or "T_h" in _rhs_names): _unit_bonus += 3
+                _score = len(q_words & _local_words) * 3 + len(q_words & sec_words) + _nv_overlap * 4 + _unit_bonus
                 if lhs.lower() in q_low or lhs.split("_")[0].lower() in q_words:
                     _score += 5
                 _cand_eqs.append((_score, lhs, rhs_raw, txt, sec, _local_words))
@@ -2224,18 +2245,38 @@ class ExactConstraintReasoner:
                                     env[ln] = r_fac
                                     env[rn] = 1.0
                                     break
+            # Unit-typed binding for remaining physical quantities (`2 mol` -> `n_mol`, `300 K` -> `T`, `0.002 F` -> `C_farad`, `500 ohm` -> `R_ohm`)
+            _UNIT_VAR_MAP = {
+                "mol": ("n_mol", "n"),
+                "K": ("T",),
+                "C": ("T",),
+                "°C": ("T",),
+                "ohm": ("R_ohm",),
+                "F": ("C_farad",),
+                "H": ("L_h",),
+            }
+            _bound_nu_idx: set[int] = set()
+            for _nu_i, (_u_val, _u_sym) in enumerate(num_units):
+                if _u_sym in _UNIT_VAR_MAP:
+                    for _cand_vn in _UNIT_VAR_MAP[_u_sym]:
+                        if _cand_vn in free_vars and _cand_vn not in env:
+                            env[_cand_vn] = _u_val + 273.15 if (_u_sym.endswith("C") and _cand_vn == "T") else _u_val
+                            _bound_nu_idx.add(_nu_i)
+                            break
+            _rem_nu = [nu for _nu_i, nu in enumerate(num_units) if _nu_i not in _bound_nu_idx]
             missing = [fv for fv in free_vars if fv not in env]
             _is_sym_query = ("in terms of" in q_low) or ("formula" in q_low) or ("commutator" in q_low)
             _eq_relevant = bool(_local_words & q_words) or (lhs.lower() in q_low) or (lhs.split("_")[0].lower() in q_words)
             if missing and not _is_sym_query and _eq_relevant:
-                # Physical temperature pairing invariant: T_c <= T_h
-                if set(missing) == {"T_c", "T_h"} and len(num_units) >= 2:
-                    t_vals = [v + 273.15 if u.endswith("C") else v for v, u in num_units[:2]]
+                # Physical temperature pairing invariant: T_c <= T_h (only dimensionless or K/C units!)
+                if set(missing) == {"T_c", "T_h"} and sum(1 for _, u in _rem_nu if u in ("", "K", "C", "°C")) >= 2:
+                    _t_cands = [(v, u) for v, u in _rem_nu if u in ("", "K", "C", "°C")][:2]
+                    t_vals = [v + 273.15 if u.endswith("C") else v for v, u in _t_cands]
                     env["T_c"] = min(t_vals)
                     env["T_h"] = max(t_vals)
                     missing = []
-                elif len(missing) == len(num_units) and len(num_units) > 0 and not ratio_bindings:
-                    for fv, (nv, _) in zip(missing, num_units):
+                elif len(missing) == len(_rem_nu) and len(_rem_nu) > 0 and not ratio_bindings:
+                    for fv, (nv, _) in zip(missing, _rem_nu):
                         env[fv] = nv
                     missing = []
             if missing:

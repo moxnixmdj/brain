@@ -856,7 +856,7 @@ class UnifiedComputedBasisClosedLoop:
             ),
             "chemistry_thermo_stoich": (
                 "# Chemical Thermodynamics & Equilibria\n"
-                "Gibbs free energy: dG = dH - T * dS. Arrhenius rate constant: k_rate = A_pre * exp(-E_a / (R * T)). Ideal gas law: P_gas * V_vol = n_mol * R * T. Henderson-Hasselbalch: pH = pKa + log10(A_base / HA_acid).\n"
+                "Gibbs free energy: dG = dH - T * dS. Arrhenius rate constant: k_rate = A_pre * exp(-E_a / (R * T)). Ideal gas law: P_gas * V_vol = n_mol * R * T. Isothermal reversible ideal gas work: W_iso = n_mol * R * T * ln(V_2 / V_1). Henderson-Hasselbalch: pH = pKa + log10(A_base / HA_acid).\n"
                 "# Quantum & Nuclear\n"
                 "de Broglie wavelength: lambda_db = h / p_mom. Half-life decay: N_t = N_0 * 0.5**(t_elapsed / t_half).\n"
             ),
@@ -4531,6 +4531,8 @@ class UnifiedComputedBasisClosedLoop:
 
             raw_tr = list(payload.get("train") or payload.get("train_pairs") or ())
             raw_te = list(payload.get("test") or payload.get("test_inputs") or ())
+            if raw_te and isinstance(raw_te[0], (list, tuple)) and raw_te[0] and isinstance(raw_te[0][0], (int, float)):
+                raw_te = [raw_te]
             tr = [
                 {
                     "input": _to_list(p["input"] if isinstance(p, Mapping) else p[0]),
@@ -7764,6 +7766,16 @@ class UnifiedComputedBasisClosedLoop:
                         _nocache_ok = bool(tr["verify_fn"](aft))
                     except Exception:
                         _nocache_ok = False
+                if _nocache_ok and tr.get("not_when"):
+                    _nw_raw = tr.get("not_when")
+                    _nw_terms = [str(x).strip().lower() for x in (_nw_raw if isinstance(_nw_raw, (list, tuple, set)) else [_nw_raw]) if str(x).strip()]
+                    _ctx_chk = f"{root_cause} {schema} {tr_scope}".lower()
+                    if any(t in _ctx_chk for t in _nw_terms):
+                        _nocache_ok = False
+                # `dsh-continual-evolve` lesson: global skill promotion requires >= 2 independent confirmations (probation)
+                _wants_global = tr_scope == "global" or bool(tr.get("promote_global"))
+                if _nocache_ok and _wants_global and int(hist_rec.get("ok", 0)) < 2:
+                    _nocache_ok = False
                 if _nocache_ok:
                     try:
                         self._evolib.govern_experience_card(
