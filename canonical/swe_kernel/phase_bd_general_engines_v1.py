@@ -465,11 +465,23 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
             sign_q = w0 != "no"
             rest = toks[1:]
             rl = [t.lower() for t in rest]
-            if rl[0] in _GENERIC_GROUP_NOUNS and len(rl) >= 4 and rl[1] in _PREP_LOC:
+            if len(rl) >= 4 and rl[1] in _PREP_LOC:
                 sp = _split_group_and_vp(rest[2:])
                 if sp:
-                    _add_rule(sp[0], sp[1], sign_q)
-                continue
+                    _role_head = _lemma_noun_phrase(rest[:1])
+                    _grp_ant = sp[0]
+                    _cons_raw = sp[1]
+                    _c_sign = sign_q
+                    if _cons_raw.startswith("NOT:"):
+                        _cons_raw = _cons_raw[4:]
+                        _c_sign = not _c_sign
+                    if rl[0] in _GENERIC_GROUP_NOUNS:
+                        _add_rule(_grp_ant, sp[1], sign_q)
+                    else:
+                        if _role_head and _cons_raw:
+                            conj_rules.append((f"is:{_role_head}", _grp_ant, _cons_raw, _c_sign))
+                        _add_rule(f"grp:{_role_head} {rl[1]} {_grp_ant[4:] if _grp_ant.startswith('grp:') else _grp_ant}", sp[1], sign_q)
+                    continue
             if rl[0] in _GENERIC_GROUP_NOUNS and len(rl) >= 4 and rl[1] in ("who", "that", "which"):
                 sp = _parse_group_after_who(rest[2:])
                 if sp:
@@ -517,6 +529,52 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
         ent = toks[0]
         if lows[0] in _DET_WORDS:
             continue
+        # Dynamic set-membership transitions: `<Ent> moved/transferred from <A> [to <B>]` / `<Ent> left <A>`
+        _v1_raw = lows[1] if len(toks) >= 3 else ""
+        _v1_lem = _lemma_verb(_v1_raw) if _v1_raw else ""
+        if _v1_raw in ("moved", "moves", "move", "transferred", "transfers", "transfer", "switched", "switches", "switch", "left", "leaves", "leave", "quit", "quits", "resigned", "resigns", "resign") or _v1_lem in ("move", "transfer", "switch", "leave", "quit", "resign"):
+            if _v1_raw in ("left", "leaves", "leave", "quit", "quits", "resigned", "resigns", "resign") or _v1_lem in ("leave", "quit", "resign"):
+                _old_idx = 3 if (len(toks) >= 4 and lows[2] == "from") else 2
+                _old_grp = _lemma_noun_phrase(toks[_old_idx:])
+                if _old_grp:
+                    el = ent.lower().strip()
+                    pos_facts.setdefault(el, set()).discard(f"grp:{_old_grp}")
+                    for _pf in list(pos_facts.get(el, ())):
+                        if _old_grp in _pf:
+                            pos_facts[el].discard(_pf)
+                    _add_fact(ent, f"grp:{_old_grp}", False)
+                continue
+            if "from" in lows[2:] or "to" in lows[2:]:
+                if "from" in lows[2:]:
+                    _fi = lows.index("from", 2)
+                    if "to" in lows[_fi + 1 :]:
+                        _ti = lows.index("to", _fi + 1)
+                        _old_grp = _lemma_noun_phrase(toks[_fi + 1 : _ti])
+                        _new_grp = _lemma_noun_phrase(toks[_ti + 1 :])
+                    else:
+                        _old_grp = _lemma_noun_phrase(toks[_fi + 1 :])
+                        _new_grp = ""
+                else:
+                    _ti = lows.index("to", 2)
+                    _old_grp = ""
+                    _new_grp = _lemma_noun_phrase(toks[_ti + 1 :])
+                el = ent.lower().strip()
+                if _old_grp:
+                    pos_facts.setdefault(el, set()).discard(f"grp:{_old_grp}")
+                    for _pf in list(pos_facts.get(el, ())):
+                        if _old_grp in _pf:
+                            pos_facts[el].discard(_pf)
+                    _add_fact(ent, f"grp:{_old_grp}", False)
+                else:
+                    # Retract prior group/department/role memberships upon unconditional transfer `<Ent> moved to <New>`
+                    for _pf in list(pos_facts.get(el, ())):
+                        if _pf.startswith("grp:") or _pf.startswith("vp:work ") or _pf.startswith("is:"):
+                            pos_facts[el].discard(_pf)
+                            neg_facts.setdefault(el, set()).add(_pf)
+                if _new_grp:
+                    _add_fact(ent, f"grp:{_new_grp}", True)
+                    _add_fact(ent, f"vp:work in {_new_grp}", True)
+                continue
         if len(toks) >= 4 and lows[1] in ("is", "are", "was", "were"):
             if lows[2] == "not":
                 if lows[3] in _PREP_LOC and len(toks) >= 5:
@@ -526,13 +584,23 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
             elif lows[2] in _PREP_LOC:
                 _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[3:])}", True)
             else:
-                # `Alice is a member of the Berlin team`
+                # `Alice is a member of the Berlin team` or `Carol is an engineer in the security group`
                 if len(toks) >= 6 and lows[2] in _DET_WORDS and lows[3] in _GENERIC_GROUP_NOUNS and lows[4] in _PREP_LOC:
                     _add_fact(ent, f"grp:{_lemma_noun_phrase(toks[5:])}", True)
                 else:
                     np_s = _lemma_noun_phrase(toks[2:])
                     _add_fact(ent, f"is:{np_s}", True)
                     _add_fact(ent, f"grp:{np_s}", True)
+                    # Decompose `<Role> <PREP> <Group>` into `is:<Role>` + `grp:<Group>`!
+                    for _pi in range(3, len(lows) - 1):
+                        if lows[_pi] in _PREP_LOC:
+                            _role_p = _lemma_noun_phrase(toks[2:_pi])
+                            _grp_p = _lemma_noun_phrase(toks[_pi + 1 :])
+                            if _role_p:
+                                _add_fact(ent, f"is:{_role_p}", True)
+                            if _grp_p:
+                                _add_fact(ent, f"grp:{_grp_p}", True)
+                            break
             continue
         if len(toks) == 3 and lows[1] in ("is", "was"):
             np_s = _lemma_noun_phrase(toks[2:])
@@ -560,6 +628,31 @@ def bd_reason_fol_universal(context: str, question: str) -> Optional[bool]:
 
     if not rules and not conj_rules:
         return _reason_disjunctive_syllogism(context, question)
+
+    # Morphological dept <-> role stem bridge (`grp:marketing` <-> `is:marketer`, `grp:engineering` <-> `is:engineer`)
+    def _dept_stem(w: str) -> str:
+        for suf in ("ers", "ing", "ics", "er", "or", "s"):
+            if len(w) > len(suf) + 3 and w.endswith(suf):
+                return w[: -len(suf)]
+        return w
+
+    _known_roles = {
+        ant[3:]
+        for ant, _, _ in rules
+        if ant.startswith("is:")
+    } | {
+        a1[3:]
+        for a1, _, _, _ in conj_rules
+        if a1.startswith("is:")
+    }
+    for _e_k, _e_ps in list(pos_facts.items()):
+        _e_ns = neg_facts.get(_e_k, set())
+        for _pf_g in list(_e_ps):
+            if _pf_g.startswith("grp:") and _pf_g not in _e_ns:
+                _gs = _dept_stem(_pf_g[4:])
+                for _kr in _known_roles:
+                    if _dept_stem(_kr) == _gs and f"is:{_kr}" not in _e_ns:
+                        _e_ps.add(f"is:{_kr}")
 
     # Forward fixed-point closure (modus ponens + contrapositive + symmetric disjointness + conjunctive Horn)
     all_ents = set(pos_facts.keys()) | set(neg_facts.keys())

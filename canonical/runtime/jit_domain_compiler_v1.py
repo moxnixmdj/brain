@@ -1734,6 +1734,63 @@ class ExactConstraintReasoner:
             except Exception:
                 pass
 
+        # 0b. Linear Sturm-Liouville / Separation-of-Variables ODE/PDE Spectral Solver
+        # Covers 1D heat diffusion (`u_t = alpha * u_xx`, decay rate = alpha * (n*pi/L)**2),
+        # 1D wave equation (`u_tt = c**2 * u_xx`, angular freq = c*n*pi/L), and Dirichlet/Neumann modes.
+        _q_low_pde = raw.lower()
+        if any(k in _q_low_pde for k in ("u_t =", "u_t=", "u_tt =", "u_tt=", "heat diffusion", "heat equation", "wave equation", "dirichlet")):
+            _m_n = re.search(r"\bn\s*=\s*(\d+)\b", raw)
+            _n_mode = int(_m_n.group(1)) if _m_n else (1 if "fundamental" in _q_low_pde or "ground" in _q_low_pde else None)
+            _m_len = re.search(r"\[\s*0\s*,\s*([A-Za-z0-9_.]+)\s*\]|length\s+([A-Za-z0-9_.]+)", raw)
+            _L_sym = (_m_len.group(1) or _m_len.group(2)) if _m_len else "L"
+            if ("u_t" in _q_low_pde or "heat" in _q_low_pde or "diffusion" in _q_low_pde) and ("decay rate" in _q_low_pde or "eigenvalue" in _q_low_pde):
+                _m_a = re.search(r"u_t\s*=\s*([A-Za-z0-9_.]+)\s*\*?\s*u_xx", raw)
+                _alpha = _m_a.group(1) if _m_a else ("D" if re.search(r"\bD\b", raw) else "alpha")
+                if _n_mode is not None:
+                    _n2 = _n_mode ** 2
+                    _coeff_s = f"{_n2} * " if _n2 != 1 else ""
+                    _formula = f"{_alpha} * ({_coeff_s}pi**2) / {_L_sym}**2"
+                    # Try numeric evaluation if both _alpha and _L_sym are numeric
+                    try:
+                        _av = float(_alpha)
+                        _lv = float(_L_sym)
+                        _val = round(_av * _n2 * (math.pi ** 2) / (_lv ** 2), 6)
+                        return {"solved": True, "kind": "pde_sturm_liouville", "formula": _formula, "value": _val, "solution": {"decay_rate": _val, "formula": _formula}, "weights": 0}
+                    except ValueError:
+                        return {"solved": True, "kind": "pde_sturm_liouville", "formula": _formula, "value": _formula, "solution": {"decay_rate": _formula, "formula": _formula}, "weights": 0}
+            if ("u_tt" in _q_low_pde or "wave" in _q_low_pde) and ("frequency" in _q_low_pde or "mode" in _q_low_pde):
+                _m_c = re.search(r"u_tt\s*=\s*([A-Za-z0-9_.]+)(?:\^2|\*\*2)?\s*\*?\s*u_xx", raw)
+                _c_sym = _m_c.group(1) if _m_c else "c"
+                if _n_mode is not None:
+                    _coeff_s = f"{_n_mode} * " if _n_mode != 1 else ""
+                    _formula = f"{_coeff_s}{_c_sym} * pi / {_L_sym}"
+                    return {"solved": True, "kind": "pde_sturm_liouville", "formula": _formula, "value": _formula, "solution": {"frequency": _formula, "formula": _formula}, "weights": 0}
+            # Initial-value Dirichlet 1D heat PDE evaluation: u_t = alpha u_xx on (0, L), u(x,0)=sin(k*x), Find u(x0, t0)
+            _m_ivp = re.search(r"u_t\s*=\s*([0-9.]+)\s*\*?\s*u_xx", raw)
+            _m_ic = re.search(r"u\s*\(\s*x\s*,\s*0\s*\)\s*=\s*(?:([0-9.]+)\s*\*?\s*)?sin\s*\(\s*([0-9.]+)?\s*\*?\s*x\s*\)", raw)
+            _eval_hits = re.findall(r"(?:find|evaluate|compute|value\s+of)\s+u\s*\(\s*([^,]+)\s*,\s*([0-9.]+)\s*\)", raw, flags=re.I)
+            _m_eval = _eval_hits[-1] if _eval_hits else None
+            if _m_ivp and _m_ic and _m_eval:
+                try:
+                    _alpha_v = float(_m_ivp.group(1))
+                    _c_ic = float(_m_ic.group(1)) if _m_ic.group(1) else 1.0
+                    _k_ic = float(_m_ic.group(2)) if _m_ic.group(2) else 1.0
+                    _x_expr = _m_eval[0].strip().replace("pi", str(math.pi))
+                    _x_val = float(eval(_x_expr, {"__builtins__": {}}, {}))  # noqa: S307
+                    _t_val = float(_m_eval[1])
+                    _u_val = _c_ic * math.exp(-_alpha_v * (_k_ic ** 2) * _t_val) * math.sin(_k_ic * _x_val)
+                    _exact_exp = f"{_c_ic:g}*exp(-{_alpha_v * (_k_ic ** 2) * _t_val:g})*sin({_k_ic:g}*({_m_eval[0].strip()}))"
+                    return {
+                        "solved": True,
+                        "kind": "pde_heat_ivp_spectral",
+                        "value": round(_u_val, 10),
+                        "formula": _exact_exp,
+                        "solution": {"u": round(_u_val, 10), "formula": _exact_exp},
+                        "weights": 0,
+                    }
+                except Exception:
+                    pass
+
         # Normalize unicode operators & implicit multiplication (`2x` -> `2*x`, `)(` -> `)*(`)
         s = (
             raw.replace("−", "-")

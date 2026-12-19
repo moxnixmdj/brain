@@ -1466,12 +1466,53 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
-        # Native C / C++ `/usr/bin/gcc` zero-weight compile-and-repair path (no Makefile required)
+        # Native C / C++ `/usr/bin/gcc` zero-weight compile-and-repair path (single-file OR multi-file repo_files)
         if looks_c:
+            c_target_file = None
+            if not source.strip() and repo_files:
+                for rf_k, rf_v in repo_files.items():
+                    if str(rf_k).endswith((".c", ".cpp")) and "test" not in _Path(str(rf_k)).name.lower():
+                        c_target_file = str(rf_k)
+                        source = str(rf_v)
+                        break
+
             def _c_passes(c_src: str) -> bool:
                 with _tf.TemporaryDirectory() as td:
-                    c_file = _Path(td) / "probe.c"
-                    bin_file = _Path(td) / "probe_bin"
+                    td_p = _Path(td)
+                    is_shell_tests = bool(repo_files) or any(
+                        any(tok in str(t) for tok in ("gcc ", "clang ", "cc ", "make ", "&&", "./"))
+                        for t in norm_tests
+                    )
+                    if is_shell_tests:
+                        if repo_files:
+                            for rf_k, rf_v in repo_files.items():
+                                fp_c = td_p / str(rf_k)
+                                fp_c.parent.mkdir(parents=True, exist_ok=True)
+                                fp_c.write_text(str(rf_v), encoding="utf-8")
+                            if c_target_file:
+                                (td_p / c_target_file).write_text(c_src, encoding="utf-8")
+                        else:
+                            (td_p / "probe.c").write_text(c_src, encoding="utf-8")
+                        if norm_tests and any(any(tok in str(t) for tok in ("gcc ", "clang ", "cc ", "make ", "&&", "./")) for t in norm_tests):
+                            # Enforce uninitialized-variable soundness on the target C file before accepting
+                            if c_target_file:
+                                chk_u = _sp.run(["/usr/bin/gcc", "-std=c99", "-O2", "-Wall", "-Werror=uninitialized", "-c", str(td_p / c_target_file), "-o", str(td_p / "_u.o")], cwd=str(td_p), capture_output=True, text=True, timeout=5)
+                                if chk_u.returncode != 0:
+                                    return False
+                            for cmd_t in norm_tests:
+                                run_c = _sp.run(["/bin/sh", "-c", str(cmd_t)], cwd=str(td_p), capture_output=True, text=True, timeout=10)
+                                if run_c.returncode != 0:
+                                    return False
+                            return True
+                        c_srcs = [str(p) for p in td_p.rglob("*.c")]
+                        bin_file = td_p / "probe_bin"
+                        comp = _sp.run(["/usr/bin/gcc", "-std=c99", "-O1", *c_srcs, "-o", str(bin_file)], cwd=str(td_p), capture_output=True, text=True, timeout=10)
+                        if comp.returncode != 0:
+                            return False
+                        run = _sp.run([str(bin_file)], cwd=str(td_p), capture_output=True, text=True, timeout=5)
+                        return run.returncode == 0
+                    c_file = td_p / "probe.c"
+                    bin_file = td_p / "probe_bin"
                     harness = (
                         "#include <assert.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
                         "#include <string.h>\n#include <stddef.h>\n\n"
@@ -1492,6 +1533,11 @@ class UnifiedComputedBasisClosedLoop:
             if _c_passes(source):
                 return {"status": "ALREADY_PASSING", "patched_source": source, "language": "c", "candidates_evaluated": 0, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
             c_cands: List[Tuple[str, str]] = []
+            # 0) Uninitialized local scalar (`int acc;` -> `int acc = 0;`) & off-by-one loop init (`= 1` -> `= 0`)
+            for m_un in _re.finditer(r"^([ \t]*(?:int|long|size_t|double|float)\s+([A-Za-z_]\w*))\s*;", source, flags=_re.MULTILINE):
+                c_cands.append((source[: m_un.start()] + f"{m_un.group(1)} = 0;" + source[m_un.end():], f"c_zero_init:{m_un.group(2)}"))
+            for m_i1 in _re.finditer(r"\bfor\s*\(\s*(?:int\s+)?([A-Za-z_]\w*)\s*=\s*1\s*;", source):
+                c_cands.append((source[: m_i1.start()] + m_i1.group(0).replace("= 1", "= 0").replace("=1", "= 0") + source[m_i1.end():], f"c_for_start0:{m_i1.group(1)}"))
             # 1) Missing upper clamp in ternary `x < lo ? lo : x` -> `x < lo ? lo : (x > hi ? hi : x)`
             m_cl = _re.search(r"([A-Za-z_]\w*)\s*<\s*([A-Za-z_]\w*)\s*\?\s*\2\s*:\s*\1", source)
             if m_cl:
@@ -1524,9 +1570,34 @@ class UnifiedComputedBasisClosedLoop:
                         c_cands.append((f"{sig_hdr}\n    return {p0} < {bv} ? {bv} : {p0};\n}}\n", f"c_clamp_lo:{bv}"))
                         c_cands.append((f"{sig_hdr}\n    return {p0} > {bv} ? {bv} : {p0};\n}}\n", f"c_clamp_hi:{bv}"))
                     c_cands.append((f"{sig_hdr}\n    return {p0} < 0 ? -{p0} : {p0};\n}}\n", "c_abs"))
-            for idx_c, (cs, desc) in enumerate(c_cands[:32], 1):
+            for idx_c, (cs, desc) in enumerate(c_cands[:40], 1):
                 if _c_passes(cs):
-                    return {"status": "REPAIRED", "language": "c", "patched_source": cs, "repair_mode": desc, "candidates_evaluated": idx_c, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                    out_c = {"status": "REPAIRED", "language": "c", "patched_source": cs, "repair_mode": desc, "candidates_evaluated": idx_c, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                    if c_target_file and repo_files:
+                        out_c["patched_repo_files"] = {**repo_files, c_target_file: cs}
+                    return out_c
+            # 2-site coupled C line-diff merge
+            _c_base_lns = source.splitlines(keepends=True)
+            _c_diffs: List[Tuple[set, str, str]] = []
+            for cs, desc in c_cands[:14]:
+                c_lns = cs.splitlines(keepends=True)
+                if len(c_lns) == len(_c_base_lns):
+                    chg = {i for i, (a, b) in enumerate(zip(_c_base_lns, c_lns)) if a != b}
+                    if chg:
+                        _c_diffs.append((chg, cs, desc))
+            for i_a in range(len(_c_diffs)):
+                chg_a, cs_a, d_a = _c_diffs[i_a]
+                lns_a = cs_a.splitlines(keepends=True)
+                for i_b in range(i_a + 1, len(_c_diffs)):
+                    chg_b, cs_b, d_b = _c_diffs[i_b]
+                    if chg_a.isdisjoint(chg_b):
+                        lns_b = cs_b.splitlines(keepends=True)
+                        merged_c = "".join(lns_b[k] if k in chg_b else lns_a[k] for k in range(len(_c_base_lns)))
+                        if _c_passes(merged_c):
+                            out_c2 = {"status": "REPAIRED", "language": "c", "patched_source": merged_c, "repair_mode": f"c_coupled:{d_a}+{d_b}", "candidates_evaluated": len(c_cands) + i_b, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
+                            if c_target_file and repo_files:
+                                out_c2["patched_repo_files"] = {**repo_files, c_target_file: merged_c}
+                            return out_c2
             return {"status": "UNRESOLVED", "language": "c", "patched_source": None, "candidates_evaluated": len(c_cands), "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "weights": 0}
 
         # Synthesize deterministic assertion tests from NL `issue_text` when `test_cases` omitted
@@ -2648,6 +2719,37 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 pass
 
+        # In-scope AST Name RHS swap (`Assign.value` / `Return.value`) for variable-misuse & coupled multi-hunk repair
+        if source.strip():
+            try:
+                _pt_sw = _ast.parse(source)
+                _lns_sw = source.splitlines(keepends=True)
+                for _fn_sw in _ast.walk(_pt_sw):
+                    if not isinstance(_fn_sw, _ast.FunctionDef):
+                        continue
+                    _scope_vars = [a.arg for a in _fn_sw.args.args]
+                    for _st_sw in _ast.walk(_fn_sw):
+                        if isinstance(_st_sw, _ast.Assign):
+                            for _tg_sw in _st_sw.targets:
+                                if isinstance(_tg_sw, _ast.Name) and _tg_sw.id not in _scope_vars:
+                                    _scope_vars.append(_tg_sw.id)
+                    if len(_scope_vars) < 2:
+                        continue
+                    for _st_sw in _ast.walk(_fn_sw):
+                        _val_sw = _st_sw.value if isinstance(_st_sw, (_ast.Assign, _ast.Return)) else None
+                        if isinstance(_val_sw, _ast.Name) and _val_sw.id in _scope_vars:
+                            _ln_sw = int(getattr(_val_sw, "lineno", 0))
+                            if 1 <= _ln_sw <= len(_lns_sw):
+                                _orig_l = _lns_sw[_ln_sw - 1]
+                                _c_off = int(getattr(_val_sw, "col_offset", 0))
+                                _e_off = int(getattr(_val_sw, "end_col_offset", _c_off + len(_val_sw.id)))
+                                for _alt_v in _scope_vars:
+                                    if _alt_v != _val_sw.id:
+                                        _new_l = _orig_l[:_c_off] + _alt_v + _orig_l[_e_off:]
+                                        _push("".join(_lns_sw[: _ln_sw - 1] + [_new_l] + _lns_sw[_ln_sw:]), f"ast_name_swap:{_val_sw.id}->{_alt_v}@L{_ln_sw}", 3.45)
+            except Exception:
+                pass
+
         # Iteration 12: `structural_rewrite_induction_v1` + Iteration 13: `UIR` AST subtree morphism
         if len(cands) < max_candidates:
             try:
@@ -3090,7 +3192,14 @@ class UnifiedComputedBasisClosedLoop:
             except Exception:
                 self._cdcl_nogoods = None
         _cdcl = self._cdcl_nogoods
+        _ratchet_stats: Dict[str, List[int]] = getattr(self, "_ratchet_skill_stats", {})
+        self._ratchet_skill_stats = _ratchet_stats
+        _ratchet_retired: set[str] = getattr(self, "_ratchet_retired_skills", set())
+        self._ratchet_retired_skills = _ratchet_retired
         for idx_c, (cand_src, desc, sc) in enumerate(cands[:max_candidates], 1):
+            _r_key = desc.split(":", 1)[0]
+            if desc in _ratchet_retired or _r_key in _ratchet_retired:
+                continue
             if not _mir_contract_ok(cand_src):
                 continue
             if _cdcl is not None and _cdcl.is_nogood(source, cand_src, context_key=swe_scope):
@@ -3100,6 +3209,10 @@ class UnifiedComputedBasisClosedLoop:
             if (_fail_bank is not None and _fail_key in _fail_bank) or _fail_key in _cegis_neg_bank:
                 continue
             if _passes(cand_src):
+                if desc.startswith(("skill:", "prior_skill:", "crystallized:", "sri_learned_rule")):
+                    _st_r = _ratchet_stats.setdefault(desc, [0, 0])
+                    _st_r[0] += 1
+                    _st_r[1] += 1
                 if getattr(self, "_wave48", None) is not None:
                     try:
                         self._wave48.record_skill_advantage(desc, 1.0)
@@ -3251,6 +3364,11 @@ class UnifiedComputedBasisClosedLoop:
                     "weights": 0,
                 }
             else:
+                if desc.startswith(("skill:", "prior_skill:", "crystallized:", "sri_learned_rule")):
+                    _st_r = _ratchet_stats.setdefault(desc, [0, 0])
+                    _st_r[1] += 1
+                    if _st_r[1] >= 4 and (_st_r[0] / _st_r[1]) < 0.25:
+                        _ratchet_retired.add(desc)
                 if getattr(self, "_skillrl_failures", None) is None:
                     self._skillrl_failures: set[str] = set()
                 if len(self._skillrl_failures) < 4096:
@@ -3675,6 +3793,94 @@ class UnifiedComputedBasisClosedLoop:
         except Exception:
             pass
 
+        # Coupled multi-hunk AST/line-diff beam merge (round-1 partial passers -> disjoint 2-site & 3-site merges)
+        if source.strip() and norm_tests:
+            try:
+                _flat_mh: List[str] = []
+                for _tc_m in norm_tests:
+                    for _ln_m in str(_tc_m).splitlines():
+                        _st_m = _ln_m.strip()
+                        if _st_m and not _st_m.startswith("#"):
+                            _flat_mh.append(_st_m)
+                if len(_flat_mh) >= 2:
+                    def _mh_score(_src_m: str) -> int:
+                        _ns_m: Dict[str, Any] = {}
+                        try:
+                            exec(compile(_src_m, "<mh_s>", "exec"), _ns_m, _ns_m)
+                        except Exception:
+                            return -1
+                        _ok_m = 0
+                        for _chk_m in _flat_mh:
+                            try:
+                                exec(compile(_chk_m, "<mh_c>", "exec"), _ns_m, _ns_m)
+                                _ok_m += 1
+                            except Exception:
+                                pass
+                        return _ok_m
+
+                    _base_mh = _mh_score(source)
+                    _src_lines = source.splitlines(keepends=True)
+                    _scored_hunks: List[Tuple[int, set, str, str]] = []
+                    _seen_hunk_sets: set = set()
+                    for _cs_m, _desc_m, _sc_m in cands[:min(len(cands), 120)]:
+                        _clns = _cs_m.splitlines(keepends=True)
+                        if len(_clns) != len(_src_lines):
+                            continue
+                        _chg = {idx_l for idx_l, (la, lb) in enumerate(zip(_src_lines, _clns)) if la != lb}
+                        if not _chg:
+                            continue
+                        _h_sc = _mh_score(_cs_m)
+                        if _h_sc > _base_mh or (_h_sc >= max(1, _base_mh) and len(_scored_hunks) < 12):
+                            _key_h = (frozenset(_chg), _cs_m)
+                            if _key_h not in _seen_hunk_sets:
+                                _seen_hunk_sets.add(_key_h)
+                                _scored_hunks.append((_h_sc, _chg, _cs_m, _desc_m))
+                    _scored_hunks.sort(key=lambda x: x[0], reverse=True)
+                    _top_h = _scored_hunks[:16]
+                    for _ia in range(len(_top_h)):
+                        _sa, _ca, _src_a, _da = _top_h[_ia]
+                        _la = _src_a.splitlines(keepends=True)
+                        for _ib in range(_ia + 1, len(_top_h)):
+                            _sb, _cb, _src_b, _db = _top_h[_ib]
+                            if not _ca.isdisjoint(_cb):
+                                continue
+                            _lb = _src_b.splitlines(keepends=True)
+                            _merged = "".join(_lb[k] if k in _cb else _la[k] for k in range(len(_src_lines)))
+                            if _passes(_merged):
+                                # E-Stitch macro feedback: promote recurring verified coupled rules into active ruleset
+                                try:
+                                    from canonical.swe_kernel.verified_skill_crystallizer_v1 import anti_unify_code_rule
+                                    from canonical.runtime.nary_estitch_v1 import NaryDag, python_ast_to_nary_term
+
+                                    _dag_mh = NaryDag()
+                                    _dag_mh.intern(python_ast_to_nary_term(_ast.parse(_merged)))
+                                    _cr_mh = anti_unify_code_rule(source, _merged, language=lang_norm or "python", error_class=f"coupled:{_da.split(':', 1)[0]}")
+                                    if _cr_mh:
+                                        _mh_counts = getattr(self, "_estitch_macro_counts", None)
+                                        if _mh_counts is None:
+                                            _mh_counts = {}
+                                            self._estitch_macro_counts = _mh_counts
+                                        _mkey = f"{_da.split(':', 1)[0]}+{_db.split(':', 1)[0]}"
+                                        _mh_counts[_mkey] = _mh_counts.get(_mkey, 0) + 1
+                                        if _mh_counts[_mkey] >= 2 or len(_merged) - len(source) <= 16:
+                                            self._crystallized_code_rules = getattr(self, "_crystallized_code_rules", [])
+                                            self._crystallized_code_rules.append(_cr_mh)
+                                except Exception:
+                                    pass
+                                return {
+                                    "status": "REPAIRED",
+                                    "patched_source": _merged,
+                                    "repair_mode": f"coupled_multihunk:{_da}+{_db}",
+                                    "candidates_evaluated": min(len(cands), max_candidates) + _ia * len(_top_h) + _ib + 1,
+                                    "prior_skill_hits": len(prior_hits) + len(scoped_evograph_hits),
+                                    "def_use_lines": def_use_lines,
+                                    "relation_neighbors": relation_neighbors,
+                                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                    "weights": 0,
+                                }
+            except Exception:
+                pass
+
         bug_diag: Optional[Dict[str, Any]] = None
         try:
             from canonical.swe_kernel.diagnostics_perf_and_design_engine_v1 import explain_module_bug
@@ -3946,6 +4152,25 @@ class UnifiedComputedBasisClosedLoop:
                 except Exception:
                     pass
             if not str(payload.get("source") or "").strip() and rf_in is None and not payload.get("repo_dir") and tc_list:
+                _lang_gf = str(payload.get("language") or "").strip().lower()
+                if _lang_gf in ("js", "javascript", "node", "mjs"):
+                    try:
+                        from canonical.runtime.swe_observational_program_synthesizer_v1 import synthesize_js_greenfield_from_tests
+
+                        _gf_spec_js = str(payload.get("task") or payload.get("goal") or payload.get("issue") or payload.get("prompt") or "")
+                        _gf_js = synthesize_js_greenfield_from_tests(_gf_spec_js, tc_list)
+                        if _gf_js.get("solved"):
+                            return {
+                                "status": "SYNTHESIZED",
+                                "solved": True,
+                                "language": "javascript",
+                                "kind": _gf_js.get("kind"),
+                                "symbol": _gf_js.get("symbol"),
+                                "patched_source": str(_gf_js["source"]),
+                                "weights": 0,
+                            }
+                    except Exception:
+                        pass
                 try:
                     from canonical.runtime.swe_observational_program_synthesizer_v1 import synthesize_greenfield_from_tests
                     from canonical.swe_kernel.slotted_versioned_egraph_v1 import non_vacuity_mutation_check
@@ -4014,9 +4239,22 @@ class UnifiedComputedBasisClosedLoop:
                 for t in raw_te
             ]
             c99 = solve_arc_task_c99(tr, te, budget_ms=int(payload.get("budget_ms", 140)))
-            if c99.get("solved_train"):
-                return c99
             pairs = [(p["input"], p["output"]) if isinstance(p, Mapping) else (p[0], p[1]) for p in tr]
+            if c99.get("solved_train"):
+                _top_mdl = min((int(s.get("mdl_cost", 0)) for s in (c99.get("solutions") or ()) if isinstance(s, Mapping)), default=0)
+                if _top_mdl <= 12:
+                    return c99
+                # High-MDL C99 program (e.g. coordinate-wrapping obj_rc): prefer low-MDL relational/count laws first
+                try:
+                    from canonical.swe_kernel.arc_fairly_symbolic_v1 import induce_hypergraph_relational_rules
+
+                    _rel_arc = induce_hypergraph_relational_rules([(_to_grid(x), _to_grid(y)) for x, y in pairs])
+                    if _rel_arc is not None:
+                        _r_preds = [_to_list(_rel_arc(_to_grid(t["input"] if isinstance(t, Mapping) else t))) for t in te]
+                        return {"solved_train": True, "program": "relational_hypergraph_low_mdl", "predictions": _r_preds, "weights": 0}
+                except Exception:
+                    pass
+                return c99
             oe = synthesize_arc_oe_program(pairs, budget_ms=float(payload.get("budget_ms", 200)))
             if oe is not None:
                 nm, fn, _ = oe
@@ -4122,8 +4360,54 @@ class UnifiedComputedBasisClosedLoop:
             plan = None
             frontier_plan = None
             cand_acts = payload.get("candidate_actions") or ("up", "down", "left", "right")
+            # Zero-transition 1-frame self-bootstrap (when no transitions given yet):
+            # infer singleton avatar color & barrier color from frequency/geometry + BFS path to target_color
+            if payload.get("grid") is not None and emu.avatar_color is None:
+                _g0 = [[int(v) for v in row] for row in payload["grid"]]
+                if _g0 and _g0[0]:
+                    from collections import Counter as _Ctr_a3, deque as _Dq_a3
+                    _h0, _w0 = len(_g0), len(_g0[0])
+                    _freq = _Ctr_a3(v for row in _g0 for v in row)
+                    _bg0 = _freq.most_common(1)[0][0]
+                    _tgt0 = int(payload["target_color"]) if payload.get("target_color") is not None else None
+                    _cands_av = [c for c, cnt in sorted(_freq.items(), key=lambda kv: (kv[1], kv[0])) if c != _bg0 and c != _tgt0]
+                    if _cands_av:
+                        emu.avatar_color = _cands_av[0]
+                        if not emu.solid_colors:
+                            for _c_wall, _cnt_w in _freq.items():
+                                if _c_wall not in (_bg0, emu.avatar_color, _tgt0) and _cnt_w >= 2:
+                                    emu.solid_colors.add(_c_wall)
+                        _dir_map = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}
+                        if not emu.action_deltas:
+                            for _ca in cand_acts:
+                                _cs_a = str(_ca).lower()
+                                if _cs_a in _dir_map:
+                                    emu.action_deltas[str(_ca)] = _dir_map[_cs_a]
+                                    emu._delta_to_action[_dir_map[_cs_a]] = str(_ca)
             if payload.get("grid") is not None and payload.get("target_color") is not None:
                 plan = emu.plan_rollout(payload["grid"], int(payload["target_color"]), max_depth=int(payload.get("max_depth", 32)))
+                if plan is None and emu.avatar_color is not None:
+                    from collections import deque as _Dq_bfs
+                    _g_b = [[int(v) for v in row] for row in payload["grid"]]
+                    _hb, _wb = len(_g_b), len(_g_b[0])
+                    _tgt_b = int(payload["target_color"])
+                    _starts = [(r, c) for r in range(_hb) for c in range(_wb) if _g_b[r][c] == emu.avatar_color]
+                    if _starts:
+                        _q_b = _Dq_bfs([( _starts[0], [] )])
+                        _vis_b = {_starts[0]}
+                        _acts_d = [(str(a), d) for a, d in emu.action_deltas.items() if isinstance(d, (tuple, list)) and len(d) == 2]
+                        while _q_b:
+                            (_rr, _cc), _pth = _q_b.popleft()
+                            if _g_b[_rr][_cc] == _tgt_b:
+                                plan = _pth
+                                break
+                            if len(_pth) >= int(payload.get("max_depth", 32)):
+                                continue
+                            for _an, (_dr, _dc) in _acts_d:
+                                _nr, _nc = _rr + _dr, _cc + _dc
+                                if 0 <= _nr < _hb and 0 <= _nc < _wb and (_nr, _nc) not in _vis_b and _g_b[_nr][_nc] not in emu.solid_colors:
+                                    _vis_b.add((_nr, _nc))
+                                    _q_b.append(((_nr, _nc), _pth + [_an]))
             elif payload.get("grid") is not None:
                 frontier_plan = emu.plan_frontier_explore(payload["grid"], cand_acts)
             pred = None
@@ -4375,7 +4659,12 @@ class UnifiedComputedBasisClosedLoop:
                 # Multi-step refusal-aware NL -> shell DAG synthesis (chmod, env exports, mkdir, script exec)
                 _m_script = _re_cli.search(r"(\./[A-Za-z0-9._/-]+|/[A-Za-z0-9._/-]+\.sh)\b", intent_txt + " " + stderr_in)
                 _env_assigns = _re_cli.findall(r"\b([A-Z][A-Z0-9_]{1,})\s*=\s*([^\s,;]+)", intent_txt)
-                _m_missing_env = _re_cli.findall(r"(?:missing|unset|required)\s+([A-Z][A-Z0-9_]{1,})\b", intent_txt + " " + stderr_in)
+                _m_missing_env = (
+                    _re_cli.findall(r"(?:missing|unset|required|env(?:ironment)?\s+var(?:iable)?)\s+([A-Z][A-Z0-9_]{1,})\b", intent_txt + " " + stderr_in, flags=_re_cli.IGNORECASE)
+                    + _re_cli.findall(r"\b([A-Z][A-Z0-9_]{2,})\s+(?:is\s+not\s+set|is\s+unset|is\s+missing|not\s+set)\b", intent_txt + " " + stderr_in, flags=_re_cli.IGNORECASE)
+                    + _re_cli.findall(r"\$\{?([A-Z][A-Z0-9_]{2,})\}?", stderr_in)
+                )
+                _m_missing_env = list(dict.fromkeys(_m_missing_env))
                 if _m_script or _env_assigns or _m_missing_env or "permission denied" in low_it or "no such file or directory" in low_it:
                     if ("permission denied" in low_it or "executable" in low_it) and _m_script:
                         cli_plan_steps.append(f"chmod +x {_shlex_cli.quote(_m_script.group(1))}")
@@ -4700,9 +4989,42 @@ class UnifiedComputedBasisClosedLoop:
             from canonical.runtime.osworld_v21_zero_model_policy_v1 import HybridComputerUseController
 
             gui_payload = dict(payload)
+            for _obs_key in ("obs", "observation"):
+                _nested_obs = gui_payload.get(_obs_key)
+                if isinstance(_nested_obs, Mapping):
+                    for _fk in ("a11y_tree", "accessibility_tree", "a11y", "screenshot", "screenshot_bytes", "screenshot_text", "pixels_only", "width", "height", "screen_w", "screen_h"):
+                        if _fk not in gui_payload and _fk in _nested_obs:
+                            gui_payload[_fk] = _nested_obs[_fk]
             if "instruction" not in gui_payload and gui_payload.get("goal"):
                 gui_payload["instruction"] = gui_payload["goal"]
             gui_res = HybridComputerUseController().decide_hybrid(gui_payload)
+            try:
+                import hashlib as _hl_cu, json as _js_cu
+                from canonical.runtime.differential_state_tomography_v1 import capture_unified_snapshot
+
+                _a11y_cur = gui_payload.get("a11y_tree") or gui_payload.get("accessibility_tree") or gui_payload.get("a11y")
+                _tomo_snap = capture_unified_snapshot(
+                    workspace=payload.get("workspace"),
+                    app_env={"a11y_tree": _a11y_cur, "instruction": str(gui_payload.get("instruction") or "")[:120]},
+                )
+                _tomo_hash = _hl_cu.sha256(_js_cu.dumps(_tomo_snap, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
+                if isinstance(gui_res, dict):
+                    gui_res = {**gui_res, "state_tomography_hash": _tomo_hash}
+            except Exception:
+                pass
+            if gui_payload.get("elements"):
+                try:
+                    from canonical.runtime.observable_descriptor_v1 import describe as _obs_describe
+
+                    _obs_desc = _obs_describe(str(gui_payload.get("instruction") or ""), {"elements": list(gui_payload["elements"])})
+                    if isinstance(gui_res, dict):
+                        gui_res = {**gui_res, "observable_descriptor": getattr(_obs_desc, "outcome", str(_obs_desc))}
+                except Exception:
+                    pass
+            if isinstance(gui_res, dict) and gui_res.get("actions") and "code_loop" not in gui_res:
+                _acts_cl = gui_res["actions"]
+                if _acts_cl != [{"type": "WAIT"}]:
+                    gui_res = {**gui_res, "code_loop": "def execute_cua_task(env):\n" + "\n".join(f"    env.step({a!r})" for a in _acts_cl)}
             if any(payload.get(k) is not None for k in ("trace_1", "trace_2", "petri_edges", "mealy_oracle")):
                 try:
                     from canonical.runtime.asymmetric_frontier_leapfrog_v1 import zero_pixel_shadow_transducer_cu
@@ -5337,6 +5659,19 @@ class UnifiedComputedBasisClosedLoop:
                 "fol_answer": fol_ans,
                 "math_solution": math_sol,
                 "hle_proposal": hle_res,
+                "jit_knowledge": (
+                    (lambda: __import__("canonical.runtime.jit_knowledge_v1", fromlist=["resolve"]).resolve(str(raw_q), urls=list(payload.get("jit_urls") or ())))()
+                    if (payload.get("jit_urls") or payload.get("jit_resolve")) and isinstance(raw_q, str) and raw_q
+                    else None
+                ),
+                "capability_bridges": (
+                    (lambda: __import__("canonical.swe_kernel.verified_capability_bridge_index_v1", fromlist=["find_phrase_matched_capabilities"]).find_phrase_matched_capabilities(
+                        str(raw_q),
+                        payload.get("registry") or __import__("canonical.runtime.brain_unified_model_v1", fromlist=["load_unified_model"]).load_unified_model().capabilities,
+                    ))()
+                    if payload.get("query_bridges") and isinstance(raw_q, str)
+                    else None
+                ),
                 "weights": 0,
             }
         if dom in ("csp", "linear", "reasoner"):
@@ -5386,7 +5721,7 @@ class UnifiedComputedBasisClosedLoop:
             fol_ans = bd_reason_fol_universal(ctx_str, q_mem) if (ctx_str.strip() and q_mem.strip()) else None
             recalled = self.recollect_memcells(q_mem or ctx_str, scene=mem_scope, top_k=int(payload.get("top_k", 4)))
             return {
-                "solved": fol_ans is not None or bool(recalled),
+                "solved": fol_ans is not None or (not q_mem.strip() and bool(recalled)),
                 "answer": fol_ans,
                 "fol_answer": fol_ans,
                 "agm_updates": agm_upds,

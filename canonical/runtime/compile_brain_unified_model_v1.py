@@ -1939,10 +1939,11 @@ def _extract_adapter_ast_index(
             try:
                 st_ast = full_p.stat()
                 hit, cached_entry = cache.get("adapter_ast", rel, st_ast)
-                if hit:
+                if hit and (cached_entry is None or "decl_sha256" in cached_entry):
                     if cached_entry is not None:
                         index[rel] = {
                             "sha256": cached_entry["sha256"],
+                            "decl_sha256": cached_entry["decl_sha256"],
                             "defaulted_keys": dict(cached_entry["defaulted_keys"]),
                             "dispatch_ops": list(cached_entry["dispatch_ops"]),
                             "dispatch_phrases": list(cached_entry["dispatch_phrases"]),
@@ -1999,8 +2000,15 @@ def _extract_adapter_ast_index(
                 found_defaults.setdefault(key.value, f"{rel}:{node.lineno}")
 
         phrases = sorted({op.replace("_", " ").replace("-", " ").lower() for op in dispatch_ops if "_" in op or "-" in op})
+        decl_dump = "\n".join(
+            ast.dump(n, include_attributes=False)
+            for n in tree.body
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        )
+        decl_sha = digest_bytes(decl_dump.encode("utf-8"))
         entry_val = {
             "sha256": sha,
+            "decl_sha256": decl_sha,
             "defaulted_keys": dict(sorted(found_defaults.items())),
             "dispatch_ops": sorted(dispatch_ops),
             "dispatch_phrases": phrases,

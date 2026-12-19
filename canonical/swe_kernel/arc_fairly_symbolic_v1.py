@@ -50,7 +50,7 @@ def _load_lib() -> Optional[ctypes.CDLL]:
                 _BUILD_ERR = "no_c_compiler"
                 return None
             tmp_so = Path(tempfile.gettempdir()) / f"brain_arc_fs_{sha}_{os.getpid()}.tmp.so"
-            cmd = [cc, "-O3", "-std=c99", "-shared", "-fPIC", str(_C_SRC), "-o", str(tmp_so)]
+            cmd = [cc, "-O2", "-std=c99", "-shared", "-fPIC", str(_C_SRC), "-o", str(tmp_so)]
             try:
                 cp = subprocess.run(cmd, capture_output=True, text=True, timeout=60.0)
                 if cp.returncode != 0:
@@ -786,6 +786,31 @@ def induce_hypergraph_relational_rules(train_pairs: Sequence[tuple]) -> Optional
 
             if all(_recolor_extremum(x) == y for x, y in train_pairs):
                 return _recolor_extremum
+
+    # Object/Color-count -> prefix bar / sorted-component bars (low-MDL relational summary)
+    for count_kind in ("comp_count", "fg_cell_count", "unique_color_count"):
+        for orient in ("row0", "col0"):
+            for bar_col in new_colors[:4]:
+                def _count_to_bar(g, _ck: str = count_kind, _or: str = orient, _bc: int = bar_col):
+                    b = _bg_c(g)
+                    h, w = len(g), len(g[0])
+                    if _ck == "comp_count":
+                        cnt = len(_comps(g, b))
+                    elif _ck == "fg_cell_count":
+                        cnt = sum(1 for row in g for v in row if v != b)
+                    else:
+                        cnt = len({v for row in g for v in row if v != b})
+                    out = [[b] * w for _ in range(h)]
+                    if _or == "row0":
+                        for idx in range(min(cnt, h * w)):
+                            out[idx // w][idx % w] = _bc
+                    else:
+                        for idx in range(min(cnt, h * w)):
+                            out[idx % h][idx // h] = _bc
+                    return tuple(tuple(row) for row in out)
+
+                if all(_count_to_bar(x) == y for x, y in train_pairs):
+                    return _count_to_bar
 
     return None
 
