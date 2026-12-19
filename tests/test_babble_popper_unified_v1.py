@@ -925,11 +925,937 @@ def test_159_organs_triehi_l0_l1_l2_residual_walls_git_miner_and_cu_transducer()
     assert mine_res["weights"] == 0 and mine_res["commits_scanned"] >= 1
 
 
+def test_169_organs_session_compressor_v3_or_if_not_none_and_entropy_audit() -> None:
+    from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 169
+    for k in (
+        "goal_front_compiler", "raw_goal_acceptance", "declared_input_deriver",
+        "closed_loop_controller", "autonomous_awake_daemon", "autonomous_self_improver",
+        "value_algebra_laws", "guarded_meaning_ir", "apartness_instant_learner",
+        "unified_cu_agent",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. General AST falsy `a or b` -> `a if a is not None else b` synthesis (zero templates)
+    miner = GetafixASTMiner()
+    src_or = "def pick(tags, fallback):\n    return create_selector(tags or fallback())\n"
+    cands_or = miner.generate_candidates(src_or, target_lines=[2], max_candidates=60)
+    assert any("tags if tags is not None else fallback()" in cs for cs, _, _ in cands_or)
+
+    # 2. SessionCompressorV3 continual trace -> EvoGraph + Getafix + E-Stitch skill promotion
+    sc_res = loop.run_unified_task("compress_session", {
+        "scope": "iter6_session",
+        "traces": [
+            {
+                "id": "ep_or_fix",
+                "verified": True,
+                "root_cause": "falsy empty list dropped by `or`",
+                "edit_schema": "or_to_if_not_none",
+                "before": "def pick(a, b):\n    return a or b\n",
+                "after": "def pick(a, b):\n    return a if a is not None else b\n",
+            },
+            {
+                "id": "ep_none_guard",
+                "verified": True,
+                "root_cause": "truthiness skipped empty dict",
+                "edit_schema": "truth_to_is_not_none",
+                "before": "def check(x):\n    if x:\n        return 1\n    return 0\n",
+                "after": "def check(x):\n    if x is not None:\n        return 1\n    return 0\n",
+            },
+        ],
+    })
+    assert sc_res["weights"] == 0 and sc_res["cards_promoted"] == 2 and sc_res["pairs_distilled"] == 2
+
+    # 3. Anti-entropy dead-surface + unwired organ telemetry via unified front door
+    ea_res = loop.run_unified_task("entropy_audit", {})
+    assert ea_res["weights"] == 0 and ea_res["ready_organs"] >= 169 and ea_res["unwired_gt12kb_count"] >= 0
 
 
+def test_179_organs_cegis_sibling_kwarg_sym_isinstance_and_auto_evolve() -> None:
+    from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 179
+    for k in (
+        "cegis_semantic_synth", "backward_witness_synth", "oe_sygus_synth",
+        "harbor_science_v13", "epistemic_world_planner", "arc_novelty_compiler",
+        "arc_visual_invention", "world_probe_effects", "futamura_flywheel_w41",
+        "contract_grounded_repair",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. General intra-module sibling call-kwarg consistency (zero task templates)
+    miner = GetafixASTMiner()
+    src_kw = (
+        "def fmt(m, first=True):\n"
+        "    if len(m) == 1:\n"
+        "        return fmt(m[0])\n"
+        "    return fmt(m[1], first=first)\n"
+    )
+    cands_kw = miner.generate_candidates(src_kw, target_lines=[3], max_candidates=60)
+    assert any("fmt(m[0], first=first)" in cs for cs, _, _ in cands_kw)
+
+    # 2. General symmetrical isinstance type-lattice guard
+    src_is = (
+        "class Variable: pass\nclass Value: pass\n"
+        "def norm(lhs, rhs):\n"
+        "    if isinstance(lhs, Variable) and lhs.value == 'x':\n"
+        "        return (lhs, rhs)\n"
+        "    if isinstance(rhs, Value):\n"
+        "        return (lhs, rhs)\n"
+    )
+    cands_is = miner.generate_candidates(src_is, target_lines=[4], max_candidates=80)
+    assert any("isinstance(rhs, Value)" in cs.splitlines()[3] for cs, _, _ in cands_is)
+
+    # 3. Full Step-5 continual auto_evolve flywheel via unified front door
+    ev_res = loop.run_unified_task("auto_evolve", {
+        "max_commits": 4,
+        "scope": "iter7_flywheel",
+        "traces": [{"id": "t_kw", "verified": True, "before": "def f(a):\n    return g(a)\n", "after": "def f(a, first=True):\n    return g(a, first=first)\n"}],
+    })
+    assert ev_res["weights"] == 0 and ev_res["status"] == "AUTO_EVOLVED"
+    assert ev_res["entropy"]["ready_organs"] >= 179 and ev_res["session"]["cards_promoted"] == 1
 
 
+def test_189_organs_hle_cas_backward_witness_polyglot_cst_and_grpo_session() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 189
+    for k in (
+        "hle_exact_cas_v1", "c_asan_cegis", "tree_sitter_cst_skeleton",
+        "polyglot_cst_inducer", "counterfactual_discr_router", "quotient_metamorphic_hcu",
+        "metamorphic_plugin", "osworld_verified_ledger", "arc3_exploration_measure",
+        "learned_skill_verdict",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. HLE exact CAS solver wired via unified front door (SI unit conversion / recurrence)
+    hle_si = loop.run_unified_task("hle", {"query": "Convert 5 km to m"})
+    assert hle_si["weights"] == 0 and (hle_si.get("math_solution") or hle_si.get("hle_proposal") is not None)
+
+    # 2. Backward Witness Propagation live SWE repair via unified front door
+    swe_bw = loop.run_unified_task("swe", {
+        "source": "def linear_scale(x):\n    return x\n",
+        "test_cases": ["assert linear_scale(3) == 7", "assert linear_scale(5) == 11"],
+    })
+    assert swe_bw["weights"] == 0 and swe_bw["status"] == "REPAIRED"
+
+    # 3. Polyglot CST skill induction + Training-Free GRPO advantage updates (verified + failed)
+    grpo_res = loop.run_unified_task("compress_session", {
+        "scope": "iter8_grpo",
+        "traces": [
+            {
+                "id": "grpo_win",
+                "verified": True,
+                "language": "python",
+                "edit_schema": "bw_affine",
+                "before": "def f(x):\n    return x\n",
+                "after": "def f(x):\n    return 2 * x + 1\n",
+            },
+            {
+                "id": "grpo_fail",
+                "verified": False,
+                "language": "python",
+                "edit_schema": "bad_guess",
+            },
+        ],
+    })
+    assert grpo_res["weights"] == 0 and grpo_res["grpo_updates"] == 2 and grpo_res["cards_promoted"] == 1
 
 
+def test_199_organs_openspace_lifecycle_agentevolver_estitch_and_five_pillar() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 199
+    for k in (
+        "e_stitch_semantic_generalizer", "multistep_repo_closed_loop", "five_pillar_frontier",
+        "wave43_44_leapfrog", "epistemic_admission_play", "repo_component_cow",
+        "canonical_boundary_router", "r3_improvement_driver", "minimal_epistemic_core",
+        "general_decision_controller",
+    ):
+        assert inv["organs"][k] is True
 
+    # 1. OpenSpace 3-mode (FIX/DERIVED/CAPTURED) + AgentEvolver causal step attribution + E-Stitch SemanticEditRule induction
+    sess = loop.run_unified_task("compress_session", {
+        "scope": "iter9_lifecycle",
+        "traces": [
+            {
+                "id": "t_fail_first",
+                "verified": False,
+                "edit_schema": "none_default",
+                "steps": [{"action": "probe_ast", "diff_count": 0}],
+            },
+            {
+                "id": "t_fix_same",
+                "verified": True,
+                "edit_schema": "none_default",
+                "before": "def f(x):\n    return x\n",
+                "after": "def f(x):\n    return x if x is not None else 0\n",
+                "steps": [{"action": "insert_none_guard", "diff_count": 1, "causal": True}],
+            },
+            {
+                "id": "t_captured_new",
+                "verified": True,
+                "edit_schema": "none_default_v2",
+                "before": "def g(y):\n    return y\n",
+                "after": "def g(y):\n    return y if y is not None else 0\n",
+                "steps": [{"action": "insert_none_guard", "diff_count": 1, "causal": True}],
+            },
+            {
+                "id": "t_derived_child",
+                "verified": True,
+                "edit_schema": "none_default",
+                "parent_skill": "none_default",
+            },
+        ],
+    })
+    assert sess["weights"] == 0
+    assert sess["lifecycle_modes"]["FIX"] == 1
+    assert sess["lifecycle_modes"]["CAPTURED"] == 1
+    assert sess["lifecycle_modes"]["DERIVED"] == 1
+    assert sess["step_attributions"] == 3
+    assert sess["estitch_rules_added"] >= 1
+
+    # 2. Continual forward transfer of induced E-Stitch SemanticEditRule + Five-Pillar Witness Inversion
+    swe_estitch = loop.run_unified_task("swe", {
+        "source": "def h(w):\n    return w\n",
+        "test_cases": ["assert h(None) == 0", "assert h(42) == 42"],
+    })
+    assert swe_estitch["weights"] == 0 and swe_estitch["status"] == "REPAIRED"
+
+    swe_fp = loop.run_unified_task("swe", {
+        "source": "def scale(z):\n    return z\n",
+        "env_snapshots": [{"z": 2}, {"z": 4}],
+        "expected_values": [7, 13],
+        "test_cases": ["assert scale(2) == 7", "assert scale(4) == 13"],
+    })
+    assert swe_fp["weights"] == 0 and swe_fp["status"] == "REPAIRED"
+
+    # 3. BoundaryRouter + Auto-Evolve Self-Questioning
+    br = loop.run_unified_task("boundary_route", {})
+    assert br["weights"] == 0 and br["status"] == "BOUNDARY_ROUTER_READY"
+    ae = loop.run_unified_task("auto_evolve", {"max_commits": 8, "scope": "iter9_ae"})
+    assert ae["weights"] == 0 and ae["status"] == "AUTO_EVOLVED" and ae["entropy"]["ready_organs"] >= 199
+
+
+def test_209_organs_fol_universal_cli_warp_cu_speculative_and_swe_diag() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 209
+    for k in (
+        "phase_bd_engines", "frontier_unified_zipper", "wave40_dark_matter",
+        "env_discovery_spine", "cu_sandbox_spine", "counterfactual_spec_repair",
+        "crossfile_choreograph", "diagnostics_perf_engine", "enterprise_web_agent",
+        "wave39_leapfrog",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. Universal quantifier FOL deduction via unified knowledge front door
+    fol_res = loop.run_unified_task("knowledge", {
+        "context": "Every engineer on Berlin team knows Python. Alice is an engineer on Berlin team.",
+        "query": "Does Alice know Python?",
+    })
+    assert fol_res["weights"] == 0 and fol_res["fol_answer"] is True
+
+    # 2. AgentCPM WARP dynamic plan revision + compiled_refusal_spec on failing CLI
+    cli_fail = loop.run_unified_task("cli", {"argv": ["ls", "--nonexistent-flag-xyz"]})
+    assert cli_fail["weights"] == 0 and cli_fail.get("returncode", 0) != 0
+    assert "warp_revised_plan" in cli_fail and "compiled_refusal_spec" in cli_fail
+
+    # 3. Speculative CoW computer-use spine via unified CU front door
+    cu_spec = loop.run_unified_task("cu", {
+        "instruction": "verify speculative cow candidates",
+        "cow_python_candidates": [("win_cand", lambda: (True, {"ok": 1}))],
+    })
+    assert cu_spec.get("speculative_cu") is not None
+
+    # 4. SWE diagnostics + WARP plan revision when genuinely contradictory/unresolved
+    swe_unres = loop.run_unified_task("swe", {
+        "source": "def f(x):\n    return x\n",
+        "test_cases": ["assert f(1) == 1 and f(1) == 2"],
+    })
+    assert swe_unres["weights"] == 0 and swe_unres["status"] == "UNRESOLVED"
+    assert "warp_revised_plan" in swe_unres and "bug_diagnosis" in swe_unres
+
+
+def test_219_organs_sql_schema_graph_memcube_memfs_cu_sense_and_phase_ar() -> None:
+    import sqlite3
+    import tempfile
+    from pathlib import Path
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 219
+    for k in (
+        "cow_impact_repair", "epistemic_cu_engine", "canonical_oracle_vericoding",
+        "structural_rewrite_inducer", "epistemic_schema_graph", "epistemic_morphism",
+        "phase_ar_4organ", "brokered_workspace_exec", "sovereign_zero_llm_planner",
+        "value_enumeration",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. SQL / Schema Graph agent via unified front door
+    with tempfile.TemporaryDirectory() as td:
+        dbp = Path(td) / "demo.db"
+        con = sqlite3.connect(str(dbp))
+        con.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, qty INTEGER)")
+        con.executemany("INSERT INTO items VALUES (?, ?, ?)", [(1, "bolt", 10), (2, "nut", 25)])
+        con.commit()
+        con.close()
+        sql_res = loop.run_unified_task("sql", {"db_path": str(dbp), "query": "SELECT SUM(qty) FROM items"})
+        assert sql_res["weights"] == 0 and ("rows" in sql_res or "result" in sql_res or "solved" in sql_res)
+
+        # 2. MemOS MemCube scheduling + Letta MemFS Markdown export
+        loop.run_unified_task("compress_session", {
+            "scope": "iter11_mem",
+            "traces": [{
+                "id": "mem_trace_1",
+                "verified": True,
+                "edit_schema": "sql_schema_read",
+                "before": "def f(x):\n    return x\n",
+                "after": "def f(x):\n    return x + 1\n",
+            }],
+        })
+        mem_dir = Path(td) / "memfs"
+        mc_res = loop.run_unified_task("memcube", {"scope": "iter11_mem", "memfs_dir": str(mem_dir)})
+        assert mc_res["weights"] == 0 and mc_res["memcubes"]["total_cubes"] >= 1
+        assert (mem_dir / "MEMORY.md").is_file() and mc_res["memfs"]["files_written"] >= 2
+
+        # 3. CU workspace sensing + goal parsing
+        (Path(td) / "notes.txt").write_text("hello", encoding="utf-8")
+        cu_sense = loop.run_unified_task("cu", {"instruction": "read notes.txt", "workspace": td})
+        assert cu_sense.get("env_sense") is not None and cu_sense.get("parsed_goal") is not None
+
+    # 4. SWE Phase-AR / CowImpact assertion-demand repair + crossfile_def_use / impacted_tests
+    swe_ar = loop.run_unified_task("swe", {
+        "source": "def clamp_pos(x):\n    return x\n",
+        "test_cases": ["assert clamp_pos(-3) == 0", "assert clamp_pos(4) == 4"],
+        "repo_files": {
+            "helper.py": "def call_clamp(v):\n    return clamp_pos(v)\n",
+            "test_helper.py": "from helper import call_clamp\n",
+        },
+    })
+    assert swe_ar["weights"] == 0 and swe_ar["status"] == "REPAIRED"
+    assert isinstance(swe_ar.get("crossfile_def_use"), dict) and "test_helper.py" in (swe_ar.get("impacted_tests") or ())
+
+    # 5. Expanded MmapDiskKnowledgeStore + TrieHI packing (>= 1100 merged docs)
+    pack_r = loop.build_packed_open_science_mmap()
+    assert pack_r["weights"] == 0 and pack_r["docs_merged"] >= 1100
+
+
+def test_224_organs_uir_tcb_tool_census_morphism_sri_and_discover_organs() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 224
+    for k in (
+        "universal_semantic_ir", "verifier_falsification",
+        "environment_broker", "refusal_curriculum", "tool_census",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. Rattle-style verdict_axioms + UIR lowering on repaired SWE task
+    swe_tcb = loop.run_unified_task("swe", {
+        "source": "def f(x):\n    return x\n",
+        "test_cases": ["assert f(2) == 4", "assert f(0) == 0"],
+    })
+    assert swe_tcb["weights"] == 0 and swe_tcb["status"] == "REPAIRED"
+    va = swe_tcb.get("verdict_axioms") or {}
+    assert va.get("non_vacuous") is True and va.get("tests_executed") == 2
+    assert "f" in (va.get("uir_functions") or ())
+
+    # 2. CLI tool_census + epistemic_morphism + sovereign_zero_llm_planner
+    cli_m = loop.run_unified_task("cli", {
+        "argv": ["python3", "-c", "print('ok')"],
+        "help_text": "Usage: demo [OPTIONS] FILE\nOptions:\n  -n, --num COUNT  Number of items\n  -v, --verbose    Verbose mode\n",
+        "tool_name": "demo",
+        "induce_morphism": {
+            "in_type": "text/plain",
+            "verb": "count_lines",
+            "out_type": "int",
+            "tool": "wc",
+            "concrete_command": "wc -l notes.txt",
+            "hole_bindings": {"__IN__": "notes.txt"},
+            "observables": ["lines"],
+        },
+        "morphism_template": "wc -l __IN__",
+        "morphism_bindings": {"__IN__": "notes.txt"},
+        "planner_goal": "inspect workspace",
+    })
+    assert cli_m["weights"] == 0 and cli_m.get("returncode") == 0
+    assert isinstance(cli_m.get("tool_contract"), dict)
+    assert cli_m.get("morphism_command") == "wc -l notes.txt"
+    assert isinstance(cli_m.get("induced_morphism"), dict) and cli_m["induced_morphism"].get("command_template") == "wc -l __IN__"
+
+    # 3. Automated capability-graph discovery
+    disc = loop.run_unified_task("discover_organs", {"min_bytes": 40000, "limit": 10})
+    assert disc["weights"] == 0 and disc["unwired_solver_modules_ge_min_bytes"] >= 1 and len(disc["top_discovered"]) >= 1
+
+
+def test_229_organs_mealy_lsharp_elf_rgb_inspect_and_capability_graph() -> None:
+    import sys
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 229
+    for k in (
+        "hcu_autonomous", "zw_env_v1", "instruction_contract",
+        "workspace_inspect", "capability_graph",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. Mealy L* apartness learning via arc3 front door
+    def _exec_trace(seq):
+        st = 0
+        outs = []
+        for a in seq:
+            if a == "flip":
+                st = 1 - st
+                outs.append(f"s{st}")
+            else:
+                outs.append(f"stay{st}")
+        return outs
+
+    m_res = loop.run_unified_task("arc3", {
+        "world_id": "mealy_iter13",
+        "mealy_alphabet": ["flip", "noop"],
+        "execute_trace": _exec_trace,
+        "max_states": 8,
+        "max_queries": 100,
+    })
+    assert m_res["weights"] == 0 and isinstance(m_res.get("mealy_lsharp"), dict)
+
+    # 2. CLI ELF dep inspection + compile_cli_help_v2 + instruction_contract
+    cli_e = loop.run_unified_task("cli", {
+        "argv": ["python3", "-c", "print('ok')"],
+        "inspect_elf": sys.executable,
+        "compile_help_cmd": "demo",
+        "help_text": "Usage: demo [-v] FILE\n  -v  verbose\n",
+        "instruction_utterance": "create notes.txt",
+        "observation": {"cwd": ".", "files": []},
+    })
+    assert cli_e["weights"] == 0 and isinstance(cli_e.get("elf_deps"), dict)
+    assert isinstance(cli_e.get("cli_help_v2"), dict)
+    assert isinstance(cli_e.get("instruction_contract"), dict)
+
+    # 3. CU RGB frame segmentation
+    cu_rgb = loop.run_unified_task("cu", {
+        "instruction": "click red box",
+        "rgb_frame": [
+            [(0, 0, 0), (240, 10, 10)],
+            [(0, 0, 0), (240, 10, 10)],
+        ],
+    })
+    assert cu_rgb.get("rgb_segments") and len(cu_rgb["rgb_segments"]) >= 1
+
+    # 4. Inspect + capability_graph + discover_organs self-exclusion
+    insp = loop.run_unified_task("inspect", {"root": "canonical/runtime", "limit": 5})
+    assert insp["weights"] == 0 and len(insp.get("listing") or ()) >= 1
+    cg = loop.run_unified_task("capability_graph", {"initial_facts": ["source_code"], "target_effects": ["patched_code"]})
+    assert cg["weights"] == 0 and cg.get("registry_size", 0) >= 100
+    disc = loop.run_unified_task("discover_organs", {"min_bytes": 40000, "limit": 15})
+    assert all(d["module"] != "canonical.runtime.ucb_osv_unified_loop_v1" for d in disc["top_discovered"])
+
+
+def test_235_organs_checkpoint_ui_v2_mmap_9k_deep_research_and_scoped_evidence() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 235
+    for k in (
+        "verifier_falsification", "env_broker", "confined_zygote",
+        "scoped_evidence", "perfect_algorithm", "creature_runtime", "checkpointed_workflow",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. CheckpointedWorkflowExecutor inside CLI front door
+    cli_c = loop.run_unified_task("cli", {
+        "argv": ["python3", "-c", "print('ckpt')"],
+        "checkpoint_step": {"action_desc": "echo_ckpt", "state": {"n": 1}},
+    })
+    assert cli_c["weights"] == 0 and isinstance(cli_c.get("checkpoint_result"), dict)
+
+    # 2. ground_ui_action_v2 inside CU front door
+    cu_g = loop.run_unified_task("cu", {
+        "instruction": "click Submit button",
+        "elements": [{"id": "btn_sub", "role": "button", "name": "Submit", "x": 120, "y": 80, "width": 80, "height": 30}],
+    })
+    assert cu_g.get("ui_grounded_v2") is not None
+
+    # 3. Full ~9,000-doc mmap pack + AgentCPM interleaved_deepen_knowledge + scoped_evidence
+    mm = loop.build_packed_open_science_mmap()
+    assert mm["weights"] == 0 and mm["docs_merged"] >= 8000
+    dr = loop.run_unified_task("deep_research", {"query": "countermodel abstention estitch", "max_hops": 2, "top_k": 4})
+    assert dr["weights"] == 0 and dr["evidence_count"] >= 1 and dr["verdict_axioms"]["non_vacuous"] is True
+    se = loop.run_unified_task("scoped_evidence", {})
+    assert se["weights"] == 0 and isinstance(se, dict)
+
+
+def test_242_organs_accel_congruence_evidence_demand_shortlist_and_static_soundness() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 242
+    for k in (
+        "zw_accel", "fast_substrate", "capability_shortlist",
+        "goal_hierarchy", "instruction_policy", "swe_static_soundness", "evidence_demand",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. Active counterexample disambiguation via evidence_demand / settle
+    ed = loop.run_unified_task("evidence_demand", {
+        "params": ["x"],
+        "bodies": ["return x + 1", "return x * 2 + 1", "return abs(x) + 1"],
+    })
+    assert ed["weights"] == 0 and len(ed.get("queries") or ()) >= 1
+
+    # 2. Fast congruence closure via fast_substrate
+    eg = loop.run_unified_task("egraph", {
+        "enodes": [(0, 1, 2), (3, 1, 2)],
+        "unions": [(0, 3)],
+    })
+    assert eg["weights"] == 0 and isinstance(eg, dict)
+
+    # 3. Capability shortlist retrieval + policy action + fast RGB segmenter
+    sl = loop.run_unified_task("shortlist", {"goal": "repair failing python test", "k": 3})
+    assert sl["weights"] == 0 and isinstance(sl, dict)
+    cli_p = loop.run_unified_task("cli", {
+        "argv": ["python3", "-c", "print('pol')"],
+        "instruction_utterance": "create hello.txt",
+        "observation": {"cwd": ".", "files": []},
+    })
+    assert cli_p["weights"] == 0 and isinstance(cli_p.get("policy_action"), dict)
+    cu_f = loop.run_unified_task("cu", {
+        "instruction": "click red tile",
+        "rgb_frame": [[(0, 0, 0), (220, 20, 20)], [(0, 0, 0), (220, 20, 20)]],
+    })
+    assert cu_f.get("fast_rgb_objects") and len(cu_f["fast_rgb_objects"]) >= 1
+
+
+def test_249_organs_sim_fast_epistemic_scan_provenance_swe_plan_and_mst() -> None:
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 249
+    for k in (
+        "swe_typed_plan", "cognitive_fabric", "file_facts_provenance",
+        "epistemic_scan_acquire", "executable_simulator", "induced_edit_basis", "minimal_subtree_transfer",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. Fast Python AST/IR simulator via sim_fast front door
+    sim = loop.run_unified_task("sim_fast", {
+        "source": "def add1(x):\n    return x + 1\n",
+        "entry_func": "add1",
+        "args": [41],
+    })
+    assert sim["weights"] == 0 and sim.get("value") == 42
+
+    # 2. Epistemic environment scan + frontier + typed SWE plan + provenance
+    es = loop.run_unified_task("epistemic_scan", {"env_root": "canonical/runtime", "goal": "check python tools", "max_files": 8})
+    assert es["weights"] == 0 and isinstance(es.get("manifest"), dict) and isinstance(es.get("frontier"), dict)
+    sp = loop.run_unified_task("swe_plan", {"goal": "fix failing test in runtime", "root": "."})
+    assert sp["weights"] == 0 and isinstance(sp, dict)
+    pv = loop.run_unified_task("provenance", {"cid": "missing_cid_probe"})
+    assert pv["weights"] == 0 and isinstance(pv, dict)
+
+
+def test_257_organs_isg_whitebox_science_openapi_skill_evolve_and_multihunk() -> None:
+    from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 257
+    for k in (
+        "incremental_semantic_graph", "repo_component_petri", "whitebox_introspector",
+        "global_extrapolation", "cross_modal_tomography", "harbor_science_agent",
+        "r2_adequacy", "epistemic_openapi",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. IncrementalSemanticGraph + Whitebox dual span + Harbor science plan + OpenAPI compile
+    ig = loop.run_unified_task("impact_graph", {
+        "root": ".",
+        "scope_path": "canonical/runtime",
+        "changed_files": ["canonical/runtime/ucb_osv_unified_loop_v1.py"],
+    })
+    assert ig["weights"] == 0 and isinstance(ig, dict)
+    wb = loop.run_unified_task("whitebox_synth", {
+        "source": "def f(s, p):\n    return s.startswith(p)\n",
+        "hot_lines": [2],
+    })
+    assert wb["weights"] == 0 and wb.get("count", 0) >= 1 and any("endswith" in c["source"] for c in wb["candidates"])
+    sc = loop.run_unified_task("science_plan", {"goal": "analyze thermal conductivity scaling"})
+    assert sc["weights"] == 0 and sc.get("logical_attempt_id") and isinstance(sc.get("r2_preflight"), dict)
+    oa = loop.run_unified_task("openapi_compile", {
+        "origin": "http://localhost:8000",
+        "spec": {"paths": {"/health": {"get": {"operationId": "healthCheck"}}}},
+    })
+    assert oa["weights"] == 0 and oa.get("operations") == 1
+
+    # 2. OpenSpace FIX / DERIVED / CAPTURED + Rattle Merkle digest invalidation
+    s1 = loop.run_unified_task("skill_evolve", {
+        "name": "bounds_guard",
+        "context_key": "global",
+        "code": "if x < 0: return 0",
+        "verdict_axioms": ["pure_python_ok"],
+        "verified": True,
+    })
+    assert s1["status"] == "CAPTURED" and s1["weights"] == 0
+    s2 = loop.run_unified_task("skill_evolve", {
+        "name": "bounds_guard",
+        "context_key": "tomli",
+        "code": "if idx < 0: raise IndexError()",
+        "verified": True,
+    })
+    assert s2["status"] == "DERIVED"
+    stale = loop.run_unified_task("skill_evolve", {
+        "action": "lookup",
+        "name": "bounds_guard",
+        "context_key": "global",
+        "expected_code_digest": "0000000000000000",
+    })
+    assert stale["stale_invalidated"] is True and stale["hit"] is False
+    s3 = loop.run_unified_task("skill_evolve", {
+        "name": "bounds_guard",
+        "context_key": "global",
+        "code": "if x <= 0: return 0",
+        "verified": True,
+    })
+    assert s3["status"] == "FIX"
+
+    # 3. GetafixASTMiner multi-hunk non-overlapping composition
+    miner = GetafixASTMiner()
+    buggy = "def g(a, b):\n    if a < 0:\n        return -1\n    x = 1\n    y = 2\n    if b < 0:\n        return -1\n    return a + b\n"
+    cands = miner.generate_candidates(buggy, target_lines=[2, 6], max_candidates=60)
+    assert any(desc.startswith("multi_hunk_compose:") for _, desc, _ in cands)
+
+
+def test_iteration18_hidden_arsenal_relational_swe_and_conflict_scoped_skill_evolve() -> None:
+    from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 265
+    for k in (
+        "hidden_arsenal",
+        "relational_guard_addition",
+        "systematic_edit_supply",
+        "closed_loop_trace_abduction",
+        "go_and_jsts_swe",
+        "interface_action_grammar",
+        "zw_world_kb",
+        "execution_traced_compiler",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. Relational guard/addition candidates generated inside GetafixASTMiner + solve_swe_unified_loop
+    src = "def parse_item(cfg, key):\n    return cfg[key]\n"
+    miner = GetafixASTMiner()
+    gc = miner.generate_candidates(src, target_lines=[2], max_candidates=80)
+    assert any(desc.startswith("rel_add:") for _, desc, _ in gc)
+
+    swe_res = loop.solve_swe_unified_loop(
+        source=src,
+        test_cases=["assert parse_item({'a': 1}, 'a') == 1", "assert parse_item({'a': 1}, 'missing') is None"],
+        max_candidates=60,
+    )
+    assert swe_res["weights"] == 0 and swe_res["status"] == "REPAIRED"
+
+    # 2. Conflict-scoped (repo_signature, contract_digest) + Rattle multi-key stale invalidation
+    p_a = loop.run_unified_task("skill_evolve", {
+        "name": "empty_guard",
+        "context_key": "parser",
+        "repo_signature": "repo_a",
+        "contract": "return None on empty",
+        "code": "if not s: return None",
+        "verified": True,
+    })
+    assert p_a["status"] == "CAPTURED"
+    p_b = loop.run_unified_task("skill_evolve", {
+        "name": "empty_guard",
+        "context_key": "parser",
+        "repo_signature": "repo_b",
+        "contract": "raise ValueError on empty",
+        "code": "if not s: raise ValueError('empty')",
+        "verified": True,
+    })
+    assert p_b["status"] == "CAPTURED" and p_b["skill"]["contract_digest"] != p_a["skill"]["contract_digest"]
+    stale_contract = loop.run_unified_task("skill_evolve", {
+        "action": "lookup",
+        "name": "empty_guard",
+        "context_key": "parser",
+        "repo_signature": "repo_a",
+        "contract": "return None on empty",
+        "expected_contract_digest": "deadbeef00000000",
+    })
+    assert stale_contract["stale_invalidated"] is True and stale_contract["hit"] is False
+    stale_ver = loop.run_unified_task("skill_evolve", {
+        "action": "lookup",
+        "name": "empty_guard",
+        "context_key": "parser",
+        "repo_signature": "repo_b",
+        "contract": "raise ValueError on empty",
+        "verifier_version": "v99",
+    })
+    assert stale_ver["stale_invalidated"] is True and stale_ver["hit"] is False
+
+    # 3. CU TomographicPetriSupervisor wiring
+    cu_res = loop.run_unified_task("cu", {
+        "goal": "Click Submit",
+        "a11y": [{"role": "button", "name": "Submit", "x": 10, "y": 20}],
+        "petri_supervisor": True,
+    })
+    assert cu_res["weights"] == 0 and cu_res.get("tomographic_petri") is not None
+
+
+def test_iteration19_prime_mod_proof_hidden_organs_and_action_grammars() -> None:
+    from canonical.runtime.minimal_experiment_v1 import make_machine
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 270
+    for k in (
+        "minimal_experiment",
+        "specification_from_structure",
+        "hypothesis_classes",
+        "grounded_action",
+        "live_brain_runtime",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. Modular-residue & factorization prime-polynomial proof in "math" (zero hardcoded task strings)
+    p1 = loop.run_unified_task("math", {"query": "Find all primes p such that p^2 + 2 is prime"})
+    assert p1["weights"] == 0 and p1["solved"] is True and p1["solutions"] == [3]
+    p2 = loop.run_unified_task("math", {"query": "Find all primes p such that p^2 + 8 is prime"})
+    assert p2["weights"] == 0 and p2["solved"] is True and p2["solutions"] == [3]
+    p3 = loop.run_unified_task("math", {"query": "Find all primes p such that p^2 - 1 is prime"})
+    assert p3["weights"] == 0 and p3["solved"] is True and p3["solutions"] == [2]
+
+    # 2. Hypothesis classes composition in "math"
+    hyp = loop.run_unified_task("math", {"points": [(1, 3), (2, 5), (3, 7)]})
+    assert hyp["weights"] == 0 and hyp["solved"] is True
+
+    # 3. Separating word in "arc3" via minimal_experiment_v1
+    ma = make_machine(states=[0, 1], start=0, transitions={(0, "a"): 1, (1, "a"): 0}, accepting=[1], actions=["a"])
+    mb = make_machine(states=[0, 1], start=0, transitions={(0, "a"): 0, (1, "a"): 1}, accepting=[1], actions=["a"])
+    a3 = loop.run_unified_task("arc3", {"world_id": "iter19_sep", "machine_a": ma, "machine_b": mb})
+    assert a3["weights"] == 0 and a3.get("separating_word") == ["a"]
+
+    # 4. CU interface_action_grammar + aimed_actions wiring
+    cu_res = loop.run_unified_task("cu", {
+        "goal": "Click Save button",
+        "a11y": [{"role": "button", "name": "Save", "x": 50, "y": 60}],
+    })
+    assert cu_res["weights"] == 0 and isinstance(cu_res.get("gui_goal_parsed"), dict)
+
+
+def test_iteration20_active_hidden_organs_visual_grounding_diophantine_and_swe_reach() -> None:
+    from canonical.runtime.osworld_v21_zero_model_policy_v1 import encode_rgb_to_png
+    from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 284
+    for k in (
+        "what_the_condition_wants",
+        "contrastive_oracle_bootstrap",
+        "angelic_lens_cow_repair",
+        "causal_angelic_swe_engine",
+        "repo_native_component_mining",
+        "zygote_worker_pool",
+        "osworld_visual_grounding",
+        "osworld_browser_cdp",
+        "hdc_semantic_engine",
+        "extended_capability_promoter",
+        "harbor_swe_zero_model_agent",
+        "swe_self_improvement_bridge",
+        "futamura_tomography_crystallizer",
+        "global_open_world_extrapolator",
+        "zw_nl_drs",
+        "semantic_ir",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. Zero-dep Diophantine, modular power, and combinatorics in "math" & formal_stem_prover
+    from canonical.runtime.formal_stem_prover_organ_v1 import solve_sympy_query
+
+    d_res = loop.run_unified_task("math", {"query": "Find all positive integers n such that n^2 + 3*n = 28"})
+    assert d_res["weights"] == 0 and d_res["solved"] is True and d_res.get("value") == 4
+    d_sp = solve_sympy_query("Find all positive integers n such that 2*n^3 - 3*n^2 = 27")
+    assert d_sp["status"] == "SOLVED" and d_sp["solutions"] == [3]
+    pm_res = loop.run_unified_task("math", {"query": "Compute 7^100 mod 13"})
+    assert pm_res["weights"] == 0 and pm_res["solved"] is True and str(pm_res.get("value")) == str(pow(7, 100, 13))
+    c_res = loop.run_unified_task("math", {"query": "Evaluate C(12, 5)"})
+    assert c_res["weights"] == 0 and c_res["solved"] is True and str(c_res.get("value")) == "792"
+
+    # 2. ARC-3 VSA HDC dynamics encoding + Pitman-Yor unseen-action tail
+    g0 = [[0, 0, 0], [0, 2, 0], [0, 0, 0]]
+    g1 = [[0, 2, 0], [0, 0, 0], [0, 0, 0]]
+    a3 = loop.run_unified_task("arc3", {
+        "world_id": "iter20_hdc",
+        "transitions": [(g0, "up", g1)],
+        "grid": g1,
+    })
+    assert a3["weights"] == 0
+    assert a3.get("hdc_dynamics_sig") is not None
+    assert isinstance(a3.get("unseen_action_tail"), dict)
+
+    # 3. CU visual SoM/region grounding + BrowserCDP active hook
+    png = encode_rgb_to_png([
+        [(20, 20, 20) if (r < 2 or r > 7 or c < 2 or c > 7) else (220, 40, 40) for c in range(12)]
+        for r in range(12)
+    ])
+    cu_vis = loop.run_unified_task("cu", {
+        "goal": "Click red button",
+        "screenshot": png,
+        "visual_color": "red",
+        "cdp_bind": True,
+    })
+    assert cu_vis["weights"] == 0
+    assert cu_vis.get("browser_cdp_ready") is True
+    assert isinstance(cu_vis.get("visual_som"), dict) and isinstance(cu_vis.get("visual_region"), dict)
+
+    # 4. General SWE AST classes (Exception translation, uniform class normalizer, URL scheme)
+    miner = GetafixASTMiner()
+    src_exc = "def parse_text(s):\n    return s.replace('\\r\\n', '\\n')\n"
+    cands_exc = miner.generate_candidates(src_exc, target_lines=[2], max_candidates=60)
+    assert any("TypeError" in cs and "from None" in cs for cs, _, _ in cands_exc)
+
+    src_url = "def check_url(u):\n    return not u.startswith('file://')\n"
+    cands_url = miner.generate_candidates(src_url, target_lines=[2], max_candidates=60)
+    assert any("urlsplit" in cs and "import urllib.parse" in cs for cs, _, _ in cands_url)
+
+    # 5. Science plan v10 prompt wiring
+    sp = loop.run_unified_task("science_plan", {"goal": "Verify spectral conservation"})
+    assert sp["weights"] == 0 and sp.get("science_prompt_len", 0) > 0
+
+
+def test_iteration21_active_invocations_and_general_swe_ast_rules() -> None:
+    from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+    from canonical.runtime._zw_phase_as_residual_nsam_ssr_v1 import BipartiteGetafixEditBank
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 286
+    for k in ("universal_verified_adaptive_solver", "r3_independent_learning_verifier"):
+        assert inv["organs"][k] is True
+
+    # 1. Active `live_admission` + `zw_discrete_algs` + `speculative_cow_petri` + `executable_mental_model`
+    la = loop.run_unified_task("live_admission", {"goal": "verify python file syntax", "root": "."})
+    assert la["weights"] == 0
+
+    da = loop.run_unified_task("math", {"prompt": "gcd(48, 18)"})
+    assert da["weights"] == 0 and da.get("solved") is True
+
+    a3 = loop.run_unified_task("arc3", {
+        "world_id": "it21_petri",
+        "grid": [[0, 1], [0, 0]],
+        "workspace_root": ".",
+    })
+    assert a3["weights"] == 0 and isinstance(a3.get("petri_mealy_meta"), dict) and isinstance(a3.get("mental_state"), dict)
+
+    # 2. Active `r3_independent_learning_verifier` + `causal_trace_compiler` + `universal_verified_adaptive_solver`
+    se = loop.run_unified_task("skill_evolve", {
+        "name": "it21_skill",
+        "context_key": "swe",
+        "code": "def f(x): return x + 1",
+        "verify_r3": True,
+        "elevated_steps": [{"op": "parse", "arg": "x"}],
+        "adaptive_goal": "solve",
+    })
+    assert se["weights"] == 0 and "r3_verification" in se["skill"] and "causal_skill" in se["skill"] and "adaptive_solver" in se["skill"]
+
+    # 3. General SWE AST rules: delegated validator + `__hash__` mirroring `__eq__`
+    miner = GetafixASTMiner()
+    src_cls = (
+        "class Policy:\n"
+        "    def _check_compat(self, other):\n"
+        "        pass\n"
+        "    def __eq__(self, other):\n"
+        "        if not isinstance(other, Policy):\n"
+        "            raise TypeError('bad')\n"
+        "        return self.name == other.name and self.version == other.version\n"
+        "    def __hash__(self):\n"
+        "        return hash((self.name,))\n"
+    )
+    cands_val = miner.generate_candidates(src_cls, target_lines=[5], max_candidates=60)
+    assert any("self._check_compat(other)" in cs for cs, _, _ in cands_val)
+    cands_hash = miner.generate_candidates(src_cls, target_lines=[9], max_candidates=60)
+    assert any("self.name, self.version" in cs for cs, _, _ in cands_hash)
+
+    # 4. General `BipartiteGetafixEditBank`: `tomli -> tomllib` and `import *` `# noqa`
+    bank = BipartiteGetafixEditBank()
+    bank.observe_pair("x = 1", "x = 2", repo="demo")
+    props_t = [p["stmt"] for p in bank.propose(["import tomli"], repo="demo", top_k=10)]
+    assert "import tomllib" in props_t
+    props_s = [p["stmt"] for p in bank.propose(["from .wrappers import *"], repo="demo", top_k=10)]
+    assert any("# noqa: F401, F403" in c for c in props_s)
+
+
+def test_iteration22_goldmine_organs_and_sibling_method_unwrap() -> None:
+    from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+
+    loop = UnifiedComputedBasisClosedLoop()
+    inv = loop.unified_organ_inventory()
+    assert inv["ready_count"] == inv["total_organs"] and inv["total_organs"] >= 294
+    for k in (
+        "settlement",
+        "paired_transfer",
+        "single_experience_transfer",
+        "predictive_contract",
+        "compression_gain",
+        "harbor_in_container_runner",
+        "one_shot_verified_closure",
+        "partial_order_planner",
+    ):
+        assert inv["organs"][k] is True
+
+    # 1. compress_session_to_skills invokes compression_gain + settlement_v1
+    cs = loop.compress_session_to_skills(
+        [
+            {
+                "id": "t_it22_1",
+                "before": "def f(x): return x + 1\n",
+                "after": "def f(x): return x + 2\n",
+                "verified": True,
+                "examples": [((1,), 2), ((2,), 3)],
+            },
+            {
+                "id": "t_it22_2",
+                "before": "def g(y): return y * 1\n",
+                "after": "def g(y): return y * 2\n",
+                "verified": True,
+            },
+        ],
+        scope="it22_test",
+    )
+    assert cs["weights"] == 0
+    assert isinstance(cs.get("compression_gain"), dict)
+    assert cs.get("settlement_probes_derived", 0) > 0
+
+    # 2. CLI invokes predictive_contract + partial_order_planner
+    cli_it22 = loop.run_unified_task("cli", {
+        "argv": ["python3", "-c", "print('ok')"],
+        "before_bytes": b"alpha\nbeta\n",
+        "after_bytes": b"alpha\ngamma\n",
+        "operators": [{"ident": "build", "pre": ["src"], "add": ["bin"], "delete": []}],
+    })
+    assert cli_it22["weights"] == 0
+    assert isinstance(cli_it22.get("predictive_clauses"), list) and len(cli_it22["predictive_clauses"]) > 0
+    assert cli_it22.get("partial_order_ops") == ["build"]
+
+    # 3. Sibling method + arg-unwrap (`self.intersection(other.complement())` -> `self.difference(other)`)
+    miner = GetafixASTMiner()
+    src_sib = (
+        "class Range:\n"
+        "    def intersection(self, other):\n"
+        "        return other\n"
+        "    def difference(self, other):\n"
+        "        return other\n"
+        "    def is_subset(self, other):\n"
+        "        return self.intersection(other.complement()).is_empty\n"
+    )
+    cands_sib = miner.generate_candidates(src_sib, target_lines=[7], max_candidates=60)
+    assert any("self.difference(other).is_empty" in cs for cs, _, _ in cands_sib)
 

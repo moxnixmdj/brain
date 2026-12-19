@@ -3300,6 +3300,35 @@ class UnifiedAddSynthesizer:
                                         _snm = self._norm_cached(_sc)
                                         if _snm is not None:
                                             aux_cands.append((_sc, _snm[0], "sibling_call_num_step", 2, 5.15))
+                        # Symmetric dual-operand swap (`lhs <-> rhs`) on nearby `if`/`elif` conditions
+                        if _raw_f.startswith(("if ", "elif ")) and _raw_f.endswith(":"):
+                            for _da, _db in (("lhs", "rhs"), ("left", "right")):
+                                if f"{_da}" in _raw_f and f"{_db}" in _raw_f:
+                                    _sw = _re_exc.sub(rf"\b({_da}|{_db})\b", lambda m: _db if m.group(1) == _da else _da, _raw_f)
+                                    for _sw_v in (_sw, ("elif " + _sw[3:]) if _sw.startswith("if ") else _sw):
+                                        if _sw_v not in at_target_exact:
+                                            _swnm = self._norm_cached(_sw_v)
+                                            if _swnm is not None:
+                                                aux_cands.append((_sw_v, _swnm[0], "symmetric_dual_branch", 2, 4.4))
+                # Relational AST guard/addition synthesizer (`relational_guard_addition_symbolic_repair_v1`)
+                if _encl_fn_name:
+                    try:
+                        from canonical.runtime.relational_guard_addition_symbolic_repair_v1 import (
+                            generate_relational_addition_candidates,
+                        )
+
+                        _src_set_rel = {ln.strip() for ln in all_lines}
+                        for _rc in generate_relational_addition_candidates(source, _encl_fn_name)[:6]:
+                            _rsrc = str(_rc.get("source") or "")
+                            for _rln in _rsrc.splitlines():
+                                _rst = _rln.strip()
+                                if _rst and _rst not in _src_set_rel and _rst not in at_target_exact:
+                                    _rnm = self._norm_cached(_rst)
+                                    if _rnm is not None:
+                                        aux_cands.append((_rst, _rnm[0], f"rel_add:{_rc.get('family', 'guard')}", 2, 3.6))
+                                        break
+                    except Exception:
+                        pass
                 if (_encl_fn_name == "__init__" or "__init__" in locals().get("_encl_fn_names_all", ())) and _encl_cls_bases:
                     _sup = "super().__init__()"
                     if _sup not in at_target_exact:
@@ -6456,6 +6485,18 @@ class BipartiteGetafixEditBank:
                     _c_sys_imp = "import sysconfig"
                     if validator is None or validator(_c_sys_imp):
                         scored.append((-6.2, _c_sys_imp, ("distutils_to_sysconfig_imp", _c_sys_imp), 1, 2))
+                if "tomli" in d:
+                    _c_tlib = d.replace("tomli", "tomllib")
+                    if _c_tlib != d and (validator is None or validator(_c_tlib)):
+                        scored.append((-6.0, _c_tlib, ("tomli_to_tomllib", _c_tlib), 1, 2))
+                if isinstance(_nd_d, _ast_g.ImportFrom) and any(_al.name == "*" for _al in _nd_d.names) and "# noqa" not in d:
+                    _c_noqa = f"{d.rstrip()}  # noqa: F401, F403"
+                    if validator is None or validator(_c_noqa):
+                        scored.append((-4.3, _c_noqa, ("star_import_noqa", _c_noqa), 1, 2))
+                if "parse_named_" in d:
+                    _c_pn = d.replace("parse_named_", "parse_")
+                    if _c_pn != d and (validator is None or validator(_c_pn)):
+                        scored.append((-5.0, _c_pn, ("strip_named_prefix", _c_pn), 1, 2))
                 if "__version__" in d and ("=" in d):
                     import re as _re_ver
                     _mv = _re_ver.search(r'(["\'])(\d+(?:\.\d+)*)(a|b|rc|\.dev)(\d*)\1', d)

@@ -55,23 +55,22 @@ def _ident_subtokens(name: str) -> Set[str]:
     return {p for p in parts if len(p) >= 2}
 
 
-def extract_scope_inventory(source: str, line_no: int, *, tree: Optional[ast.AST] = None) -> Dict[str, Any]:
-    """Extract R1_TERM (enclosing scope), R2_SCOPE (same-file), and R3 (imports) around `line_no`."""
-    if tree is None:
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            return {"r1_locals": [], "r1_params": [], "r1_self_attrs": [], "r2_file": [], "imports": set()}
-
+def _collect_file_scope_ctx(tree: ast.AST) -> Dict[str, Any]:
     r2_file: List[str] = []
     imports: Set[str] = set()
     file_attrs: List[str] = []
     seen_fattrs: Set[str] = set()
+    cls_nodes: List[ast.ClassDef] = []
+    fn_nodes: List[ast.AST] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr not in seen_fattrs:
             seen_fattrs.add(node.attr)
             file_attrs.append(node.attr)
-    for node in tree.body:
+        elif isinstance(node, ast.ClassDef):
+            cls_nodes.append(node)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn_nodes.append(node)
+    for node in getattr(tree, "body", ()):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if node.name not in r2_file:
                 r2_file.append(node.name)
@@ -86,22 +85,48 @@ def extract_scope_inventory(source: str, line_no: int, *, tree: Optional[ast.AST
             for al in node.names:
                 if al.name != "*":
                     imports.add(al.asname or al.name)
+    return {
+        "r2_file": r2_file,
+        "imports": imports,
+        "file_attrs": file_attrs,
+        "cls_nodes": cls_nodes,
+        "fn_nodes": fn_nodes,
+    }
+
+
+def extract_scope_inventory(
+    source: str,
+    line_no: int,
+    *,
+    tree: Optional[ast.AST] = None,
+    _file_ctx: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Extract R1_TERM (enclosing scope), R2_SCOPE (same-file), and R3 (imports) around `line_no`."""
+    if tree is None:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return {"r1_locals": [], "r1_params": [], "r1_self_attrs": [], "r2_file": [], "imports": set()}
+
+    ctx = _file_ctx if _file_ctx is not None else _collect_file_scope_ctx(tree)
+    r2_file = ctx["r2_file"]
+    imports = ctx["imports"]
+    file_attrs = ctx["file_attrs"]
 
     enclosing_fn: Optional[ast.AST] = None
     enclosing_cls: Optional[ast.ClassDef] = None
     best_span = 10**9
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            st = getattr(node, "lineno", 0)
-            en = getattr(node, "end_lineno", st)
-            if st <= line_no <= en and (en - st) < best_span:
-                enclosing_cls = node
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            st = getattr(node, "lineno", 0)
-            en = getattr(node, "end_lineno", st)
-            if st <= line_no <= en and (en - st) <= best_span:
-                best_span = en - st
-                enclosing_fn = node
+    for node in ctx["cls_nodes"]:
+        st = getattr(node, "lineno", 0)
+        en = getattr(node, "end_lineno", st)
+        if st <= line_no <= en and (en - st) < best_span:
+            enclosing_cls = node
+    for node in ctx["fn_nodes"]:
+        st = getattr(node, "lineno", 0)
+        en = getattr(node, "end_lineno", st)
+        if st <= line_no <= en and (en - st) <= best_span:
+            best_span = en - st
+            enclosing_fn = node
 
     r1_params: List[str] = []
     r1_locals: List[str] = []
@@ -175,12 +200,14 @@ def generate_compositional_ast_candidates(
     repo: Any = None,
     extra_literals: Sequence[Any] = (),
     max_candidates: int = 120,
+    tree: Optional[ast.AST] = None,
 ) -> List[Tuple[str, str, float]]:
     """Compositional, zero-template AST candidate synthesizer covering R1_TERM, R2_SCOPE, R3_NEW_NAME."""
-    try:
-        tree = ast.parse(before_src)
-    except SyntaxError:
-        return []
+    if tree is None:
+        try:
+            tree = ast.parse(before_src)
+        except SyntaxError:
+            return []
     lines = before_src.splitlines(keepends=True)
     if not lines:
         return []
@@ -188,30 +215,72 @@ def generate_compositional_ast_candidates(
     line_set = set(target_lines) if target_lines else set(range(1, len(lines) + 1))
     out: List[Tuple[str, str, float]] = []
     seen: Set[str] = {before_src}
+    _fn_spans: List[Tuple[int, int]] = sorted(
+        (
+            (int(nd.lineno), int(getattr(nd, "end_lineno", nd.lineno) or nd.lineno))
+            for nd in ast.walk(tree)
+            if isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef))
+        ),
+        key=lambda sp: sp[1] - sp[0],
+    )
+
+    def _fast_syntax_ok(cand_src: str) -> bool:
+        clines = cand_src.splitlines(keepends=True)
+        n_old, n_new = len(lines), len(clines)
+        pre = 0
+        m_len = min(n_old, n_new)
+        while pre < m_len and lines[pre] == clines[pre]:
+            pre += 1
+        suf = 0
+        while suf < (n_old - pre) and suf < (n_new - pre) and lines[n_old - 1 - suf] == clines[n_new - 1 - suf]:
+            suf += 1
+        c_lo, c_hi = pre + 1, n_old - suf
+        delta = n_new - n_old
+        for f_lo, f_hi in _fn_spans:
+            if f_lo <= c_lo and c_hi <= f_hi and (f_hi - f_lo) <= 180 and (f_hi + delta) <= n_new:
+                head_ln = lines[f_lo - 1]
+                base_ind = head_ln[: len(head_ln) - len(head_ln.lstrip())]
+                chunk = clines[f_lo - 1 : f_hi + delta]
+                if all((not s.strip() or s.startswith(base_ind)) for s in chunk):
+                    ind_n = len(base_ind)
+                    sub_src = "".join((s[ind_n:] if s.strip() else "\n") for s in chunk)
+                    try:
+                        ast.parse(sub_src)
+                        return True
+                    except SyntaxError:
+                        return False
+        try:
+            ast.parse(cand_src)
+            return True
+        except SyntaxError:
+            return False
 
     def _emit(src_cand: Optional[str], desc: str, score: float, *, prevalidated: bool = False) -> None:
         if not src_cand or src_cand in seen or len(out) >= max_candidates:
             return
-        if not prevalidated:
-            try:
-                ast.parse(src_cand)
-            except SyntaxError:
-                return
+        if not prevalidated and not _fast_syntax_ok(src_cand):
+            return
         seen.add(src_cand)
         out.append((src_cand, desc, score))
 
-    # Build AST index of nodes overlapping any target line
+    # Build AST index of nodes overlapping any target line (span-pruned walk!)
     nodes_on_lines: Dict[int, List[ast.AST]] = {}
-    for node in ast.walk(tree):
-        st = getattr(node, "lineno", None)
-        en = getattr(node, "end_lineno", st)
-        if st is None:
-            continue
-        for ln in range(st, en + 1):
-            if ln in line_set:
-                nodes_on_lines.setdefault(ln, []).append(node)
+    _min_ln, _max_ln = min(line_set), max(line_set)
+    _stack: List[ast.AST] = [tree]
+    while _stack:
+        _cur = _stack.pop()
+        st = getattr(_cur, "lineno", None)
+        en = getattr(_cur, "end_lineno", st)
+        if st is not None:
+            if en < _min_ln or st > _max_ln:
+                continue
+            for ln in range(st, en + 1):
+                if ln in line_set:
+                    nodes_on_lines.setdefault(ln, []).append(_cur)
+        _stack.extend(ast.iter_child_nodes(_cur))
 
     repo_idents: Counter[str] = getattr(repo, "all_idents", Counter()) if repo is not None else Counter()
+    _file_ctx = _collect_file_scope_ctx(tree)
     inv_cache: Dict[int, Dict[str, Any]] = {}
 
     for ln in sorted(line_set):
@@ -224,7 +293,7 @@ def generate_compositional_ast_candidates(
         indent = orig_ln[: len(orig_ln) - len(orig_ln.lstrip())]
         inv = inv_cache.get(ln)
         if inv is None:
-            inv = extract_scope_inventory(before_src, ln, tree=tree)
+            inv = extract_scope_inventory(before_src, ln, tree=tree, _file_ctx=_file_ctx)
             inv_cache[ln] = inv
         r1_all = inv["r1_params"] + inv["r1_locals"] + inv["r1_self_attrs"]
         r1_set = set(inv["r1_params"] + inv["r1_locals"])
@@ -747,12 +816,24 @@ def observe_and_synthesize_runtime_fixes(
     return candidates[:max_candidates]
 
 
-def thread_missing_imports(source: str, repo_files: Optional[Mapping[str, str]] = None) -> str:
+def thread_missing_imports(
+    source: str,
+    repo_files: Optional[Mapping[str, str]] = None,
+    *,
+    tree: Optional[ast.AST] = None,
+) -> str:
     """Thread missing unbound symbols in `source` using `_STDLIB_COMMON_IMPORTS` or sibling repo imports."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return source
+    # Fast exact pre-screen: avoid expensive full-file ast.parse+walk when no known importable symbol
+    # could possibly be added (huge speedup when called across 100+ candidates on large files).
+    if not repo_files and tree is None:
+        _src_words = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", source))
+        if not any((sym in _src_words and imp not in source and f"import {sym}" not in source) for sym, imp in _STDLIB_COMMON_IMPORTS.items()):
+            return source
+    if tree is None:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return source
     defined: Set[str] = set(_BUILTINS)
     used: Set[str] = set()
     for node in ast.walk(tree):

@@ -407,21 +407,23 @@ def _eval_gap2_swe(ledger: RawTraceLedger) -> Dict[str, Any]:
         is_small = changed_size <= 3 and len(hunk_lines) <= 4
         if is_small:
             rfp_blind_small_total += 1
-        if is_small and len(b.splitlines()) <= 2500:
-            cands = miner.generate_candidates(b, target_lines=hunk_lines, max_candidates=120)
+        if len(b.splitlines()) <= 2500:
+            cands = miner.generate_candidates(b, target_lines=hunk_lines[:16], max_candidates=120)
             norm_a = re.sub(r"\s+\n", "\n", a.strip())
             matched_str = any(re.sub(r"\s+\n", "\n", cs.strip()) == norm_a for cs, _, _ in cands)
             matched_ast = matched_str or any(ast_equivalent(cs, a) for cs, _, _ in cands)
             if matched_str:
                 rfp_blind_exact += 1
-                rfp_blind_small_exact += 1
+                if is_small:
+                    rfp_blind_small_exact += 1
             if matched_ast:
                 rfp_blind_ast += 1
-                rfp_blind_small_ast += 1
+                if is_small:
+                    rfp_blind_small_ast += 1
             else:
-                ledger.record({"gate": "swe_rfp_blind_exact", "key": key, "changed_lines": changed_size, "struct_cov": cov["covered"]})
+                ledger.record({"gate": "swe_rfp_blind_exact", "key": key, "changed_lines": changed_size, "is_small": is_small, "struct_cov": cov["covered"]})
         else:
-            ledger.record({"gate": "swe_rfp_blind_exact", "key": key, "reason": "multi_hunk_or_large", "changed_lines": changed_size, "struct_cov": cov["covered"]})
+            ledger.record({"gate": "swe_rfp_blind_exact", "key": key, "reason": "file_gt_2500L", "changed_lines": changed_size, "struct_cov": cov["covered"]})
 
     sec_blind_struct = sum(1 for _, b, a in sec_blind if miner.explain_edit_class(b, a)["covered"])
 
