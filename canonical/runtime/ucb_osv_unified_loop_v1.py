@@ -4501,7 +4501,7 @@ class UnifiedComputedBasisClosedLoop:
                         }
                 except Exception:
                     pass
-            return self.solve_swe_unified_loop(
+            swe_out = self.solve_swe_unified_loop(
                 str(payload.get("source") or ""),
                 tc_list,
                 traceback_text=str(payload.get("traceback") or ""),
@@ -4515,6 +4515,16 @@ class UnifiedComputedBasisClosedLoop:
                 scope=str(payload.get("repo") or payload.get("scope") or "general"),
                 docs=payload.get("docs") or payload.get("documents"),
             )
+            if isinstance(swe_out, dict) and payload.get("require_non_vacuous") and swe_out.get("status") == "REPAIRED":
+                _nv_rec = (swe_out.get("verdict_axioms") or {}).get("non_vacuity_mutation")
+                if isinstance(_nv_rec, Mapping) and int(_nv_rec.get("mutants_tested", 0)) > 0 and not _nv_rec.get("non_vacuous"):
+                    return {
+                        **swe_out,
+                        "status": "VACUOUS_TEST_REJECTED",
+                        "non_vacuity_enforced": False,
+                        "weights": 0,
+                    }
+            return swe_out
         if dom in ("arc", "grid"):
             from canonical.swe_kernel.arc_fairly_symbolic_v1 import solve_arc_task_c99
             from canonical.runtime.arc_oe_compositional_synthesizer_v1 import synthesize_arc_oe_program, _to_grid, _to_list
@@ -4654,9 +4664,10 @@ class UnifiedComputedBasisClosedLoop:
             plan = None
             frontier_plan = None
             cand_acts = payload.get("candidate_actions") or ("up", "down", "left", "right")
-            # Zero-transition 1-frame self-bootstrap (when no transitions given yet):
+            # Zero-transition 1-frame self-bootstrap (when no transitions AND no live env_step given yet):
             # infer singleton avatar color & barrier color from frequency/geometry + BFS path to target_color
-            if payload.get("grid") is not None and emu.avatar_color is None:
+            _live_env_step = payload.get("env_step")
+            if payload.get("grid") is not None and emu.avatar_color is None and not callable(_live_env_step):
                 _g0 = [[int(v) for v in row] for row in payload["grid"]]
                 if _g0 and _g0[0]:
                     from collections import Counter as _Ctr_a3, deque as _Dq_a3
@@ -4678,6 +4689,98 @@ class UnifiedComputedBasisClosedLoop:
                                 if _cs_a in _dir_map:
                                     emu.action_deltas[str(_ca)] = _dir_map[_cs_a]
                                     emu._delta_to_action[_dir_map[_cs_a]] = str(_ca)
+            # CosmoLang active O(1) transition-bijection probing + geodesic rollout on interactive env_step
+            _interactive_bijection = None
+            if callable(_live_env_step) and payload.get("grid") is not None:
+                _cur_g = [[int(v) for v in row] for row in payload["grid"]]
+                _probe_steps = 0
+                _max_probes = int(payload.get("max_probes", max(4, len(list(cand_acts)) * 2)))
+                while len(emu.action_deltas) < len(list(cand_acts)) and _probe_steps < _max_probes:
+                    _pr = emu.suggest_active_probe(_cur_g, cand_acts)
+                    _act_p = str(_pr.get("action") or "")
+                    if not _act_p or _act_p == "noop":
+                        break
+                    _nxt_g = _live_env_step(_act_p)
+                    _nxt_g = [[int(v) for v in row] for row in _nxt_g]
+                    obs_reports.append(emu.observe(_cur_g, _act_p, _nxt_g))
+                    _cur_g = _nxt_g
+                    _probe_steps += 1
+                    if len(emu.action_deltas) >= len(list(cand_acts)):
+                        break
+                _exec_plan: List[str] = []
+                _solved_bi = False
+                if payload.get("target_color") is not None:
+                    _tgt_bi = int(payload["target_color"])
+                    _known_blocked_cells: set[Tuple[int, int]] = set()
+                    def _bfs_to_target(_g_cur: List[List[int]]) -> Optional[List[str]]:
+                        if not _known_blocked_cells:
+                            _pr = emu.plan_rollout(_g_cur, _tgt_bi, max_depth=int(payload.get("max_depth", 32)))
+                            if isinstance(_pr, Mapping) and _pr.get("planned") and _pr.get("actions"):
+                                return [str(x) for x in _pr["actions"]]
+                        if emu.avatar_color is not None:
+                            from collections import deque as _Dq_bi
+                            _hbi, _wbi = len(_g_cur), len(_g_cur[0])
+                            _st_bi = [(r, c) for r in range(_hbi) for c in range(_wbi) if _g_cur[r][c] == emu.avatar_color]
+                            if _st_bi:
+                                _qbi = _Dq_bi([(_st_bi[0], [])])
+                                _vbi = {_st_bi[0]}
+                                _act_bi = [(str(a), d) for a, d in emu.action_deltas.items() if isinstance(d, (tuple, list)) and len(d) == 2]
+                                while _qbi:
+                                    (_rr, _cc), _pth = _qbi.popleft()
+                                    if _g_cur[_rr][_cc] == _tgt_bi:
+                                        return _pth
+                                    if len(_pth) >= int(payload.get("max_depth", 32)):
+                                        continue
+                                    for _an, (_dr, _dc) in _act_bi:
+                                        _nr, _nc = _rr + _dr, _cc + _dc
+                                        if (
+                                            0 <= _nr < _hbi
+                                            and 0 <= _nc < _wbi
+                                            and (_nr, _nc) not in _vbi
+                                            and (_nr, _nc) not in _known_blocked_cells
+                                            and _g_cur[_nr][_nc] not in emu.solid_colors
+                                        ):
+                                            _vbi.add((_nr, _nc))
+                                            _qbi.append(((_nr, _nc), _pth + [_an]))
+                        return None
+                    _goal_cells_before = {(r, c) for r in range(len(_cur_g)) for c in range(len(_cur_g[0])) if _cur_g[r][c] == _tgt_bi}
+                    for _replan_i in range(6):
+                        _bi_actions = _bfs_to_target(_cur_g)
+                        if not _bi_actions:
+                            break
+                        _collided = False
+                        for _pa in _bi_actions:
+                            _prev_g = _cur_g
+                            _cur_g = [[int(v) for v in row] for row in _live_env_step(_pa)]
+                            _exec_plan.append(_pa)
+                            if _cur_g == _prev_g and _pa in emu.action_deltas and emu.avatar_color is not None:
+                                _dr_c, _dc_c = emu.action_deltas[_pa]
+                                _av_p = next(((r, c) for r in range(len(_prev_g)) for c in range(len(_prev_g[0])) if _prev_g[r][c] == emu.avatar_color), None)
+                                if _av_p is not None:
+                                    _br, _bc = _av_p[0] + _dr_c, _av_p[1] + _dc_c
+                                    if 0 <= _br < len(_prev_g) and 0 <= _bc < len(_prev_g[0]):
+                                        _known_blocked_cells.add((_br, _bc))
+                                        if _prev_g[_br][_bc] not in (emu.bg_color, emu.avatar_color, _tgt_bi):
+                                            emu.solid_colors.add(_prev_g[_br][_bc])
+                                _collided = True
+                                break
+                        if not _collided:
+                            break
+                    _av_now = {(r, c) for r in range(len(_cur_g)) for c in range(len(_cur_g[0])) if _cur_g[r][c] == emu.avatar_color}
+                    _solved_bi = bool(
+                        not any(_tgt_bi in row for row in _cur_g)
+                        or bool(_av_now & _goal_cells_before)
+                    )
+                    _interactive_bijection = {
+                        "probe_steps": _probe_steps,
+                        "plan_steps": len(_exec_plan),
+                        "total_steps": _probe_steps + len(_exec_plan),
+                        "action_deltas": {str(k): list(v) for k, v in emu.action_deltas.items()},
+                        "plan": _exec_plan,
+                        "solved": _solved_bi,
+                        "final_grid": _cur_g,
+                        "weights": 0,
+                    }
             if payload.get("grid") is not None and payload.get("target_color") is not None:
                 plan = emu.plan_rollout(payload["grid"], int(payload["target_color"]), max_depth=int(payload.get("max_depth", 32)))
                 if plan is None and emu.avatar_color is not None:
@@ -4891,6 +4994,7 @@ class UnifiedComputedBasisClosedLoop:
                 "separating_word": sep_word,
                 "register_automaton": reg_learner_meta,
                 "autonomous_grid": autonomous_grid,
+                "interactive_bijection": _interactive_bijection,
                 "cegar_result": cegar_result,
                 "hdc_dynamics_sig": hdc_dyn_sig,
                 "unseen_action_tail": unseen_tail,

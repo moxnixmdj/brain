@@ -31873,7 +31873,7 @@
  "digest": {
   "algorithm": "sha256",
   "scope": "CANONICAL_JSON_OF_THIS_OBJECT_WITHOUT_THE_DIGEST_BLOCK",
-  "value": "0f660b58e94aa69095f839a4ed629ff093d3bfc2d17a628ed6da06dcea840302"
+  "value": "c61dc0cfd544b8b016bbb90f9dae67a83282d763c710681caf7d56d16f63c08f"
  },
  "engines": [
   {
@@ -42318,7 +42318,7 @@
     "carrier_sha256": "f36aa1b38ccd6b1a0764887c119e19d986046c144c051beebc95c1a4b525cac5",
     "entrypoint": "get_ucb_osv_loop",
     "source_path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-    "source_sha256": "f36a6109e8b0b998d637e66bff56870992d67dafd9f476978b9cb3bb52b3fc2e"
+    "source_sha256": "e4645ff1cc24cf9088254938cfe12915a56c0fb7339e04e8b5f76148b28aabe0"
    },
    "summary": "Iteration-3 UCB-OSV unified zero-weight closed loop combining C99/OE ARC, Syren/Getafix/Wave49 SWE, EdgeMem/EvoSkill continual learning, computed basis expansion, and visual/NL organs.",
    "triggers": [
@@ -161235,7 +161235,7 @@
   "included_source_count": 2510,
   "incremental_spend_usd": 0,
   "network_calls": 0,
-  "source_tree_digest": "7b542434d6556d5dfb2ce69b09f4440b78a39da1286e0059b591be21785a781e"
+  "source_tree_digest": "17b7cfed9a359276f814b4327798b9d0258e05113442850a592e4569c45a71e2"
  },
  "research_index": [
   {
@@ -342753,7 +342753,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/_zw_phase_as_residual_nsam_ssr_v1.py",
-   "sha256": "0917543fe871deadf0ec69446f2b0e44e6225a3cd4d91c5981586a1cf0c52e02",
+   "sha256": "77b9df6b86f38a9e6ad70c9295ccc5c041e0107966a465ec6c231b753775f534",
    "summary": "Phase AS Unified Engines — Strict 0 neural weights, $0.00, 0 `re.*` calls.",
    "symbol_count": 138,
    "symbols": [
@@ -422557,7 +422557,7 @@
    "imported_by_count": 0,
    "kind": "SOURCE_ADDRESSABLE_MODULE",
    "path": "canonical/runtime/ucb_osv_unified_loop_v1.py",
-   "sha256": "f36a6109e8b0b998d637e66bff56870992d67dafd9f476978b9cb3bb52b3fc2e",
+   "sha256": "e4645ff1cc24cf9088254938cfe12915a56c0fb7339e04e8b5f76148b28aabe0",
    "summary": "Iteration-3 UCB-OSV Unified Closed-Loop Runtime (`0` neural weights, `$0.00` default).",
    "symbol_count": 4,
    "symbols": [

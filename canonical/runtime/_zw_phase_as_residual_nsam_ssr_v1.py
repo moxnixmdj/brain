@@ -6585,12 +6585,68 @@ class BipartiteGetafixEditBank:
                                 _c_v2 = d.replace(_mv2.group(0), _bv, 1)
                                 if _c_v2 != d and (validator is None or validator(_c_v2)):
                                     scored.append((-4.8, _c_v2, ("pep440_minor_bump", _bv), 1, 2))
+                # General AST UnaryOp(Not) unwrap: `x = not y` -> `x = y`, `if not x:` -> `if x:`
+                if isinstance(_nd_d, _ast_g.Assign) and isinstance(_nd_d.value, _ast_g.UnaryOp) and isinstance(_nd_d.value.op, _ast_g.Not):
+                    _arg_s = _ast_g.get_source_segment(_d_for_ast, _nd_d.value.operand) or _ast_g.unparse(_nd_d.value.operand)
+                    _lhs_s = " = ".join((_ast_g.get_source_segment(_d_for_ast, _t) or _ast_g.unparse(_t)) for _t in _nd_d.targets)
+                    _c_unot = f"{_lhs_s} = {_arg_s}"
+                    if _c_unot != d and (validator is None or validator(_c_unot)):
+                        scored.append((-7.8, _c_unot, ("ast_unwrap_not", _c_unot), 1, 2))
+                if isinstance(_nd_d, _ast_g.If) and isinstance(_nd_d.test, _ast_g.UnaryOp) and isinstance(_nd_d.test.op, _ast_g.Not):
+                    _cond_s = _ast_g.get_source_segment(_d_for_ast, _nd_d.test.operand) or _ast_g.unparse(_nd_d.test.operand)
+                    _c_ifnot = f"if {_cond_s}:"
+                    if _c_ifnot != d and (validator is None or validator(_c_ifnot)):
+                        scored.append((-6.4, _c_ifnot, ("ast_if_unwrap_not", _c_ifnot), 1, 2))
+                # General AST parameter None-guard proposal: `lhs = expr(p=p)` or `return expr(p=p)` -> `if p is None:`
+                _call_node = _nd_d.value if isinstance(_nd_d, (_ast_g.Assign, _ast_g.Return)) else None
+                if isinstance(_call_node, _ast_g.Call):
+                    for _kw in _call_node.keywords:
+                        if _kw.arg and isinstance(_kw.value, _ast_g.Name) and _kw.arg == _kw.value.id:
+                            _c_pguard = f"if {_kw.arg} is None:"
+                            if validator is None or validator(_c_pguard):
+                                scored.append((-6.9, _c_pguard, ("ast_param_none_guard", _kw.arg), 1, 2))
+        # Filter syntactically broken candidates when source line was valid AST (prevents `if in found:` / unbalanced quotes)
+        def _parses_py_line(ln_s: str) -> bool:
+            try:
+                import ast as _ast_chk
+                _s = ln_s.strip()
+                if not _s or _s.startswith(("#", ":", "-", '"', "'")):
+                    return False
+                if _s.startswith(("elif ", "else:", "except", "finally:")):
+                    _ast_chk.parse("if True:\n    pass\n" + _s + ("\n    pass" if _s.endswith(":") else ""))
+                elif _s.endswith(":"):
+                    _ast_chk.parse(_s + "\n    pass")
+                else:
+                    _ast_chk.parse(_s)
+                return True
+            except SyntaxError:
+                return False
+
+        _any_d_ok = any(_parses_py_line(_rl) for _rl in pre_lines[:8])
+
+        def _cand_syntax_ok(cand_s: str, rule_t: Tuple[str, str]) -> bool:
+            if validator is not None:
+                return True
+            if cand_s.count('"') % 2 != 0 and "'" not in cand_s:
+                return False
+            if cand_s.count("(") != cand_s.count(")") or cand_s.count("[") != cand_s.count("]") or cand_s.count("{") != cand_s.count("}"):
+                return False
+            # Prevent itertools `.from_iterable` hallucination on unrelated attribute calls
+            if isinstance(rule_t, tuple) and len(rule_t) == 2 and ".from_iterable(" in str(rule_t[1]) and "chain(" not in cand_s:
+                return False
+            if _any_d_ok and not cand_s.endswith(("(", "[", "{", ",")):
+                if not _parses_py_line(cand_s):
+                    return False
+            return True
+
         scored.sort(key=lambda x: (x[0], x[1]))
         out: List[Dict[str, Any]] = []
         seen: set[str] = set()
         rule_counts: Dict[Tuple[str, str], int] = {}
         for neg_sc, cand, rule, rc, gcnt in scored:
             if cand in seen:
+                continue
+            if not _cand_syntax_ok(cand, rule):
                 continue
             if rule_counts.get(rule, 0) >= 2:
                 continue
