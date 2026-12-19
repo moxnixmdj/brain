@@ -130,8 +130,32 @@ def _node_value(node: ast.AST, role: str) -> Any:
     return BASIS._site_value(node, role)
 
 
+def _path_clone(root: ast.AST, path: tuple) -> tuple[ast.AST, ast.AST | None]:
+    """Copy only the nodes & list containers along `path`, leaving the rest of `root` shared and untouched."""
+    cloned_root = copy.copy(root)
+    cur: Any = cloned_root
+    for field, index in path:
+        val = getattr(cur, field, None)
+        if index is None:
+            if not isinstance(val, ast.AST):
+                return cloned_root, None
+            nxt = copy.copy(val)
+            setattr(cur, field, nxt)
+            cur = nxt
+        else:
+            if not isinstance(val, list) or not (0 <= index < len(val)) or not isinstance(val[index], ast.AST):
+                return cloned_root, None
+            new_list = list(val)
+            nxt = copy.copy(new_list[index])
+            new_list[index] = nxt
+            setattr(cur, field, new_list)
+            cur = nxt
+    return cloned_root, cur if isinstance(cur, ast.AST) else None
+
+
 def localized_candidates(source: str, templates: Sequence[BASIS.EditTemplate],
-                        function_line: int | None, cap: int = SEARCH_BUDGET) -> list[dict[str, Any]]:
+                        function_line: int | None, cap: int = SEARCH_BUDGET,
+                        focus_lines: set[int] | Sequence[int] | None = None) -> list[dict[str, Any]]:
     """Candidates ordered: sites inside the traceback's function first, then the rest of the file."""
     try:
         tree = ast.parse(source)
@@ -139,40 +163,86 @@ def localized_candidates(source: str, templates: Sequence[BASIS.EditTemplate],
         return []
     target = enclosing_function(tree, function_line) if function_line else None
     inside_ids = {id(node) for node in ast.walk(target)} if target is not None else set()
-    ordered: list[dict[str, Any]] = []
+    focus_set = set(focus_lines) if focus_lines else set()
+
+    # Single AST walk + bucket by node type (replaces O(|templates| * |AST|) repeated walks)
+    sites_by_type: dict[str, list[tuple[tuple[str, ...], tuple, ast.AST, str]]] = {}
+    for ancestry, path, node, parent, field in BASIS._sites(tree):
+        if parent is not None:
+            sites_by_type.setdefault(type(node).__name__, []).append((ancestry, path, node, field))
+
+    matches: list[tuple[bool, bool, int, str, int, BASIS.EditTemplate, tuple, str, bool]] = []
+    seq = 0
     for template in templates:
         if not template.executable:
             continue
-        for ancestry, path, node, parent, field in BASIS._sites(tree):
-            if parent is None or type(node).__name__ != template.node_type:
-                continue
-            if template.context and tuple(ancestry[-len(template.context):]) != template.context:
+        ctx = template.context
+        ctx_len = len(ctx)
+        for ancestry, path, node, field in sites_by_type.get(template.node_type, ()):
+            if ctx and tuple(ancestry[-ctx_len:]) != ctx:
                 continue
             if _node_value(node, template.role) != template.old:
                 continue
-            mutated = copy.deepcopy(tree)
-            try:
-                target_node = BASIS._resolve(mutated, path)
-            except Exception:  # noqa: BLE001 - a path that cannot be resolved is simply not a candidate
-                continue
-            if target_node is None or type(target_node).__name__ != template.node_type:
-                continue
-            if not BASIS._install(None, field, target_node, template.role, template.new):
-                continue
-            try:
+            in_tb = id(node) in inside_ids
+            ln = getattr(node, "lineno", 0) or 0
+            on_focus = bool(focus_set and ln in focus_set)
+            matches.append((
+                not in_tb,
+                not on_focus,
+                -template.support,
+                template.template_id(),
+                seq,
+                template,
+                path,
+                field,
+                in_tb,
+            ))
+            seq += 1
+
+    if not matches:
+        return []
+    matches.sort(key=lambda m: (m[0], m[1], m[2], m[3], m[4]))
+
+    src_lines = source.splitlines(keepends=True)
+    use_splice = len(src_lines) > 120
+    ordered: list[dict[str, Any]] = []
+    for _, _, _, _, _, template, path, field, in_tb in matches:
+        if len(ordered) >= cap:
+            break
+        mutated, target_node = _path_clone(tree, path)
+        if target_node is None or type(target_node).__name__ != template.node_type:
+            continue
+        if not BASIS._install(None, field, target_node, template.role, template.new):
+            continue
+        try:
+            text = ""
+            if use_splice and path and path[0][0] == "body" and path[0][1] is not None:
+                top_idx = path[0][1]
+                orig_top = tree.body[top_idx]
+                mut_top = mutated.body[top_idx]  # type: ignore[attr-defined]
+                t_lo = getattr(orig_top, "lineno", None)
+                t_hi = getattr(orig_top, "end_lineno", None)
+                if (
+                    t_lo is not None and t_hi is not None
+                    and getattr(orig_top, "col_offset", 0) == 0
+                    and not getattr(orig_top, "decorator_list", ())
+                    and 1 <= t_lo <= t_hi <= len(src_lines)
+                ):
+                    seg = ast.unparse(ast.fix_missing_locations(mut_top)) + "\n"
+                    text = "".join(src_lines[: t_lo - 1] + [seg] + src_lines[t_hi:])
+            if not text:
                 text = ast.unparse(ast.fix_missing_locations(mutated))
-                ast.parse(text)
-            except (SyntaxError, ValueError):
-                continue
-            ordered.append({
-                "template_id": template.template_id(),
-                "mutation": f"{template.node_type}.{template.role}:{template.old}->{template.new}",
-                "support": template.support, "taught_by": list(template.taught_by),
-                "in_traceback_function": id(node) in inside_ids,
-                "site_path": [list(step) for step in path],
-                "source": text,
-            })
-    ordered.sort(key=lambda entry: (not entry["in_traceback_function"], -entry["support"], entry["template_id"]))
+            compile(text, "<candidate>", "exec")
+        except (SyntaxError, ValueError):
+            continue
+        ordered.append({
+            "template_id": template.template_id(),
+            "mutation": f"{template.node_type}.{template.role}:{template.old}->{template.new}",
+            "support": template.support, "taught_by": list(template.taught_by),
+            "in_traceback_function": in_tb,
+            "site_path": [list(step) for step in path],
+            "source": text,
+        })
     return ordered[:cap]
 
 
