@@ -419,6 +419,114 @@ def induce_object_conditional_and_band_generator(
         if all(_complete_2d_period(x) == y for x, y in train_pairs):
             return _complete_2d_period
 
+        # Object 8-neighbor outline painting with an inferred border color
+        for r_col_cands in (sorted({v for _, y in train_pairs for row in y for v in row})[:5],):
+            for out_c in r_col_cands:
+                def _outline_objs(g, _oc: int = out_c):
+                    h, w = _dims(g)
+                    bg = _bg(g)
+                    out = [list(r) for r in g]
+                    for r in range(h):
+                        for c in range(w):
+                            if g[r][c] == bg:
+                                if any(
+                                    0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] != bg
+                                    for dr in (-1, 0, 1)
+                                    for dc in (-1, 0, 1)
+                                    if (dr or dc)
+                                ):
+                                    out[r][c] = _oc
+                    return tuple(tuple(r) for r in out)
+
+                if all(_outline_objs(x) == y for x, y in train_pairs):
+                    return _outline_objs
+
+        # Directional object gravity / slide-to-collision along N/S/E/W
+        for dr_g, dc_g in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            def _slide_gravity(g, _dr: int = dr_g, _dc: int = dc_g):
+                h, w = _dims(g)
+                bg = _bg(g)
+                cur = [list(r) for r in g]
+                moved = True
+                while moved:
+                    moved = False
+                    r_rng = range(h - 1, -1, -1) if _dr > 0 else range(h)
+                    c_rng = range(w - 1, -1, -1) if _dc > 0 else range(w)
+                    for r in r_rng:
+                        for c in c_rng:
+                            v = cur[r][c]
+                            if v == bg:
+                                continue
+                            nr, nc = r + _dr, c + _dc
+                            if 0 <= nr < h and 0 <= nc < w and cur[nr][nc] == bg:
+                                cur[nr][nc] = v
+                                cur[r][c] = bg
+                                moved = True
+                return tuple(tuple(r) for r in cur)
+
+            if all(_slide_gravity(x) == y for x, y in train_pairs):
+                return _slide_gravity
+
+    # 2-Panel / Divider-Split Subgrid Boolean Composition (AND / OR / XOR / DIFF)
+    for split_axis in ("row", "col"):
+        out_dims = {_dims(y) for _, y in train_pairs}
+        if len(out_dims) != 1:
+            continue
+        oh, ow = next(iter(out_dims))
+        can_split = True
+        for x, _ in train_pairs:
+            ih, iw = _dims(x)
+            if split_axis == "row" and not (ih == 2 * oh + 1 and iw == ow):
+                can_split = False
+                break
+            if split_axis == "col" and not (ih == oh and iw == 2 * ow + 1):
+                can_split = False
+                break
+        if not can_split:
+            continue
+        out_cols = sorted({v for _, y in train_pairs for row in y for v in row})[:5]
+        y_bg_cands = [0] + [c for c in out_cols if c != 0][:2]
+        for x_bg_mode in ("zero_if_present", "majority"):
+            for y_bg_c in y_bg_cands:
+                for op_bool in ("and", "or", "xor", "diff"):
+                    for fill_c in out_cols:
+                        if fill_c == y_bg_c:
+                            continue
+                        def _panel_bool(
+                            g,
+                            _ax: str = split_axis,
+                            _op: str = op_bool,
+                            _fc: int = fill_c,
+                            _yb: int = y_bg_c,
+                            _xm: str = x_bg_mode,
+                            _oh: int = oh,
+                            _ow: int = ow,
+                        ):
+                            bg = 0 if (_xm == "zero_if_present" and any(v == 0 for row in g for v in row)) else _bg(g)
+                            if _ax == "row":
+                                a = g[:_oh]
+                                b = g[_oh + 1 : 2 * _oh + 1]
+                            else:
+                                a = tuple(row[:_ow] for row in g)
+                                b = tuple(row[_ow + 1 : 2 * _ow + 1] for row in g)
+                            out = [[_yb] * _ow for _ in range(_oh)]
+                            for r in range(_oh):
+                                for c in range(_ow):
+                                    va = a[r][c] != bg
+                                    vb = b[r][c] != bg
+                                    hit = (
+                                        (va and vb) if _op == "and"
+                                        else (va or vb) if _op == "or"
+                                        else (va != vb) if _op == "xor"
+                                        else (va and not vb)
+                                    )
+                                    if hit:
+                                        out[r][c] = _fc
+                            return tuple(tuple(r) for r in out)
+
+                        if all(_panel_bool(x) == y for x, y in train_pairs):
+                            return _panel_bool
+
     return None
 
 

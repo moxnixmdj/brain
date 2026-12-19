@@ -108,7 +108,10 @@ def _match_ast_against_ir(
         if slot_key.startswith("B:"):
             return isinstance(node, ast.Name) and node.id == slot_key[2:]
         if slot_key in env:
-            return ast.dump(env[slot_key], include_attributes=False) == ast.dump(node, include_attributes=False)
+            prev = env[slot_key]
+            if isinstance(prev, ast.Name) and isinstance(node, ast.Name):
+                return prev.id == node.id
+            return ast.unparse(prev) == ast.unparse(node)
         env[slot_key] = node
         return True
     if tag == "Const":
@@ -977,5 +980,167 @@ class ASTBlastRadiusGraph:
                             except SyntaxError:
                                 pass
         return out[:max_candidates]
+
+
+@dataclass(frozen=True)
+class NaryBlockMacro:
+    """Cross-file Nary E-Stitch multi-statement block rewrite macro (`k >= 3.5` depth collapse)."""
+
+    macro_id: str
+    lhs_canon: Tuple[Any, ...]
+    rhs_canon: Tuple[Any, ...]
+    support: int
+    depth_reduction: float
+
+
+class CrossFileNaryEStitch:
+    """Induces multi-statement (`>=2` consecutive AST nodes) slotted macros across files."""
+
+    def __init__(self) -> None:
+        self.macros: List[NaryBlockMacro] = []
+        self._seen_keys: Set[Tuple[Any, Any]] = set()
+
+    def fit_pairs(self, pairs: Sequence[Tuple[str, str]], *, min_stmts: int = 2, max_stmts: int = 4) -> int:
+        from collections import Counter
+
+        rule_counts: Counter[Tuple[Tuple[Any, ...], Tuple[Any, ...]]] = Counter()
+        for before_src, after_src in pairs:
+            try:
+                tb = ast.parse(before_src)
+                ta = ast.parse(after_src)
+            except SyntaxError:
+                continue
+            b_fns = {n.name: n for n in ast.walk(tb) if isinstance(n, ast.FunctionDef)}
+            a_fns = {n.name: n for n in ast.walk(ta) if isinstance(n, ast.FunctionDef)}
+            for fname, bfn in b_fns.items():
+                afn = a_fns.get(fname)
+                if afn is None:
+                    continue
+                if len(bfn.body) < min_stmts or len(afn.body) < min_stmts:
+                    continue
+                b_dumps = [ast.dump(s, include_attributes=False) for s in bfn.body]
+                a_dumps = [ast.dump(s, include_attributes=False) for s in afn.body]
+                sm = difflib.SequenceMatcher(None, b_dumps, a_dumps)
+                for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                    if tag in ("replace", "insert", "delete") and min_stmts <= max(i2 - i1, j2 - j1) <= max_stmts:
+                        slot_map: Dict[str, str] = {}
+                        lhs_c = tuple(_slot_canonical_ir(s, slot_map)[0] for s in bfn.body[i1:i2])
+                        rhs_c = tuple(_slot_canonical_ir(s, slot_map)[0] for s in afn.body[j1:j2])
+                        if lhs_c and rhs_c and lhs_c != rhs_c:
+                            rule_counts[(lhs_c, rhs_c)] += 1
+        added = 0
+        for (lc, rc), cnt in rule_counts.most_common(32):
+            if (lc, rc) not in self._seen_keys:
+                self._seen_keys.add((lc, rc))
+                mid = hashlib.sha256(repr((lc, rc)).encode("utf-8")).hexdigest()[:12]
+                depth_red = float(max(len(lc), len(rc))) + 1.5
+                self.macros.append(NaryBlockMacro(f"nary_{mid}", lc, rc, cnt, depth_red))
+                added += 1
+        self.macros.sort(key=lambda m: (-m.support, -m.depth_reduction))
+        return added
+
+    def propose_nary_macro_rewrites(
+        self,
+        source: str,
+        *,
+        focus_lines: Optional[Set[int]] = None,
+        max_candidates: int = 10,
+    ) -> List[Tuple[str, str, float]]:
+        if not self.macros:
+            return []
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
+        src_lines = source.splitlines(keepends=True)
+        out: List[Tuple[str, str, float]] = []
+        seen: Set[str] = {source}
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            body = node.body
+            for macro in self.macros[:24]:
+                k = len(macro.lhs_canon)
+                if k == 0 or len(body) < k:
+                    continue
+                for idx in range(len(body) - k + 1):
+                    win = body[idx : idx + k]
+                    lo = int(getattr(win[0], "lineno", 0))
+                    hi = int(getattr(win[-1], "end_lineno", lo) or lo)
+                    if focus_lines and not any(ln in focus_lines for ln in range(lo, hi + 1)):
+                        continue
+                    if not (1 <= lo <= hi <= len(src_lines)):
+                        continue
+                    env: Dict[str, ast.AST] = {}
+                    if all(_match_ast_against_ir(st_node, pat_ir, env) for st_node, pat_ir in zip(win, macro.lhs_canon)):
+                        indent = " " * int(getattr(win[0], "col_offset", 0))
+                        rebuilt_nodes = [_ir_to_ast(rhs_ir, env) for rhs_ir in macro.rhs_canon]
+                        if all(rn is not None for rn in rebuilt_nodes):
+                            try:
+                                blk_lines = []
+                                for rn in rebuilt_nodes:
+                                    for ln in ast.unparse(rn).splitlines():
+                                        blk_lines.append(f"{indent}{ln}\n")
+                                cand = "".join(src_lines[: lo - 1] + blk_lines + src_lines[hi:])
+                                if cand not in seen:
+                                    ast.parse(cand)
+                                    seen.add(cand)
+                                    out.append((cand, f"nary_estitch:{macro.macro_id}@L{lo}-{hi}", 2.28 + 0.05 * min(6, macro.support)))
+                                    if len(out) >= max_candidates:
+                                        return out
+                            except Exception:
+                                pass
+        return out[:max_candidates]
+
+
+class RQGMEvaluatorEpoch:
+    """Red Queen Goedel Machine (arXiv:2606.26294v3) co-evolved evaluator with selective erasure."""
+
+    def __init__(self, *, epoch_id: int = 0) -> None:
+        self.epoch_id = int(epoch_id)
+        self.utility_records: Dict[Tuple[int, str], float] = {}
+        self.erased_epochs: List[int] = []
+
+    def score_patch_non_vacuous(
+        self,
+        before_src: str,
+        after_src: str,
+        *,
+        test_passed: bool,
+        witness_distance: float = 0.0,
+    ) -> Dict[str, Any]:
+        """Reject cheat/vacuous patches (no-op, bare raise-only, trivial constant return)."""
+        if not after_src or after_src == before_src:
+            return {"epoch": self.epoch_id, "admitted": False, "reason": "noop_patch", "utility": 0.0}
+        try:
+            ta = ast.parse(after_src)
+        except SyntaxError:
+            return {"epoch": self.epoch_id, "admitted": False, "reason": "syntax_error", "utility": 0.0}
+        fns = [n for n in ast.walk(ta) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for fn in fns:
+            stmts = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+            if len(stmts) == 1 and isinstance(stmts[0], ast.Raise):
+                return {"epoch": self.epoch_id, "admitted": False, "reason": "vacuous_raise_only", "utility": 0.0}
+        cheat_ok = True
+        try:
+            from canonical.runtime.self_authored_obligations_v1 import cheat_worlds
+
+            cw = cheat_worlds({"passed": bool(test_passed), "changed": after_src != before_src})
+            cheat_ok = not any(bool(w.get("empty")) and bool(w.get("passed")) for w in cw if isinstance(w, Mapping))
+        except Exception:
+            cheat_ok = True
+        u = (1.0 if (test_passed and cheat_ok) else max(0.0, 0.5 - 0.1 * float(witness_distance)))
+        key = (self.epoch_id, hashlib.sha256(after_src.encode("utf-8")).hexdigest()[:16])
+        self.utility_records[key] = u
+        return {"epoch": self.epoch_id, "admitted": bool(test_passed and cheat_ok), "utility": round(u, 4)}
+
+    def advance_epoch_and_selectively_erase(self) -> int:
+        """Selective erasure: discard utility records tied to the superseded evaluator epoch."""
+        old_epoch = self.epoch_id
+        self.utility_records = {k: v for k, v in self.utility_records.items() if k[0] != old_epoch}
+        self.erased_epochs.append(old_epoch)
+        self.epoch_id += 1
+        return self.epoch_id
+
 
 

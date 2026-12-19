@@ -242,6 +242,29 @@ class SymbolicHJEPAPredictor:
         scored.sort(key=lambda kv: (-kv[1], kv[0]))
         return scored
 
+    def plan_hjepa_subgoals(
+        self,
+        grid: Grid,
+        target_color: int,
+        *,
+        collectible_colors: Iterable[int] = (),
+        gated_unlocks: Optional[Mapping[int, Iterable[int]]] = None,
+        inventory: Iterable[int] = (),
+    ) -> List[int]:
+        """Coarse-stride Level-1 H-JEPA subgoal sequence (keys -> gates -> target_color)."""
+        present_colors = {int(v) for row in grid for v in row}
+        inv_set = set(int(i) for i in inventory)
+        subgoals: List[int] = []
+        if gated_unlocks and int(target_color) in gated_unlocks:
+            for req_c in sorted(int(c) for c in gated_unlocks[int(target_color)]):
+                if req_c not in inv_set and req_c in present_colors and req_c not in subgoals:
+                    subgoals.append(req_c)
+        for kc in sorted(int(c) for c in collectible_colors):
+            if kc not in inv_set and kc in present_colors and kc not in subgoals and kc != int(target_color):
+                subgoals.append(kc)
+        subgoals.append(int(target_color))
+        return subgoals
+
 
 def encode_ui_jepa(obs: Mapping[str, Any]) -> Tuple[int, int, str, int]:
     """Encode a GUI observation into a compact non-pixel UI-JEPA state latent."""

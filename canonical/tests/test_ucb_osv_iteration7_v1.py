@@ -491,6 +491,187 @@ class TestUCBOSVIteration7(unittest.TestCase):
             )
         )
 
+    def test_iteration28_nary_rqgm_arc2_hjepa_evermem_ahe_10organs(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from canonical.runtime.ucb_osv_unified_loop_v1 import OnlineWorldEmulator, UnifiedComputedBasisClosedLoop
+        from canonical.runtime.zero_weight_swe_v1 import GetafixASTMiner
+        from canonical.swe_kernel.arc_fairly_symbolic_v1 import induce_object_conditional_and_band_generator
+        from canonical.swe_kernel.slotted_versioned_egraph_v1 import RQGMEvaluatorEpoch
+
+        loop = UnifiedComputedBasisClosedLoop()
+        inv = loop.unified_organ_inventory()
+        self.assertGreaterEqual(inv["ready_count"], 331)
+        self.assertEqual(inv["ready_count"], inv["total_organs"])
+
+        # 1. Cross-file Nary E-Stitch multi-statement (2->3) block rewrite + RQGM epoch selective erasure
+        dev_before = (
+            "def parse_port(raw):\n"
+            "    cleaned = raw.strip()\n"
+            "    val = int(cleaned)\n"
+            "    return val\n"
+        )
+        dev_after = (
+            "def parse_port(raw):\n"
+            "    if raw is None:\n"
+            "        return 0\n"
+            "    cleaned = raw.strip().lower()\n"
+            "    val = int(cleaned, 10)\n"
+            "    return val\n"
+        )
+        target_src = (
+            "def parse_port(text):\n"
+            "    tok = text.strip()\n"
+            "    num = int(tok)\n"
+            "    return num\n"
+        )
+        miner = GetafixASTMiner()
+        miner.fit([(dev_before, dev_after)])
+        self.assertIsNotNone(miner.nary_estitch)
+        self.assertGreaterEqual(len(miner.nary_estitch.macros), 1)
+        cands = miner.generate_candidates(target_src, target_lines=[2, 3], max_candidates=24)
+        self.assertTrue(
+            any("nary_estitch:" in desc and "if text is None:" in src and "int(tok, 10)" in src for src, desc, _ in cands),
+            f"Expected nary_estitch macro candidate, got {[d for _, d, _ in cands[:8]]}",
+        )
+        rqgm = RQGMEvaluatorEpoch(epoch_id=0)
+        vac = rqgm.score_patch_non_vacuous(target_src, "def parse_port(text):\n    raise RuntimeError('x')\n", test_passed=True)
+        self.assertFalse(vac["admitted"])
+        ok_r = rqgm.score_patch_non_vacuous(target_src, cands[0][0], test_passed=True)
+        self.assertTrue(ok_r["admitted"])
+        self.assertEqual(len(rqgm.utility_records), 1)
+        new_ep = rqgm.advance_epoch_and_selectively_erase()
+        self.assertEqual(new_ep, 1)
+        self.assertEqual(len(rqgm.utility_records), 0)
+
+        # 2. 3-cell Sokoban bijection registration + H-JEPA subgoal chaining
+        emu = OnlineWorldEmulator()
+        g_left = [
+            [0, 0, 0, 0],
+            [0, 2, 0, 0],
+            [0, 0, 0, 0],
+        ]
+        g_right = [
+            [0, 0, 0, 0],
+            [0, 0, 2, 0],
+            [0, 0, 0, 0],
+        ]
+        emu.observe(g_left, "right", g_right)
+        soko0 = [
+            [0, 0, 0, 0, 0],
+            [0, 0, 5, 2, 0],
+            [0, 0, 0, 0, 0],
+        ]
+        soko1 = [
+            [0, 0, 0, 0, 0],
+            [0, 5, 2, 0, 0],
+            [0, 0, 0, 0, 0],
+        ]
+        emu.observe(soko0, "left", soko1)
+        self.assertIn((0, -1), emu._delta_to_action)
+        self.assertEqual(emu._inverse_actions.get("left"), "right")
+
+        emu_key = OnlineWorldEmulator()
+        emu_key.avatar_color = 2
+        emu_key.bg_color = 0
+        emu_key.action_deltas = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}
+        emu_key.collectible_colors.add(4)
+        emu_key.gated_unlocks[7] = {4}
+        key_grid = [
+            [2, 0, 4, 0],
+            [0, 0, 0, 7],
+        ]
+        plan = emu_key.plan_rollout(key_grid, target_color=7, max_depth=16)
+        self.assertTrue(plan["planned"])
+        self.assertEqual(plan.get("subgoals"), [4, 7])
+
+        # 3. ARC-AGI-2 new FairlySymbolic primitives: divider XOR, gravity slide, object outline
+        xor_pairs = [
+            (
+                ((1, 0, 5, 1, 1), (0, 1, 5, 1, 0)),
+                ((0, 3), (3, 3)),
+            ),
+            (
+                ((2, 2, 5, 2, 0), (0, 0, 5, 2, 2)),
+                ((0, 3), (3, 3)),
+            ),
+        ]
+        xor_fn = induce_object_conditional_and_band_generator(xor_pairs)
+        self.assertIsNotNone(xor_fn)
+        self.assertEqual(xor_fn(((1, 1, 5, 0, 1), (0, 1, 5, 0, 0))), ((3, 0), (0, 3)))
+
+        grav_pairs = [
+            (((0, 4, 0), (0, 0, 0), (0, 0, 0)), ((0, 0, 0), (0, 0, 0), (0, 4, 0))),
+            (((2, 0, 3), (0, 0, 0), (0, 0, 0)), ((0, 0, 0), (0, 0, 0), (2, 0, 3))),
+        ]
+        grav_fn = induce_object_conditional_and_band_generator(grav_pairs)
+        self.assertIsNotNone(grav_fn)
+        self.assertEqual(grav_fn(((7, 0, 0), (0, 7, 0), (0, 0, 0))), ((0, 0, 0), (0, 0, 0), (7, 7, 0)))
+
+        # 4. Rattle NAME.verdict.axioms sidecar + axiom-hash cache invalidation
+        with tempfile.TemporaryDirectory() as td:
+            res_sk = loop.run_unified_task(
+                "skill_evolve",
+                {
+                    "action": "promote",
+                    "name": "safe_div",
+                    "code": "def safe_div(a, b):\n    return a / b if b else 0\n",
+                    "verdict_axioms": ["nonzero_guard", "type_int"],
+                    "sidecar_dir": td,
+                },
+            )
+            self.assertEqual(res_sk["status"], "CAPTURED")
+            sc_path = Path(res_sk["skill"]["verdict_axioms_sidecar"])
+            self.assertTrue(sc_path.is_file())
+            self.assertIn("axiom=nonzero_guard", sc_path.read_text(encoding="utf-8"))
+            lk_ok = loop.run_unified_task(
+                "skill_evolve",
+                {"action": "lookup", "name": "safe_div", "expected_axioms": ["type_int", "nonzero_guard"]},
+            )
+            self.assertTrue(lk_ok["hit"])
+            lk_stale = loop.run_unified_task(
+                "skill_evolve",
+                {"action": "lookup", "name": "safe_div", "expected_axioms": ["nonzero_guard", "overflow_free"]},
+            )
+            self.assertFalse(lk_stale["hit"])
+            self.assertTrue(lk_stale["stale_invalidated"])
+
+        # 5. EverMemOS MemCell temporal validity + AHE observability + 10-organ routes
+        loop.run_unified_task(
+            "memcell",
+            {
+                "action": "add",
+                "scene": "osworld_checkout",
+                "episode": "User opened invoice tab and entered discount coupon SAVE20",
+                "facts": ["coupon=SAVE20", "currency=USD"],
+                "foresight": ["discount_active_today"],
+                "t_start": 10.0,
+                "t_end": 20.0,
+            },
+        )
+        mc_valid = loop.run_unified_task("memcell", {"query": "coupon SAVE20", "t_now": 15.0})
+        self.assertTrue(mc_valid["sufficient"])
+        self.assertEqual(mc_valid["hits"][0]["valid_foresight"], ["discount_active_today"])
+        mc_exp = loop.run_unified_task("memcell", {"query": "coupon SAVE20", "t_now": 25.0})
+        self.assertEqual(mc_exp["hits"][0]["valid_foresight"], [])
+        self.assertEqual(mc_exp["hits"][0]["expired_filtered"], 1)
+
+        ahe_out = loop.run_unified_task(
+            "ahe_trace",
+            {"component": "swe_solver", "prediction": "nary_estitch_pass", "outcome_ok": True},
+        )
+        self.assertTrue(ahe_out["recorded"])
+        ui_dec = loop.run_unified_task(
+            "ui_declare",
+            {"instruction": "click Checkout", "controls": [{"name": "Checkout", "role": "button"}]},
+        )
+        self.assertIn("goal", ui_dec)
+        wd_out = loop.run_unified_task("witness_distance", {"text": "AssertionError: assert 3 == 5"})
+        self.assertIn("failing", wd_out)
+        self.assertIn("distance_total", wd_out)
+        ob_out = loop.run_unified_task("obligations", {"done": {"passed": True, "changed": False}})
+        self.assertGreaterEqual(len(ob_out["cheat_worlds"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

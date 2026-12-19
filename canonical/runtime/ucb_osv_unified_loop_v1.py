@@ -444,6 +444,7 @@ class OnlineWorldEmulator:
                             self.bg_color = new_bg
                             self.avatar_color = cand_av
                             self.action_deltas[act] = (dr, dc)
+                            self._register_bijection_o1(act, dr, dc, (mr, mc))
                             self.pushable_colors.add(box_col)
                             self.solid_colors.discard(box_col)
                             break
@@ -618,8 +619,9 @@ class OnlineWorldEmulator:
         target_color: int,
         *,
         max_depth: int = 32,
+        _chain_subgoals: bool = True,
     ) -> Dict[str, Any]:
-        """BFS lookahead rollout inside the synthesized emulator to reach `target_color`."""
+        """H-JEPA coarse-stride milestone + A* lookahead rollout inside the synthesized emulator."""
         from collections import deque
 
         start = tuple(tuple(int(v) for v in r) for r in grid)
@@ -629,7 +631,54 @@ class OnlineWorldEmulator:
         if not target_cells:
             return {"planned": False, "actions": [], "reason": "target_absent", "weights": 0}
 
-        init_inv = tuple(sorted(self.inventory))
+        if _chain_subgoals and self._hjepa is not None and hasattr(self._hjepa, "plan_hjepa_subgoals"):
+            subgoals = self._hjepa.plan_hjepa_subgoals(
+                start,
+                target_color,
+                collectible_colors=self.collectible_colors,
+                gated_unlocks=self.gated_unlocks,
+                inventory=self.inventory,
+            )
+            if len(subgoals) > 1:
+                cur_g = [list(r) for r in start]
+                cur_inv = set(self.inventory)
+                chained: List[str] = []
+                total_exp = 0
+                ok_chain = True
+                for sg in subgoals:
+                    sub_res = self._plan_single_astar(cur_g, sg, init_inv_set=cur_inv, max_depth=max(12, max_depth))
+                    total_exp += int(sub_res.get("states_explored", 0))
+                    if not sub_res.get("planned"):
+                        ok_chain = False
+                        break
+                    for act in sub_res["actions"]:
+                        cur_g = self.predict(cur_g, act, inventory=cur_inv)
+                    chained.extend(sub_res["actions"])
+                if ok_chain and chained:
+                    return {
+                        "planned": True,
+                        "actions": chained,
+                        "steps": len(chained),
+                        "states_explored": total_exp,
+                        "hjepa_guided": True,
+                        "subgoals": subgoals,
+                        "weights": 0,
+                    }
+        return self._plan_single_astar(start, target_color, init_inv_set=self.inventory, max_depth=max_depth)
+
+    def _plan_single_astar(
+        self,
+        grid: Sequence[Sequence[int]],
+        target_color: int,
+        *,
+        init_inv_set: Optional[set[int]] = None,
+        max_depth: int = 32,
+    ) -> Dict[str, Any]:
+        start = tuple(tuple(int(v) for v in r) for r in grid)
+        target_cells = {(r, c) for r in range(len(start)) for c in range(len(start[0])) if start[r][c] == target_color}
+        if not target_cells:
+            return {"planned": False, "actions": [], "reason": "target_absent", "weights": 0}
+        init_inv = tuple(sorted(self.inventory if init_inv_set is None else init_inv_set))
         # H-JEPA intrinsic quasimetric A* lookahead: guide search by shortest L1 Manhattan + inventory bonus
         import heapq
 
@@ -761,9 +810,23 @@ class UnifiedComputedBasisClosedLoop:
                 "# Linear Algebra & Differential Equations\n"
                 "Spectral theorem: real symmetric matrices admit orthogonal diagonalization A = Q * D * Q^T with real eigenvalues. Trace equals sum of eigenvalues; determinant equals product of eigenvalues.\n"
             ),
+            "quantum_relativity_statmech": (
+                "# Quantum Mechanics & Statistical Physics\n"
+                "Heisenberg uncertainty principle: sigma_x * sigma_p >= hbar / 2. Particle in 1D infinite box energy levels: E_n = (n**2 * pi**2 * hbar**2) / (2 * m * L**2). Partition function: Z = sum_i exp(-E_i / (k_B * T)).\n"
+                "# Special & General Relativity\n"
+                "Lorentz factor: gamma = 1 / sqrt(1 - (v / c)**2). Relativistic energy-momentum relation: E**2 = (p * c)**2 + (m_0 * c**2)**2. Gravitational time dilation near Schwarzschild mass: d_tau = dt * sqrt(1 - r_s / r).\n"
+            ),
+            "electrodynamics_optics": (
+                "# Maxwell Equations & Optics\n"
+                "Coulomb force: F_e = k_e * q1 * q2 / r**2. Lorentz force: F_L = q * (E_field + v x B_field). Snell refraction law: n1 * sin(theta1) = n2 * sin(theta2). Stefan-Boltzmann radiation power: P_rad = epsilon * sigma * A * T**4.\n"
+            ),
+            "information_complexity_topology": (
+                "# Information Theory, Coding & Topology\n"
+                "Shannon channel capacity: C_bits = B_hz * log2(1 + SNR). KL divergence: D_KL(P||Q) = sum_x P(x) * log(P(x) / Q(x)) >= 0 (Gibbs inequality). Cook-Levin theorem: Boolean SAT is NP-complete. Euler formula on connected planar graph: V - E + F = 2.\n"
+            ),
         }
         for _sd_id, _sd_txt in _sci_docs.items():
-            self._kb.index_document_tree(_sd_id, _sd_txt)
+            self._kb.index_document_tree(_sd_id, _sd_txt, directory_uri=f"viking://stem/builtin/{_sd_id}")
 
     def unified_organ_inventory(self) -> Dict[str, Any]:
         """Verify live import & readiness of all unified zero-weight organs."""
@@ -1116,6 +1179,17 @@ class UnifiedComputedBasisClosedLoop:
             "capability_discovery": ("canonical.runtime.capability_discovery", "effect_queries"),
             "capability_receipt_lane": ("canonical.runtime.capability_receipt_lane_v1", "sha256_canonical"),
             "module_invocation_evidence": ("canonical.runtime.module_invocation_evidence_v1", "inventory_paths"),
+            # Iteration 27/Iter-3: +10 excavated >=28KB hidden solver engines (321 -> 331)
+            "epistemic_spec_oracle": ("canonical.runtime.epistemic_spec_oracle_v1", "solve_zero_test_codebase"),
+            "python_test_guided_patch_search": ("canonical.runtime.bound_capabilities.python_test_guided_patch_search_v1", "run"),
+            "python_issue_to_pr_orchestrate": ("canonical.runtime.bound_capabilities.python_issue_to_pr_orchestrate", "run"),
+            "git_object_model": ("canonical.runtime.bound_capabilities.git_object_model_v1", "derive_queries"),
+            "credit_assignment": ("canonical.swe_kernel.credit_assignment_v1", "sense_trace"),
+            "one_demonstration_identifies": ("canonical.swe_kernel.one_demonstration_identifies_v1", "one_demonstration"),
+            "self_authored_obligations": ("canonical.runtime.self_authored_obligations_v1", "author"),
+            "interface_is_its_own_declaration": ("canonical.runtime.interface_is_its_own_declaration_v1", "compute_goal"),
+            "effect_oracle": ("canonical.runtime.effect_oracle_v1", "verify_state"),
+            "witness_distance": ("canonical.runtime.the_witness_carries_the_distance_v1", "score"),
         }
         import importlib
         import importlib.util
@@ -1200,6 +1274,18 @@ class UnifiedComputedBasisClosedLoop:
                     _eir = solve_issue_from_description(_Path(str(repo_dir)), issue_text, timeout_s=12.0)
                     if isinstance(_eir, Mapping) and _eir.get("repaired"):
                         return {**dict(_eir), "status": "REPAIRED", "repair_mode": "epistemic_issue_reproducer", "weights": 0}
+                except Exception:
+                    pass
+                try:
+                    from canonical.runtime.epistemic_spec_oracle_v1 import (
+                        scan_codebase_contracts,
+                        synthesize_metamorphic_oracles,
+                    )
+
+                    _cc = scan_codebase_contracts(_Path(str(repo_dir)), issue_text)
+                    _meta_code, _meta_specs = synthesize_metamorphic_oracles(_Path(str(repo_dir)), _cc)
+                    if _meta_code and _meta_code.strip():
+                        norm_tests.append(_meta_code)
                 except Exception:
                     pass
 
@@ -4273,6 +4359,25 @@ class UnifiedComputedBasisClosedLoop:
                     _g_v2 = ground_ui_action_v2(str(gui_payload["instruction"]), _dom_in)
                     if isinstance(gui_res, dict) and _g_v2 is not None:
                         gui_res = {**gui_res, "ui_grounded_v2": _g_v2}
+                    try:
+                        from canonical.runtime.interface_is_its_own_declaration_v1 import compute_goal as _iface_compute_goal
+
+                        if isinstance(_dom_in, Sequence):
+                            _ctrl_rows = [
+                                {
+                                    "name": str(el.get("text") or el.get("label") or el.get("name") or el.get("id") or ""),
+                                    "role": str(el.get("role") or el.get("tag") or "control"),
+                                    **{k: v for k, v in el.items()},
+                                }
+                                for el in _dom_in
+                                if isinstance(el, Mapping)
+                            ]
+                            if _ctrl_rows:
+                                _cg = _iface_compute_goal(str(gui_payload["instruction"]), _ctrl_rows)
+                                if isinstance(gui_res, dict):
+                                    gui_res = {**gui_res, "interface_declared_goal": _cg}
+                    except Exception:
+                        pass
                     if payload.get("synthesize_macro") or any(
                         sep in str(gui_payload["instruction"]).lower() for sep in (" then ", ";", " and click ", " and type ")
                     ):
@@ -5171,11 +5276,18 @@ class UnifiedComputedBasisClosedLoop:
                 expected_dig = payload.get("expected_code_digest")
                 expected_contract = payload.get("expected_contract_digest")
                 expected_ver = payload.get("verifier_version")
+                expected_axioms = payload.get("expected_axioms")
+                expected_ax_dig = (
+                    _hl_se.sha256("|".join(sorted(str(a) for a in expected_axioms)).encode("utf-8")).hexdigest()[:16]
+                    if expected_axioms
+                    else payload.get("expected_axiom_digest")
+                )
                 stale = (
                     rec.get("mode") == "STALE_INVALIDATED"
                     or (bool(expected_dig) and rec["code_digest"] != str(expected_dig))
                     or (bool(expected_contract) and rec["contract_digest"] != str(expected_contract))
                     or (bool(expected_ver) and rec["verifier_version"] != str(expected_ver))
+                    or (bool(expected_ax_dig) and rec.get("axiom_digest") != str(expected_ax_dig))
                 )
                 if stale:
                     rec["mode"] = "STALE_INVALIDATED"
@@ -5238,10 +5350,28 @@ class UnifiedComputedBasisClosedLoop:
                 "code_digest": code_dig,
                 "input_digest": inp_dig,
                 "verdict_axioms": axioms,
+                "axiom_digest": _hl_se.sha256("|".join(sorted(str(a) for a in axioms)).encode("utf-8")).hexdigest()[:16],
                 "dependencies": deps,
                 "non_vacuous": non_vacuous,
                 "verified": verified,
             }
+            if payload.get("sidecar_dir") and verified:
+                try:
+                    import pathlib as _pl_sc
+
+                    _sc_dir = _pl_sc.Path(str(payload["sidecar_dir"]))
+                    _sc_dir.mkdir(parents=True, exist_ok=True)
+                    _safe_nm = "".join(c if c.isalnum() or c in ("-", "_", ".") else "_" for c in name)
+                    _sc_path = _sc_dir / f"{_safe_nm}.verdict.axioms"
+                    _sc_path.write_text(
+                        f"name={name}\naxiom_digest={rec['axiom_digest']}\ncode_digest={code_dig}\n"
+                        + "".join(f"axiom={a}\n" for a in axioms)
+                        + "".join(f"dep={d}\n" for d in deps),
+                        encoding="utf-8",
+                    )
+                    rec["verdict_axioms_sidecar"] = str(_sc_path)
+                except Exception:
+                    pass
             if payload.get("verify_r3"):
                 try:
                     import tempfile as _tf_r3
@@ -5296,6 +5426,101 @@ class UnifiedComputedBasisClosedLoop:
                 domain=str(payload.get("stem_domain") or "general"),
                 top_k=int(payload.get("top_k", 4)),
             )
+        if dom in ("memcell", "evermem", "memscene"):
+            if str(payload.get("action") or "recollect").lower() == "add" or payload.get("episode"):
+                return self.add_memcell(
+                    str(payload.get("episode") or ""),
+                    facts=list(payload.get("facts") or ()),
+                    foresight=list(payload.get("foresight") or ()),
+                    scene=str(payload.get("scene") or "default"),
+                    t_start=float(payload.get("t_start", 0.0)),
+                    t_end=float(payload.get("t_end", float("inf"))),
+                    metadata=dict(payload.get("metadata") or {}),
+                )
+            return self.recollect_memcells(
+                str(payload.get("query") or payload.get("goal") or ""),
+                t_now=float(payload.get("t_now", 0.0)),
+                scene=payload.get("scene"),
+                top_k=int(payload.get("top_k", 6)),
+            )
+        if dom in ("ahe_trace", "credit_assign", "ahe"):
+            return self.record_ahe_decision(
+                component=str(payload.get("component") or "unified_loop"),
+                prediction=str(payload.get("prediction") or ""),
+                outcome_ok=bool(payload.get("outcome_ok", True)),
+                steps=list(payload.get("steps") or ()),
+                root=payload.get("root") or payload.get("repo_root"),
+            )
+        if dom in ("spec_oracle", "zero_test_codebase"):
+            from canonical.runtime.epistemic_spec_oracle_v1 import solve_zero_test_codebase
+
+            return {
+                **dict(
+                    solve_zero_test_codebase(
+                        str(payload.get("workspace") or payload.get("repo_dir") or "."),
+                        str(payload.get("instruction") or payload.get("goal") or ""),
+                        timeout_s=float(payload.get("timeout_s", 15.0)),
+                    )
+                ),
+                "weights": 0,
+            }
+        if dom in ("patch_search", "test_guided_patch"):
+            from canonical.runtime.bound_capabilities.python_test_guided_patch_search_v1 import run as _ptgps_run
+
+            return {**dict(_ptgps_run(dict(payload.get("args") or payload), str(payload.get("root") or "."))), "weights": 0}
+        if dom in ("issue_to_pr", "issue_pr"):
+            from canonical.runtime.bound_capabilities.python_issue_to_pr_orchestrate import run as _itpr_run
+
+            return {**dict(_itpr_run(dict(payload.get("args") or payload), str(payload.get("root") or "."))), "weights": 0}
+        if dom in ("git_model", "git_query"):
+            from canonical.runtime.bound_capabilities.git_object_model_v1 import derive_queries as _gom_dq
+            import pathlib as _pl_gom
+
+            return {
+                "queries": _gom_dq(str(payload.get("text") or payload.get("goal") or ""), _pl_gom.Path(str(payload.get("repo") or "."))),
+                "weights": 0,
+            }
+        if dom in ("one_demo", "one_demonstration"):
+            from canonical.swe_kernel.one_demonstration_identifies_v1 import one_demonstration as _od_fn
+
+            return {**dict(_od_fn(list(payload.get("rows") or ()))), "weights": 0}
+        if dom in ("ui_declare", "interface_declare"):
+            from canonical.runtime.interface_is_its_own_declaration_v1 import compute_goal as _id_cg
+
+            return {
+                **dict(
+                    _id_cg(
+                        str(payload.get("instruction") or payload.get("goal") or ""),
+                        list(payload.get("controls") or ()),
+                        invariant=payload.get("invariant"),
+                    )
+                ),
+                "weights": 0,
+            }
+        if dom in ("effect_verify", "effect_oracle"):
+            from canonical.runtime.effect_oracle_v1 import verify_state as _eo_vs
+
+            return {
+                **dict(
+                    _eo_vs(
+                        payload.get("root") or ".",
+                        str(payload.get("output") or ""),
+                        str(payload.get("source") or ""),
+                        timeout_s=float(payload.get("timeout_s", 10.0)),
+                    )
+                ),
+                "weights": 0,
+            }
+        if dom in ("witness_distance", "witness_score"):
+            from canonical.runtime.the_witness_carries_the_distance_v1 import score as _wd_score
+
+            return {**dict(_wd_score(str(payload.get("text") or ""), list(payload.get("failing_nodes") or ()))), "weights": 0}
+        if dom in ("obligations", "self_obligations"):
+            from canonical.runtime.self_authored_obligations_v1 import cheat_worlds as _sao_cw, scan_repository as _sao_scan
+
+            if payload.get("done") is not None:
+                return {"cheat_worlds": _sao_cw(dict(payload["done"])), "weights": 0}
+            return {**dict(_sao_scan()), "weights": 0}
         if dom in ("inventory", "status"):
             return self.unified_organ_inventory()
         return {"status": "UNSUPPORTED_DOMAIN", "domain": dom, "weights": 0}
@@ -6100,6 +6325,127 @@ class UnifiedComputedBasisClosedLoop:
             "query": q_str,
             "hits": hits,
             "math_answer": math_ans,
+            "weights": 0,
+        }
+
+    def add_memcell(
+        self,
+        episode: str,
+        *,
+        facts: Sequence[str] = (),
+        foresight: Sequence[str] = (),
+        scene: str = "default",
+        t_start: float = 0.0,
+        t_end: float = float("inf"),
+        metadata: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """EverMemOS MemCell(E, F, P[t_start, t_end], M) episodic-semantic-foresight storage."""
+        self._ensure_memory()
+        scenes: Dict[str, List[Dict[str, Any]]] = getattr(self, "_evermem_scenes", None) or {}
+        self._evermem_scenes = scenes
+        cell = {
+            "episode": str(episode),
+            "facts": [str(f) for f in facts],
+            "foresight": [{"signal": str(p), "t_start": float(t_start), "t_end": float(t_end)} for p in foresight],
+            "metadata": dict(metadata or {}),
+            "t_start": float(t_start),
+            "t_end": float(t_end),
+        }
+        bkt = scenes.setdefault(str(scene or "default"), [])
+        bkt.append(cell)
+        doc_txt = f"# Scene {scene}\n{cell['episode']}\nFacts: {'; '.join(cell['facts'])}\nForesight: {'; '.join(str(p) for p in foresight)}"
+        self._kb.index_document_tree(f"memcell:{scene}:{len(bkt)}", doc_txt, directory_uri=f"viking://memscenes/{scene}")
+        return {
+            "scene": str(scene or "default"),
+            "scene_cells": len(bkt),
+            "total_scenes": len(scenes),
+            "weights": 0,
+        }
+
+    def recollect_memcells(
+        self,
+        query: str,
+        *,
+        t_now: float = 0.0,
+        scene: Optional[str] = None,
+        top_k: int = 6,
+    ) -> Dict[str, Any]:
+        """EverMemOS Phase III reconstructive recollection with temporal validity filtering."""
+        self._ensure_memory()
+        scenes: Dict[str, List[Dict[str, Any]]] = getattr(self, "_evermem_scenes", None) or {}
+        q_toks = {w for w in re.findall(r"[a-z0-9_]+", str(query or "").lower()) if len(w) >= 2}
+        scored: List[Tuple[int, str, Dict[str, Any]]] = []
+        target_scenes = [str(scene)] if scene and str(scene) in scenes else list(scenes.keys())
+        for sc in target_scenes:
+            for cell in scenes.get(sc, ()):
+                txt = " ".join([cell["episode"], *cell["facts"]]).lower()
+                c_toks = set(re.findall(r"[a-z0-9_]+", txt))
+                overlap = len(q_toks & c_toks)
+                if overlap > 0 or not q_toks:
+                    valid_foresight = [
+                        p["signal"]
+                        for p in cell.get("foresight", ())
+                        if float(p.get("t_start", 0.0)) <= float(t_now) <= float(p.get("t_end", float("inf")))
+                    ]
+                    scored.append((
+                        overlap,
+                        sc,
+                        {
+                            "scene": sc,
+                            "episode": cell["episode"],
+                            "facts": list(cell["facts"]),
+                            "valid_foresight": valid_foresight,
+                            "expired_filtered": len(cell.get("foresight", ())) - len(valid_foresight),
+                        },
+                    ))
+        scored.sort(key=lambda x: -x[0])
+        hits = [item for _, _, item in scored[: max(1, int(top_k))]]
+        sufficient = len(hits) > 0 and (not q_toks or scored[0][0] >= 1)
+        return {
+            "query": str(query),
+            "t_now": float(t_now),
+            "sufficient": sufficient,
+            "hits": hits,
+            "weights": 0,
+        }
+
+    def record_ahe_decision(
+        self,
+        *,
+        component: str,
+        prediction: str,
+        outcome_ok: bool,
+        steps: Sequence[Tuple[str, str]] = (),
+        root: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Agentic Harness Engineering (arXiv:2604.25850) decision & credit observability."""
+        import pathlib as _pl_ahe
+
+        ledger: List[Dict[str, Any]] = getattr(self, "_ahe_decisions", None) or []
+        self._ahe_decisions = ledger
+        entry: Dict[str, Any] = {
+            "component": str(component),
+            "prediction": str(prediction),
+            "outcome_ok": bool(outcome_ok),
+            "steps_count": len(steps),
+        }
+        if steps:
+            try:
+                from canonical.swe_kernel.credit_assignment_v1 import sense_trace
+
+                entry["credit_trace"] = sense_trace(
+                    _pl_ahe.Path(str(root or ".")),
+                    [(str(a), str(b)) for a, b in steps],
+                    1 if outcome_ok else 0,
+                )
+            except Exception:
+                pass
+        ledger.append(entry)
+        return {
+            "recorded": True,
+            "total_decisions": len(ledger),
+            "pass_rate": round(sum(1 for e in ledger if e["outcome_ok"]) / max(1, len(ledger)), 4),
+            "entry": entry,
             "weights": 0,
         }
 

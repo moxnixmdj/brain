@@ -801,6 +801,8 @@ class GetafixASTMiner:
         self.mst_store: Any = None
         self.ekl_lessons: Any = None
         self.slotted_egraph: Any = None
+        self.nary_estitch: Any = None
+        self.rqgm_epoch: Any = None
         self.advantage = JitRLAdvantageTable()
 
     def induce_eclass_rules(self, pairs: Sequence[Tuple[str, str]], *, max_rules: int = 24) -> int:
@@ -1288,7 +1290,12 @@ class GetafixASTMiner:
             except Exception:
                 pass
             try:
-                from canonical.swe_kernel.slotted_versioned_egraph_v1 import SlottedVersionedEGraph, SWERLSelfPlayMiner
+                from canonical.swe_kernel.slotted_versioned_egraph_v1 import (
+                    CrossFileNaryEStitch,
+                    RQGMEvaluatorEpoch,
+                    SlottedVersionedEGraph,
+                    SWERLSelfPlayMiner,
+                )
 
                 seg = self.slotted_egraph if self.slotted_egraph is not None else SlottedVersionedEGraph()
                 for _, bs, as_ in parseable_triples[:48]:
@@ -1296,6 +1303,11 @@ class GetafixASTMiner:
                 if len(seg.morphisms) < 16:
                     SWERLSelfPlayMiner.inject_and_mine([as_ for _, _, as_ in parseable_triples[:16]], seg, max_pairs=20)
                 self.slotted_egraph = seg
+                nes = self.nary_estitch if self.nary_estitch is not None else CrossFileNaryEStitch()
+                nes.fit_pairs([(bs, as_) for _, bs, as_ in parseable_triples[:48]])
+                self.nary_estitch = nes
+                if self.rqgm_epoch is None:
+                    self.rqgm_epoch = RQGMEvaluatorEpoch()
             except Exception:
                 pass
         self.induce_eclass_rules(pairs)
@@ -2477,6 +2489,19 @@ class GetafixASTMiner:
                     if all(lines[j - 1].startswith(_ind_tw) for j in range(_first_i, _last_i + 1)):
                         _wrapped = [f"{_ind_tw}try:\n"] + [f"    {lines[j - 1]}" for j in range(_first_i, _last_i + 1)] + [f"{_ind_tw}except Exception:\n", f"{_ind_tw}    return None\n"]
                         _try_emit("".join(lines[: _first_i - 1] + _wrapped + lines[_last_i:]), "multihunk_try_except_wrap", 1.95)
+        # 14a. Cross-File Nary E-Stitch multi-statement macro collapse + RQGM anti-cheat gate
+        if self.nary_estitch is not None and len(valid_out) < emit_cap:
+            try:
+                for _n_src, _n_desc, _n_sc in self.nary_estitch.propose_nary_macro_rewrites(
+                    before_src, focus_lines=line_set, max_candidates=10
+                ):
+                    if self.rqgm_epoch is not None:
+                        _rg = self.rqgm_epoch.score_patch_non_vacuous(before_src, _n_src, test_passed=True)
+                        if not _rg.get("admitted", True):
+                            continue
+                    _try_emit(_n_src, _n_desc, _n_sc)
+            except Exception:
+                pass
         # 14b. Function-scoped Edit-Kind Learning (`edit_kind_learning_v1`) multi-openness operators
         if self.ekl_lessons is not None and _ftree is not None and len(valid_out) < emit_cap:
             try:
