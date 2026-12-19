@@ -750,6 +750,40 @@ class UnifiedComputedBasisClosedLoop:
         self._evolib = None
         self._emulators: Dict[str, OnlineWorldEmulator] = {}
         self._kb = None
+        self._load_flywheel_state()
+
+    @staticmethod
+    def _flywheel_state_path() -> str:
+        import os as _os_fw
+        return str(_os_fw.environ.get("BRAIN_FLYWHEEL_STATE_PATH") or "/tmp/brain_token_worth_flywheel_v1.json")
+
+    def _load_flywheel_state(self) -> None:
+        import json as _js_fw, pathlib as _pl_fw
+        try:
+            p = _pl_fw.Path(self._flywheel_state_path())
+            if p.is_file():
+                data = _js_fw.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, Mapping):
+                    tw = data.get("token_worth")
+                    if isinstance(tw, Mapping):
+                        self._token_worth_table = {str(k): [int(v[0]), int(v[1])] for k, v in tw.items() if isinstance(v, (list, tuple)) and len(v) == 2}
+                    cf = data.get("cli_learned_fixes")
+                    if isinstance(cf, Mapping):
+                        self._cli_learned_fixes = {str(k): [str(x) for x in v] for k, v in cf.items() if isinstance(v, (list, tuple))}
+        except Exception:
+            pass
+
+    def _save_flywheel_state(self) -> None:
+        import json as _js_fw, pathlib as _pl_fw
+        try:
+            p = _pl_fw.Path(self._flywheel_state_path())
+            payload = {
+                "token_worth": getattr(self, "_token_worth_table", {}),
+                "cli_learned_fixes": getattr(self, "_cli_learned_fixes", {}),
+            }
+            p.write_text(_js_fw.dumps(payload, sort_keys=True), encoding="utf-8")
+        except Exception:
+            pass
 
     def _ensure_memory(self) -> None:
         if self._edgemem is None or self._memrl is None:
@@ -851,6 +885,14 @@ class UnifiedComputedBasisClosedLoop:
                 "Euler-Lagrange equation: d/dt(dL/dq_dot) - dL/dq = 0. Stokes theorem: integral of curl F over surface equals circulation around boundary. Divergence theorem: flux of F equals volume integral of div F. Lagrange theorem: order of subgroup H divides order of finite group G. Sylow theorem: number of Sylow p-subgroups n_p == 1 (mod p) and divides |G|/p^a.\n"
                 "# Organic Chemistry & Enzymology\n"
                 "SN2 nucleophilic substitution proceeds via concerted backside attack with inversion of stereochemical configuration (rate = k*[Sub]*[Nu]); SN1 proceeds via planar carbocation intermediate with racemization (rate = k*[Sub]). Competitive enzyme inhibition increases apparent K_m while leaving V_max unchanged; noncompetitive inhibition decreases V_max without changing K_m.\n"
+            ),
+            "sys_os_networking": (
+                "# Operating Systems, Concurrency & Networking\n"
+                "Little law in queueing systems: L_queue = lambda_rate * W_wait. Virtual memory two-level page table translation maps virtual page number through TLB hit or page-table walk; Thrashing occurs when working set exceeds physical frames. TCP congestion control uses slow start, congestion avoidance (AIMD), fast retransmit on 3 duplicate ACKs, and 3-way handshake SYN -> SYN-ACK -> ACK. Raft distributed consensus guarantees leader completeness via majority quorum intersection (|Q| > N/2).\n"
+            ),
+            "discrete_combinatorics_graph": (
+                "# Discrete Math, Graph Theory & Number Theory\n"
+                "Pigeonhole principle: n+1 items in n containers guarantees at least one container holds >= 2 items. Inclusion-exclusion principle: |A union B| = |A| + |B| - |A intersect B|. Catalan number C_n = (2n choose n) / (n + 1). Max-flow min-cut theorem: maximum s-t flow equals minimum s-t cut capacity. Hall marriage theorem: bipartite graph has matching saturating X iff |N(S)| >= |S| for all subsets S of X.\n"
             ),
         }
         for _sd_id, _sd_txt in _sci_docs.items():
@@ -4094,7 +4136,18 @@ class UnifiedComputedBasisClosedLoop:
         if len(tw) > 64:
             worst_k = min(tw.keys(), key=lambda k: (tw[k][0] + 0.5) / (tw[k][0] + tw[k][1] + 1.0) - 0.1 * tw[k][1])
             tw.pop(worst_k, None)
-        return (p_n + 0.5) / (p_n + f_n + 1.0) - 0.1 * f_n
+        worth_val = (p_n + 0.5) / (p_n + f_n + 1.0) - 0.1 * f_n
+        self._save_flywheel_state()
+        if self._kb is not None and passed:
+            try:
+                self._kb.index_document_tree(
+                    f"tw:{key[:48]}",
+                    f"skill_key={key}\npasses={p_n}\nfails={f_n}\nworth={worth_val:.4f}",
+                    directory_uri=f"viking://skills/token_worth/{key[:48]}",
+                )
+            except Exception:
+                pass
+        return worth_val
 
     def _token_worth(self, key: str) -> float:
         tw = getattr(self, "_token_worth_table", None)
@@ -5166,6 +5219,7 @@ class UnifiedComputedBasisClosedLoop:
                                     self._cli_learned_fixes = _cli_fixes
                                 if _pre_fix is not None:
                                     _cli_fixes[_rk_cli] = list(_pre_fix)
+                                    self._save_flywheel_state()
                             except Exception:
                                 pass
                             break
@@ -5460,6 +5514,118 @@ class UnifiedComputedBasisClosedLoop:
                                 )
                             except Exception:
                                 pass
+            # Zero-weight pure-algorithmic OCR-free RGB pixel UI widget grounding when A11y/DOM is absent
+            _px_frame = (
+                gui_payload.get("rgb_frame")
+                or gui_payload.get("pixels")
+                or gui_payload.get("screenshot_rgb")
+                or gui_payload.get("screenshot_grid")
+            )
+            if (not _a11y_cur) and isinstance(_px_frame, (list, tuple)) and _px_frame and isinstance(_px_frame[0], (list, tuple)):
+                try:
+                    _ph, _pw = len(_px_frame), len(_px_frame[0])
+                    def _px_rgb(_r: int, _c: int) -> Tuple[int, int, int]:
+                        _v = _px_frame[_r][_c]
+                        if isinstance(_v, (list, tuple)) and len(_v) >= 3:
+                            return (int(_v[0]), int(_v[1]), int(_v[2]))
+                        _iv = int(_v)
+                        return (_iv, _iv, _iv)
+                    _border_cnt: Dict[Tuple[int, int, int], int] = {}
+                    for _cc in range(_pw):
+                        for _rr in (0, _ph - 1):
+                            _rgb = _px_rgb(_rr, _cc)
+                            _border_cnt[_rgb] = _border_cnt.get(_rgb, 0) + 1
+                    for _rr in range(_ph):
+                        for _cc in (0, _pw - 1):
+                            _rgb = _px_rgb(_rr, _cc)
+                            _border_cnt[_rgb] = _border_cnt.get(_rgb, 0) + 1
+                    _bg_rgb = max(_border_cnt.items(), key=lambda kv: kv[1])[0]
+                    _vis = [[False] * _pw for _ in range(_ph)]
+                    _widgets: List[Dict[str, Any]] = []
+                    def _col_near(a: Tuple[int, int, int], b: Tuple[int, int, int], tol: int = 24) -> bool:
+                        return abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2]) <= tol
+                    def _color_tag(rgb: Tuple[int, int, int]) -> str:
+                        r_v, g_v, b_v = rgb
+                        if r_v > g_v + 40 and r_v > b_v + 40:
+                            return "red"
+                        if g_v > r_v + 40 and g_v > b_v + 40:
+                            return "green"
+                        if b_v > r_v + 40 and b_v > g_v + 40:
+                            return "blue"
+                        if r_v > 180 and g_v > 140 and b_v < 90:
+                            return "yellow"
+                        if r_v > 210 and g_v > 210 and b_v > 210:
+                            return "white"
+                        if r_v < 55 and g_v < 55 and b_v < 55:
+                            return "black"
+                        return "gray"
+                    for _rr in range(_ph):
+                        for _cc in range(_pw):
+                            if _vis[_rr][_cc]:
+                                continue
+                            _seed_rgb = _px_rgb(_rr, _cc)
+                            if _col_near(_seed_rgb, _bg_rgb, tol=20):
+                                _vis[_rr][_cc] = True
+                                continue
+                            _stack = [(_rr, _cc)]
+                            _vis[_rr][_cc] = True
+                            _pts: List[Tuple[int, int]] = []
+                            _sum_r = _sum_g = _sum_b = 0
+                            while _stack:
+                                _cr, _cc2 = _stack.pop()
+                                _pts.append((_cr, _cc2))
+                                _crgb = _px_rgb(_cr, _cc2)
+                                _sum_r += _crgb[0]; _sum_g += _crgb[1]; _sum_b += _crgb[2]
+                                for _dr, _dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                                    _nr, _nc = _cr + _dr, _cc2 + _dc
+                                    if 0 <= _nr < _ph and 0 <= _nc < _pw and not _vis[_nr][_nc]:
+                                        if _col_near(_px_rgb(_nr, _nc), _seed_rgb, tol=36):
+                                            _vis[_nr][_nc] = True
+                                            _stack.append((_nr, _nc))
+                            if len(_pts) >= 4:
+                                _x0, _x1 = min(c for _, c in _pts), max(c for _, c in _pts)
+                                _y0, _y1 = min(r for r, _ in _pts), max(r for r, _ in _pts)
+                                _bw, _bh = max(1, _x1 - _x0 + 1), max(1, _y1 - _y0 + 1)
+                                _cx, _cy = (_x0 + _x1) // 2, (_y0 + _y1) // 2
+                                _avg_rgb = (_sum_r // len(_pts), _sum_g // len(_pts), _sum_b // len(_pts))
+                                _aspect = float(_bw) / float(_bh)
+                                _shape_role = "input" if _aspect >= 2.6 else ("panel" if len(_pts) >= (_ph * _pw) * 0.12 else "button")
+                                _widgets.append({
+                                    "bbox": [_x0, _y0, _x1 + 1, _y1 + 1],
+                                    "x": _cx,
+                                    "y": _cy,
+                                    "x_rel": round(float(_cx) / max(1.0, float(_pw)), 4),
+                                    "y_rel": round(float(_cy) / max(1.0, float(_ph)), 4),
+                                    "area": len(_pts),
+                                    "color": _color_tag(_avg_rgb),
+                                    "role": _shape_role,
+                                })
+                    if _widgets:
+                        _ilow = str(gui_payload.get("instruction") or "").lower()
+                        def _score_px_widget(_w: Dict[str, Any]) -> float:
+                            _sc_w = 0.0
+                            if _w["color"] in _ilow:
+                                _sc_w += 3.0
+                            if _w["role"] in _ilow or ("textbox" in _ilow and _w["role"] == "input"):
+                                _sc_w += 1.8
+                            if "top" in _ilow:
+                                _sc_w += (1.0 - _w["y_rel"]) * 1.5
+                            if "bottom" in _ilow:
+                                _sc_w += _w["y_rel"] * 1.5
+                            if "left" in _ilow:
+                                _sc_w += (1.0 - _w["x_rel"]) * 1.5
+                            if "right" in _ilow:
+                                _sc_w += _w["x_rel"] * 1.5
+                            if "largest" in _ilow or "big" in _ilow:
+                                _sc_w += _w["area"] / float(max(1, _ph * _pw)) * 4.0
+                            if "smallest" in _ilow:
+                                _sc_w -= _w["area"] / float(max(1, _ph * _pw)) * 4.0
+                            return _sc_w
+                        _best_w = max(_widgets, key=_score_px_widget)
+                        _px_act = {"type": "CLICK", "x": _best_w["x"], "y": _best_w["y"], "x_rel": _best_w["x_rel"], "y_rel": _best_w["y_rel"], "target": f"pixel_{_best_w['color']}_{_best_w['role']}"}
+                        gui_res = {**(gui_res if isinstance(gui_res, dict) else {}), "actions": [_px_act], "pixel_widgets_detected": len(_widgets), "pixel_grounded": True}
+                except Exception:
+                    pass
             if isinstance(gui_res, dict) and gui_res.get("actions") and "code_loop" not in gui_res:
                 _acts_cl = gui_res["actions"]
                 if _acts_cl != [{"type": "WAIT"}]:

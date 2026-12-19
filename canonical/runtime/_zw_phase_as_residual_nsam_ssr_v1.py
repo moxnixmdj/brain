@@ -3505,6 +3505,47 @@ class UnifiedAddSynthesizer:
                                 _dnm = self._norm_cached(_dc_cand)
                                 if _dnm is not None:
                                     aux_cands.append((_dc_cand, _dnm[0], "local_bytes_decode", 3, 2.25))
+                # General Python 3.10+ AST modernizations on target/local lines (PEP 604 Union, PEP 585 generics, except tuple widening, re.VERBOSE)
+                _scan_lns = list(at_target_exact) + list(local_ctx_lines[:10])
+                for _tln in _scan_lns:
+                    if not _tln or len(_tln) > 220:
+                        continue
+                    _m_un = _re_exc.search(r"(?:(?:_?t|typing)\.)?Union\[([^,\[\]]+),\s*([^,\[\]]+)\]", _tln)
+                    if _m_un:
+                        _u_cand = _tln[: _m_un.start()] + f"{_m_un.group(1).strip()} | {_m_un.group(2).strip()}" + _tln[_m_un.end() :]
+                        if _u_cand not in at_target_exact:
+                            _unm = self._norm_cached(_u_cand)
+                            if _unm is not None:
+                                aux_cands.append((_u_cand, _unm[0], "pep604_union", 3, 2.55))
+                    _m_op = _re_exc.search(r"(?:(?:_?t|typing)\.)?Optional\[([^\[\]]+)\]", _tln)
+                    if _m_op:
+                        _o_cand = _tln[: _m_op.start()] + f"{_m_op.group(1).strip()} | None" + _tln[_m_op.end() :]
+                        if _o_cand not in at_target_exact:
+                            _onm = self._norm_cached(_o_cand)
+                            if _onm is not None:
+                                aux_cands.append((_o_cand, _onm[0], "pep604_union", 3, 2.50))
+                    _m_g5 = _re_exc.search(r"(?:(?:_?t|typing)\.)?(Tuple|List|Dict|Set|FrozenSet|Type)\[", _tln)
+                    if _m_g5:
+                        _g_cand5 = _tln[: _m_g5.start()] + f"{_m_g5.group(1).lower()}[" + _tln[_m_g5.end() :]
+                        if _g_cand5 not in at_target_exact:
+                            _gnm5 = self._norm_cached(_g_cand5)
+                            if _gnm5 is not None:
+                                aux_cands.append((_g_cand5, _gnm5[0], "pep585_generic", 3, 2.40))
+                    _m_ex = _re_exc.match(r"^except\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?:\s*$", _tln)
+                    if _m_ex:
+                        _e_base, _e_as = _m_ex.group(1), _m_ex.group(2)
+                        _e_sib = "OSError" if _e_base == "ValueError" else ("ValueError" if _e_base in ("TypeError", "OSError") else "TypeError")
+                        _ex_cand = f"except ({_e_base}, {_e_sib})" + (f" as {_e_as}:" if _e_as else ":")
+                        if _ex_cand not in at_target_exact:
+                            _exnm = self._norm_cached(_ex_cand)
+                            if _exnm is not None:
+                                aux_cands.append((_ex_cand, _exnm[0], "exc_tuple_widen", 3, 2.55))
+                    if "re.compile(" in _tln and "flags=" not in _tln and _tln.rstrip().endswith(")"):
+                        _rc_cand = _tln.rstrip()[:-1] + ", flags=re.VERBOSE)"
+                        if _rc_cand not in at_target_exact:
+                            _rcnm = self._norm_cached(_rc_cand)
+                            if _rcnm is not None:
+                                aux_cands.append((_rc_cand, _rcnm[0], "re_verbose_flag", 3, 2.35))
         except Exception:
             pass
 
@@ -3706,6 +3747,11 @@ class UnifiedAddSynthesizer:
                     "pragma_no_cover_import",
                     "typing_import_member",
                     "kwarg_none_guard",
+                    "pep604_union",
+                    "pep585_generic",
+                    "exc_tuple_widen",
+                    "re_verbose_flag",
+                    "format_to_fstring",
                 )
                 if not _exempt_alpha and picked_alpha.get(row[2], 0) >= cap_a:
                     continue
@@ -6453,9 +6499,29 @@ class BipartiteGetafixEditBank:
                         scored.append((-3.9, _c_ar, ("assert_to_guard", _c_ar), 1, 2))
                 if "Optional[" in d:
                     import re as _re_opt
-                    _c_opt = _re_opt.sub(r"Optional\[([^\[\]]+)\]", r"\1 | None", d)
+                    _c_opt = _re_opt.sub(r"(?:(?:_?t|typing)\.)?Optional\[([^\[\]]+)\]", r"\1 | None", d)
                     if _c_opt != d and (validator is None or validator(_c_opt)):
                         scored.append((-4.4, _c_opt, ("pep604_optional", _c_opt), 1, 2))
+                if "Union[" in d:
+                    import re as _re_un
+                    _c_un = _re_un.sub(r"(?:(?:_?t|typing)\.)?Union\[([^,\[\]]+),\s*([^,\[\]]+)\]", r"\1 | \2", d)
+                    if _c_un != d and (validator is None or validator(_c_un)):
+                        scored.append((-4.6, _c_un, ("pep604_union", _c_un), 1, 2))
+                if ".format(" in d:
+                    import re as _re_fmt
+                    _m_fm = _re_fmt.search(r'"([^"{}]*)\{([^}]*)\}([^"{}]*)"\.format\(([^()]+)\)', d)
+                    if _m_fm and "," not in _m_fm.group(4):
+                        _fmt_spec = _m_fm.group(2)
+                        _f_arg = _m_fm.group(4).strip()
+                        if _f_arg.startswith("str(") and _f_arg.endswith(")"):
+                            _f_arg = _f_arg[4:-1].strip()
+                        _c_fm = d[: _m_fm.start()] + f'f"{_m_fm.group(1)}{{{_f_arg}{_fmt_spec}}}{_m_fm.group(3)}"' + d[_m_fm.end() :]
+                        if _c_fm != d and (validator is None or validator(_c_fm)):
+                            scored.append((-4.7, _c_fm, ("format_to_fstring", _c_fm), 1, 2))
+                if "from six.moves.urllib import " in d:
+                    _c_six = d.replace("from six.moves.urllib import ", "from urllib import ")
+                    if validator is None or validator(_c_six):
+                        scored.append((-5.2, _c_six, ("six_urllib_py3", _c_six), 1, 2))
                 if isinstance(_nd_d, _ast_g.Assign) and len(_nd_d.targets) == 1 and isinstance(_nd_d.targets[0], _ast_g.Name):
                     _lhs_nm = _nd_d.targets[0].id
                     if isinstance(_nd_d.value, _ast_g.Call) and isinstance(_nd_d.value.func, _ast_g.Attribute) and _nd_d.value.func.attr in ("get", "pop"):
