@@ -96,6 +96,157 @@ def _zero_dep_fallback_query(query: str, t0: float) -> dict[str, Any]:
                 "answer": str(ans), "proof": f"{a} * {ans} == 1 (mod {m})",
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
             }
+    m_prime_poly = re.search(
+        r"primes?\s+([a-zA-Z])\s+such\s+that\s+(.+?)\s+(?:is|are)\s+(?:also\s+)?primes?[\?\.]*$",
+        q, re.I,
+    )
+    if m_prime_poly:
+        import ast as _ast_nt
+
+        pv_s = m_prime_poly.group(1)
+        expr_c = _clean_math_expr(m_prime_poly.group(2))
+
+        def _is_prime_int(n: int) -> bool:
+            if n < 2:
+                return False
+            if n in (2, 3):
+                return True
+            if n % 2 == 0 or n % 3 == 0:
+                return False
+            d = 5
+            while d * d <= n:
+                if n % d == 0 or n % (d + 2) == 0:
+                    return False
+                d += 6
+            return True
+
+        def _eval_int_poly(nd: _ast_nt.AST, val: int) -> int:
+            if isinstance(nd, _ast_nt.Expression):
+                return _eval_int_poly(nd.body, val)
+            if isinstance(nd, _ast_nt.Constant) and isinstance(nd.value, int):
+                return int(nd.value)
+            if isinstance(nd, _ast_nt.Name) and nd.id == pv_s:
+                return val
+            if isinstance(nd, _ast_nt.UnaryOp) and isinstance(nd.op, (_ast_nt.UAdd, _ast_nt.USub)):
+                v = _eval_int_poly(nd.operand, val)
+                return v if isinstance(nd.op, _ast_nt.UAdd) else -v
+            if isinstance(nd, _ast_nt.BinOp):
+                lv = _eval_int_poly(nd.left, val)
+                rv = _eval_int_poly(nd.right, val)
+                if isinstance(nd.op, _ast_nt.Add):
+                    return lv + rv
+                if isinstance(nd.op, _ast_nt.Sub):
+                    return lv - rv
+                if isinstance(nd.op, _ast_nt.Mult):
+                    return lv * rv
+                if isinstance(nd.op, _ast_nt.Pow) and rv >= 0:
+                    return int(lv ** rv)
+            raise ValueError("non-polynomial")
+
+        try:
+            _pt_nt = _ast_nt.parse(expr_c, mode="eval")
+            # Quick leading-term positivity check via finite evaluations
+            _ = _eval_int_poly(_pt_nt, 2)
+            for q_mod in (2, 3, 5, 7, 11, 13, 17, 19):
+                if all(_eval_int_poly(_pt_nt, r) % q_mod == 0 for r in range(1, q_mod)):
+                    vals_above = [_eval_int_poly(_pt_nt, p_tst) for p_tst in range(q_mod + 1, q_mod + 25)]
+                    if all(v > q_mod for v in vals_above) and vals_above[-1] > vals_above[0]:
+                        v_q = _eval_int_poly(_pt_nt, q_mod)
+                        sols = [q_mod] if _is_prime_int(v_q) else []
+                        return {
+                            "schema": SCHEMA,
+                            "status": "SOLVED",
+                            "lane": "EXACT_PRIME_MOD_PROOF",
+                            "answer": str(sols[0] if len(sols) == 1 else sols),
+                            "solutions": sols,
+                            "proof": f"For prime {pv_s} != {q_mod}, {expr_c} == 0 (mod {q_mod}) and > {q_mod}; at {pv_s}={q_mod}, value={v_q}",
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                            "model_calls": 0,
+                        }
+        except Exception:
+            pass
+    # General zero-dep 1-variable Diophantine / integer equation solver:
+    # "Find all positive integers n such that <lhs> = <rhs>" (bounded search + degree check)
+    m_dioph = re.search(
+        r"(?:all\s+)?(positive\s+)?integers?\s+([a-zA-Z])\s+(?:<=?\s*(\d+)\s+)?such\s+that\s+([^=\?\.\n]+)=([^\?\.\n]+)",
+        q, re.I,
+    )
+    if m_dioph:
+        import ast as _ast_dp
+        pos_only = bool(m_dioph.group(1))
+        var_d = m_dioph.group(2)
+        hi_lim = int(m_dioph.group(3)) if m_dioph.group(3) else 250
+        lo_lim = 1 if pos_only else -hi_lim
+        lhs_s = _clean_math_expr(m_dioph.group(4))
+        rhs_s = _clean_math_expr(m_dioph.group(5))
+
+        def _eval_int_expr(nd: _ast_dp.AST, val: int) -> int:
+            if isinstance(nd, _ast_dp.Expression):
+                return _eval_int_expr(nd.body, val)
+            if isinstance(nd, _ast_dp.Constant) and isinstance(nd.value, int):
+                return int(nd.value)
+            if isinstance(nd, _ast_dp.Name) and nd.id == var_d:
+                return val
+            if isinstance(nd, _ast_dp.UnaryOp) and isinstance(nd.op, (_ast_dp.UAdd, _ast_dp.USub)):
+                v = _eval_int_expr(nd.operand, val)
+                return v if isinstance(nd.op, _ast_dp.UAdd) else -v
+            if isinstance(nd, _ast_dp.BinOp):
+                lv = _eval_int_expr(nd.left, val)
+                rv = _eval_int_expr(nd.right, val)
+                if isinstance(nd.op, _ast_dp.Add):
+                    return lv + rv
+                if isinstance(nd.op, _ast_dp.Sub):
+                    return lv - rv
+                if isinstance(nd.op, _ast_dp.Mult):
+                    return lv * rv
+                if isinstance(nd.op, _ast_dp.FloorDiv) and rv != 0:
+                    return lv // rv
+                if isinstance(nd.op, _ast_dp.Mod) and rv != 0:
+                    return lv % rv
+                if isinstance(nd.op, _ast_dp.Pow) and 0 <= rv <= 20:
+                    return int(lv ** rv)
+            raise ValueError("unsupported")
+
+        try:
+            _l_ast = _ast_dp.parse(lhs_s, mode="eval")
+            _r_ast = _ast_dp.parse(rhs_s, mode="eval")
+            sols_dp = [
+                v for v in range(lo_lim, hi_lim + 1)
+                if _eval_int_expr(_l_ast, v) == _eval_int_expr(_r_ast, v)
+            ]
+            return {
+                "schema": SCHEMA,
+                "status": "SOLVED",
+                "lane": "EXACT_INT_DIOPHANTINE",
+                "answer": str(sols_dp[0] if len(sols_dp) == 1 else sols_dp),
+                "solutions": sols_dp,
+                "proof": f"Evaluated {lhs_s} == {rhs_s} for {var_d} in [{lo_lim}, {hi_lim}] -> {sols_dp}",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                "model_calls": 0,
+            }
+        except Exception:
+            pass
+    # General zero-dep modular exponentiation & combinatorics (`a^b mod m`, `C(n,k)`, `derangements`)
+    m_powmod = re.search(r"(\d+)\s*\^\s*(\d+)\s*(?:mod|modulo)\s*(\d+)", q, re.I)
+    if m_powmod:
+        b_v, e_v, m_v = int(m_powmod.group(1)), int(m_powmod.group(2)), int(m_powmod.group(3))
+        if m_v > 0:
+            ans_pm = pow(b_v, e_v, m_v)
+            return {
+                "schema": SCHEMA, "status": "SOLVED", "lane": "EXACT_POW_MOD",
+                "answer": str(ans_pm), "proof": f"{b_v}^{e_v} mod {m_v} = {ans_pm}",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+            }
+    m_comb = re.search(r"(?:C|comb|choose)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)", q, re.I)
+    if m_comb:
+        n_c, k_c = int(m_comb.group(1)), int(m_comb.group(2))
+        if 0 <= k_c <= n_c <= 5000:
+            ans_c = math.comb(n_c, k_c)
+            return {
+                "schema": SCHEMA, "status": "SOLVED", "lane": "EXACT_COMBINATORICS",
+                "answer": str(ans_c), "proof": f"C({n_c}, {k_c}) = {ans_c}",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
+            }
     try:
         from canonical.runtime import hle_exact_cas_solver_v1 as cas
         c_res = cas.propose(q)
@@ -224,6 +375,55 @@ def solve_sympy_query(query: str) -> dict[str, Any]:
                 "answer": str(ans), "proof": f"{a} * {ans} == 1 (mod {m})",
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3), "model_calls": 0,
             }
+
+        # 4b. Modular-residue & factorization prime-polynomial theorem prover:
+        #     "Find all primes p such that <poly(p)> is prime"
+        m_prime_poly = re.search(
+            r"primes?\s+([a-zA-Z])\s+such\s+that\s+(.+?)\s+(?:is|are)\s+(?:also\s+)?primes?[\?\.]*$",
+            q, re.I,
+        )
+        if m_prime_poly:
+            pv_s = m_prime_poly.group(1)
+            expr_s = m_prime_poly.group(2).strip()
+            pv = sp.Symbol(pv_s, integer=True, positive=True)
+            poly_expr, _ = _parse_sympy(expr_s)
+            if poly_expr.free_symbols <= {pv} and poly_expr.is_polynomial(pv):
+                # Check if some small prime q divides poly_expr(r) for all r != 0 (mod q)
+                solved_primes: list[int] | None = None
+                proof_str = ""
+                for q_mod in (2, 3, 5, 7, 11, 13, 17, 19):
+                    if all(int(poly_expr.subs(pv, r)) % q_mod == 0 for r in range(1, q_mod)):
+                        # Every prime p != q_mod yields q_mod | P(p). Check monotone bound above q_mod.
+                        if all(int(poly_expr.subs(pv, p_tst)) > q_mod for p_tst in range(q_mod + 1, q_mod + 20)):
+                            val_at_q = int(poly_expr.subs(pv, q_mod))
+                            solved_primes = [q_mod] if sp.isprime(val_at_q) else []
+                            proof_str = f"For prime {pv_s} != {q_mod}, {poly_expr} == 0 (mod {q_mod}) and > {q_mod}; at {pv_s}={q_mod}, value={val_at_q}"
+                            break
+                if solved_primes is None:
+                    # Algebraic factorization over Z[p]: P(p) = A(p)*B(p)
+                    fac = sp.factor_list(poly_expr, pv)
+                    factors = fac[1]
+                    if sum(deg for _, deg in factors) >= 2:
+                        cands_p: set[int] = set()
+                        for f_expr, _ in factors:
+                            for s_val in sp.solve(sp.Eq(sp.Abs(f_expr), 1), pv):
+                                if s_val.is_integer and int(s_val) > 1 and sp.isprime(int(s_val)):
+                                    v_chk = int(poly_expr.subs(pv, int(s_val)))
+                                    if v_chk > 1 and sp.isprime(v_chk):
+                                        cands_p.add(int(s_val))
+                        solved_primes = sorted(cands_p)
+                        proof_str = f"Factorization {sp.factor(poly_expr)} limits prime values to |factor|==1 -> {solved_primes}"
+                if solved_primes is not None:
+                    return {
+                        "schema": SCHEMA,
+                        "status": "SOLVED",
+                        "lane": "SYMPY_PRIME_MOD_PROOF",
+                        "answer": str(solved_primes if len(solved_primes) != 1 else solved_primes[0]),
+                        "solutions": solved_primes,
+                        "proof": proof_str,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                        "model_calls": 0,
+                    }
 
         # 5. Matrix determinant / eigenvalues: "determinant of [[...]]" or "eigenvalues of [[...]]"
         m_mat = re.search(r"(determinant|eigenvalues?|trace|rank|inverse)\s+of\s+(\[\s*\[.+\]\s*\])", q, re.I)

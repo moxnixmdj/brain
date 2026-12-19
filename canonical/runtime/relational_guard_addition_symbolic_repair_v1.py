@@ -230,49 +230,59 @@ def generate_relational_addition_candidates(module_src: str, target_name: str) -
     statement additions by joining the module's relational AST tables."""
     facts = extract_relational_ast_tables(module_src)
     tree = ast.parse(module_src)
+    src_lines = module_src.splitlines(keepends=True)
     candidates: list[dict[str, Any]] = []
+
+    def _insert_lines_at(ins_idx: int, indent: str, new_lines: list[str]) -> str:
+        block = [f"{indent}{ln}\n" for ln in new_lines]
+        return "".join(src_lines[:ins_idx] + block + src_lines[ins_idx:])
 
     # 1. Function-level relational guard / contract / setdefault additions
     for idx, node in enumerate(tree.body):
-        if isinstance(node, ast.FunctionDef) and node.name == target_name and node.args.args:
+        if isinstance(node, ast.FunctionDef) and node.name == target_name and node.args.args and node.body:
             p0 = node.args.args[0].arg
+            first_stmt = node.body[0]
+            if (
+                len(node.body) > 1
+                and isinstance(first_stmt, ast.Expr)
+                and isinstance(first_stmt.value, ast.Constant)
+                and isinstance(first_stmt.value.value, str)
+            ):
+                first_stmt = node.body[1]
+            ins_idx = max(0, int(getattr(first_stmt, "lineno", 1)) - 1)
+            ref_ln = src_lines[ins_idx] if ins_idx < len(src_lines) else "    "
+            fn_indent = ref_ln[: len(ref_ln) - len(ref_ln.lstrip())] or "    "
 
             # Schema A: Sibling-recombined None / empty guard early returns
-            for const_repr in [repr(c) if c != "[]" else "[]" for c in facts.sibling_return_constants] + ["0", "''", "[]", "None"]:
+            consts_seen: list[str] = []
+            for cr in [repr(c) if c != "[]" else "[]" for c in facts.sibling_return_constants[:4]] + ["0", "''", "[]", "None"]:
+                if cr not in consts_seen:
+                    consts_seen.append(cr)
+            for const_repr in consts_seen[:6]:
                 for guard_cond, tag in (
                     (f"{p0} is None", "NONE_GUARD_ADD"),
                     (f"{p0} is None or not {p0}", "NONE_OR_EMPTY_GUARD_ADD"),
                     (f"isinstance({p0}, str) and not {p0}.strip()", "BLANK_STR_GUARD_ADD"),
                     (f"{p0} is None or (isinstance({p0}, str) and not {p0}.strip())", "NONE_OR_BLANK_STR_GUARD_ADD"),
                 ):
-                    mod_copy = copy.deepcopy(tree)
-                    fn_copy = mod_copy.body[idx]
-                    assert isinstance(fn_copy, ast.FunctionDef)
-                    guard_stmt = ast.parse(f"if {guard_cond}:\n    return {const_repr}\n").body[0]
-                    fn_copy.body.insert(0, guard_stmt)
-                    ast.fix_missing_locations(mod_copy)
                     candidates.append({
                         "family": f"RELATIONAL_ADD:{tag}:{const_repr}",
                         "is_addition": True,
-                        "source": ast.unparse(mod_copy),
+                        "source": _insert_lines_at(ins_idx, fn_indent, [f"if {guard_cond}:", f"    return {const_repr}"]),
                     })
 
             # Schema B: Sibling-recombined Exception Contract Raise on negative domain input
-            for exc_name in facts.sibling_exception_types:
-                for p_arg in node.args.args:
+            for exc_name in facts.sibling_exception_types[:3]:
+                for p_arg in node.args.args[:4]:
                     pname = p_arg.arg
-                    mod_copy = copy.deepcopy(tree)
-                    fn_copy = mod_copy.body[idx]
-                    assert isinstance(fn_copy, ast.FunctionDef)
-                    raise_stmt = ast.parse(
-                        f"if {pname} < 0:\n    raise {exc_name}('{pname} must be non-negative')\n"
-                    ).body[0]
-                    fn_copy.body.insert(0, raise_stmt)
-                    ast.fix_missing_locations(mod_copy)
                     candidates.append({
                         "family": f"RELATIONAL_ADD:RAISE_NEGATIVE_CONTRACT:{exc_name}:{pname}",
                         "is_addition": True,
-                        "source": ast.unparse(mod_copy),
+                        "source": _insert_lines_at(
+                            ins_idx,
+                            fn_indent,
+                            [f"if {pname} < 0:", f"    raise {exc_name}('{pname} must be non-negative')"],
+                        ),
                     })
 
             # Schema C: Missing dict bucket initialization (`d.setdefault(k, []).append(v)` or `if k not in d: d[k] = []`)
@@ -288,18 +298,17 @@ def generate_relational_addition_candidates(module_src: str, target_name: str) -
                         ):
                             d_expr = ast.unparse(inner.value.func.value.value)
                             k_expr = ast.unparse(inner.value.func.value.slice)
-                            mod_copy = copy.deepcopy(tree)
-                            fn_copy = mod_copy.body[idx]
-                            assert isinstance(fn_copy, ast.FunctionDef)
-                            for_copy = fn_copy.body[body_i]
-                            assert isinstance(for_copy, ast.For)
-                            init_guard = ast.parse(f"if {k_expr} not in {d_expr}:\n    {d_expr}[{k_expr}] = []\n").body[0]
-                            for_copy.body.insert(sub_i, init_guard)
-                            ast.fix_missing_locations(mod_copy)
+                            in_idx = max(0, int(getattr(inner, "lineno", 1)) - 1)
+                            in_ln = src_lines[in_idx] if in_idx < len(src_lines) else "        "
+                            in_indent = in_ln[: len(in_ln) - len(in_ln.lstrip())] or "        "
                             candidates.append({
                                 "family": "RELATIONAL_ADD:DICT_BUCKET_INIT_GUARD",
                                 "is_addition": True,
-                                "source": ast.unparse(mod_copy),
+                                "source": _insert_lines_at(
+                                    in_idx,
+                                    in_indent,
+                                    [f"if {k_expr} not in {d_expr}:", f"    {d_expr}[{k_expr}] = []"],
+                                ),
                             })
 
     # 2. Class-level Metamorphic Container Lifecycle Dual Sync (`remove_argument_vanishes`)

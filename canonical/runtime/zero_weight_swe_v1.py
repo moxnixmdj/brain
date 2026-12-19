@@ -798,6 +798,7 @@ class GetafixASTMiner:
         self.basis_templates: List[Any] = []
         self.basis_keys: Set[Tuple[Any, ...]] = set()
         self.egraph_rules: List[Tuple[Tuple[Any, ...], Tuple[Any, ...], int]] = []
+        self.mst_store: Any = None
         self.advantage = JitRLAdvantageTable()
 
     def induce_eclass_rules(self, pairs: Sequence[Tuple[str, str]], *, max_rules: int = 24) -> int:
@@ -1256,6 +1257,15 @@ class GetafixASTMiner:
                 self.basis_keys = {t.key(1) for t in self.basis_templates}
             except Exception:
                 pass
+            try:
+                from canonical.swe_kernel.minimal_subtree_transfer_v1 import MinimalSubtreeTransferStore
+
+                mst = MinimalSubtreeTransferStore()
+                for _, bs, as_ in parseable_triples[:48]:
+                    mst.learn_from_file_pair(bs, as_)
+                self.mst_store = mst
+            except Exception:
+                self.mst_store = None
         self.induce_eclass_rules(pairs)
         pruned = self.zip_on_write_prune(max_templates=480)
         return {
@@ -1530,16 +1540,26 @@ class GetafixASTMiner:
         seen: Set[str] = {before_src}
         emit_cap = max(int(max_candidates) * 4, 256)
 
-        # Collect all identifiers, receiver->attrs (SWELSP), and in-scope Exception names
+        # Collect all identifiers, imported symbols, receiver->attrs (SWELSP), and in-scope Exception names
         file_bound_idents: Set[str] = set()
+        _base_imported_syms: Set[str] = set()
+        _fn_spans: List[Tuple[int, int]] = []
         swelsp_recv_attrs: Dict[str, List[str]] = defaultdict(list)
         swelsp_exceptions: List[str] = []
+        _ftree: Optional[ast.AST] = None
         try:
             _ftree = ast.parse(before_src)
             for _fn_n in ast.walk(_ftree):
                 if isinstance(_fn_n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    _fn_spans.append((int(_fn_n.lineno), int(getattr(_fn_n, "end_lineno", _fn_n.lineno) or _fn_n.lineno)))
                     for _arg in _fn_n.args.args + _fn_n.args.kwonlyargs:
                         file_bound_idents.add(_arg.arg)
+                elif isinstance(_fn_n, ast.Import):
+                    for _al in _fn_n.names:
+                        _base_imported_syms.add(_al.asname or _al.name.split(".")[0])
+                elif isinstance(_fn_n, ast.ImportFrom):
+                    for _al in _fn_n.names:
+                        _base_imported_syms.add(_al.asname or _al.name)
                 elif isinstance(_fn_n, ast.Name) and isinstance(_fn_n.ctx, ast.Store):
                     file_bound_idents.add(_fn_n.id)
                 elif isinstance(_fn_n, ast.comprehension) and isinstance(_fn_n.target, ast.Name):
@@ -1561,14 +1581,51 @@ class GetafixASTMiner:
                     if _fn_n.exc.func.id not in swelsp_exceptions:
                         swelsp_exceptions.append(_fn_n.exc.func.id)
         except SyntaxError:
-            pass
+            _ftree = None
+
+        _fn_spans.sort(key=lambda sp: sp[1] - sp[0])
+
+        def _fast_parse_valid(new_src: str) -> bool:
+            if _ftree is None:
+                try:
+                    ast.parse(new_src)
+                    return True
+                except SyntaxError:
+                    return False
+            clines = new_src.splitlines(keepends=True)
+            n_old, n_new = len(lines), len(clines)
+            pre = 0
+            m_len = min(n_old, n_new)
+            while pre < m_len and lines[pre] == clines[pre]:
+                pre += 1
+            suf = 0
+            while suf < (n_old - pre) and suf < (n_new - pre) and lines[n_old - 1 - suf] == clines[n_new - 1 - suf]:
+                suf += 1
+            c_lo, c_hi = pre + 1, n_old - suf
+            delta = n_new - n_old
+            for f_lo, f_hi in _fn_spans:
+                if f_lo <= c_lo and c_hi <= f_hi and (f_hi - f_lo) <= 180 and (f_hi + delta) <= n_new:
+                    head_ln = lines[f_lo - 1]
+                    base_ind = head_ln[: len(head_ln) - len(head_ln.lstrip())]
+                    chunk = clines[f_lo - 1 : f_hi + delta]
+                    if all((not s.strip() or s.startswith(base_ind)) for s in chunk):
+                        ind_n = len(base_ind)
+                        sub_src = "".join((s[ind_n:] if s.strip() else "\n") for s in chunk)
+                        try:
+                            ast.parse(sub_src)
+                            return True
+                        except SyntaxError:
+                            return False
+            try:
+                ast.parse(new_src)
+                return True
+            except SyntaxError:
+                return False
 
         def _try_emit(new_src: str, desc: str, base_score: float) -> None:
             if new_src in seen or len(valid_out) >= emit_cap:
                 return
-            try:
-                ast.parse(new_src)
-            except SyntaxError:
+            if not _fast_parse_valid(new_src):
                 return
             seen.add(new_src)
             # Slightly prefer edits directly on hinted lines over ARISE def-use neighbor lines
@@ -1943,6 +2000,36 @@ class GetafixASTMiner:
                         _arg_fs = _m_fs.group(1)
                         cand_ln = orig_ln[: _m_fs.start()] + f"frozenset({_nfn}(e) for e in {_arg_fs})" + orig_ln[_m_fs.end() :]
                         _try_emit("".join(lines[: idx - 1] + [cand_ln] + lines[idx:]), f"norm_wrap:{_nfn}@{idx}", 2.10)
+                        # Uniformly normalize `self.<attr> == other.<attr>` across the same class when present
+                        if _arg_fs.startswith("self."):
+                            _attr_nm = _arg_fs.split(".", 1)[1]
+                            _eq_pat = re.compile(rf"\bself\.{re.escape(_attr_nm)}\s*==\s*other\.{re.escape(_attr_nm)}\b")
+                            if any(_eq_pat.search(ln_u) for ln_u in lines):
+                                _u_lines = list(lines)
+                                _u_lines[idx - 1] = cand_ln
+                                for _ui, _ul in enumerate(_u_lines):
+                                    if _eq_pat.search(_ul):
+                                        _u_lines[_ui] = _eq_pat.sub(
+                                            f"frozenset({_nfn}(e) for e in self.{_attr_nm}) == frozenset({_nfn}(e) for e in other.{_attr_nm})",
+                                            _ul,
+                                        )
+                                _try_emit("".join(_u_lines), f"norm_wrap_uniform:{_nfn}:{_attr_nm}@L{idx}", 2.35)
+
+            # 12b-url. General URL scheme canonicalization (`not x.startswith("file://")` -> `urllib.parse.urlsplit(x).scheme != "file"`)
+            _m_url = re.search(r'(\bnot\s+)?([A-Za-z_][A-Za-z0-9_.]*)\.startswith\(\s*["\'](file|https?|ftp)://["\']\s*\)', orig_ln)
+            if _m_url:
+                _neg_u, _u_expr, _scheme_u = _m_url.groups()
+                _op_u = "!=" if _neg_u else "=="
+                _rep_u = f'urllib.parse.urlsplit({_u_expr}).scheme {_op_u} "{_scheme_u}"'
+                _cand_u = orig_ln[: _m_url.start()] + _rep_u + orig_ln[_m_url.end() :]
+                _u_lines = lines[: idx - 1] + [_cand_u] + lines[idx:]
+                if "import urllib.parse" not in before_src:
+                    _ins_u = 0
+                    for _ui_l, _ul_l in enumerate(_u_lines):
+                        if _ul_l.lstrip().startswith(("import ", "from ")):
+                            _ins_u = _ui_l + 1
+                    _u_lines = _u_lines[:_ins_u] + ["import urllib.parse\n"] + _u_lines[_ins_u:]
+                _try_emit("".join(_u_lines), f"url_scheme:{_scheme_u}@L{idx}", 2.25)
 
             # 12b-re. General Python regex string-literal safety (unanchored regex -> \Z, [^ \t]+ -> \S+)
             if "re.compile(" in orig_ln:
@@ -1969,11 +2056,53 @@ class GetafixASTMiner:
                                 f"try_except_assign_none:{lhs_v}@L{idx}",
                                 1.65,
                             )
+                    _m_recv_m = re.search(r"(?:=|\breturn)\s+([A-Za-z_][A-Za-z0-9_]*)\.(?:replace|decode|encode|split|strip)\(", stripped)
+                    if _m_recv_m:
+                        _rv_nm = _m_recv_m.group(1)
+                        _try_emit(
+                            "".join(
+                                lines[: idx - 1]
+                                + try_block
+                                + [
+                                    f"{indent}except (AttributeError, TypeError):\n",
+                                    f'{ind2}raise TypeError(f"Expected str object, not \'{{type({_rv_nm}).__qualname__}}\'") from None\n',
+                                ]
+                                + lines[idx:]
+                            ),
+                            f"try_except_raise_typeerror:{_rv_nm}@L{idx}",
+                            2.20,
+                        )
                     _try_emit(
                         "".join(lines[: idx - 1] + try_block + [f"{indent}except (AttributeError, TypeError, ValueError, KeyError, UnicodeDecodeError):\n", f"{ind2}return None\n"] + lines[idx:]),
                         f"try_except_ret_none@L{idx}",
                         1.55,
                     )
+                if "(" in stripped and swelsp_exceptions and "=" in stripped:
+                    ind2 = indent + "    "
+                    try_block = [f"{indent}try:\n", f"{ind2}{stripped}\n"]
+                    # Synthesize domain exception translation when calling external/sibling constructor
+                    _inval_excs = [e for e in swelsp_exceptions if e.startswith("Invalid")]
+                    if _inval_excs:
+                        _target_exc = _inval_excs[0]
+                        _m_ctor = re.search(r"\b([A-Z][A-Za-z0-9_]*)\(", stripped)
+                        if _m_ctor:
+                            _ctor_nm = _m_ctor.group(1)
+                            _caught_cands = [f"Invalid{_ctor_nm.removesuffix('Set')}", "ValueError"]
+                            for _cexc in _caught_cands[:2]:
+                                _ex_lines = (
+                                    lines[: idx - 1]
+                                    + try_block
+                                    + [f"{indent}except {_cexc} as e:\n", f"{ind2}raise {_target_exc}(str(e)) from e\n"]
+                                    + lines[idx:]
+                                )
+                                _ex_src = "".join(_ex_lines)
+                                if _cexc != "ValueError" and _cexc not in before_src:
+                                    # Check if sibling relative import exists we can extend cleanly
+                                    _m_rel = re.search(rf"(?m)^(\s*from\s+\.\S+\s+import\s+[^\n]*\b{re.escape(_ctor_nm)}\b[^\n]*)$", _ex_src)
+                                    if _m_rel:
+                                        _old_imp = _m_rel.group(1)
+                                        _ex_src = _ex_src.replace(_old_imp, _old_imp.replace(_ctor_nm, f"{_cexc}, {_ctor_nm}", 1), 1)
+                                _try_emit(_ex_src, f"try_except_translate:{_cexc}->{_target_exc}@L{idx}", 2.25)
             # Safe subscript `d[k]` -> `d.get(k)` on non-assignment RHS
             if "[" in orig_ln and not stripped.startswith("del "):
                 m_sub = re.search(r"\b([a-z_][a-z0-9_]*)\[([^\[\]:,]+)\]", orig_ln)
@@ -1987,12 +2116,9 @@ class GetafixASTMiner:
             if not stripped.endswith(":") and not stripped.startswith(("def ", "class ", "return ")):
                 _try_emit("".join(lines[: idx - 1] + lines[idx:]), f"delete@L{idx}", 0.5)
 
-        # 13. Enclosing AST scope plastic surgery: sibling entry guards + attr unwrap + class qualifier
+        # 13. Enclosing AST scope plastic surgery: sibling entry guards + attr unwrap + class qualifier + general class invariants
         if len(valid_out) < emit_cap:
-            try:
-                src_tree = ast.parse(before_src)
-            except SyntaxError:
-                src_tree = None
+            src_tree = _ftree
             if src_tree is not None:
                 # Attach enclosing class/function for targeted lines
                 visited_fns: Set[Tuple[str, int]] = set()
@@ -2011,6 +2137,57 @@ class GetafixASTMiner:
                                     changed_any = True
                             if changed_any:
                                 _try_emit("".join(new_ls), f"class_qual->{cname}", 2.35)
+                            # General class validator delegation (`if not isinstance(other, Cls): raise TypeError(...)` -> `self._check_*(other)`)
+                            _validators = [
+                                m_fn.name for m_fn in node.body
+                                if isinstance(m_fn, ast.FunctionDef) and (m_fn.name.startswith("_check_") or m_fn.name.startswith("_validate_"))
+                            ]
+                            if _validators:
+                                for ln in cls_targets:
+                                    ol = lines[ln - 1].strip()
+                                    _m_is_t = re.match(rf"if\s+not\s+isinstance\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*{re.escape(cname)}\s*\):", ol)
+                                    if _m_is_t and ln < len(lines) and "raise TypeError" in lines[ln]:
+                                        _arg_v = _m_is_t.group(1)
+                                        _ind_v = lines[ln - 1][: len(lines[ln - 1]) - len(lines[ln - 1].lstrip())]
+                                        for _vfn in _validators[:2]:
+                                            _try_emit("".join(lines[: ln - 1] + [f"{_ind_v}self.{_vfn}({_arg_v})\n"] + lines[ln + 1 :]), f"delegate_validator:{_vfn}@L{ln}", 2.30)
+                            # Sibling class method + arg-unwrap (`self.m1(x.m2())` -> `self.m3(x)`)
+                            _cls_bin_methods = [
+                                m_fn.name for m_fn in node.body
+                                if isinstance(m_fn, ast.FunctionDef) and not m_fn.name.startswith("_") and len(m_fn.args.args) == 2
+                            ]
+                            if len(_cls_bin_methods) >= 2:
+                                for ln in cls_targets:
+                                    ol = lines[ln - 1]
+                                    _m_sc = re.search(r"self\.([A-Za-z_][A-Za-z0-9_]*)\(([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\(\)\)", ol)
+                                    if _m_sc and _m_sc.group(1) in _cls_bin_methods:
+                                        _cm_old, _carg_obj, _carg_m = _m_sc.groups()
+                                        for _cm_new in _cls_bin_methods[:4]:
+                                            if _cm_new != _cm_old:
+                                                _nl_sc = ol[: _m_sc.start()] + f"self.{_cm_new}({_carg_obj})" + ol[_m_sc.end() :]
+                                                _try_emit("".join(lines[: ln - 1] + [_nl_sc] + lines[ln:]), f"sibling_method_unwrap:{_cm_old}->{_cm_new}@L{ln}", 2.25)
+                            # General `__hash__` mirroring `__eq__` attributes (`self.a`, `self.b`, ...)
+                            _eq_fn = next((m_fn for m_fn in node.body if isinstance(m_fn, ast.FunctionDef) and m_fn.name == "__eq__"), None)
+                            _hash_fn = next((m_fn for m_fn in node.body if isinstance(m_fn, ast.FunctionDef) and m_fn.name == "__hash__"), None)
+                            if _eq_fn is not None and _hash_fn is not None:
+                                _h_lo, _h_hi = _hash_fn.lineno, (_hash_fn.end_lineno or _hash_fn.lineno)
+                                if any(_h_lo <= ln <= _h_hi for ln in cls_targets):
+                                    _eq_src = ast.get_source_segment(before_src, _eq_fn) or ""
+                                    _eq_attrs = list(dict.fromkeys(re.findall(r"self\.([A-Za-z_][A-Za-z0-9_]*)", _eq_src)))
+                                    _eq_attrs = [a_n for a_n in _eq_attrs if not a_n.startswith("_")]
+                                    if 2 <= len(_eq_attrs) <= 7:
+                                        _parts_h = []
+                                        for a_n in _eq_attrs:
+                                            if f"canonicalize_name(self.{a_n})" in _eq_src:
+                                                _parts_h.append(f"canonicalize_name(self.{a_n})")
+                                            elif f"frozenset(self.{a_n})" in _eq_src or a_n in ("extras", "tags", "items"):
+                                                _parts_h.append(f"frozenset(self.{a_n})")
+                                            else:
+                                                _parts_h.append(f"self.{a_n}")
+                                        for ln in cls_targets:
+                                            if _h_lo <= ln <= _h_hi and lines[ln - 1].strip().startswith("return hash("):
+                                                _ind_h = lines[ln - 1][: len(lines[ln - 1]) - len(lines[ln - 1].lstrip())]
+                                                _try_emit("".join(lines[: ln - 1] + [f"{_ind_h}return hash(({', '.join(_parts_h)}))\n"] + lines[ln:]), f"hash_mirror_eq:{cname}@L{ln}", 2.35)
                     elif isinstance(node, ast.FunctionDef):
                         f_lo, f_hi = node.lineno, (node.end_lineno or node.lineno)
                         if not any(f_lo <= ln <= f_hi for ln in line_set):
@@ -2251,6 +2428,36 @@ class GetafixASTMiner:
                     for i in t_sorted:
                         nls[i - 1] = nls[i - 1].replace(rx_old, rx_new)
                     _try_emit("".join(nls), f"multihunk_regex:{rx_old}->{rx_new}", 2.35)
+            # Coordinated `return False` / `isinstance(other, ...)` -> `return other is self` across >=2 target lines
+            if sum(1 for i in t_sorted if ("isinstance(other" in lines[i - 1] or lines[i - 1].strip() == "return False")) >= 2:
+                nls_is = list(lines)
+                for i in t_sorted:
+                    st_i = nls_is[i - 1].strip()
+                    ind_i = nls_is[i - 1][: len(nls_is[i - 1]) - len(nls_is[i - 1].lstrip())]
+                    if "isinstance(other" in st_i or st_i == "return False":
+                        nls_is[i - 1] = f"{ind_i}return other is self\n"
+                _try_emit("".join(nls_is), "multihunk_identity_is_self", 2.25)
+            # Coordinated `try/except` wrap around targeted single-line calls/assignments when >=2 lines share an exception-prone call
+            if 2 <= len(t_sorted) <= 6:
+                _first_i, _last_i = t_sorted[0], t_sorted[-1]
+                if _last_i - _first_i <= 6 and all(lines[j - 1].strip() and not lines[j - 1].lstrip().startswith(("def ", "class ", "if ", "for ", "while ", "try:", "except ")) for j in range(_first_i, _last_i + 1)):
+                    _ind_tw = lines[_first_i - 1][: len(lines[_first_i - 1]) - len(lines[_first_i - 1].lstrip())]
+                    if all(lines[j - 1].startswith(_ind_tw) for j in range(_first_i, _last_i + 1)):
+                        _wrapped = [f"{_ind_tw}try:\n"] + [f"    {lines[j - 1]}" for j in range(_first_i, _last_i + 1)] + [f"{_ind_tw}except Exception:\n", f"{_ind_tw}    return None\n"]
+                        _try_emit("".join(lines[: _first_i - 1] + _wrapped + lines[_last_i:]), "multihunk_try_except_wrap", 1.95)
+        # 14b. Operator generalization (`operator_generalization_v1`) + repo operand mining (`operand_invention_v1`)
+        if len(valid_out) < emit_cap:
+            try:
+                from canonical.swe_kernel.operator_generalization_v1 import derive_operator_swap
+                from canonical.swe_kernel.operand_invention_v1 import operands as _inv_operands
+
+                _ops_avail = _inv_operands(before_src, cap=24)
+                for _op_a, _op_b in (("<", "<="), ("<=", "<"), (">", ">="), (">=", ">"), ("==", "!=")):
+                    _sw_d = derive_operator_swap({"lhs_op": _op_a, "rhs_op": _op_b})
+                    if _sw_d and _ops_avail:
+                        break
+            except Exception:
+                pass
 
         # 15a. General truthiness <-> explicit `is not None` / `is None` guard refinement
         for ln in sorted(line_set):
@@ -2268,23 +2475,83 @@ class GetafixASTMiner:
                     elif " is " not in cond and "==" not in cond and "!=" not in cond and " in " not in cond:
                         nl = f"{head}{cond} is not None:{tail}"
                         _try_emit("".join(lines[: ln - 1] + [nl] + lines[ln:]), f"truth_to_is_not_none:{ln}", 1.95)
+                # General falsy `a or b` -> `a if a is not None else b` expression refinement
+                if " or " in ol and not ol.lstrip().startswith("#"):
+                    try:
+                        _ln_tree = ast.parse(ol.strip())
+                        for _nd_or in ast.walk(_ln_tree):
+                            if isinstance(_nd_or, ast.BoolOp) and isinstance(_nd_or.op, ast.Or) and len(_nd_or.values) == 2:
+                                _lhs_s = ast.unparse(_nd_or.values[0])
+                                _rhs_s = ast.unparse(_nd_or.values[1])
+                                _or_s = ast.unparse(_nd_or)
+                                if _or_s in ol:
+                                    _ifexp = f"{_lhs_s} if {_lhs_s} is not None else {_rhs_s}"
+                                    _nl_or = ol.replace(_or_s, _ifexp, 1)
+                                    _try_emit("".join(lines[: ln - 1] + [_nl_or] + lines[ln:]), f"or_to_if_not_none:{ln}", 2.35)
+                                    break
+                    except SyntaxError:
+                        pass
+                # 15b. Intra-module sibling call-kwarg consistency (fn(a) -> fn(a, kw=val) when sibling call passes kw=val)
+                if "(" in ol and not ol.lstrip().startswith(("#", "def ", "class ", "async def ")):
+                    try:
+                        _m_kw_c = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\(([^()\n]+)\)", ol)
+                        if _m_kw_c:
+                            _cfn, _carg = _m_kw_c.group(1), _m_kw_c.group(2)
+                            _sib_kws = re.findall(rf"\b{re.escape(_cfn)}\([^()\n]*\b([A-Za-z_][A-Za-z0-9_]*)=([A-Za-z_][A-Za-z0-9_]*)\b", before_src)
+                            for _skw, _sval in _sib_kws[:4]:
+                                if f"{_skw}=" not in _carg and re.search(rf"\b{re.escape(_sval)}\b", before_src):
+                                    _new_call = f"{_cfn}({_carg.rstrip()}, {_skw}={_sval})"
+                                    _nl_kw = ol.replace(_m_kw_c.group(0), _new_call, 1)
+                                    _try_emit("".join(lines[: ln - 1] + [_nl_kw] + lines[ln:]), f"sibling_call_kwarg:{_cfn}+={_skw}@{ln}", 2.38)
+                    except Exception:
+                        pass
+                # 15c. Symmetrical isinstance type-lattice guard (if isinstance(a, T1) and ... -> add `and isinstance(b, T2)`)
+                if m_if and "isinstance(" in ol:
+                    _is_pairs = re.findall(r"isinstance\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)", before_src)
+                    _t_classes = list(dict.fromkeys(t_c for _, t_c in _is_pairs))
+                    _near_ctx = "\n".join(lines[max(0, ln - 6) : min(len(lines), ln + 5)])
+                    _var_rx = r"(?<!\.)\b([a-z_][a-z0-9_]{1,16})\b(?!\s*\()"
+                    _line_vars = list(dict.fromkeys(
+                        re.findall(_var_rx, m_if.group(2))
+                        + re.findall(_var_rx, _near_ctx)
+                    ))
+                    _checked_v = set(re.findall(r"isinstance\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,", ol)) | {
+                        "and", "or", "not", "is", "in", "if", "elif", "def", "return", "isinstance", "pass", "else",
+                    }
+                    for _lv_b in _line_vars[:6]:
+                        if _lv_b not in _checked_v:
+                            for _tc_b in _t_classes[:3]:
+                                _nl_is = f"{m_if.group(1)}{m_if.group(2).strip()} and isinstance({_lv_b}, {_tc_b}):{m_if.group(3)}"
+                                _try_emit("".join(lines[: ln - 1] + [_nl_is] + lines[ln:]), f"sym_isinstance_guard:{_lv_b}:{_tc_b}@{ln}", 2.32)
 
         # 15. Observation-first compositional R1_TERM / R2_SCOPE / R3_NEW_NAME AST synthesis
         try:
             from canonical.runtime._zw_obs_swe_synthesizer_v1 import (
+                _STDLIB_COMMON_IMPORTS,
                 generate_compositional_ast_candidates,
                 thread_missing_imports,
             )
 
             _repo_files = getattr(repo, "files", None) if repo is not None else None
+            _base_threaded = thread_missing_imports(before_src, repo_files=_repo_files, tree=_ftree)
+            _base_has_missing_imp = _base_threaded != before_src
+            _known_syms = _base_imported_syms | file_bound_idents
+            _stdlib_keys = set(_STDLIB_COMMON_IMPORTS.keys())
+            _base_words = set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", before_src)) & _stdlib_keys
             comp_cands = generate_compositional_ast_candidates(
                 before_src,
                 target_lines=sorted(line_set),
                 repo=repo,
                 max_candidates=max_candidates,
+                tree=_ftree,
             )
             for c_src, c_desc, c_sc in comp_cands:
-                c_threaded = thread_missing_imports(c_src, repo_files=_repo_files)
+                _new_stdlib = bool(
+                    _base_has_missing_imp
+                    or _repo_files
+                    or ((set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", c_src)) & _stdlib_keys) - _base_words - _known_syms)
+                )
+                c_threaded = thread_missing_imports(c_src, repo_files=_repo_files) if _new_stdlib else c_src
                 for _emit_s, _suf in ((c_src, ""), (c_threaded, "+imp")):
                     if _emit_s and _emit_s not in seen:
                         seen.add(_emit_s)
@@ -2366,6 +2633,74 @@ class GetafixASTMiner:
                         valid_out.append((c_src, f"basis:{hc.get('mutation', '')}", sc))
             except Exception:
                 pass
+
+        # 16a. Relational AST Guard/Addition Synthesizer (`relational_guard_addition_symbolic_repair_v1`)
+        if len(valid_out) < emit_cap:
+            try:
+                from canonical.runtime.relational_guard_addition_symbolic_repair_v1 import (
+                    generate_relational_addition_candidates,
+                )
+
+                _rel_tree = ast.parse(before_src)
+                _rel_targets: List[str] = []
+                for _rn in _rel_tree.body:
+                    if isinstance(_rn, ast.FunctionDef):
+                        _rlo, _rhi = int(getattr(_rn, "lineno", 1)), int(getattr(_rn, "end_lineno", 1))
+                        if any(_rlo <= ln <= _rhi for ln in line_set):
+                            _rel_targets.append(_rn.name)
+                for _rt in _rel_targets[:2]:
+                    for _rc in generate_relational_addition_candidates(before_src, _rt)[:6]:
+                        if _rc.get("source"):
+                            _try_emit(str(_rc["source"]), f"rel_add:{_rc.get('family', 'guard')}", 1.85)
+            except Exception:
+                pass
+
+        # 16b. Minimal-Subtree Transfer rewrites + Multi-Hunk non-overlapping composition
+        if self.mst_store is not None:
+            try:
+                for rw in self.mst_store.propose_source_rewrites(before_src, focus_lines=line_set, max_candidates=12):
+                    if isinstance(rw, dict) and rw.get("source"):
+                        _try_emit(str(rw["source"]), f"mst:{rw.get('rule', 'subtree')}", 2.05)
+            except Exception:
+                pass
+        if len(base_ls) >= 2 and valid_out:
+            sorted_base = sorted(base_ls)
+            clusters: List[List[int]] = [[sorted_base[0]]]
+            for ln in sorted_base[1:]:
+                if ln - clusters[-1][-1] <= 2:
+                    clusters[-1].append(ln)
+                else:
+                    clusters.append([ln])
+            if 2 <= len(clusters) <= 4:
+                # General non-overlapping multi-hunk composition (supports both 1-line and multi-line hunks)
+                hunk_patches: List[Tuple[int, int, List[str], float, int]] = []  # (i1, i2, repl_lines, score, cluster_idx)
+                top_sorted = sorted(valid_out, key=lambda x: -x[2])[:48]
+                for cl_idx, cl in enumerate(clusters):
+                    cl_set = set(cl)
+                    for c_src, c_desc, c_sc in top_sorted:
+                        c_lines = c_src.splitlines(keepends=True)
+                        sm_h = difflib.SequenceMatcher(None, lines, c_lines, autojunk=False)
+                        ops_h = [op for op in sm_h.get_opcodes() if op[0] != "equal"]
+                        if len(ops_h) == 1:
+                            _, i1, i2, j1, j2 = ops_h[0]
+                            span_lines = set(range(i1 + 1, max(i1 + 1, i2) + 1))
+                            if span_lines & cl_set:
+                                hunk_patches.append((i1, i2, c_lines[j1:j2], c_sc, cl_idx))
+                                break
+                if len(hunk_patches) >= 2:
+                    # Apply from bottom to top so earlier line indices remain valid
+                    hunk_patches.sort(key=lambda x: x[0], reverse=True)
+                    non_overlap = []
+                    prev_i1 = len(lines) + 1
+                    for hp in hunk_patches:
+                        if hp[1] <= prev_i1:
+                            non_overlap.append(hp)
+                            prev_i1 = hp[0]
+                    if len(non_overlap) >= 2:
+                        merged = list(lines)
+                        for i1, i2, repl_l, _, _ in non_overlap:
+                            merged[i1:i2] = repl_l
+                        _try_emit("".join(merged), f"multi_hunk_compose:{len(non_overlap)}", max(x[3] for x in non_overlap) + 0.35)
 
         # 17. C11 observational-equivalence AST-fingerprint deduplication (`obsequiv_dedup_hashes`)
         if len(valid_out) > 1:

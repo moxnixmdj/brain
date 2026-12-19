@@ -1153,6 +1153,500 @@ def _collect_subterms_single_pass(
     return _walk(root)
 
 
+def _joint_mdl_grammar_postpass(
+    current: List[Term],
+    macro_map: Dict[str, Term],
+    spine_prefix: str,
+    macro_prefix: str,
+    orig_terms: Sequence[Term],
+) -> Tuple[List[Term], Dict[str, Term]]:
+    """Strict two-part MDL joint grammar post-pass over (corpus + macro_map).
+
+    Combines batched exact frequent-subtree folding, constant-argument specialization,
+    joint parent-child digram folding, post-digram cross-tree anti-unification, and
+    negative-MDL macro pruning. Every step is gated on strict two-part MDL decrease
+    and 100% lossless `expand_term` round-trip equality.
+    """
+    cur = list(current)
+    mm = dict(macro_map)
+
+    def _mdl_cost(c_list: List[Term], m_map: Dict[str, Term]) -> int:
+        return sum(term_size(t) for t in c_list) + sum(
+            term_size(p)
+            for k, p in m_map.items()
+            if k.startswith(spine_prefix) or k.startswith(macro_prefix)
+        )
+
+    v_idx = (
+        max(
+            [
+                int(k[len(spine_prefix) :])
+                for k in mm
+                if k.startswith(spine_prefix) and k[len(spine_prefix) :].isdigit()
+            ]
+            + [-1]
+        )
+        + 1
+    )
+
+    def _canon_var_pat(t: Term) -> Tuple[Term, Tuple[str, ...]]:
+        vmap: Dict[str, str] = {}
+        ordered: List[str] = []
+
+        def _c(x: Any) -> Any:
+            if type(x) is str and x.startswith("$"):
+                if x not in vmap:
+                    vmap[x] = f"${len(ordered)}"
+                    ordered.append(x)
+                return vmap[x]
+            if type(x) is not tuple or not x:
+                return x
+            return (x[0], *(_c(ch) for ch in x[1:]))
+
+        return _c(t), tuple(ordered)
+
+    def _batch_exact_cspec_digram(
+        cur_in: List[Term], mm_in: Dict[str, Term], v0: int, rounds: int
+    ) -> Tuple[List[Term], Dict[str, Term], int]:
+        c_cur, c_mm, vi = cur_in, mm_in, v0
+        for _ in range(rounds):
+            exact: Counter[Term] = Counter()
+            alpha_sub: Counter[Term] = Counter()
+            const_spec: Counter[Tuple[Any, int, int, Any]] = Counter()
+            digrams: Counter[Tuple[Any, int, int, Any, int]] = Counter()
+            sz_cache: Dict[Term, int] = {}
+
+            def _walk(t: Term, in_mm: bool = False) -> None:
+                if type(t) is not tuple or not t:
+                    return
+                sz = term_size(t)
+                sz_cache[t] = sz
+                if sz >= 2 and "$" not in repr(t):
+                    exact[t] += 1
+                elif in_mm and sz >= 3:
+                    cp, ov = _canon_var_pat(t)
+                    if ov and (sz - len(ov)) >= 2:
+                        alpha_sub[cp] += 1
+                pa = len(t) - 1
+                ph = t[0]
+                for ci in range(1, len(t)):
+                    ch = t[ci]
+                    if type(ch) is not tuple:
+                        if pa >= 1 and not (type(ch) is str and ch.startswith("$")):
+                            const_spec[(ph, pa, ci, ch)] += 1
+                    elif len(ch) == 1:
+                        const_spec[(ph, pa, ci, ch)] += 1
+                    else:
+                        ca = len(ch) - 1
+                        if pa <= 24 and ca <= 24:
+                            digrams[(ph, pa, ci, ch[0], ca)] += 1
+                        _walk(ch, in_mm)
+
+            for r in c_cur:
+                _walk(r, False)
+            for p_m in c_mm.values():
+                _walk(p_m, True)
+
+            cands: List[Tuple[int, str, Any, Any]] = []
+            for sub, fr in exact.items():
+                s = sz_cache[sub]
+                g = (s - 1) * fr - s
+                if g > 0:
+                    cands.append((g, "exact", sub, sub[0]))
+            for cp, fr in alpha_sub.items():
+                s = term_size(cp)
+                ar = len({x for x in repr(cp).split("'") if x.startswith("$")})
+                g = fr * (s - ar - 1) - s
+                if g > 0:
+                    cands.append((g, "alpha", cp, cp[0]))
+            for k_cs, fr in const_spec.items():
+                ph, pa, ci, cv = k_cs
+                g = fr - (1 + pa + (1 if type(cv) is tuple else 0))
+                if g > 0:
+                    cands.append((g, "cspec", k_cs, ph))
+            for k_dg, fr in digrams.items():
+                ph, pa, ci, ch, ca = k_dg
+                g = fr - (pa + ca + 1)
+                if g > 0:
+                    cands.append((g, "digram", k_dg, ph))
+            if not cands:
+                break
+            cands.sort(key=lambda x: x[0], reverse=True)
+            used_heads: set[Any] = set()
+            batch: List[Tuple[str, Any]] = []
+            for _, kd, ky, hd in cands:
+                if hd in used_heads:
+                    continue
+                if kd == "digram" and ky[3] in used_heads:
+                    continue
+                used_heads.add(hd)
+                if kd == "digram":
+                    used_heads.add(ky[3])
+                batch.append((kd, ky))
+                if len(batch) >= 16:
+                    break
+            applied = 0
+            for best_kind, best_key in batch:
+                mn = f"{spine_prefix}{vi}"
+                vi += 1
+                if best_kind == "exact":
+                    pat = best_key
+
+                    def _rw_e(t: Term) -> Term:
+                        if t == pat:
+                            return (mn,)
+                        if type(t) is not tuple or len(t) <= 1:
+                            return t
+                        return (t[0], *(_rw_e(c) if type(c) is tuple else c for c in t[1:]))
+
+                    nxt = [_rw_e(r) for r in c_cur]
+                    mm_try = {kk: _rw_e(vv) for kk, vv in c_mm.items()}
+                elif best_kind == "alpha":
+                    pat = best_key
+                    ar = len({x for x in repr(pat).split("'") if x.startswith("$")})
+
+                    def _rw_a(t: Term) -> Term:
+                        if type(t) is not tuple or len(t) <= 1:
+                            return t
+                        nt = (t[0], *(_rw_a(c) if type(c) is tuple else c for c in t[1:]))
+                        cp, ov = _canon_var_pat(nt)
+                        if cp == pat and len(ov) == ar:
+                            return (mn, *ov)
+                        return nt
+
+                    nxt = list(c_cur)
+                    mm_try = {kk: _rw_a(vv) for kk, vv in c_mm.items()}
+                elif best_kind == "cspec":
+                    ph, pa, ci, cv = best_key
+                    hi = 0
+                    pargs: List[Any] = []
+                    for i in range(1, pa + 1):
+                        if i == ci:
+                            pargs.append(cv)
+                        else:
+                            pargs.append(f"${hi}")
+                            hi += 1
+                    pat = (ph, *pargs)
+
+                    def _rw_c(t: Term) -> Term:
+                        if type(t) is not tuple or len(t) <= 1:
+                            return t
+                        nt = (t[0], *(_rw_c(c) if type(c) is tuple else c for c in t[1:]))
+                        if nt[0] == ph and len(nt) - 1 == pa and nt[ci] == cv:
+                            return (mn, *(nt[i] for i in range(1, pa + 1) if i != ci))
+                        return nt
+
+                    nxt = [_rw_c(r) for r in c_cur]
+                    mm_try = {kk: _rw_c(vv) for kk, vv in c_mm.items()}
+                else:
+                    ph, pa, ci, ch, ca = best_key
+                    hi = 0
+                    pargs = []
+                    for i in range(1, pa + 1):
+                        if i == ci:
+                            pargs.append((ch, *(f"${hi + j}" for j in range(ca))))
+                            hi += ca
+                        else:
+                            pargs.append(f"${hi}")
+                            hi += 1
+                    pat = (ph, *pargs)
+
+                    def _rw_d(t: Term) -> Term:
+                        if type(t) is not tuple or len(t) <= 1:
+                            return t
+                        nt = (t[0], *(_rw_d(c) if type(c) is tuple else c for c in t[1:]))
+                        if nt[0] == ph and len(nt) - 1 == pa:
+                            c = nt[ci]
+                            if type(c) is tuple and c and c[0] == ch and len(c) - 1 == ca:
+                                fl: List[Any] = []
+                                for i in range(1, pa + 1):
+                                    if i == ci:
+                                        fl.extend(c[1:])
+                                    else:
+                                        fl.append(nt[i])
+                                return (mn, *fl)
+                        return nt
+
+                    nxt = [_rw_d(r) for r in c_cur]
+                    mm_try = {kk: _rw_d(vv) for kk, vv in c_mm.items()}
+                mm_try[mn] = pat
+                if _mdl_cost(nxt, mm_try) < _mdl_cost(c_cur, c_mm):
+                    c_cur, c_mm = nxt, mm_try
+                    applied += 1
+            if applied == 0:
+                break
+        return c_cur, c_mm, vi
+
+    def _fold_cons_cascade(
+        c_list: List[Term], m_map: Dict[str, Term], v0: int
+    ) -> Tuple[List[Term], Dict[str, Term], int]:
+        def _chain(t: Term) -> Tuple[List[Term], Any]:
+            el: List[Term] = []
+            c: Any = t
+            while type(c) is tuple and len(c) == 3 and c[0] == "Cons":
+                el.append(c[1])
+                c = c[2]
+            return el, c
+
+        len_nil: Counter[int] = Counter()
+
+        def _scan(t: Term) -> None:
+            if type(t) is not tuple or not t:
+                return
+            if t[0] == "Cons" and len(t) == 3:
+                el, tail = _chain(t)
+                if tail == ("Nil",) and 2 <= len(el) <= 20:
+                    len_nil[len(el)] += 1
+                    for e in el:
+                        if type(e) is tuple:
+                            _scan(e)
+                    return
+            for c in t[1:]:
+                if type(c) is tuple:
+                    _scan(c)
+
+        for r in c_list:
+            _scan(r)
+        for v in m_map.values():
+            _scan(v)
+        if not len_nil:
+            return c_list, m_map, v0
+        mm_n = dict(m_map)
+        lmap: Dict[int, str] = {}
+        prev_mn: Optional[str] = None
+        vi_n = v0
+        max_l = max(len_nil)
+        for l_len in range(2, min(max_l, 20) + 1):
+            if sum(v for k, v in len_nil.items() if k >= l_len) >= 2:
+                mn = f"{spine_prefix}{vi_n}"
+                vi_n += 1
+                if prev_mn is None:
+                    mm_n[mn] = ("Cons", "$0", ("Cons", "$1", ("Nil",)))
+                else:
+                    mm_n[mn] = ("Cons", "$0", (prev_mn, *(f"${i}" for i in range(1, l_len))))
+                lmap[l_len] = mn
+                prev_mn = mn
+        if not lmap:
+            return c_list, m_map, v0
+
+        def _rw_c(t: Term) -> Term:
+            if type(t) is not tuple or not t:
+                return t
+            if t[0] == "Cons" and len(t) == 3:
+                el, tail = _chain(t)
+                if tail == ("Nil",) and len(el) in lmap:
+                    return (lmap[len(el)], *(_rw_c(e) if type(e) is tuple else e for e in el))
+            return (t[0], *(_rw_c(c) if type(c) is tuple else c for c in t[1:]))
+
+        nxt_c = [_rw_c(r) for r in c_list]
+        mm_try = {k: (v if k not in m_map else _rw_c(v)) for k, v in mm_n.items()}
+        if _mdl_cost(nxt_c, mm_try) < _mdl_cost(c_list, m_map):
+            c_list, m_map, v0 = nxt_c, mm_try, vi_n
+
+        # Open-tail Cons(a, Cons(b, tail)) pair-step folding across remaining chains
+        open_cnt = 0
+        def _count_open(t: Term) -> None:
+            nonlocal open_cnt
+            if type(t) is not tuple or not t:
+                return
+            if t[0] == "Cons" and len(t) == 3 and type(t[2]) is tuple and len(t[2]) == 3 and t[2][0] == "Cons":
+                open_cnt += 1
+                _count_open(t[1])
+                _count_open(t[2][1])
+                _count_open(t[2][2])
+                return
+            for c in t[1:]:
+                if type(c) is tuple:
+                    _count_open(c)
+        for r in c_list:
+            _count_open(r)
+        for v in m_map.values():
+            _count_open(v)
+        if open_cnt >= 4:
+            mn_op = f"{spine_prefix}{v0}"
+            mm_op = dict(m_map)
+            mm_op[mn_op] = ("Cons", "$0", ("Cons", "$1", "$2"))
+            def _rw_op(t: Term) -> Term:
+                if type(t) is not tuple or not t:
+                    return t
+                if t[0] == "Cons" and len(t) == 3 and type(t[2]) is tuple and len(t[2]) == 3 and t[2][0] == "Cons":
+                    return (mn_op, _rw_op(t[1]), _rw_op(t[2][1]), _rw_op(t[2][2]))
+                return (t[0], *(_rw_op(c) if type(c) is tuple else c for c in t[1:]))
+            nxt_op = [_rw_op(r) for r in c_list]
+            mm_op_try = {k: (v if k not in m_map else _rw_op(v)) for k, v in mm_op.items()}
+            if _mdl_cost(nxt_op, mm_op_try) < _mdl_cost(c_list, m_map):
+                return nxt_op, mm_op_try, v0 + 1
+        return c_list, m_map, v0
+
+    cur, mm, v_idx = _fold_cons_cascade(cur, mm, v_idx)
+    cur, mm, v_idx = _batch_exact_cspec_digram(cur, mm, v_idx, 36)
+
+    # Cross-tree post-digram anti-unification (frequency-sorted top reps)
+    for _ in range(18):
+        buckets: Dict[Tuple[Any, int], List[Term]] = {}
+        for r in cur:
+            per_tree: Counter[Tuple[Any, int]] = Counter()
+
+            def _col_au(t: Term) -> None:
+                if type(t) is not tuple or len(t) <= 1:
+                    return
+                if term_size(t) >= 3:
+                    sk = (t[0], len(t))
+                    if per_tree[sk] < 8:
+                        b = buckets.setdefault(sk, [])
+                        if len(b) < 96:
+                            b.append(t)
+                            per_tree[sk] += 1
+                for c in t[1:]:
+                    if type(c) is tuple:
+                        _col_au(c)
+
+            _col_au(r)
+        au_cands: List[Tuple[int, Term, int]] = []
+        for _, b in sorted(buckets.items(), key=lambda kv: len(kv[1]), reverse=True)[:48]:
+            if len(b) < 2:
+                continue
+            cnt_b = Counter(b)
+            reps = [u for u, _ in cnt_b.most_common(12)]
+            best_b: Optional[Tuple[int, Term, int]] = None
+            seen_p: set[Term] = set()
+            for i in range(len(reps)):
+                for j in range(i + 1, len(reps)):
+                    pat, subst = anti_unify(reps[i], reps[j])
+                    if type(pat) is not tuple or pat in seen_p:
+                        continue
+                    seen_p.add(pat)
+                    ar = len(subst)
+                    psz = term_size(pat)
+                    p_nonhole = psz - ar
+                    if p_nonhole < 2:
+                        continue
+                    hits = sum(cnt_b[u] for u in cnt_b if match_pattern(pat, u) is not None)
+                    if hits < 2:
+                        continue
+                    g = hits * (p_nonhole - 1) - psz
+                    if g >= 2 and (best_b is None or g > best_b[0]):
+                        best_b = (g, pat, ar)
+            if best_b is not None:
+                au_cands.append(best_b)
+        if not au_cands:
+            break
+        au_cands.sort(key=lambda x: x[0], reverse=True)
+        applied = 0
+        for _, best_pat, best_ar in au_cands[:8]:
+            mn = f"{spine_prefix}{v_idx}"
+            v_idx += 1
+
+            def _rw_au(t: Term) -> Term:
+                if type(t) is not tuple or len(t) <= 1:
+                    return t
+                nt = (t[0], *(_rw_au(c) if type(c) is tuple else c for c in t[1:]))
+                m = match_pattern(best_pat, nt)
+                if m is not None:
+                    return (mn, *(m[f"${k}"] for k in range(best_ar)))
+                return nt
+
+            nxt = [_rw_au(r) for r in cur]
+            mm_try = dict(mm)
+            mm_try[mn] = best_pat
+            if _mdl_cost(nxt, mm_try) < _mdl_cost(cur, mm):
+                cur, mm = nxt, mm_try
+                applied += 1
+        if applied == 0:
+            break
+
+    cur, mm, v_idx = _batch_exact_cspec_digram(cur, mm, v_idx, 32)
+    cur, mm, v_idx = _fold_cons_cascade(cur, mm, v_idx)
+
+    # Sweep residual ground exact subterms across cur + mm (size >= 2, gain > 0)
+    for _ in range(8):
+        g_cnt: Counter[Term] = Counter()
+        for t_all in cur + list(mm.values()):
+            def _scan_g(x: Term) -> None:
+                if type(x) is not tuple or not x:
+                    return
+                if term_size(x) >= 2 and "$" not in repr(x):
+                    g_cnt[x] += 1
+                for ch in x[1:]:
+                    if type(ch) is tuple:
+                        _scan_g(ch)
+
+            _scan_g(t_all)
+        g_cands = sorted(
+            [((term_size(k) - 1) * v - term_size(k), k) for k, v in g_cnt.items() if (term_size(k) - 1) * v - term_size(k) > 0],
+            key=lambda x: -x[0],
+        )
+        if not g_cands:
+            break
+        chosen_g: Dict[Term, str] = {}
+        for _, pat_g in g_cands[:32]:
+            rp_g = repr(pat_g)
+            if any(rp_g in repr(p) or repr(p) in rp_g for p in chosen_g):
+                continue
+            chosen_g[pat_g] = f"{spine_prefix}{v_idx}"
+            v_idx += 1
+        if not chosen_g:
+            break
+
+        def _rw_g(t: Term) -> Term:
+            if t in chosen_g:
+                return (chosen_g[t],)
+            if type(t) is not tuple or len(t) <= 1:
+                return t
+            return (t[0], *(_rw_g(c) if type(c) is tuple else c for c in t[1:]))
+
+        nxt_g = [_rw_g(r) for r in cur]
+        mm_g = {k: _rw_g(v) for k, v in mm.items()}
+        for pat_g, mn_g in chosen_g.items():
+            mm_g[mn_g] = pat_g
+        if _mdl_cost(nxt_g, mm_g) < _mdl_cost(cur, mm):
+            cur, mm = nxt_g, mm_g
+        else:
+            break
+
+    # Prune negative-MDL @V rules
+    for _ in range(3):
+        uses: Counter[str] = Counter()
+
+        def _cu(t: Term) -> None:
+            if type(t) is not tuple or not t:
+                return
+            if type(t[0]) is str and (t[0].startswith(spine_prefix) or t[0].startswith(macro_prefix)):
+                uses[t[0]] += 1
+            for c in t[1:]:
+                if type(c) is tuple:
+                    _cu(c)
+
+        for r in cur:
+            _cu(r)
+        for p_m in mm.values():
+            _cu(p_m)
+        drop: Dict[str, Term] = {}
+        for k, p in mm.items():
+            if not (k.startswith(spine_prefix) or k.startswith(macro_prefix)):
+                continue
+            u = uses[k]
+            psz = term_size(p)
+            ar = len({x for x in repr(p).split("'") if x.startswith("$")})
+            if u * (psz - 1 - ar) <= psz:
+                drop[k] = p
+        if not drop:
+            break
+        mm_keep = {k: v for k, v in mm.items() if k not in drop}
+        cur_try = [expand_term(r, drop) for r in cur]
+        mm_try = {k: expand_term(v, drop) for k, v in mm_keep.items()}
+        if _mdl_cost(cur_try, mm_try) <= _mdl_cost(cur, mm):
+            cur, mm = cur_try, mm_try
+        else:
+            break
+
+    if _mdl_cost(cur, mm) < _mdl_cost(current, macro_map) and all(
+        expand_term(c, mm) == o for o, c in zip(orig_terms, cur)
+    ):
+        return cur, mm
+    return current, macro_map
+
+
 def estitch_compress_corpus(
     terms: Sequence[Term],
     max_macros: int = 32,
@@ -1182,12 +1676,13 @@ def estitch_compress_corpus(
     # Phase AT1a: C99 hash-consed flat term arena fast path (bit-exact S1+S2+S3 parity).
     _c99_used = False
     _c99_res = None
+    _c99_macros = min(max_macros, 8) if (max_spine_rounds > 0 and n_trees >= 4 and max_macros > 8) else max_macros
     if n_trees > 0 and macro_prefix == "@M" and spine_prefix == "@V":
         try:
             from canonical.runtime._zw_accel import estitch_arena_compress_fast
             _c99_res = estitch_arena_compress_fast(
                 current,
-                max_macros=max_macros,
+                max_macros=_c99_macros,
                 min_pattern_nodes=min_pattern_nodes,
                 min_occurrences=min_occurrences,
                 max_spine_rounds=max_spine_rounds,
@@ -1199,7 +1694,7 @@ def estitch_compress_corpus(
             from canonical.runtime._zw_accel import estitch_arena_compress_fast
             _raw_c99 = estitch_arena_compress_fast(
                 current,
-                max_macros=max_macros,
+                max_macros=_c99_macros,
                 min_pattern_nodes=min_pattern_nodes,
                 min_occurrences=min_occurrences,
                 max_spine_rounds=max_spine_rounds,
@@ -1250,10 +1745,26 @@ def estitch_compress_corpus(
             current = list(terms)
 
     if _c99_used:
+        if max_spine_rounds > 0 and total_before >= 2000:
+            current, macro_map = _joint_mdl_grammar_postpass(
+                current, macro_map, spine_prefix, macro_prefix, terms
+            )
+            learned = [
+                LearnedMacro(
+                    name=m.name,
+                    pattern=macro_map.get(m.name, m.pattern),
+                    arity=m.arity,
+                    occurrences=m.occurrences,
+                    pattern_nodes=term_size(macro_map.get(m.name, m.pattern)),
+                    net_nodes_saved=m.net_nodes_saved,
+                    digest=m.digest,
+                )
+                for m in learned
+            ]
         if out_macro_map is not None:
             out_macro_map.update(macro_map)
         total_after = sum(term_size(t) for t in current)
-        dict_nodes = sum(term_size(m.pattern) for m in learned)
+        dict_nodes = sum(term_size(p) for k, p in macro_map.items() if k.startswith(macro_prefix))
         spine_dict_nodes = sum(term_size(p) for k, p in macro_map.items() if k.startswith(spine_prefix))
         true_mdl_nodes = total_after + dict_nodes + spine_dict_nodes
         true_mdl_ratio = total_before / true_mdl_nodes if true_mdl_nodes > 0 else 1.0
