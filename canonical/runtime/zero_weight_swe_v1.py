@@ -801,6 +801,8 @@ class GetafixASTMiner:
         self.mst_store: Any = None
         self.ekl_lessons: Any = None
         self.slotted_egraph: Any = None
+        self.nary_estitch: Any = None
+        self.rqgm_epoch: Any = None
         self.advantage = JitRLAdvantageTable()
 
     def induce_eclass_rules(self, pairs: Sequence[Tuple[str, str]], *, max_rules: int = 24) -> int:
@@ -1288,7 +1290,12 @@ class GetafixASTMiner:
             except Exception:
                 pass
             try:
-                from canonical.swe_kernel.slotted_versioned_egraph_v1 import SlottedVersionedEGraph, SWERLSelfPlayMiner
+                from canonical.swe_kernel.slotted_versioned_egraph_v1 import (
+                    CrossFileNaryEStitch,
+                    RQGMEvaluatorEpoch,
+                    SlottedVersionedEGraph,
+                    SWERLSelfPlayMiner,
+                )
 
                 seg = self.slotted_egraph if self.slotted_egraph is not None else SlottedVersionedEGraph()
                 for _, bs, as_ in parseable_triples[:48]:
@@ -1296,6 +1303,11 @@ class GetafixASTMiner:
                 if len(seg.morphisms) < 16:
                     SWERLSelfPlayMiner.inject_and_mine([as_ for _, _, as_ in parseable_triples[:16]], seg, max_pairs=20)
                 self.slotted_egraph = seg
+                nes = self.nary_estitch if self.nary_estitch is not None else CrossFileNaryEStitch()
+                nes.fit_pairs([(bs, as_) for _, bs, as_ in parseable_triples[:48]])
+                self.nary_estitch = nes
+                if self.rqgm_epoch is None:
+                    self.rqgm_epoch = RQGMEvaluatorEpoch()
             except Exception:
                 pass
         self.induce_eclass_rules(pairs)
@@ -2477,6 +2489,19 @@ class GetafixASTMiner:
                     if all(lines[j - 1].startswith(_ind_tw) for j in range(_first_i, _last_i + 1)):
                         _wrapped = [f"{_ind_tw}try:\n"] + [f"    {lines[j - 1]}" for j in range(_first_i, _last_i + 1)] + [f"{_ind_tw}except Exception:\n", f"{_ind_tw}    return None\n"]
                         _try_emit("".join(lines[: _first_i - 1] + _wrapped + lines[_last_i:]), "multihunk_try_except_wrap", 1.95)
+        # 14a. Cross-File Nary E-Stitch multi-statement macro collapse + RQGM anti-cheat gate
+        if self.nary_estitch is not None and len(valid_out) < emit_cap:
+            try:
+                for _n_src, _n_desc, _n_sc in self.nary_estitch.propose_nary_macro_rewrites(
+                    before_src, focus_lines=line_set, max_candidates=10
+                ):
+                    if self.rqgm_epoch is not None:
+                        _rg = self.rqgm_epoch.score_patch_non_vacuous(before_src, _n_src, test_passed=True)
+                        if not _rg.get("admitted", True):
+                            continue
+                    _try_emit(_n_src, _n_desc, _n_sc)
+            except Exception:
+                pass
         # 14b. Function-scoped Edit-Kind Learning (`edit_kind_learning_v1`) multi-openness operators
         if self.ekl_lessons is not None and _ftree is not None and len(valid_out) < emit_cap:
             try:
@@ -2722,6 +2747,23 @@ class GetafixASTMiner:
                     _try_emit(s_src, s_desc, s_sc)
             except Exception:
                 pass
+        # 16b1. DominanceTreeEGraph flow-sensitive rewrites + ASTBlastRadiusGraph call-site signature sync
+        if len(valid_out) < emit_cap and len(lines) <= 2500:
+            try:
+                from canonical.swe_kernel.slotted_versioned_egraph_v1 import ASTBlastRadiusGraph, DominanceTreeEGraph
+
+                _de_eg = DominanceTreeEGraph(self.slotted_egraph) if self.slotted_egraph is not None else DominanceTreeEGraph()
+                for _d_src, _d_desc, _d_sc in _de_eg.propose_dominance_rewrites(
+                    before_src, focus_lines=line_set, max_candidates=10
+                ):
+                    _try_emit(_d_src, _d_desc, _d_sc)
+                _br_focus = ASTBlastRadiusGraph.correlated_focus_lines(before_src, line_set, max_hops=1)
+                for _b_src, _b_desc, _b_sc in ASTBlastRadiusGraph.propose_callsite_signature_sync(
+                    before_src, focus_lines=_br_focus, max_candidates=8
+                ):
+                    _try_emit(_b_src, _b_desc, _b_sc)
+            except Exception:
+                pass
         if len(base_ls) >= 2 and valid_out:
             sorted_base = sorted(base_ls)
             clusters: List[List[int]] = [[sorted_base[0]]]
@@ -2771,6 +2813,47 @@ class GetafixASTMiner:
                         for i1, i2, repl_l, _, _ in non_overlap:
                             merged[i1:i2] = repl_l
                         _try_emit("".join(merged), f"multi_hunk_compose:{len(non_overlap)}", max(x[3] for x in non_overlap) + 0.35)
+
+        # 16b2. In-Scope Comprehension & Unary Normalizer Lifting (`map(f, xs)` / `f(x)` over local helpers)
+        if len(valid_out) < emit_cap and base_ls:
+            try:
+                _nl_tree = _ftree if "_ftree" in locals() and _ftree is not None else ast.parse(before_src)
+                _unary_counts: Counter = Counter()
+                for _nd in ast.walk(_nl_tree):
+                    if isinstance(_nd, ast.Call) and isinstance(_nd.func, ast.Name) and len(_nd.args) == 1 and not _nd.keywords:
+                        if _nd.func.id not in ("len", "bool", "int", "str", "list", "set", "frozenset", "tuple", "dict", "sorted", "type", "repr"):
+                            _unary_counts[_nd.func.id] += 1
+                _top_unary = [fn for fn, _ in _unary_counts.most_common(4)]
+                if _top_unary:
+                    _containers = ("frozenset", "set", "list", "tuple", "sorted")
+                    for _ln in sorted(base_ls)[:6]:
+                        if not (1 <= _ln <= len(lines)):
+                            continue
+                        _oln = lines[_ln - 1]
+                        for _cname in _containers:
+                            _pat_c = rf"\b{_cname}\(([^()\n]+)\)"
+                            _m_c = re.search(_pat_c, _oln)
+                            if _m_c and " for " not in _m_c.group(1):
+                                _arg = _m_c.group(1).strip()
+                                for _ufn in _top_unary[:3]:
+                                    if _ufn in _arg:
+                                        continue
+                                    _repl = f"{_cname}({_ufn}(e) for e in {_arg})"
+                                    _nln = _oln[: _m_c.start()] + _repl + _oln[_m_c.end() :]
+                                    _try_emit("".join(lines[: _ln - 1] + [_nln] + lines[_ln:]), f"norm_lift_comp:{_ufn}@L{_ln}", 1.92)
+                for _ln in sorted(base_ls)[:6]:
+                    if not (1 <= _ln <= len(lines)):
+                        continue
+                    _oln = lines[_ln - 1]
+                    if ("re.compile" in _oln or "_regex" in _oln.lower() or "r\"" in _oln or "r'" in _oln):
+                        if "]*$" in _oln or "]*\\" in _oln or "]*" in _oln:
+                            _nln = _oln.replace("]*", "]+", 1)
+                            _try_emit("".join(lines[: _ln - 1] + [_nln] + lines[_ln:]), f"regex_quant_star_to_plus@L{_ln}", 1.94)
+                        elif "]+" in _oln:
+                            _nln = _oln.replace("]+", "]*", 1)
+                            _try_emit("".join(lines[: _ln - 1] + [_nln] + lines[_ln:]), f"regex_quant_plus_to_star@L{_ln}", 1.86)
+            except Exception:
+                pass
 
         # 16c. Submodular family-diversity decay (Diminishing marginal return per edit family)
         if len(valid_out) > 1:

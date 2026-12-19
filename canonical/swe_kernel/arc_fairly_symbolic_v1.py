@@ -252,6 +252,8 @@ def _extract_op_sequence(program_name: str) -> List[int]:
 
 def induce_object_conditional_and_band_generator(
     train_pairs: Sequence[tuple],
+    *,
+    bg_color: Optional[int] = None,
 ) -> Optional[Any]:
     """Example-parameterized object-conditional local edits + 2D periodic band completion."""
     if not train_pairs:
@@ -261,6 +263,8 @@ def induce_object_conditional_and_band_generator(
         return (len(g), len(g[0]) if g else 0)
 
     def _bg(g):
+        if bg_color is not None:
+            return bg_color
         counts: Dict[int, int] = {}
         for row in g:
             for v in row:
@@ -415,6 +419,236 @@ def induce_object_conditional_and_band_generator(
         if all(_complete_2d_period(x) == y for x, y in train_pairs):
             return _complete_2d_period
 
+        # Object 8-neighbor outline painting with an inferred border color
+        for r_col_cands in (sorted({v for _, y in train_pairs for row in y for v in row})[:5],):
+            for out_c in r_col_cands:
+                def _outline_objs(g, _oc: int = out_c):
+                    h, w = _dims(g)
+                    bg = _bg(g)
+                    out = [list(r) for r in g]
+                    for r in range(h):
+                        for c in range(w):
+                            if g[r][c] == bg:
+                                if any(
+                                    0 <= r + dr < h and 0 <= c + dc < w and g[r + dr][c + dc] != bg
+                                    for dr in (-1, 0, 1)
+                                    for dc in (-1, 0, 1)
+                                    if (dr or dc)
+                                ):
+                                    out[r][c] = _oc
+                    return tuple(tuple(r) for r in out)
+
+                if all(_outline_objs(x) == y for x, y in train_pairs):
+                    return _outline_objs
+
+        # Directional object gravity / slide-to-collision along N/S/E/W
+        for dr_g, dc_g in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            def _slide_gravity(g, _dr: int = dr_g, _dc: int = dc_g):
+                h, w = _dims(g)
+                bg = _bg(g)
+                cur = [list(r) for r in g]
+                moved = True
+                while moved:
+                    moved = False
+                    r_rng = range(h - 1, -1, -1) if _dr > 0 else range(h)
+                    c_rng = range(w - 1, -1, -1) if _dc > 0 else range(w)
+                    for r in r_rng:
+                        for c in c_rng:
+                            v = cur[r][c]
+                            if v == bg:
+                                continue
+                            nr, nc = r + _dr, c + _dc
+                            if 0 <= nr < h and 0 <= nc < w and cur[nr][nc] == bg:
+                                cur[nr][nc] = v
+                                cur[r][c] = bg
+                                moved = True
+                return tuple(tuple(r) for r in cur)
+
+            if all(_slide_gravity(x) == y for x, y in train_pairs):
+                return _slide_gravity
+
+    # 2-Panel / Divider-Split Subgrid Boolean Composition (AND / OR / XOR / DIFF)
+    for split_axis in ("row", "col"):
+        out_dims = {_dims(y) for _, y in train_pairs}
+        if len(out_dims) != 1:
+            continue
+        oh, ow = next(iter(out_dims))
+        can_split = True
+        for x, _ in train_pairs:
+            ih, iw = _dims(x)
+            if split_axis == "row" and not (ih == 2 * oh + 1 and iw == ow):
+                can_split = False
+                break
+            if split_axis == "col" and not (ih == oh and iw == 2 * ow + 1):
+                can_split = False
+                break
+        if not can_split:
+            continue
+        out_cols = sorted({v for _, y in train_pairs for row in y for v in row})[:5]
+        y_bg_cands = [0] + [c for c in out_cols if c != 0][:2]
+        for x_bg_mode in ("zero_if_present", "majority"):
+            for y_bg_c in y_bg_cands:
+                for op_bool in ("and", "or", "xor", "diff"):
+                    for fill_c in out_cols:
+                        if fill_c == y_bg_c:
+                            continue
+                        def _panel_bool(
+                            g,
+                            _ax: str = split_axis,
+                            _op: str = op_bool,
+                            _fc: int = fill_c,
+                            _yb: int = y_bg_c,
+                            _xm: str = x_bg_mode,
+                            _oh: int = oh,
+                            _ow: int = ow,
+                        ):
+                            bg = 0 if (_xm == "zero_if_present" and any(v == 0 for row in g for v in row)) else _bg(g)
+                            if _ax == "row":
+                                a = g[:_oh]
+                                b = g[_oh + 1 : 2 * _oh + 1]
+                            else:
+                                a = tuple(row[:_ow] for row in g)
+                                b = tuple(row[_ow + 1 : 2 * _ow + 1] for row in g)
+                            out = [[_yb] * _ow for _ in range(_oh)]
+                            for r in range(_oh):
+                                for c in range(_ow):
+                                    va = a[r][c] != bg
+                                    vb = b[r][c] != bg
+                                    hit = (
+                                        (va and vb) if _op == "and"
+                                        else (va or vb) if _op == "or"
+                                        else (va != vb) if _op == "xor"
+                                        else (va and not vb)
+                                    )
+                                    if hit:
+                                        out[r][c] = _fc
+                            return tuple(tuple(r) for r in out)
+
+                        if all(_panel_bool(x) == y for x, y in train_pairs):
+                            return _panel_bool
+
+    return None
+
+
+def induce_bidirectional_arc_program(train_pairs: Sequence[tuple]) -> Optional[Any]:
+    """Bidirectional meet-in-the-middle ARC-AGI-2 synthesizer: forward abstraction Phi_1 -> local Phi_2."""
+    if not train_pairs:
+        return None
+
+    def _dims(g):
+        return (len(g), len(g[0]) if g else 0)
+
+    def _bg(g):
+        counts: Dict[int, int] = {}
+        for row in g:
+            for v in row:
+                counts[v] = counts.get(v, 0) + 1
+        return max(counts, key=counts.get) if counts else 0
+
+    def _crop_pts(g, pts):
+        if not pts:
+            return g
+        r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+        c0, c1 = min(c for _, c in pts), max(c for _, c in pts)
+        bg = _bg(g)
+        pset = set(pts)
+        return tuple(
+            tuple(g[r][c] if (r, c) in pset else bg for c in range(c0, c1 + 1))
+            for r in range(r0, r1 + 1)
+        )
+
+    def _crop_non_bg(g):
+        bg = _bg(g)
+        h, w = _dims(g)
+        pts = [(r, c) for r in range(h) for c in range(w) if g[r][c] != bg]
+        if not pts:
+            return g
+        r0, r1 = min(r for r, _ in pts), max(r for r, _ in pts)
+        c0, c1 = min(c for _, c in pts), max(c for _, c in pts)
+        return tuple(tuple(g[r][c] for c in range(c0, c1 + 1)) for r in range(r0, r1 + 1))
+
+    def _comps(g):
+        h, w = _dims(g)
+        bg = _bg(g)
+        vis = [[False] * w for _ in range(h)]
+        out = []
+        for r in range(h):
+            for c in range(w):
+                v0 = g[r][c]
+                if v0 == bg or vis[r][c]:
+                    continue
+                q = [(r, c)]
+                vis[r][c] = True
+                i = 0
+                while i < len(q):
+                    cr, cc = q[i]
+                    i += 1
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == v0:
+                            vis[nr][nc] = True
+                            q.append((nr, nc))
+                out.append(q)
+        return out
+
+    def _extract_largest(g):
+        cs = _comps(g)
+        return _crop_pts(g, max(cs, key=len)) if cs else g
+
+    def _extract_smallest(g):
+        cs = _comps(g)
+        return _crop_pts(g, min(cs, key=len)) if cs else g
+
+    def _rot90(g):
+        h, w = _dims(g)
+        return tuple(tuple(g[h - 1 - r][c] for r in range(h)) for c in range(w))
+
+    def _flip_h(g):
+        return tuple(tuple(reversed(row)) for row in g)
+
+    def _flip_v(g):
+        return tuple(reversed(g))
+
+    phi1_ops = [
+        ("crop_non_bg", _crop_non_bg),
+        ("extract_largest", _extract_largest),
+        ("extract_smallest", _extract_smallest),
+        ("rot90", _rot90),
+        ("rot180", lambda g: _rot90(_rot90(g))),
+        ("flip_h", _flip_h),
+        ("flip_v", _flip_v),
+    ]
+
+    for _, f1 in phi1_ops:
+        mid_pairs = [(f1(x), y) for x, y in train_pairs]
+        if all(mx == y for mx, y in mid_pairs):
+            return f1
+        if all(_dims(mx) == _dims(y) for mx, y in mid_pairs):
+            orig_bgs = {_bg(x) for x, _ in train_pairs}
+            shared_bg = next(iter(orig_bgs)) if len(orig_bgs) == 1 else None
+            f2 = induce_object_conditional_and_band_generator(mid_pairs, bg_color=shared_bg)
+            if f2 is not None:
+                return lambda g, _a=f1, _b=f2: _b(_a(g))
+            for _, g2 in phi1_ops[3:]:
+                if all(g2(mx) == y for mx, y in mid_pairs):
+                    return lambda g, _a=f1, _b=g2: _b(_a(g))
+            # Exact bijective pixel color map after structural extraction
+            cmap: Dict[int, int] = {}
+            ok_c = True
+            for mx, y in mid_pairs:
+                for mr, yr in zip(mx, y):
+                    for mv, yv in zip(mr, yr):
+                        if mv in cmap and cmap[mv] != yv:
+                            ok_c = False
+                            break
+                        cmap[mv] = yv
+                    if not ok_c:
+                        break
+                if not ok_c:
+                    break
+            if ok_c and cmap:
+                return lambda g, _a=f1, _cm=dict(cmap): tuple(tuple(_cm.get(v, v) for v in row) for row in _a(g))
+
     return None
 
 
@@ -435,4 +669,124 @@ def fit_arc_bigram_prior_from_programs(programs: Sequence[str], *, max_bonus: in
         bonus = min(cap, 4 + cnt * 4)
         lib.arc_fs_set_bigram_prior(int(prev_op), int(next_op), int(bonus))
     return len(counts)
+
+
+def induce_hypergraph_relational_rules(train_pairs: Sequence[tuple]) -> Optional[Callable]:
+    """MLA-Learning v4.1 relational hypergraph lifting: INSIDE containment, CAVITY holes, & rank-size recolor."""
+    from collections import Counter, deque
+
+    if not train_pairs or any(len(x) != len(y) or len(x[0]) != len(y[0]) for x, y in train_pairs):
+        return None
+
+    def _bg_c(g):
+        return Counter(v for r in g for v in r).most_common(1)[0][0]
+
+    def _comps(g, b):
+        h, w = len(g), len(g[0])
+        vis = [[False] * w for _ in range(h)]
+        out = []
+        for r in range(h):
+            for c in range(w):
+                if g[r][c] == b or vis[r][c]:
+                    continue
+                col = g[r][c]
+                cp = []
+                q = deque([(r, c)])
+                vis[r][c] = True
+                while q:
+                    cr, cc = q.popleft()
+                    cp.append((cr, cc))
+                    for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nr, nc = cr + dr, cc + dc
+                        if 0 <= nr < h and 0 <= nc < w and not vis[nr][nc] and g[nr][nc] == col:
+                            vis[nr][nc] = True
+                            q.append((nr, nc))
+                out.append(cp)
+        return out
+
+    def _enclosed_cavities(g):
+        h, w = len(g), len(g[0])
+        b = _bg_c(g)
+        ext = [[False] * w for _ in range(h)]
+        q = deque()
+        for r in range(h):
+            for c in (0, w - 1):
+                if g[r][c] == b and not ext[r][c]:
+                    ext[r][c] = True
+                    q.append((r, c))
+        for c in range(w):
+            for r in (0, h - 1):
+                if g[r][c] == b and not ext[r][c]:
+                    ext[r][c] = True
+                    q.append((r, c))
+        while q:
+            cr, cc = q.popleft()
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = cr + dr, cc + dc
+                if 0 <= nr < h and 0 <= nc < w and not ext[nr][nc] and g[nr][nc] == b:
+                    ext[nr][nc] = True
+                    q.append((nr, nc))
+        return [(r, c) for r in range(h) for c in range(w) if g[r][c] == b and not ext[r][c]]
+
+    x0, y0 = train_pairs[0]
+    b0 = _bg_c(x0)
+    fg_y = sorted({v for row in y0 for v in row if v != b0})
+    new_colors = sorted({v for _, y in train_pairs for row in y for v in row if v != b0})
+
+    for fc in new_colors[:5]:
+        def _fill_all_cavities(g, _fc: int = fc):
+            cavs = _enclosed_cavities(g)
+            if not cavs:
+                return g
+            out = [list(row) for row in g]
+            for r, c in cavs:
+                out[r][c] = _fc
+            return tuple(tuple(row) for row in out)
+
+        if all(_fill_all_cavities(x) == y for x, y in train_pairs):
+            return _fill_all_cavities
+
+    for mode in ("parent_color", *(f"const:{c}" for c in fg_y[:4])):
+        def _recolor_inside(g, _mode: str = mode):
+            b = _bg_c(g)
+            comps = _comps(g, b)
+            if len(comps) < 2:
+                return g
+            bboxes = [(min(r for r, _ in cp), max(r for r, _ in cp), min(c for _, c in cp), max(c for _, c in cp)) for cp in comps]
+            out = [list(row) for row in g]
+            for i, cp in enumerate(comps):
+                r0, r1, c0, c1 = bboxes[i]
+                for j, ocp in enumerate(comps):
+                    if i == j or len(ocp) <= len(cp):
+                        continue
+                    or0, or1, oc0, oc1 = bboxes[j]
+                    if or0 < r0 and r1 < or1 and oc0 < c0 and c1 < oc1:
+                        nc = g[ocp[0][0]][ocp[0][1]] if _mode == "parent_color" else int(_mode.split(":")[1])
+                        for pr, pc in cp:
+                            out[pr][pc] = nc
+                        break
+            return tuple(tuple(row) for row in out)
+
+        if all(_recolor_inside(x) == y for x, y in train_pairs):
+            return _recolor_inside
+
+    for target in ("largest", "smallest"):
+        for paint in ("comp_count", *(f"const:{c}" for c in new_colors[:4])):
+            def _recolor_extremum(g, _tgt: str = target, _pt: str = paint):
+                b = _bg_c(g)
+                comps = _comps(g, b)
+                if not comps:
+                    return g
+                chosen = max(comps, key=len) if _tgt == "largest" else min(comps, key=len)
+                nc = (len(comps) % 10) if _pt == "comp_count" else int(_pt.split(":")[1])
+                out = [list(row) for row in g]
+                for r, c in chosen:
+                    out[r][c] = nc
+                return tuple(tuple(row) for row in out)
+
+            if all(_recolor_extremum(x) == y for x, y in train_pairs):
+                return _recolor_extremum
+
+    return None
+
 
